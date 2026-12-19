@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
+  AlertTriangle,
+  AudioLines,
   Check,
   ChevronDown,
   Columns2,
   Download,
   FolderPlus,
   LayoutGrid,
+  Loader2,
   LogOut,
   MessageSquarePlus,
+  MicOff,
   Minus,
   Moon,
   RefreshCw,
@@ -30,6 +34,7 @@ import { formatShortcut } from "../utils/platform";
 import { useWindowMaximized } from "../utils/useWindowMaximized";
 import { Button } from "./ui/button";
 import { WindowMaximizeIcon } from "./WindowMaximizeIcon";
+import type { VoiceLiveState } from "../voiceLive/types";
 
 export type LayoutMode = "single" | "split" | "grid";
 
@@ -55,6 +60,10 @@ interface TitleBarProps {
   onQuitApp?: () => void;
   canInstallPwa?: boolean;
   onInstallPwa?: () => void;
+  voiceLiveEnabled?: boolean;
+  voiceLiveState?: VoiceLiveState;
+  voiceLiveMuted?: boolean;
+  onToggleVoiceLive?: () => void;
 }
 
 function SidebarToggleIcon({ open }: { open: boolean }) {
@@ -108,6 +117,10 @@ export default function TitleBar({
   onQuitApp,
   canInstallPwa = false,
   onInstallPwa,
+  voiceLiveEnabled = true,
+  voiceLiveState = "idle",
+  voiceLiveMuted = false,
+  onToggleVoiceLive,
 }: TitleBarProps) {
   const isTauri = isTauriEnv();
   const paletteShortcut = formatShortcut("K");
@@ -233,9 +246,9 @@ export default function TitleBar({
   return (
     <div
       data-tauri-drag-region="deep"
-      className="sticky top-0 z-30 h-11 md:h-10 px-2 border-b border-border bg-card/95 backdrop-blur-sm flex items-center justify-between gap-2 md:gap-3 shrink-0 select-none"
+      className="sticky top-0 z-30 h-11 md:h-10 px-2 border-b border-border bg-card/95 backdrop-blur-sm flex items-center justify-between md:grid md:grid-cols-[minmax(max-content,1fr)_minmax(0,28rem)_minmax(max-content,1fr)] gap-2 md:gap-3 shrink-0 select-none"
     >
-      <div className="flex items-center gap-1 md:gap-1.5 shrink-0">
+      <div className="flex items-center gap-1 md:gap-1.5 shrink-0 md:justify-self-start">
         <div ref={menuContainerRef} className="relative flex items-center">
           <button
             type="button"
@@ -444,7 +457,7 @@ export default function TitleBar({
         )}
       </div>
 
-      <div className="flex-1 self-stretch flex items-center justify-center min-w-0">
+      <div className="flex-1 md:flex-none md:w-full self-stretch flex items-center justify-center min-w-0">
         {showWorkspaceControls && onOpenCommandPalette && (
           <button
             type="button"
@@ -467,7 +480,7 @@ export default function TitleBar({
         )}
       </div>
 
-      <div className="flex items-center gap-1 shrink-0">
+      <div className="flex items-center gap-1 shrink-0 md:justify-self-end">
         {!isTauri && canInstallPwa && onInstallPwa && (
           <button
             type="button"
@@ -502,6 +515,90 @@ export default function TitleBar({
             </span>
           </button>
         )}
+        {showWorkspaceControls && voiceLiveEnabled && onToggleVoiceLive && (() => {
+          const isVoiceActive =
+            voiceLiveState === "connecting" ||
+            voiceLiveState === "listening" ||
+            voiceLiveState === "speaking";
+          const isVoiceSleeping = voiceLiveState === "sleeping";
+          const isVoiceError = voiceLiveState === "error";
+          const voiceTitle =
+            voiceLiveState === "connecting"
+              ? "Live Voice: Connecting… (click to stop)"
+              : voiceLiveState === "listening"
+                ? voiceLiveMuted
+                  ? "Live Voice: Muted (click to stop)"
+                  : "Live Voice: Listening (click to stop)"
+                : voiceLiveState === "speaking"
+                  ? "Live Voice: Speaking (click to stop)"
+                  : isVoiceSleeping
+                    ? "Live Voice: Sleeping (click to wake)"
+                    : isVoiceError
+                      ? "Live Voice: Error (click to retry)"
+                      : "Start Live Voice Controller";
+          const voiceLabel =
+            voiceLiveState === "connecting"
+              ? "Connecting"
+              : voiceLiveState === "speaking"
+                ? "Speaking"
+                : voiceLiveState === "listening"
+                  ? voiceLiveMuted
+                    ? "Muted"
+                    : "Live"
+                  : isVoiceSleeping
+                    ? "Sleeping"
+                    : isVoiceError
+                      ? "Error"
+                      : "Live";
+
+          return (
+            <button
+              type="button"
+              aria-label="Toggle Live Voice"
+              aria-pressed={isVoiceActive}
+              data-voice-live-state={voiceLiveState}
+              title={voiceTitle}
+              onClick={onToggleVoiceLive}
+              className={`h-9 md:h-7 px-2 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                isVoiceError
+                  ? "border-destructive/40 bg-destructive/15 text-destructive hover:bg-destructive/25"
+                  : voiceLiveState === "speaking"
+                    ? "border-primary/40 bg-primary/15 text-primary hover:bg-primary/25"
+                    : voiceLiveState === "listening"
+                      ? voiceLiveMuted
+                        ? "border-border bg-muted/60 text-muted-foreground hover:bg-accent hover:text-foreground"
+                        : "border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25"
+                      : voiceLiveState === "connecting"
+                        ? "border-primary/30 bg-primary/10 text-primary"
+                        : isVoiceSleeping
+                          ? "border-border/80 bg-muted/40 text-muted-foreground hover:bg-accent hover:text-foreground"
+                          : "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground"
+              }`}
+            >
+              {voiceLiveState === "connecting" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+              ) : isVoiceError ? (
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              ) : isVoiceSleeping ? (
+                <Moon className="h-3.5 w-3.5 shrink-0" />
+              ) : voiceLiveState === "listening" && voiceLiveMuted ? (
+                <MicOff className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <>
+                  {voiceLiveState === "listening" && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                  )}
+                  <AudioLines
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      voiceLiveState === "speaking" ? "animate-pulse" : ""
+                    }`}
+                  />
+                </>
+              )}
+              <span className="hidden sm:inline">{voiceLabel}</span>
+            </button>
+          );
+        })()}
         {showWorkspaceControls && onChangeLayoutMode && (
           <div className="hidden md:flex items-center gap-0.5">
             <Button

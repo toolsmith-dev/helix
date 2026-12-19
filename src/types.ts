@@ -1347,3 +1347,76 @@ export interface WorkerNodeProbeResult {
   capabilities?: WorkerCapabilities | null;
   error?: string | null;
 }
+
+// Live Voice Controller (Realtime Gemini Live / OpenAI Realtime)
+export type VoiceLiveProviderKind = "gemini" | "openai";
+
+export type VoiceLiveInputMode = "continuous" | "push_to_talk";
+
+export interface VoiceLiveProactiveEvents {
+  permissions: boolean;
+  questions: boolean;
+  completions: boolean;
+  errors: boolean;
+  toolChatter: boolean;
+}
+
+export interface VoiceLiveConfig {
+  enabled: boolean;
+  provider: VoiceLiveProviderKind;
+  model: string;
+  voice: string;
+  geminiSecretName: string;
+  openaiSecretName: string;
+  proactiveEvents: VoiceLiveProactiveEvents;
+  idleTimeoutSeconds: number;
+  inputMode: VoiceLiveInputMode;
+}
+
+export interface VoiceLiveProviderKeyStatus {
+  provider: VoiceLiveProviderKind;
+  secretName: string;
+  configured: boolean;
+  source: "secret_store" | "env" | "none" | string;
+}
+
+export interface VoiceLiveKeyStatus {
+  gemini: VoiceLiveProviderKeyStatus;
+  openai: VoiceLiveProviderKeyStatus;
+}
+
+export interface CreateVoiceLiveTokenRequest {
+  provider?: VoiceLiveProviderKind;
+  model?: string;
+  voice?: string;
+}
+
+export interface VoiceLiveSessionToken {
+  provider: VoiceLiveProviderKind;
+  token: string;
+  model: string;
+  voice: string;
+  expiresAt?: string | null;
+  endpointUrl: string;
+}
+
+export interface VoiceLiveUiAction {
+  action: "switch_session" | "session_deleted" | "navigate_ui" | string;
+  sessionId?: string | null;
+  projectId?: string | null;
+  target?: string | null;
+  settingsTab?: string | null;
+  panel?: string | null;
+  [key: string]: unknown;
+}
+
+export interface VoiceLiveToolResult {
+  ok: boolean;
+  tool: string;
+  confirmationRequired: boolean;
+  actionSummary?: string | null;
+  message?: string | null;
+  data?: unknown;
+  uiAction?: VoiceLiveUiAction | null;
+  error?: string | null;
+}

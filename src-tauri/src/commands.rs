@@ -2541,6 +2541,68 @@ pub async fn voice_reset_microphone_permission(
     }
 }
 
+// Live Voice Controller
+#[tauri::command]
+pub async fn get_voice_live_config(
+    db: State<'_, Db>,
+) -> Result<helix_core::voice_live::VoiceLiveConfig, String> {
+    Ok(service::get_voice_live_config(&db).await)
+}
+
+#[tauri::command]
+pub async fn save_voice_live_config(
+    db: State<'_, Db>,
+    config: helix_core::voice_live::VoiceLiveConfig,
+) -> Result<helix_core::voice_live::VoiceLiveConfig, String> {
+    service::save_voice_live_config(&db, config).await
+}
+
+#[tauri::command]
+pub async fn get_voice_live_key_status(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<helix_core::voice_live::VoiceLiveKeyStatus, String> {
+    Ok(service::get_voice_live_key_status(&db, &acp_manager).await)
+}
+
+#[tauri::command]
+pub async fn create_voice_live_session_token(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    provider: Option<helix_core::voice_live::VoiceLiveProvider>,
+    model: Option<String>,
+    voice: Option<String>,
+) -> Result<helix_core::voice_live::VoiceLiveSessionToken, String> {
+    service::create_voice_live_session_token(
+        &db,
+        &acp_manager,
+        helix_core::voice_live::CreateVoiceLiveTokenRequest {
+            provider,
+            model,
+            voice,
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn execute_voice_live_tool(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    tool_name: String,
+    arguments: Option<Value>,
+) -> Result<helix_core::voice_live::VoiceLiveToolResult, String> {
+    service::execute_voice_live_tool(
+        Some(sink_for(&app)),
+        &db,
+        acp_manager.inner().clone(),
+        tool_name,
+        arguments.unwrap_or(Value::Null),
+    )
+    .await
+}
+
 #[tauri::command]
 pub async fn get_project_devin_config(
     db: State<'_, Db>,

@@ -74,6 +74,7 @@ import type {
   MemoryHealth,
   PermissionPolicy,
   TerminalConfig,
+  VoiceLiveConfig,
 } from "../types";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
@@ -109,6 +110,7 @@ interface SettingsModalProps {
   systemPrefersDark: boolean;
   initialTab?: SettingsTab;
   onAgentsChanged?: () => void;
+  onVoiceLiveConfigChanged?: (config: VoiceLiveConfig) => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onResetSettings: () => void;
   onUpdateAppearance: (patch: Partial<AppearanceSettings>) => void;
@@ -198,6 +200,7 @@ export default function SettingsModal({
   systemPrefersDark,
   initialTab = "chat",
   onAgentsChanged,
+  onVoiceLiveConfigChanged,
   onUpdateSettings,
   onResetSettings,
   onUpdateAppearance,
@@ -214,18 +217,14 @@ export default function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const isDesktopApp = isTauriEnv();
-  const resolveTab = (tab: SettingsTab): SettingsTab =>
-    !isDesktopApp && tab === "voice" ? "chat" : tab;
-  const [activeTab, setActiveTab] = useState<SettingsTab>(() =>
-    resolveTab(initialTab),
-  );
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [perfLogVersion, setPerfLogVersion] = useState(0);
   const [perfCopied, setPerfCopied] = useState(false);
   const [showRemoteBrowserExePicker, setShowRemoteBrowserExePicker] =
     useState(false);
   useEffect(() => {
-    setActiveTab(resolveTab(initialTab));
-  }, [initialTab, isDesktopApp]);
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [memConfig, setMemConfig] = useState<MemoryConfig>({
     provider: "local",
     retrievalMode: "mcp",
@@ -461,7 +460,7 @@ export default function SettingsModal({
     { id: "chat", label: "Chat", icon: MessageSquare },
     { id: "macros", label: "Macros", icon: Zap },
     { id: "skills", label: "Skills", icon: Sparkles },
-    ...(isDesktopApp ? [{ id: "voice" as const, label: "Voice", icon: Mic }] : []),
+    { id: "voice", label: "Voice", icon: Mic },
     { id: "agents", label: "ACP Agents", icon: Bot },
     { id: "worker_nodes", label: "Worker Nodes", icon: Server },
     { id: "secrets", label: "Secrets", icon: KeyRound },
@@ -540,7 +539,11 @@ export default function SettingsModal({
             {activeTab === "source_control" && <SourceControlSettingsPanel />}
             {activeTab === "macros" && <ChatMacrosSettingsPanel />}
             {activeTab === "skills" && <AgentSkillsPanel mode="global" />}
-            {activeTab === "voice" && isDesktopApp && <VoiceSettingsPanel />}
+            {activeTab === "voice" && (
+              <VoiceSettingsPanel
+                onVoiceLiveConfigChanged={onVoiceLiveConfigChanged}
+              />
+            )}
             {activeTab === "chat" && (
               <div className="space-y-2.5">
                 <div className="mb-1">

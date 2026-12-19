@@ -746,4 +746,37 @@ describe("SessionTabBar", () => {
     );
     expect(onDetachSession).toHaveBeenCalledWith(quickChatSession);
   });
+
+  it("releases tab drag if primary mouse button is no longer pressed on pointermove", () => {
+    const onReorderSessions = vi.fn();
+
+    render(
+      <SessionTabBar
+        openSessions={[projectSession, quickChatSession]}
+        focusedSessionId="s1"
+        projects={projects}
+        agentConnections={agents}
+        sessionActivity={{}}
+        onSelectSession={vi.fn()}
+        onCloseSession={vi.fn()}
+        onReorderSessions={onReorderSessions}
+      />,
+    );
+
+    const firstTab = screen.getByRole("button", {
+      name: projectSession.title,
+    }).parentElement!;
+
+    fireEvent.pointerDown(firstTab, {
+      button: 0,
+      buttons: 1,
+      clientX: 50,
+      clientY: 18,
+    });
+    // Simulate missed pointerup: pointermove arrives with buttons: 0
+    fireEvent.pointerMove(window, { clientX: 200, clientY: 18, buttons: 0 });
+
+    expect(onReorderSessions).not.toHaveBeenCalled();
+    expect(document.body.style.cursor).not.toBe("grabbing");
+  });
 });
