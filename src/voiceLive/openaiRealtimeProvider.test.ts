@@ -274,6 +274,15 @@ describe("OpenAIRealtimeProvider", () => {
       type: "response.create",
     });
 
+    // Switching back to continuous mid-session re-enables mic track and server_vad
+    provider.setInputMode("continuous");
+    expect(track.enabled).toBe(true);
+    const liveUpdate = JSON.parse(dc.sent[dc.sent.length - 1]);
+    expect(liveUpdate.type).toBe("session.update");
+    expect(liveUpdate.session.audio.input.turn_detection).toMatchObject({
+      type: "server_vad",
+    });
+
     await provider.disconnect();
   });
 });

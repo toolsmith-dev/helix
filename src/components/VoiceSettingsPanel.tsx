@@ -59,7 +59,7 @@ function formatBytes(bytes: number): string {
 const DEFAULT_VOICE_LIVE_CONFIG: VoiceLiveConfig = {
   enabled: false,
   provider: "gemini",
-  model: "gemini-2.5-flash-native-audio-preview-09-2025",
+  model: "gemini-2.5-flash-native-audio-preview-12-2025",
   voice: "Puck",
   geminiSecretName: "GEMINI_API_KEY",
   openaiSecretName: "OPENAI_API_KEY",
@@ -74,7 +74,7 @@ const DEFAULT_VOICE_LIVE_CONFIG: VoiceLiveConfig = {
   inputMode: "continuous",
 };
 
-const GEMINI_DEFAULT_MODEL = "gemini-2.5-flash-native-audio-preview-09-2025";
+const GEMINI_DEFAULT_MODEL = "gemini-2.5-flash-native-audio-preview-12-2025";
 const OPENAI_DEFAULT_MODEL = "gpt-realtime";
 
 const PROVIDER_VOICES: Record<VoiceLiveProviderKind, string[]> = {
@@ -95,7 +95,7 @@ const PROVIDER_VOICES: Record<VoiceLiveProviderKind, string[]> = {
 
 const PROVIDER_MODELS: Record<VoiceLiveProviderKind, string[]> = {
   gemini: [
-    "gemini-2.5-flash-native-audio-preview-09-2025",
+    "gemini-2.5-flash-native-audio-preview-12-2025",
     "gemini-2.0-flash-live-001",
   ],
   openai: ["gpt-realtime", "gpt-4o-realtime-preview"],

@@ -177,7 +177,23 @@ describe("GeminiLiveProvider", () => {
     expect(setupMsg.setup.sessionResumption).toEqual({
       handle: "handle-prev-123",
     });
+    expect(setupMsg.setup.realtimeInputConfig).toEqual({
+      automaticActivityDetection: {
+        disabled: false,
+        startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+        endOfSpeechSensitivity: "END_SENSITIVITY_LOW",
+        prefixPaddingMs: 200,
+        silenceDurationMs: 1200,
+      },
+    });
     expect(setupMsg.setup.tools[0].functionDeclarations.length).toBe(11);
+    const createDecl = setupMsg.setup.tools[0].functionDeclarations.find(
+      (d: { name: string }) => d.name === "create_session",
+    );
+    expect(createDecl.parameters.type).toBe("OBJECT");
+    expect(createDecl.parameters.properties.title.type).toBe("STRING");
+    expect(createDecl.parameters.properties.prompt.type).toBe("STRING");
+    expect(createDecl.parameters.required).toEqual(["title"]);
 
     // Complete setup
     fakeWs.emitJson({ setupComplete: {} });
@@ -213,7 +229,7 @@ describe("GeminiLiveProvider", () => {
     expect(onTranscript).toHaveBeenCalledWith({
       role: "assistant",
       text: "Listing your projects.",
-      isFinal: true,
+      isFinal: false,
     });
 
     // Barge-in interruption clears audio queue immediately

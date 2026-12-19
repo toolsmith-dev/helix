@@ -106,7 +106,11 @@ import SettingsModal, { type SettingsTab } from "./components/SettingsModal";
 import UsageReportModal from "./components/UsageReportModal";
 import TitleBar, { type LayoutMode } from "./components/TitleBar";
 import VoiceLivePill from "./components/VoiceLivePill";
-import { VoiceLiveController, type VoiceLiveSnapshot } from "./voiceLive";
+import {
+  applyVoiceLiveUiAction,
+  VoiceLiveController,
+  type VoiceLiveSnapshot,
+} from "./voiceLive";
 import { getPreferredMicrophoneId } from "./utils/voiceRecorder";
 import { usePwaInstallPrompt } from "./pwa";
 import { checkForAppUpdate, type UpdateInfo } from "./updater";
@@ -365,6 +369,7 @@ function App() {
     title: string;
     startX: number;
     startY: number;
+    hasButtons?: boolean;
   } | null>(null);
 
   const sidebarResizeActiveRef = useRef(false);
@@ -1312,6 +1317,7 @@ function App() {
       title: sess.title,
       startX: e.clientX,
       startY: e.clientY,
+      hasButtons: (e.buttons & 1) !== 0,
     };
   };
 
@@ -1319,6 +1325,11 @@ function App() {
     const handlePointerMove = (e: PointerEvent) => {
       const pending = pendingTileDragRef.current;
       let activeId = draggedTileId;
+
+      if ((pending || activeId) && pending?.hasButtons && (e.buttons & 1) === 0) {
+        handlePointerEnd();
+        return;
+      }
 
       if (pending && !activeId) {
         const dx = e.clientX - pending.startX;
@@ -1376,11 +1387,15 @@ function App() {
 
     window.addEventListener("pointermove", handlePointerMove);
     window.addEventListener("pointerup", handlePointerEnd);
+    window.addEventListener("mouseup", handlePointerEnd);
     window.addEventListener("pointercancel", handlePointerEnd);
+    window.addEventListener("blur", handlePointerEnd);
     return () => {
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerEnd);
+      window.removeEventListener("mouseup", handlePointerEnd);
       window.removeEventListener("pointercancel", handlePointerEnd);
+      window.removeEventListener("blur", handlePointerEnd);
     };
   }, [draggedTileId]);
 
@@ -1940,16 +1955,115 @@ function App() {
     };
   }, [activeBackendId, needsWebPairing]);
 
+  const voiceLiveUiActionRef = useRef<
+    (action: import("./types").VoiceLiveUiAction) => Promise<void>
+  >(async () => {});
+  voiceLiveUiActionRef.current = async (uiAction) => {
+    const ctx = appControlContextRef.current;
+    if (!ctx) return;
+
+    if (uiAction.action === "switch_session") {
+      const sid =
+        typeof uiAction.sessionId === "string" ? uiAction.sessionId.trim() : "";
+      if (!sid) return;
+      const updatedTitle =
+        typeof uiAction.title === "string" && uiAction.title.trim()
+          ? uiAction.title.trim()
+          : null;
+      const existing =
+        ctx.getOpenSessions().find((s) => s.id === sid) ??
+        ctx.getAllSessions().find((s) => s.id === sid);
+      if (existing) {
+        const synced =
+          updatedTitle && existing.title !== updatedTitle
+            ? { ...existing, title: updatedTitle }
+            : existing;
+        if (synced !== existing) {
+          setOpenSessions((prev) =>
+            prev.map((s) => (s.id === sid ? synced : s)),
+          );
+          if (synced.project_id) {
+            setSessionsByProject((prev) => {
+              const list = prev[synced.project_id!];
+              if (!list) return prev;
+              return {
+                ...prev,
+                [synced.project_id!]: list.map((s) => (s.id === sid ? synced : s)),
+              };
+            });
+          } else {
+            setStandaloneSessions((prev) =>
+              prev.map((s) => (s.id === sid ? synced : s)),
+            );
+          }
+        }
+        openSession(synced, "focus");
+        return;
+      }
+      try {
+        const fetched = await getSession(sid);
+        if (fetched.project_id) {
+          setSessionsByProject((prev) => {
+            const list = prev[fetched.project_id!] ?? [];
+            if (list.some((s) => s.id === fetched.id)) return prev;
+            return { ...prev, [fetched.project_id!]: [fetched, ...list] };
+          });
+          void refreshProjectSessions(fetched.project_id);
+        } else {
+          setStandaloneSessions((prev) =>
+            prev.some((s) => s.id === fetched.id) ? prev : [fetched, ...prev],
+          );
+          void listStandaloneSessions()
+            .then(setStandaloneSessions)
+            .catch(() => {});
+        }
+        openSession(fetched, "focus");
+      } catch {
+        applyVoiceLiveUiAction(uiAction, ctx);
+      }
+      return;
+    }
+
+    if (uiAction.action === "session_deleted") {
+      const sid =
+        typeof uiAction.sessionId === "string" ? uiAction.sessionId.trim() : "";
+      if (sid) {
+        setStandaloneSessions((prev) => prev.filter((s) => s.id !== sid));
+        setSessionsByProject((prev) => {
+          let changed = false;
+          const next: Record<string, Session[]> = {};
+          for (const [pid, list] of Object.entries(prev)) {
+            const filtered = list.filter((s) => s.id !== sid);
+            if (filtered.length !== list.length) changed = true;
+            next[pid] = filtered;
+          }
+          return changed ? next : prev;
+        });
+      }
+      applyVoiceLiveUiAction(uiAction, ctx);
+      return;
+    }
+
+    applyVoiceLiveUiAction(uiAction, ctx);
+  };
+
   const voiceLiveControllerRef = useRef<VoiceLiveController | null>(null);
   if (!voiceLiveControllerRef.current) {
     voiceLiveControllerRef.current = new VoiceLiveController({
       getAppControlContext: () => appControlContextRef.current,
+      onUiAction: (action) => voiceLiveUiActionRef.current(action),
     });
   }
   const [voiceLiveSnapshot, setVoiceLiveSnapshot] = useState<VoiceLiveSnapshot>(
     () => voiceLiveControllerRef.current!.getSnapshot(),
   );
   const [voiceLiveEnabled, setVoiceLiveEnabled] = useState(false);
+
+  const subscribeVoiceLiveAudioLevel = useCallback(
+    (listener: (level: number) => void) =>
+      voiceLiveControllerRef.current!.subscribeAudioLevel(listener),
+    [],
+  );
 
   useEffect(() => {
     const controller = voiceLiveControllerRef.current!;
@@ -2032,8 +2146,8 @@ function App() {
       ...currentConfig,
       inputMode: nextMode,
     } as const;
-    controller.updateConfig(nextConfig);
     void saveVoiceLiveConfig(nextConfig).catch(() => {});
+    void controller.setInputMode(nextMode).catch(() => {});
   }, [voiceLiveSnapshot.config]);
 
   const handleVoiceLivePushToTalkChange = useCallback((active: boolean) => {
@@ -2996,6 +3110,7 @@ function App() {
       {voiceLiveEnabled && (
         <VoiceLivePill
           snapshot={voiceLiveSnapshot}
+          subscribeAudioLevel={subscribeVoiceLiveAudioLevel}
           onStart={handleStartVoiceLive}
           onStop={handleStopVoiceLive}
           onSleep={handleSleepVoiceLive}

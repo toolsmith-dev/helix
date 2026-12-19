@@ -29,6 +29,7 @@ import { Button } from "./ui/button";
 
 export interface VoiceLivePillProps {
   snapshot: VoiceLiveSnapshot;
+  subscribeAudioLevel?: (listener: (level: number) => void) => () => void;
   onStart: () => void;
   onStop: () => void;
   onSleep: () => void;
@@ -80,6 +81,7 @@ function filterEntries(
 
 export default function VoiceLivePill({
   snapshot,
+  subscribeAudioLevel,
   onStart,
   onStop,
   onSleep,
@@ -93,7 +95,18 @@ export default function VoiceLivePill({
 }: VoiceLivePillProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [filter, setFilter] = useState<DrawerFilter>("all");
+  const [liveAudioLevel, setLiveAudioLevel] = useState<number>(
+    snapshot.audioLevel || 0,
+  );
   const logEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!subscribeAudioLevel) {
+      setLiveAudioLevel(snapshot.audioLevel || 0);
+      return;
+    }
+    return subscribeAudioLevel(setLiveAudioLevel);
+  }, [subscribeAudioLevel, snapshot.audioLevel]);
 
   const visibleEntries = filterEntries(snapshot.transcript, filter);
 
@@ -115,7 +128,7 @@ export default function VoiceLivePill({
   const isActive = isListening || isSpeaking;
   const isPtt = snapshot.inputMode === "push_to_talk";
 
-  const clampedLevel = Math.max(0, Math.min(1, snapshot.audioLevel || 0));
+  const clampedLevel = Math.max(0, Math.min(1, liveAudioLevel || 0));
   const showLiveWave =
     (isListening || isSpeaking) &&
     !snapshot.muted &&
@@ -138,6 +151,9 @@ export default function VoiceLivePill({
               : "Listening";
 
   const toolCount = snapshot.transcript.filter((e) => e.role === "tool").length;
+  const transcriptCount = snapshot.transcript.filter(
+    (e) => e.role === "user" || e.role === "assistant",
+  ).length;
 
   return (
     <div
@@ -247,7 +263,7 @@ export default function VoiceLivePill({
               {(
                 [
                   { id: "all", label: `All (${snapshot.transcript.length})` },
-                  { id: "transcript", label: "Transcript" },
+                  { id: "transcript", label: `Transcript (${transcriptCount})` },
                   { id: "tools", label: `Tools (${toolCount})` },
                 ] as const
               ).map((tab) => (
@@ -336,7 +352,7 @@ export default function VoiceLivePill({
                     </div>
                   )}
                   <div className="whitespace-pre-wrap break-words leading-relaxed">
-                    {entry.text}
+                    {entry.text.trim()}
                   </div>
                 </div>
               ))

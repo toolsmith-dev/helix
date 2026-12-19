@@ -12,6 +12,7 @@ import type {
   PermissionRequestEvent,
   TeamworkRun,
   VoiceLiveConfig,
+  VoiceLiveInputMode,
   VoiceLiveProviderKind,
   VoiceLiveSessionToken,
   VoiceLiveToolResult,
@@ -113,6 +114,8 @@ function truncateText(text: string, maxLen = 180): string {
 export class VoiceLiveController {
   private readonly deps: VoiceLiveControllerDeps;
   private readonly listeners = new Set<(snapshot: VoiceLiveSnapshot) => void>();
+  private readonly audioLevelListeners = new Set<(level: number) => void>();
+  private lastAudioLevelEmitAt = 0;
 
   private state: VoiceLiveState = "idle";
   private config: VoiceLiveConfig = { ...DEFAULT_CONFIG };
@@ -126,6 +129,8 @@ export class VoiceLiveController {
   private micDeviceId: string | undefined = undefined;
 
   private transcript: VoiceLiveTranscriptEntry[] = [];
+  private streamingEntryId: string | null = null;
+  private streamingRole: "user" | "assistant" | null = null;
   private pendingConfirmations: VoiceLivePendingConfirmation[] = [];
   private runningSessionIds = new Set<string>();
   private unlisteners: UnlistenFn[] = [];
@@ -142,6 +147,7 @@ export class VoiceLiveController {
   private seenToolChatterKeys = new Set<string>();
   private seenTeamworkTerminalKeys = new Set<string>();
   private recentUiActions = new Map<string, number>();
+  private recentSessionErrors = new Map<string, number>();
 
   constructor(deps: VoiceLiveControllerDeps = {}) {
     this.deps = deps;
@@ -157,6 +163,33 @@ export class VoiceLiveController {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  subscribeAudioLevel(listener: (level: number) => void): () => void {
+    this.audioLevelListeners.add(listener);
+    listener(this.audioLevel);
+    return () => {
+      this.audioLevelListeners.delete(listener);
+    };
+  }
+
+  private emitAudioLevel(level: number, force = false): void {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(level) ? level : 0));
+    const now = this.now();
+    const changed = Math.abs(clamped - this.audioLevel) >= 0.01;
+    if (!force) {
+      if (!changed && clamped === 0) return;
+      if (now - this.lastAudioLevelEmitAt < 66) return;
+    }
+    this.audioLevel = clamped;
+    this.lastAudioLevelEmitAt = now;
+    for (const listener of this.audioLevelListeners) {
+      try {
+        listener(clamped);
+      } catch {
+        // isolate subscriber errors
+      }
+    }
   }
 
   getSnapshot(): VoiceLiveSnapshot {
@@ -201,15 +234,70 @@ export class VoiceLiveController {
     this.emitSnapshot();
   }
 
+  private finalizeStreamingTranscript(role?: "user" | "assistant"): void {
+    if (!this.streamingEntryId) return;
+    if (role && this.streamingRole !== role) return;
+    this.streamingEntryId = null;
+    this.streamingRole = null;
+  }
+
   private appendTranscript(
     entry: Omit<VoiceLiveTranscriptEntry, "id" | "timestamp">,
   ): void {
+    this.finalizeStreamingTranscript();
     const next: VoiceLiveTranscriptEntry = {
       ...entry,
       id: `vl-${this.now()}-${Math.random().toString(16).slice(2, 8)}`,
       timestamp: this.now(),
     };
     this.transcript = [...this.transcript.slice(-(MAX_TRANSCRIPT_ENTRIES - 1)), next];
+    this.emitSnapshot();
+  }
+
+  private handleProviderTranscript(entry: {
+    role: "user" | "assistant";
+    text: string;
+    isFinal?: boolean;
+  }): void {
+    const raw = entry.text;
+    if (!raw || raw.trim().length === 0) return;
+
+    const isFinal = entry.isFinal === true;
+    const last = this.transcript[this.transcript.length - 1];
+    const canCoalesce =
+      Boolean(this.streamingEntryId) &&
+      this.streamingRole === entry.role &&
+      last?.id === this.streamingEntryId &&
+      last?.role === entry.role;
+
+    if (canCoalesce && last) {
+      const mergedText = isFinal ? raw.trim() : `${last.text}${raw}`;
+      const updated: VoiceLiveTranscriptEntry = {
+        ...last,
+        text: mergedText,
+        timestamp: this.now(),
+      };
+      this.transcript = [...this.transcript.slice(0, -1), updated];
+      if (isFinal) {
+        this.finalizeStreamingTranscript();
+      }
+      this.emitSnapshot();
+      return;
+    }
+
+    this.finalizeStreamingTranscript();
+    const id = `vl-${this.now()}-${Math.random().toString(16).slice(2, 8)}`;
+    const next: VoiceLiveTranscriptEntry = {
+      id,
+      role: entry.role,
+      text: isFinal ? raw.trim() : raw.trimStart(),
+      timestamp: this.now(),
+    };
+    this.transcript = [...this.transcript.slice(-(MAX_TRANSCRIPT_ENTRIES - 1)), next];
+    if (!isFinal) {
+      this.streamingEntryId = id;
+      this.streamingRole = entry.role;
+    }
     this.emitSnapshot();
   }
 
@@ -283,7 +371,7 @@ export class VoiceLiveController {
     this.clearReconnectTimer();
     this.stopIdleWatchdog();
     await this.disconnectProviderOnly();
-    this.audioLevel = 0;
+    this.emitAudioLevel(0, true);
     this.pushToTalkActive = false;
     this.appendTranscript({
       role: "system",
@@ -298,7 +386,7 @@ export class VoiceLiveController {
     this.stopIdleWatchdog();
     await this.disconnectProviderOnly();
     this.teardownHelixEventSubscriptions();
-    this.audioLevel = 0;
+    this.emitAudioLevel(0, true);
     this.pushToTalkActive = false;
     this.resumptionHandle = null;
     this.pendingConfirmations = [];
@@ -311,6 +399,48 @@ export class VoiceLiveController {
     this.muted = muted;
     this.provider?.setMuted(muted);
     this.emitSnapshot();
+  }
+
+  async setInputMode(mode: VoiceLiveInputMode): Promise<void> {
+    if (this.config.inputMode === mode) return;
+    this.config = {
+      ...this.config,
+      inputMode: mode,
+    };
+    this.pushToTalkActive = false;
+    this.emitSnapshot();
+
+    const isActive =
+      this.provider !== null &&
+      (this.state === "listening" || this.state === "speaking");
+    if (!isActive || !this.provider) return;
+
+    if (typeof this.provider.setInputMode === "function") {
+      await this.provider.setInputMode(mode);
+      return;
+    }
+
+    // Providers like Gemini Live configure automaticActivityDetection at setup time,
+    // so reconnect cleanly (preserving session resumption handle) with the new mode.
+    this.setState(
+      "connecting",
+      mode === "push_to_talk"
+        ? "Switching to Push-to-Talk..."
+        : "Switching to hands-free listening...",
+    );
+    try {
+      await this.disconnectProviderOnly();
+      await this.connectProvider(this.resumptionHandle);
+      this.markActivity();
+      this.setState("listening", "Listening");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.lastError = msg;
+      await this.disconnectProviderOnly();
+      this.stopIdleWatchdog();
+      this.setState("error", msg);
+      throw err instanceof Error ? err : new Error(msg);
+    }
   }
 
   setPushToTalkActive(active: boolean): void {
@@ -407,10 +537,16 @@ export class VoiceLiveController {
       ? ctx?.getProjects().find((p) => p.id === selectedProjectId)
       : undefined;
 
+    const projects = (ctx?.getProjects() ?? []).map((p) => ({
+      id: p.id,
+      name: p.name,
+    }));
+
     const systemInstruction = buildVoiceLiveSystemInstruction({
       focusedSessionId,
       focusedSessionTitle: focusedSession?.title ?? null,
       selectedProjectName: selectedProject?.name ?? null,
+      projects,
     });
 
     await provider.connect(
@@ -427,8 +563,7 @@ export class VoiceLiveController {
           this.markActivity();
         },
         onAudioLevel: (level) => {
-          this.audioLevel = level;
-          this.emitSnapshot();
+          this.emitAudioLevel(level);
         },
         onUserSpeechStart: () => {
           this.markActivity();
@@ -438,25 +573,25 @@ export class VoiceLiveController {
         },
         onUserSpeechEnd: () => {
           this.markActivity();
+          this.finalizeStreamingTranscript("user");
         },
         onAssistantSpeechStart: () => {
           this.markActivity();
+          this.finalizeStreamingTranscript("user");
           if (this.state === "listening" || this.state === "connecting") {
             this.setState("speaking", "Speaking");
           }
         },
         onAssistantSpeechEnd: () => {
           this.markActivity();
+          this.finalizeStreamingTranscript("assistant");
           if (this.state === "speaking") {
             this.setState("listening", "Listening");
           }
         },
         onTranscript: (entry) => {
           this.markActivity();
-          this.appendTranscript({
-            role: entry.role,
-            text: entry.text,
-          });
+          this.handleProviderTranscript(entry);
         },
         onToolCall: (call) => {
           void this.handleToolCall(call);
@@ -587,7 +722,7 @@ export class VoiceLiveController {
       this.appendTranscript({
         role: "tool",
         toolName: call.name,
-        text: `Executed ${call.name}`,
+        text: formatToolExecutionSummary(call.name, result.data),
       });
     } else {
       this.appendTranscript({
@@ -697,6 +832,7 @@ export class VoiceLiveController {
     this.seenQuestionIds.clear();
     this.seenToolChatterKeys.clear();
     this.seenTeamworkTerminalKeys.clear();
+    this.recentSessionErrors.clear();
   }
 
   private canInjectProactiveEvent(): boolean {
@@ -734,6 +870,7 @@ export class VoiceLiveController {
 
     // Maintain running session set for idle auto-sleep gating
     if (
+      payload.type === "turnStarted" ||
       payload.type === "delta" ||
       payload.type === "thoughtDelta" ||
       payload.type === "toolCall" ||
@@ -804,11 +941,28 @@ export class VoiceLiveController {
       const errText = truncateText(
         payload.message || payload.error || "Unknown agent error",
       );
+      if (this.isDuplicateSessionError(sid, errText)) return;
       this.injectProactiveEvent(
         `[Helix Event — Session Error] Session ${sid} encountered an error: ${errText}. Briefly inform the user.`,
         { triggerResponse: true },
       );
     }
+  }
+
+  private isDuplicateSessionError(sid: string, errText: string): boolean {
+    const key = `${sid}:${errText}`;
+    const now = this.now();
+    const prev = this.recentSessionErrors.get(key);
+    if (prev !== undefined && now - prev < 2000) {
+      return true;
+    }
+    this.recentSessionErrors.set(key, now);
+    if (this.recentSessionErrors.size > 32) {
+      for (const [k, ts] of this.recentSessionErrors) {
+        if (now - ts >= 5000) this.recentSessionErrors.delete(k);
+      }
+    }
+    return false;
   }
 
   private handleAcpErrorEvent(payload: AcpErrorEventPayload | undefined): void {
@@ -821,6 +975,7 @@ export class VoiceLiveController {
     const errText = truncateText(
       payload.error || payload.message || "Unknown ACP error",
     );
+    if (this.isDuplicateSessionError(sid, errText)) return;
     this.injectProactiveEvent(
       `[Helix Event — Session Error] Session ${sid} reported an error: ${errText}. Briefly inform the user.`,
       { triggerResponse: true },
@@ -909,4 +1064,39 @@ export class VoiceLiveController {
       await provider.disconnect();
     }
   }
+}
+
+function formatToolExecutionSummary(
+  toolName: string,
+  rawData?: unknown,
+): string {
+  if (!rawData || typeof rawData !== "object") return `Executed ${toolName}`;
+  const data = rawData as Record<string, unknown>;
+  if (toolName === "create_session") {
+    const session = data.session as Record<string, unknown> | undefined;
+    const title = typeof session?.title === "string" ? session.title : "";
+    const promptSent = data.promptDispatched === true;
+    if (title) {
+      return promptSent
+        ? `Created "${title}" & sent prompt`
+        : `Created "${title}"`;
+    }
+  }
+  if (toolName === "switch_session") {
+    const title = typeof data.title === "string" ? data.title : "";
+    if (title) return `Switched to "${title}"`;
+  }
+  if (toolName === "send_prompt") {
+    const title = typeof data.title === "string" ? data.title : "";
+    if (title) return `Sent prompt to "${title}"`;
+  }
+  if (toolName === "list_sessions") {
+    const count = typeof data.count === "number" ? data.count : null;
+    if (count !== null) return `Listed ${count} session${count === 1 ? "" : "s"}`;
+  }
+  if (toolName === "list_projects") {
+    const count = typeof data.count === "number" ? data.count : null;
+    if (count !== null) return `Listed ${count} project${count === 1 ? "" : "s"}`;
+  }
+  return `Executed ${toolName}`;
 }

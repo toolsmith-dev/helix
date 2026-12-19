@@ -91,6 +91,15 @@ async fn voice_live_config_defaults_normalization_and_persistence() {
     assert!(default_cfg.proactive_events.errors);
     assert!(!default_cfg.proactive_events.tool_chatter);
 
+    // Legacy 09-2025 preview model auto-upgrades to 12-2025 default on normalize
+    let legacy = VoiceLiveConfig {
+        provider: VoiceLiveProvider::Gemini,
+        model: "gemini-2.5-flash-native-audio-preview-09-2025".to_string(),
+        ..VoiceLiveConfig::default()
+    }
+    .normalized();
+    assert_eq!(legacy.model, DEFAULT_GEMINI_MODEL);
+
     // Save custom config with out-of-range timeout & blank secret name -> should normalize
     let custom = VoiceLiveConfig {
         enabled: true,
@@ -627,4 +636,397 @@ async fn execute_voice_live_tools_workspace_controller_and_guardrails() {
     )
     .await;
     assert!(unknown.is_err());
+}
+
+#[tokio::test]
+async fn voice_live_fuzzy_project_session_agent_resolution_and_filtering() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let sink = RecordingSink::new();
+
+    // Create default agent and second agent
+    let agent1 = service::create_agent_connection(
+        &db,
+        "Antigravity".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "echo" }).to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let _agent2 = service::create_agent_connection(
+        &db,
+        "Claude Code".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "echo" }).to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Create two projects
+    let skyward = service::create_project(
+        &db,
+        "SKYWARD SALVAGE".to_string(),
+        "Game project".to_string(),
+        String::new(),
+        String::new(),
+        Some(agent1.id.clone()),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let health = service::create_project(
+        &db,
+        "Health".to_string(),
+        "Health notes".to_string(),
+        String::new(),
+        String::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Create sessions via voice live using slugged project name & agent name
+    let created_biome = execute_voice_live_tool(
+        Some(sink.clone()),
+        &db,
+        acp_manager.clone(),
+        "create_session".to_string(),
+        json!({
+            "projectId": "skyward_salvage",
+            "title": "New Biome",
+            "agentConnectionId": "Antigravity"
+        }),
+    )
+    .await
+    .expect("create_session by project slug & agent name");
+    assert!(created_biome.ok);
+    let biome_id = created_biome.data.as_ref().unwrap()["session"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        created_biome.data.as_ref().unwrap()["session"]["projectId"],
+        skyward.id
+    );
+    assert_eq!(
+        created_biome.data.as_ref().unwrap()["session"]["projectName"],
+        "SKYWARD SALVAGE"
+    );
+    assert_eq!(
+        created_biome.data.as_ref().unwrap()["session"]["agentConnectionId"],
+        agent1.id
+    );
+
+    // Create session in Health by projectName without agent -> inherits global default agent
+    let created_health = execute_voice_live_tool(
+        Some(sink.clone()),
+        &db,
+        acp_manager.clone(),
+        "create_session".to_string(),
+        json!({
+            "projectName": "health",
+            "title": "Morning Stretch"
+        }),
+    )
+    .await
+    .expect("create_session by projectName");
+    assert_eq!(
+        created_health.data.as_ref().unwrap()["session"]["projectId"],
+        health.id
+    );
+    assert!(
+        created_health.data.as_ref().unwrap()["session"]["agentConnectionId"]
+            .as_str()
+            .is_some(),
+        "expected default agent fallback"
+    );
+
+    // Create standalone session
+    let created_standalone = execute_voice_live_tool(
+        Some(sink.clone()),
+        &db,
+        acp_manager.clone(),
+        "create_session".to_string(),
+        json!({ "title": "Quick Note" }),
+    )
+    .await
+    .unwrap();
+    let standalone_id = created_standalone.data.as_ref().unwrap()["session"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // list_sessions by slugged projectId returns Skyward sessions with projectName
+    let skyward_list = execute_voice_live_tool(
+        Some(sink.clone()),
+        &db,
+        acp_manager.clone(),
+        "list_sessions".to_string(),
+        json!({ "projectId": "skyward_salvage" }),
+    )
+    .await
+    .unwrap();
+    let skyward_sessions = skyward_list.data.as_ref().unwrap()["sessions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(skyward_sessions.len(), 1);
+    assert_eq!(skyward_sessions[0]["id"], biome_id);
+    assert_eq!(skyward_sessions[0]["projectName"], "SKYWARD SALVAGE");
+
+    // list_sessions with query & limit across all projects
+    let queried = execute_voice_live_tool(
+        Some(sink.clone()),
+        &db,
+        acp_manager.clone(),
+        "list_sessions".to_string(),
+        json!({ "query": "stretch", "limit": 5 }),
+    )
+    .await
+    .unwrap();
+    let q_sessions = queried.data.as_ref().unwrap()["sessions"].as_array().unwrap();
+    assert_eq!(q_sessions.len(), 1);
+    assert_eq!(q_sessions[0]["title"], "Morning Stretch");
+    assert_eq!(q_sessions[0]["projectName"], "Health");
+
+    // list_sessions with standalone alias
+    let quick_list = execute_voice_live_tool(
+        Some(sink.clone()),
+        &db,
+        acp_manager.clone(),
+        "list_sessions".to_string(),
+        json!({ "projectName": "standalone" }),
+    )
+    .await
+    .unwrap();
+    let q_standalone = quick_list.data.as_ref().unwrap()["sessions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(q_standalone.len(), 1);
+    assert_eq!(q_standalone[0]["id"], standalone_id);
+
+    // switch_session using composite "project_slug:title_slug"
+    let switched = execute_voice_live_tool(
+        Some(sink.clone()),
+        &db,
+        acp_manager.clone(),
+        "switch_session".to_string(),
+        json!({ "sessionId": "skyward_salvage:new_biome" }),
+    )
+    .await
+    .expect("switch_session by composite slug");
+    assert_eq!(switched.data.as_ref().unwrap()["sessionId"], biome_id);
+    assert_eq!(switched.data.as_ref().unwrap()["projectName"], "SKYWARD SALVAGE");
+
+    // get_session_status prioritizes user/assistant messages over tool JSON
+    service::create_message(&db, biome_id.clone(), "user".to_string(), "Design a desert biome".to_string(), None).await.unwrap();
+    service::create_message(&db, biome_id.clone(), "assistant".to_string(), "Here is the desert biome plan.".to_string(), None).await.unwrap();
+    for i in 0..8 {
+        service::create_message(
+            &db,
+            biome_id.clone(),
+            "tool".to_string(),
+            format!("{{\"tool\":\"read_file\",\"i\":{}}}", i),
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    let status = execute_voice_live_tool(
+        Some(sink.clone()),
+        &db,
+        acp_manager.clone(),
+        "get_session_status".to_string(),
+        json!({ "sessionId": "skyward_salvage:new_biome" }),
+    )
+    .await
+    .unwrap();
+    let recent = status.data.as_ref().unwrap()["recentMessages"]
+        .as_array()
+        .unwrap();
+    assert_eq!(recent.len(), 2);
+    assert_eq!(recent[0]["role"], "user");
+    assert_eq!(recent[1]["role"], "assistant");
+    assert_eq!(status.data.as_ref().unwrap()["toolMessageCount"], 8);
+
+    // navigate_ui resolves project name to UUID
+    let nav = execute_voice_live_tool(
+        Some(sink.clone()),
+        &db,
+        acp_manager.clone(),
+        "navigate_ui".to_string(),
+        json!({ "target": "project", "projectId": "SKYWARD SALVAGE" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(nav.ui_action.as_ref().unwrap()["projectId"], skyward.id);
+
+    // delete_session by title enforces confirmation guardrail and resolves cleanly
+    let del_unconfirmed = execute_voice_live_tool(
+        Some(sink.clone()),
+        &db,
+        acp_manager.clone(),
+        "delete_session".to_string(),
+        json!({ "sessionId": "Morning Stretch" }),
+    )
+    .await
+    .unwrap();
+    assert!(del_unconfirmed.confirmation_required);
+
+    let del_confirmed = execute_voice_live_tool(
+        Some(sink.clone()),
+        &db,
+        acp_manager.clone(),
+        "delete_session".to_string(),
+        json!({ "sessionId": "Morning Stretch", "confirmed": true }),
+    )
+    .await
+    .unwrap();
+    assert!(del_confirmed.ok);
+    assert_eq!(del_confirmed.data.as_ref().unwrap()["deleted"], true);
+
+    // Nonexistent project returns friendly error (never raw SQLx error)
+    let missing_proj = execute_voice_live_tool(
+        Some(sink),
+        &db,
+        acp_manager,
+        "list_sessions".to_string(),
+        json!({ "projectId": "nonexistent_proj" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(missing_proj.contains("Available projects"));
+    assert!(!missing_proj.contains("no rows returned"));
+}
+
+#[tokio::test]
+async fn voice_live_send_prompt_auto_titles_and_emits_turn_started_and_error_events() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let sink = RecordingSink::new();
+
+    // Create default "New Voice Chat" session (no agent configured -> send_prompt will fail asynchronously)
+    let created = execute_voice_live_tool(
+        Some(sink.clone()),
+        &db,
+        acp_manager.clone(),
+        "create_session".to_string(),
+        json!({}),
+    )
+    .await
+    .unwrap();
+    let session_id = created.data.as_ref().unwrap()["session"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        created.data.as_ref().unwrap()["session"]["title"],
+        "New Voice Chat"
+    );
+    let _ = sink.take_events();
+
+    let sent = execute_voice_live_tool(
+        Some(sink.clone()),
+        &db,
+        acp_manager.clone(),
+        "send_prompt".to_string(),
+        json!({
+            "sessionId": session_id,
+            "content": "Summarize the latest Rust release notes"
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(sent.ok);
+    assert_eq!(
+        sent.data.as_ref().unwrap()["title"],
+        "Summarize the latest Rust release notes"
+    );
+    assert!(sent.ui_action.as_ref().unwrap()["messageId"].is_string());
+
+    // Give spawned task a moment to emit error events since no agent is configured
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let events = sink.take_events();
+    assert!(
+        events.iter().any(|(name, payload)| {
+            name == "prompt-update"
+                && payload["session_id"] == session_id
+                && payload["type"] == "turnStarted"
+        }),
+        "expected prompt-update turnStarted event, got: {:?}",
+        events
+    );
+    assert!(
+        events.iter().any(|(name, payload)| {
+            name == "prompt-update"
+                && payload["session_id"] == session_id
+                && payload["type"] == "error"
+        }),
+        "expected prompt-update error event when send_prompt fails, got: {:?}",
+        events
+    );
+    assert!(
+        events.iter().any(|(name, payload)| {
+            name == "acp-error" && payload["sessionId"] == session_id
+        }),
+        "expected acp-error event when send_prompt fails, got: {:?}",
+        events
+    );
+}
+
+#[tokio::test]
+async fn voice_live_create_session_with_initial_prompt_atomically_creates_titles_and_dispatches() {
+    let db = init_memory_db().await.expect("init db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let sink = RecordingSink::new();
+
+    let created = execute_voice_live_tool(
+        Some(sink.clone()),
+        &db,
+        acp_manager.clone(),
+        "create_session".to_string(),
+        json!({
+            "prompt": "What is the best way to structure state in React?"
+        }),
+    )
+    .await
+    .expect("create_session with prompt");
+
+    assert!(created.ok);
+    let data = created.data.as_ref().unwrap();
+    let session_id = data["session"]["id"].as_str().unwrap().to_string();
+    assert_eq!(data["promptDispatched"], true);
+    assert!(data["messageId"].is_string());
+    assert_eq!(
+        data["session"]["title"],
+        "What is the best way to structure state in..."
+    );
+    assert_eq!(created.ui_action.as_ref().unwrap()["action"], "switch_session");
+    assert_eq!(created.ui_action.as_ref().unwrap()["sessionId"], session_id);
+    assert!(created.ui_action.as_ref().unwrap()["messageId"].is_string());
+
+    let msgs = service::list_messages_for_session(&db, session_id.clone())
+        .await
+        .unwrap();
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].role, "user");
+    assert_eq!(
+        msgs[0].content,
+        "What is the best way to structure state in React?"
+    );
+
+    let events = sink.take_events();
+    assert!(
+        events.iter().any(|(name, payload)| {
+            name == "prompt-update"
+                && payload["session_id"] == session_id
+                && payload["type"] == "turnStarted"
+        }),
+        "expected turnStarted event on atomic create_session + prompt, got: {:?}",
+        events
+    );
 }

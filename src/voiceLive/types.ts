@@ -90,6 +90,7 @@ export interface RealtimeVoiceProvider {
   ): Promise<void>;
   disconnect(): Promise<void>;
   setMuted(muted: boolean): void;
+  setInputMode?(mode: VoiceLiveInputMode): void | Promise<void>;
   setPushToTalkActive(active: boolean): void;
   sendToolResponse(callId: string, toolName: string, result: unknown): void;
   sendTextContext(

@@ -447,6 +447,7 @@ interface PromptUpdatePayload {
     | "plan"
     | "usage"
     | "compactionUpdate"
+    | "turnStarted"
     | "stop"
     | "error";
   delta?: string;
@@ -1555,6 +1556,7 @@ export default function SessionView({
     }
 
     let unlistenPrompt: UnlistenFn | undefined;
+    let unlistenAcpError: UnlistenFn | undefined;
     let unlistenPerm: UnlistenFn | undefined;
     let unlistenLog: UnlistenFn | undefined;
     let unlistenConsole: UnlistenFn | undefined;
@@ -1605,6 +1607,11 @@ export default function SessionView({
 
     listen<PromptUpdatePayload>("prompt-update", (event) => {
       if (event.payload.session_id !== session.id) return;
+      if (event.payload.type === "turnStarted") {
+        syncRemoteTurnStart();
+        setLiveActivityPhase("working");
+        return;
+      }
       if (event.payload.type === "delta" && event.payload.delta) {
         syncRemoteTurnStart();
         setIsLoading(true);
@@ -1888,6 +1895,26 @@ export default function SessionView({
       }
     });
 
+    listen<{ sessionId?: string; session_id?: string; error?: string; message?: string }>(
+      "acp-error",
+      (event) => {
+        const sid = event.payload?.sessionId ?? event.payload?.session_id;
+        if (sid !== session.id) return;
+        setError(event.payload?.error ?? event.payload?.message ?? "Agent error");
+        isLoadingRef.current = false;
+        setIsLoading(false);
+        if (!isLocalSendInFlightRef.current) {
+          void loadMessages();
+        }
+      },
+    ).then((fn) => {
+      if (!active) {
+        fn();
+      } else {
+        unlistenAcpError = fn;
+      }
+    });
+
     listen<PermissionRequestEvent>("acp-permission-request", (event) => {
       if (
         event.payload.sessionId !== session.id &&
@@ -2115,6 +2142,7 @@ export default function SessionView({
         }
       }
       if (unlistenPrompt) unlistenPrompt();
+      if (unlistenAcpError) unlistenAcpError();
       if (unlistenPerm) unlistenPerm();
       if (unlistenLog) unlistenLog();
       if (unlistenConsole) unlistenConsole();

@@ -342,6 +342,32 @@ export class OpenAIRealtimeProvider implements RealtimeVoiceProvider {
     this.applyTrackEnabledState();
   }
 
+  setInputMode(mode: "continuous" | "push_to_talk"): void {
+    if (this.inputMode === mode) return;
+    this.inputMode = mode;
+    this.pushToTalkActive = false;
+    this.applyTrackEnabledState();
+    const turnDetection =
+      mode === "push_to_talk"
+        ? null
+        : {
+            type: "server_vad",
+            create_response: true,
+            interrupt_response: true,
+          };
+    this.sendEvent({
+      type: "session.update",
+      session: {
+        type: "realtime",
+        audio: {
+          input: {
+            turn_detection: turnDetection,
+          },
+        },
+      },
+    });
+  }
+
   setPushToTalkActive(active: boolean): void {
     const prev = this.pushToTalkActive;
     this.pushToTalkActive = active;

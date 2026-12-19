@@ -111,6 +111,7 @@ export default function SessionTabBar({
     top: number;
     width: number;
     height: number;
+    hasButtons?: boolean;
   } | null>(null);
 
   const updateScrollState = useCallback(() => {
@@ -291,6 +292,18 @@ export default function SessionTabBar({
       const pending = pendingDragRef.current;
       let activeFromIdx = draggedIdx;
 
+      // Guard against missed pointerup events (e.g. window blur or focus stealing):
+      // if pointerdown observed the primary button pressed and it is no longer held,
+      // immediately end any pending/active drag.
+      if (
+        (pending || activeFromIdx !== null) &&
+        pending?.hasButtons &&
+        (e.buttons & 1) === 0
+      ) {
+        handlePointerEnd();
+        return;
+      }
+
       if (pending && activeFromIdx === null) {
         const dx = e.clientX - pending.startX;
         const dy = e.clientY - pending.startY;
@@ -370,13 +383,29 @@ export default function SessionTabBar({
       }
     };
 
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && (pendingDragRef.current || draggedIdx !== null)) {
+        pendingDragRef.current = null;
+        dragOverIdxRef.current = null;
+        setDraggedIdx(null);
+        setDragOverIdx(null);
+        setDragGhost(null);
+      }
+    };
+
     window.addEventListener("pointermove", handlePointerMove);
     window.addEventListener("pointerup", handlePointerEnd);
+    window.addEventListener("mouseup", handlePointerEnd);
     window.addEventListener("pointercancel", handlePointerEnd);
+    window.addEventListener("blur", handlePointerEnd);
+    window.addEventListener("keydown", handleKeyDown);
     return () => {
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerEnd);
+      window.removeEventListener("mouseup", handlePointerEnd);
       window.removeEventListener("pointercancel", handlePointerEnd);
+      window.removeEventListener("blur", handlePointerEnd);
+      window.removeEventListener("keydown", handleKeyDown);
     };
   }, [draggedIdx, onReorderSessions]);
 
@@ -585,6 +614,7 @@ export default function SessionTabBar({
                     top: rect.top,
                     width: rect.width,
                     height: rect.height,
+                    hasButtons: (e.buttons & 1) !== 0,
                   };
                 }}
                 onMouseDown={(e) => {

@@ -120,6 +120,7 @@ export interface PcmAudioStreamerOptions {
   targetSampleRate?: number;
   speechThreshold?: number;
   speechHangoverMs?: number;
+  resumeTimeoutMs?: number;
 }
 
 /**
@@ -163,7 +164,27 @@ export class PcmAudioStreamer {
     const ctx = new AudioCtx();
     this.audioContext = ctx;
     if (ctx.state === "suspended") {
-      await ctx.resume();
+      const resumeTimeoutMs = options.resumeTimeoutMs ?? 3000;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        await Promise.race([
+          ctx.resume(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              reject(
+                new Error(
+                  "Audio context remained suspended. Click anywhere in the app and try starting Live Voice again.",
+                ),
+              );
+            }, resumeTimeoutMs);
+          }),
+        ]);
+      } catch (err) {
+        this.stop();
+        throw err instanceof Error ? err : new Error(String(err));
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
     }
 
     const source = ctx.createMediaStreamSource(stream);
@@ -173,10 +194,17 @@ export class PcmAudioStreamer {
     this.sinkGain = silentGain;
     silentGain.connect(ctx.destination);
 
+    let lastReportedLevel = -1;
+    const reportLevel = (lvl: number) => {
+      if (lvl === 0 && lastReportedLevel === 0) return;
+      lastReportedLevel = lvl;
+      callbacks.onLevel?.(lvl);
+    };
+
     const handleFrame = (frame: Float32Array) => {
       if (this.stopped) return;
       if (this.muted || this.gatedClosed) {
-        callbacks.onLevel?.(0);
+        reportLevel(0);
         if (this.speaking) {
           this.speaking = false;
           callbacks.onSpeechEnd?.();
@@ -185,7 +213,7 @@ export class PcmAudioStreamer {
       }
 
       const level = computeRmsLevel(frame);
-      callbacks.onLevel?.(level);
+      reportLevel(level);
 
       const now = Date.now();
       if (level >= speechThreshold) {

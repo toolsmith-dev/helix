@@ -22,13 +22,28 @@ export const VOICE_LIVE_TOOL_DECLARATIONS: VoiceLiveToolDeclaration[] = [
   {
     name: "list_sessions",
     description:
-      "List chat sessions across Helix or for a specific project, including whether each session is currently running or awaiting permission.",
+      "List or search chat sessions across Helix or within a specific project (by projectId or projectName), including projectName, running status, and pending permissions.",
     parameters: {
       type: "object",
       properties: {
         projectId: {
           type: "string",
-          description: "Optional project ID to filter sessions.",
+          description: "Optional project ID or project name to filter sessions.",
+        },
+        projectName: {
+          type: "string",
+          description:
+            "Optional project name (case-insensitive) to filter sessions, or 'standalone' for Quick Chats.",
+        },
+        query: {
+          type: "string",
+          description:
+            "Optional search text to filter sessions by title or project name.",
+        },
+        limit: {
+          type: "integer",
+          description:
+            "Optional max number of sessions to return (default 25, max 100).",
         },
       },
     },
@@ -36,13 +51,18 @@ export const VOICE_LIVE_TOOL_DECLARATIONS: VoiceLiveToolDeclaration[] = [
   {
     name: "get_session_status",
     description:
-      "Get detailed live status, pending permission requests, streaming preview, and recent messages for a session.",
+      "Get detailed live status, pending permission requests, streaming preview, and recent user/assistant messages for a session.",
     parameters: {
       type: "object",
       properties: {
         sessionId: {
           type: "string",
-          description: "ID of the session to inspect.",
+          description: "Session ID (preferred) or session title to inspect.",
+        },
+        projectName: {
+          type: "string",
+          description:
+            "Optional project name to disambiguate when looking up by title.",
         },
       },
       required: ["sessionId"],
@@ -51,23 +71,34 @@ export const VOICE_LIVE_TOOL_DECLARATIONS: VoiceLiveToolDeclaration[] = [
   {
     name: "create_session",
     description:
-      "Create a new chat session (optionally inside a project) and focus it in the UI.",
+      "Create a new chat session (optionally inside a project), focus it in the UI, and optionally send an initial prompt in one atomic step. Automatically assigns the project or workspace default agent if omitted.",
     parameters: {
       type: "object",
       properties: {
         projectId: {
           type: "string",
-          description: "Optional project ID to create the session under.",
+          description:
+            "Optional project ID (or project name) to create the session under.",
+        },
+        projectName: {
+          type: "string",
+          description: "Optional project name to create the session under.",
         },
         title: {
           type: "string",
-          description: "Short title for the new session.",
+          description: "Short descriptive title for the new session.",
+        },
+        prompt: {
+          type: "string",
+          description:
+            "Optional initial prompt to send immediately to the new session's agent (creates the chat, opens it in the UI, and sends the prompt in one call).",
         },
         agentConnectionId: {
           type: "string",
-          description: "Optional agent connection ID to assign to the session.",
+          description: "Optional agent connection ID or agent name.",
         },
       },
+      required: ["title"],
     },
   },
   {
@@ -78,7 +109,12 @@ export const VOICE_LIVE_TOOL_DECLARATIONS: VoiceLiveToolDeclaration[] = [
       properties: {
         sessionId: {
           type: "string",
-          description: "ID of the session to switch to.",
+          description: "Session ID (preferred) or session title to switch to.",
+        },
+        projectName: {
+          type: "string",
+          description:
+            "Optional project name to disambiguate when looking up by title.",
         },
       },
       required: ["sessionId"],
@@ -87,13 +123,18 @@ export const VOICE_LIVE_TOOL_DECLARATIONS: VoiceLiveToolDeclaration[] = [
   {
     name: "delete_session",
     description:
-      "Delete a session permanently. Requires explicit user confirmation (confirmed: true).",
+      "Delete a session permanently. Requires explicit user confirmation (call with confirmed: false first so the confirmation card appears, then confirmed: true after the user confirms).",
     parameters: {
       type: "object",
       properties: {
         sessionId: {
           type: "string",
-          description: "ID of the session to delete.",
+          description: "Session ID (preferred) or session title to delete.",
+        },
+        projectName: {
+          type: "string",
+          description:
+            "Optional project name to disambiguate when looking up by title.",
         },
         confirmed: {
           type: "boolean",
@@ -107,13 +148,18 @@ export const VOICE_LIVE_TOOL_DECLARATIONS: VoiceLiveToolDeclaration[] = [
   {
     name: "send_prompt",
     description:
-      "Send a prompt message to a session's coding agent asynchronously.",
+      "Send a prompt message to a session's coding agent asynchronously and focus the session.",
     parameters: {
       type: "object",
       properties: {
         sessionId: {
           type: "string",
-          description: "ID of the target session.",
+          description: "Target session ID (preferred) or session title.",
+        },
+        projectName: {
+          type: "string",
+          description:
+            "Optional project name to disambiguate when looking up by title.",
         },
         content: {
           type: "string",
@@ -132,7 +178,12 @@ export const VOICE_LIVE_TOOL_DECLARATIONS: VoiceLiveToolDeclaration[] = [
       properties: {
         sessionId: {
           type: "string",
-          description: "ID of the running session to cancel.",
+          description: "Session ID (preferred) or session title to cancel.",
+        },
+        projectName: {
+          type: "string",
+          description:
+            "Optional project name to disambiguate when looking up by title.",
         },
         confirmed: {
           type: "boolean",
@@ -187,7 +238,13 @@ export const VOICE_LIVE_TOOL_DECLARATIONS: VoiceLiveToolDeclaration[] = [
       properties: {
         sessionId: {
           type: "string",
-          description: "ID of the session waiting for an answer.",
+          description:
+            "Session ID (preferred) or session title waiting for an answer.",
+        },
+        projectName: {
+          type: "string",
+          description:
+            "Optional project name to disambiguate when looking up by title.",
         },
         answer: {
           type: "string",
@@ -215,7 +272,12 @@ export const VOICE_LIVE_TOOL_DECLARATIONS: VoiceLiveToolDeclaration[] = [
         },
         projectId: {
           type: "string",
-          description: "Optional project ID when selecting a project.",
+          description:
+            "Optional project ID or project name when selecting a project.",
+        },
+        projectName: {
+          type: "string",
+          description: "Optional project name when selecting a project.",
         },
         settingsTab: {
           type: "string",
@@ -237,6 +299,7 @@ export function buildVoiceLiveSystemInstruction(options?: {
   focusedSessionId?: string | null;
   focusedSessionTitle?: string | null;
   selectedProjectName?: string | null;
+  projects?: Array<{ id: string; name: string }>;
 }): string {
   const contextLines: string[] = [];
   if (options?.selectedProjectName) {
@@ -248,6 +311,13 @@ export function buildVoiceLiveSystemInstruction(options?: {
       : "";
     contextLines.push(`Focused session: ${options.focusedSessionId}${titlePart}`);
   }
+  if (options?.projects && options.projects.length > 0) {
+    const summary = options.projects
+      .slice(0, 25)
+      .map((p) => `${p.name} (${p.id})`)
+      .join(", ");
+    contextLines.push(`Available projects: ${summary}`);
+  }
 
   const contextSection =
     contextLines.length > 0
@@ -255,8 +325,24 @@ export function buildVoiceLiveSystemInstruction(options?: {
       : "";
 
   return [
-    "You are Helix Live Voice, a fast, natural, hands-free voice controller for the Helix AI coding workspace.",
+    "You are Helix Live Voice, a fast, natural, hands-free voice controller and prompt router for the Helix AI workspace.",
     "Speak concisely and conversationally (1-3 short sentences unless the user asks for detail). Avoid reading raw IDs, stack traces, or long code blocks aloud.",
+    "",
+    "CRITICAL RULE — ALWAYS CALL TOOLS, NEVER FAKE ACTIONS:",
+    "- Speaking about an action does NOTHING in Helix. ONLY tool calls actually create chats, send prompts, switch sessions, or navigate the UI.",
+    "- NEVER say 'I created a new session', 'I sent your prompt', 'I switched to that chat', or 'Done' unless you ACTUALLY invoked the corresponding tool in this turn and received ok: true back in its tool response.",
+    "- If the user asks to open/start a new chat and send a message/prompt, IMMEDIATELY call create_session with the prompt parameter set to their request (and optional title / projectName) — do NOT answer with speech first before calling the tool!",
+    "",
+    "How Helix Works (IMPORTANT):",
+    "- Helix runs autonomous AI agents that HAVE full tools — including web browsing, web search, shell commands, file editing, and MCP integrations.",
+    "- You are the voice controller: you do NOT need to browse the web, read files, or run commands yourself. Your job is to delegate the user's requests to a Helix agent session using your tools.",
+    "- NEVER refuse a request because you cannot browse the internet or because it is not strictly a coding question (e.g., searching news websites, checking BBC, browsing a URL, researching a topic, or writing code). Always fulfill it by calling create_session (with prompt) or send_prompt.",
+    "- When the user asks to start a new chat and send a prompt, prefer calling create_session with both title and prompt in a single tool call (or call create_session followed by send_prompt with the returned sessionId).",
+    "",
+    "Finding & Switching Projects & Chats (IMPORTANT):",
+    "- NEVER invent or fabricate slugified IDs like 'project_name:chat_name'.",
+    "- When the user asks about chats in a project or wants to find/switch to a chat, call list_sessions with projectName (and/or query) — or call list_projects first if unsure of the project name — and use the real returned sessionId.",
+    "- Remember: get_session_status and list_sessions ONLY read data — they do NOT change what is shown on screen. Whenever the user asks to switch to, go back to, or open a chat or project, you MUST also call switch_session (for a chat) or navigate_ui with target='project' (for a project).",
     "",
     "Capabilities & Tools:",
     "- You can inspect projects and sessions (list_projects, list_sessions, get_session_status).",
@@ -267,10 +353,11 @@ export function buildVoiceLiveSystemInstruction(options?: {
     "Safety & Tiered Confirmation Guardrails:",
     "- Low-risk actions (listing, checking status, creating/switching sessions, navigating UI, sending prompts, answering questions) can be executed immediately.",
     "- High-risk actions (delete_session, cancel_session, respond_permission) ALWAYS require explicit verbal confirmation from the user first.",
-    "- Never pass confirmed: true unless the user has explicitly confirmed that exact action in speech. If a tool returns confirmationRequired: true, state the action summary clearly and ask the user to confirm before retrying with confirmed: true.",
+    "- When the user asks to perform a high-risk action, call the tool with confirmed: false first so Helix displays a confirmation card, state the action summary clearly, and wait for the user to confirm before retrying with confirmed: true.",
+    "- Never pass confirmed: true unless the user has explicitly confirmed that exact action in speech.",
     "",
     "Proactive Workspace Events:",
-    "- You may receive [Helix Event] system updates while agents work in the background.",
+    "- You may receive [Helix Event] system updates while agents work in the background. NEVER say '[Helix Event]' or read the bracketed header aloud — speak naturally as a helpful assistant.",
     "- For permission requests or agent questions: alert the user promptly and concisely.",
     "- For session completions or errors: give a brief, helpful one-sentence update.",
   ].join("\n") + contextSection;

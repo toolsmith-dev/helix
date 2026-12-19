@@ -45,8 +45,31 @@ export function buildGeminiLiveWsUrl(endpointUrl: string, token: string): string
 
 function normalizeGeminiModelName(model: string): string {
   const trimmed = model.trim();
-  if (!trimmed) return "models/gemini-2.5-flash-native-audio-preview-09-2025";
+  if (!trimmed) return "models/gemini-2.5-flash-native-audio-preview-12-2025";
   return trimmed.startsWith("models/") ? trimmed : `models/${trimmed}`;
+}
+
+function normalizeGeminiSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (key === "type" && typeof value === "string") {
+      out[key] = value.toUpperCase();
+    } else if (key === "properties" && value && typeof value === "object" && !Array.isArray(value)) {
+      const props: Record<string, unknown> = {};
+      for (const [propName, propSchema] of Object.entries(value as Record<string, unknown>)) {
+        props[propName] =
+          propSchema && typeof propSchema === "object" && !Array.isArray(propSchema)
+            ? normalizeGeminiSchema(propSchema as Record<string, unknown>)
+            : propSchema;
+      }
+      out[key] = props;
+    } else if (key === "items" && value && typeof value === "object" && !Array.isArray(value)) {
+      out[key] = normalizeGeminiSchema(value as Record<string, unknown>);
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
 }
 
 function formatGeminiFunctionDeclarations(
@@ -55,7 +78,7 @@ function formatGeminiFunctionDeclarations(
   return tools.map((t) => ({
     name: t.name,
     description: t.description,
-    parameters: t.parameters,
+    parameters: normalizeGeminiSchema(t.parameters),
   }));
 }
 
@@ -188,6 +211,16 @@ export class GeminiLiveProvider implements RealtimeVoiceProvider {
         if (options.inputMode === "push_to_talk") {
           setupPayload.realtimeInputConfig = {
             automaticActivityDetection: { disabled: true },
+          };
+        } else {
+          setupPayload.realtimeInputConfig = {
+            automaticActivityDetection: {
+              disabled: false,
+              startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+              endOfSpeechSensitivity: "END_SENSITIVITY_LOW",
+              prefixPaddingMs: 200,
+              silenceDurationMs: 1200,
+            },
           };
         }
 
@@ -364,19 +397,19 @@ export class GeminiLiveProvider implements RealtimeVoiceProvider {
       }
     }
 
-    if (serverContent.inputTranscription?.text?.trim()) {
+    if (typeof serverContent.inputTranscription?.text === "string" && serverContent.inputTranscription.text.length > 0) {
       this.callbacks.onTranscript?.({
         role: "user",
-        text: serverContent.inputTranscription.text.trim(),
-        isFinal: true,
+        text: serverContent.inputTranscription.text,
+        isFinal: false,
       });
     }
 
-    if (serverContent.outputTranscription?.text?.trim()) {
+    if (typeof serverContent.outputTranscription?.text === "string" && serverContent.outputTranscription.text.length > 0) {
       this.callbacks.onTranscript?.({
         role: "assistant",
-        text: serverContent.outputTranscription.text.trim(),
-        isFinal: true,
+        text: serverContent.outputTranscription.text,
+        isFinal: false,
       });
     }
 

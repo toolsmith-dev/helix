@@ -219,7 +219,7 @@ describe("VoiceLivePill", () => {
     expect(screen.queryByText("List my projects")).not.toBeInTheDocument();
 
     // Filter to Transcript only
-    await user.click(screen.getByRole("tab", { name: "Transcript" }));
+    await user.click(screen.getByRole("tab", { name: /^Transcript/i }));
     expect(screen.getByText("List my projects")).toBeInTheDocument();
     expect(screen.getByText("You have 2 projects.")).toBeInTheDocument();
     expect(
