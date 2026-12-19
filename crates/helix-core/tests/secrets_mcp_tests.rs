@@ -62,12 +62,12 @@ impl EventSink for RecordingSink {
 }
 
 async fn post_mcp(
-    port: u16,
+    srv: &SecretsMcpServer,
     project_id: Option<&str>,
     session_id: Option<&str>,
     body: Value,
 ) -> Value {
-    let mut stream = TcpStream::connect(("127.0.0.1", port))
+    let mut stream = TcpStream::connect(("127.0.0.1", srv.port))
         .await
         .expect("connect mcp");
     let body_str = body.to_string();
@@ -84,9 +84,10 @@ async fn post_mcp(
         format!("/mcp?{}", params.join("&"))
     };
     let req = format!(
-        "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         target,
-        port,
+        srv.port,
+        srv.bearer_token(),
         body_str.len(),
         body_str
     );
@@ -278,7 +279,7 @@ async fn mcp_initialize_ping_and_tools_list() {
         .expect("start mcp");
 
     let init = post_mcp(
-        srv.port,
+        &srv,
         None,
         None,
         json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
@@ -287,7 +288,7 @@ async fn mcp_initialize_ping_and_tools_list() {
     assert_eq!(init["result"]["serverInfo"]["name"], "helix-secrets");
 
     let ping = post_mcp(
-        srv.port,
+        &srv,
         None,
         None,
         json!({ "jsonrpc": "2.0", "id": 2, "method": "ping", "params": {} }),
@@ -296,7 +297,7 @@ async fn mcp_initialize_ping_and_tools_list() {
     assert_eq!(ping["result"], json!({}));
 
     let listed = post_mcp(
-        srv.port,
+        &srv,
         None,
         None,
         json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {} }),
@@ -325,7 +326,7 @@ async fn secrets_list_returns_metadata_only_and_enforces_policy() {
 
     // Disabled by default
     let denied = post_mcp(
-        srv.port,
+        &srv,
         None,
         Some("sess-1"),
         json!({
@@ -348,7 +349,7 @@ async fn secrets_list_returns_metadata_only_and_enforces_policy() {
         .unwrap();
 
     let ok = post_mcp(
-        srv.port,
+        &srv,
         None,
         Some("sess-1"),
         json!({
@@ -373,7 +374,7 @@ async fn secrets_list_returns_metadata_only_and_enforces_policy() {
         .await
         .unwrap();
     let denied_again = post_mcp(
-        srv.port,
+        &srv,
         None,
         Some("sess-1"),
         json!({
@@ -400,7 +401,7 @@ async fn secrets_get_disabled_and_unknown_secret() {
         .expect("start mcp");
 
     let disabled = post_mcp(
-        srv.port,
+        &srv,
         None,
         Some("sess-1"),
         json!({
@@ -422,7 +423,7 @@ async fn secrets_get_disabled_and_unknown_secret() {
         .unwrap();
 
     let not_found = post_mcp(
-        srv.port,
+        &srv,
         None,
         Some("sess-1"),
         json!({
@@ -529,7 +530,7 @@ async fn secrets_get_ignores_allow_all_wildcards_emits_teamwork_metadata_and_nev
         .expect("start mcp");
 
     let resp = post_mcp(
-        srv.port,
+        &srv,
         Some(&proj.id),
         Some(&sess.id),
         json!({
@@ -688,7 +689,7 @@ async fn secrets_get_scopes_once_session_project_global() {
     // 1. "once" -> prompts every time
     *next_scope.lock().unwrap() = "once".to_string();
     let r1 = post_mcp(
-        srv.port,
+        &srv,
         Some(&proj1.id),
         Some(&sess1.id),
         json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "secrets_get", "arguments": { "name": "ONCE_KEY" } } }),
@@ -696,7 +697,7 @@ async fn secrets_get_scopes_once_session_project_global() {
     .await;
     assert_eq!(parse_tool_text(&r1)["value"], "val-once");
     let r2 = post_mcp(
-        srv.port,
+        &srv,
         Some(&proj1.id),
         Some(&sess1.id),
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "secrets_get", "arguments": { "name": "ONCE_KEY" } } }),
@@ -708,7 +709,7 @@ async fn secrets_get_scopes_once_session_project_global() {
     // 2. "session_tool" -> second call in same session auto-approved; different secret still prompts
     *next_scope.lock().unwrap() = "session_tool".to_string();
     let _ = post_mcp(
-        srv.port,
+        &srv,
         Some(&proj1.id),
         Some(&sess1.id),
         json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "secrets_get", "arguments": { "name": "SESS_KEY" } } }),
@@ -718,7 +719,7 @@ async fn secrets_get_scopes_once_session_project_global() {
 
     // Same session, case-insensitive -> no prompt
     let r_sess_cached = post_mcp(
-        srv.port,
+        &srv,
         Some(&proj1.id),
         Some(&sess1.id),
         json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "secrets_get", "arguments": { "name": "sess_key" } } }),
@@ -729,7 +730,7 @@ async fn secrets_get_scopes_once_session_project_global() {
 
     // Different secret in same session -> still prompts
     let _ = post_mcp(
-        srv.port,
+        &srv,
         Some(&proj1.id),
         Some(&sess1.id),
         json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "secrets_get", "arguments": { "name": "OTHER_KEY" } } }),
@@ -740,7 +741,7 @@ async fn secrets_get_scopes_once_session_project_global() {
     // 3. "project_tool" -> persists rule; different session in same project auto-approved; different project prompts
     *next_scope.lock().unwrap() = "project_tool".to_string();
     let _ = post_mcp(
-        srv.port,
+        &srv,
         Some(&proj1.id),
         Some(&sess1.id),
         json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "secrets_get", "arguments": { "name": "PROJ_KEY" } } }),
@@ -750,7 +751,7 @@ async fn secrets_get_scopes_once_session_project_global() {
 
     // Same project, different session -> no prompt
     let r_proj_cached = post_mcp(
-        srv.port,
+        &srv,
         Some(&proj1.id),
         Some(&sess2.id),
         json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "secrets_get", "arguments": { "name": "PROJ_KEY" } } }),
@@ -762,7 +763,7 @@ async fn secrets_get_scopes_once_session_project_global() {
     // Different project -> prompts
     *next_scope.lock().unwrap() = "once".to_string();
     let _ = post_mcp(
-        srv.port,
+        &srv,
         Some(&proj2.id),
         Some(&sess_p2.id),
         json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "secrets_get", "arguments": { "name": "PROJ_KEY" } } }),
@@ -773,7 +774,7 @@ async fn secrets_get_scopes_once_session_project_global() {
     // 4. "global_tool" -> persists global rule; any project/session auto-approved
     *next_scope.lock().unwrap() = "global_tool".to_string();
     let _ = post_mcp(
-        srv.port,
+        &srv,
         Some(&proj1.id),
         Some(&sess1.id),
         json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "secrets_get", "arguments": { "name": "GLOBAL_KEY" } } }),
@@ -782,7 +783,7 @@ async fn secrets_get_scopes_once_session_project_global() {
     assert_eq!(*prompt_count.lock().unwrap(), 7);
 
     let r_global_cached = post_mcp(
-        srv.port,
+        &srv,
         Some(&proj2.id),
         Some(&sess_p2.id),
         json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": { "name": "secrets_get", "arguments": { "name": "GLOBAL_KEY" } } }),
@@ -855,7 +856,7 @@ async fn secrets_get_deny_returns_error_and_does_not_persist_rule() {
         .expect("start mcp");
 
     let resp = post_mcp(
-        srv.port,
+        &srv,
         Some(&proj.id),
         Some("sess-deny"),
         json!({
@@ -936,4 +937,32 @@ async fn delete_secret_cleans_up_saved_permission_rules() {
     let remaining = list_secret_permission_rules(&db).await.unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].tool_name, "secret:KEEP_KEY");
+}
+
+#[tokio::test]
+async fn secrets_mcp_rejects_unauthenticated_and_origin_requests() {
+    let db = init_memory_db().await.expect("init db");
+    let acp = AcpSessionManager::default();
+    let srv = SecretsMcpServer::start(start_ctx(&db, &acp), None)
+        .await
+        .expect("start mcp");
+
+    let client = reqwest::Client::new();
+    let unauth = client
+        .post(srv.url())
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let with_origin = client
+        .post(srv.url())
+        .bearer_auth(srv.bearer_token())
+        .header("Origin", "https://evil.example")
+        .json(&json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(with_origin.status(), reqwest::StatusCode::FORBIDDEN);
 }

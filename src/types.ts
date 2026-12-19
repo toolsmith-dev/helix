@@ -417,6 +417,7 @@ export interface MemoryItem {
   score?: number | null;
   createdAt: string;
   updatedAt: string;
+  documentId?: string | null;
 }
 
 export interface MemoryCapabilities {
@@ -426,6 +427,25 @@ export interface MemoryCapabilities {
   supportsForget: boolean;
   supportsClear: boolean;
   supportsPin: boolean;
+}
+
+export interface MemoryContext {
+  provider: "local" | "hindsight" | "none" | string;
+  providerName: string;
+  enabled: boolean;
+  capabilities: MemoryCapabilities;
+  bank?: string | null;
+  projectTag?: string | null;
+  sharedBank: boolean;
+  retrievalMode: "mcp" | "auto_recall" | "both" | "manual" | string;
+}
+
+export type AgentMemoryOwner = "auto" | "helix" | "agent" | "off";
+
+export interface AgentMemoryStatus {
+  owner: AgentMemoryOwner;
+  effective: "helix" | "agent" | "off" | string;
+  detectedNative?: string | null;
 }
 
 export interface MemoryHealth {
@@ -497,14 +517,38 @@ export interface UsageReport {
   topSessions: SessionUsageSummary[];
 }
 
+export interface HindsightTimeouts {
+  requestSecs: number;
+  recallSecs: number;
+  retainSecs: number;
+  reflectSecs: number;
+}
+
+export type HindsightScoping = "tagged" | "per_project_bank" | "global";
+export type HindsightRecallBudget = "low" | "mid" | "high";
+
 export interface MemoryConfig {
   provider: "local" | "hindsight" | "none" | string;
   retrievalMode: "mcp" | "auto_recall" | "both" | "manual" | string;
   autoRetain: boolean;
+  autoRetainEveryNTurns: number;
   maxRecallItems: number;
   hindsightBaseUrl: string;
-  hindsightApiKey: string;
+  hindsightApiKeyRef: string;
   hindsightDefaultBank: string;
+  hindsightScoping: HindsightScoping | string;
+  hindsightRecallBudget: HindsightRecallBudget | string;
+  hindsightRecallMaxTokens: number;
+  hindsightTimeouts: HindsightTimeouts;
+  hasHindsightApiKey: boolean;
+}
+
+export interface MemoryConfigUpdate
+  extends Omit<MemoryConfig, "hasHindsightApiKey" | "hindsightApiKeyRef"> {
+  hasHindsightApiKey?: boolean;
+  hindsightApiKeyRef?: string;
+  hindsightApiKey?: string;
+  clearHindsightApiKey?: boolean;
 }
 
 export interface EmbeddedServerStatus {

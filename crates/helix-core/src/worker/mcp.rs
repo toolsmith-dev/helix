@@ -1,21 +1,19 @@
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex as TokioMutex;
 
 use crate::db::Db;
 use crate::events::EventSink;
+use crate::internal_mcp_http::{InternalMcpHandler, InternalMcpHttpServer};
 use crate::worker_nodes;
 
 use super::container::CliContainerRuntime;
 use super::delegate::{
     delegate_remote_task_with_context, DelegateRemoteTaskInput, WorkerDelegationContext,
 };
-
-const MAX_MCP_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 pub fn extract_session_id_from_request_target(target: &str) -> Option<String> {
     let (_, query) = target.split_once('?')?;
@@ -37,6 +35,7 @@ pub fn extract_session_id_from_request_target(target: &str) -> Option<String> {
 /// and check their live status and output.
 pub struct WorkerMcpServer {
     pub port: u16,
+    token: Arc<str>,
     event_sink: Arc<TokioMutex<Option<Arc<dyn EventSink>>>>,
 }
 
@@ -46,32 +45,45 @@ impl WorkerMcpServer {
         ctx: WorkerDelegationContext,
         sink: Option<Arc<dyn EventSink>>,
     ) -> Result<Arc<Self>, String> {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .map_err(|e| format!("Failed to bind Worker MCP server: {}", e))?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| format!("Failed to read Worker MCP addr: {}", e))?
-            .port();
-
         let event_sink = Arc::new(TokioMutex::new(sink));
         let sink_slot = Arc::clone(&event_sink);
 
-        tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    break;
+        let handler: InternalMcpHandler = Arc::new(move |target: String, body: Vec<u8>| {
+            let db = db.clone();
+            let ctx = ctx.clone();
+            let sink_slot = Arc::clone(&sink_slot);
+            Box::pin(async move {
+                let session_id = extract_session_id_from_request_target(&target);
+                let req: Value = match serde_json::from_slice(&body) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return Some(
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": Value::Null,
+                                "error": { "code": -32700, "message": format!("Invalid JSON: {}", e) }
+                            })
+                            .to_string(),
+                        );
+                    }
                 };
-                let db_clone = db.clone();
-                let ctx_clone = ctx.clone();
-                let sink_clone = Arc::clone(&sink_slot);
-                tokio::spawn(async move {
-                    let _ = handle_connection(stream, db_clone, ctx_clone, sink_clone).await;
-                });
-            }
+                let sink = sink_slot.lock().await.clone();
+                handle_rpc_request(&db, &ctx, sink, session_id.as_deref(), &req)
+                    .await
+                    .map(|val| val.to_string())
+            }) as Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>>
         });
 
-        Ok(Arc::new(Self { port, event_sink }))
+        let srv = InternalMcpHttpServer::start(handler).await?;
+        Ok(Arc::new(Self {
+            port: srv.port,
+            token: Arc::clone(&srv.token),
+            event_sink,
+        }))
+    }
+
+    pub fn bearer_token(&self) -> &str {
+        &self.token
     }
 
     pub async fn set_event_sink(&self, sink: Option<Arc<dyn EventSink>>) {
@@ -91,107 +103,6 @@ impl WorkerMcpServer {
             format!("http://127.0.0.1:{}/mcp?session_id={}", self.port, trimmed)
         }
     }
-}
-
-async fn handle_connection(
-    mut stream: TcpStream,
-    db: Db,
-    ctx: WorkerDelegationContext,
-    event_sink: Arc<TokioMutex<Option<Arc<dyn EventSink>>>>,
-) -> Result<(), String> {
-    let mut reader = BufReader::new(&mut stream);
-    let mut request_line = String::new();
-    reader
-        .read_line(&mut request_line)
-        .await
-        .map_err(|e| e.to_string())?;
-    let parts: Vec<&str> = request_line.split_whitespace().collect();
-    if parts.len() < 2 {
-        return Ok(());
-    }
-    let method = parts[0];
-    let session_id = extract_session_id_from_request_target(parts[1]);
-
-    let mut content_length: usize = 0;
-    loop {
-        let mut header_line = String::new();
-        let n = reader
-            .read_line(&mut header_line)
-            .await
-            .map_err(|e| e.to_string())?;
-        if n == 0 || header_line.trim().is_empty() {
-            break;
-        }
-        if let Some((name, val)) = header_line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("content-length") {
-                content_length = val.trim().parse::<usize>().unwrap_or(0);
-            }
-        }
-    }
-
-    if method.eq_ignore_ascii_case("OPTIONS") {
-        let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Accept\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let _ = stream.write_all(resp.as_bytes()).await;
-        return Ok(());
-    }
-
-    if content_length > MAX_MCP_BODY_BYTES {
-        write_http_json(
-            &mut stream,
-            "413 Payload Too Large",
-            &json!({ "error": "Request body too large" }),
-        )
-        .await;
-        return Ok(());
-    }
-
-    let mut body = vec![0u8; content_length];
-    if content_length > 0 {
-        reader
-            .read_exact(&mut body)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-
-    let req: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(e) => {
-            write_http_json(
-                &mut stream,
-                "400 Bad Request",
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": Value::Null,
-                    "error": { "code": -32700, "message": format!("Invalid JSON: {}", e) }
-                }),
-            )
-            .await;
-            return Ok(());
-        }
-    };
-
-    let sink = event_sink.lock().await.clone();
-    let response = handle_rpc_request(&db, &ctx, sink, session_id.as_deref(), &req).await;
-    match response {
-        Some(val) => write_http_json(&mut stream, "200 OK", &val).await,
-        None => {
-            let resp = "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            let _ = stream.write_all(resp.as_bytes()).await;
-        }
-    }
-    Ok(())
-}
-
-async fn write_http_json(stream: &mut TcpStream, status: &str, body: &Value) {
-    let payload = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
-    let headers = format!(
-        "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        status,
-        payload.len()
-    );
-    let _ = stream.write_all(headers.as_bytes()).await;
-    let _ = stream.write_all(&payload).await;
-    let _ = stream.flush().await;
 }
 
 pub fn worker_mcp_tools_schema() -> Value {

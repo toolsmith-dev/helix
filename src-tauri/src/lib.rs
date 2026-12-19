@@ -416,6 +416,8 @@ pub fn run() {
             commands::test_memory_connection,
             commands::list_hindsight_banks,
             commands::ensure_hindsight_bank,
+            commands::get_memory_context,
+            commands::get_agent_memory_status,
             commands::get_usage_report,
             commands::get_session_stats,
             commands::list_memories,

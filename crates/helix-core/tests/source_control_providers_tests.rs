@@ -647,6 +647,7 @@ async fn source_control_mcp_server_lists_tools() {
     let http = reqwest::Client::new();
     let init_resp: Value = http
         .post(srv.url())
+        .bearer_auth(srv.bearer_token())
         .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }))
         .send()
         .await
@@ -661,6 +662,7 @@ async fn source_control_mcp_server_lists_tools() {
 
     let tools_resp: Value = http
         .post(srv.url())
+        .bearer_auth(srv.bearer_token())
         .json(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }))
         .send()
         .await

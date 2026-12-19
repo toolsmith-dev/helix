@@ -90,8 +90,29 @@ async fn write_line<W: AsyncWrite + Unpin>(writer: &mut W, line: &str) -> Result
 }
 
 /// Bridges newline-delimited JSON-RPC over `reader`/`writer` to a Helix HTTP MCP endpoint.
+/// Reads the bearer token from `HELIX_MCP_BEARER_TOKEN` when present.
 pub async fn run_stdio_proxy_io<R, W>(
     url: &str,
+    reader: R,
+    writer: W,
+) -> Result<(), String>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let env_token = std::env::var(STDIO_PROXY_BEARER_ENV).ok();
+    let token = env_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    run_stdio_proxy_io_with_token(url, token, reader, writer).await
+}
+
+/// Same as `run_stdio_proxy_io`, with an explicit bearer token (used by tests and callers
+/// that manage the token themselves).
+pub async fn run_stdio_proxy_io_with_token<R, W>(
+    url: &str,
+    bearer_token: Option<&str>,
     reader: R,
     mut writer: W,
 ) -> Result<(), String>
@@ -121,12 +142,8 @@ where
             .post(url)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream");
-        if let Ok(tok) = std::env::var(STDIO_PROXY_BEARER_ENV) {
-            let trimmed_tok = tok.trim();
-            if !trimmed_tok.is_empty() {
-                req_builder =
-                    req_builder.header("Authorization", format!("Bearer {}", trimmed_tok));
-            }
+        if let Some(tok) = bearer_token.map(str::trim).filter(|s| !s.is_empty()) {
+            req_builder = req_builder.header("Authorization", format!("Bearer {}", tok));
         }
         let resp = req_builder.body(trimmed.to_string()).send().await;
 

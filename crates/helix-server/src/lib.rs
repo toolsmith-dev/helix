@@ -1896,20 +1896,21 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         }
         // Memory
         "get_memory_config" => {
-            let res = service::get_memory_config(db).await;
+            let res = service::get_memory_config(db, &acp.secret_store).await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "update_memory_config" => {
-            let res = service::update_memory_config(db, json_arg(args, "config")?).await?;
+            let res = service::update_memory_config(db, &acp.secret_store, json_arg(args, "config")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "test_memory_connection" => {
-            let res = service::test_memory_connection(db).await;
+            let res = service::test_memory_connection(db, &acp.secret_store).await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "list_hindsight_banks" => {
             let res = service::list_hindsight_banks(
                 db,
+                &acp.secret_store,
                 opt_str_arg(args, "baseUrl"),
                 opt_str_arg(args, "apiKey"),
             )
@@ -1919,11 +1920,20 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         "ensure_hindsight_bank" => {
             let res = service::ensure_hindsight_bank(
                 db,
+                &acp.secret_store,
                 opt_str_arg(args, "baseUrl"),
                 opt_str_arg(args, "apiKey"),
                 str_arg(args, "bankId")?,
             )
             .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_memory_context" => {
+            let res = service::get_memory_context(db, &acp.secret_store, json_arg(args, "scope")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_agent_memory_status" => {
+            let res = service::get_agent_memory_status(db, str_arg(args, "agentConnectionId")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "get_usage_report" => {
@@ -1941,6 +1951,7 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         "list_memories" => {
             let res = service::list_memories(
                 db,
+                &acp.secret_store,
                 json_arg(args, "scope")?,
                 opt_str_arg(args, "query"),
                 opt_usize_arg(args, "limit")?,
@@ -1951,6 +1962,7 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         "retain_memory" => {
             let res = service::retain_memory(
                 db,
+                &acp.secret_store,
                 json_arg(args, "scope")?,
                 str_arg(args, "content")?,
                 json_arg(args, "tags")?,
@@ -1963,6 +1975,7 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         "recall_memories" => {
             let res = service::recall_memories(
                 db,
+                &acp.secret_store,
                 json_arg(args, "scope")?,
                 str_arg(args, "query")?,
                 opt_usize_arg(args, "limit")?,
@@ -1973,6 +1986,7 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         "reflect_memories" => {
             let res = service::reflect_memories(
                 db,
+                &acp.secret_store,
                 json_arg(args, "scope")?,
                 str_arg(args, "query")?,
             )
@@ -1982,6 +1996,8 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
         "set_memory_pinned" => {
             let res = service::set_memory_pinned(
                 db,
+                &acp.secret_store,
+                json_arg(args, "scope")?,
                 str_arg(args, "id")?,
                 bool_arg(args, "pinned")?,
             )
@@ -1989,11 +2005,11 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "forget_memory" => {
-            service::forget_memory(db, json_arg(args, "scope")?, str_arg(args, "id")?).await?;
+            service::forget_memory(db, &acp.secret_store, json_arg(args, "scope")?, str_arg(args, "id")?).await?;
             Ok(Value::Null)
         }
         "clear_memories" => {
-            let res = service::clear_memories(db, json_arg(args, "scope")?).await?;
+            let res = service::clear_memories(db, &acp.secret_store, json_arg(args, "scope")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         // MCP servers

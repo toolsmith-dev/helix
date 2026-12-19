@@ -669,42 +669,66 @@ pub async fn commit_session_changes(
 
 // Memory
 #[tauri::command]
-pub async fn get_memory_config(db: State<'_, Db>) -> Result<helix_core::memory::MemoryConfig, String> {
-    Ok(service::get_memory_config(&db).await)
+pub async fn get_memory_config(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<helix_core::memory::MemoryConfigView, String> {
+    Ok(service::get_memory_config(&db, &acp_manager.secret_store).await)
 }
 
 #[tauri::command]
 pub async fn update_memory_config(
     db: State<'_, Db>,
-    config: helix_core::memory::MemoryConfig,
-) -> Result<helix_core::memory::MemoryConfig, String> {
-    service::update_memory_config(&db, config).await
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    config: helix_core::memory::MemoryConfigUpdate,
+) -> Result<helix_core::memory::MemoryConfigView, String> {
+    service::update_memory_config(&db, &acp_manager.secret_store, config).await
 }
 
 #[tauri::command]
 pub async fn test_memory_connection(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
 ) -> Result<helix_core::memory::MemoryHealth, String> {
-    Ok(service::test_memory_connection(&db).await)
+    Ok(service::test_memory_connection(&db, &acp_manager.secret_store).await)
 }
 
 #[tauri::command]
 pub async fn list_hindsight_banks(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     base_url: Option<String>,
     api_key: Option<String>,
 ) -> Result<Vec<helix_core::memory::HindsightBank>, String> {
-    service::list_hindsight_banks(&db, base_url, api_key).await
+    service::list_hindsight_banks(&db, &acp_manager.secret_store, base_url, api_key).await
 }
 
 #[tauri::command]
 pub async fn ensure_hindsight_bank(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     base_url: Option<String>,
     api_key: Option<String>,
     bank_id: String,
 ) -> Result<helix_core::memory::HindsightBank, String> {
-    service::ensure_hindsight_bank(&db, base_url, api_key, bank_id).await
+    service::ensure_hindsight_bank(&db, &acp_manager.secret_store, base_url, api_key, bank_id).await
+}
+
+#[tauri::command]
+pub async fn get_memory_context(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    scope: helix_core::memory::MemoryScope,
+) -> Result<helix_core::memory::MemoryContext, String> {
+    service::get_memory_context(&db, &acp_manager.secret_store, scope).await
+}
+
+#[tauri::command]
+pub async fn get_agent_memory_status(
+    db: State<'_, Db>,
+    agent_connection_id: String,
+) -> Result<helix_core::memory::agents::AgentMemoryStatus, String> {
+    service::get_agent_memory_status(&db, agent_connection_id).await
 }
 
 #[tauri::command]
@@ -726,68 +750,85 @@ pub async fn get_session_stats(
 #[tauri::command]
 pub async fn list_memories(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     scope: helix_core::memory::MemoryScope,
     query: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<helix_core::memory::MemoryItem>, String> {
-    service::list_memories(&db, scope, query, limit).await
+    service::list_memories(&db, &acp_manager.secret_store, scope, query, limit).await
 }
 
 #[tauri::command]
 pub async fn retain_memory(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     scope: helix_core::memory::MemoryScope,
     content: String,
     tags: Vec<String>,
     source: Option<String>,
     pinned: Option<bool>,
 ) -> Result<helix_core::memory::MemoryItem, String> {
-    service::retain_memory(&db, scope, content, tags, source, pinned).await
+    service::retain_memory(
+        &db,
+        &acp_manager.secret_store,
+        scope,
+        content,
+        tags,
+        source,
+        pinned,
+    )
+    .await
 }
 
 #[tauri::command]
 pub async fn recall_memories(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     scope: helix_core::memory::MemoryScope,
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<helix_core::memory::MemoryItem>, String> {
-    service::recall_memories(&db, scope, query, limit).await
+    service::recall_memories(&db, &acp_manager.secret_store, scope, query, limit).await
 }
 
 #[tauri::command]
 pub async fn reflect_memories(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     scope: helix_core::memory::MemoryScope,
     query: String,
 ) -> Result<helix_core::memory::MemoryReflectResult, String> {
-    service::reflect_memories(&db, scope, query).await
+    service::reflect_memories(&db, &acp_manager.secret_store, scope, query).await
 }
 
 #[tauri::command]
 pub async fn set_memory_pinned(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    scope: helix_core::memory::MemoryScope,
     id: String,
     pinned: bool,
 ) -> Result<helix_core::memory::MemoryItem, String> {
-    service::set_memory_pinned(&db, id, pinned).await
+    service::set_memory_pinned(&db, &acp_manager.secret_store, scope, id, pinned).await
 }
 
 #[tauri::command]
 pub async fn forget_memory(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     scope: helix_core::memory::MemoryScope,
     id: String,
 ) -> Result<(), String> {
-    service::forget_memory(&db, scope, id).await
+    service::forget_memory(&db, &acp_manager.secret_store, scope, id).await
 }
 
 #[tauri::command]
 pub async fn clear_memories(
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     scope: helix_core::memory::MemoryScope,
 ) -> Result<usize, String> {
-    service::clear_memories(&db, scope).await
+    service::clear_memories(&db, &acp_manager.secret_store, scope).await
 }
 
 #[tauri::command]

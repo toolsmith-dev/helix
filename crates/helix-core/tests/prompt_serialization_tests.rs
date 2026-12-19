@@ -198,7 +198,9 @@ async fn setup_session_with_transport(
                 .join(format!("helix-prompt-test-{}", session.id))
                 .to_string_lossy()
                 .to_string(),
-            last_seen_memory_version: 0,
+            last_seen_memory_versions: Default::default(),
+            memory_mcp_attached: false,
+            memory_owner_effective: "helix".to_string(),
             last_activity: Arc::new(StdMutex::new(std::time::Instant::now())),
         },
     );

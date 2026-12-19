@@ -331,9 +331,19 @@ async fn worker_mcp_lists_nodes_dispatches_and_emits_remote_worker_updates() {
     let mcp_url = srv.url_for_session(&parent.id);
     let client = reqwest::Client::new();
 
+    // 0. Unauthenticated request must be rejected with 401
+    let unauth_resp = client
+        .post(&mcp_url)
+        .json(&json!({ "jsonrpc": "2.0", "id": 0, "method": "tools/list" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+
     // 1. tools/list
     let list_resp: Value = client
         .post(&mcp_url)
+        .bearer_auth(srv.bearer_token())
         .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
         .send()
         .await
@@ -353,6 +363,7 @@ async fn worker_mcp_lists_nodes_dispatches_and_emits_remote_worker_updates() {
     // 2. worker_list_nodes
     let nodes_resp: Value = client
         .post(&mcp_url)
+        .bearer_auth(srv.bearer_token())
         .json(&json!({
             "jsonrpc": "2.0",
             "id": 2,
@@ -372,6 +383,7 @@ async fn worker_mcp_lists_nodes_dispatches_and_emits_remote_worker_updates() {
     // 3. worker_dispatch by targetNodeName (detached by default)
     let dispatch_resp: Value = client
         .post(&mcp_url)
+        .bearer_auth(srv.bearer_token())
         .json(&json!({
             "jsonrpc": "2.0",
             "id": 3,
@@ -403,6 +415,7 @@ async fn worker_mcp_lists_nodes_dispatches_and_emits_remote_worker_updates() {
     loop {
         let status_resp: Value = client
             .post(&mcp_url)
+            .bearer_auth(srv.bearer_token())
             .json(&json!({
                 "jsonrpc": "2.0",
                 "id": 4,

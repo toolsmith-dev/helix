@@ -1126,6 +1126,13 @@ export default function SessionView({
   const [rememberedMessageId, setRememberedMessageId] = useState<string | null>(
     null,
   );
+  const [rememberingMessageId, setRememberingMessageId] = useState<string | null>(
+    null,
+  );
+  const [rememberError, setRememberError] = useState<{
+    id: string;
+    message: string;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const autoLoginTriggeredRef = useRef<string | null>(null);
   const [acpLogs, setAcpLogs] = useState<AcpLogEntry[]>([]);
@@ -6440,7 +6447,11 @@ export default function SessionView({
                     <button
                       type="button"
                       aria-label="Remember message"
+                      disabled={rememberingMessageId === msg.id}
                       onClick={() => {
+                        if (rememberingMessageId === msg.id) return;
+                        setRememberingMessageId(msg.id);
+                        setRememberError(null);
                         const scope = session.project_id
                           ? { scope: "project", projectId: session.project_id }
                           : { scope: "global" };
@@ -6449,9 +6460,19 @@ export default function SessionView({
                             setRememberedMessageId(msg.id);
                             setTimeout(() => setRememberedMessageId(null), 1500);
                           })
-                          .catch(() => {});
+                          .catch((err) => {
+                            const message =
+                              err instanceof Error ? err.message : String(err);
+                            setRememberError({ id: msg.id, message });
+                            setError(`Failed to save memory: ${message}`);
+                          })
+                          .finally(() => {
+                            setRememberingMessageId((cur) =>
+                              cur === msg.id ? null : cur,
+                            );
+                          });
                       }}
-                      className="relative group/tip p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                      className="relative group/tip p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-50"
                     >
                       {rememberedMessageId === msg.id ? (
                         <Check className="h-3.5 w-3.5 text-emerald-500" />
@@ -6459,9 +6480,13 @@ export default function SessionView({
                         <BookmarkPlus className="h-3.5 w-3.5" />
                       )}
                       <span role="tooltip" className={tooltipClass}>
-                        {rememberedMessageId === msg.id
-                          ? "Saved to memory"
-                          : "Save to memory"}
+                        {rememberingMessageId === msg.id
+                          ? "Saving…"
+                          : rememberedMessageId === msg.id
+                            ? "Saved to memory"
+                            : rememberError?.id === msg.id
+                              ? `Error: ${rememberError.message}`
+                              : "Save to memory"}
                       </span>
                     </button>
                     <button

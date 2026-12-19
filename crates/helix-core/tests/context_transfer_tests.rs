@@ -228,7 +228,9 @@ fn make_cached_session(
         supports_session_load: false,
         supports_session_resume: false,
         working_dir: std::env::temp_dir().to_string_lossy().to_string(),
-        last_seen_memory_version: 0,
+        last_seen_memory_versions: Default::default(),
+        memory_mcp_attached: false,
+        memory_owner_effective: "helix".to_string(),
         last_activity: Arc::new(StdMutex::new(std::time::Instant::now())),
     }
 }

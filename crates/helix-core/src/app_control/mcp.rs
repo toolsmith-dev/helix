@@ -1,12 +1,12 @@
+use std::pin::Pin;
 use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex as TokioMutex;
 
 use crate::db::Db;
 use crate::events::EventSink;
+use crate::internal_mcp_http::{InternalMcpHandler, InternalMcpHttpServer};
 
 use super::{load_app_control_config, AppControlError, AppControlManager};
 
@@ -27,6 +27,7 @@ pub fn extract_session_id_from_request_target(target: &str) -> Option<String> {
 
 pub struct AppControlMcpServer {
     pub port: u16,
+    token: Arc<str>,
     event_sink: Arc<TokioMutex<Option<Arc<dyn EventSink>>>>,
 }
 
@@ -36,32 +37,30 @@ impl AppControlMcpServer {
         manager: Arc<AppControlManager>,
         sink: Option<Arc<dyn EventSink>>,
     ) -> Result<Arc<Self>, String> {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .map_err(|e| format!("Failed to bind App Control MCP server: {}", e))?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| format!("Failed to read App Control MCP addr: {}", e))?
-            .port();
-
         let event_sink = Arc::new(TokioMutex::new(sink));
         let sink_slot = Arc::clone(&event_sink);
 
-        tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let db_clone = db.clone();
-                let mgr_clone = Arc::clone(&manager);
-                let sink_clone = Arc::clone(&sink_slot);
-                tokio::spawn(async move {
-                    let _ = handle_connection(stream, db_clone, mgr_clone, sink_clone).await;
-                });
-            }
+        let handler: InternalMcpHandler = Arc::new(move |target: String, body: Vec<u8>| {
+            let db = db.clone();
+            let manager = Arc::clone(&manager);
+            let sink_slot = Arc::clone(&sink_slot);
+            Box::pin(async move {
+                let session_id = extract_session_id_from_request_target(&target);
+                let sink = sink_slot.lock().await.clone();
+                handle_jsonrpc(&db, &manager, sink.as_ref(), session_id, &body).await
+            }) as Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>>
         });
 
-        Ok(Arc::new(Self { port, event_sink }))
+        let srv = InternalMcpHttpServer::start(handler).await?;
+        Ok(Arc::new(Self {
+            port: srv.port,
+            token: Arc::clone(&srv.token),
+            event_sink,
+        }))
+    }
+
+    pub fn bearer_token(&self) -> &str {
+        &self.token
     }
 
     pub async fn set_event_sink(&self, sink: Option<Arc<dyn EventSink>>) {
@@ -81,68 +80,6 @@ impl AppControlMcpServer {
             format!("http://127.0.0.1:{}/mcp?session_id={}", self.port, trimmed)
         }
     }
-}
-
-async fn handle_connection(
-    mut stream: TcpStream,
-    db: Db,
-    manager: Arc<AppControlManager>,
-    event_sink: Arc<TokioMutex<Option<Arc<dyn EventSink>>>>,
-) -> Result<(), String> {
-    let mut reader = BufReader::new(&mut stream);
-    let mut request_line = String::new();
-    reader
-        .read_line(&mut request_line)
-        .await
-        .map_err(|e| e.to_string())?;
-    let parts: Vec<&str> = request_line.split_whitespace().collect();
-    if parts.len() < 2 {
-        return Ok(());
-    }
-    let session_id = extract_session_id_from_request_target(parts[1]);
-
-    let mut content_length: usize = 0;
-    loop {
-        let mut header_line = String::new();
-        let n = reader
-            .read_line(&mut header_line)
-            .await
-            .map_err(|e| e.to_string())?;
-        if n == 0 || header_line.trim().is_empty() {
-            break;
-        }
-        if let Some((name, val)) = header_line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("content-length") {
-                content_length = val.trim().parse::<usize>().unwrap_or(0);
-            }
-        }
-    }
-
-    let mut body = vec![0u8; content_length];
-    if content_length > 0 {
-        reader
-            .read_exact(&mut body)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-
-    let sink = event_sink.lock().await.clone();
-    let response_json = handle_jsonrpc(&db, &manager, sink.as_ref(), session_id, &body).await;
-    let resp_bytes = response_json.as_bytes();
-    let http_resp = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        resp_bytes.len()
-    );
-    stream
-        .write_all(http_resp.as_bytes())
-        .await
-        .map_err(|e| e.to_string())?;
-    stream
-        .write_all(resp_bytes)
-        .await
-        .map_err(|e| e.to_string())?;
-    stream.flush().await.map_err(|e| e.to_string())?;
-    Ok(())
 }
 
 pub fn app_control_tool_definitions() -> Value {
@@ -358,34 +295,40 @@ async fn handle_jsonrpc(
     sink: Option<&Arc<dyn EventSink>>,
     session_id: Option<String>,
     body: &[u8],
-) -> String {
+) -> Option<String> {
     let Ok(req) = serde_json::from_slice::<Value>(body) else {
-        return json!({
-            "jsonrpc": "2.0",
-            "id": Value::Null,
-            "error": { "code": -32700, "message": "Parse error" }
-        })
-        .to_string();
+        return Some(
+            json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32700, "message": "Parse error" }
+            })
+            .to_string(),
+        );
     };
 
-    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    let id_opt = req.get("id").cloned().filter(|v| !v.is_null());
     let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or(Value::Null);
 
-    match method {
+    if method.starts_with("notifications/") {
+        return None;
+    }
+    let Some(id) = id_opt else {
+        return None;
+    };
+
+    Some(match method {
         "initialize" => json!({
             "jsonrpc": "2.0",
             "id": id,
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "helix-app", "version": "0.1.0" }
+                "serverInfo": { "name": "helix-app", "version": env!("CARGO_PKG_VERSION") }
             }
         })
         .to_string(),
-        "notifications/initialized" => {
-            json!({ "jsonrpc": "2.0", "id": id, "result": {} }).to_string()
-        }
         "tools/list" => json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -433,7 +376,7 @@ async fn handle_jsonrpc(
             "error": { "code": -32601, "message": format!("Method not found: {}", method) }
         })
         .to_string(),
-    }
+    })
 }
 
 async fn call_tool(

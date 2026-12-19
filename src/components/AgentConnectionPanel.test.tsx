@@ -11,6 +11,11 @@ vi.mock("../api", () => ({
   deleteAgentConnection: vi.fn(),
   detectAgentExecutable: vi.fn(),
   detectInstalledAgents: vi.fn(),
+  getAgentMemoryStatus: vi.fn().mockResolvedValue({
+    owner: "auto",
+    effective: "helix",
+    detectedNative: null,
+  }),
   listAgentConnections: vi.fn(),
   listSecrets: vi.fn(),
   pickExecutableFile: vi.fn(),

@@ -1,16 +1,16 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use serde_json::{json, Map, Value};
 use sqlx::query_as;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, Mutex as TokioMutex};
 use uuid::Uuid;
 
 use crate::acp::protocol::PermissionOption;
 use crate::db::Db;
 use crate::events::EventSink;
+use crate::internal_mcp_http::{InternalMcpHandler, InternalMcpHttpServer};
 use crate::secrets::{
     load_secrets_access_config, resolve_secrets_access_enabled, secret_permission_tool_key,
     SecretStore,
@@ -30,6 +30,7 @@ pub struct SecretsMcpContext {
 
 pub struct SecretsMcpServer {
     pub port: u16,
+    token: Arc<str>,
     event_sink: Arc<TokioMutex<Option<Arc<dyn EventSink>>>>,
 }
 
@@ -38,31 +39,51 @@ impl SecretsMcpServer {
         ctx: SecretsMcpContext,
         sink: Option<Arc<dyn EventSink>>,
     ) -> Result<Arc<Self>, String> {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .map_err(|e| format!("Failed to bind Secrets MCP server: {}", e))?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| format!("Failed to read Secrets MCP addr: {}", e))?
-            .port();
-
         let event_sink = Arc::new(TokioMutex::new(sink));
         let sink_slot = Arc::clone(&event_sink);
 
-        tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    break;
+        let handler: InternalMcpHandler = Arc::new(move |target: String, body: Vec<u8>| {
+            let ctx = ctx.clone();
+            let sink_slot = Arc::clone(&sink_slot);
+            Box::pin(async move {
+                let default_project_id = extract_query_param(&target, "project_id");
+                let default_session_id = extract_query_param(&target, "session_id");
+                let req: Value = match serde_json::from_slice(&body) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return Some(
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": null,
+                                "error": { "code": -32700, "message": format!("Parse error: {}", e) }
+                            })
+                            .to_string(),
+                        );
+                    }
                 };
-                let ctx_clone = ctx.clone();
-                let sink_clone = Arc::clone(&sink_slot);
-                tokio::spawn(async move {
-                    let _ = handle_connection(stream, ctx_clone, sink_clone).await;
-                });
-            }
+                let sink = sink_slot.lock().await.clone();
+                dispatch_jsonrpc(
+                    &ctx,
+                    sink.as_ref(),
+                    req,
+                    default_project_id.as_deref(),
+                    default_session_id.as_deref(),
+                )
+                .await
+                .map(|resp| resp.to_string())
+            }) as Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>>
         });
 
-        Ok(Arc::new(Self { port, event_sink }))
+        let srv = InternalMcpHttpServer::start(handler).await?;
+        Ok(Arc::new(Self {
+            port: srv.port,
+            token: Arc::clone(&srv.token),
+            event_sink,
+        }))
+    }
+
+    pub fn bearer_token(&self) -> &str {
+        &self.token
     }
 
     pub async fn set_event_sink(&self, sink: Option<Arc<dyn EventSink>>) {
@@ -103,134 +124,6 @@ fn extract_query_param(target: &str, key: &str) -> Option<String> {
         }
     }
     None
-}
-
-async fn handle_connection(
-    mut stream: TcpStream,
-    ctx: SecretsMcpContext,
-    event_sink: Arc<TokioMutex<Option<Arc<dyn EventSink>>>>,
-) -> Result<(), String> {
-    let mut reader = BufReader::new(&mut stream);
-    let mut request_line = String::new();
-    reader
-        .read_line(&mut request_line)
-        .await
-        .map_err(|e| e.to_string())?;
-    let parts: Vec<&str> = request_line.split_whitespace().collect();
-    if parts.len() < 2 {
-        return Ok(());
-    }
-    let method = parts[0];
-    let target = parts[1];
-    let default_project_id = extract_query_param(target, "project_id");
-    let default_session_id = extract_query_param(target, "session_id");
-
-    let mut content_length: usize = 0;
-    loop {
-        let mut line = String::new();
-        let n = reader.read_line(&mut line).await.map_err(|e| e.to_string())?;
-        if n == 0 || line == "\r\n" || line == "\n" {
-            break;
-        }
-        if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse::<usize>().unwrap_or(0);
-            }
-        }
-    }
-
-    if method == "OPTIONS" {
-        write_http_response(
-            reader.into_inner(),
-            204,
-            "No Content",
-            "application/json",
-            "",
-        )
-        .await?;
-        return Ok(());
-    }
-
-    if method != "POST" {
-        write_http_response(
-            reader.into_inner(),
-            405,
-            "Method Not Allowed",
-            "application/json",
-            r#"{"error":"Method not allowed"}"#,
-        )
-        .await?;
-        return Ok(());
-    }
-
-    let mut body = vec![0u8; content_length];
-    if content_length > 0 {
-        reader
-            .read_exact(&mut body)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    let stream = reader.into_inner();
-
-    let req: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(e) => {
-            let err_json = json!({
-                "jsonrpc": "2.0",
-                "id": null,
-                "error": { "code": -32700, "message": format!("Parse error: {}", e) }
-            })
-            .to_string();
-            write_http_response(stream, 200, "OK", "application/json", &err_json).await?;
-            return Ok(());
-        }
-    };
-
-    let sink = event_sink.lock().await.clone();
-    let response = dispatch_jsonrpc(
-        &ctx,
-        sink.as_ref(),
-        req,
-        default_project_id.as_deref(),
-        default_session_id.as_deref(),
-    )
-    .await;
-
-    if let Some(resp) = response {
-        let resp_str = resp.to_string();
-        write_http_response(stream, 200, "OK", "application/json", &resp_str).await?;
-    } else {
-        write_http_response(stream, 202, "Accepted", "application/json", "").await?;
-    }
-    Ok(())
-}
-
-async fn write_http_response(
-    stream: &mut TcpStream,
-    status: u16,
-    reason: &str,
-    content_type: &str,
-    body: &str,
-) -> Result<(), String> {
-    let header = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: content-type\r\nConnection: close\r\n\r\n",
-        status,
-        reason,
-        content_type,
-        body.len()
-    );
-    stream
-        .write_all(header.as_bytes())
-        .await
-        .map_err(|e| e.to_string())?;
-    if !body.is_empty() {
-        stream
-            .write_all(body.as_bytes())
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    stream.flush().await.map_err(|e| e.to_string())?;
-    Ok(())
 }
 
 pub fn secrets_tool_definitions() -> Value {

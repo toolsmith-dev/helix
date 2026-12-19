@@ -40,6 +40,7 @@ import type {
   GeneratedCustomTheme,
   GenerateTeamPresetInput,
   GeneratedTeamPreset,
+  AgentMemoryStatus,
   HindsightBank,
   IssueComment,
   IssueDetail,
@@ -48,6 +49,8 @@ import type {
   IssueSummary,
   McpServer,
   MemoryConfig,
+  MemoryConfigUpdate,
+  MemoryContext,
   MemoryHealth,
   MemoryItem,
   MemoryReflectResult,
@@ -711,7 +714,7 @@ export const getMemoryConfig = (): Promise<MemoryConfig> =>
   invoke("get_memory_config");
 
 export const updateMemoryConfig = (
-  config: MemoryConfig,
+  config: MemoryConfigUpdate,
 ): Promise<MemoryConfig> => invoke("update_memory_config", { config });
 
 export const testMemoryConnection = (): Promise<MemoryHealth> =>
@@ -736,6 +739,14 @@ export const ensureHindsightBank = (
     baseUrl: baseUrl ?? null,
     apiKey: apiKey ?? null,
   });
+
+export const getMemoryContext = (scope: MemoryScope): Promise<MemoryContext> =>
+  invoke("get_memory_context", { scope });
+
+export const getAgentMemoryStatus = (
+  agentConnectionId: string,
+): Promise<AgentMemoryStatus> =>
+  invoke("get_agent_memory_status", { agentConnectionId });
 
 export const getUsageReport = (
   timeframe: UsageTimeframe = "7d",
@@ -778,9 +789,10 @@ export const reflectMemories = (
   invoke("reflect_memories", { scope, query });
 
 export const setMemoryPinned = (
+  scope: MemoryScope,
   id: string,
   pinned: boolean,
-): Promise<MemoryItem> => invoke("set_memory_pinned", { id, pinned });
+): Promise<MemoryItem> => invoke("set_memory_pinned", { scope, id, pinned });
 
 export const forgetMemory = (scope: MemoryScope, id: string): Promise<void> =>
   invoke("forget_memory", { scope, id });

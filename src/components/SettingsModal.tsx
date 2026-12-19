@@ -1,10 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Bot,
   Brain,
+  ChevronDown,
   Download,
-  Eye,
-  EyeOff,
   GitBranch,
   Globe,
   HardDrive,
@@ -34,6 +33,7 @@ import {
 } from "../utils/perfMonitor";
 import RemotePathPickerModal from "./RemotePathPickerModal";
 import SearchableConfigSelect from "./SearchableConfigSelect";
+import SecretFieldInput from "./SecretFieldInput";
 import {
   checkForAppUpdate,
   FALLBACK_APP_VERSION,
@@ -51,6 +51,7 @@ import {
   getTerminalConfig,
   listAvailableShells,
   listHindsightBanks,
+  listSecrets,
   ensureHindsightBank,
   pickExecutableFile,
   setAutostartEnabled,
@@ -81,6 +82,7 @@ import type {
   MemoryConfig,
   MemoryHealth,
   PermissionPolicy,
+  SecretSummary,
   TerminalConfig,
 } from "../types";
 import { cn } from "../lib/utils";
@@ -240,14 +242,34 @@ export default function SettingsModal({
     provider: "local",
     retrievalMode: "mcp",
     autoRetain: false,
+    autoRetainEveryNTurns: 10,
     maxRecallItems: 5,
     hindsightBaseUrl: "http://localhost:8888",
-    hindsightApiKey: "",
+    hindsightApiKeyRef: "",
     hindsightDefaultBank: "helix-global",
+    hindsightScoping: "tagged",
+    hindsightRecallBudget: "low",
+    hindsightRecallMaxTokens: 1024,
+    hindsightTimeouts: {
+      requestSecs: 15,
+      recallSecs: 60,
+      retainSecs: 60,
+      reflectSecs: 120,
+    },
+    hasHindsightApiKey: false,
   });
+  const memConfigRef = useRef(memConfig);
+  memConfigRef.current = memConfig;
+  const [vaultSecrets, setVaultSecrets] = useState<SecretSummary[]>([]);
+  const [pendingHindsightApiKey, setPendingHindsightApiKey] = useState("");
+  const pendingHindsightApiKeyRef = useRef("");
+  pendingHindsightApiKeyRef.current = pendingHindsightApiKey;
+  const memSaveTimerRef = useRef<number | null>(null);
+  const memSaveSeqRef = useRef(0);
+  const [memSaveError, setMemSaveError] = useState<string | null>(null);
+  const [showMemoryAdvanced, setShowMemoryAdvanced] = useState(false);
   const [memHealth, setMemHealth] = useState<MemoryHealth | null>(null);
   const [isTestingMem, setIsTestingMem] = useState(false);
-  const [showHindsightKey, setShowHindsightKey] = useState(false);
   const [hindsightBanks, setHindsightBanks] = useState<HindsightBank[]>([]);
   const [isLoadingBanks, setIsLoadingBanks] = useState(false);
   const [isCreatingBank, setIsCreatingBank] = useState(false);
@@ -300,9 +322,11 @@ export default function SettingsModal({
           ? "Worker nodes are saved automatically"
           : activeTab === "secrets"
             ? "Vault secrets are managed independently"
-          : activeTab === "memory" || activeTab === "browser" || activeTab === "storage"
-            ? "Changes apply immediately"
-            : null;
+            : activeTab === "memory"
+              ? "Changes apply immediately; MCP tool availability applies to new chats"
+              : activeTab === "browser" || activeTab === "storage"
+                ? "Changes apply immediately"
+                : null;
 
   // Scoped reset: each preference tab renders its own reset section with
   // inline confirmation, and disables the button once that tab equals defaults.
@@ -318,6 +342,21 @@ export default function SettingsModal({
 
   useEffect(() => {
     setConfirmingResetTab(null);
+  }, [activeTab]);
+
+  const loadVaultSecrets = async () => {
+    try {
+      const list = await listSecrets();
+      setVaultSecrets(list);
+    } catch {
+      // ignore if secrets endpoint is unavailable in older mocks
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === "memory") {
+      void loadVaultSecrets();
+    }
   }, [activeTab]);
 
   useEffect(() => {
@@ -338,7 +377,11 @@ export default function SettingsModal({
     let cancelled = false;
     const timer = window.setTimeout(() => {
       setIsLoadingBanks(true);
-      listHindsightBanks(baseUrl, memConfig.hindsightApiKey)
+      const effectiveKey =
+        pendingHindsightApiKeyRef.current.trim() ||
+        memConfig.hindsightApiKeyRef.trim() ||
+        undefined;
+      listHindsightBanks(baseUrl, effectiveKey)
         .then((banks) => {
           if (!cancelled) {
             setHindsightBanks(banks);
@@ -363,7 +406,9 @@ export default function SettingsModal({
     activeTab,
     memConfig.provider,
     memConfig.hindsightBaseUrl,
-    memConfig.hindsightApiKey,
+    memConfig.hindsightApiKeyRef,
+    memConfig.hasHindsightApiKey,
+    pendingHindsightApiKey,
   ]);
 
   useEffect(() => {
@@ -470,14 +515,61 @@ export default function SettingsModal({
     }
   };
 
-  const patchMemory = async (patch: Partial<MemoryConfig>) => {
-    const next = { ...memConfig, ...patch };
+  useEffect(() => {
+    return () => {
+      if (memSaveTimerRef.current !== null) {
+        window.clearTimeout(memSaveTimerRef.current);
+      }
+    };
+  }, []);
+
+  const commitMemoryConfig = async (
+    next: MemoryConfig,
+    opts?: { hindsightApiKey?: string },
+  ) => {
+    const seq = ++memSaveSeqRef.current;
+    setMemSaveError(null);
+    try {
+      const saved = await updateMemoryConfig({
+        ...next,
+        ...(opts?.hindsightApiKey?.trim()
+          ? { hindsightApiKey: opts.hindsightApiKey.trim() }
+          : {}),
+      });
+      if (seq === memSaveSeqRef.current && saved) {
+        setMemConfig(saved);
+        memConfigRef.current = saved;
+        if (opts?.hindsightApiKey?.trim()) {
+          setPendingHindsightApiKey("");
+          void loadVaultSecrets();
+        }
+      }
+    } catch (err) {
+      if (seq === memSaveSeqRef.current) {
+        setMemSaveError(err instanceof Error ? err.message : String(err));
+      }
+    }
+  };
+
+  const patchMemory = (
+    patch: Partial<MemoryConfig>,
+    options?: { debounce?: boolean },
+  ) => {
+    const next: MemoryConfig = { ...memConfigRef.current, ...patch };
+    memConfigRef.current = next;
     setMemConfig(next);
     setMemHealth(null);
-    try {
-      await updateMemoryConfig(next);
-    } catch {
-      // ignore in mocked/test environments
+    if (memSaveTimerRef.current !== null) {
+      window.clearTimeout(memSaveTimerRef.current);
+      memSaveTimerRef.current = null;
+    }
+    if (options?.debounce) {
+      memSaveTimerRef.current = window.setTimeout(() => {
+        memSaveTimerRef.current = null;
+        void commitMemoryConfig(memConfigRef.current);
+      }, 450);
+    } else {
+      void commitMemoryConfig(next);
     }
   };
 
@@ -872,27 +964,62 @@ export default function SettingsModal({
                   )}
                 </div>
 
-                <div className="space-y-1">
-                  <label
-                    htmlFor="memory-provider-select"
-                    className="block font-medium"
-                  >
-                    Active Provider
-                  </label>
-                  <SearchableConfigSelect
-                    id="memory-provider-select"
-                    ariaLabel="Active Provider"
-                    optionName="Active Provider"
-                    choices={[
-                      { value: "local", name: "Local SQLite (built-in)" },
-                      { value: "hindsight", name: "Hindsight (Vectorize)" },
-                      { value: "none", name: "Disabled" },
-                    ]}
-                    value={memConfig.provider}
-                    variant="compact"
-                    triggerClassName="h-8 px-2.5 rounded-md text-xs"
-                    onChange={(val) => void patchMemory({ provider: val })}
-                  />
+                {memSaveError && (
+                  <div className="p-2 rounded-md border border-destructive/40 bg-destructive/15 text-destructive text-xs">
+                    {memSaveError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="memory-provider-select"
+                      className="block font-medium"
+                    >
+                      Active Provider
+                    </label>
+                    <SearchableConfigSelect
+                      id="memory-provider-select"
+                      ariaLabel="Active Provider"
+                      optionName="Active Provider"
+                      choices={[
+                        { value: "local", name: "Local SQLite (built-in)" },
+                        { value: "hindsight", name: "Hindsight (Vectorize)" },
+                        { value: "none", name: "Disabled" },
+                      ]}
+                      value={memConfig.provider}
+                      variant="compact"
+                      triggerClassName="h-8 px-2.5 rounded-md text-xs"
+                      onChange={(val) => patchMemory({ provider: val })}
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="memory-max-recall-input"
+                      className="block font-medium"
+                    >
+                      Max Recall Items
+                    </label>
+                    <Input
+                      id="memory-max-recall-input"
+                      aria-label="Max Recall Items"
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={memConfig.maxRecallItems}
+                      onChange={(e) => {
+                        const n = Number(e.target.value);
+                        if (Number.isFinite(n)) {
+                          patchMemory(
+                            { maxRecallItems: Math.max(1, Math.min(50, Math.round(n))) },
+                            { debounce: true },
+                          );
+                        }
+                      }}
+                      className="h-8 text-xs font-mono"
+                    />
+                  </div>
                 </div>
 
                 <div className="space-y-1">
@@ -913,66 +1040,35 @@ export default function SettingsModal({
                       },
                       { value: "auto_recall", name: "Top-K Auto-Recall" },
                       { value: "both", name: "Both (MCP + Auto-Recall)" },
-                      { value: "manual", name: "Manual only" },
+                      { value: "manual", name: "Manual only (pinned items still included)" },
                     ]}
                     value={memConfig.retrievalMode}
                     variant="compact"
                     triggerClassName="h-8 px-2.5 rounded-md text-xs"
-                    onChange={(val) => void patchMemory({ retrievalMode: val })}
+                    onChange={(val) => patchMemory({ retrievalMode: val })}
                   />
                 </div>
 
                 {memConfig.provider === "hindsight" && (
                   <div className="border-l-2 border-border/70 pl-3.5 space-y-2.5">
-                    <div className="space-y-1">
-                      <label className="block font-medium">
-                        Hindsight Base URL
-                      </label>
-                      <Input
-                        aria-label="Hindsight Base URL"
-                        value={memConfig.hindsightBaseUrl}
-                        onChange={(e) =>
-                          void patchMemory({ hindsightBaseUrl: e.target.value })
-                        }
-                        placeholder="http://localhost:8888"
-                        className="h-8 text-xs font-mono"
-                      />
-                    </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <div className="space-y-1">
                         <label className="block font-medium">
-                          API Key (optional)
+                          Hindsight Base URL
                         </label>
-                        <div className="relative">
-                          <Input
-                            type={showHindsightKey ? "text" : "password"}
-                            aria-label="Hindsight API Key"
-                            value={memConfig.hindsightApiKey}
-                            onChange={(e) =>
-                              void patchMemory({
-                                hindsightApiKey: e.target.value,
-                              })
-                            }
-                            className="h-8 text-xs font-mono pr-8"
-                          />
-                          <button
-                            type="button"
-                            aria-label={
-                              showHindsightKey
-                                ? "Hide Hindsight API Key"
-                                : "Show Hindsight API Key"
-                            }
-                            title={showHindsightKey ? "Hide key" : "Show key"}
-                            onClick={() => setShowHindsightKey((v) => !v)}
-                            className="absolute right-1 top-1/2 -translate-y-1/2 p-1 rounded text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors cursor-pointer"
-                          >
-                            {showHindsightKey ? (
-                              <EyeOff className="h-3.5 w-3.5" />
-                            ) : (
-                              <Eye className="h-3.5 w-3.5" />
-                            )}
-                          </button>
-                        </div>
+                        <Input
+                          aria-label="Hindsight Base URL"
+                          value={memConfig.hindsightBaseUrl}
+                          onChange={(e) =>
+                            patchMemory(
+                              { hindsightBaseUrl: e.target.value },
+                              { debounce: true },
+                            )
+                          }
+                          onBlur={() => void commitMemoryConfig(memConfigRef.current)}
+                          placeholder="http://localhost:8888"
+                          className="h-8 text-xs font-mono"
+                        />
                       </div>
                       <div className="space-y-1">
                         <label className="block font-medium">
@@ -982,15 +1078,103 @@ export default function SettingsModal({
                           aria-label="Default Bank ID"
                           value={memConfig.hindsightDefaultBank}
                           onChange={(e) =>
-                            void patchMemory({
-                              hindsightDefaultBank: e.target.value,
-                            })
+                            patchMemory(
+                              { hindsightDefaultBank: e.target.value },
+                              { debounce: true },
+                            )
                           }
+                          onBlur={() => void commitMemoryConfig(memConfigRef.current)}
                           placeholder="helix-global"
                           className="h-8 text-xs font-mono"
                         />
                       </div>
                     </div>
+                    <SecretFieldInput
+                      label="API Key (optional)"
+                      ariaLabel="Hindsight API Key"
+                      value={memConfig.hindsightApiKeyRef}
+                      secrets={vaultSecrets}
+                      suggestedName="hindsight-api-key"
+                      placeholder="Optional bearer token"
+                      pendingValue={pendingHindsightApiKey}
+                      onPendingValueChange={setPendingHindsightApiKey}
+                      onChange={(nextRef) => {
+                        patchMemory({ hindsightApiKeyRef: nextRef });
+                      }}
+                      onSecretCreated={loadVaultSecrets}
+                    />
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="space-y-1">
+                        <label className="block font-medium">
+                          Project Scoping
+                        </label>
+                        <SearchableConfigSelect
+                          ariaLabel="Hindsight Scoping"
+                          optionName="Hindsight Scoping"
+                          choices={[
+                            { value: "tagged", name: "Tagged (shared bank)" },
+                            { value: "per_project_bank", name: "Per-project bank" },
+                            { value: "global", name: "Global (single bank)" },
+                          ]}
+                          value={memConfig.hindsightScoping}
+                          variant="compact"
+                          triggerClassName="h-8 px-2.5 rounded-md text-xs"
+                          onChange={(val) =>
+                            patchMemory({ hindsightScoping: val })
+                          }
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block font-medium">
+                          Recall Budget
+                        </label>
+                        <SearchableConfigSelect
+                          ariaLabel="Hindsight Recall Budget"
+                          optionName="Hindsight Recall Budget"
+                          choices={[
+                            { value: "low", name: "Low (fastest)" },
+                            { value: "mid", name: "Mid" },
+                            { value: "high", name: "High (deepest)" },
+                          ]}
+                          value={memConfig.hindsightRecallBudget}
+                          variant="compact"
+                          triggerClassName="h-8 px-2.5 rounded-md text-xs"
+                          onChange={(val) =>
+                            patchMemory({ hindsightRecallBudget: val })
+                          }
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block font-medium">
+                          Recall Max Tokens
+                        </label>
+                        <Input
+                          aria-label="Hindsight Recall Max Tokens"
+                          type="number"
+                          min={256}
+                          max={8192}
+                          step={256}
+                          value={memConfig.hindsightRecallMaxTokens}
+                          onChange={(e) => {
+                            const n = Number(e.target.value);
+                            if (Number.isFinite(n)) {
+                              patchMemory(
+                                {
+                                  hindsightRecallMaxTokens: Math.max(
+                                    256,
+                                    Math.min(8192, Math.round(n)),
+                                  ),
+                                },
+                                { debounce: true },
+                              );
+                            }
+                          }}
+                          className="h-8 text-xs font-mono"
+                        />
+                      </div>
+                    </div>
+
                     {(() => {
                       const targetBank =
                         memConfig.hindsightDefaultBank.trim() || "helix-global";
@@ -1002,9 +1186,13 @@ export default function SettingsModal({
                         if (!/^https?:\/\/.+/i.test(baseUrl)) return;
                         setIsLoadingBanks(true);
                         try {
+                          const effectiveKey =
+                            pendingHindsightApiKeyRef.current.trim() ||
+                            memConfigRef.current.hindsightApiKeyRef.trim() ||
+                            undefined;
                           const banks = await listHindsightBanks(
                             baseUrl,
-                            memConfig.hindsightApiKey,
+                            effectiveKey,
                           );
                           setHindsightBanks(banks);
                           setBanksLoaded(true);
@@ -1034,10 +1222,14 @@ export default function SettingsModal({
                                   onClick={async () => {
                                     setIsCreatingBank(true);
                                     try {
+                                      const effectiveKey =
+                                        pendingHindsightApiKeyRef.current.trim() ||
+                                        memConfigRef.current.hindsightApiKeyRef.trim() ||
+                                        undefined;
                                       await ensureHindsightBank(
                                         targetBank,
                                         memConfig.hindsightBaseUrl,
-                                        memConfig.hindsightApiKey,
+                                        effectiveKey,
                                       );
                                       await refreshBanks();
                                       setMemHealth({
@@ -1081,7 +1273,7 @@ export default function SettingsModal({
                                     key={b.bankId}
                                     type="button"
                                     onClick={() =>
-                                      void patchMemory({
+                                      patchMemory({
                                         hindsightDefaultBank: b.bankId,
                                       })
                                     }
@@ -1101,17 +1293,117 @@ export default function SettingsModal({
                         </div>
                       );
                     })()}
+
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        aria-expanded={showMemoryAdvanced}
+                        onClick={() => setShowMemoryAdvanced((v) => !v)}
+                        className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                      >
+                        <ChevronDown
+                          className={cn(
+                            "h-3 w-3 transition-transform",
+                            !showMemoryAdvanced && "-rotate-90",
+                          )}
+                        />
+                        Advanced timeouts (seconds)
+                      </button>
+                      {showMemoryAdvanced && (
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2">
+                          {(
+                            [
+                              ["requestSecs", "Request"],
+                              ["recallSecs", "Recall"],
+                              ["retainSecs", "Retain"],
+                              ["reflectSecs", "Reflect"],
+                            ] as const
+                          ).map(([field, label]) => (
+                            <div key={field} className="space-y-0.5">
+                              <label className="block text-[11px] text-muted-foreground">
+                                {label} (s)
+                              </label>
+                              <Input
+                                aria-label={`Hindsight ${label} timeout`}
+                                type="number"
+                                min={5}
+                                max={600}
+                                value={memConfig.hindsightTimeouts?.[field] ?? 60}
+                                onChange={(e) => {
+                                  const n = Number(e.target.value);
+                                  if (Number.isFinite(n)) {
+                                    patchMemory(
+                                      {
+                                        hindsightTimeouts: {
+                                          ...memConfigRef.current.hindsightTimeouts,
+                                          [field]: Math.max(
+                                            5,
+                                            Math.min(600, Math.round(n)),
+                                          ),
+                                        },
+                                      },
+                                      { debounce: true },
+                                    );
+                                  }
+                                }}
+                                className="h-7 text-xs font-mono"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
 
-                <div className="border-t border-border/60">
-                <ToggleRow
-                  id="setting-auto-retain"
-                  label="Auto-retain completed turns"
-                  description="Automatically save a concise summary of each finished turn to memory."
-                  checked={memConfig.autoRetain}
-                  onChange={(v) => void patchMemory({ autoRetain: v })}
-                />
+                <div className="border-t border-border/60 space-y-2">
+                  <ToggleRow
+                    id="setting-auto-retain"
+                    label="Auto-retain session transcript"
+                    description={
+                      memConfig.provider === "hindsight"
+                        ? "Upserts one cleaned session document to Hindsight every N user turns (skips slash commands, cancelled turns, and teamwork workers)."
+                        : "Auto-retain requires Hindsight (Local SQLite uses explicit saves and MCP memory tools)."
+                    }
+                    checked={
+                      memConfig.provider === "hindsight" && memConfig.autoRetain
+                    }
+                    disabled={memConfig.provider !== "hindsight"}
+                    onChange={(v) => patchMemory({ autoRetain: v })}
+                  />
+                  {memConfig.provider === "hindsight" && memConfig.autoRetain && (
+                    <div className="flex items-center justify-between gap-3 pb-2">
+                      <label
+                        htmlFor="setting-auto-retain-turns"
+                        className="text-xs text-muted-foreground"
+                      >
+                        Retain every N user turns
+                      </label>
+                      <Input
+                        id="setting-auto-retain-turns"
+                        aria-label="Retain every N user turns"
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={memConfig.autoRetainEveryNTurns}
+                        onChange={(e) => {
+                          const n = Number(e.target.value);
+                          if (Number.isFinite(n)) {
+                            patchMemory(
+                              {
+                                autoRetainEveryNTurns: Math.max(
+                                  1,
+                                  Math.min(100, Math.round(n)),
+                                ),
+                              },
+                              { debounce: true },
+                            );
+                          }
+                        }}
+                        className="h-7 w-20 text-xs font-mono"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-between gap-3 pt-1">
@@ -1123,13 +1415,18 @@ export default function SettingsModal({
                     onClick={async () => {
                       setIsTestingMem(true);
                       try {
-                        await updateMemoryConfig(memConfig);
+                        const pendingKey =
+                          pendingHindsightApiKeyRef.current.trim() || undefined;
+                        await commitMemoryConfig(memConfigRef.current, {
+                          ...(pendingKey ? { hindsightApiKey: pendingKey } : {}),
+                        });
                         const h = await testMemoryConnection();
                         setMemHealth(h);
-                        if (memConfig.provider === "hindsight" && h.ok) {
+                        if (memConfigRef.current.provider === "hindsight" && h.ok) {
                           listHindsightBanks(
-                            memConfig.hindsightBaseUrl,
-                            memConfig.hindsightApiKey,
+                            memConfigRef.current.hindsightBaseUrl,
+                            memConfigRef.current.hindsightApiKeyRef.trim() ||
+                              undefined,
                           )
                             .then((banks) => {
                               setHindsightBanks(banks);
@@ -1140,7 +1437,7 @@ export default function SettingsModal({
                       } catch (err) {
                         setMemHealth({
                           ok: false,
-                          provider: memConfig.provider,
+                          provider: memConfigRef.current.provider,
                           message: String(err),
                         });
                       } finally {

@@ -32,12 +32,37 @@ vi.mock("../api", () => ({
     provider: "local",
     retrievalMode: "mcp",
     autoRetain: false,
+    autoRetainEveryNTurns: 10,
     maxRecallItems: 5,
     hindsightBaseUrl: "http://localhost:8888",
-    hindsightApiKey: "",
+    hindsightApiKeyRef: "",
     hindsightDefaultBank: "helix-global",
+    hindsightScoping: "tagged",
+    hindsightRecallBudget: "low",
+    hindsightRecallMaxTokens: 1024,
+    hindsightTimeouts: {
+      requestSecs: 15,
+      recallSecs: 60,
+      retainSecs: 60,
+      reflectSecs: 120,
+    },
+    hasHindsightApiKey: false,
   }),
-  updateMemoryConfig: vi.fn().mockImplementation(async (cfg) => cfg),
+  updateMemoryConfig: vi.fn().mockImplementation(async (cfg) => {
+    const ref =
+      cfg.clearHindsightApiKey
+        ? ""
+        : cfg.hindsightApiKeyRef !== undefined
+          ? cfg.hindsightApiKeyRef
+          : cfg.hindsightApiKey?.trim()
+            ? "{{secret:hindsight-api-key}}"
+            : "";
+    return {
+      ...cfg,
+      hindsightApiKeyRef: ref,
+      hasHindsightApiKey: Boolean(ref),
+    };
+  }),
   testMemoryConnection: vi.fn().mockResolvedValue({
     ok: true,
     provider: "hindsight",
@@ -346,7 +371,7 @@ describe("SettingsModal", () => {
       expect(api.ensureHindsightBank).toHaveBeenCalledWith(
         "helix-global",
         "http://localhost:8888",
-        "",
+        undefined,
       );
     });
 
@@ -450,7 +475,11 @@ describe("SettingsModal", () => {
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "Memory" }));
-    expect(screen.getByText("Changes apply immediately")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Changes apply immediately; MCP tool availability applies to new chats",
+      ),
+    ).toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "Browser" }));
     expect(screen.getByText("Changes apply immediately")).toBeInTheDocument();
@@ -474,7 +503,7 @@ describe("SettingsModal", () => {
     expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
   });
 
-  it("reveals and hides the Hindsight API key with an embedded toggle", async () => {
+  it("renders a masked SecretFieldInput for the Hindsight API key when switching to Hindsight", async () => {
     const user = userEvent.setup();
     render(
       <SettingsModal
@@ -497,16 +526,10 @@ describe("SettingsModal", () => {
 
     const keyInput = screen.getByLabelText("Hindsight API Key");
     expect(keyInput).toHaveAttribute("type", "password");
-
-    await user.click(
-      screen.getByRole("button", { name: "Show Hindsight API Key" }),
-    );
-    expect(keyInput).toHaveAttribute("type", "text");
-
-    await user.click(
-      screen.getByRole("button", { name: "Hide Hindsight API Key" }),
-    );
-    expect(keyInput).toHaveAttribute("type", "password");
+    await user.type(keyInput, "hs_test_token");
+    expect(
+      screen.getByRole("button", { name: /Save to Vault/i }),
+    ).toBeInTheDocument();
   });
 
   it("loads and persists the opt-in AI agent app shell control toggle in Chat settings", async () => {
@@ -726,10 +749,21 @@ describe("SettingsModal", () => {
       provider: "hindsight",
       retrievalMode: "both",
       autoRetain: true,
+      autoRetainEveryNTurns: 10,
       maxRecallItems: 5,
       hindsightBaseUrl: "http://localhost:8888",
-      hindsightApiKey: "",
+      hindsightApiKeyRef: "",
       hindsightDefaultBank: "helix-default",
+      hindsightScoping: "tagged",
+      hindsightRecallBudget: "low",
+      hindsightRecallMaxTokens: 1024,
+      hindsightTimeouts: {
+        requestSecs: 15,
+        recallSecs: 60,
+        retainSecs: 60,
+        reflectSecs: 120,
+      },
+      hasHindsightApiKey: false,
     });
 
     render(
@@ -753,7 +787,7 @@ describe("SettingsModal", () => {
     await waitFor(() => {
       expect(api.listHindsightBanks).toHaveBeenCalledWith(
         "http://localhost:8888",
-        "",
+        undefined,
       );
     });
   });
@@ -898,5 +932,107 @@ describe("SettingsModal", () => {
 
     await user.click(screen.getByRole("tab", { name: "Chat" }));
     expect(screen.getByText("Chat Window")).toBeInTheDocument();
+  });
+
+  it("wires Hindsight API Key to SecretFieldInput for selecting existing vault secrets, saving new ones, and unlinking", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getMemoryConfig).mockResolvedValueOnce({
+      provider: "hindsight",
+      retrievalMode: "mcp",
+      autoRetain: false,
+      autoRetainEveryNTurns: 10,
+      maxRecallItems: 5,
+      hindsightBaseUrl: "http://localhost:8888",
+      hindsightApiKeyRef: "",
+      hindsightDefaultBank: "helix-global",
+      hindsightScoping: "tagged",
+      hindsightRecallBudget: "low",
+      hindsightRecallMaxTokens: 1024,
+      hindsightTimeouts: {
+        requestSecs: 15,
+        recallSecs: 60,
+        retainSecs: 60,
+        reflectSecs: 120,
+      },
+      hasHindsightApiKey: false,
+    });
+    vi.mocked(api.listSecrets).mockResolvedValue([
+      {
+        id: "sec-1",
+        name: "shared-hindsight-token",
+        description: "Team Hindsight key",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+        used_by: [],
+      },
+    ]);
+    vi.mocked(api.upsertSecret).mockResolvedValue({
+      id: "sec-2",
+      name: "hindsight-api-key",
+      description: "",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    });
+
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="memory"
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // 1. Select an existing secret from the vault dropdown
+    const pickerBtn = await screen.findByRole("button", {
+      name: /Select existing secret for API Key/i,
+    });
+    await user.click(pickerBtn);
+    await user.click(
+      screen.getByRole("option", { name: "shared-hindsight-token" }),
+    );
+
+    await waitFor(() => {
+      expect(api.updateMemoryConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hindsightApiKeyRef: "{{secret:shared-hindsight-token}}",
+        }),
+      );
+    });
+    expect(screen.getByText("shared-hindsight-token")).toBeInTheDocument();
+
+    // 2. Unlink the secret
+    await user.click(
+      screen.getByRole("button", { name: /Clear API Key/i }),
+    );
+    await waitFor(() => {
+      expect(api.updateMemoryConfig).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          hindsightApiKeyRef: "",
+        }),
+      );
+    });
+
+    // 3. Save a new secret directly into the vault via SecretFieldInput
+    const keyInput = screen.getByLabelText("Hindsight API Key");
+    await user.type(keyInput, "hs_new_secret_token");
+    await user.click(screen.getByRole("button", { name: /Save to Vault/i }));
+
+    await waitFor(() => {
+      expect(api.upsertSecret).toHaveBeenCalledWith(
+        "hindsight-api-key",
+        "hs_new_secret_token",
+      );
+      expect(api.updateMemoryConfig).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          hindsightApiKeyRef: "{{secret:hindsight-api-key}}",
+        }),
+      );
+    });
   });
 });

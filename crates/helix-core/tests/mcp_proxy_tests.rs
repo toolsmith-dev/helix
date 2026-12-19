@@ -1,5 +1,7 @@
 use helix_core::db::init_memory_db;
-use helix_core::mcp_proxy::{build_internal_mcp_descriptor, run_stdio_proxy_io, STDIO_PROXY_FLAG};
+use helix_core::mcp_proxy::{
+    build_internal_mcp_descriptor, run_stdio_proxy_io_with_token, STDIO_PROXY_FLAG,
+};
 use helix_core::service::create_session;
 use helix_core::teamwork::mcp::TeamworkMcpServer;
 use helix_core::teamwork::{
@@ -82,9 +84,10 @@ async fn run_stdio_proxy_io_bridges_teamwork_mcp_calls_over_stdio() {
 
     let (client_in, proxy_in) = tokio::io::duplex(8192);
     let (proxy_out, client_out) = tokio::io::duplex(8192);
+    let bearer = srv.bearer_token().to_string();
 
     let proxy_handle = tokio::spawn(async move {
-        run_stdio_proxy_io(&worker_url, proxy_in, proxy_out).await
+        run_stdio_proxy_io_with_token(&worker_url, Some(&bearer), proxy_in, proxy_out).await
     });
 
     let mut writer = client_in;

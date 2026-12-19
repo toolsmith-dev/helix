@@ -19,6 +19,8 @@ import {
 } from "lucide-react";
 import type {
   AgentConnection,
+  AgentMemoryOwner,
+  AgentMemoryStatus,
   AgentTestResult,
   DetectedAcpAgent,
   SecretSummary,
@@ -35,6 +37,7 @@ import {
   deleteAgentConnection,
   detectAgentExecutable,
   detectInstalledAgents,
+  getAgentMemoryStatus,
   listAgentConnections,
   listSecrets,
   pickExecutableFile,
@@ -276,6 +279,8 @@ export default function AgentConnectionPanel({
   const [devinDefaultRepos, setDevinDefaultRepos] = useState("");
   const [secrets, setSecrets] = useState<SecretSummary[]>([]);
   const [kvRows, setKvRows] = useState<KvSecretRow[]>([]);
+  const [memoryOwner, setMemoryOwner] = useState<AgentMemoryOwner>("auto");
+  const [memoryStatus, setMemoryStatus] = useState<AgentMemoryStatus | null>(null);
   const [detectWarning, setDetectWarning] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
@@ -528,6 +533,8 @@ export default function AgentConnectionPanel({
       setGatewayPassword("");
       setGatewayToken("");
       setGatewayProfile("");
+    setMemoryOwner("auto");
+    setMemoryStatus(null);
       setGatewayResumeBotChat(false);
       syncGatewayConfig("", "", "", "", "", false);
       return;
@@ -666,6 +673,18 @@ export default function AgentConnectionPanel({
         }
       }
 
+      if (memoryOwner !== "auto") {
+        parsed.memory = { owner: memoryOwner };
+      } else if (parsed.memory && typeof parsed.memory === "object") {
+        const memObj = { ...(parsed.memory as Record<string, unknown>) };
+        delete memObj.owner;
+        if (Object.keys(memObj).length === 0) {
+          delete parsed.memory;
+        } else {
+          parsed.memory = memObj;
+        }
+      }
+
       const finalConfig = JSON.stringify(parsed, null, 2);
       if (editing) {
         await updateAgentConnection(
@@ -704,6 +723,8 @@ export default function AgentConnectionPanel({
     setGatewayPassword("");
     setGatewayToken("");
     setGatewayProfile("");
+    setMemoryOwner("auto");
+    setMemoryStatus(null);
     setGatewayResumeBotChat(false);
     setPendingGatewayPassword("");
     setPendingGatewayToken("");
@@ -784,6 +805,25 @@ export default function AgentConnectionPanel({
     );
     setShowAdvanced(false);
     setError(null);
+    setMemoryOwner("auto");
+    setMemoryStatus(null);
+    try {
+      const parsedMem = JSON.parse(conn.config) as { memory?: { owner?: string } };
+      const rawOwner = parsedMem?.memory?.owner;
+      if (
+        rawOwner === "auto" ||
+        rawOwner === "helix" ||
+        rawOwner === "agent" ||
+        rawOwner === "off"
+      ) {
+        setMemoryOwner(rawOwner);
+      }
+    } catch {
+      // ignore invalid JSON
+    }
+    getAgentMemoryStatus(conn.id)
+      .then(setMemoryStatus)
+      .catch(() => setMemoryStatus(null));
     if (conn.transport === "devin-cloud") {
       setPresetId("devin-cloud");
       try {
@@ -824,6 +864,8 @@ export default function AgentConnectionPanel({
         setGatewayPassword("");
         setGatewayToken("");
         setGatewayProfile("");
+    setMemoryOwner("auto");
+    setMemoryStatus(null);
         setGatewayResumeBotChat(false);
       }
       setPendingGatewayPassword("");
@@ -1377,6 +1419,37 @@ export default function AgentConnectionPanel({
                 />
               </div>
             )}
+
+            <div className="space-y-1.5 pt-1 border-t border-border/60">
+              <label
+                htmlFor="agent-memory-owner-select"
+                className="block text-xs font-medium text-muted-foreground"
+              >
+                Memory Handling
+              </label>
+              <SearchableConfigSelect
+                id="agent-memory-owner-select"
+                ariaLabel="Agent memory handling"
+                optionName="Memory handling"
+                choices={[
+                  { value: "auto", name: "Auto (detect agent's own Hindsight)" },
+                  { value: "helix", name: "Helix manages memory" },
+                  { value: "agent", name: "Agent manages its own memory" },
+                  { value: "off", name: "Off (no Helix memory)" },
+                ]}
+                value={memoryOwner}
+                variant="compact"
+                triggerClassName="h-8 px-2.5 rounded-md text-xs"
+                onChange={(val) => setMemoryOwner(val as AgentMemoryOwner)}
+              />
+              {memoryStatus && (
+                <p className="text-[11px] text-muted-foreground">
+                  {memoryStatus.detectedNative
+                    ? `Detected: ${memoryStatus.detectedNative} (effective: ${memoryStatus.effective})`
+                    : `Effective: ${memoryStatus.effective} (no native Hindsight detected)`}
+                </p>
+              )}
+            </div>
 
             <div className="flex items-center justify-between gap-2 pt-1">
               <button

@@ -416,6 +416,7 @@ export default function ProjectCreateModal({
                       choices={[
                         { value: "local", name: "Local SQLite" },
                         { value: "hindsight", name: "Hindsight" },
+                        { value: "none", name: "Disabled" },
                       ]}
                       value={memoryProvider}
                       emptyOptionLabel="Use global setting"
@@ -423,17 +424,19 @@ export default function ProjectCreateModal({
                       onChange={setMemoryProvider}
                     />
                   </div>
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-medium text-muted-foreground select-none">
-                      Hindsight Bank ID
-                    </label>
-                    <Input
-                      aria-label="Project memory bank ID"
-                      placeholder="Optional bank ID"
-                      value={memoryBankId}
-                      onChange={(e) => setMemoryBankId(e.target.value)}
-                    />
-                  </div>
+                  {memoryProvider !== "local" && memoryProvider !== "none" && (
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-medium text-muted-foreground select-none">
+                        Hindsight Bank ID
+                      </label>
+                      <Input
+                        aria-label="Project memory bank ID"
+                        placeholder="Optional bank ID"
+                        value={memoryBankId}
+                        onChange={(e) => setMemoryBankId(e.target.value)}
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             )}

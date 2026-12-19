@@ -59,7 +59,7 @@ impl EventSink for RecordingSink {
     }
 }
 
-async fn post_mcp(port: u16, session_id: Option<&str>, body: Value) -> Value {
+async fn post_mcp(port: u16, token: &str, session_id: Option<&str>, body: Value) -> Value {
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .await
         .expect("connect mcp");
@@ -69,9 +69,10 @@ async fn post_mcp(port: u16, session_id: Option<&str>, body: Value) -> Value {
         None => "/mcp".to_string(),
     };
     let req = format!(
-        "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         target,
         port,
+        token,
         body_str.len(),
         body_str
     );
@@ -133,6 +134,13 @@ async fn mcp_descriptor_hidden_when_disabled_and_registered_when_enabled() {
     assert_eq!(desc["name"], "helix-app");
     let url = desc["url"].as_str().expect("http mcp url");
     assert!(url.contains("/mcp?session_id=sess-1"), "url was {}", url);
+    let headers = desc["headers"].as_array().expect("auth headers");
+    assert!(
+        headers.iter().any(|h| h["name"] == "Authorization"
+            && h["value"].as_str().unwrap_or("").starts_with("Bearer ")),
+        "internal MCP descriptor must carry a bearer token: {:?}",
+        desc
+    );
 }
 
 #[tokio::test]
@@ -145,6 +153,7 @@ async fn mcp_initialize_and_tools_list_expose_all_12_tools() {
 
     let init = post_mcp(
         srv.port,
+        srv.bearer_token(),
         None,
         json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
     )
@@ -153,6 +162,7 @@ async fn mcp_initialize_and_tools_list_expose_all_12_tools() {
 
     let listed = post_mcp(
         srv.port,
+        srv.bearer_token(),
         None,
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
     )
@@ -197,6 +207,7 @@ async fn disabled_config_blocks_tool_calls_without_emitting_events() {
 
     let resp = post_mcp(
         srv.port,
+        srv.bearer_token(),
         Some("sess-42"),
         json!({
             "jsonrpc": "2.0",
@@ -230,6 +241,7 @@ async fn no_frontend_connected_returns_structured_error() {
 
     let resp = post_mcp(
         srv.port,
+        srv.bearer_token(),
         Some("sess-1"),
         json!({
             "jsonrpc": "2.0",
@@ -309,6 +321,7 @@ async fn dispatch_correlates_response_and_merges_backend_settings() {
     // 1. Successful theme update with sessionId correlation
     let theme_resp = post_mcp(
         srv.port,
+        srv.bearer_token(),
         Some("sess-abc"),
         json!({
             "jsonrpc": "2.0",
@@ -339,6 +352,7 @@ async fn dispatch_correlates_response_and_merges_backend_settings() {
     // 2. app_get_settings merges backend SQLite appControlEnabled & preferredShell
     let settings_resp = post_mcp(
         srv.port,
+        srv.bearer_token(),
         Some("sess-abc"),
         json!({
             "jsonrpc": "2.0",
@@ -360,6 +374,7 @@ async fn dispatch_correlates_response_and_merges_backend_settings() {
     // 3. Frontend error propagation
     let err_resp = post_mcp(
         srv.port,
+        srv.bearer_token(),
         Some("sess-abc"),
         json!({
             "jsonrpc": "2.0",
@@ -383,6 +398,7 @@ async fn dispatch_correlates_response_and_merges_backend_settings() {
         .unwrap();
     let blocked_resp = post_mcp(
         srv.port,
+        srv.bearer_token(),
         Some("sess-abc"),
         json!({
             "jsonrpc": "2.0",
@@ -418,6 +434,7 @@ async fn timeout_returns_frontend_timeout_and_cleans_up_pending() {
 
     let resp = post_mcp(
         srv.port,
+        srv.bearer_token(),
         Some("sess-timeout"),
         json!({
             "jsonrpc": "2.0",

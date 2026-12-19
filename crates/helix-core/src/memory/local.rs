@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use async_trait::async_trait;
 use chrono::Utc;
 use sqlx::{query, query_as};
@@ -7,6 +9,7 @@ use crate::db::Db;
 
 use super::{
     MemoryCapabilities, MemoryHealth, MemoryItem, MemoryProvider, MemoryReflectResult, MemoryScope,
+    MAX_LIST_ITEMS_MAX, MAX_RECALL_ITEMS_MAX,
 };
 
 pub struct LocalSqliteMemoryProvider {
@@ -33,8 +36,12 @@ struct MemoryRow {
 }
 
 impl MemoryRow {
+    fn parsed_tags(&self) -> Vec<String> {
+        serde_json::from_str(&self.tags).unwrap_or_default()
+    }
+
     fn into_item(self, score: Option<f64>) -> MemoryItem {
-        let tags: Vec<String> = serde_json::from_str(&self.tags).unwrap_or_default();
+        let tags = self.parsed_tags();
         MemoryItem {
             id: self.id,
             scope: self.scope,
@@ -46,16 +53,49 @@ impl MemoryRow {
             score,
             created_at: self.created_at,
             updated_at: self.updated_at,
+            document_id: None,
         }
     }
 }
 
-fn tokenize(s: &str) -> Vec<String> {
-    s.to_ascii_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| w.len() >= 2)
+enum ValidLocalScope<'a> {
+    Global,
+    Project(&'a str),
+}
+
+fn validate_local_scope(scope: &MemoryScope) -> Result<ValidLocalScope<'_>, String> {
+    match scope.scope.trim().to_ascii_lowercase().as_str() {
+        "global" => Ok(ValidLocalScope::Global),
+        "project" => {
+            let pid = scope
+                .project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Project memory scope requires a non-empty projectId".to_string())?;
+            Ok(ValidLocalScope::Project(pid))
+        }
+        other => Err(format!(
+            "Invalid memory scope '{}': expected 'global' or 'project'",
+            other
+        )),
+    }
+}
+
+fn tokenize(s: &str) -> BTreeSet<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 2)
         .map(String::from)
         .collect()
+}
+
+fn build_searchable_haystack(content: &str, tags: &[String]) -> String {
+    if tags.is_empty() {
+        content.to_lowercase()
+    } else {
+        format!("{} {}", content, tags.join(" ")).to_lowercase()
+    }
 }
 
 #[async_trait]
@@ -102,6 +142,7 @@ impl MemoryProvider for LocalSqliteMemoryProvider {
         source: String,
         pinned: bool,
     ) -> Result<MemoryItem, String> {
+        let valid_scope = validate_local_scope(scope)?;
         let trimmed = content.trim();
         if trimmed.is_empty() {
             return Err("Memory content cannot be empty".to_string());
@@ -109,15 +150,9 @@ impl MemoryProvider for LocalSqliteMemoryProvider {
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
         let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
-        let normalized_scope = if scope.scope == "project" && scope.project_id.is_some() {
-            "project"
-        } else {
-            "global"
-        };
-        let pid = if normalized_scope == "project" {
-            scope.project_id.clone()
-        } else {
-            None
+        let (normalized_scope, pid) = match valid_scope {
+            ValidLocalScope::Project(pid) => ("project", Some(pid.to_string())),
+            ValidLocalScope::Global => ("global", None),
         };
 
         query(
@@ -147,6 +182,7 @@ impl MemoryProvider for LocalSqliteMemoryProvider {
             score: None,
             created_at: now.clone(),
             updated_at: now,
+            document_id: None,
         })
     }
 
@@ -156,41 +192,50 @@ impl MemoryProvider for LocalSqliteMemoryProvider {
         query_text: &str,
         limit: usize,
     ) -> Result<Vec<MemoryItem>, String> {
+        let q_lower = query_text.trim().to_lowercase();
+        if q_lower.is_empty() {
+            return Err("Recall query cannot be empty".to_string());
+        }
         let rows = self.fetch_scope_rows(scope).await?;
         let tokens = tokenize(query_text);
-        let q_lower = query_text.trim().to_ascii_lowercase();
 
-        let mut scored: Vec<(f64, MemoryItem)> = rows
+        let mut scored: Vec<(f64, bool, MemoryItem)> = rows
             .into_iter()
             .filter_map(|row| {
-                let hay = format!("{} {}", row.content, row.tags).to_ascii_lowercase();
-                let mut score = if row.pinned != 0 { 1.5 } else { 0.0 };
-                if !q_lower.is_empty() && hay.contains(&q_lower) {
+                let parsed_tags = row.parsed_tags();
+                let hay = build_searchable_haystack(&row.content, &parsed_tags);
+                let mut score = 0.0f64;
+                if hay.contains(&q_lower) {
                     score += 3.0;
                 }
-                for tok in &tokens {
-                    if hay.contains(tok.as_str()) {
-                        score += 1.0;
+                if !tokens.is_empty() {
+                    let matched = tokens.iter().filter(|tok| hay.contains(tok.as_str())).count();
+                    if matched > 0 {
+                        score += 2.0 * (matched as f64) / (tokens.len() as f64);
                     }
                 }
-                if score > 0.0 || q_lower.is_empty() {
-                    Some((score, row.into_item(Some(score))))
+                if score > 0.0 {
+                    let is_pinned = row.pinned != 0;
+                    Some((score, is_pinned, row.into_item(Some(score))))
                 } else {
                     None
                 }
             })
             .collect();
 
+        // Sort strictly by relevance score first; pinned status is only a tie-breaker.
         scored.sort_by(|a, b| {
             b.0.partial_cmp(&a.0)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| b.1.updated_at.cmp(&a.1.updated_at))
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| b.2.updated_at.cmp(&a.2.updated_at))
         });
 
+        let capped = limit.clamp(1, MAX_RECALL_ITEMS_MAX);
         Ok(scored
             .into_iter()
-            .take(limit.max(1))
-            .map(|(_, item)| item)
+            .take(capped)
+            .map(|(_, _, item)| item)
             .collect())
     }
 
@@ -224,64 +269,106 @@ impl MemoryProvider for LocalSqliteMemoryProvider {
         let needle = query_text
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|s| s.to_ascii_lowercase());
+            .map(|s| s.to_lowercase());
 
+        let capped = limit.clamp(1, MAX_LIST_ITEMS_MAX);
         let items: Vec<MemoryItem> = rows
             .into_iter()
             .filter(|row| match &needle {
                 Some(n) => {
-                    row.content.to_ascii_lowercase().contains(n)
-                        || row.tags.to_ascii_lowercase().contains(n)
+                    let parsed_tags = row.parsed_tags();
+                    build_searchable_haystack(&row.content, &parsed_tags).contains(n)
                 }
                 None => true,
             })
-            .take(limit.max(1))
+            .take(capped)
             .map(|row| row.into_item(None))
             .collect();
         Ok(items)
     }
 
-    async fn set_pinned(&self, id: &str, pinned: bool) -> Result<MemoryItem, String> {
+    async fn set_pinned(
+        &self,
+        scope: &MemoryScope,
+        id: &str,
+        pinned: bool,
+    ) -> Result<MemoryItem, String> {
+        let valid_scope = validate_local_scope(scope)?;
         let now = Utc::now().to_rfc3339();
-        query("UPDATE memories SET pinned = ?, updated_at = ? WHERE id = ?")
+        let res = match valid_scope {
+            ValidLocalScope::Project(pid) => query(
+                "UPDATE memories SET pinned = ?, updated_at = ? WHERE id = ? AND scope = 'project' AND project_id = ?",
+            )
+            .bind(if pinned { 1i64 } else { 0i64 })
+            .bind(&now)
+            .bind(id)
+            .bind(pid)
+            .execute(&self.db)
+            .await
+            .map_err(|e| e.to_string())?,
+            ValidLocalScope::Global => query(
+                "UPDATE memories SET pinned = ?, updated_at = ? WHERE id = ? AND scope = 'global'",
+            )
             .bind(if pinned { 1i64 } else { 0i64 })
             .bind(&now)
             .bind(id)
             .execute(&self.db)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?,
+        };
+
+        if res.rows_affected() == 0 {
+            return Err(format!("Memory '{}' not found in this scope", id));
+        }
 
         let row = query_as::<_, MemoryRow>("SELECT * FROM memories WHERE id = ?")
             .bind(id)
             .fetch_optional(&self.db)
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("Memory '{}' not found", id))?;
+            .ok_or_else(|| format!("Memory '{}' not found in this scope", id))?;
         Ok(row.into_item(None))
     }
 
-    async fn forget(&self, _scope: &MemoryScope, id: &str) -> Result<(), String> {
-        query("DELETE FROM memories WHERE id = ?")
-            .bind(id)
-            .execute(&self.db)
-            .await
-            .map_err(|e| e.to_string())?;
+    async fn forget(&self, scope: &MemoryScope, id: &str) -> Result<(), String> {
+        let valid_scope = validate_local_scope(scope)?;
+        let res = match valid_scope {
+            ValidLocalScope::Project(pid) => {
+                query("DELETE FROM memories WHERE id = ? AND scope = 'project' AND project_id = ?")
+                    .bind(id)
+                    .bind(pid)
+                    .execute(&self.db)
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
+            ValidLocalScope::Global => {
+                query("DELETE FROM memories WHERE id = ? AND scope = 'global'")
+                    .bind(id)
+                    .execute(&self.db)
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
+        };
+        if res.rows_affected() == 0 {
+            return Err(format!("Memory '{}' not found in this scope", id));
+        }
         Ok(())
     }
 
     async fn clear(&self, scope: &MemoryScope) -> Result<usize, String> {
-        let res = if scope.scope == "project" {
-            let pid = scope.project_id.as_deref().unwrap_or("");
-            query("DELETE FROM memories WHERE scope = 'project' AND project_id = ?")
-                .bind(pid)
+        let valid_scope = validate_local_scope(scope)?;
+        let res = match valid_scope {
+            ValidLocalScope::Project(pid) => {
+                query("DELETE FROM memories WHERE scope = 'project' AND project_id = ?")
+                    .bind(pid)
+                    .execute(&self.db)
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
+            ValidLocalScope::Global => query("DELETE FROM memories WHERE scope = 'global'")
                 .execute(&self.db)
                 .await
-                .map_err(|e| e.to_string())?
-        } else {
-            query("DELETE FROM memories WHERE scope = 'global'")
-                .execute(&self.db)
-                .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?,
         };
         Ok(res.rows_affected() as usize)
     }
@@ -289,22 +376,20 @@ impl MemoryProvider for LocalSqliteMemoryProvider {
 
 impl LocalSqliteMemoryProvider {
     async fn fetch_scope_rows(&self, scope: &MemoryScope) -> Result<Vec<MemoryRow>, String> {
-        if scope.scope == "project" {
-            let pid = scope.project_id.as_deref().unwrap_or("");
-            query_as::<_, MemoryRow>(
-                "SELECT * FROM memories WHERE (scope = 'project' AND project_id = ?) OR scope = 'global' ORDER BY pinned DESC, updated_at DESC",
+        match validate_local_scope(scope)? {
+            ValidLocalScope::Project(pid) => query_as::<_, MemoryRow>(
+                "SELECT * FROM memories WHERE (scope = 'project' AND project_id = ?) OR scope = 'global' ORDER BY pinned DESC, updated_at DESC LIMIT 2000",
             )
             .bind(pid)
             .fetch_all(&self.db)
             .await
-            .map_err(|e| e.to_string())
-        } else {
-            query_as::<_, MemoryRow>(
-                "SELECT * FROM memories WHERE scope = 'global' ORDER BY pinned DESC, updated_at DESC",
+            .map_err(|e| e.to_string()),
+            ValidLocalScope::Global => query_as::<_, MemoryRow>(
+                "SELECT * FROM memories WHERE scope = 'global' ORDER BY pinned DESC, updated_at DESC LIMIT 2000",
             )
             .fetch_all(&self.db)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string()),
         }
     }
 }
