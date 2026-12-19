@@ -11645,6 +11645,43 @@ pub async fn voice_transcribe(
         .await
 }
 
+// Live Voice Controller (Gemini Live & OpenAI Realtime)
+pub async fn get_voice_live_config(db: &Db) -> crate::voice_live::VoiceLiveConfig {
+    crate::voice_live::load_voice_live_config(db).await
+}
+
+pub async fn save_voice_live_config(
+    db: &Db,
+    config: crate::voice_live::VoiceLiveConfig,
+) -> Result<crate::voice_live::VoiceLiveConfig, String> {
+    crate::voice_live::save_voice_live_config(db, config).await
+}
+
+pub async fn get_voice_live_key_status(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+) -> crate::voice_live::VoiceLiveKeyStatus {
+    crate::voice_live::get_voice_live_key_status(db, &acp_manager.secret_store).await
+}
+
+pub async fn create_voice_live_session_token(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    req: crate::voice_live::CreateVoiceLiveTokenRequest,
+) -> Result<crate::voice_live::VoiceLiveSessionToken, String> {
+    crate::voice_live::create_voice_live_session_token(db, &acp_manager.secret_store, req).await
+}
+
+pub async fn execute_voice_live_tool(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: Arc<AcpSessionManager>,
+    tool_name: String,
+    arguments: Value,
+) -> Result<crate::voice_live::VoiceLiveToolResult, String> {
+    crate::voice_live::execute_voice_live_tool(sink, db, acp_manager, tool_name, arguments).await
+}
+
 // ---------------------------------------------------------------------------
 // Devin Cloud (project defaults, org resources, session status & lifecycle)
 // ---------------------------------------------------------------------------

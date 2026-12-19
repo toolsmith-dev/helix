@@ -388,4 +388,68 @@ describe("TitleBar", () => {
       ).toBeInTheDocument();
     });
   });
+
+  it("renders compact Live Voice toggle button with live state indicators", async () => {
+    const user = userEvent.setup();
+    const onToggleVoiceLive = vi.fn();
+
+    const { rerender } = render(
+      <TitleBar
+        voiceLiveState="idle"
+        onToggleVoiceLive={onToggleVoiceLive}
+      />,
+    );
+
+    const btn = screen.getByRole("button", { name: "Toggle Live Voice" });
+    expect(btn).toHaveAttribute("aria-pressed", "false");
+    expect(btn).toHaveAttribute("data-voice-live-state", "idle");
+    expect(btn).not.toHaveAttribute("data-tauri-drag-region");
+
+    await user.click(btn);
+    expect(onToggleVoiceLive).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <TitleBar
+        voiceLiveState="listening"
+        voiceLiveMuted={false}
+        onToggleVoiceLive={onToggleVoiceLive}
+      />,
+    );
+    expect(btn).toHaveAttribute("aria-pressed", "true");
+    expect(btn).toHaveAttribute("data-voice-live-state", "listening");
+
+    rerender(
+      <TitleBar
+        voiceLiveState="speaking"
+        onToggleVoiceLive={onToggleVoiceLive}
+      />,
+    );
+    expect(btn).toHaveAttribute("aria-pressed", "true");
+    expect(btn).toHaveTextContent("Speaking");
+
+    rerender(
+      <TitleBar
+        voiceLiveState="sleeping"
+        onToggleVoiceLive={onToggleVoiceLive}
+      />,
+    );
+    expect(btn).toHaveAttribute("aria-pressed", "false");
+    expect(btn).toHaveTextContent("Sleeping");
+  });
+
+  it("hides Live Voice toggle button in top bar when voiceLiveEnabled is false", () => {
+    const onToggleVoiceLive = vi.fn();
+
+    render(
+      <TitleBar
+        voiceLiveEnabled={false}
+        voiceLiveState="idle"
+        onToggleVoiceLive={onToggleVoiceLive}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Toggle Live Voice" }),
+    ).not.toBeInTheDocument();
+  });
 });

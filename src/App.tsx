@@ -22,6 +22,7 @@ import {
   focusSessionWindow,
   getCustomThemes,
   getSession,
+  getVoiceLiveConfig,
   listActiveSessions,
   listAgentConnections,
   listProjects,
@@ -30,6 +31,7 @@ import {
   openSessionWindow,
   respondAppControl,
   saveCustomThemes,
+  saveVoiceLiveConfig,
   sendPrompt,
   updateProject,
   updateProjectMcpServers,
@@ -103,6 +105,9 @@ import { clearSessionScrollState } from "./utils/sessionScrollState";
 import SettingsModal, { type SettingsTab } from "./components/SettingsModal";
 import UsageReportModal from "./components/UsageReportModal";
 import TitleBar, { type LayoutMode } from "./components/TitleBar";
+import VoiceLivePill from "./components/VoiceLivePill";
+import { VoiceLiveController, type VoiceLiveSnapshot } from "./voiceLive";
+import { getPreferredMicrophoneId } from "./utils/voiceRecorder";
 import { usePwaInstallPrompt } from "./pwa";
 import { checkForAppUpdate, type UpdateInfo } from "./updater";
 import {
@@ -1713,6 +1718,7 @@ function App() {
   };
 
   const closeSession = (sessionId: string) => {
+    lastSessionCreatedAtRef.current = 0;
     discardEphemeralQuickChats([sessionId]);
     if (typeof disconnectSessionAcp === "function") {
       void disconnectSessionAcp(sessionId).catch(() => {});
@@ -1934,6 +1940,120 @@ function App() {
     };
   }, [activeBackendId, needsWebPairing]);
 
+  const voiceLiveControllerRef = useRef<VoiceLiveController | null>(null);
+  if (!voiceLiveControllerRef.current) {
+    voiceLiveControllerRef.current = new VoiceLiveController({
+      getAppControlContext: () => appControlContextRef.current,
+    });
+  }
+  const [voiceLiveSnapshot, setVoiceLiveSnapshot] = useState<VoiceLiveSnapshot>(
+    () => voiceLiveControllerRef.current!.getSnapshot(),
+  );
+  const [voiceLiveEnabled, setVoiceLiveEnabled] = useState(false);
+
+  useEffect(() => {
+    const controller = voiceLiveControllerRef.current!;
+    const unsub = controller.subscribe(setVoiceLiveSnapshot);
+    return () => {
+      unsub();
+      void controller.stop();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (needsWebPairing) return;
+    let cancelled = false;
+    getVoiceLiveConfig()
+      .then((cfg) => {
+        if (cancelled) return;
+        setVoiceLiveEnabled(Boolean(cfg.enabled));
+        voiceLiveControllerRef.current?.updateConfig(cfg);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [needsWebPairing]);
+
+  const handleStartVoiceLive = useCallback(() => {
+    const controller = voiceLiveControllerRef.current;
+    if (!controller) return;
+    const micId = getPreferredMicrophoneId();
+    void controller
+      .start({ micDeviceId: micId || undefined })
+      .catch(() => {
+        // Controller already records lastError and transitions to "error" state
+      });
+  }, []);
+
+  const handleStopVoiceLive = useCallback(() => {
+    void voiceLiveControllerRef.current?.stop();
+  }, []);
+
+  const handleSleepVoiceLive = useCallback(() => {
+    void voiceLiveControllerRef.current?.sleep();
+  }, []);
+
+  const handleWakeVoiceLive = useCallback(() => {
+    void voiceLiveControllerRef.current?.wake().catch(() => {
+      // Controller already records lastError and transitions to "error" state
+    });
+  }, []);
+
+  const handleToggleVoiceLive = useCallback(() => {
+    const state = voiceLiveSnapshot.state;
+    if (state === "idle" || state === "error") {
+      handleStartVoiceLive();
+    } else if (state === "sleeping") {
+      handleWakeVoiceLive();
+    } else {
+      handleStopVoiceLive();
+    }
+  }, [
+    voiceLiveSnapshot.state,
+    handleStartVoiceLive,
+    handleWakeVoiceLive,
+    handleStopVoiceLive,
+  ]);
+
+  const handleToggleVoiceLiveMute = useCallback(() => {
+    const controller = voiceLiveControllerRef.current;
+    if (!controller) return;
+    controller.setMuted(!voiceLiveSnapshot.muted);
+  }, [voiceLiveSnapshot.muted]);
+
+  const handleToggleVoiceLiveInputMode = useCallback(() => {
+    const controller = voiceLiveControllerRef.current;
+    const currentConfig = voiceLiveSnapshot.config;
+    if (!controller || !currentConfig) return;
+    const nextMode =
+      currentConfig.inputMode === "push_to_talk" ? "continuous" : "push_to_talk";
+    const nextConfig = {
+      ...currentConfig,
+      inputMode: nextMode,
+    } as const;
+    controller.updateConfig(nextConfig);
+    void saveVoiceLiveConfig(nextConfig).catch(() => {});
+  }, [voiceLiveSnapshot.config]);
+
+  const handleVoiceLivePushToTalkChange = useCallback((active: boolean) => {
+    voiceLiveControllerRef.current?.setPushToTalkActive(active);
+  }, []);
+
+  const handleVoiceLiveInterrupt = useCallback(() => {
+    voiceLiveControllerRef.current?.interrupt();
+  }, []);
+
+  const handleVoiceLiveConfirmAction = useCallback(
+    (callId: string, approved: boolean) => {
+      void voiceLiveControllerRef.current?.confirmPendingAction(
+        callId,
+        approved,
+      );
+    },
+    [],
+  );
+
   if (needsWebPairing) {
     return (
       <div className="h-dvh w-full flex flex-col overflow-hidden bg-background text-foreground pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
@@ -2079,6 +2199,10 @@ function App() {
         onInstallPwa={() => {
           void promptPwaInstall();
         }}
+        voiceLiveEnabled={voiceLiveEnabled}
+        voiceLiveState={voiceLiveSnapshot.state}
+        voiceLiveMuted={voiceLiveSnapshot.muted}
+        onToggleVoiceLive={handleToggleVoiceLive}
       />
       {availableUpdate && !updateBannerDismissed && (
         <div
@@ -2775,6 +2899,14 @@ function App() {
               .then(setAgentConnections)
               .catch(() => {});
           }}
+          onVoiceLiveConfigChanged={(cfg) => {
+            const enabled = Boolean(cfg.enabled);
+            setVoiceLiveEnabled(enabled);
+            voiceLiveControllerRef.current?.updateConfig(cfg);
+            if (!enabled) {
+              void voiceLiveControllerRef.current?.stop();
+            }
+          }}
           onUpdateSettings={(patch) =>
             setSettings((prev) => ({ ...prev, ...patch }))
           }
@@ -2859,6 +2991,21 @@ function App() {
           onUpdateAppearance={updateAppearance}
           onOpenAppearanceSettings={() => openSettings("appearance")}
           onClose={() => setShowPalette(false)}
+        />
+      )}
+      {voiceLiveEnabled && (
+        <VoiceLivePill
+          snapshot={voiceLiveSnapshot}
+          onStart={handleStartVoiceLive}
+          onStop={handleStopVoiceLive}
+          onSleep={handleSleepVoiceLive}
+          onWake={handleWakeVoiceLive}
+          onToggleMute={handleToggleVoiceLiveMute}
+          onToggleInputMode={handleToggleVoiceLiveInputMode}
+          onPushToTalkChange={handleVoiceLivePushToTalkChange}
+          onInterrupt={handleVoiceLiveInterrupt}
+          onConfirmAction={handleVoiceLiveConfirmAction}
+          onOpenSettings={() => openSettings("voice")}
         />
       )}
       <FileDownloadsTray />

@@ -68,6 +68,24 @@ vi.mock("./api", () => ({
   updateTerminalConfig: vi.fn().mockResolvedValue({ preferredShell: "auto" }),
   getAppControlConfig: vi.fn().mockResolvedValue({ enabled: false }),
   updateAppControlConfig: vi.fn().mockImplementation(async (cfg) => cfg),
+  getVoiceLiveConfig: vi.fn().mockResolvedValue({
+    enabled: false,
+    provider: "gemini",
+    model: "gemini-2.5-flash-native-audio-preview-09-2025",
+    voice: "Puck",
+    geminiSecretName: "GEMINI_API_KEY",
+    openaiSecretName: "OPENAI_API_KEY",
+    proactiveEvents: {
+      permissions: true,
+      questions: true,
+      completions: true,
+      errors: true,
+      toolChatter: false,
+    },
+    idleTimeoutSeconds: 300,
+    inputMode: "continuous",
+  }),
+  saveVoiceLiveConfig: vi.fn().mockImplementation(async (cfg) => cfg),
   getCustomThemes: vi.fn().mockResolvedValue([]),
   saveCustomThemes: vi.fn().mockImplementation(async (themes) => themes),
   respondAppControl: vi.fn().mockResolvedValue(undefined),
@@ -2169,5 +2187,43 @@ describe("App", () => {
         "agent-1",
       );
     });
+  });
+
+  it("hides the Live Voice top-bar button until Live Voice Mode is enabled in settings", async () => {
+    const { unmount } = render(<App />);
+
+    await waitFor(() => {
+      expect(api.getVoiceLiveConfig).toHaveBeenCalled();
+    });
+
+    expect(
+      screen.queryByRole("button", { name: "Toggle Live Voice" }),
+    ).not.toBeInTheDocument();
+
+    unmount();
+
+    vi.mocked(api.getVoiceLiveConfig).mockResolvedValueOnce({
+      enabled: true,
+      provider: "gemini",
+      model: "gemini-2.5-flash-native-audio-preview-09-2025",
+      voice: "Puck",
+      geminiSecretName: "GEMINI_API_KEY",
+      openaiSecretName: "OPENAI_API_KEY",
+      proactiveEvents: {
+        permissions: true,
+        questions: true,
+        completions: true,
+        errors: true,
+        toolChatter: false,
+      },
+      idleTimeoutSeconds: 300,
+      inputMode: "continuous",
+    });
+
+    render(<App />);
+
+    expect(
+      await screen.findByRole("button", { name: "Toggle Live Voice" }),
+    ).toBeInTheDocument();
   });
 });

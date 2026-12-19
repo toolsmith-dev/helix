@@ -2500,6 +2500,44 @@ async fn dispatch_command(state: &ServerState, command: &str, args: &Value) -> R
                 service::voice_transcribe(&state.acp_manager, audio_base64, sample_rate).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "get_voice_live_config" => {
+            let res = service::get_voice_live_config(db).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "save_voice_live_config" => {
+            let config: helix_core::voice_live::VoiceLiveConfig = serde_json::from_value(
+                args.get("config")
+                    .cloned()
+                    .ok_or_else(|| "Missing config".to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            let res = service::save_voice_live_config(db, config).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_voice_live_key_status" => {
+            let res = service::get_voice_live_key_status(db, &state.acp_manager).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "create_voice_live_session_token" => {
+            let req: helix_core::voice_live::CreateVoiceLiveTokenRequest =
+                serde_json::from_value(args.clone()).unwrap_or_default();
+            let res =
+                service::create_voice_live_session_token(db, &state.acp_manager, req).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "execute_voice_live_tool" => {
+            let tool_name = str_arg(args, "toolName")?;
+            let arguments = args.get("arguments").cloned().unwrap_or(Value::Null);
+            let res = service::execute_voice_live_tool(
+                Some(state.event_sink.clone()),
+                db,
+                state.acp_manager.clone(),
+                tool_name,
+                arguments,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "get_project_devin_config" => {
             let res =
                 service::get_project_devin_config(db, str_arg(args, "projectId")?).await?;

@@ -25,6 +25,7 @@ import type {
   ContextTransferMode,
   CreateIssueInput,
   CreatePullRequestInput,
+  CreateVoiceLiveTokenRequest,
   DetectedAcpAgent,
   DetectedRepository,
   DetectedShell,
@@ -102,6 +103,10 @@ import type {
   UpsertTeamworkTaskInput,
   UsageReport,
   UsageTimeframe,
+  VoiceLiveConfig,
+  VoiceLiveKeyStatus,
+  VoiceLiveSessionToken,
+  VoiceLiveToolResult,
   VoiceModelStatus,
   VoiceTranscriptionResult,
   WorkspaceFileContent,
@@ -1666,3 +1671,32 @@ export const setCoordinatorAdvertiseUrl = (
   url: string | null,
 ): Promise<string | null> =>
   invoke("set_coordinator_advertise_url", { url: url ?? null });
+
+// Live Voice Controller (Realtime Gemini Live & OpenAI Realtime)
+export const getVoiceLiveConfig = (): Promise<VoiceLiveConfig> =>
+  invoke("get_voice_live_config");
+
+export const saveVoiceLiveConfig = (
+  config: VoiceLiveConfig,
+): Promise<VoiceLiveConfig> => invoke("save_voice_live_config", { config });
+
+export const getVoiceLiveKeyStatus = (): Promise<VoiceLiveKeyStatus> =>
+  invoke("get_voice_live_key_status");
+
+export const createVoiceLiveSessionToken = (
+  request?: CreateVoiceLiveTokenRequest,
+): Promise<VoiceLiveSessionToken> =>
+  invoke("create_voice_live_session_token", {
+    provider: request?.provider ?? null,
+    model: request?.model ?? null,
+    voice: request?.voice ?? null,
+  });
+
+export const executeVoiceLiveTool = (
+  toolName: string,
+  args?: Record<string, unknown>,
+): Promise<VoiceLiveToolResult> =>
+  invoke("execute_voice_live_tool", {
+    toolName,
+    arguments: args ?? {},
+  });

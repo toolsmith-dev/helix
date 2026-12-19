@@ -24,6 +24,7 @@ vi.mock("../backend", async (importOriginal) => {
     ...actual,
     isTauriEnv: vi.fn().mockReturnValue(true),
     isLocalBackend: vi.fn().mockReturnValue(true),
+    backendListen: vi.fn().mockResolvedValue(() => {}),
   };
 });
 
@@ -90,6 +91,48 @@ vi.mock("../api", () => ({
   detectAgentExecutable: vi.fn().mockResolvedValue(null),
   testAgentConnection: vi.fn(),
   probeAgentConfigOptions: vi.fn().mockResolvedValue([]),
+  getVoiceStatus: vi.fn().mockResolvedValue({
+    modelId: "parakeet-tdt-0.6b-v3-int8",
+    modelName: "NVIDIA Parakeet TDT 0.6B v3 (INT8)",
+    installed: false,
+    loaded: false,
+    downloading: false,
+    downloadedBytes: 0,
+    totalBytes: 670_000_000,
+    sizeOnDiskBytes: 0,
+    modelDir: "",
+  }),
+  getVoiceLiveConfig: vi.fn().mockResolvedValue({
+    provider: "gemini",
+    model: "gemini-2.5-flash-native-audio-preview-09-2025",
+    voice: "Puck",
+    geminiSecretName: "GEMINI_API_KEY",
+    openaiSecretName: "OPENAI_API_KEY",
+    proactiveEvents: {
+      permissions: true,
+      questions: true,
+      completions: true,
+      errors: true,
+      toolChatter: false,
+    },
+    idleTimeoutSeconds: 300,
+    inputMode: "continuous",
+  }),
+  getVoiceLiveKeyStatus: vi.fn().mockResolvedValue({
+    gemini: {
+      provider: "gemini",
+      secretName: "GEMINI_API_KEY",
+      configured: false,
+      source: "none",
+    },
+    openai: {
+      provider: "openai",
+      secretName: "OPENAI_API_KEY",
+      configured: false,
+      source: "none",
+    },
+  }),
+  saveVoiceLiveConfig: vi.fn().mockImplementation(async (cfg) => cfg),
 }));
 
 describe("SettingsModal", () => {
@@ -725,7 +768,7 @@ describe("SettingsModal", () => {
     expect(api.listAgentSkills).toHaveBeenCalledWith(null);
   });
 
-  it("hides the Voice tab and dictation shortcut when running in a web browser", async () => {
+  it("keeps the Voice tab accessible for Live Voice on web while hiding the desktop dictation shortcut", async () => {
     const user = userEvent.setup();
     vi.mocked(backend.isTauriEnv).mockReturnValue(false);
     try {
@@ -743,9 +786,7 @@ describe("SettingsModal", () => {
         />,
       );
 
-      expect(screen.queryByRole("tab", { name: "Voice" })).not.toBeInTheDocument();
-      // Falls back to Chat tab when initialTab="voice" on web
-      expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute(
+      expect(screen.getByRole("tab", { name: "Voice" })).toHaveAttribute(
         "aria-selected",
         "true",
       );
