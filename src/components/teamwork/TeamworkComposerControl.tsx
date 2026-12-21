@@ -8,7 +8,12 @@ import {
   Sparkles,
   Users,
 } from "lucide-react";
-import type { TeamPreset, TeamRoleConfig } from "../../types";
+import type {
+  TeamPreset,
+  TeamRoleConfig,
+  TeamWorkflowDefinition,
+  TeamWorkflowMode,
+} from "../../types";
 import { cn } from "../../lib/utils";
 
 export function buildDefaultTeamRoles(
@@ -58,6 +63,8 @@ export interface TeamworkDraftConfig {
   autoRunPlan: boolean;
   autoApproveWorkers: boolean;
   autoRoles?: boolean;
+  workflowMode?: TeamWorkflowMode;
+  workflow?: TeamWorkflowDefinition | null;
 }
 
 interface TeamworkComposerControlProps {

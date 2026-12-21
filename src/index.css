@@ -407,3 +407,62 @@ html[data-bg-image="true"]:not([data-glass="true"]) .helix-glass-sidebar-footer 
     animation: none;
   }
 }
+
+/* React Flow — Helix Design System Integration */
+.helix-workflow-canvas .react-flow__background {
+  background-color: hsl(var(--background));
+}
+
+.helix-workflow-canvas .react-flow__controls {
+  background: hsl(var(--card) / 0.92);
+  border: 1px solid hsl(var(--border));
+  border-radius: 0.625rem;
+  box-shadow: 0 8px 24px -8px rgb(0 0 0 / 0.35);
+  overflow: hidden;
+  backdrop-filter: blur(8px);
+}
+
+.helix-workflow-canvas .react-flow__controls-button {
+  background: transparent;
+  border-bottom: 1px solid hsl(var(--border) / 0.65);
+  color: hsl(var(--muted-foreground));
+  fill: currentColor;
+  width: 28px;
+  height: 28px;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.helix-workflow-canvas .react-flow__controls-button:hover {
+  background: hsl(var(--accent));
+  color: hsl(var(--foreground));
+}
+
+.helix-workflow-canvas .react-flow__controls-button:last-child {
+  border-bottom: none;
+}
+
+.helix-workflow-canvas .react-flow__minimap {
+  background: hsl(var(--card) / 0.92);
+  border: 1px solid hsl(var(--border));
+  border-radius: 0.625rem;
+  box-shadow: 0 8px 24px -8px rgb(0 0 0 / 0.35);
+  overflow: hidden;
+  backdrop-filter: blur(8px);
+}
+
+.helix-workflow-canvas .react-flow__edge.selected .react-flow__edge-path {
+  stroke: hsl(var(--primary));
+  stroke-width: 2.5;
+}
+
+.helix-workflow-canvas .react-flow__handle {
+  transition: transform 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+
+.helix-workflow-canvas .react-flow__handle:hover {
+  transform: scale(1.25);
+}
+
+.helix-workflow-canvas .react-flow__attribution {
+  display: none;
+}

@@ -137,6 +137,7 @@ async fn seed_container_run_and_task(
             agent_connection_id: None,
             depends_on: vec![],
             use_worktree: false,
+            rework_target_task_key: None,
         }],
     )
     .await

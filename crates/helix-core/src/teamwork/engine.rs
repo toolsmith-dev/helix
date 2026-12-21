@@ -28,12 +28,13 @@ pub use super::executor::{
 use super::{
     add_teamwork_note, apply_auto_generated_roles, build_team_generator_prompt_with_current,
     default_team_roles, emit_run_updated, emit_stats_updated, emit_task_updated, get_team_preset,
-    get_teamwork_run, get_teamwork_run_stats, get_teamwork_task, list_teamwork_notes,
-    list_teamwork_tasks, normalize_max_retries, parse_generated_team_preset,
+    get_teamwork_run, get_teamwork_run_stats, get_teamwork_task, interpolate_workflow_text,
+    list_teamwork_notes, list_teamwork_tasks, normalize_max_retries, parse_generated_team_preset,
     parse_json_plan_with_roles_fallback, preserve_existing_role_bindings, upsert_teamwork_tasks,
-    validate_task_dag, GenerateTeamPresetInput, GeneratedTeamPreset, StartTeamworkRunInput,
-    TeamRoleConfig, TeamworkRun, TeamworkRunConfig, TeamworkSessionBinding, TeamworkTask,
-    UpsertTeamworkTaskInput,
+    validate_task_dag, validate_workflow_definition, workflow_node_depends_on,
+    GenerateTeamPresetInput, GeneratedTeamPreset, StartTeamworkRunInput, TeamRoleConfig,
+    TeamWorkflowDefinition, TeamWorkflowMode, TeamworkRun, TeamworkRunConfig,
+    TeamworkSessionBinding, TeamworkTask, UpsertTeamworkTaskInput,
 };
 
 // ---------------------------------------------------------------------------
@@ -152,9 +153,19 @@ pub async fn handle_worker_rework_or_failure(
             }
         }
 
-        let target = target_key
+        let configured_target_key = reporting
+            .rework_target_task_key
             .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let target = configured_target_key
             .and_then(|k| all_tasks.iter().find(|t| t.task_key == k))
+            .or_else(|| {
+                target_key
+                    .as_deref()
+                    .and_then(|k| all_tasks.iter().find(|t| t.task_key == k))
+            })
             .or_else(|| find_default_rework_target(&reporting, &all_tasks));
 
         if let Some(target_task) = target {
@@ -560,6 +571,7 @@ fn tasks_to_upsert_inputs(tasks: &[TeamworkTask]) -> Vec<UpsertTeamworkTaskInput
             agent_connection_id: t.agent_connection_id.clone(),
             depends_on: serde_json::from_str(&t.depends_on_json).unwrap_or_default(),
             use_worktree: t.use_worktree,
+            rework_target_task_key: t.rework_target_task_key.clone(),
         })
         .collect()
 }
@@ -623,6 +635,43 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
         roles = default_team_roles(session.agent_connection_id.clone());
     }
 
+    let workflow_mode = if input.auto_roles {
+        TeamWorkflowMode::Dynamic
+    } else {
+        input
+            .workflow_mode
+            .or_else(|| {
+                preset
+                    .as_ref()
+                    .map(|p| TeamWorkflowMode::from_str_lossy(&p.workflow_mode))
+            })
+            .unwrap_or(TeamWorkflowMode::Dynamic)
+    };
+
+    let workflow = if input.auto_roles {
+        None
+    } else if input.workflow.is_some() {
+        input.workflow.clone()
+    } else {
+        preset
+            .as_ref()
+            .and_then(|p| p.workflow_json.as_deref())
+            .and_then(|raw| serde_json::from_str::<TeamWorkflowDefinition>(raw).ok())
+    };
+
+    if matches!(
+        workflow_mode,
+        TeamWorkflowMode::Direct | TeamWorkflowMode::PlannerHydrated
+    ) {
+        let Some(ref wf) = workflow else {
+            return Err(format!(
+                "Workflow mode '{}' requires a workflow definition with at least one step.",
+                workflow_mode.as_str()
+            ));
+        };
+        validate_workflow_definition(wf, &roles)?;
+    }
+
     Ok(TeamworkRunConfig {
         roles,
         max_parallel_workers: input
@@ -646,10 +695,88 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
             .unwrap_or(true),
         auto_roles: input.auto_roles,
         inherited_config_options,
+        workflow_mode,
+        workflow,
     })
 }
 
 pub fn build_planner_prompt(goal: &str, cfg: &TeamworkRunConfig) -> String {
+    if cfg.workflow_mode == TeamWorkflowMode::PlannerHydrated {
+        if let Some(ref wf) = cfg.workflow {
+            let allowed_keys: Vec<&str> = wf.nodes.iter().map(|n| n.node_key.trim()).collect();
+            let steps_desc = wf
+                .nodes
+                .iter()
+                .map(|n| {
+                    let key = n.node_key.trim();
+                    let deps = workflow_node_depends_on(wf, key);
+                    let deps_str = if deps.is_empty() {
+                        "[]".to_string()
+                    } else {
+                        format!(
+                            "[{}]",
+                            deps.iter()
+                                .map(|d| format!("\"{}\"", d))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    };
+                    let rework_str = n
+                        .rework_target_node_key
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|rt| format!(", reworkTargetTaskKey: \"{}\"", rt))
+                        .unwrap_or_default();
+                    let template_instr = if n.instructions.trim().is_empty() {
+                        "(hydrate for goal)".to_string()
+                    } else {
+                        n.instructions.trim().replace('\n', " ")
+                    };
+                    let template_criteria = if n.acceptance_criteria.trim().is_empty() {
+                        "(hydrate for goal)".to_string()
+                    } else {
+                        n.acceptance_criteria.trim().replace('\n', " ")
+                    };
+                    format!(
+                        "- `{key}` | role: `{role}` | dependsOn: {deps_str} | useWorktree: {wt}{rework_str}\n  - Template Title: {title}\n  - Template Instructions: {instr}\n  - Template Acceptance Criteria: {criteria}",
+                        key = key,
+                        role = n.role.trim(),
+                        deps_str = deps_str,
+                        wt = n.use_worktree,
+                        rework_str = rework_str,
+                        title = n.title.trim(),
+                        instr = template_instr,
+                        criteria = template_criteria,
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            return format!(
+                r#"[Helix Agent Teamwork — Planning Phase (Workflow-Hydrated)]
+You are the **Planner** hydrating a fixed multi-agent workflow DAG for a specific user goal.
+
+Goal:
+{goal}
+
+Locked Workflow Topology (DO NOT add, remove, rename, or rewire nodes):
+Required taskKeys: [{keys}]
+{steps_desc}
+
+Instructions:
+1. You MUST emit **exactly** these taskKeys: [{keys}] — do NOT add extra tasks, omit any step, or change any `taskKey`, `assignedRole`, `dependsOn`, `useWorktree`, or `reworkTargetTaskKey`.
+2. For each step, hydrate `title`, `description`, and `acceptanceCriteria` with concrete, goal-specific instructions, relevant files/modules, and clear verification criteria based on the user's goal and each step's template.
+3. Call the `teamwork_upsert_tasks` MCP tool with the hydrated tasks (and optionally `teamwork_post_note` to share architectural context).
+4. If `teamwork_upsert_tasks` is unavailable, include a fenced ```json teamwork-plan``` array of task objects in your reply with keys `taskKey`, `title`, `description`, `acceptanceCriteria`, `assignedRole`, `dependsOn`, `useWorktree`, `reworkTargetTaskKey`.
+5. Stop after hydrating the plan — do NOT implement the tasks yourself."#,
+                goal = goal,
+                keys = allowed_keys.join(", "),
+                steps_desc = steps_desc,
+            );
+        }
+    }
+
     if cfg.auto_roles {
         return format!(
             r#"[Helix Agent Teamwork — Planning Phase (Auto Team)]
@@ -821,9 +948,20 @@ pub async fn validate_teamwork_agents(
     }
 
     let mut checked = std::collections::HashSet::new();
-    for role in &cfg.roles {
-        let resolved_id = role
-            .agent_connection_id
+    let mut candidate_agent_ids: Vec<Option<String>> = cfg
+        .roles
+        .iter()
+        .map(|r| r.agent_connection_id.clone())
+        .collect();
+    if let Some(ref wf) = cfg.workflow {
+        for node in &wf.nodes {
+            if node.agent_connection_id.is_some() {
+                candidate_agent_ids.push(node.agent_connection_id.clone());
+            }
+        }
+    }
+    for raw_agent_id in candidate_agent_ids {
+        let resolved_id = raw_agent_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -845,6 +983,123 @@ pub async fn validate_teamwork_agents(
     Ok(())
 }
 
+/// Instantiates `teamwork_tasks` directly from `cfg.workflow` for `direct` workflow mode,
+/// interpolating `{{goal}}` (or appending goal context), merging role defaults with per-step
+/// overrides, and persisting `depends_on_json` and `rework_target_task_key`.
+pub async fn instantiate_direct_workflow_tasks(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    run_id: &str,
+    goal: &str,
+    cfg: &TeamworkRunConfig,
+) -> Result<Vec<TeamworkTask>, String> {
+    let wf = cfg
+        .workflow
+        .as_ref()
+        .ok_or_else(|| "Direct workflow mode requires a workflow definition.".to_string())?;
+    validate_workflow_definition(wf, &cfg.roles)?;
+
+    let max_retries = normalize_max_retries(cfg.max_retries);
+    let now = Utc::now();
+
+    for (idx, node) in wf.nodes.iter().enumerate() {
+        let key = node.node_key.trim().to_string();
+        let role_key = node.role.trim().to_lowercase();
+        let role_cfg = cfg
+            .roles
+            .iter()
+            .find(|r| r.role.eq_ignore_ascii_case(&role_key));
+
+        let raw_title = interpolate_workflow_text(&node.title, goal, false);
+        let title = if raw_title.is_empty() {
+            key.clone()
+        } else {
+            raw_title
+        };
+        let description = interpolate_workflow_text(&node.instructions, goal, true);
+        let acceptance_criteria = interpolate_workflow_text(&node.acceptance_criteria, goal, false);
+
+        let agent_connection_id = node
+            .agent_connection_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                role_cfg
+                    .and_then(|r| r.agent_connection_id.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            });
+
+        let mut merged_opts = role_cfg
+            .map(|r| r.config_options.clone())
+            .unwrap_or_default();
+        for (k, v) in &node.config_options {
+            if !v.trim().is_empty() {
+                merged_opts.insert(k.clone(), v.clone());
+            }
+        }
+        let config_options_json =
+            serde_json::to_string(&merged_opts).unwrap_or_else(|_| "{}".to_string());
+
+        let target_node_id = node
+            .target_node_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                role_cfg
+                    .and_then(|r| r.target_node_id.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            });
+
+        let deps = workflow_node_depends_on(wf, &key);
+        let deps_json = serde_json::to_string(&deps).map_err(|e| e.to_string())?;
+        let rework_target = node
+            .rework_target_node_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let id = Uuid::new_v4().to_string();
+        query(
+            "INSERT INTO teamwork_tasks (id, run_id, task_key, title, description, acceptance_criteria, assigned_role, agent_connection_id, config_options_json, depends_on_json, status, use_worktree, max_retries, position, target_node_id, rework_target_task_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(run_id)
+        .bind(&key)
+        .bind(&title)
+        .bind(&description)
+        .bind(&acceptance_criteria)
+        .bind(&role_key)
+        .bind(&agent_connection_id)
+        .bind(&config_options_json)
+        .bind(&deps_json)
+        .bind(node.use_worktree)
+        .bind(max_retries)
+        .bind(idx as i64)
+        .bind(&target_node_id)
+        .bind(&rework_target)
+        .bind(&now)
+        .bind(&now)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        if let Ok(created) = get_teamwork_task(db, &id).await {
+            emit_task_updated(sink, &created);
+        }
+    }
+
+    list_teamwork_tasks(db, run_id).await
+}
+
 pub async fn start_teamwork_run(
     sink: Option<Arc<dyn EventSink>>,
     db: Db,
@@ -861,21 +1116,65 @@ pub async fn start_teamwork_run(
     validate_teamwork_agents(&db, &input.session_id, &cfg).await?;
     let cfg_json = serde_json::to_string(&cfg).map_err(|e| e.to_string())?;
 
+    let initial_status = if cfg.workflow_mode == TeamWorkflowMode::Direct {
+        if cfg.auto_run_plan {
+            "running"
+        } else {
+            "awaiting_approval"
+        }
+    } else {
+        "planning"
+    };
+
     let run_id = Uuid::new_v4().to_string();
     let now = Utc::now();
     query(
-        "INSERT INTO teamwork_runs (id, session_id, preset_id, goal_prompt, status, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, 'planning', ?, ?, ?)",
+        "INSERT INTO teamwork_runs (id, session_id, preset_id, goal_prompt, status, config_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&run_id)
     .bind(&input.session_id)
     .bind(&input.preset_id)
     .bind(&goal)
+    .bind(initial_status)
     .bind(&cfg_json)
     .bind(&now)
     .bind(&now)
     .execute(&db)
     .await
     .map_err(|e| e.to_string())?;
+
+    if cfg.workflow_mode == TeamWorkflowMode::Direct {
+        instantiate_direct_workflow_tasks(&db, sink.as_ref(), &run_id, &goal, &cfg).await?;
+        let run = get_teamwork_run(&db, &run_id).await?;
+        emit_run_updated(sink.as_ref(), &run);
+
+        if cfg.auto_run_plan {
+            let (run_notify, cancel_rx) = match try_claim_active_run(&acp_manager, &run_id).await {
+                Some(handles) => handles,
+                None => {
+                    let (tx, rx) = watch::channel(false);
+                    let notify = Arc::new(tokio::sync::Notify::new());
+                    acp_manager
+                        .teamwork_run_notifiers
+                        .lock()
+                        .await
+                        .insert(run_id.clone(), notify.clone());
+                    acp_manager
+                        .teamwork_cancel_tokens
+                        .lock()
+                        .await
+                        .insert(run_id.clone(), tx);
+                    (notify, rx)
+                }
+            };
+            let run_id_bg = run_id.clone();
+            tokio::spawn(async move {
+                execute_teamwork_dag_inner(sink, db, acp_manager, run_id_bg, run_notify, cancel_rx)
+                    .await;
+            });
+        }
+        return Ok(run);
+    }
 
     let run = get_teamwork_run(&db, &run_id).await?;
     emit_run_updated(sink.as_ref(), &run);

@@ -102,8 +102,14 @@ import type {
   TeamPreset,
   TeamPresetInput,
   TeamRoleConfig,
+  TeamWorkflowDefinition,
+  TeamWorkflowEdge,
+  TeamWorkflowMode,
+  TeamWorkflowNode,
+  TeamWorkflowPosition,
   TeamworkNote,
   TeamworkRun,
+  TeamworkRunConfig,
   TeamworkRunSnapshot,
   TeamworkTask,
   TerminalConfig,
@@ -1197,6 +1203,21 @@ export const revokeEmbeddedPairedDevice = (id: string): Promise<void> =>
   invoke("revoke_embedded_paired_device", { id });
 
 // Orchestrator / Agent Teamwork
+export type {
+  GeneratedTeamPreset,
+  StartTeamworkRunInput,
+  TeamPreset,
+  TeamPresetInput,
+  TeamWorkflowDefinition,
+  TeamWorkflowEdge,
+  TeamWorkflowMode,
+  TeamWorkflowNode,
+  TeamWorkflowPosition,
+  TeamworkRunConfig,
+  TeamworkTask,
+  UpsertTeamworkTaskInput,
+};
+
 export const listTeamPresets = (
   projectId?: string | null,
 ): Promise<TeamPreset[]> =>

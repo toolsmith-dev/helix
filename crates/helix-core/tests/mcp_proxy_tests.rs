@@ -77,6 +77,7 @@ async fn run_stdio_proxy_io_bridges_teamwork_mcp_calls_over_stdio() {
             agent_connection_id: None,
             depends_on: vec![],
             use_worktree: false,
+            rework_target_task_key: None,
         }],
     )
     .await

@@ -504,6 +504,7 @@ async fn remote_worker_push_bundle_and_ws_mcp_e2e_without_coordinator_url() {
             agent_connection_id: None,
             depends_on: vec![],
             use_worktree: true,
+            rework_target_task_key: None,
         }],
     )
     .await
@@ -808,6 +809,7 @@ async fn remote_worker_ws_mcp_works_with_sync_none_and_no_coordinator_url() {
             agent_connection_id: None,
             depends_on: vec![],
             use_worktree: false,
+            rework_target_task_key: None,
         }],
     )
     .await

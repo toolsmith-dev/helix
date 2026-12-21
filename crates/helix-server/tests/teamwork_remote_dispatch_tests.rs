@@ -436,6 +436,7 @@ async fn remote_helix_worker_executor_dispatches_snapshots_streams_and_completes
             agent_connection_id: None,
             depends_on: vec![],
             use_worktree: true,
+            rework_target_task_key: None,
         }],
     )
     .await

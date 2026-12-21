@@ -868,4 +868,35 @@ describe("TeamworkDagGraph", () => {
     fireEvent.click(screen.getByRole("button", { name: /^resume$/i }));
     expect(onResume).toHaveBeenCalledTimes(2);
   });
+
+  it("renders dashed amber rework target arrows and badge when runtime tasks define rework_target_task_key", () => {
+    const t1 = makeTask("1", "T1", "implementer", [], "completed");
+    const t2: TeamworkTask = {
+      ...makeTask("2", "T2", "tester", ["T1"], "in_progress"),
+      rework_target_task_key: "T1",
+    };
+
+    const { container } = render(
+      <TeamworkDagGraph
+        run={run}
+        tasks={[t1, t2]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    const reworkBadge = screen.getByTestId("task-rework-target-badge");
+    expect(reworkBadge).toHaveTextContent("Rework → T1");
+
+    const reworkPath = container.querySelector(
+      'path[data-edge-type="rework"][data-edge-from="T2"][data-edge-to="T1"]',
+    );
+    expect(reworkPath).not.toBeNull();
+    expect(reworkPath?.getAttribute("stroke")).toBe("#f59e0b");
+    expect(reworkPath?.getAttribute("stroke-dasharray")).toBe("5 4");
+  });
 });

@@ -148,6 +148,22 @@ interface MeasuredEdge extends DagEdge {
   hasGeometry: boolean;
 }
 
+interface ReworkDagEdge {
+  id: string;
+  from: string;
+  to: string;
+  isActive: boolean;
+}
+
+interface MeasuredReworkEdge extends ReworkDagEdge {
+  d: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  hasGeometry: boolean;
+}
+
 interface RolePromoAccent {
   keyChipClass: string;
   roleTextClass: string;
@@ -289,6 +305,31 @@ function computeDagEdges(tasks: TeamworkTask[]): DagEdge[] {
   return edges;
 }
 
+function computeReworkEdges(tasks: TeamworkTask[]): ReworkDagEdge[] {
+  const byKey = new Map<string, TeamworkTask>();
+  for (const t of tasks) byKey.set(t.task_key, t);
+
+  const edges: ReworkDagEdge[] = [];
+  for (const task of tasks) {
+    const targetKey = task.rework_target_task_key?.trim();
+    if (!targetKey || targetKey === task.task_key) continue;
+    const target = byKey.get(targetKey);
+    if (!target) continue;
+    const isActive =
+      task.status === "rework" ||
+      task.status === "needs_rework" ||
+      target.status === "rework" ||
+      target.status === "needs_rework";
+    edges.push({
+      id: `rework:${task.task_key}->${targetKey}`,
+      from: task.task_key,
+      to: targetKey,
+      isActive,
+    });
+  }
+  return edges;
+}
+
 export default function TeamworkDagGraph({
   run,
   tasks,
@@ -331,21 +372,35 @@ export default function TeamworkDagGraph({
 
   const stages = useMemo(() => computeDagStages(tasks), [tasks]);
   const dagEdges = useMemo(() => computeDagEdges(tasks), [tasks]);
+  const reworkEdges = useMemo(() => computeReworkEdges(tasks), [tasks]);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [measuredEdges, setMeasuredEdges] = useState<MeasuredEdge[]>([]);
+  const [measuredReworkEdges, setMeasuredReworkEdges] = useState<
+    MeasuredReworkEdge[]
+  >([]);
   const inspectedTask = tasks.find((t) => t.id === inspectedTaskId) ?? null;
 
   const recomputeEdgeGeometry = useCallback(() => {
     const canvas = canvasRef.current;
-    if (!canvas || dagEdges.length === 0) {
+    if (!canvas || (dagEdges.length === 0 && reworkEdges.length === 0)) {
       setMeasuredEdges([]);
+      setMeasuredReworkEdges([]);
       return;
     }
 
     const canvasRect = canvas.getBoundingClientRect();
     const cardBoxes = new Map<
       string,
-      { centerX: number; top: number; bottom: number; width: number; height: number }
+      {
+        centerX: number;
+        centerY: number;
+        left: number;
+        right: number;
+        top: number;
+        bottom: number;
+        width: number;
+        height: number;
+      }
     >();
 
     const nodes = canvas.querySelectorAll<HTMLElement>("[data-task-key]");
@@ -355,6 +410,9 @@ export default function TeamworkDagGraph({
       const rect = el.getBoundingClientRect();
       cardBoxes.set(key, {
         centerX: rect.left - canvasRect.left + rect.width / 2,
+        centerY: rect.top - canvasRect.top + rect.height / 2,
+        left: rect.left - canvasRect.left,
+        right: rect.right - canvasRect.left,
         top: rect.top - canvasRect.top,
         bottom: rect.bottom - canvasRect.top,
         width: rect.width,
@@ -388,8 +446,39 @@ export default function TeamworkDagGraph({
       };
     });
 
+    const nextRework: MeasuredReworkEdge[] = reworkEdges.map((edge, idx) => {
+      const fromBox = cardBoxes.get(edge.from);
+      const toBox = cardBoxes.get(edge.to);
+      const x1 = fromBox ? Math.round(fromBox.right * 10) / 10 : 0;
+      const y1 = fromBox ? Math.round(fromBox.centerY * 10) / 10 : 0;
+      const x2 = toBox ? Math.round(toBox.right * 10) / 10 : 0;
+      const y2 = toBox ? Math.round(toBox.centerY * 10) / 10 : 0;
+      const spanY = Math.abs(y1 - y2);
+      const curveOut = Math.round(
+        Math.min(112, Math.max(48, spanY * 0.22 + 32)) + idx * 14,
+      );
+      const ctrlX = Math.round((Math.max(x1, x2) + curveOut) * 10) / 10;
+      const hasGeometry = Boolean(
+        fromBox &&
+          toBox &&
+          (fromBox.width > 0 || fromBox.height > 0) &&
+          (toBox.width > 0 || toBox.height > 0),
+      );
+
+      return {
+        ...edge,
+        x1,
+        y1,
+        x2,
+        y2,
+        hasGeometry,
+        d: `M ${x1} ${y1} C ${ctrlX} ${y1}, ${ctrlX} ${y2}, ${x2} ${y2}`,
+      };
+    });
+
     setMeasuredEdges(next);
-  }, [dagEdges]);
+    setMeasuredReworkEdges(nextRework);
+  }, [dagEdges, reworkEdges]);
 
   useLayoutEffect(() => {
     recomputeEdgeGeometry();
@@ -690,12 +779,27 @@ export default function TeamworkDagGraph({
 
       {/* Stages & Bezier SVG Canvas */}
       <div ref={canvasRef} className="relative max-w-5xl mx-auto">
-        {measuredEdges.length > 0 && (
+        {(measuredEdges.length > 0 || measuredReworkEdges.length > 0) && (
           <svg
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
             style={{ zIndex: 0 }}
           >
+            {measuredReworkEdges.length > 0 && (
+              <defs>
+                <marker
+                  id="helix-rework-arrow"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#f59e0b" />
+                </marker>
+              </defs>
+            )}
             {measuredEdges.map((edge) => {
               const targetAccent = getRolePromoAccent(edge.targetRole);
               if (edge.state === "active") {
@@ -809,6 +913,44 @@ export default function TeamworkDagGraph({
                 />
               );
             })}
+            {measuredReworkEdges.map((edge) => (
+              <g key={edge.id}>
+                {edge.isActive && (
+                  <path
+                    d={edge.d}
+                    fill="none"
+                    stroke="#f59e0b"
+                    strokeOpacity={0.22}
+                    strokeWidth={6}
+                    strokeLinecap="round"
+                  />
+                )}
+                <path
+                  data-edge-type="rework"
+                  data-edge-from={edge.from}
+                  data-edge-to={edge.to}
+                  data-edge-state={edge.isActive ? "active" : "rework"}
+                  d={edge.d}
+                  fill="none"
+                  stroke="#f59e0b"
+                  strokeOpacity={edge.isActive ? 0.95 : 0.72}
+                  strokeWidth={edge.isActive ? 2.25 : 1.75}
+                  strokeDasharray="5 4"
+                  strokeLinecap="round"
+                  markerEnd="url(#helix-rework-arrow)"
+                  className={edge.isActive ? "helix-dag-edge-flow" : undefined}
+                />
+                {edge.hasGeometry && (
+                  <circle
+                    cx={edge.x1}
+                    cy={edge.y1}
+                    r={2.5}
+                    fill="#f59e0b"
+                    fillOpacity={0.85}
+                  />
+                )}
+              </g>
+            ))}
           </svg>
         )}
 
@@ -1014,6 +1156,16 @@ export default function TeamworkDagGraph({
                                 task.status === "skipped"
                                   ? `Reworked ×${task.retry_count}`
                                   : `Retry ${formatRetryDisplay(task.retry_count, task.max_retries)}`}
+                              </span>
+                            )}
+                            {task.rework_target_task_key && (
+                              <span
+                                data-testid="task-rework-target-badge"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/30 font-medium"
+                                title={`Routes rework feedback back to ${task.rework_target_task_key}`}
+                              >
+                                <RotateCcw className="h-2.5 w-2.5" />
+                                Rework → {task.rework_target_task_key}
                               </span>
                             )}
                             {targetMeta.isRemote && (

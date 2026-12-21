@@ -62,6 +62,8 @@ async fn team_presets_crud_and_project_scoping() {
             auto_run_plan: false,
             auto_approve_workers: false,
             is_default: true,
+            workflow_mode: Default::default(),
+            workflow: None,
         },
     )
     .await
@@ -81,6 +83,8 @@ async fn team_presets_crud_and_project_scoping() {
             auto_run_plan: true,
             auto_approve_workers: true,
             is_default: false,
+            workflow_mode: Default::default(),
+            workflow: None,
         },
     )
     .await
@@ -102,6 +106,8 @@ async fn team_presets_crud_and_project_scoping() {
             auto_run_plan: true,
             auto_approve_workers: true,
             is_default: false,
+            workflow_mode: Default::default(),
+            workflow: None,
         },
     )
     .await
@@ -160,6 +166,7 @@ async fn teamwork_tasks_notes_and_dag_validation() {
                 agent_connection_id: None,
                 depends_on: vec![],
                 use_worktree: true,
+                rework_target_task_key: None,
             },
             UpsertTeamworkTaskInput {
                 task_key: "T2".into(),
@@ -170,6 +177,7 @@ async fn teamwork_tasks_notes_and_dag_validation() {
                 agent_connection_id: None,
                 depends_on: vec!["T1".into()],
                 use_worktree: false,
+                rework_target_task_key: None,
             },
         ],
     )
@@ -242,6 +250,7 @@ fn dag_validation_rejects_cycles_and_unknown_deps() {
             agent_connection_id: None,
             depends_on: vec!["T2".into()],
             use_worktree: false,
+            rework_target_task_key: None,
         },
         UpsertTeamworkTaskInput {
             task_key: "T2".into(),
@@ -252,6 +261,7 @@ fn dag_validation_rejects_cycles_and_unknown_deps() {
             agent_connection_id: None,
             depends_on: vec!["T1".into()],
             use_worktree: false,
+            rework_target_task_key: None,
         },
     ];
     let err = validate_task_dag(&cycle).unwrap_err();
@@ -266,6 +276,7 @@ fn dag_validation_rejects_cycles_and_unknown_deps() {
         agent_connection_id: None,
         depends_on: vec!["T99".into()],
         use_worktree: false,
+        rework_target_task_key: None,
     }];
     assert!(validate_task_dag(&unknown).unwrap_err().contains("unknown"));
 }
@@ -347,6 +358,7 @@ async fn teamwork_run_snapshot_aggregates_per_task_and_planner_metrics() {
                 agent_connection_id: None,
                 depends_on: vec![],
                 use_worktree: false,
+                rework_target_task_key: None,
             },
             UpsertTeamworkTaskInput {
                 task_key: "T2".into(),
@@ -357,6 +369,7 @@ async fn teamwork_run_snapshot_aggregates_per_task_and_planner_metrics() {
                 agent_connection_id: None,
                 depends_on: vec!["T1".into()],
                 use_worktree: false,
+                rework_target_task_key: None,
             },
         ],
     )

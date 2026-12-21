@@ -1289,4 +1289,134 @@ describe("TeamworkSetupPanel", () => {
       }),
     );
   });
+
+  it("displays workflow summary badge, opens TeamWorkflowDesignerModal, saves workflow, and supports export & import", async () => {
+    const roles = buildDefaultTeamRoles("a1");
+    const onSavePreset = vi.fn().mockResolvedValue({
+      id: "preset-new",
+      name: "Workflow Team",
+      description: "",
+      project_id: null,
+      roles_json: JSON.stringify(roles),
+      max_parallel_workers: 3,
+      max_retries: 2,
+      auto_run_plan: false,
+      auto_approve_workers: true,
+      workflow_mode: "direct",
+      workflow_json: null,
+      is_default: false,
+      created_at: "",
+      updated_at: "",
+    });
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    function Harness() {
+      const [cfg, setCfg] = useState<TeamworkDraftConfig>({
+        presetId: null,
+        roles,
+        maxParallelWorkers: 3,
+        maxRetries: 2,
+        autoRunPlan: false,
+        autoApproveWorkers: true,
+        workflowMode: "dynamic",
+        workflow: null,
+      });
+      return (
+        <TeamworkSetupPanel
+          config={cfg}
+          onChangeConfig={setCfg}
+          presets={[]}
+          agents={[
+            {
+              id: "a1",
+              name: "Claude Code",
+              transport: "stdio",
+              config: "{}",
+              is_default: true,
+              default_config_options: "{}",
+              created_at: "",
+            },
+          ]}
+          defaultAgentId="a1"
+          onSavePreset={onSavePreset}
+          onClose={vi.fn()}
+        />
+      );
+    }
+
+    render(<Harness />);
+
+    const summaryBadge = screen.getByTestId("workflow-summary-badge");
+    expect(summaryBadge).toHaveTextContent(/Dynamic/i);
+
+    // Launch Visual Workflow Designer
+    fireEvent.click(screen.getByRole("button", { name: /Design Workflow/i }));
+    expect(
+      screen.getByRole("dialog", { name: /Visual Workflow Designer/i }),
+    ).toBeInTheDocument();
+
+    // Apply Linear Pipeline template and save
+    const leftPane = screen.getByRole("complementary", {
+      name: /Role Palette and Starter Templates/i,
+    });
+    fireEvent.click(
+      leftPane.querySelector("button:has(div)")
+        ? screen.getAllByRole("button", { name: /Linear Pipeline/i })[0]
+        : screen.getByRole("button", { name: /Linear Pipeline/i }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Save Workflow/i }));
+
+    // Summary badge now reflects Direct Run + 4 steps + 3 edges
+    await waitFor(() => {
+      expect(screen.getByTestId("workflow-summary-badge")).toHaveTextContent(
+        /Direct Run/i,
+      );
+      expect(screen.getByTestId("workflow-summary-badge")).toHaveTextContent(
+        /4 steps · 3 edges/i,
+      );
+    });
+
+    // Copy JSON exports portable v1 payload including workflowMode & workflow
+    fireEvent.click(
+      screen.getByRole("button", { name: /Copy team JSON to clipboard/i }),
+    );
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+    });
+    const exported = JSON.parse(writeTextMock.mock.calls[0][0]);
+    expect(exported.schemaVersion).toBe(1);
+    expect(exported.team.workflowMode).toBe("direct");
+    expect(exported.team.workflow.nodes).toHaveLength(4);
+
+    // Save Preset passes workflowMode & workflow
+    fireEvent.click(screen.getByRole("button", { name: /Save Preset/i }));
+    fireEvent.change(screen.getByPlaceholderText("Preset name..."), {
+      target: { value: "Workflow Team" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+    await waitFor(() => {
+      expect(onSavePreset).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "Workflow Team",
+          workflowMode: "direct",
+          workflow: expect.objectContaining({
+            nodes: expect.arrayContaining([
+              expect.objectContaining({ nodeKey: "S1" }),
+            ]),
+          }),
+        }),
+        null,
+      );
+    });
+
+    // Import button launches TeamImportModal
+    fireEvent.click(screen.getByRole("button", { name: /Import team JSON/i }));
+    expect(
+      screen.getByRole("dialog", { name: /Import Team Configuration/i }),
+    ).toBeInTheDocument();
+  });
 });

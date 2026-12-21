@@ -989,6 +989,8 @@ export default function SessionView({
     autoRunPlan: false,
     autoApproveWorkers: true,
     autoRoles: true,
+    workflowMode: "dynamic",
+    workflow: null,
   }));
   const [activeTeamworkRun, setActiveTeamworkRun] = useState<TeamworkRun | null>(null);
   const [teamworkTasks, setTeamworkTasks] = useState<TeamworkTask[]>([]);
@@ -3245,6 +3247,10 @@ export default function SessionView({
         autoRunPlan: teamworkConfig.autoRunPlan,
         autoApproveWorkers: teamworkConfig.autoApproveWorkers,
         autoRoles: useAutoRoles,
+        workflowMode: useAutoRoles
+          ? "dynamic"
+          : (teamworkConfig.workflowMode ?? "dynamic"),
+        workflow: useAutoRoles ? null : (teamworkConfig.workflow ?? null),
         inheritedConfigOptions,
       });
       pendingForceScrollToBottomRef.current = true;
@@ -8302,6 +8308,22 @@ export default function SessionView({
                 } catch {
                   // keep existing roles
                 }
+                const workflowMode =
+                  preset.workflow_mode === "direct" ||
+                  preset.workflow_mode === "planner_hydrated"
+                    ? preset.workflow_mode
+                    : "dynamic";
+                let workflow = null;
+                if (preset.workflow_json) {
+                  try {
+                    const parsedWf = JSON.parse(preset.workflow_json);
+                    if (parsedWf && Array.isArray(parsedWf.nodes)) {
+                      workflow = parsedWf;
+                    }
+                  } catch {
+                    workflow = null;
+                  }
+                }
                 setTeamworkConfig({
                   presetId: preset.id,
                   roles: parsedRoles,
@@ -8310,6 +8332,8 @@ export default function SessionView({
                   autoRunPlan: preset.auto_run_plan,
                   autoApproveWorkers: preset.auto_approve_workers,
                   autoRoles: false,
+                  workflowMode,
+                  workflow,
                 });
               }}
               onEditTeam={() => setShowTeamworkSetup(true)}
@@ -8322,6 +8346,8 @@ export default function SessionView({
                   autoRunPlan: false,
                   autoApproveWorkers: true,
                   autoRoles: false,
+                  workflowMode: "dynamic",
+                  workflow: null,
                 });
                 setShowTeamworkSetup(true);
               }}

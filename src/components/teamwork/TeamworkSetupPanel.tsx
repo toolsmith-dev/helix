@@ -4,10 +4,13 @@ import {
   ArrowLeft,
   ArrowUp,
   Bot,
+  Check,
   ChevronDown,
   ChevronUp,
   Code2,
   Compass,
+  Copy,
+  Download,
   GripVertical,
   Loader2,
   Minus,
@@ -18,7 +21,9 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Upload,
   Users,
+  Workflow,
   X,
 } from "lucide-react";
 import type {
@@ -29,6 +34,8 @@ import type {
   TeamPreset,
   TeamPresetInput,
   TeamRoleConfig,
+  TeamWorkflowDefinition,
+  TeamWorkflowMode,
   WorkerNode,
   WorkerNodeProbeResult,
 } from "../../types";
@@ -44,6 +51,13 @@ import { cn } from "../../lib/utils";
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import type { TeamworkDraftConfig } from "./TeamworkComposerControl";
+import TeamImportModal from "./TeamImportModal";
+import TeamWorkflowDesignerModal from "./TeamWorkflowDesignerModal";
+import {
+  downloadPortableTeamJson,
+  exportTeamToPortableJson,
+  serializePortableTeam,
+} from "./teamExport";
 
 const EMPTY_CONFIG_OPTIONS: SessionConfigOption[] = [];
 const EMPTY_WORKER_NODES: WorkerNode[] = [];
@@ -53,6 +67,40 @@ const FALLBACK_THINKING_LEVELS: ConfigOptionChoice[] = [
   { value: "medium", name: "Medium" },
   { value: "high", name: "High" },
 ];
+
+function parsePresetWorkflow(preset: TeamPreset): {
+  workflowMode: TeamWorkflowMode;
+  workflow: TeamWorkflowDefinition | null;
+} {
+  const rawMode = preset.workflow_mode;
+  const workflowMode: TeamWorkflowMode =
+    rawMode === "direct" || rawMode === "planner_hydrated"
+      ? rawMode
+      : "dynamic";
+  let workflow: TeamWorkflowDefinition | null = null;
+  if (preset.workflow_json) {
+    try {
+      const parsed = JSON.parse(preset.workflow_json);
+      if (parsed && Array.isArray(parsed.nodes)) {
+        workflow = parsed as TeamWorkflowDefinition;
+      }
+    } catch {
+      workflow = null;
+    }
+  }
+  return { workflowMode, workflow };
+}
+
+function formatWorkflowModeLabel(mode?: TeamWorkflowMode): string {
+  switch (mode) {
+    case "direct":
+      return "Direct Run";
+    case "planner_hydrated":
+      return "Planner-Hydrated";
+    default:
+      return "Dynamic";
+  }
+}
 
 function isLiveProbeableWorkerNode(
   node?: WorkerNode | null,
@@ -228,6 +276,12 @@ export default function TeamworkSetupPanel({
   const [showPresetSave, setShowPresetSave] = useState(false);
   const [savingPreset, setSavingPreset] = useState(false);
   const [showAiBuilder, setShowAiBuilder] = useState(false);
+  const [showWorkflowDesigner, setShowWorkflowDesigner] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [copiedExportJson, setCopiedExportJson] = useState(false);
+  const copyFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const [aiGoalPrompt, setAiGoalPrompt] = useState("");
   const [aiAgentId, setAiAgentId] = useState(
     () => defaultAgentId ?? agents[0]?.id ?? "",
@@ -292,6 +346,9 @@ export default function TeamworkSetupPanel({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      if (copyFeedbackTimerRef.current) {
+        clearTimeout(copyFeedbackTimerRef.current);
+      }
     };
   }, []);
 
@@ -322,6 +379,16 @@ export default function TeamworkSetupPanel({
       const currRoles = JSON.stringify(config.roles);
       if (savedRoles !== currRoles) return true;
     } catch {
+      return true;
+    }
+    const { workflowMode: savedMode, workflow: savedWorkflow } =
+      parsePresetWorkflow(activePreset);
+    const currMode: TeamWorkflowMode = config.workflowMode ?? "dynamic";
+    if (savedMode !== currMode) return true;
+    if (
+      JSON.stringify(savedWorkflow ?? null) !==
+      JSON.stringify(config.workflow ?? null)
+    ) {
       return true;
     }
     return (
@@ -702,6 +769,7 @@ export default function TeamworkSetupPanel({
     } catch {
       // keep existing
     }
+    const { workflowMode, workflow } = parsePresetWorkflow(found);
     onChangeConfig({
       presetId: found.id,
       roles: parsedRoles,
@@ -709,6 +777,8 @@ export default function TeamworkSetupPanel({
       maxRetries: found.max_retries,
       autoRunPlan: found.auto_run_plan,
       autoApproveWorkers: found.auto_approve_workers,
+      workflowMode,
+      workflow,
     });
   };
 
@@ -847,6 +917,8 @@ export default function TeamworkSetupPanel({
           maxRetries: config.maxRetries,
           autoRunPlan: config.autoRunPlan,
           autoApproveWorkers: config.autoApproveWorkers,
+          workflowMode: config.workflowMode ?? "dynamic",
+          workflow: config.workflow ?? null,
           isDefault: false,
         },
         activePreset?.id ?? null,
@@ -877,6 +949,8 @@ export default function TeamworkSetupPanel({
           maxRetries: config.maxRetries,
           autoRunPlan: config.autoRunPlan,
           autoApproveWorkers: config.autoApproveWorkers,
+          workflowMode: config.workflowMode ?? "dynamic",
+          workflow: config.workflow ?? null,
         },
         currentPresetName: activePreset?.name ?? null,
       });
@@ -887,6 +961,12 @@ export default function TeamworkSetupPanel({
         maxRetries: generated.maxRetries,
         autoRunPlan: generated.autoRunPlan,
         autoApproveWorkers: generated.autoApproveWorkers,
+        workflowMode:
+          generated.workflowMode ?? config.workflowMode ?? "dynamic",
+        workflow:
+          generated.workflow !== undefined
+            ? generated.workflow
+            : (config.workflow ?? null),
       });
       setExpandedRoleIdx(null);
       setPresetName(generated.name);
@@ -918,6 +998,8 @@ export default function TeamworkSetupPanel({
           maxRetries: config.maxRetries,
           autoRunPlan: config.autoRunPlan,
           autoApproveWorkers: config.autoApproveWorkers,
+          workflowMode: config.workflowMode ?? "dynamic",
+          workflow: config.workflow ?? null,
           isDefault: false,
         },
         null,
@@ -934,6 +1016,49 @@ export default function TeamworkSetupPanel({
   const activeRolesCount = config.roles.filter((r) => r.enabled !== false).length;
   const minMult = activeRolesCount;
   const maxMult = activeRolesCount * (1 + Math.max(0, config.maxRetries));
+
+  const currentWorkflowMode: TeamWorkflowMode =
+    config.workflowMode ?? "dynamic";
+  const workflowStepCount = config.workflow?.nodes?.length ?? 0;
+  const workflowEdgeCount = config.workflow?.edges?.length ?? 0;
+
+  const buildPortablePayload = () =>
+    exportTeamToPortableJson(
+      {
+        name: activePreset?.name || generatedMeta?.name || "Custom Team",
+        description:
+          activePreset?.description || generatedMeta?.description || "",
+        roles: config.roles,
+        maxParallelWorkers: config.maxParallelWorkers,
+        maxRetries: config.maxRetries,
+        autoRunPlan: config.autoRunPlan,
+        autoApproveWorkers: config.autoApproveWorkers,
+        workflowMode: currentWorkflowMode,
+        workflow: config.workflow ?? null,
+      },
+      agents,
+      workerNodes,
+    );
+
+  const handleExportDownload = () => {
+    downloadPortableTeamJson(buildPortablePayload());
+  };
+
+  const handleCopyExportJson = async () => {
+    const json = serializePortableTeam(buildPortablePayload());
+    try {
+      await navigator.clipboard.writeText(json);
+      setCopiedExportJson(true);
+      if (copyFeedbackTimerRef.current) {
+        clearTimeout(copyFeedbackTimerRef.current);
+      }
+      copyFeedbackTimerRef.current = setTimeout(() => {
+        if (isMountedRef.current) setCopiedExportJson(false);
+      }, 2000);
+    } catch {
+      // clipboard API unavailable
+    }
+  };
 
   return (
     <aside
@@ -1214,6 +1339,96 @@ export default function TeamworkSetupPanel({
             )}
           </div>
         )}
+      </div>
+
+      {/* Workflow DAG & Portable Import/Export Section */}
+      <div className="px-3.5 py-2.5 border-b border-border/60 bg-card/25 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0 flex items-center gap-1.5">
+            <Workflow className="h-3.5 w-3.5 text-primary shrink-0" />
+            <div
+              data-testid="workflow-summary-badge"
+              className="flex flex-wrap items-center gap-1 min-w-0"
+            >
+              <span
+                className={cn(
+                  "inline-flex items-center px-1.5 py-0.5 rounded-full border text-[10px] font-semibold",
+                  currentWorkflowMode === "dynamic"
+                    ? "border-border bg-muted/60 text-muted-foreground"
+                    : "border-primary/40 bg-primary/15 text-primary",
+                )}
+              >
+                {formatWorkflowModeLabel(currentWorkflowMode)}
+              </span>
+              {workflowStepCount > 0 ? (
+                <span className="text-[10px] text-muted-foreground tabular-nums truncate">
+                  {workflowStepCount} step{workflowStepCount === 1 ? "" : "s"} ·{" "}
+                  {workflowEdgeCount} edge{workflowEdgeCount === 1 ? "" : "s"}
+                </span>
+              ) : (
+                <span className="text-[10px] text-muted-foreground truncate">
+                  Planner DAG
+                </span>
+              )}
+            </div>
+          </div>
+
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setShowWorkflowDesigner(true)}
+            className="h-7 px-2.5 text-[11px] gap-1 shrink-0 border-primary/40 text-primary hover:bg-primary/10"
+          >
+            <Workflow className="h-3 w-3" />
+            <span>Design Workflow</span>
+          </Button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={handleExportDownload}
+            aria-label="Export team JSON file"
+            className="h-6 px-2 text-[10px] gap-1 flex-1 min-w-0"
+          >
+            <Download className="h-3 w-3 shrink-0" />
+            <span className="truncate">Export</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void handleCopyExportJson()}
+            aria-label="Copy team JSON to clipboard"
+            className="h-6 px-2 text-[10px] gap-1 flex-1 min-w-0"
+          >
+            {copiedExportJson ? (
+              <>
+                <Check className="h-3 w-3 shrink-0 text-emerald-400" />
+                <span className="truncate text-emerald-400">Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3 w-3 shrink-0" />
+                <span className="truncate">Copy JSON</span>
+              </>
+            )}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setShowImportModal(true)}
+            aria-label="Import team JSON"
+            className="h-6 px-2 text-[10px] gap-1 flex-1 min-w-0"
+          >
+            <Upload className="h-3 w-3 shrink-0" />
+            <span className="truncate">Import</span>
+          </Button>
+        </div>
       </div>
 
       {/* Connected Pipeline Role Roster */}
@@ -2067,6 +2282,55 @@ export default function TeamworkSetupPanel({
             </div>
           );
         })()}
+      <TeamWorkflowDesignerModal
+        isOpen={showWorkflowDesigner}
+        teamName={activePreset?.name || generatedMeta?.name || "Custom Team"}
+        roles={config.roles}
+        agents={agents}
+        workerNodes={workerNodes}
+        initialWorkflowMode={currentWorkflowMode}
+        initialWorkflow={config.workflow ?? null}
+        onClose={() => setShowWorkflowDesigner(false)}
+        onSave={(nextMode, nextWorkflow) => {
+          onChangeConfig({
+            ...config,
+            workflowMode: nextMode,
+            workflow: nextWorkflow,
+          });
+          setShowWorkflowDesigner(false);
+        }}
+      />
+
+      <TeamImportModal
+        isOpen={showImportModal}
+        agents={agents}
+        workerNodes={workerNodes}
+        projectId={projectId ?? null}
+        onClose={() => setShowImportModal(false)}
+        onLoadIntoDraft={(draft) => {
+          onChangeConfig(draft);
+          setExpandedRoleIdx(null);
+        }}
+        onSaveAsPreset={
+          onSavePreset
+            ? async (input) => {
+                const saved = await onSavePreset(input, null);
+                const { workflowMode, workflow } = parsePresetWorkflow(saved);
+                onChangeConfig({
+                  presetId: saved.id,
+                  roles: input.roles,
+                  maxParallelWorkers: input.maxParallelWorkers ?? 3,
+                  maxRetries: input.maxRetries ?? 10,
+                  autoRunPlan: input.autoRunPlan ?? false,
+                  autoApproveWorkers: input.autoApproveWorkers ?? true,
+                  autoRoles: false,
+                  workflowMode,
+                  workflow,
+                });
+              }
+            : undefined
+        }
+      />
     </aside>
   );
 }

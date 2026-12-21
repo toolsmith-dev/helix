@@ -287,6 +287,7 @@ async fn dag_scheduler_and_automatic_rework_loop_with_retry_cap() {
                 agent_connection_id: None,
                 depends_on: vec![],
                 use_worktree: false,
+                rework_target_task_key: None,
             },
             UpsertTeamworkTaskInput {
                 task_key: "T2".into(),
@@ -297,6 +298,7 @@ async fn dag_scheduler_and_automatic_rework_loop_with_retry_cap() {
                 agent_connection_id: None,
                 depends_on: vec!["T1".into()],
                 use_worktree: false,
+                rework_target_task_key: None,
             },
         ],
     )
@@ -435,6 +437,7 @@ async fn merge_teamwork_task_worktree_merges_branch_into_repo() {
             agent_connection_id: None,
             depends_on: vec![],
             use_worktree: true,
+            rework_target_task_key: None,
         }],
     )
     .await
@@ -575,6 +578,7 @@ async fn rework_reset_clears_downstream_result_summary_and_feedback() {
                 agent_connection_id: None,
                 depends_on: vec![],
                 use_worktree: false,
+                rework_target_task_key: None,
             },
             UpsertTeamworkTaskInput {
                 task_key: "T2".into(),
@@ -585,6 +589,7 @@ async fn rework_reset_clears_downstream_result_summary_and_feedback() {
                 agent_connection_id: None,
                 depends_on: vec!["T1".into()],
                 use_worktree: false,
+                rework_target_task_key: None,
             },
         ],
     )
@@ -641,6 +646,7 @@ async fn rework_auto_links_reporting_task_dependency_on_target() {
                 agent_connection_id: None,
                 depends_on: vec![],
                 use_worktree: false,
+                rework_target_task_key: None,
             },
             UpsertTeamworkTaskInput {
                 task_key: "T3".into(),
@@ -651,6 +657,7 @@ async fn rework_auto_links_reporting_task_dependency_on_target() {
                 agent_connection_id: None,
                 depends_on: vec![],
                 use_worktree: false,
+                rework_target_task_key: None,
             },
         ],
     )
@@ -711,6 +718,7 @@ async fn teamwork_defaults_unlimited_retries_and_update_run_config() {
             agent_connection_id: None,
             depends_on: vec![],
             use_worktree: false,
+            rework_target_task_key: None,
         }],
     )
     .await
@@ -821,6 +829,8 @@ fn build_team_generator_prompt_with_current_includes_roles_and_preserves_binding
         max_retries: 10,
         auto_run_plan: false,
         auto_approve_workers: true,
+        workflow_mode: Default::default(),
+        workflow: None,
     };
 
     cfg.roles[0].instructions = "Plan".into();
@@ -867,6 +877,7 @@ async fn retry_in_progress_task_updates_db_before_aborting_worker() {
             agent_connection_id: None,
             depends_on: vec![],
             use_worktree: false,
+            rework_target_task_key: None,
         }],
     )
     .await
@@ -976,6 +987,7 @@ async fn retry_task_on_running_run_without_notifier_restarts_dag() {
                 agent_connection_id: None,
                 depends_on: vec![],
                 use_worktree: false,
+                rework_target_task_key: None,
             },
             UpsertTeamworkTaskInput {
                 task_key: "T2".into(),
@@ -986,6 +998,7 @@ async fn retry_task_on_running_run_without_notifier_restarts_dag() {
                 agent_connection_id: None,
                 depends_on: vec!["T1".into()],
                 use_worktree: false,
+                rework_target_task_key: None,
             },
         ],
     )
@@ -1066,6 +1079,7 @@ async fn orchestrator_mcp_retry_skip_config_messages_and_cancel() {
                 agent_connection_id: None,
                 depends_on: vec![],
                 use_worktree: false,
+                rework_target_task_key: None,
             },
             UpsertTeamworkTaskInput {
                 task_key: "T2".into(),
@@ -1076,6 +1090,7 @@ async fn orchestrator_mcp_retry_skip_config_messages_and_cancel() {
                 agent_connection_id: None,
                 depends_on: vec!["T1".into()],
                 use_worktree: false,
+                rework_target_task_key: None,
             },
             UpsertTeamworkTaskInput {
                 task_key: "T3".into(),
@@ -1086,6 +1101,7 @@ async fn orchestrator_mcp_retry_skip_config_messages_and_cancel() {
                 agent_connection_id: None,
                 depends_on: vec!["T2".into()],
                 use_worktree: false,
+                rework_target_task_key: None,
             },
         ],
     )

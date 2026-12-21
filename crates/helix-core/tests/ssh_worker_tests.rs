@@ -550,6 +550,7 @@ async fn ssh_remote_executor_rejects_environment_id_mismatch_and_closes_tunnel()
             agent_connection_id: None,
             depends_on: vec![],
             use_worktree: false,
+            rework_target_task_key: None,
         }],
     )
     .await

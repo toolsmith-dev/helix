@@ -35,6 +35,88 @@ fn default_role_enabled() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamWorkflowMode {
+    #[default]
+    Dynamic,
+    Direct,
+    PlannerHydrated,
+}
+
+impl TeamWorkflowMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TeamWorkflowMode::Dynamic => "dynamic",
+            TeamWorkflowMode::Direct => "direct",
+            TeamWorkflowMode::PlannerHydrated => "planner_hydrated",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "direct" => TeamWorkflowMode::Direct,
+            "planner_hydrated" | "planner-hydrated" | "plannerhydrated" => {
+                TeamWorkflowMode::PlannerHydrated
+            }
+            _ => TeamWorkflowMode::Dynamic,
+        }
+    }
+}
+
+fn default_workflow_mode_str() -> String {
+    TeamWorkflowMode::Dynamic.as_str().to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamWorkflowPosition {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamWorkflowNode {
+    pub node_key: String,
+    pub role: String,
+    pub title: String,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub acceptance_criteria: String,
+    #[serde(default)]
+    pub use_worktree: bool,
+    #[serde(default)]
+    pub agent_connection_id: Option<String>,
+    #[serde(default)]
+    pub config_options: HashMap<String, String>,
+    #[serde(default)]
+    pub target_node_id: Option<String>,
+    #[serde(default)]
+    pub rework_target_node_key: Option<String>,
+    #[serde(default)]
+    pub position: Option<TeamWorkflowPosition>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamWorkflowEdge {
+    #[serde(default)]
+    pub id: String,
+    pub source: String,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamWorkflowDefinition {
+    #[serde(default)]
+    pub nodes: Vec<TeamWorkflowNode>,
+    #[serde(default)]
+    pub edges: Vec<TeamWorkflowEdge>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct TeamPreset {
     pub id: String,
@@ -47,6 +129,10 @@ pub struct TeamPreset {
     pub auto_run_plan: bool,
     pub auto_approve_workers: bool,
     pub is_default: bool,
+    #[serde(default = "default_workflow_mode_str")]
+    pub workflow_mode: String,
+    #[serde(default)]
+    pub workflow_json: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -68,6 +154,10 @@ pub struct TeamworkRunConfig {
     pub auto_roles: bool,
     #[serde(default)]
     pub inherited_config_options: HashMap<String, String>,
+    #[serde(default)]
+    pub workflow_mode: TeamWorkflowMode,
+    #[serde(default)]
+    pub workflow: Option<TeamWorkflowDefinition>,
 }
 
 impl Default for TeamworkRunConfig {
@@ -80,6 +170,8 @@ impl Default for TeamworkRunConfig {
             auto_approve_workers: default_auto_approve_workers(),
             auto_roles: false,
             inherited_config_options: HashMap::new(),
+            workflow_mode: TeamWorkflowMode::Dynamic,
+            workflow: None,
         }
     }
 }
@@ -146,6 +238,8 @@ pub struct TeamworkTask {
     pub remote_task_id: Option<String>,
     #[serde(default)]
     pub resolved_os: Option<String>,
+    #[serde(default)]
+    pub rework_target_task_key: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -235,6 +329,10 @@ pub struct TeamPresetInput {
     pub auto_approve_workers: bool,
     #[serde(default)]
     pub is_default: bool,
+    #[serde(default)]
+    pub workflow_mode: TeamWorkflowMode,
+    #[serde(default)]
+    pub workflow: Option<TeamWorkflowDefinition>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -266,6 +364,10 @@ pub struct GeneratedTeamPreset {
     pub auto_run_plan: bool,
     #[serde(default = "default_auto_approve_workers")]
     pub auto_approve_workers: bool,
+    #[serde(default)]
+    pub workflow_mode: TeamWorkflowMode,
+    #[serde(default)]
+    pub workflow: Option<TeamWorkflowDefinition>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -289,6 +391,10 @@ pub struct StartTeamworkRunInput {
     pub auto_roles: bool,
     #[serde(default)]
     pub inherited_config_options: Option<HashMap<String, String>>,
+    #[serde(default)]
+    pub workflow_mode: Option<TeamWorkflowMode>,
+    #[serde(default)]
+    pub workflow: Option<TeamWorkflowDefinition>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -308,6 +414,8 @@ pub struct UpsertTeamworkTaskInput {
     pub depends_on: Vec<String>,
     #[serde(default)]
     pub use_worktree: bool,
+    #[serde(default)]
+    pub rework_target_task_key: Option<String>,
 }
 
 fn default_role() -> String {
@@ -327,6 +435,8 @@ pub struct UpdateTeamworkTaskPatch {
     pub use_worktree: Option<bool>,
     #[serde(default)]
     pub target_node_id: Option<Option<String>>,
+    #[serde(default)]
+    pub rework_target_task_key: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -468,6 +578,183 @@ pub fn validate_task_dag(tasks: &[UpsertTeamworkTaskInput]) -> Result<(), String
     for k in &keys {
         if color.get(k).copied() == Some(Color::White) {
             dfs(k, &adj, &mut color)?;
+        }
+    }
+
+    Ok(())
+}
+
+pub fn workflow_node_depends_on(workflow: &TeamWorkflowDefinition, node_key: &str) -> Vec<String> {
+    let target = node_key.trim();
+    let mut deps = Vec::new();
+    let mut seen = HashSet::new();
+    for edge in &workflow.edges {
+        if edge.target.trim() == target {
+            let src = edge.source.trim();
+            if !src.is_empty() && seen.insert(src.to_string()) {
+                deps.push(src.to_string());
+            }
+        }
+    }
+    deps
+}
+
+pub fn interpolate_workflow_text(template: &str, goal: &str, auto_append_goal: bool) -> String {
+    let trimmed = template.trim();
+    if trimmed.contains("{{goal}}") {
+        trimmed.replace("{{goal}}", goal)
+    } else if trimmed.is_empty() {
+        if auto_append_goal {
+            goal.to_string()
+        } else {
+            String::new()
+        }
+    } else if auto_append_goal {
+        format!("{}\n\nGoal:\n{}", trimmed, goal)
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn validate_workflow_definition(
+    workflow: &TeamWorkflowDefinition,
+    roles: &[TeamRoleConfig],
+) -> Result<(), String> {
+    if workflow.nodes.is_empty() {
+        return Err("Workflow must contain at least one step node".to_string());
+    }
+
+    let mut node_keys: HashSet<String> = HashSet::new();
+    for node in &workflow.nodes {
+        let key = node.node_key.trim().to_string();
+        if key.is_empty() {
+            return Err("Workflow nodeKey cannot be empty".to_string());
+        }
+        if !node_keys.insert(key.clone()) {
+            return Err(format!("Duplicate workflow nodeKey '{}'", key));
+        }
+
+        let role_key = node.role.trim();
+        if role_key.is_empty() {
+            return Err(format!("Workflow node '{}' must specify a role", key));
+        }
+        if !roles.is_empty()
+            && !roles
+                .iter()
+                .any(|r| r.role.eq_ignore_ascii_case(role_key))
+        {
+            return Err(format!(
+                "Workflow node '{}' references unknown role '{}'",
+                key, role_key
+            ));
+        }
+    }
+
+    let mut forward: HashMap<String, Vec<String>> = HashMap::new();
+    for edge in &workflow.edges {
+        let source = edge.source.trim().to_string();
+        let target = edge.target.trim().to_string();
+        if source.is_empty() || !node_keys.contains(&source) {
+            return Err(format!(
+                "Workflow edge references unknown source node '{}'",
+                source
+            ));
+        }
+        if target.is_empty() || !node_keys.contains(&target) {
+            return Err(format!(
+                "Workflow edge references unknown target node '{}'",
+                target
+            ));
+        }
+        if source == target {
+            return Err(format!(
+                "Workflow node '{}' cannot connect to itself",
+                source
+            ));
+        }
+        forward.entry(source).or_default().push(target);
+    }
+
+    // 3-color DFS cycle detection on forward edges
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Color {
+        White,
+        Gray,
+        Black,
+    }
+    let mut color: HashMap<String, Color> = node_keys
+        .iter()
+        .map(|k| (k.clone(), Color::White))
+        .collect();
+
+    fn dfs_wf(
+        node: &str,
+        adj: &HashMap<String, Vec<String>>,
+        color: &mut HashMap<String, Color>,
+    ) -> Result<(), String> {
+        color.insert(node.to_string(), Color::Gray);
+        if let Some(nexts) = adj.get(node) {
+            for next in nexts {
+                match color.get(next).copied().unwrap_or(Color::White) {
+                    Color::Gray => {
+                        return Err(format!(
+                            "Workflow dependency cycle detected involving '{}' and '{}'",
+                            node, next
+                        ));
+                    }
+                    Color::White => dfs_wf(next, adj, color)?,
+                    Color::Black => {}
+                }
+            }
+        }
+        color.insert(node.to_string(), Color::Black);
+        Ok(())
+    }
+
+    for k in &node_keys {
+        if color.get(k).copied() == Some(Color::White) {
+            dfs_wf(k, &forward, &mut color)?;
+        }
+    }
+
+    // Validate reworkTargetNodeKey on every node
+    for node in &workflow.nodes {
+        let key = node.node_key.trim();
+        if let Some(ref raw_target) = node.rework_target_node_key {
+            let rt = raw_target.trim();
+            if rt.is_empty() {
+                continue;
+            }
+            if !node_keys.contains(rt) {
+                return Err(format!(
+                    "Workflow node '{}' has unknown reworkTargetNodeKey '{}'",
+                    key, rt
+                ));
+            }
+            if rt == key {
+                return Err(format!(
+                    "Workflow node '{}' cannot set itself as reworkTargetNodeKey",
+                    key
+                ));
+            }
+            // Prevent routing rework to a downstream node (which would deadlock)
+            let mut visited: HashSet<String> = HashSet::new();
+            let mut stack: Vec<String> = vec![key.to_string()];
+            while let Some(cur) = stack.pop() {
+                if let Some(nexts) = forward.get(&cur) {
+                    for n in nexts {
+                        if n == rt {
+                            return Err(format!(
+                                "Workflow node '{}' cannot set downstream node '{}' as reworkTargetNodeKey",
+                                key, rt
+                            ));
+                        }
+                        if visited.insert(n.clone()) {
+                            stack.push(n.clone());
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -778,8 +1065,43 @@ pub fn build_team_generator_prompt_with_current(
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
+            let workflow_summary = match &cfg.workflow {
+                Some(wf) if !wf.nodes.is_empty() => {
+                    let node_lines = wf
+                        .nodes
+                        .iter()
+                        .map(|n| {
+                            let rw = n
+                                .rework_target_node_key
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|k| format!(", reworkTarget={}", k))
+                                .unwrap_or_default();
+                            format!("  - {} [{}] \"{}\"{}", n.node_key, n.role, n.title, rw)
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let edge_lines = wf
+                        .edges
+                        .iter()
+                        .map(|e| format!("{} -> {}", e.source, e.target))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(
+                        "- Workflow mode: `{}`\n- Workflow steps:\n{}\n- Workflow edges: {}\n",
+                        cfg.workflow_mode.as_str(),
+                        node_lines,
+                        if edge_lines.is_empty() {
+                            "(none)".to_string()
+                        } else {
+                            edge_lines
+                        }
+                    )
+                }
+                _ => format!("- Workflow mode: `{}`\n", cfg.workflow_mode.as_str()),
+            };
             format!(
-                "\nCurrent team configuration:\n{preset_line}- Guardrails: maxParallelWorkers={}, maxRetries={}, autoRunPlan={}, autoApproveWorkers={}\n- Roles:\n{}\n\nEditing guidance:\n- If the user is asking to update, tweak, or extend this existing team (e.g. add/modify/remove a role or refine instructions), preserve existing `role` keys, unchanged roles, and guardrails unless the user asked to change them.\n- If the user describes a completely new or unrelated workflow, design a fresh team.\n",
+                "\nCurrent team configuration:\n{preset_line}- Guardrails: maxParallelWorkers={}, maxRetries={}, autoRunPlan={}, autoApproveWorkers={}\n{workflow_summary}- Roles:\n{}\n\nEditing guidance:\n- If the user is asking to update, tweak, or extend this existing team (e.g. add/modify/remove a role or refine instructions), preserve existing `role` keys, unchanged roles, and guardrails unless the user asked to change them.\n- If the user describes a completely new or unrelated workflow, design a fresh team.\n",
                 cfg.max_parallel_workers,
                 cfg.max_retries,
                 cfg.auto_run_plan,
@@ -809,6 +1131,9 @@ How Helix Agent Teamwork works:
    - `maxRetries`: integer -1..=50 (-1 for unlimited, typically 10)
    - `autoRunPlan`: boolean (usually `false` so the user can review the plan)
    - `autoApproveWorkers`: boolean (usually `true`)
+5. Choose `workflowMode` and an optional starter `workflow` DAG:
+   - `workflowMode`: `"dynamic"` (default — planner creates tasks freely per run), `"planner_hydrated"` (fixed stage DAG whose step descriptions are hydrated by the planner per goal), or `"direct"` (fixed step-by-step DAG run directly without a planner).
+   - `workflow` (optional, recommended when `workflowMode` is `"direct"` or `"planner_hydrated"`, or as a starter pipeline): object with `nodes` (`nodeKey` like `S1`, `S2`, `role` matching a worker role key, `title`, `instructions`, `acceptanceCriteria`, `useWorktree`, optional `reworkTargetNodeKey` pointing to an upstream node, `position: {{ "x": ..., "y": ... }}`) and `edges` (`id`, `source`, `target`).
 
 IMPORTANT: Do NOT invoke any tools, read files, or modify files. Reply ONLY with a single fenced ```json``` code block matching this exact schema:
 ```json
@@ -819,6 +1144,7 @@ IMPORTANT: Do NOT invoke any tools, read files, or modify files. Reply ONLY with
   "maxRetries": 10,
   "autoRunPlan": false,
   "autoApproveWorkers": true,
+  "workflowMode": "dynamic",
   "roles": [
     {{
       "role": "planner",
@@ -830,7 +1156,22 @@ IMPORTANT: Do NOT invoke any tools, read files, or modify files. Reply ONLY with
       "label": "Implementer",
       "instructions": "..."
     }}
-  ]
+  ],
+  "workflow": {{
+    "nodes": [
+      {{
+        "nodeKey": "S1",
+        "role": "implementer",
+        "title": "Implement feature",
+        "instructions": "Implement {{{{goal}}}} cleanly.",
+        "acceptanceCriteria": "Builds and passes tests.",
+        "useWorktree": false,
+        "reworkTargetNodeKey": null,
+        "position": {{ "x": 120, "y": 100 }}
+      }}
+    ],
+    "edges": []
+  }}
 }}
 ```"#,
         desc = description.trim(),
@@ -1081,6 +1422,47 @@ pub fn parse_generated_team_preset(
     let auto_approve_workers =
         value_bool(&root, &["autoApproveWorkers", "auto_approve_workers"]).unwrap_or(true);
 
+    let mut workflow_mode = value_str(&root, &["workflowMode", "workflow_mode"])
+        .map(TeamWorkflowMode::from_str_lossy)
+        .unwrap_or(TeamWorkflowMode::Dynamic);
+
+    let workflow = root
+        .get("workflow")
+        .filter(|v| !v.is_null())
+        .and_then(|wf_val| serde_json::from_value::<TeamWorkflowDefinition>(wf_val.clone()).ok())
+        .and_then(|mut wf| {
+            // Normalize edge IDs and node positions if missing
+            for (idx, node) in wf.nodes.iter_mut().enumerate() {
+                node.node_key = node.node_key.trim().to_string();
+                let sanitized_role = sanitize_role_key(&node.role);
+                if !sanitized_role.is_empty() {
+                    node.role = sanitized_role;
+                }
+                if node.position.is_none() {
+                    node.position = Some(TeamWorkflowPosition {
+                        x: 120.0 + (idx as f64) * 260.0,
+                        y: 120.0,
+                    });
+                }
+            }
+            for edge in &mut wf.edges {
+                edge.source = edge.source.trim().to_string();
+                edge.target = edge.target.trim().to_string();
+                if edge.id.trim().is_empty() {
+                    edge.id = format!("e-{}-{}", edge.source, edge.target);
+                }
+            }
+            if validate_workflow_definition(&wf, &roles).is_ok() {
+                Some(wf)
+            } else {
+                None
+            }
+        });
+
+    if workflow.is_none() && workflow_mode != TeamWorkflowMode::Dynamic {
+        workflow_mode = TeamWorkflowMode::Dynamic;
+    }
+
     Ok(GeneratedTeamPreset {
         name,
         description,
@@ -1089,6 +1471,8 @@ pub fn parse_generated_team_preset(
         max_retries,
         auto_run_plan,
         auto_approve_workers,
+        workflow_mode,
+        workflow,
     })
 }
 
@@ -1162,11 +1546,32 @@ pub async fn get_team_preset(db: &Db, id: &str) -> Result<TeamPreset, String> {
         .map_err(|e| e.to_string())
 }
 
+fn validate_and_serialize_preset_workflow(
+    workflow_mode: TeamWorkflowMode,
+    workflow: &Option<TeamWorkflowDefinition>,
+    roles: &[TeamRoleConfig],
+) -> Result<Option<String>, String> {
+    match workflow {
+        Some(wf) => {
+            if wf.nodes.is_empty() && workflow_mode == TeamWorkflowMode::Dynamic {
+                return Ok(None);
+            }
+            validate_workflow_definition(wf, roles)?;
+            let json = serde_json::to_string(wf).map_err(|e| e.to_string())?;
+            Ok(Some(json))
+        }
+        None => Ok(None),
+    }
+}
+
 pub async fn create_team_preset(db: &Db, input: TeamPresetInput) -> Result<TeamPreset, String> {
     let name = input.name.trim().to_string();
     if name.is_empty() {
         return Err("Preset name cannot be empty".to_string());
     }
+    let workflow_json =
+        validate_and_serialize_preset_workflow(input.workflow_mode, &input.workflow, &input.roles)?;
+    let workflow_mode_str = input.workflow_mode.as_str();
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
     let roles_json = serde_json::to_string(&input.roles).map_err(|e| e.to_string())?;
@@ -1181,7 +1586,7 @@ pub async fn create_team_preset(db: &Db, input: TeamPresetInput) -> Result<TeamP
     }
 
     query(
-        "INSERT INTO team_presets (id, name, description, project_id, roles_json, max_parallel_workers, max_retries, auto_run_plan, auto_approve_workers, is_default, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO team_presets (id, name, description, project_id, roles_json, max_parallel_workers, max_retries, auto_run_plan, auto_approve_workers, is_default, workflow_mode, workflow_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&name)
@@ -1193,6 +1598,8 @@ pub async fn create_team_preset(db: &Db, input: TeamPresetInput) -> Result<TeamP
     .bind(input.auto_run_plan)
     .bind(input.auto_approve_workers)
     .bind(input.is_default)
+    .bind(workflow_mode_str)
+    .bind(&workflow_json)
     .bind(&now)
     .bind(&now)
     .execute(db)
@@ -1211,6 +1618,9 @@ pub async fn update_team_preset(
     if name.is_empty() {
         return Err("Preset name cannot be empty".to_string());
     }
+    let workflow_json =
+        validate_and_serialize_preset_workflow(input.workflow_mode, &input.workflow, &input.roles)?;
+    let workflow_mode_str = input.workflow_mode.as_str();
     let now = Utc::now();
     let roles_json = serde_json::to_string(&input.roles).map_err(|e| e.to_string())?;
     let max_parallel = input.max_parallel_workers.clamp(1, 8);
@@ -1224,7 +1634,7 @@ pub async fn update_team_preset(
     }
 
     let res = query(
-        "UPDATE team_presets SET name = ?, description = ?, project_id = ?, roles_json = ?, max_parallel_workers = ?, max_retries = ?, auto_run_plan = ?, auto_approve_workers = ?, is_default = ?, updated_at = ? WHERE id = ?",
+        "UPDATE team_presets SET name = ?, description = ?, project_id = ?, roles_json = ?, max_parallel_workers = ?, max_retries = ?, auto_run_plan = ?, auto_approve_workers = ?, is_default = ?, workflow_mode = ?, workflow_json = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&name)
     .bind(&input.description)
@@ -1235,6 +1645,8 @@ pub async fn update_team_preset(
     .bind(input.auto_run_plan)
     .bind(input.auto_approve_workers)
     .bind(input.is_default)
+    .bind(workflow_mode_str)
+    .bind(&workflow_json)
     .bind(&now)
     .bind(&id)
     .execute(db)
@@ -1493,7 +1905,7 @@ pub async fn upsert_teamwork_tasks(
     db: &Db,
     sink: Option<&Arc<dyn EventSink>>,
     run_id: String,
-    tasks: Vec<UpsertTeamworkTaskInput>,
+    mut tasks: Vec<UpsertTeamworkTaskInput>,
 ) -> Result<Vec<TeamworkTask>, String> {
     let run = get_teamwork_run(db, &run_id).await?;
     let cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
@@ -1504,6 +1916,124 @@ pub async fn upsert_teamwork_tasks(
         .into_iter()
         .map(|t| (t.task_key.clone(), t))
         .collect();
+
+    // Enforce locked DAG topology in planner_hydrated mode
+    let mut hydrated_step_extras: HashMap<String, (String, Option<String>)> = HashMap::new();
+    if cfg.workflow_mode == TeamWorkflowMode::PlannerHydrated {
+        if let Some(ref wf) = cfg.workflow {
+            let node_by_key: HashMap<String, &TeamWorkflowNode> = wf
+                .nodes
+                .iter()
+                .map(|n| (n.node_key.trim().to_string(), n))
+                .collect();
+
+            let mut incoming_keys_set: HashSet<String> = HashSet::new();
+            for t in &mut tasks {
+                let key = t.task_key.trim().to_string();
+                let Some(node) = node_by_key.get(&key) else {
+                    let allowed: Vec<&str> =
+                        wf.nodes.iter().map(|n| n.node_key.trim()).collect();
+                    return Err(format!(
+                        "Planner-hydrated workflow does not allow unknown task key '{}'. Allowed keys: {}",
+                        key,
+                        allowed.join(", ")
+                    ));
+                };
+                incoming_keys_set.insert(key.clone());
+
+                let role_key = node.role.trim().to_lowercase();
+                let role_cfg = cfg
+                    .roles
+                    .iter()
+                    .find(|r| r.role.eq_ignore_ascii_case(&role_key));
+
+                // Preserve locked topology fields from workflow definition
+                t.task_key = key.clone();
+                t.assigned_role = role_key;
+                t.depends_on = workflow_node_depends_on(wf, &key);
+                t.use_worktree = node.use_worktree;
+                t.rework_target_task_key = node
+                    .rework_target_node_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                t.agent_connection_id = node
+                    .agent_connection_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        role_cfg
+                            .and_then(|r| r.agent_connection_id.as_deref())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    })
+                    .or_else(|| t.agent_connection_id.clone());
+
+                if t.title.trim().is_empty() {
+                    let fallback_title =
+                        interpolate_workflow_text(&node.title, &run.goal_prompt, false);
+                    t.title = if fallback_title.is_empty() {
+                        key.clone()
+                    } else {
+                        fallback_title
+                    };
+                }
+                if t.description.trim().is_empty() {
+                    t.description =
+                        interpolate_workflow_text(&node.instructions, &run.goal_prompt, true);
+                }
+                if t.acceptance_criteria.trim().is_empty() {
+                    t.acceptance_criteria =
+                        interpolate_workflow_text(&node.acceptance_criteria, &run.goal_prompt, false);
+                }
+
+                // Merge role defaults + per-step config_options & target_node_id
+                let mut merged_opts = role_cfg
+                    .map(|r| r.config_options.clone())
+                    .unwrap_or_default();
+                for (k, v) in &node.config_options {
+                    if !v.trim().is_empty() {
+                        merged_opts.insert(k.clone(), v.clone());
+                    }
+                }
+                let opts_json =
+                    serde_json::to_string(&merged_opts).unwrap_or_else(|_| "{}".to_string());
+                let target_node_id = node
+                    .target_node_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        role_cfg
+                            .and_then(|r| r.target_node_id.as_deref())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    });
+                hydrated_step_extras.insert(key, (opts_json, target_node_id));
+            }
+
+            if by_key.is_empty() {
+                let missing: Vec<&str> = wf
+                    .nodes
+                    .iter()
+                    .map(|n| n.node_key.trim())
+                    .filter(|k| !incoming_keys_set.contains(*k))
+                    .collect();
+                if !missing.is_empty() {
+                    return Err(format!(
+                        "Planner-hydrated workflow is missing required step(s): {}",
+                        missing.join(", ")
+                    ));
+                }
+            }
+        }
+    }
 
     // Build combined set for DAG validation (existing + incoming overrides)
     let mut combined: Vec<UpsertTeamworkTaskInput> = Vec::new();
@@ -1520,6 +2050,7 @@ pub async fn upsert_teamwork_tasks(
                 agent_connection_id: ex.agent_connection_id.clone(),
                 depends_on: deps,
                 use_worktree: ex.use_worktree,
+                rework_target_task_key: ex.rework_target_task_key.clone(),
             });
         }
     }
@@ -1537,18 +2068,36 @@ pub async fn upsert_teamwork_tasks(
         } else {
             input.assigned_role.trim().to_lowercase()
         };
+        let rework_target = input
+            .rework_target_task_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let extra = hydrated_step_extras.get(&key);
 
         if let Some(ex) = by_key.remove(&key) {
+            let config_options_json = extra
+                .map(|(opts, _)| opts.clone())
+                .unwrap_or_else(|| ex.config_options_json.clone());
+            let target_node_id = extra
+                .map(|(_, tn)| tn.clone())
+                .unwrap_or_else(|| ex.target_node_id.clone());
+            let effective_rework_target = rework_target.or(ex.rework_target_task_key);
+
             query(
-                "UPDATE teamwork_tasks SET title = ?, description = ?, acceptance_criteria = ?, assigned_role = ?, agent_connection_id = ?, depends_on_json = ?, use_worktree = ?, updated_at = ? WHERE id = ?",
+                "UPDATE teamwork_tasks SET title = ?, description = ?, acceptance_criteria = ?, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, depends_on_json = ?, use_worktree = ?, target_node_id = ?, rework_target_task_key = ?, updated_at = ? WHERE id = ?",
             )
             .bind(input.title.trim())
             .bind(&input.description)
             .bind(&input.acceptance_criteria)
             .bind(&role)
             .bind(&input.agent_connection_id)
+            .bind(&config_options_json)
             .bind(&deps_json)
             .bind(input.use_worktree)
+            .bind(&target_node_id)
+            .bind(&effective_rework_target)
             .bind(&now)
             .bind(&ex.id)
             .execute(db)
@@ -1562,8 +2111,13 @@ pub async fn upsert_teamwork_tasks(
             let id = Uuid::new_v4().to_string();
             let pos = next_pos;
             next_pos += 1;
+            let config_options_json = extra
+                .map(|(opts, _)| opts.clone())
+                .unwrap_or_else(|| "{}".to_string());
+            let target_node_id = extra.and_then(|(_, tn)| tn.clone());
+
             query(
-                "INSERT INTO teamwork_tasks (id, run_id, task_key, title, description, acceptance_criteria, assigned_role, agent_connection_id, depends_on_json, status, use_worktree, max_retries, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
+                "INSERT INTO teamwork_tasks (id, run_id, task_key, title, description, acceptance_criteria, assigned_role, agent_connection_id, config_options_json, depends_on_json, status, use_worktree, max_retries, position, target_node_id, rework_target_task_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(&run_id)
@@ -1573,10 +2127,13 @@ pub async fn upsert_teamwork_tasks(
             .bind(&input.acceptance_criteria)
             .bind(&role)
             .bind(&input.agent_connection_id)
+            .bind(&config_options_json)
             .bind(&deps_json)
             .bind(input.use_worktree)
             .bind(max_retries)
             .bind(pos)
+            .bind(&target_node_id)
+            .bind(&rework_target)
             .bind(&now)
             .bind(&now)
             .execute(db)
@@ -1620,6 +2177,10 @@ pub async fn update_teamwork_task(
         Some(opt) => opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         None => existing.target_node_id,
     };
+    let rework_target_task_key = match patch.rework_target_task_key {
+        Some(opt) => opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        None => existing.rework_target_task_key,
+    };
 
     let deps_json = match patch.depends_on {
         Some(deps) => {
@@ -1641,6 +2202,7 @@ pub async fn update_teamwork_task(
                     agent_connection_id: t.agent_connection_id,
                     depends_on: d,
                     use_worktree: t.use_worktree,
+                    rework_target_task_key: t.rework_target_task_key,
                 });
             }
             validate_task_dag(&inputs)?;
@@ -1651,7 +2213,7 @@ pub async fn update_teamwork_task(
 
     let now = Utc::now();
     query(
-        "UPDATE teamwork_tasks SET title = ?, description = ?, acceptance_criteria = ?, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, depends_on_json = ?, use_worktree = ?, target_node_id = ?, updated_at = ? WHERE id = ?",
+        "UPDATE teamwork_tasks SET title = ?, description = ?, acceptance_criteria = ?, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, depends_on_json = ?, use_worktree = ?, target_node_id = ?, rework_target_task_key = ?, updated_at = ? WHERE id = ?",
     )
     .bind(title.trim())
     .bind(&description)
@@ -1662,6 +2224,7 @@ pub async fn update_teamwork_task(
     .bind(&deps_json)
     .bind(use_worktree)
     .bind(&target_node_id)
+    .bind(&rework_target_task_key)
     .bind(&now)
     .bind(&task_id)
     .execute(db)

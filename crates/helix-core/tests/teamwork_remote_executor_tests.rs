@@ -98,6 +98,7 @@ async fn seed_run_and_task(
             agent_connection_id: None,
             depends_on: vec![],
             use_worktree: false,
+            rework_target_task_key: None,
         }],
     )
     .await
@@ -737,6 +738,7 @@ async fn remote_executor_drop_guard_cleans_up_on_abort_and_cancel_trims_trailing
             agent_connection_id: None,
             depends_on: vec![],
             use_worktree: false,
+            rework_target_task_key: None,
         }],
     )
     .await

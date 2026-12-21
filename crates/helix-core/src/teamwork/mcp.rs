@@ -233,7 +233,8 @@ async fn handle_jsonrpc(
                                         "acceptanceCriteria": { "type": "string" },
                                         "assignedRole": { "type": "string", "description": "implementer, tester, reviewer, or custom role" },
                                         "dependsOn": { "type": "array", "items": { "type": "string" }, "description": "Upstream taskKeys that must complete before this task starts (use [] only for Stage 1 tasks)" },
-                                        "useWorktree": { "type": "boolean", "description": "True if this task should run in an isolated git worktree" }
+                                        "useWorktree": { "type": "boolean", "description": "True if this task should run in an isolated git worktree" },
+                                        "reworkTargetTaskKey": { "type": "string", "description": "Optional explicit upstream taskKey to route rework back to when this task reports needs_rework" }
                                     },
                                     "required": ["taskKey", "title", "assignedRole", "dependsOn"]
                                 }

@@ -247,6 +247,7 @@ async fn resume_teamwork_run_rpc_handles_errors_idempotency_and_recovery() {
             agent_connection_id: None,
             depends_on: vec![],
             use_worktree: false,
+            rework_target_task_key: None,
         }],
     )
     .await
@@ -295,6 +296,7 @@ async fn resume_teamwork_run_rpc_handles_errors_idempotency_and_recovery() {
             agent_connection_id: None,
             depends_on: vec![],
             use_worktree: false,
+            rework_target_task_key: None,
         }],
     )
     .await

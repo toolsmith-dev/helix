@@ -576,6 +576,38 @@ export interface EmbeddedPairingCodeInfo {
   qrSvg?: string | null;
 }
 
+export type TeamWorkflowMode = "dynamic" | "direct" | "planner_hydrated";
+
+export interface TeamWorkflowPosition {
+  x: number;
+  y: number;
+}
+
+export interface TeamWorkflowNode {
+  nodeKey: string;
+  role: string;
+  title: string;
+  instructions?: string;
+  acceptanceCriteria?: string;
+  useWorktree?: boolean;
+  agentConnectionId?: string | null;
+  configOptions?: Record<string, string>;
+  targetNodeId?: string | null;
+  reworkTargetNodeKey?: string | null;
+  position?: TeamWorkflowPosition;
+}
+
+export interface TeamWorkflowEdge {
+  id: string;
+  source: string;
+  target: string;
+}
+
+export interface TeamWorkflowDefinition {
+  nodes: TeamWorkflowNode[];
+  edges: TeamWorkflowEdge[];
+}
+
 export interface TeamRoleConfig {
   role: string;
   label: string;
@@ -597,6 +629,8 @@ export interface TeamPreset {
   auto_run_plan: boolean;
   auto_approve_workers: boolean;
   is_default: boolean;
+  workflow_mode?: TeamWorkflowMode | string;
+  workflow_json?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -611,6 +645,8 @@ export interface TeamPresetInput {
   autoRunPlan?: boolean;
   autoApproveWorkers?: boolean;
   isDefault?: boolean;
+  workflowMode?: TeamWorkflowMode;
+  workflow?: TeamWorkflowDefinition | null;
 }
 
 export interface WorkspaceFileContent {
@@ -660,6 +696,8 @@ export interface GenerateTeamPresetInput {
     maxRetries: number;
     autoRunPlan: boolean;
     autoApproveWorkers: boolean;
+    workflowMode?: TeamWorkflowMode;
+    workflow?: TeamWorkflowDefinition | null;
   } | null;
   currentPresetName?: string | null;
 }
@@ -672,6 +710,8 @@ export interface GeneratedTeamPreset {
   maxRetries: number;
   autoRunPlan: boolean;
   autoApproveWorkers: boolean;
+  workflowMode?: TeamWorkflowMode;
+  workflow?: TeamWorkflowDefinition | null;
 }
 
 export interface TeamworkRunConfig {
@@ -680,6 +720,8 @@ export interface TeamworkRunConfig {
   maxRetries: number;
   autoRunPlan: boolean;
   autoApproveWorkers: boolean;
+  workflowMode?: TeamWorkflowMode;
+  workflow?: TeamWorkflowDefinition | null;
 }
 
 export type TeamworkRunStatus =
@@ -738,6 +780,7 @@ export interface TeamworkTask {
   target_node_id?: string | null;
   remote_task_id?: string | null;
   resolved_os?: string | null;
+  rework_target_task_key?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -804,6 +847,8 @@ export interface StartTeamworkRunInput {
   autoApproveWorkers?: boolean;
   autoRoles?: boolean;
   inheritedConfigOptions?: Record<string, string>;
+  workflowMode?: TeamWorkflowMode;
+  workflow?: TeamWorkflowDefinition | null;
 }
 
 export interface UpsertTeamworkTaskInput {
@@ -816,6 +861,7 @@ export interface UpsertTeamworkTaskInput {
   dependsOn?: string[];
   useWorktree?: boolean;
   targetNodeId?: string | null;
+  reworkTargetTaskKey?: string | null;
 }
 
 export interface UpdateTeamworkTaskPatch {
@@ -828,6 +874,7 @@ export interface UpdateTeamworkTaskPatch {
   dependsOn?: string[];
   useWorktree?: boolean;
   targetNodeId?: string | null;
+  reworkTargetTaskKey?: string | null;
 }
 
 export interface SecretMetadata {

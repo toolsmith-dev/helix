@@ -84,6 +84,7 @@ fn task_input(key: &str, title: &str, role: &str, deps: Vec<&str>) -> UpsertTeam
         agent_connection_id: None,
         depends_on: deps.into_iter().map(String::from).collect(),
         use_worktree: false,
+        rework_target_task_key: None,
     }
 }
 

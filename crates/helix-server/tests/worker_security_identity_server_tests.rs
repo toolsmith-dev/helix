@@ -75,6 +75,7 @@ async fn seed_run_and_task(
             acceptance_criteria: String::new(),
             agent_connection_id: None,
             use_worktree: false,
+            rework_target_task_key: None,
         }],
     )
     .await

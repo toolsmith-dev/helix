@@ -1,4 +1,10 @@
-import type { AgentConnection, TeamworkTask, WorkerNode } from "../types";
+import type {
+  AgentConnection,
+  TeamWorkflowDefinition,
+  TeamWorkflowMode,
+  TeamworkTask,
+  WorkerNode,
+} from "../types";
 
 export interface ParsedTeamRoleConfig {
   role: string;
@@ -17,6 +23,8 @@ export interface ParsedTeamworkRunConfig {
   autoRunPlan: boolean;
   autoApproveWorkers: boolean;
   autoRoles?: boolean;
+  workflowMode?: TeamWorkflowMode;
+  workflow?: TeamWorkflowDefinition | null;
 }
 
 export function parseTeamworkRunConfig(
@@ -29,10 +37,17 @@ export function parseTeamworkRunConfig(
     autoRunPlan: false,
     autoApproveWorkers: true,
     autoRoles: false,
+    workflowMode: "dynamic",
+    workflow: null,
   };
   if (!configJson) return defaults;
   try {
     const parsed = JSON.parse(configJson) as Partial<ParsedTeamworkRunConfig>;
+    const workflowMode: TeamWorkflowMode =
+      parsed.workflowMode === "direct" ||
+      parsed.workflowMode === "planner_hydrated"
+        ? parsed.workflowMode
+        : "dynamic";
     return {
       roles: Array.isArray(parsed.roles) ? parsed.roles : [],
       maxParallelWorkers:
@@ -47,6 +62,8 @@ export function parseTeamworkRunConfig(
           ? parsed.autoApproveWorkers
           : true,
       autoRoles: Boolean(parsed.autoRoles),
+      workflowMode,
+      workflow: parsed.workflow ?? null,
     };
   } catch {
     return defaults;

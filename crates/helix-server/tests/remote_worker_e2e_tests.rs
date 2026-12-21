@@ -435,6 +435,7 @@ async fn setup_coordinator_run_and_task(
             depends_on: vec![],
             use_worktree: true,
             agent_connection_id: None,
+            rework_target_task_key: None,
         }],
     )
     .await
