@@ -127,9 +127,13 @@ const MermaidDiagram = memo(function MermaidDiagram({
   return (
     <div
       data-testid="mermaid-block"
+      data-mermaid-source={code}
       className="my-2 rounded-lg border border-[hsl(var(--code-border))] bg-[hsl(var(--code-bg))] overflow-hidden"
     >
-      <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-[hsl(var(--code-border))] bg-muted/40 text-[11px] text-muted-foreground">
+      <div
+        data-copy-ignore="true"
+        className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-[hsl(var(--code-border))] bg-muted/40 text-[11px] text-muted-foreground"
+      >
         <div className="flex items-center gap-2 min-w-0">
           <span className="font-mono font-medium text-foreground/80">mermaid</span>
           {deferRender && (

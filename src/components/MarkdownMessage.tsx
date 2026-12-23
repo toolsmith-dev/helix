@@ -50,6 +50,7 @@ function CodeBlock({ children }: { children: React.ReactNode }) {
         type="button"
         aria-label="Copy code"
         title="Copy code"
+        data-copy-ignore="true"
         onClick={handleCopy}
         className="absolute right-2 top-2 inline-flex items-center gap-1 px-2 py-1 sm:px-1.5 sm:py-0.5 rounded bg-muted/90 hover:bg-accent text-foreground/80 text-[10px] opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity"
       >
@@ -396,6 +397,7 @@ function LocalMarkdownImage({
     return (
       <img
         src={dataUrl}
+        data-markdown-src={localPath}
         alt={alt ?? localPath}
         title={onOpenFile ? `Click to open ${localPath}` : alt ?? localPath}
         onClick={onOpenFile ? () => onOpenFile(localPath) : undefined}
@@ -431,7 +433,10 @@ function LocalMarkdownImage({
   }
 
   return (
-    <span className="my-2 inline-flex items-center gap-2 rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+    <span
+      data-copy-ignore="true"
+      className="my-2 inline-flex items-center gap-2 rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+    >
       Loading image…
     </span>
   );
@@ -548,6 +553,7 @@ function createMarkdownComponents(
         <input
           type="checkbox"
           checked={Boolean(checked)}
+          data-checked={checked ? "true" : "false"}
           readOnly
           disabled
           className="mt-1 h-3.5 w-3.5 rounded border-border accent-primary shrink-0 cursor-default"
@@ -652,6 +658,7 @@ function createMarkdownComponents(
         return (
           <button
             type="button"
+            data-markdown-inline-code="true"
             title={`Open ${resolved.path}`}
             onClick={() => {
               if (resolved.range) {
@@ -665,7 +672,11 @@ function createMarkdownComponents(
             }}
             className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded bg-primary/10 hover:bg-primary/20 text-primary  border border-primary/25 font-mono text-xs cursor-pointer transition-colors align-baseline break-all text-left"
           >
-            <FileText className="h-3 w-3 shrink-0" />
+            <FileText
+              aria-hidden="true"
+              data-copy-ignore="true"
+              className="h-3 w-3 shrink-0"
+            />
             <span>{children}</span>
           </button>
         );
@@ -819,6 +830,7 @@ const MarkdownMessage = memo(function MarkdownMessage({
 
   return (
     <div
+      data-markdown-root="true"
       className={
         className
           ? `space-y-2.5 leading-relaxed break-words [overflow-wrap:anywhere] min-w-0 ${className}`

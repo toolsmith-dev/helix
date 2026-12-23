@@ -4,6 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { openFileLink } from "../api";
 import { isLocalBackend } from "../backend";
 import AppContextMenu from "./AppContextMenu";
+import MarkdownMessage from "./MarkdownMessage";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: vi.fn(),
@@ -396,5 +397,167 @@ describe("AppContextMenu", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 
     getSelectionSpy.mockRestore();
+  });
+
+  it("shows both Copy and Copy as Markdown on rendered Markdown selections, excludes code block UI chrome, and preserves plain Copy", () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const md = [
+      "## Summary",
+      "",
+      "Use **bold**, *italic*, `inlineCode`, and [Helix](https://helix.dev).",
+      "",
+      "> Important note",
+      "",
+      "- First item",
+      "- Second item",
+      "",
+      "| Col A | Col B |",
+      "| --- | --- |",
+      "| 1 | 2 |",
+      "",
+      "```ts",
+      "const answer = 42;",
+      "```",
+    ].join("\n");
+
+    const { container } = render(
+      <div>
+        <MarkdownMessage content={md} />
+        <AppContextMenu />
+      </div>,
+    );
+
+    const mdRoot = container.querySelector('[data-markdown-root="true"]')!;
+    expect(mdRoot).toBeInTheDocument();
+
+    const range = document.createRange();
+    range.selectNodeContents(mdRoot);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+
+    const expectedPlainText = sel.toString();
+
+    fireEvent.contextMenu(screen.getByText("Summary"), {
+      clientX: 5000,
+      clientY: 5000,
+    });
+
+    const menu = screen.getByRole("menu", { name: "Edit actions" });
+    expect(menu).toBeInTheDocument();
+    // Clamped inside viewport bounds for the two-item selection menu
+    expect(parseInt(menu.style.left, 10)).toBeLessThanOrEqual(
+      Math.max(8, window.innerWidth - 196),
+    );
+    expect(parseInt(menu.style.top, 10)).toBeLessThanOrEqual(
+      Math.max(8, window.innerHeight - 96),
+    );
+
+    const copyPlainBtn = screen.getByRole("menuitem", {
+      name: /^Copy\s*(?:Ctrl\+|⌘)C$/i,
+    });
+    const copyMdBtn = screen.getByRole("menuitem", {
+      name: "Copy as Markdown",
+    });
+    expect(copyPlainBtn).toBeInTheDocument();
+    expect(copyMdBtn).toBeInTheDocument();
+
+    // Clear the live selection before clicking to verify it was captured on contextmenu open
+    sel.removeAllRanges();
+
+    fireEvent.click(copyMdBtn);
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copiedMarkdown = writeText.mock.calls[0][0] as string;
+    expect(copiedMarkdown).toBe(
+      [
+        "## Summary",
+        "",
+        "Use **bold**, *italic*, `inlineCode`, and [Helix](https://helix.dev).",
+        "",
+        "> Important note",
+        "",
+        "- First item",
+        "- Second item",
+        "",
+        "| Col A | Col B |",
+        "| --- | --- |",
+        "| 1 | 2 |",
+        "",
+        "```ts",
+        "const answer = 42;",
+        "```",
+      ].join("\n"),
+    );
+    expect(copiedMarkdown).not.toContain("Copy\n");
+
+    // Re-select and verify standard Copy still copies plain text
+    const range2 = document.createRange();
+    range2.selectNodeContents(mdRoot);
+    sel.removeAllRanges();
+    sel.addRange(range2);
+
+    fireEvent.contextMenu(screen.getByText("Summary"), {
+      clientX: 100,
+      clientY: 100,
+    });
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: /^Copy\s*(?:Ctrl\+|⌘)C$/i }),
+    );
+    expect(writeText).toHaveBeenLastCalledWith(expectedPlainText);
+
+    sel.removeAllRanges();
+  });
+
+  it("shows Copy as Markdown alongside link actions when right-clicking a link inside a Markdown selection", () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const { container } = render(
+      <div>
+        <MarkdownMessage content="Read **bold** [Helix Docs](https://helix.dev/docs)" />
+        <AppContextMenu />
+      </div>,
+    );
+
+    const mdRoot = container.querySelector('[data-markdown-root="true"]')!;
+    const range = document.createRange();
+    range.selectNodeContents(mdRoot);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+
+    fireEvent.contextMenu(screen.getByRole("link", { name: "Helix Docs" }), {
+      clientX: 120,
+      clientY: 120,
+    });
+
+    expect(
+      screen.getByRole("menuitem", { name: /^Copy\s*(?:Ctrl\+|⌘)C$/i }),
+    ).toBeInTheDocument();
+    const copyMdBtn = screen.getByRole("menuitem", {
+      name: "Copy as Markdown",
+    });
+    expect(copyMdBtn).toBeInTheDocument();
+    expect(
+      screen.getByRole("menuitem", { name: "Copy Link" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("menuitem", { name: "Open Link" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(copyMdBtn);
+    expect(writeText).toHaveBeenCalledWith(
+      "Read **bold** [Helix Docs](https://helix.dev/docs)",
+    );
+
+    sel.removeAllRanges();
   });
 });

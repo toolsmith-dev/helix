@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Copy, ExternalLink, Link2 } from "lucide-react";
+import { Copy, ExternalLink, FileCode2, Link2 } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { openFileLink } from "../api";
 import { isLocalBackend } from "../backend";
+import { selectionToMarkdown } from "../utils/selectionToMarkdown";
 
 export interface ResolvedLinkTarget {
   kind: "external" | "file";
@@ -19,6 +20,7 @@ interface ContextMenuState {
   selStart: number;
   selEnd: number;
   selectedText: string;
+  selectedMarkdown: string | null;
   link: ResolvedLinkTarget | null;
 }
 
@@ -216,24 +218,32 @@ export default function AppContextMenu() {
           selStart: start,
           selEnd: end,
           selectedText,
+          selectedMarkdown: null,
           link: null,
         });
         return;
       }
 
-      const selectedText = window.getSelection()?.toString() ?? "";
+      const selection = window.getSelection();
+      const selectedText = selection?.toString() ?? "";
       const hasSelectedText = selectedText.trim().length > 0;
+      const capturedMarkdown = hasSelectedText
+        ? selectionToMarkdown(selection, target)
+        : null;
+      const selectedMarkdown = capturedMarkdown?.isRichOrMarkdown
+        ? capturedMarkdown.markdown
+        : null;
 
       const anchor = target?.closest?.("a[href]") as HTMLAnchorElement | null;
       const resolvedLink = anchor ? resolveAnchorLink(anchor) : null;
       if (resolvedLink) {
         e.preventDefault();
-        const pos = clampMenuPosition(
-          e.clientX,
-          e.clientY,
-          196,
-          hasSelectedText ? 148 : 96,
-        );
+        const menuHeight = hasSelectedText
+          ? selectedMarkdown !== null
+            ? 184
+            : 148
+          : 96;
+        const pos = clampMenuPosition(e.clientX, e.clientY, 196, menuHeight);
         setMenu({
           x: pos.x,
           y: pos.y,
@@ -242,6 +252,7 @@ export default function AppContextMenu() {
           selStart: 0,
           selEnd: 0,
           selectedText: hasSelectedText ? selectedText : "",
+          selectedMarkdown: hasSelectedText ? selectedMarkdown : null,
           link: resolvedLink,
         });
         return;
@@ -249,7 +260,13 @@ export default function AppContextMenu() {
 
       if (hasSelectedText) {
         e.preventDefault();
-        const pos = clampMenuPosition(e.clientX, e.clientY, 180, 60);
+        const hasMarkdown = selectedMarkdown !== null;
+        const pos = clampMenuPosition(
+          e.clientX,
+          e.clientY,
+          hasMarkdown ? 196 : 180,
+          hasMarkdown ? 96 : 60,
+        );
         setMenu({
           x: pos.x,
           y: pos.y,
@@ -258,6 +275,7 @@ export default function AppContextMenu() {
           selStart: 0,
           selEnd: 0,
           selectedText,
+          selectedMarkdown,
           link: null,
         });
         return;
@@ -320,6 +338,14 @@ export default function AppContextMenu() {
     if (!selectedText) return;
     void copyTextToClipboard(selectedText);
     editableEl?.focus();
+  };
+
+  const handleCopyAsMarkdown = () => {
+    const { selectedMarkdown, selectedText } = menu;
+    setMenu(null);
+    const toCopy = selectedMarkdown ?? selectedText;
+    if (!toCopy) return;
+    void copyTextToClipboard(toCopy);
   };
 
   const handleCopyLink = () => {
@@ -453,6 +479,17 @@ export default function AppContextMenu() {
                   {mod}C
                 </span>
               </button>
+              {menu.selectedMarkdown !== null && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleCopyAsMarkdown}
+                  className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+                >
+                  <FileCode2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                  <span>Copy as Markdown</span>
+                </button>
+              )}
               <div
                 role="separator"
                 className="my-1 border-t border-border/70"
@@ -479,17 +516,33 @@ export default function AppContextMenu() {
           </button>
         </>
       ) : (
-        <button
-          type="button"
-          role="menuitem"
-          onClick={handleCopy}
-          className="w-full flex items-center justify-between gap-4 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
-        >
-          <span>Copy</span>
-          <span className="text-[11px] text-muted-foreground font-mono">
-            {mod}C
-          </span>
-        </button>
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={handleCopy}
+            className="w-full flex items-center justify-between gap-4 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+          >
+            <span className="inline-flex items-center gap-2.5">
+              <Copy className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              <span>Copy</span>
+            </span>
+            <span className="text-[11px] text-muted-foreground font-mono">
+              {mod}C
+            </span>
+          </button>
+          {menu.selectedMarkdown !== null && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={handleCopyAsMarkdown}
+              className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
+            >
+              <FileCode2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              <span>Copy as Markdown</span>
+            </button>
+          )}
+        </>
       )}
     </div>,
     document.body,

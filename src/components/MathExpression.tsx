@@ -40,6 +40,8 @@ const MathExpression = memo(function MathExpression({
       return (
         <div
           data-testid="katex-block"
+          data-math-source={source}
+          data-math-display="block"
           className="helix-math-block my-2 overflow-x-auto overflow-y-hidden py-1 text-center"
           dangerouslySetInnerHTML={{ __html: html }}
         />
@@ -48,6 +50,8 @@ const MathExpression = memo(function MathExpression({
     return (
       <div
         data-testid="katex-block-fallback"
+        data-math-source={source}
+        data-math-display="block"
         className="helix-math-block my-2 overflow-x-auto rounded-md bg-muted/40 px-3 py-2 text-center font-mono text-xs text-foreground/90"
       >
         {source}
@@ -59,6 +63,8 @@ const MathExpression = memo(function MathExpression({
     return (
       <span
         data-testid="katex-inline"
+        data-math-source={source}
+        data-math-display="inline"
         className="helix-math-inline"
         dangerouslySetInnerHTML={{ __html: html }}
       />
@@ -68,6 +74,8 @@ const MathExpression = memo(function MathExpression({
   return (
     <span
       data-testid="katex-inline-fallback"
+      data-math-source={source}
+      data-math-display="inline"
       className="helix-math-inline font-mono text-xs text-foreground/90"
     >
       {source}
