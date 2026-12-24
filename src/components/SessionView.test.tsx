@@ -8558,5 +8558,87 @@ describe("SessionView", () => {
         screen.queryByTestId("session-teamwork-run-duration"),
       ).not.toBeInTheDocument();
     });
+
+    it("renders the initial prompt as a user bubble in Chat for historical runs without duplicating persisted messages", async () => {
+      const historicalRun = {
+        id: "run-hist-prompt",
+        session_id: "s1",
+        preset_id: null,
+        goal_prompt: "Audit database indexes and optimize slow queries",
+        status: "completed" as const,
+        config_json: JSON.stringify({ roles: [] }),
+        error: null,
+        started_at: "2026-12-24T10:00:00Z",
+        completed_at: "2026-12-24T10:05:00Z",
+        created_at: "2026-12-24T10:00:00Z",
+        updated_at: "2026-12-24T10:05:00Z",
+      };
+
+      // Case 1: historical run with only assistant reply in messages -> fallback user bubble appears
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([
+        historicalRun,
+      ]);
+      vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+        run: historicalRun,
+        tasks: [],
+        notes: [],
+      });
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "m-plan",
+          session_id: "s1",
+          role: "assistant",
+          content: "Created index audit plan.",
+          created_at: "2026-12-24T10:01:00Z",
+        },
+      ]);
+
+      const { unmount } = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+
+      await waitFor(() => {
+        expect(
+          document.querySelector('[data-message-id="teamwork-goal-run-hist-prompt"]'),
+        ).toBeInTheDocument();
+      });
+      const fallbackBubble = document.querySelector(
+        '[data-message-id="teamwork-goal-run-hist-prompt"]',
+      ) as HTMLElement;
+      expect(fallbackBubble).toHaveTextContent(
+        "Audit database indexes and optimize slow queries",
+      );
+
+      unmount();
+
+      // Case 2: persisted user message exists -> no duplicate synthetic bubble
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "m-user-persisted",
+          session_id: "s1",
+          role: "user",
+          content: "Audit database indexes and optimize slow queries",
+          created_at: "2026-12-24T10:00:00Z",
+        },
+        {
+          id: "m-plan",
+          session_id: "s1",
+          role: "assistant",
+          content: "Created index audit plan.",
+          created_at: "2026-12-24T10:01:00Z",
+        },
+      ]);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(
+          document.querySelector('[data-message-id="m-user-persisted"]'),
+        ).toBeInTheDocument();
+      });
+      expect(
+        document.querySelector('[data-message-id="teamwork-goal-run-hist-prompt"]'),
+      ).not.toBeInTheDocument();
+    });
   });
 });

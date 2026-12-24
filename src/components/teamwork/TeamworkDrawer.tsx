@@ -49,6 +49,7 @@ import {
 } from "../../utils/sessionStats";
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
+import TeamworkGoalPrompt from "./TeamworkGoalPrompt";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
 import TeamworkNoteModal, {
   extractHandoffHighlights,
@@ -440,6 +441,7 @@ export default function TeamworkDrawer({
         <div className="flex-1 overflow-y-auto p-3 text-xs space-y-2.5">
           {tab === "board" && (
             <>
+              <TeamworkGoalPrompt goalPrompt={run.goal_prompt} runId={run.id} />
               {stats &&
                 (stats.totalTokens > 0 ||
                   stats.totalLlmMs + stats.totalToolMs > 0) && (

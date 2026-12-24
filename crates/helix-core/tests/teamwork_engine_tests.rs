@@ -1924,3 +1924,110 @@ async fn update_teamwork_run_config_persists_edited_roles() {
     assert_eq!(parsed.roles[1].role, "rust_dev");
     assert_eq!(parsed.roles[1].instructions, "Write idiomatic Rust");
 }
+
+#[tokio::test]
+async fn start_teamwork_run_persists_goal_prompt_as_user_message_without_duplicates() {
+    let db = init_memory_db().await.unwrap();
+    let agent = helix_core::service::create_agent_connection(
+        &db,
+        "Local Agent".into(),
+        "stdio".into(),
+        r#"{"command":"echo"}"#.into(),
+        None,
+    )
+    .await
+    .unwrap();
+    let sess = create_session(&db, None, "Prompt Persistence".into(), Some(agent.id.clone()))
+        .await
+        .unwrap();
+    let acp = std::sync::Arc::new(helix_core::service::AcpSessionManager::default());
+
+    let run = helix_core::teamwork::engine::start_teamwork_run(
+        None,
+        db.clone(),
+        acp.clone(),
+        helix_core::teamwork::StartTeamworkRunInput {
+            session_id: sess.id.clone(),
+            goal_prompt: "  Build a Pomodoro timer\nwith sound alerts  ".into(),
+            preset_id: None,
+            roles: None,
+            max_parallel_workers: Some(2),
+            max_retries: Some(1),
+            auto_run_plan: Some(false),
+            auto_approve_workers: Some(true),
+            auto_merge_worktrees: Some(true),
+            auto_roles: false,
+            inherited_config_options: None,
+        },
+    )
+    .await
+    .expect("start_teamwork_run should succeed");
+    // Cancel immediately so background planner task doesn't interfere
+    let _ = helix_core::teamwork::engine::cancel_teamwork_run(
+        None,
+        db.clone(),
+        acp.clone(),
+        run.id.clone(),
+    )
+    .await;
+
+    let msgs = helix_core::service::list_messages_for_session(&db, sess.id.clone())
+        .await
+        .unwrap();
+    let user_msgs: Vec<_> = msgs.iter().filter(|m| m.role == "user").collect();
+    assert_eq!(user_msgs.len(), 1);
+    assert_eq!(
+        user_msgs[0].content,
+        "Build a Pomodoro timer\nwith sound alerts"
+    );
+
+    // Automation / task-queue callers insert the user message beforehand;
+    // starting a run with the exact same preceding user message must not duplicate it.
+    let pre_sess = create_session(&db, None, "Pre-inserted Prompt".into(), Some(agent.id.clone()))
+        .await
+        .unwrap();
+    helix_core::service::create_message(
+        &db,
+        pre_sess.id.clone(),
+        "user".into(),
+        "Run nightly audit".into(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let run2 = helix_core::teamwork::engine::start_teamwork_run(
+        None,
+        db.clone(),
+        acp.clone(),
+        helix_core::teamwork::StartTeamworkRunInput {
+            session_id: pre_sess.id.clone(),
+            goal_prompt: "Run nightly audit".into(),
+            preset_id: None,
+            roles: None,
+            max_parallel_workers: Some(2),
+            max_retries: Some(1),
+            auto_run_plan: Some(false),
+            auto_approve_workers: Some(true),
+            auto_merge_worktrees: Some(true),
+            auto_roles: false,
+            inherited_config_options: None,
+        },
+    )
+    .await
+    .expect("second start_teamwork_run should succeed");
+    let _ = helix_core::teamwork::engine::cancel_teamwork_run(
+        None,
+        db.clone(),
+        acp.clone(),
+        run2.id.clone(),
+    )
+    .await;
+
+    let pre_msgs = helix_core::service::list_messages_for_session(&db, pre_sess.id.clone())
+        .await
+        .unwrap();
+    let pre_user_msgs: Vec<_> = pre_msgs.iter().filter(|m| m.role == "user").collect();
+    assert_eq!(pre_user_msgs.len(), 1);
+    assert_eq!(pre_user_msgs[0].content, "Run nightly audit");
+}

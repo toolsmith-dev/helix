@@ -707,6 +707,36 @@ describe("TeamworkMissionCard", () => {
       "1m 30s",
     );
   });
+
+  it("renders a collapsible initial prompt preview that expands to full text", () => {
+    render(
+      <TeamworkMissionCard
+        run={{
+          ...baseRun,
+          goal_prompt: "Build teamwork mode\nwith initial prompt viewer",
+        }}
+        tasks={baseTasks}
+        onOpenBoard={vi.fn()}
+        onApprove={vi.fn()}
+        onCancel={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("teamwork-goal-prompt-preview")).toHaveTextContent(
+      "Build teamwork mode with initial prompt viewer",
+    );
+    expect(
+      screen.queryByTestId("teamwork-goal-prompt-body"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /expand initial prompt/i }),
+    );
+    expect(screen.getByTestId("teamwork-goal-prompt-body").textContent).toBe(
+      "Build teamwork mode\nwith initial prompt viewer",
+    );
+  });
 });
 
 describe("computeTeamworkCardInsertIndex", () => {

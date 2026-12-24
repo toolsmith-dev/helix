@@ -37,6 +37,7 @@ import {
   useTeamworkDurationClock,
 } from "../../utils/teamworkDuration";
 import { Button } from "../ui/button";
+import TeamworkGoalPrompt from "./TeamworkGoalPrompt";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
 import { isTaskRunning } from "./TeamworkTaskModal";
 
@@ -349,6 +350,8 @@ export default function TeamworkMissionCard({
           />
         </div>
       )}
+
+      <TeamworkGoalPrompt goalPrompt={run.goal_prompt} runId={run.id} />
 
       {run.error && run.status !== "paused" && (
         <div className="flex items-start gap-1.5 rounded-md border border-red-500/35 bg-red-500/15 px-2.5 py-1.5 text-red-400">

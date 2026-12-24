@@ -883,6 +883,48 @@ pub async fn validate_teamwork_agents(
     Ok(())
 }
 
+pub(super) async fn persist_teamwork_goal_user_message(
+    db: &Db,
+    session_id: &str,
+    goal: &str,
+    created_at: chrono::DateTime<Utc>,
+) -> Result<(), String> {
+    let trimmed = goal.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let last_msg: Option<(String, String)> = sqlx::query_as(
+        "SELECT role, content FROM messages WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+    )
+    .bind(session_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some((role, content)) = last_msg {
+        if role == "user" && content.trim() == trimmed {
+            return Ok(());
+        }
+    }
+    let msg_id = Uuid::new_v4().to_string();
+    query("UPDATE sessions SET updated_at = ? WHERE id = ?")
+        .bind(&created_at)
+        .bind(session_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    query(
+        "INSERT INTO messages (id, session_id, role, content, attachments, created_at) VALUES (?, ?, 'user', ?, '[]', ?)",
+    )
+    .bind(&msg_id)
+    .bind(session_id)
+    .bind(trimmed)
+    .bind(&created_at)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub async fn start_teamwork_run(
     sink: Option<Arc<dyn EventSink>>,
     db: Db,
@@ -945,6 +987,8 @@ pub async fn start_teamwork_run(
     .execute(&db)
     .await
     .map_err(|e| e.to_string())?;
+
+    persist_teamwork_goal_user_message(&db, &input.session_id, &goal, now).await?;
 
     let run = get_teamwork_run(&db, &run_id).await?;
     emit_run_updated(sink.as_ref(), &run);

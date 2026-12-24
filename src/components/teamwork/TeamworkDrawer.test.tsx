@@ -1049,4 +1049,47 @@ describe("TeamworkDrawer", () => {
     );
     expect(onMerge).toHaveBeenCalledWith("t-conflict");
   });
+
+  it("renders the collapsible initial prompt in the Tasks tab only", () => {
+    render(
+      <TeamworkDrawer
+        run={{ ...run, goal_prompt: "Refactor auth flow\nAdd integration tests" }}
+        tasks={tasks}
+        notes={[]}
+        agents={[]}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    // Visible in Tasks (board) tab, collapsed by default
+    expect(screen.getByTestId("teamwork-goal-prompt-preview")).toHaveTextContent(
+      "Refactor auth flow Add integration tests",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /expand initial prompt/i }),
+    );
+    expect(screen.getByTestId("teamwork-goal-prompt-body").textContent).toBe(
+      "Refactor auth flow\nAdd integration tests",
+    );
+
+    // Not rendered in Workers tab
+    fireEvent.click(screen.getByRole("tab", { name: /workers/i }));
+    expect(
+      screen.queryByTestId("teamwork-goal-prompt"),
+    ).not.toBeInTheDocument();
+
+    // Not rendered in Feed tab
+    fireEvent.click(screen.getByRole("tab", { name: /feed/i }));
+    expect(
+      screen.queryByTestId("teamwork-goal-prompt"),
+    ).not.toBeInTheDocument();
+  });
 });

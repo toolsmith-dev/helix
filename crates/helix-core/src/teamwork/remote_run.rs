@@ -1129,6 +1129,14 @@ pub async fn start_remote_native_teamwork_run(
     )
     .await?;
 
+    super::engine::persist_teamwork_goal_user_message(
+        &db,
+        &session.id,
+        &mirrored.goal_prompt,
+        mirrored.created_at,
+    )
+    .await?;
+
     ensure_remote_run_bridge_running(sink, db, acp_manager, mirrored.id.clone(), initial_ws).await;
 
     Ok(mirrored)

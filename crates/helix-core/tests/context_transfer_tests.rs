@@ -1003,3 +1003,81 @@ async fn switch_session_context_fresh_skips_history_on_next_send_prompt() {
     assert_eq!(after_prompt.pending_context_mode, None);
     assert_eq!(after_prompt.pending_context_payload, None);
 }
+
+#[test]
+fn build_transfer_context_deduplicates_teamwork_planner_goal_prompt() {
+    let now = Utc::now();
+    let goal = "Build a dark mode toggle\nwith persistence";
+    let planner_prompt = helix_core::teamwork::engine::build_planner_prompt(
+        goal,
+        &helix_core::teamwork::TeamworkRunConfig::default(),
+    );
+    let auto_roles_prompt = helix_core::teamwork::engine::build_planner_prompt(
+        goal,
+        &helix_core::teamwork::TeamworkRunConfig {
+            auto_roles: true,
+            ..Default::default()
+        },
+    );
+
+    // Fresh session containing only the persisted Teamwork goal user message -> empty transfer context
+    let only_goal = vec![helix_core::models::Message {
+        id: "m1".into(),
+        session_id: "s1".into(),
+        role: "user".into(),
+        content: goal.into(),
+        attachments: "[]".into(),
+        created_at: now,
+    }];
+    assert_eq!(
+        build_transfer_context(&only_goal, &planner_prompt, ContextTransferMode::Recent, None),
+        ""
+    );
+    assert_eq!(
+        build_transfer_context(
+            &only_goal,
+            &auto_roles_prompt,
+            ContextTransferMode::Recent,
+            None
+        ),
+        ""
+    );
+
+    // Session with earlier chat turns followed by the persisted Teamwork goal ->
+    // keeps earlier turns, drops only the trailing goal duplicate
+    let with_prior = vec![
+        helix_core::models::Message {
+            id: "m0".into(),
+            session_id: "s1".into(),
+            role: "user".into(),
+            content: "We use Tailwind CSS".into(),
+            attachments: "[]".into(),
+            created_at: now,
+        },
+        helix_core::models::Message {
+            id: "m0a".into(),
+            session_id: "s1".into(),
+            role: "assistant".into(),
+            content: "Noted!".into(),
+            attachments: "[]".into(),
+            created_at: now,
+        },
+        helix_core::models::Message {
+            id: "m1".into(),
+            session_id: "s1".into(),
+            role: "user".into(),
+            content: goal.into(),
+            attachments: "[]".into(),
+            created_at: now,
+        },
+    ];
+    let ctx = build_transfer_context(
+        &with_prior,
+        &planner_prompt,
+        ContextTransferMode::Recent,
+        None,
+    );
+    assert!(ctx.contains("We use Tailwind CSS"));
+    assert!(ctx.contains("Noted!"));
+    assert!(!ctx.contains("Build a dark mode toggle"));
+}

@@ -5231,7 +5231,13 @@ pub fn build_transfer_context(
         .collect();
 
     if let Some(last) = chat_msgs.last() {
-        if last.role == "user" && last.content.trim() == current_user_prompt.trim() {
+        let last_trimmed = last.content.trim();
+        let current_trimmed = current_user_prompt.trim();
+        let is_teamwork_planner_echo = current_trimmed
+            .starts_with("[Helix Agent Teamwork — Planning Phase")
+            && !last_trimmed.is_empty()
+            && current_trimmed.contains(&format!("Goal:\n{}", last_trimmed));
+        if last.role == "user" && (last_trimmed == current_trimmed || is_teamwork_planner_echo) {
             chat_msgs.pop();
         }
     }

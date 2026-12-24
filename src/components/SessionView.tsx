@@ -119,6 +119,7 @@ import TeamworkDagGraph, {
   computeDagStages,
 } from "./teamwork/TeamworkDagGraph";
 import TeamworkDrawer from "./teamwork/TeamworkDrawer";
+import { buildTimelineMessagesWithTeamworkPrompt } from "./teamwork/TeamworkGoalPrompt";
 import TeamworkMissionCard, {
   computeTeamworkCardInsertIndex,
 } from "./teamwork/TeamworkMissionCard";
@@ -4236,6 +4237,7 @@ export default function SessionView({
       setShowTeamworkSetup(false);
       setTeamworkDrawerTab("board");
       setShowTeamworkDrawer(true);
+      void loadMessages();
       scrollToBottomInstant();
     };
 
@@ -7221,8 +7223,12 @@ export default function SessionView({
           )
         )}
         {(() => {
-          const teamworkCardInsertIndex = computeTeamworkCardInsertIndex(
+          const timelineMessages = buildTimelineMessagesWithTeamworkPrompt(
             messages,
+            activeTeamworkRun,
+          );
+          const teamworkCardInsertIndex = computeTeamworkCardInsertIndex(
+            timelineMessages,
             activeTeamworkRun,
           );
           const teamworkMissionCardNode = activeTeamworkRun ? (
@@ -7291,13 +7297,13 @@ export default function SessionView({
           ) : null;
           const hiddenMessageCount = Math.max(
             0,
-            messages.length - visibleMessageCount,
+            timelineMessages.length - visibleMessageCount,
           );
           const visibleStartIdx = hiddenMessageCount;
           const visibleMessages =
             hiddenMessageCount > 0
-              ? messages.slice(visibleStartIdx)
-              : messages;
+              ? timelineMessages.slice(visibleStartIdx)
+              : timelineMessages;
           const handleLoadEarlierMessages = () => {
             const el = messagesContainerRef.current;
             const prevScrollHeight = el?.scrollHeight ?? 0;
@@ -8225,7 +8231,7 @@ export default function SessionView({
                   isLive={isLoading}
                 />
               )}
-              {teamworkCardInsertIndex === messages.length &&
+              {teamworkCardInsertIndex === timelineMessages.length &&
                 teamworkMissionCardNode}
             </>
           );
@@ -11542,6 +11548,7 @@ export default function SessionView({
                     setShowTeamworkSetup(false);
                     setTeamworkDrawerTab("board");
                     setShowTeamworkDrawer(true);
+                    void loadMessages();
                     scrollToBottomInstant();
                   } catch (e) {
                     setError(String(e));

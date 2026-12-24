@@ -604,7 +604,7 @@ describe("TeamworkDagGraph", () => {
       />,
     );
 
-    const svg = container.querySelector('svg[aria-hidden="true"]');
+    const svg = container.querySelector('svg[data-testid="dag-edges-svg"][aria-hidden="true"]');
     expect(svg).not.toBeNull();
 
     const completedEdge = svg!.querySelector(
@@ -1268,5 +1268,33 @@ describe("TeamworkDagGraph", () => {
     expect(
       within(cardFor("T1")).getByTestId("task-wall-duration"),
     ).toHaveTextContent("4m 45s");
+  });
+
+  it("renders the collapsible initial prompt below the Execution Graph summary bar", () => {
+    render(
+      <TeamworkDagGraph
+        run={{
+          ...run,
+          goal_prompt: "Build mdnotes\nwith live preview",
+        }}
+        tasks={[makeTask("1", "T1", "implementer", [])]}
+        agents={[]}
+        onApprove={vi.fn()}
+        onInspectWorker={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("teamwork-goal-prompt-preview")).toHaveTextContent(
+      "Build mdnotes with live preview",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /expand initial prompt/i }),
+    );
+    expect(screen.getByTestId("teamwork-goal-prompt-body").textContent).toBe(
+      "Build mdnotes\nwith live preview",
+    );
   });
 });

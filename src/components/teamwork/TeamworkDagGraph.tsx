@@ -56,6 +56,7 @@ import {
 } from "../../utils/teamworkConfig";
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
+import TeamworkGoalPrompt from "./TeamworkGoalPrompt";
 import { getRoleVisualMeta } from "./TeamworkSetupPanel";
 import TeamworkTaskModal, {
   isTaskRunning,
@@ -730,6 +731,12 @@ export default function TeamworkDagGraph({
         </div>
       </div>
 
+      <TeamworkGoalPrompt
+        goalPrompt={run.goal_prompt}
+        runId={run.id}
+        className="max-w-5xl mx-auto"
+      />
+
       {run.status === "synthesizing" && (
         <div
           role="status"
@@ -769,6 +776,7 @@ export default function TeamworkDagGraph({
       <div ref={canvasRef} className="relative max-w-5xl mx-auto">
         {measuredEdges.length > 0 && (
           <svg
+            data-testid="dag-edges-svg"
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
             style={{ zIndex: 0 }}
