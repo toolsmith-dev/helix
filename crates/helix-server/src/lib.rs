@@ -145,6 +145,51 @@ pub fn read_runtime_info(data_dir: &std::path::Path) -> Result<LocalRuntimeInfo,
         .map_err(|e| format!("Invalid runtime info at {}: {e}", path.display()))
 }
 
+const WS_PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(25);
+const ASYNC_PROMPT_TURN_RETENTION: std::time::Duration = std::time::Duration::from_secs(3600);
+const ASYNC_PROMPT_TURN_MAX_COMPLETED: usize = 256;
+
+#[derive(Debug, Clone)]
+pub struct AsyncPromptTurnEntry {
+    pub turn_id: String,
+    pub session_id: String,
+    pub status: String,
+    pub error: Option<String>,
+    pub assistant_text: Option<String>,
+    pub finished_at: Option<std::time::Instant>,
+}
+
+fn generate_prompt_turn_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("turn-{:x}-{}", nanos, seq)
+}
+
+fn prune_stale_prompt_turns(turns: &mut HashMap<String, AsyncPromptTurnEntry>) {
+    let now = std::time::Instant::now();
+    turns.retain(|_, entry| match entry.finished_at {
+        None => true,
+        Some(done_at) => now.saturating_duration_since(done_at) < ASYNC_PROMPT_TURN_RETENTION,
+    });
+    let completed_count = turns.values().filter(|e| e.finished_at.is_some()).count();
+    if completed_count > ASYNC_PROMPT_TURN_MAX_COMPLETED {
+        let mut completed: Vec<(String, std::time::Instant)> = turns
+            .iter()
+            .filter_map(|(k, v)| v.finished_at.map(|t| (k.clone(), t)))
+            .collect();
+        completed.sort_by_key(|(_, t)| *t);
+        let to_remove = completed_count - ASYNC_PROMPT_TURN_MAX_COMPLETED;
+        for (k, _) in completed.into_iter().take(to_remove) {
+            turns.remove(&k);
+        }
+    }
+}
+
 pub struct ServerState {
     pub db: Db,
     pub acp_manager: Arc<AcpSessionManager>,
@@ -152,6 +197,7 @@ pub struct ServerState {
     pub events_tx: broadcast::Sender<String>,
     pub event_sink: Arc<dyn EventSink>,
     pub peer_workers: Arc<PeerWorkerManager>,
+    pub prompt_turns: Arc<tokio::sync::Mutex<HashMap<String, AsyncPromptTurnEntry>>>,
     pub bundle_cache: Arc<tokio::sync::Mutex<HashMap<(String, String), Vec<u8>>>>,
     pub self_update_supported: bool,
     pub static_dir: Option<PathBuf>,
@@ -186,6 +232,7 @@ impl ServerState {
             events_tx,
             event_sink,
             peer_workers: Arc::new(PeerWorkerManager::new()),
+            prompt_turns: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             bundle_cache: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             self_update_supported: false,
             static_dir: None,
@@ -231,6 +278,7 @@ impl ServerState {
             events_tx,
             event_sink,
             peer_workers: Arc::new(PeerWorkerManager::new()),
+            prompt_turns: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             bundle_cache: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             self_update_supported: restart_tx.is_some(),
             static_dir,
@@ -1020,28 +1068,42 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>) {
     }
 
     let mut send_task = tokio::spawn(async move {
+        let mut ping_interval = tokio::time::interval_at(
+            tokio::time::Instant::now() + WS_PING_INTERVAL,
+            WS_PING_INTERVAL,
+        );
+        ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            match rx.recv().await {
-                Ok(msg) => {
-                    if sender.send(WsMessage::Text(msg.into())).await.is_err() {
+            tokio::select! {
+                _ = ping_interval.tick() => {
+                    if sender.send(WsMessage::Ping(Vec::new().into())).await.is_err() {
                         break;
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    eprintln!(
-                        "[helix-server] WebSocket subscriber lagged by {} events; requesting client resync",
-                        skipped
-                    );
-                    let resync = json!({
-                        "event": "ws-reconnected",
-                        "payload": { "lagged": skipped },
-                    })
-                    .to_string();
-                    if sender.send(WsMessage::Text(resync.into())).await.is_err() {
-                        break;
+                recv = rx.recv() => {
+                    match recv {
+                        Ok(msg) => {
+                            if sender.send(WsMessage::Text(msg.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            eprintln!(
+                                "[helix-server] WebSocket subscriber lagged by {} events; requesting client resync",
+                                skipped
+                            );
+                            let resync = json!({
+                                "event": "ws-reconnected",
+                                "payload": { "lagged": skipped },
+                            })
+                            .to_string();
+                            if sender.send(WsMessage::Text(resync.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
                     }
                 }
-                Err(broadcast::error::RecvError::Closed) => break,
             }
         }
     });
@@ -2737,6 +2799,179 @@ async fn dispatch_command_core(
                 .await
                 .map_err(|e| format!("send_prompt task failed: {}", e))??;
             Ok(Value::Null)
+        }
+        "dispatch_prompt" => {
+            let attachments: Option<Vec<service::PromptAttachment>> = args
+                .get("attachments")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|e| e.to_string())?;
+            let session_id = str_arg(args, "sessionId")?;
+            let content = str_arg(args, "content")?;
+            // Synchronously validate that the session exists before accepting the async turn.
+            service::get_session(db, session_id.clone()).await?;
+
+            let turn_id = opt_str_arg(args, "turnId")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(generate_prompt_turn_id);
+
+            {
+                let mut turns = state.prompt_turns.lock().await;
+                prune_stale_prompt_turns(&mut turns);
+                if let Some(existing) = turns.get(&turn_id) {
+                    if existing.session_id != session_id {
+                        return Err(format!(
+                            "Prompt turn '{}' belongs to a different session",
+                            turn_id
+                        )
+                        .into());
+                    }
+                    return Ok(json!({
+                        "accepted": true,
+                        "turnId": existing.turn_id,
+                        "sessionId": existing.session_id,
+                        "status": existing.status,
+                        "alreadyStarted": true,
+                    }));
+                }
+                turns.insert(
+                    turn_id.clone(),
+                    AsyncPromptTurnEntry {
+                        turn_id: turn_id.clone(),
+                        session_id: session_id.clone(),
+                        status: "running".to_string(),
+                        error: None,
+                        assistant_text: None,
+                        finished_at: None,
+                    },
+                );
+            }
+
+            let db_owned = db.clone();
+            let acp_owned = state.acp_manager.clone();
+            let event_sink_owned = state.event_sink.clone();
+            let prompt_turns_owned = state.prompt_turns.clone();
+            let sid_bg = session_id.clone();
+            let turn_id_bg = turn_id.clone();
+
+            tokio::spawn(async move {
+                let prev_last_assistant_id =
+                    service::list_messages_for_session(&db_owned, sid_bg.clone())
+                        .await
+                        .ok()
+                        .and_then(|msgs| {
+                            msgs.into_iter()
+                                .rev()
+                                .find(|m| m.role == "assistant")
+                                .map(|m| m.id)
+                        });
+
+                let db_inner = db_owned.clone();
+                let acp_inner = acp_owned.clone();
+                let sid_inner = sid_bg.clone();
+                let inner_handle = tokio::spawn(async move {
+                    helix_core::teamwork::engine::ensure_teamwork_mcp_attached_for_session(
+                        &db_inner,
+                        sink.as_ref(),
+                        &acp_inner,
+                        &sid_inner,
+                    )
+                    .await;
+                    service::send_prompt(
+                        sink,
+                        &db_inner,
+                        &acp_inner,
+                        sid_inner,
+                        content,
+                        attachments,
+                    )
+                    .await
+                });
+
+                let outcome = match inner_handle.await {
+                    Ok(res) => res,
+                    Err(join_err) => Err(format!("dispatch_prompt task failed: {}", join_err)),
+                };
+
+                let (status, error, assistant_text) = match outcome {
+                    Ok(()) => {
+                        let text = service::list_messages_for_session(&db_owned, sid_bg.clone())
+                            .await
+                            .ok()
+                            .and_then(|msgs| {
+                                msgs.into_iter().rev().find(|m| m.role == "assistant")
+                            })
+                            .filter(|m| prev_last_assistant_id.as_deref() != Some(m.id.as_str()))
+                            .map(|m| m.content);
+                        ("completed".to_string(), None, text)
+                    }
+                    Err(err) => ("failed".to_string(), Some(err), None),
+                };
+
+                {
+                    let mut turns = prompt_turns_owned.lock().await;
+                    if let Some(entry) = turns.get_mut(&turn_id_bg) {
+                        entry.status = status.clone();
+                        entry.error = error.clone();
+                        entry.assistant_text = assistant_text;
+                        entry.finished_at = Some(std::time::Instant::now());
+                    }
+                }
+
+                event_sink_owned.emit(
+                    "peer-prompt-finished",
+                    json!({
+                        "turnId": turn_id_bg,
+                        "sessionId": sid_bg,
+                        "status": status,
+                        "error": error,
+                    }),
+                );
+            });
+
+            Ok(json!({
+                "accepted": true,
+                "turnId": turn_id,
+                "sessionId": session_id,
+            }))
+        }
+        "get_prompt_turn_status" => {
+            let turn_id = str_arg(args, "turnId")?;
+            let fallback_sid = opt_str_arg(args, "sessionId");
+            let entry = state.prompt_turns.lock().await.get(&turn_id).cloned();
+            let effective_sid = entry
+                .as_ref()
+                .map(|e| e.session_id.clone())
+                .or(fallback_sid);
+            let is_session_running = match effective_sid.as_deref() {
+                Some(sid) if !sid.trim().is_empty() => {
+                    service::get_session_live_state(acp, sid.to_string())
+                        .await
+                        .map(|s| s.is_running)
+                        .unwrap_or(false)
+                }
+                _ => false,
+            };
+            match entry {
+                Some(e) => Ok(json!({
+                    "turnId": e.turn_id,
+                    "sessionId": e.session_id,
+                    "status": e.status,
+                    "error": e.error,
+                    "assistantText": e.assistant_text,
+                    "isSessionRunning": is_session_running,
+                })),
+                None => Ok(json!({
+                    "turnId": turn_id,
+                    "sessionId": effective_sid,
+                    "status": "unknown",
+                    "error": Value::Null,
+                    "assistantText": Value::Null,
+                    "isSessionRunning": is_session_running,
+                })),
+            }
         }
         "get_session_live_state" => {
             let res =

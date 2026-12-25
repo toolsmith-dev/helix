@@ -4,23 +4,71 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use chrono::Utc;
-use futures::StreamExt;
+use futures::{SinkExt, StreamExt};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::query;
 use tokio::sync::{mpsc, oneshot, watch, Mutex as TokioMutex};
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use uuid::Uuid;
 
 pub type RemoteCancelReplyTx = oneshot::Sender<Result<(), String>>;
 pub type RemoteCancelTx = mpsc::UnboundedSender<RemoteCancelReplyTx>;
 pub type RemoteCancelRx = mpsc::UnboundedReceiver<RemoteCancelReplyTx>;
 
+type PeerWsStream = tokio_tungstenite::WebSocketStream<
+    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+>;
+
 const REMOTE_CANCEL_MAX_ATTEMPTS: usize = 2;
 const REMOTE_CANCEL_RETRY_DELAY: Duration = Duration::from_millis(200);
 const REMOTE_CANCEL_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const POST_RPC_STOP_GRACE: Duration = Duration::from_secs(2);
-use tokio_tungstenite::tungstenite::Message as WsMessage;
-use uuid::Uuid;
+const PEER_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const PEER_HTTP_TCP_KEEPALIVE: Duration = Duration::from_secs(30);
+const PEER_HTTP_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const PEER_DISPATCH_PROMPT_TIMEOUT: Duration = Duration::from_secs(30);
+const PEER_DISPATCH_PROMPT_MAX_ATTEMPTS: usize = 2;
+const PEER_DISPATCH_PROMPT_RETRY_DELAY: Duration = Duration::from_millis(250);
+const PEER_TURN_STATUS_POLL_INTERVAL: Duration = Duration::from_secs(10);
+const PEER_TURN_DISCONNECTED_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const PEER_TURN_STATUS_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+const PEER_TURN_STATUS_MAX_CONSECUTIVE_FAILURES: usize = 4;
+const PEER_WS_RECONNECT_INITIAL_DELAY: Duration = Duration::from_millis(500);
+const PEER_WS_RECONNECT_MAX_DELAY: Duration = Duration::from_secs(5);
+const PEER_WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone)]
+pub struct RemoteFollowupTiming {
+    pub dispatch_timeout: Duration,
+    pub dispatch_retry_delay: Duration,
+    pub status_poll_interval: Duration,
+    pub disconnected_poll_interval: Duration,
+    pub status_poll_http_timeout: Duration,
+    pub max_consecutive_poll_failures: usize,
+    pub ws_reconnect_initial_delay: Duration,
+    pub ws_reconnect_max_delay: Duration,
+    pub ws_connect_timeout: Duration,
+    pub post_stop_grace: Duration,
+}
+
+impl Default for RemoteFollowupTiming {
+    fn default() -> Self {
+        Self {
+            dispatch_timeout: PEER_DISPATCH_PROMPT_TIMEOUT,
+            dispatch_retry_delay: PEER_DISPATCH_PROMPT_RETRY_DELAY,
+            status_poll_interval: PEER_TURN_STATUS_POLL_INTERVAL,
+            disconnected_poll_interval: PEER_TURN_DISCONNECTED_POLL_INTERVAL,
+            status_poll_http_timeout: PEER_TURN_STATUS_HTTP_TIMEOUT,
+            max_consecutive_poll_failures: PEER_TURN_STATUS_MAX_CONSECUTIVE_FAILURES,
+            ws_reconnect_initial_delay: PEER_WS_RECONNECT_INITIAL_DELAY,
+            ws_reconnect_max_delay: PEER_WS_RECONNECT_MAX_DELAY,
+            ws_connect_timeout: PEER_WS_CONNECT_TIMEOUT,
+            post_stop_grace: POST_RPC_STOP_GRACE,
+        }
+    }
+}
 
 use crate::acp::protocol::PlanEntry;
 use crate::db::Db;
@@ -181,8 +229,8 @@ impl RemotePtyManager {
         let local_id_bg = local_pty_id.clone();
         let remote_id_bg = remote_pty_id.clone();
         let local_sid_bg = local_session_id.clone();
+        let mut ws_stream = ws_stream;
         tokio::spawn(async move {
-            let (_, mut ws_rx) = ws_stream.split();
             loop {
                 tokio::select! {
                     _ = stop_rx.changed() => {
@@ -190,9 +238,17 @@ impl RemotePtyManager {
                             break;
                         }
                     }
-                    msg = ws_rx.next() => {
+                    msg = ws_stream.next() => {
                         let Some(msg_res) = msg else { break };
-                        let Ok(WsMessage::Text(text)) = msg_res else { continue };
+                        let text = match msg_res {
+                            Ok(WsMessage::Text(text)) => text,
+                            Ok(WsMessage::Ping(payload)) => {
+                                let _ = ws_stream.send(WsMessage::Pong(payload)).await;
+                                continue;
+                            }
+                            Ok(WsMessage::Close(_)) | Err(_) => break,
+                            Ok(_) => continue,
+                        };
                         let Ok(envelope) = serde_json::from_str::<Value>(text.as_str()) else { continue };
                         let Some(event_name) = envelope.get("event").and_then(|v| v.as_str()) else { continue };
                         if event_name != "pty-output" && event_name != "pty-exit" {
@@ -347,11 +403,28 @@ impl Drop for LocalGitSnapshotGuard {
     }
 }
 
-async fn poll_container_health(base_url: &str, timeout: Duration) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
+fn build_peer_http_client(
+    connect_timeout: Duration,
+    request_timeout: Option<Duration>,
+) -> Result<reqwest::Client, String> {
+    let effective_connect = match request_timeout {
+        Some(t) if t < connect_timeout => t,
+        _ => connect_timeout,
+    };
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(effective_connect)
+        .tcp_keepalive(PEER_HTTP_TCP_KEEPALIVE)
+        .pool_idle_timeout(PEER_HTTP_POOL_IDLE_TIMEOUT);
+    if let Some(timeout) = request_timeout {
+        builder = builder.timeout(timeout);
+    }
+    builder
         .build()
-        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+        .map_err(|e| format!("Failed to build HTTP client: {}", e))
+}
+
+async fn poll_container_health(base_url: &str, timeout: Duration) -> Result<(), String> {
+    let client = build_peer_http_client(Duration::from_secs(3), Some(Duration::from_secs(3)))?;
     let health_url = format!("{}/api/health", base_url.trim_end_matches('/'));
     let deadline = tokio::time::Instant::now() + timeout;
     let mut last_err = "no response".to_string();
@@ -412,10 +485,8 @@ pub async fn resolve_peer_endpoint_with_runtime(
             if peer_url.is_empty() {
                 return Err(format!("Worker node '{}' has an empty URL.", node.name));
             }
-            let http_client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(15))
-                .build()
-                .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+            let http_client =
+                build_peer_http_client(PEER_HTTP_CONNECT_TIMEOUT, Some(Duration::from_secs(15)))?;
             let health_url = format!("{}/api/health", peer_url);
             let resp = http_client.get(&health_url).send().await.map_err(|e| {
                 format!(
@@ -599,6 +670,141 @@ pub async fn resolve_peer_endpoint_with_runtime(
     }
 }
 
+#[derive(Debug)]
+enum PeerRpcCallError {
+    Transport {
+        command: String,
+        url: String,
+        message: String,
+    },
+    HttpStatus {
+        command: String,
+        status: reqwest::StatusCode,
+        detail: String,
+    },
+    InvalidJson {
+        command: String,
+        message: String,
+    },
+}
+
+impl PeerRpcCallError {
+    fn into_string(self) -> String {
+        match self {
+            Self::Transport {
+                command,
+                url,
+                message,
+            } => format!("Peer RPC '{}' at {} failed: {}", command, url, message),
+            Self::HttpStatus {
+                command,
+                status,
+                detail,
+            } => format!("Peer RPC '{}' failed (HTTP {}): {}", command, status, detail),
+            Self::InvalidJson { command, message } => {
+                format!("Invalid JSON response from peer RPC '{}': {}", command, message)
+            }
+        }
+    }
+
+    fn is_unsupported_command(&self) -> bool {
+        match self {
+            Self::HttpStatus { status, detail, .. } => {
+                if *status == reqwest::StatusCode::NOT_FOUND
+                    || *status == reqwest::StatusCode::NOT_IMPLEMENTED
+                    || *status == reqwest::StatusCode::METHOD_NOT_ALLOWED
+                {
+                    return true;
+                }
+                if *status == reqwest::StatusCode::BAD_REQUEST {
+                    let lower = detail.to_ascii_lowercase();
+                    return lower.contains("unknown rpc command")
+                        || lower.contains("unknown command");
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn is_transport(&self) -> bool {
+        matches!(self, Self::Transport { .. })
+    }
+}
+
+async fn peer_rpc_raw_detailed<T: DeserializeOwned>(
+    peer_url: &str,
+    peer_token: &str,
+    peer_device_id: Option<&str>,
+    command: &str,
+    body: Value,
+    request_timeout: Option<Duration>,
+) -> Result<T, PeerRpcCallError> {
+    let url = format!("{}/api/rpc/{}", peer_url.trim_end_matches('/'), command);
+    let client =
+        build_peer_http_client(PEER_HTTP_CONNECT_TIMEOUT, request_timeout).map_err(|message| {
+            PeerRpcCallError::Transport {
+                command: command.to_string(),
+                url: url.clone(),
+                message,
+            }
+        })?;
+    let mut req = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {}", peer_token))
+        .json(&body);
+    if let Some(dev_id) = peer_device_id.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("X-Helix-Device-Id", dev_id);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| PeerRpcCallError::Transport {
+            command: command.to_string(),
+            url: url.clone(),
+            message: e.to_string(),
+        })?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        let detail = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(String::from))
+            .unwrap_or(text);
+        return Err(PeerRpcCallError::HttpStatus {
+            command: command.to_string(),
+            status,
+            detail,
+        });
+    }
+    let bytes = resp.bytes().await.map_err(|e| PeerRpcCallError::Transport {
+        command: command.to_string(),
+        url: url.clone(),
+        message: e.to_string(),
+    })?;
+    serde_json::from_slice::<T>(&bytes).map_err(|e| PeerRpcCallError::InvalidJson {
+        command: command.to_string(),
+        message: e.to_string(),
+    })
+}
+
+async fn peer_rpc_call_detailed<T: DeserializeOwned>(
+    endpoint: &ResolvedPeerEndpoint,
+    command: &str,
+    body: Value,
+    request_timeout: Option<Duration>,
+) -> Result<T, PeerRpcCallError> {
+    peer_rpc_raw_detailed(
+        &endpoint.peer_url,
+        &endpoint.peer_token,
+        endpoint.peer_device_id.as_deref(),
+        command,
+        body,
+        request_timeout,
+    )
+    .await
+}
+
 pub async fn peer_rpc_raw<T: DeserializeOwned>(
     peer_url: &str,
     peer_token: &str,
@@ -625,37 +831,28 @@ pub async fn peer_rpc_raw_with_timeout<T: DeserializeOwned>(
     body: Value,
     timeout: Duration,
 ) -> Result<T, String> {
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .build()
-        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
-    let url = format!("{}/api/rpc/{}", peer_url.trim_end_matches('/'), command);
-    let mut req = client
-        .post(&url)
-        .header("Authorization", format!("Bearer {}", peer_token))
-        .json(&body);
-    if let Some(dev_id) = peer_device_id.map(str::trim).filter(|s| !s.is_empty()) {
-        req = req.header("X-Helix-Device-Id", dev_id);
-    }
-    let resp = req
-        .send()
+    peer_rpc_raw_detailed(
+        peer_url,
+        peer_token,
+        peer_device_id,
+        command,
+        body,
+        Some(timeout),
+    )
+    .await
+    .map_err(PeerRpcCallError::into_string)
+}
+
+pub async fn peer_rpc_raw_without_timeout<T: DeserializeOwned>(
+    peer_url: &str,
+    peer_token: &str,
+    peer_device_id: Option<&str>,
+    command: &str,
+    body: Value,
+) -> Result<T, String> {
+    peer_rpc_raw_detailed(peer_url, peer_token, peer_device_id, command, body, None)
         .await
-        .map_err(|e| format!("Peer RPC '{}' at {} failed: {}", command, url, e))?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        let detail = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(String::from))
-            .unwrap_or(text);
-        return Err(format!(
-            "Peer RPC '{}' failed (HTTP {}): {}",
-            command, status, detail
-        ));
-    }
-    resp.json::<T>()
-        .await
-        .map_err(|e| format!("Invalid JSON response from peer RPC '{}': {}", command, e))
+        .map_err(PeerRpcCallError::into_string)
 }
 
 pub async fn peer_rpc_call<T: DeserializeOwned>(
@@ -766,10 +963,8 @@ pub(crate) async fn send_remote_task_cancel_with_retry(
     node_name: &str,
     remote_task_id: &str,
 ) -> Result<(), String> {
-    let http_client = reqwest::Client::builder()
-        .timeout(REMOTE_CANCEL_HTTP_TIMEOUT)
-        .build()
-        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+    let http_client =
+        build_peer_http_client(REMOTE_CANCEL_HTTP_TIMEOUT, Some(REMOTE_CANCEL_HTTP_TIMEOUT))?;
     let cancel_url = format!(
         "{}/api/worker/tasks/{}/cancel",
         peer_url.trim_end_matches('/'),
@@ -825,10 +1020,8 @@ pub async fn cancel_remote_bound_session_direct(
 }
 
 async fn request_ws_ticket(endpoint: &ResolvedPeerEndpoint) -> Result<Option<String>, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+    let client =
+        build_peer_http_client(PEER_HTTP_CONNECT_TIMEOUT, Some(Duration::from_secs(15)))?;
     let ticket_url = format!(
         "{}/api/auth/ws-ticket",
         endpoint.peer_url.trim_end_matches('/')
@@ -1339,6 +1532,29 @@ pub async fn send_remote_bound_prompt_with_outcome(
     content: String,
     attachments: Option<Vec<PromptAttachment>>,
 ) -> Result<bool, String> {
+    send_remote_bound_prompt_with_timing(
+        sink,
+        db,
+        acp_manager,
+        session,
+        content,
+        attachments,
+        RemoteFollowupTiming::default(),
+    )
+    .await
+}
+
+/// Configurable-timing variant of `send_remote_bound_prompt_with_outcome` (used by tests
+/// and callers that need custom follow-up status poll / reconnect intervals).
+pub async fn send_remote_bound_prompt_with_timing(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session: Session,
+    content: String,
+    attachments: Option<Vec<PromptAttachment>>,
+    timing: RemoteFollowupTiming,
+) -> Result<bool, String> {
     let worker_node_id = session
         .worker_node_id
         .as_deref()
@@ -1430,6 +1646,7 @@ pub async fn send_remote_bound_prompt_with_outcome(
             &active_turn,
             &title_ctx,
             &mut cancel_rx,
+            &timing,
         )
         .await
     }
@@ -1758,6 +1975,7 @@ async fn run_remote_bound_turn(
     active_turn: &ActiveTurnEntry,
     title_ctx: &RemoteTitleContext,
     cancel_rx: &mut RemoteCancelRx,
+    timing: &RemoteFollowupTiming,
 ) -> Result<RemoteTurnOutcome, String> {
     let pending = drain_pending_cancel_requests(cancel_rx);
     if !pending.is_empty() {
@@ -1801,6 +2019,7 @@ async fn run_remote_bound_turn(
                     active_turn,
                     title_ctx,
                     cancel_rx,
+                    timing,
                 )
                 .await;
             }
@@ -1847,6 +2066,328 @@ async fn run_remote_bound_turn(
     .await
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DispatchPromptResponse {
+    #[serde(default)]
+    accepted: bool,
+    #[serde(default)]
+    turn_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PromptTurnStatusResponse {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    assistant_text: Option<String>,
+    #[serde(default)]
+    is_session_running: bool,
+}
+
+enum PromptUpdateAction {
+    Continue,
+    Stop,
+}
+
+async fn apply_remote_prompt_update_event(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    local_session_id: &str,
+    remote_sid: &str,
+    payload: &Value,
+    active_turn: &ActiveTurnEntry,
+    title_ctx: &RemoteTitleContext,
+    accumulated_text: &mut String,
+    file_changes: &mut Vec<FileChangeEntry>,
+    stream_error: &mut Option<String>,
+    stop_stats: &mut RemoteStopStats,
+) -> PromptUpdateAction {
+    let sid = payload
+        .get("session_id")
+        .or_else(|| payload.get("sessionId"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if sid != remote_sid {
+        return PromptUpdateAction::Continue;
+    }
+    let update = payload.get("update").unwrap_or(payload);
+    let kind = update.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    match kind {
+        "delta" => {
+            if let Some(delta) = update.get("delta").and_then(|v| v.as_str()) {
+                if !delta.is_empty() {
+                    accumulated_text.push_str(delta);
+                    if let Ok(mut st) = active_turn.streaming_text.lock() {
+                        st.push_str(delta);
+                    }
+                    if let Some(s) = sink {
+                        s.emit(
+                            "prompt-update",
+                            json!({
+                                "session_id": local_session_id,
+                                "type": "delta",
+                                "delta": delta,
+                            }),
+                        );
+                    }
+                }
+            }
+        }
+        "thoughtDelta" => {
+            if let Some(delta) = update.get("delta").and_then(|v| v.as_str()) {
+                if !delta.is_empty() {
+                    if let Ok(mut th) = active_turn.streaming_thought.lock() {
+                        th.push_str(delta);
+                    }
+                    if let Some(s) = sink {
+                        s.emit(
+                            "prompt-update",
+                            json!({
+                                "session_id": local_session_id,
+                                "type": "thoughtDelta",
+                                "delta": delta,
+                            }),
+                        );
+                    }
+                }
+            }
+        }
+        "toolCall" => {
+            if let Some(tc) = upsert_live_tool_call(&active_turn.tool_calls, update) {
+                if let Some(s) = sink {
+                    s.emit(
+                        "prompt-update",
+                        json!({
+                            "session_id": local_session_id,
+                            "type": "toolCall",
+                            "toolCallId": tc.tool_call_id,
+                            "title": tc.title,
+                            "name": tc.name,
+                            "status": tc.status,
+                            "kind": tc.kind,
+                            "command": tc.command,
+                            "output": tc.output,
+                        }),
+                    );
+                }
+            }
+        }
+        "subagentUpdate" => {
+            if let Some(sub) = upsert_live_subagent(&active_turn.subagents, update) {
+                if let Some(s) = sink {
+                    s.emit(
+                        "prompt-update",
+                        json!({
+                            "session_id": local_session_id,
+                            "type": "subagentUpdate",
+                            "subagent": sub,
+                        }),
+                    );
+                }
+            }
+        }
+        "plan" => {
+            if let Some(entries_val) = update.get("entries") {
+                if let Ok(parsed) =
+                    serde_json::from_value::<Vec<PlanEntry>>(entries_val.clone())
+                {
+                    if let Ok(mut guard) = active_turn.plan.lock() {
+                        *guard = parsed.clone();
+                    }
+                    if let Some(s) = sink {
+                        s.emit(
+                            "prompt-update",
+                            json!({
+                                "session_id": local_session_id,
+                                "type": "plan",
+                                "entries": parsed,
+                            }),
+                        );
+                    }
+                }
+            }
+        }
+        "compactionUpdate" => {
+            if let Some(comp) = upsert_live_compaction(&active_turn.compactions, update) {
+                if let Some(s) = sink {
+                    s.emit(
+                        "prompt-update",
+                        json!({
+                            "session_id": local_session_id,
+                            "type": "compactionUpdate",
+                            "compaction": comp,
+                        }),
+                    );
+                }
+            }
+        }
+        "usage" => {
+            if let Some(usage) = update.get("usage") {
+                if let Some(s) = sink {
+                    s.emit(
+                        "prompt-update",
+                        json!({
+                            "session_id": local_session_id,
+                            "type": "usage",
+                            "usage": usage,
+                        }),
+                    );
+                }
+            }
+        }
+        "availableCommands" => {
+            if let Some(commands) = update.get("commands") {
+                if let Some(s) = sink {
+                    s.emit(
+                        "prompt-update",
+                        json!({
+                            "session_id": local_session_id,
+                            "type": "availableCommands",
+                            "commands": commands,
+                        }),
+                    );
+                }
+            }
+        }
+        "configOptions" => {
+            if let Some(config_options) = update.get("configOptions") {
+                if let Some(s) = sink {
+                    s.emit(
+                        "prompt-update",
+                        json!({
+                            "session_id": local_session_id,
+                            "type": "configOptions",
+                            "configOptions": config_options,
+                        }),
+                    );
+                }
+            }
+        }
+        "fileChanges" => {
+            if let Some(changes_val) = update.get("changes") {
+                if let Ok(parsed) =
+                    serde_json::from_value::<Vec<FileChangeEntry>>(changes_val.clone())
+                {
+                    *file_changes = parsed.clone();
+                    if let Some(s) = sink {
+                        s.emit(
+                            "prompt-update",
+                            json!({
+                                "session_id": local_session_id,
+                                "type": "fileChanges",
+                                "changes": parsed,
+                            }),
+                        );
+                    }
+                }
+            }
+        }
+        "sessionInfo" => {
+            if let Some(title) = update.get("title").and_then(|v| v.as_str()) {
+                apply_remote_acp_title_update(db, sink, local_session_id, title_ctx, title).await;
+            }
+        }
+        "error" => {
+            if let Some(msg) = update.get("message").and_then(|v| v.as_str()) {
+                *stream_error = Some(msg.to_string());
+            }
+        }
+        "stop" => {
+            stop_stats.capture_from_value(update);
+            return PromptUpdateAction::Stop;
+        }
+        _ => {}
+    }
+    PromptUpdateAction::Continue
+}
+
+async fn forward_remote_cancel_and_respond(
+    sink: Option<&Arc<dyn EventSink>>,
+    acp_manager: &Arc<AcpSessionManager>,
+    local_session_id: &str,
+    endpoint: &ResolvedPeerEndpoint,
+    remote_sid: &str,
+    first_reply: RemoteCancelReplyTx,
+    cancel_rx: &mut RemoteCancelRx,
+) {
+    let mut waiters = vec![first_reply];
+    waiters.extend(drain_pending_cancel_requests(cancel_rx));
+    let cancel_res = Box::pin(send_remote_cancel_prompt_with_retry(endpoint, remote_sid)).await;
+    if let Err(ref err) = cancel_res {
+        service::emit_console(
+            sink,
+            Some(&acp_manager.session_console_logs),
+            local_session_id,
+            "warn",
+            None,
+            err,
+        );
+    }
+    respond_all_cancels(waiters, cancel_res);
+}
+
+fn backfill_recovered_assistant_text(
+    sink: Option<&Arc<dyn EventSink>>,
+    local_session_id: &str,
+    active_turn: &ActiveTurnEntry,
+    accumulated_text: &mut String,
+    recovered_text: Option<String>,
+    ws_had_gap: bool,
+) {
+    let Some(full_text) = recovered_text.filter(|s| !s.trim().is_empty()) else {
+        return;
+    };
+    if accumulated_text.is_empty() {
+        accumulated_text.push_str(&full_text);
+        if let Ok(mut st) = active_turn.streaming_text.lock() {
+            st.push_str(&full_text);
+        }
+        if let Some(s) = sink {
+            s.emit(
+                "prompt-update",
+                json!({
+                    "session_id": local_session_id,
+                    "type": "delta",
+                    "delta": full_text,
+                }),
+            );
+        }
+    } else if full_text.starts_with(accumulated_text.as_str())
+        && full_text.len() > accumulated_text.len()
+    {
+        let suffix = full_text[accumulated_text.len()..].to_string();
+        accumulated_text.push_str(&suffix);
+        if let Ok(mut st) = active_turn.streaming_text.lock() {
+            st.push_str(&suffix);
+        }
+        if let Some(s) = sink {
+            s.emit(
+                "prompt-update",
+                json!({
+                    "session_id": local_session_id,
+                    "type": "delta",
+                    "delta": suffix,
+                }),
+            );
+        }
+    } else if ws_had_gap && full_text != *accumulated_text {
+        *accumulated_text = full_text;
+    }
+}
+
+async fn poll_ws_option(
+    ws: Option<&mut PeerWsStream>,
+) -> Option<Result<WsMessage, tokio_tungstenite::tungstenite::Error>> {
+    match ws {
+        Some(stream) => stream.next().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn send_followup_to_live_remote_session(
     sink: Option<Arc<dyn EventSink>>,
     db: &Db,
@@ -1859,6 +2400,7 @@ async fn send_followup_to_live_remote_session(
     active_turn: &ActiveTurnEntry,
     title_ctx: &RemoteTitleContext,
     cancel_rx: &mut RemoteCancelRx,
+    timing: &RemoteFollowupTiming,
 ) -> Result<RemoteTurnOutcome, String> {
     let mut effective_content = content.to_string();
     if let Some(payload) = session
@@ -1881,7 +2423,6 @@ async fn send_followup_to_live_remote_session(
     let Some(ws_stream) = await_or_cancel(connect_peer_events_ws(endpoint), cancel_rx).await? else {
         return Ok(RemoteTurnOutcome::cancelled());
     };
-    let (_, mut ws_rx) = ws_stream.split();
 
     // Check one last time right before dispatching the remote prompt.
     let pending = drain_pending_cancel_requests(cancel_rx);
@@ -1890,6 +2431,534 @@ async fn send_followup_to_live_remote_session(
         return Ok(RemoteTurnOutcome::cancelled());
     }
 
+    // Prefer non-blocking async `dispatch_prompt` so long-running turns never hold a
+    // blocking HTTP request open across the entire turn. Fall back transparently to
+    // legacy `send_prompt` (without a 180s client timeout) for older peers.
+    let client_turn_id = format!("turn-{}", Uuid::new_v4());
+    let dispatch_body = json!({
+        "sessionId": remote_sid,
+        "content": effective_content,
+        "attachments": attachments,
+        "turnId": client_turn_id,
+    });
+
+    let mut dispatched_turn_id: Option<String> = None;
+    let mut use_legacy_send_prompt = false;
+
+    for attempt in 1..=PEER_DISPATCH_PROMPT_MAX_ATTEMPTS {
+        let dispatch_fut = peer_rpc_call_detailed::<DispatchPromptResponse>(
+            endpoint,
+            "dispatch_prompt",
+            dispatch_body.clone(),
+            Some(timing.dispatch_timeout),
+        );
+        let outcome = tokio::select! {
+            biased;
+            Some(reply_tx) = cancel_rx.recv() => {
+                forward_remote_cancel_and_respond(
+                    sink.as_ref(),
+                    acp_manager,
+                    &session.id,
+                    endpoint,
+                    remote_sid,
+                    reply_tx,
+                    cancel_rx,
+                )
+                .await;
+                return Ok(RemoteTurnOutcome::cancelled());
+            }
+            res = dispatch_fut => res,
+        };
+
+        match outcome {
+            Ok(resp) if resp.accepted => {
+                let resolved_turn_id = resp
+                    .turn_id
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(client_turn_id.clone());
+                dispatched_turn_id = Some(resolved_turn_id);
+                break;
+            }
+            Ok(_) => {
+                use_legacy_send_prompt = true;
+                break;
+            }
+            Err(err) if err.is_unsupported_command() => {
+                use_legacy_send_prompt = true;
+                break;
+            }
+            Err(err) if err.is_transport() && attempt < PEER_DISPATCH_PROMPT_MAX_ATTEMPTS => {
+                tokio::time::sleep(timing.dispatch_retry_delay).await;
+            }
+            Err(err) => {
+                return Err(err.into_string());
+            }
+        }
+    }
+
+    if let Some(turn_id) = dispatched_turn_id {
+        return wait_for_dispatched_remote_turn(
+            sink,
+            db,
+            acp_manager,
+            session,
+            endpoint,
+            remote_sid,
+            &turn_id,
+            ws_stream,
+            active_turn,
+            title_ctx,
+            cancel_rx,
+            timing,
+        )
+        .await;
+    }
+
+    if !use_legacy_send_prompt {
+        return Err(format!(
+            "Failed to dispatch prompt to worker '{}'",
+            endpoint.node.name
+        ));
+    }
+
+    run_legacy_followup_turn(
+        sink,
+        db,
+        acp_manager,
+        session,
+        endpoint,
+        remote_sid,
+        effective_content,
+        attachments,
+        ws_stream,
+        active_turn,
+        title_ctx,
+        cancel_rx,
+        timing,
+    )
+    .await
+}
+
+async fn wait_for_dispatched_remote_turn(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session: &Session,
+    endpoint: &ResolvedPeerEndpoint,
+    remote_sid: &str,
+    turn_id: &str,
+    initial_ws: PeerWsStream,
+    active_turn: &ActiveTurnEntry,
+    title_ctx: &RemoteTitleContext,
+    cancel_rx: &mut RemoteCancelRx,
+    timing: &RemoteFollowupTiming,
+) -> Result<RemoteTurnOutcome, String> {
+    let mut ws_stream: Option<PeerWsStream> = Some(initial_ws);
+    let mut ws_had_gap = false;
+    let mut ws_reconnect_delay = timing.ws_reconnect_initial_delay;
+
+    let mut accumulated_text = String::new();
+    let mut file_changes: Vec<FileChangeEntry> = Vec::new();
+    let mut stream_error: Option<String> = None;
+    let mut stop_stats = RemoteStopStats::default();
+    let finished_status: Option<String>;
+    let mut finished_error: Option<String> = None;
+    let mut recovered_assistant_text: Option<String> = None;
+    let mut saw_stop = false;
+    let mut stop_grace_armed = false;
+    let mut cancel_requested = false;
+    let mut consecutive_poll_failures: usize = 0;
+
+    let max_poll_failures = timing.max_consecutive_poll_failures.max(1);
+
+    let post_stop_grace = tokio::time::sleep(timing.post_stop_grace);
+    tokio::pin!(post_stop_grace);
+
+    let poll_timer = tokio::time::sleep(timing.status_poll_interval);
+    tokio::pin!(poll_timer);
+
+    let reconnect_timer = tokio::time::sleep(timing.ws_reconnect_initial_delay);
+    tokio::pin!(reconnect_timer);
+
+    loop {
+        tokio::select! {
+            biased;
+            Some(reply_tx) = cancel_rx.recv() => {
+                cancel_requested = true;
+                forward_remote_cancel_and_respond(
+                    sink.as_ref(),
+                    acp_manager,
+                    &session.id,
+                    endpoint,
+                    remote_sid,
+                    reply_tx,
+                    cancel_rx,
+                )
+                .await;
+            }
+            _ = &mut post_stop_grace, if stop_grace_armed => {
+                stop_grace_armed = false;
+                poll_timer.as_mut().reset(tokio::time::Instant::now());
+            }
+            msg = poll_ws_option(ws_stream.as_mut()), if ws_stream.is_some() => {
+                match msg {
+                    Some(Ok(WsMessage::Ping(payload))) => {
+                        consecutive_poll_failures = 0;
+                        if let Some(ws) = ws_stream.as_mut() {
+                            if ws.send(WsMessage::Pong(payload)).await.is_err() {
+                                ws_stream = None;
+                                ws_had_gap = true;
+                                ws_reconnect_delay = timing.ws_reconnect_initial_delay;
+                                reconnect_timer
+                                    .as_mut()
+                                    .reset(tokio::time::Instant::now() + ws_reconnect_delay);
+                                poll_timer.as_mut().reset(tokio::time::Instant::now());
+                            }
+                        }
+                    }
+                    Some(Ok(WsMessage::Pong(_))) => {
+                        consecutive_poll_failures = 0;
+                    }
+                    Some(Ok(WsMessage::Text(text))) => {
+                        consecutive_poll_failures = 0;
+                        let Ok(envelope) = serde_json::from_str::<Value>(text.as_str()) else {
+                            continue;
+                        };
+                        let Some(event_name) = envelope.get("event").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        let payload = envelope.get("payload").cloned().unwrap_or(Value::Null);
+                        match event_name {
+                            "peer-prompt-finished" => {
+                                let matches_turn = payload
+                                    .get("turnId")
+                                    .and_then(|v| v.as_str())
+                                    == Some(turn_id);
+                                if matches_turn {
+                                    finished_status = payload
+                                        .get("status")
+                                        .and_then(|v| v.as_str())
+                                        .map(String::from);
+                                    finished_error = payload
+                                        .get("error")
+                                        .and_then(|v| v.as_str())
+                                        .filter(|s| !s.trim().is_empty())
+                                        .map(String::from);
+                                    break;
+                                }
+                            }
+                            "ws-reconnected" => {
+                                ws_had_gap = true;
+                                poll_timer.as_mut().reset(tokio::time::Instant::now());
+                            }
+                            "acp-log" => {
+                                let sid = payload
+                                    .get("sessionId")
+                                    .or_else(|| payload.get("session_id"))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                if sid == remote_sid {
+                                    let _ = forward_remote_acp_log(
+                                        sink.as_ref(),
+                                        acp_manager,
+                                        &session.id,
+                                        &payload,
+                                    );
+                                }
+                            }
+                            "acp-console" => {
+                                let sid = payload
+                                    .get("sessionId")
+                                    .or_else(|| payload.get("session_id"))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                if sid == remote_sid {
+                                    let _ = forward_remote_acp_console(
+                                        sink.as_ref(),
+                                        acp_manager,
+                                        &session.id,
+                                        &payload,
+                                    );
+                                }
+                            }
+                            "prompt-update" => {
+                                if matches!(
+                                    apply_remote_prompt_update_event(
+                                        sink.as_ref(),
+                                        db,
+                                        &session.id,
+                                        remote_sid,
+                                        &payload,
+                                        active_turn,
+                                        title_ctx,
+                                        &mut accumulated_text,
+                                        &mut file_changes,
+                                        &mut stream_error,
+                                        &mut stop_stats,
+                                    )
+                                    .await,
+                                    PromptUpdateAction::Stop
+                                ) {
+                                    saw_stop = true;
+                                    stop_grace_armed = true;
+                                    post_stop_grace
+                                        .as_mut()
+                                        .reset(tokio::time::Instant::now() + timing.post_stop_grace);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    Some(Ok(WsMessage::Close(_))) | Some(Err(_)) | None => {
+                        ws_stream = None;
+                        ws_had_gap = true;
+                        ws_reconnect_delay = timing.ws_reconnect_initial_delay;
+                        reconnect_timer
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + ws_reconnect_delay);
+                        poll_timer.as_mut().reset(tokio::time::Instant::now());
+                        service::emit_console(
+                            sink.as_ref(),
+                            Some(&acp_manager.session_console_logs),
+                            &session.id,
+                            "warn",
+                            None,
+                            format!(
+                                "Worker '{}' events stream interrupted; polling turn status and reconnecting...",
+                                endpoint.node.name
+                            ),
+                        );
+                    }
+                    Some(Ok(_)) => {}
+                }
+            }
+            _ = &mut reconnect_timer, if ws_stream.is_none() => {
+                let reconnect_outcome = tokio::select! {
+                    biased;
+                    Some(reply_tx) = cancel_rx.recv() => {
+                        cancel_requested = true;
+                        forward_remote_cancel_and_respond(
+                            sink.as_ref(),
+                            acp_manager,
+                            &session.id,
+                            endpoint,
+                            remote_sid,
+                            reply_tx,
+                            cancel_rx,
+                        )
+                        .await;
+                        None
+                    }
+                    res = tokio::time::timeout(
+                        timing.ws_connect_timeout,
+                        connect_peer_events_ws(endpoint),
+                    ) => Some(res),
+                };
+                match reconnect_outcome {
+                    Some(Ok(Ok(new_ws))) => {
+                        ws_stream = Some(new_ws);
+                        ws_reconnect_delay = timing.ws_reconnect_initial_delay;
+                        consecutive_poll_failures = 0;
+                        poll_timer.as_mut().reset(tokio::time::Instant::now());
+                    }
+                    Some(Ok(Err(_))) | Some(Err(_)) => {
+                        ws_reconnect_delay =
+                            (ws_reconnect_delay * 2).min(timing.ws_reconnect_max_delay);
+                        reconnect_timer
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + ws_reconnect_delay);
+                    }
+                    None => {
+                        reconnect_timer
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + ws_reconnect_delay);
+                    }
+                }
+            }
+            _ = &mut poll_timer => {
+                let poll_outcome = tokio::select! {
+                    biased;
+                    Some(reply_tx) = cancel_rx.recv() => {
+                        cancel_requested = true;
+                        forward_remote_cancel_and_respond(
+                            sink.as_ref(),
+                            acp_manager,
+                            &session.id,
+                            endpoint,
+                            remote_sid,
+                            reply_tx,
+                            cancel_rx,
+                        )
+                        .await;
+                        None
+                    }
+                    res = peer_rpc_call_detailed::<PromptTurnStatusResponse>(
+                        endpoint,
+                        "get_prompt_turn_status",
+                        json!({ "turnId": turn_id, "sessionId": remote_sid }),
+                        Some(timing.status_poll_http_timeout),
+                    ) => Some(res),
+                };
+
+                let Some(poll_res) = poll_outcome else {
+                    poll_timer
+                        .as_mut()
+                        .reset(tokio::time::Instant::now() + timing.disconnected_poll_interval);
+                    continue;
+                };
+
+                match poll_res {
+                    Ok(status_resp) => {
+                        consecutive_poll_failures = 0;
+                        match status_resp.status.as_str() {
+                            "completed" => {
+                                finished_status = Some("completed".to_string());
+                                recovered_assistant_text = status_resp.assistant_text;
+                                break;
+                            }
+                            "failed" => {
+                                finished_status = Some("failed".to_string());
+                                finished_error = status_resp.error.or_else(|| {
+                                    Some(format!(
+                                        "Remote prompt turn failed on worker '{}'",
+                                        endpoint.node.name
+                                    ))
+                                });
+                                break;
+                            }
+                            "running" => {
+                                let next_interval = if ws_stream.is_some() {
+                                    timing.status_poll_interval
+                                } else {
+                                    timing.disconnected_poll_interval
+                                };
+                                poll_timer
+                                    .as_mut()
+                                    .reset(tokio::time::Instant::now() + next_interval);
+                            }
+                            _ => {
+                                if status_resp.is_session_running {
+                                    let next_interval = if ws_stream.is_some() {
+                                        timing.status_poll_interval
+                                    } else {
+                                        timing.disconnected_poll_interval
+                                    };
+                                    poll_timer
+                                        .as_mut()
+                                        .reset(tokio::time::Instant::now() + next_interval);
+                                } else if saw_stop {
+                                    finished_status = Some("completed".to_string());
+                                    recovered_assistant_text = status_resp.assistant_text;
+                                    break;
+                                } else {
+                                    finished_status = Some("failed".to_string());
+                                    finished_error = Some(format!(
+                                        "Remote worker '{}' lost active prompt turn '{}' (worker may have restarted)",
+                                        endpoint.node.name, turn_id
+                                    ));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(err) if err.is_unsupported_command() => {
+                        poll_timer
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + timing.status_poll_interval);
+                    }
+                    Err(err) => {
+                        consecutive_poll_failures += 1;
+                        let err_msg = err.into_string();
+                        if consecutive_poll_failures >= max_poll_failures {
+                            return Err(format!(
+                                "Lost connection to worker '{}' while waiting for prompt turn: {}",
+                                endpoint.node.name, err_msg
+                            ));
+                        }
+                        poll_timer
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + timing.disconnected_poll_interval);
+                    }
+                }
+            }
+        }
+    }
+
+    if finished_status.as_deref() == Some("failed") {
+        return Err(finished_error.or(stream_error).unwrap_or_else(|| {
+            format!("Remote prompt turn failed on worker '{}'", endpoint.node.name)
+        }));
+    }
+    if let Some(err) = stream_error {
+        if !cancel_requested {
+            return Err(err);
+        }
+    }
+
+    if recovered_assistant_text.is_none()
+        && (ws_had_gap || (accumulated_text.is_empty() && !cancel_requested))
+    {
+        if let Ok(status_resp) = peer_rpc_call_detailed::<PromptTurnStatusResponse>(
+            endpoint,
+            "get_prompt_turn_status",
+            json!({ "turnId": turn_id, "sessionId": remote_sid }),
+            Some(timing.status_poll_http_timeout),
+        )
+        .await
+        {
+            if status_resp.status == "failed" {
+                return Err(status_resp.error.unwrap_or_else(|| {
+                    format!("Remote prompt turn failed on worker '{}'", endpoint.node.name)
+                }));
+            }
+            recovered_assistant_text = status_resp.assistant_text;
+        }
+    }
+
+    backfill_recovered_assistant_text(
+        sink.as_ref(),
+        &session.id,
+        active_turn,
+        &mut accumulated_text,
+        recovered_assistant_text,
+        ws_had_gap,
+    );
+
+    let followup_remote_agent_id = session
+        .remote_agent_connection_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| endpoint.node.default_agent_connection_id.clone());
+
+    Ok(RemoteTurnOutcome {
+        assistant_text: accumulated_text,
+        file_changes,
+        cancelled: cancel_requested,
+        remote_agent_id: followup_remote_agent_id,
+        remote_working_dir: session.remote_working_dir.clone(),
+        stop_stats,
+    })
+}
+
+async fn run_legacy_followup_turn(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session: &Session,
+    endpoint: &ResolvedPeerEndpoint,
+    remote_sid: &str,
+    effective_content: String,
+    attachments: Option<&[PromptAttachment]>,
+    initial_ws: PeerWsStream,
+    active_turn: &ActiveTurnEntry,
+    title_ctx: &RemoteTitleContext,
+    cancel_rx: &mut RemoteCancelRx,
+    timing: &RemoteFollowupTiming,
+) -> Result<RemoteTurnOutcome, String> {
+    let mut ws_stream: Option<PeerWsStream> = Some(initial_ws);
     let endpoint_for_rpc = endpoint.clone();
     let remote_sid_for_rpc = remote_sid.to_string();
     let rpc_body = json!({
@@ -1897,8 +2966,10 @@ async fn send_followup_to_live_remote_session(
         "content": effective_content,
         "attachments": attachments,
     });
+    // Legacy fallback: do NOT impose a 180s total request timeout on long-running turns.
+    // TCP keepalive + connect timeout keep the socket healthy and fail fast if unreachable.
     let mut rpc_handle = tokio::spawn(async move {
-        peer_rpc_call::<Value>(&endpoint_for_rpc, "send_prompt", rpc_body).await
+        peer_rpc_call_detailed::<Value>(&endpoint_for_rpc, "send_prompt", rpc_body, None).await
     });
 
     let mut accumulated_text = String::new();
@@ -1909,53 +2980,152 @@ async fn send_followup_to_live_remote_session(
     let mut stream_error: Option<String> = None;
     let mut rpc_finished = false;
     let mut rpc_result: Option<Result<Value, String>> = None;
+    let mut detached_legacy_http = false;
+    let mut consecutive_live_poll_failures: usize = 0;
     let mut saw_stop = false;
     let mut cancel_requested = false;
-    let post_rpc_grace = tokio::time::sleep(POST_RPC_STOP_GRACE);
+    let max_poll_failures = timing.max_consecutive_poll_failures.max(1);
+
+    let post_rpc_grace = tokio::time::sleep(timing.post_stop_grace);
     tokio::pin!(post_rpc_grace);
+
+    let detached_poll = tokio::time::sleep(timing.disconnected_poll_interval);
+    tokio::pin!(detached_poll);
 
     loop {
         tokio::select! {
             biased;
             Some(reply_tx) = cancel_rx.recv() => {
                 cancel_requested = true;
-                let mut waiters = vec![reply_tx];
-                waiters.extend(drain_pending_cancel_requests(cancel_rx));
-                let cancel_res =
-                    Box::pin(send_remote_cancel_prompt_with_retry(endpoint, remote_sid)).await;
-                if let Err(ref err) = cancel_res {
-                    service::emit_console(
-                        sink.as_ref(),
-                        Some(&acp_manager.session_console_logs),
-                        &session.id,
-                        "warn",
-                        None,
-                        err,
-                    );
-                }
-                respond_all_cancels(waiters, cancel_res);
+                forward_remote_cancel_and_respond(
+                    sink.as_ref(),
+                    acp_manager,
+                    &session.id,
+                    endpoint,
+                    remote_sid,
+                    reply_tx,
+                    cancel_rx,
+                )
+                .await;
             }
             res = &mut rpc_handle, if !rpc_finished => {
                 rpc_finished = true;
-                rpc_result = Some(match res {
-                    Ok(inner) => inner,
-                    Err(e) => Err(format!("Remote follow-up prompt task panicked: {}", e)),
-                });
-                if saw_stop || rpc_result.as_ref().is_some_and(|r| r.is_err()) {
-                    break;
+                match res {
+                    Ok(Ok(val)) => {
+                        rpc_result = Some(Ok(val));
+                        if saw_stop {
+                            break;
+                        }
+                        post_rpc_grace
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + timing.post_stop_grace);
+                    }
+                    Ok(Err(rpc_err)) => {
+                        if saw_stop {
+                            rpc_result = Some(Ok(Value::Null));
+                            break;
+                        }
+                        let mut survived_http_drop = false;
+                        if rpc_err.is_transport() {
+                            if let Ok(live) = peer_rpc_call_detailed::<Value>(
+                                endpoint,
+                                "get_session_live_state",
+                                json!({ "sessionId": remote_sid }),
+                                Some(timing.status_poll_http_timeout),
+                            )
+                            .await
+                            {
+                                let is_running = live
+                                    .get("isRunning")
+                                    .or_else(|| live.get("is_running"))
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false);
+                                if is_running && ws_stream.is_some() {
+                                    survived_http_drop = true;
+                                    detached_legacy_http = true;
+                                    detached_poll.as_mut().reset(
+                                        tokio::time::Instant::now() + timing.disconnected_poll_interval,
+                                    );
+                                    service::emit_console(
+                                        sink.as_ref(),
+                                        Some(&acp_manager.session_console_logs),
+                                        &session.id,
+                                        "warn",
+                                        None,
+                                        format!(
+                                            "Legacy send_prompt HTTP connection to '{}' dropped mid-turn while remote turn is still running; continuing over events stream.",
+                                            endpoint.node.name
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                        if !survived_http_drop {
+                            rpc_result = Some(Err(rpc_err.into_string()));
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        rpc_result = Some(Err(format!("Remote follow-up prompt task panicked: {}", e)));
+                        break;
+                    }
                 }
-                post_rpc_grace
-                    .as_mut()
-                    .reset(tokio::time::Instant::now() + POST_RPC_STOP_GRACE);
             }
-            _ = &mut post_rpc_grace, if rpc_finished && !saw_stop => {
+            _ = &mut post_rpc_grace, if rpc_finished && !detached_legacy_http && !saw_stop => {
                 break;
             }
-            msg = ws_rx.next() => {
+            _ = &mut detached_poll, if detached_legacy_http && !saw_stop => {
+                match peer_rpc_call_detailed::<Value>(
+                    endpoint,
+                    "get_session_live_state",
+                    json!({ "sessionId": remote_sid }),
+                    Some(timing.status_poll_http_timeout),
+                )
+                .await
+                {
+                    Ok(live) => {
+                        consecutive_live_poll_failures = 0;
+                        let is_running = live
+                            .get("isRunning")
+                            .or_else(|| live.get("is_running"))
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        if !is_running {
+                            break;
+                        }
+                        detached_poll.as_mut().reset(
+                            tokio::time::Instant::now() + timing.disconnected_poll_interval,
+                        );
+                    }
+                    Err(err) => {
+                        consecutive_live_poll_failures += 1;
+                        if consecutive_live_poll_failures >= max_poll_failures {
+                            return Err(format!(
+                                "Lost connection to worker '{}' while waiting for remote turn: {}",
+                                endpoint.node.name,
+                                err.into_string()
+                            ));
+                        }
+                        detached_poll.as_mut().reset(
+                            tokio::time::Instant::now() + timing.disconnected_poll_interval,
+                        );
+                    }
+                }
+            }
+            msg = poll_ws_option(ws_stream.as_mut()), if ws_stream.is_some() => {
                 let Some(msg_res) = msg else {
-                    break;
+                    ws_stream = None;
+                    if !detached_legacy_http {
+                        break;
+                    }
+                    continue;
                 };
                 match msg_res {
+                    Ok(WsMessage::Ping(payload)) => {
+                        if let Some(ws) = ws_stream.as_mut() {
+                            let _ = ws.send(WsMessage::Pong(payload)).await;
+                        }
+                    }
                     Ok(WsMessage::Text(text)) => {
                         let Ok(envelope) = serde_json::from_str::<Value>(text.as_str()) else {
                             continue;
@@ -2003,225 +3173,47 @@ async fn send_followup_to_live_remote_session(
                         if event_name != "prompt-update" {
                             continue;
                         }
-                        let sid = payload
-                            .get("session_id")
-                            .or_else(|| payload.get("sessionId"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        if sid != remote_sid {
-                            continue;
-                        }
-                        let update = payload.get("update").unwrap_or(&payload);
-                        let kind = update.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                        match kind {
-                            "delta" => {
-                                if let Some(delta) = update.get("delta").and_then(|v| v.as_str()) {
-                                    if !delta.is_empty() {
-                                        accumulated_text.push_str(delta);
-                                        if let Ok(mut st) = active_turn.streaming_text.lock() {
-                                            st.push_str(delta);
-                                        }
-                                        if let Some(ref s) = sink {
-                                            s.emit(
-                                                "prompt-update",
-                                                json!({
-                                                    "session_id": session.id,
-                                                    "type": "delta",
-                                                    "delta": delta,
-                                                }),
-                                            );
-                                        }
-                                    }
-                                }
+                        if matches!(
+                            apply_remote_prompt_update_event(
+                                sink.as_ref(),
+                                db,
+                                &session.id,
+                                remote_sid,
+                                &payload,
+                                active_turn,
+                                title_ctx,
+                                &mut accumulated_text,
+                                &mut file_changes,
+                                &mut stream_error,
+                                &mut stop_stats,
+                            )
+                            .await,
+                            PromptUpdateAction::Stop
+                        ) {
+                            saw_stop = true;
+                            if rpc_finished {
+                                break;
                             }
-                            "thoughtDelta" => {
-                                if let Some(delta) = update.get("delta").and_then(|v| v.as_str()) {
-                                    if !delta.is_empty() {
-                                        if let Ok(mut th) = active_turn.streaming_thought.lock() {
-                                            th.push_str(delta);
-                                        }
-                                        if let Some(ref s) = sink {
-                                            s.emit(
-                                                "prompt-update",
-                                                json!({
-                                                    "session_id": session.id,
-                                                    "type": "thoughtDelta",
-                                                    "delta": delta,
-                                                }),
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                            "toolCall" => {
-                                if let Some(tc) = upsert_live_tool_call(&active_turn.tool_calls, update) {
-                                    if let Some(ref s) = sink {
-                                        s.emit(
-                                            "prompt-update",
-                                            json!({
-                                                "session_id": session.id,
-                                                "type": "toolCall",
-                                                "toolCallId": tc.tool_call_id,
-                                                "title": tc.title,
-                                                "name": tc.name,
-                                                "status": tc.status,
-                                                "kind": tc.kind,
-                                                "command": tc.command,
-                                                "output": tc.output,
-                                            }),
-                                        );
-                                    }
-                                }
-                            }
-                            "subagentUpdate" => {
-                                if let Some(sub) = upsert_live_subagent(&active_turn.subagents, update) {
-                                    if let Some(ref s) = sink {
-                                        s.emit(
-                                            "prompt-update",
-                                            json!({
-                                                "session_id": session.id,
-                                                "type": "subagentUpdate",
-                                                "subagent": sub,
-                                            }),
-                                        );
-                                    }
-                                }
-                            }
-                            "plan" => {
-                                if let Some(entries_val) = update.get("entries") {
-                                    if let Ok(parsed) =
-                                        serde_json::from_value::<Vec<PlanEntry>>(entries_val.clone())
-                                    {
-                                        if let Ok(mut guard) = active_turn.plan.lock() {
-                                            *guard = parsed.clone();
-                                        }
-                                        if let Some(ref s) = sink {
-                                            s.emit(
-                                                "prompt-update",
-                                                json!({
-                                                    "session_id": session.id,
-                                                    "type": "plan",
-                                                    "entries": parsed,
-                                                }),
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                            "compactionUpdate" => {
-                                if let Some(comp) =
-                                    upsert_live_compaction(&active_turn.compactions, update)
-                                {
-                                    if let Some(ref s) = sink {
-                                        s.emit(
-                                            "prompt-update",
-                                            json!({
-                                                "session_id": session.id,
-                                                "type": "compactionUpdate",
-                                                "compaction": comp,
-                                            }),
-                                        );
-                                    }
-                                }
-                            }
-                            "usage" => {
-                                if let Some(usage) = update.get("usage") {
-                                    if let Some(ref s) = sink {
-                                        s.emit(
-                                            "prompt-update",
-                                            json!({
-                                                "session_id": session.id,
-                                                "type": "usage",
-                                                "usage": usage,
-                                            }),
-                                        );
-                                    }
-                                }
-                            }
-                            "availableCommands" => {
-                                if let Some(commands) = update.get("commands") {
-                                    if let Some(ref s) = sink {
-                                        s.emit(
-                                            "prompt-update",
-                                            json!({
-                                                "session_id": session.id,
-                                                "type": "availableCommands",
-                                                "commands": commands,
-                                            }),
-                                        );
-                                    }
-                                }
-                            }
-                            "configOptions" => {
-                                if let Some(config_options) = update.get("configOptions") {
-                                    if let Some(ref s) = sink {
-                                        s.emit(
-                                            "prompt-update",
-                                            json!({
-                                                "session_id": session.id,
-                                                "type": "configOptions",
-                                                "configOptions": config_options,
-                                            }),
-                                        );
-                                    }
-                                }
-                            }
-                            "fileChanges" => {
-                                if let Some(changes_val) = update.get("changes") {
-                                    if let Ok(parsed) =
-                                        serde_json::from_value::<Vec<FileChangeEntry>>(changes_val.clone())
-                                    {
-                                        file_changes = parsed.clone();
-                                        if let Some(ref s) = sink {
-                                            s.emit(
-                                                "prompt-update",
-                                                json!({
-                                                    "session_id": session.id,
-                                                    "type": "fileChanges",
-                                                    "changes": parsed,
-                                                }),
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                            "sessionInfo" => {
-                                if let Some(title) = update.get("title").and_then(|v| v.as_str()) {
-                                    apply_remote_acp_title_update(
-                                        db,
-                                        sink.as_ref(),
-                                        &session.id,
-                                        title_ctx,
-                                        title,
-                                    )
-                                    .await;
-                                }
-                            }
-                            "error" => {
-                                if let Some(msg) = update.get("message").and_then(|v| v.as_str()) {
-                                    stream_error = Some(msg.to_string());
-                                }
-                            }
-                            "stop" => {
-                                stop_stats.capture_from_value(update);
-                                saw_stop = true;
-                                if rpc_finished {
-                                    break;
-                                }
-                            }
-                            _ => {}
                         }
                     }
-                    Ok(WsMessage::Close(_)) => break,
+                    Ok(WsMessage::Close(_)) => {
+                        ws_stream = None;
+                        if !detached_legacy_http {
+                            break;
+                        }
+                    }
                     Ok(_) => {}
                     Err(e) => {
-                        if stream_error.is_none() {
-                            stream_error = Some(format!(
-                                "Lost connection to worker '{}' events stream: {}",
-                                endpoint.node.name, e
-                            ));
+                        ws_stream = None;
+                        if !detached_legacy_http {
+                            if stream_error.is_none() {
+                                stream_error = Some(format!(
+                                    "Lost connection to worker '{}' events stream: {}",
+                                    endpoint.node.name, e
+                                ));
+                            }
+                            break;
                         }
-                        break;
                     }
                 }
             }
@@ -2230,7 +3222,7 @@ async fn send_followup_to_live_remote_session(
 
     if !rpc_finished {
         if let Ok(res) = rpc_handle.await {
-            rpc_result = Some(res);
+            rpc_result = Some(res.map_err(PeerRpcCallError::into_string));
         }
     }
 
@@ -2429,10 +3421,9 @@ async fn dispatch_initial_remote_bound_turn(
             "{}/api/worker/tasks/{}/bundle",
             endpoint.peer_url, remote_task_id
         );
-        let upload_client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(120))
-            .build()
-            .map_err(|e| format!("Failed to build bundle upload client: {}", e))?;
+        let upload_client =
+            build_peer_http_client(PEER_HTTP_CONNECT_TIMEOUT, Some(Duration::from_secs(120)))
+                .map_err(|e| format!("Failed to build bundle upload client: {}", e))?;
         let mut upload_req = upload_client
             .post(&upload_url)
             .header("Authorization", format!("Bearer {}", endpoint.peer_token))
@@ -2475,10 +3466,9 @@ async fn dispatch_initial_remote_bound_turn(
         }
     };
 
-    let Some(ws_stream) = await_or_cancel(connect_peer_events_ws(endpoint), cancel_rx).await? else {
+    let Some(mut ws_stream) = await_or_cancel(connect_peer_events_ws(endpoint), cancel_rx).await? else {
         return Ok(RemoteTurnOutcome::cancelled());
     };
-    let (_, mut ws_rx) = ws_stream.split();
 
     let mut prompt_text = content.to_string();
     if let Some(pending) = session
@@ -2573,10 +3563,8 @@ async fn dispatch_initial_remote_bound_turn(
         return Ok(RemoteTurnOutcome::cancelled());
     }
 
-    let http_client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+    let http_client =
+        build_peer_http_client(PEER_HTTP_CONNECT_TIMEOUT, Some(Duration::from_secs(30)))?;
     let dispatch_url = format!("{}/api/worker/tasks", endpoint.peer_url);
     let mut req = http_client
         .post(&dispatch_url)
@@ -2638,9 +3626,12 @@ async fn dispatch_initial_remote_bound_turn(
                 }
                 respond_all_cancels(waiters, cancel_res);
             }
-            msg = ws_rx.next() => {
+            msg = ws_stream.next() => {
                 let Some(msg_res) = msg else { break };
                 match msg_res {
+                    Ok(WsMessage::Ping(payload)) => {
+                        let _ = ws_stream.send(WsMessage::Pong(payload)).await;
+                    }
                     Ok(WsMessage::Text(text)) => {
                         let Ok(envelope) = serde_json::from_str::<Value>(text.as_str()) else {
                             continue;

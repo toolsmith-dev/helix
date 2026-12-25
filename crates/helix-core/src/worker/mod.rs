@@ -40,8 +40,9 @@ pub use peer::{
     RemoteTaskAccepted, RemoteTaskSpec,
 };
 pub use remote_session::{
-    handoff_session_worker, send_remote_bound_prompt, CreateSessionWorkerOptions,
-    HandoffSessionWorkerInput, RemotePtyManager, ResolvedPeerEndpoint,
+    handoff_session_worker, send_remote_bound_prompt, send_remote_bound_prompt_with_timing,
+    CreateSessionWorkerOptions, HandoffSessionWorkerInput, RemoteFollowupTiming, RemotePtyManager,
+    ResolvedPeerEndpoint,
 };
 pub use ssh::{
     allocate_local_loopback_port, build_ssh_launch_args, build_ssh_remote_launch_command,
