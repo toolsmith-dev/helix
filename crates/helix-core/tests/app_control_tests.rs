@@ -10,9 +10,10 @@ use tokio::net::TcpStream;
 
 use helix_core::app_control::mcp::{
     app_control_tool_definitions, app_control_tool_definitions_for_config,
-    app_control_workspace_tool_definitions, validate_tool_params, AppControlMcpServer,
-    WORKSPACE_TOOL_NAMES,
+    app_control_workspace_tool_definitions, captain_tool_definitions, validate_tool_params,
+    AppControlMcpServer, WORKSPACE_TOOL_NAMES,
 };
+use helix_core::captain::CAPTAIN_TOOL_NAMES;
 use helix_core::app_control::workspace::REDACTED_SECRET;
 use helix_core::app_control::{
     load_app_control_config, save_app_control_config, AppControlConfig, AppControlManager,
@@ -2288,4 +2289,95 @@ async fn app_control_mcp_oauth_list_connect_and_disconnect() {
         parse_tool_text(&disc_ok)["data"]["action"],
         json!("disconnect_oauth")
     );
+}
+
+#[test]
+fn captain_tools_registry_schema_and_param_validation() {
+    let cap_defs = captain_tool_definitions();
+    let cap_arr = cap_defs.as_array().expect("captain tool definitions array");
+
+    // 1. Captain tool definitions match CAPTAIN_TOOL_NAMES 1:1 with no duplicates
+    assert_eq!(cap_arr.len(), CAPTAIN_TOOL_NAMES.len());
+    let def_names: std::collections::HashSet<&str> = cap_arr
+        .iter()
+        .map(|t| t["name"].as_str().expect("tool name"))
+        .collect();
+    let const_names: std::collections::HashSet<&str> =
+        CAPTAIN_TOOL_NAMES.iter().copied().collect();
+    assert_eq!(def_names.len(), CAPTAIN_TOOL_NAMES.len());
+    assert_eq!(def_names, const_names);
+    assert!(def_names.contains("captain_manage_workstream"));
+
+    // Captain tools must not leak into general workspace or UI tool registries
+    assert!(!WORKSPACE_TOOL_NAMES.contains(&"captain_manage_workstream"));
+    let ui_defs = app_control_tool_definitions();
+    let ui_names: std::collections::HashSet<&str> = ui_defs
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(!ui_names.contains("captain_manage_workstream"));
+
+    // 2. Verify captain_manage_workstream JSON schema shape
+    let manage_def = cap_arr
+        .iter()
+        .find(|t| t["name"].as_str() == Some("captain_manage_workstream"))
+        .expect("captain_manage_workstream schema");
+    let schema = &manage_def["inputSchema"];
+    assert_eq!(schema["required"], json!(["action"]));
+    assert_eq!(
+        schema["properties"]["action"]["enum"],
+        json!([
+            "dismiss_workstream",
+            "restore_workstream",
+            "set_workstream_status"
+        ])
+    );
+    assert_eq!(
+        schema["properties"]["status"]["enum"],
+        json!(["ready", "merged", "failed"])
+    );
+    assert_eq!(schema["properties"]["sessionIds"]["maxItems"], json!(100));
+
+    // 3. Valid parameter combinations
+    for valid in [
+        json!({ "action": "dismiss_workstream", "sessionId": "ws-1" }),
+        json!({ "action": "dismiss_workstream", "sessionIds": ["ws-1", "ws-2"] }),
+        json!({ "action": "restore_workstream", "sessionId": "ws-1" }),
+        json!({ "action": "restore_workstream", "sessionIds": ["ws-1", "ws-2"] }),
+        json!({ "action": "set_workstream_status", "sessionId": "ws-1", "status": "ready" }),
+        json!({ "action": "set_workstream_status", "sessionId": "ws-1", "status": "merged" }),
+        json!({ "action": "set_workstream_status", "sessionIds": ["ws-1", "ws-2"], "status": "failed" }),
+    ] {
+        assert!(
+            validate_tool_params("captain_manage_workstream", &valid).is_ok(),
+            "expected valid params for {}",
+            valid
+        );
+    }
+
+    // 4. Invalid parameter combinations
+    let too_many_ids: Vec<String> = (0..101).map(|i| format!("ws-{}", i)).collect();
+    for invalid in [
+        json!({}),
+        json!({ "action": "delete_workstream", "sessionId": "ws-1" }),
+        json!({ "action": "dismiss_workstream" }),
+        json!({ "action": "dismiss_workstream", "sessionIds": [] }),
+        json!({ "action": "dismiss_workstream", "sessionIds": [""] }),
+        json!({ "action": "dismiss_workstream", "sessionIds": [123] }),
+        json!({ "action": "dismiss_workstream", "sessionIds": too_many_ids }),
+        json!({ "action": "set_workstream_status", "sessionId": "ws-1" }),
+        json!({ "action": "set_workstream_status", "sessionId": "ws-1", "status": "archived" }),
+        json!({ "action": "dismiss_workstream", "sessionId": "ws-1", "extra": true }),
+    ] {
+        assert_eq!(
+            validate_tool_params("captain_manage_workstream", &invalid)
+                .unwrap_err()
+                .code,
+            "INVALID_PARAMS",
+            "expected INVALID_PARAMS for {}",
+            invalid
+        );
+    }
 }

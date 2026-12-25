@@ -5,12 +5,16 @@ use chrono::Utc;
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
-use helix_core::activity::{get_inbox_summary, get_project_activity_summary, ActionNeededKind};
-use helix_core::app_control::mcp::captain_tool_definitions;
+use helix_core::activity::{
+    get_inbox_summary, get_project_activity_summary, ActionNeededKind,
+    EVENT_PROJECT_ACTIVITY_UPDATED,
+};
+use helix_core::app_control::mcp::{captain_tool_definitions, AppControlMcpServer};
+use helix_core::app_control::{AppControlManager, APP_CONTROL_CHANGED_EVENT};
 use helix_core::captain::{
-    clear_completed_captain_workstreams, dismiss_captain_workstream, handle_captain_post_message,
-    list_captain_workstreams, milestone_looks_like_needs_attention, restore_captain_workstream,
-    set_captain_workstream_status, CaptainWorkstreamState,
+    build_captain_system_prompt, clear_completed_captain_workstreams, dismiss_captain_workstream,
+    handle_captain_post_message, list_captain_workstreams, milestone_looks_like_needs_attention,
+    restore_captain_workstream, set_captain_workstream_status, CaptainWorkstreamState,
 };
 use helix_core::db::init_memory_db;
 use helix_core::events::EventSink;
@@ -941,4 +945,690 @@ async fn mission_control_project_activity_rollup_includes_ready_workstreams() {
         .unwrap();
     assert_eq!(summary_after.ready_workstreams_count, 0);
     assert!(summary_after.ready_workstreams.is_empty());
+}
+
+async fn post_mcp(port: u16, token: &str, session_id: Option<&str>, body: Value) -> Value {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    let mut stream = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect mcp");
+    let body_str = body.to_string();
+    let target = match session_id {
+        Some(sid) => format!("/mcp?session_id={}", sid),
+        None => "/mcp".to_string(),
+    };
+    let req = format!(
+        "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        target,
+        port,
+        token,
+        body_str.len(),
+        body_str
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+    stream.flush().await.unwrap();
+
+    let mut resp = Vec::new();
+    stream.read_to_end(&mut resp).await.unwrap();
+    let resp_str = String::from_utf8(resp).unwrap();
+    let (_, json_body) = resp_str.split_once("\r\n\r\n").expect("http response body");
+    serde_json::from_str(json_body).expect("valid json-rpc response")
+}
+
+fn parse_mcp_tool_text(resp: &Value) -> Value {
+    let text = resp["result"]["content"][0]["text"]
+        .as_str()
+        .expect("tool content text");
+    serde_json::from_str(text).expect("tool text must be json")
+}
+
+#[tokio::test]
+async fn captain_manage_workstream_single_and_batch_dismiss_restore_status_and_preservation() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+    let app_control = Arc::new(AppControlManager::default());
+    let (sink, events) = RecordingSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink;
+
+    let srv = AppControlMcpServer::start_with_acp(
+        db.clone(),
+        app_control,
+        Arc::downgrade(&acp),
+        Some(Arc::clone(&sink_dyn)),
+    )
+    .await
+    .expect("start mcp server");
+
+    let project = service::create_project(
+        &db,
+        "Epsilon".to_string(),
+        String::new(),
+        String::new(),
+        "/tmp/epsilon".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        Some(project.id.clone()),
+        "Captain Epsilon".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+
+    let mk_child_with_history = |title: &str, msg_text: &str| {
+        let db = db.clone();
+        let pid = project.id.clone();
+        let cap_id = captain.id.clone();
+        let title = title.to_string();
+        let msg_text = msg_text.to_string();
+        async move {
+            let s = service::create_session_with_worker_and_kind(
+                &db,
+                Some(pid),
+                title,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            sqlx::query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
+                .bind(&cap_id)
+                .bind(&s.id)
+                .execute(&db)
+                .await
+                .unwrap();
+            service::create_message(
+                &db,
+                s.id.clone(),
+                "user".to_string(),
+                format!("Start {}", msg_text),
+                None,
+            )
+            .await
+            .unwrap();
+            service::create_message(
+                &db,
+                s.id.clone(),
+                "assistant".to_string(),
+                format!("Completed {}", msg_text),
+                None,
+            )
+            .await
+            .unwrap();
+            s
+        }
+    };
+
+    let ws1 = mk_child_with_history("PR #101 Auth", "auth refactor").await;
+    let ws2 = mk_child_with_history("PR #102 Billing", "billing webhooks").await;
+    let ws3 = mk_child_with_history("PR #103 Metrics", "metrics pipeline").await;
+
+    // 1. tools/list exposes captain_manage_workstream to Captain, hides it from non-Captain
+    let cap_tools = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+    )
+    .await;
+    let cap_tool_names: Vec<&str> = cap_tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(cap_tool_names.contains(&"captain_manage_workstream"));
+
+    let child_tools = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&ws1.id),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
+    )
+    .await;
+    let child_tool_names: Vec<&str> = child_tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(!child_tool_names.contains(&"captain_manage_workstream"));
+
+    // 2. Single set_workstream_status: ready -> merged
+    events.lock().unwrap().clear();
+    let set_ready = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_manage_workstream",
+                "arguments": {
+                    "action": "set_workstream_status",
+                    "sessionId": ws1.id,
+                    "status": "ready"
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(set_ready["result"].get("isError").is_none());
+    let ready_body = parse_mcp_tool_text(&set_ready);
+    assert_eq!(ready_body["ok"], true);
+    assert_eq!(ready_body["data"]["action"], "set_workstream_status");
+    assert_eq!(ready_body["data"]["status"], "ready");
+    assert_eq!(ready_body["data"]["updatedCount"], 1);
+    assert_eq!(ready_body["data"]["workstreams"][0]["sessionId"], ws1.id);
+    assert_eq!(
+        ready_body["data"]["workstreams"][0]["workstreamStatus"],
+        "ready"
+    );
+
+    let set_merged = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_manage_workstream",
+                "arguments": {
+                    "action": "set_workstream_status",
+                    "sessionId": ws1.id,
+                    "status": "merged"
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(set_merged["result"].get("isError").is_none());
+    let merged_body = parse_mcp_tool_text(&set_merged);
+    assert_eq!(merged_body["data"]["status"], "merged");
+    assert_eq!(
+        merged_body["data"]["workstreams"][0]["workstreamStatus"],
+        "merged"
+    );
+
+    // 3. Batch set_workstream_status: failed on ws2 + ws3
+    let set_failed = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_manage_workstream",
+                "arguments": {
+                    "action": "set_workstream_status",
+                    "sessionIds": [ws2.id, ws3.id],
+                    "status": "failed"
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(set_failed["result"].get("isError").is_none());
+    let failed_body = parse_mcp_tool_text(&set_failed);
+    assert_eq!(failed_body["data"]["updatedCount"], 2);
+    assert_eq!(failed_body["data"]["status"], "failed");
+
+    let list_after_status = list_captain_workstreams(&db, &acp, &captain.id)
+        .await
+        .unwrap();
+    let by_id: HashMap<String, _> = list_after_status
+        .into_iter()
+        .map(|w| (w.session_id.clone(), w))
+        .collect();
+    assert_eq!(by_id[&ws1.id].state, CaptainWorkstreamState::Merged);
+    assert_eq!(by_id[&ws2.id].state, CaptainWorkstreamState::Failed);
+    assert_eq!(by_id[&ws3.id].state, CaptainWorkstreamState::Failed);
+
+    // Verify events emitted
+    {
+        let emitted = events.lock().unwrap();
+        assert!(emitted
+            .iter()
+            .any(|(name, p)| name == APP_CONTROL_CHANGED_EVENT && p["scope"] == "sessions"));
+        assert!(emitted
+            .iter()
+            .any(|(name, _)| name == EVENT_PROJECT_ACTIVITY_UPDATED));
+    }
+
+    // 4. Single dismiss_workstream on ws1 (non-destructive)
+    let dismiss_one = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_manage_workstream",
+                "arguments": {
+                    "action": "dismiss_workstream",
+                    "sessionId": ws1.id
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(dismiss_one["result"].get("isError").is_none());
+    let dismiss_one_body = parse_mcp_tool_text(&dismiss_one);
+    assert_eq!(dismiss_one_body["data"]["action"], "dismiss_workstream");
+    assert_eq!(dismiss_one_body["data"]["dismissedCount"], 1);
+    assert!(dismiss_one_body["data"]["workstreams"][0]["dismissedAt"].is_string());
+
+    // 5. Batch dismiss_workstream on ws2 + ws3 with duplicate ID dedup
+    let dismiss_batch = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_manage_workstream",
+                "arguments": {
+                    "action": "dismiss_workstream",
+                    "sessionIds": [ws2.id, ws3.id, ws2.id]
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(dismiss_batch["result"].get("isError").is_none());
+    let dismiss_batch_body = parse_mcp_tool_text(&dismiss_batch);
+    assert_eq!(dismiss_batch_body["data"]["dismissedCount"], 2);
+    assert_eq!(
+        dismiss_batch_body["data"]["sessionIds"],
+        json!([ws2.id, ws3.id])
+    );
+
+    // Non-destructive verification: all 3 sessions and their full message history are preserved
+    for (ws, expected_status, expected_snippet) in [
+        (&ws1, "merged", "auth refactor"),
+        (&ws2, "failed", "billing webhooks"),
+        (&ws3, "failed", "metrics pipeline"),
+    ] {
+        let reloaded = service::get_session(&db, ws.id.clone())
+            .await
+            .expect("dismissed workstream session must never be deleted");
+        assert!(reloaded.workstream_dismissed_at.is_some());
+        assert_eq!(reloaded.workstream_status.as_deref(), Some(expected_status));
+        let msgs = service::list_messages_for_session(&db, ws.id.clone())
+            .await
+            .unwrap();
+        assert_eq!(msgs.len(), 2, "chat history must be fully preserved");
+        assert!(msgs[0].content.contains(expected_snippet));
+        assert!(msgs[1].content.contains(expected_snippet));
+    }
+
+    // 6. Single restore_workstream on ws1 and batch restore_workstream on ws2 + ws3
+    let restore_one = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_manage_workstream",
+                "arguments": {
+                    "action": "restore_workstream",
+                    "sessionId": ws1.id
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(restore_one["result"].get("isError").is_none());
+    let restore_one_body = parse_mcp_tool_text(&restore_one);
+    assert_eq!(restore_one_body["data"]["action"], "restore_workstream");
+    assert_eq!(restore_one_body["data"]["restoredCount"], 1);
+    assert!(restore_one_body["data"]["workstreams"][0]["dismissedAt"].is_null());
+
+    let restore_batch = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_manage_workstream",
+                "arguments": {
+                    "action": "restore_workstream",
+                    "sessionIds": [ws2.id, ws3.id]
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(restore_batch["result"].get("isError").is_none());
+    let restore_batch_body = parse_mcp_tool_text(&restore_batch);
+    assert_eq!(restore_batch_body["data"]["restoredCount"], 2);
+
+    let list_after_restore = list_captain_workstreams(&db, &acp, &captain.id)
+        .await
+        .unwrap();
+    let by_id_restored: HashMap<String, _> = list_after_restore
+        .into_iter()
+        .map(|w| (w.session_id.clone(), w))
+        .collect();
+    assert!(by_id_restored[&ws1.id].dismissed_at.is_none());
+    assert!(by_id_restored[&ws2.id].dismissed_at.is_none());
+    assert!(by_id_restored[&ws3.id].dismissed_at.is_none());
+    assert_eq!(
+        by_id_restored[&ws1.id].state,
+        CaptainWorkstreamState::Merged
+    );
+}
+
+#[tokio::test]
+async fn captain_manage_workstream_scoping_authorization_and_fail_fast_batch() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+    let app_control = Arc::new(AppControlManager::default());
+
+    let srv = AppControlMcpServer::start_with_acp(
+        db.clone(),
+        app_control,
+        Arc::downgrade(&acp),
+        None,
+    )
+    .await
+    .expect("start mcp server");
+
+    let project = service::create_project(
+        &db,
+        "Zeta".to_string(),
+        String::new(),
+        String::new(),
+        "/tmp/zeta".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let captain_a = service::create_session_with_worker_and_kind(
+        &db,
+        Some(project.id.clone()),
+        "Captain A".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+    let captain_b = service::create_session_with_worker_and_kind(
+        &db,
+        Some(project.id.clone()),
+        "Captain B".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+
+    let child_a = service::create_session_with_worker_and_kind(
+        &db,
+        Some(project.id.clone()),
+        "Child of A".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
+        .bind(&captain_a.id)
+        .bind(&child_a.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let child_b = service::create_session_with_worker_and_kind(
+        &db,
+        Some(project.id.clone()),
+        "Child of B".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
+        .bind(&captain_b.id)
+        .bind(&child_b.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let standalone = service::create_session_with_worker_and_kind(
+        &db,
+        Some(project.id.clone()),
+        "Standalone".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    // 1. Non-Captain caller (standard session) rejected with PERMISSION_DENIED
+    let non_captain_resp = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&standalone.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_manage_workstream",
+                "arguments": {
+                    "action": "dismiss_workstream",
+                    "sessionId": child_a.id
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(non_captain_resp["result"]["isError"], true);
+    assert_eq!(
+        parse_mcp_tool_text(&non_captain_resp)["error"]["code"],
+        "PERMISSION_DENIED"
+    );
+
+    // 2. Missing caller session_id rejected with PERMISSION_DENIED
+    let no_caller_resp = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        None,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_manage_workstream",
+                "arguments": {
+                    "action": "dismiss_workstream",
+                    "sessionId": child_a.id
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(no_caller_resp["result"]["isError"], true);
+    assert_eq!(
+        parse_mcp_tool_text(&no_caller_resp)["error"]["code"],
+        "PERMISSION_DENIED"
+    );
+
+    // 3. Captain targeting itself rejected with PERMISSION_DENIED
+    let self_resp = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain_a.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_manage_workstream",
+                "arguments": {
+                    "action": "dismiss_workstream",
+                    "sessionId": captain_a.id
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(self_resp["result"]["isError"], true);
+    assert_eq!(
+        parse_mcp_tool_text(&self_resp)["error"]["code"],
+        "PERMISSION_DENIED"
+    );
+
+    // 4. Captain targeting unrelated standalone session rejected with PERMISSION_DENIED
+    let standalone_resp = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain_a.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_manage_workstream",
+                "arguments": {
+                    "action": "set_workstream_status",
+                    "sessionId": standalone.id,
+                    "status": "merged"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(standalone_resp["result"]["isError"], true);
+    assert_eq!(
+        parse_mcp_tool_text(&standalone_resp)["error"]["code"],
+        "PERMISSION_DENIED"
+    );
+
+    // 5. Captain A targeting Captain B's child rejected with PERMISSION_DENIED
+    let cross_captain_resp = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain_a.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_manage_workstream",
+                "arguments": {
+                    "action": "dismiss_workstream",
+                    "sessionId": child_b.id
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(cross_captain_resp["result"]["isError"], true);
+    assert_eq!(
+        parse_mcp_tool_text(&cross_captain_resp)["error"]["code"],
+        "PERMISSION_DENIED"
+    );
+
+    // 6. Nonexistent session rejected with NOT_FOUND
+    let missing_resp = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain_a.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_manage_workstream",
+                "arguments": {
+                    "action": "dismiss_workstream",
+                    "sessionId": "does-not-exist"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(missing_resp["result"]["isError"], true);
+    assert_eq!(
+        parse_mcp_tool_text(&missing_resp)["error"]["code"],
+        "NOT_FOUND"
+    );
+
+    // 7. Fail-fast batch: [child_a, child_b] fails before mutating child_a
+    let mixed_batch = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain_a.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 16,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_manage_workstream",
+                "arguments": {
+                    "action": "dismiss_workstream",
+                    "sessionIds": [child_a.id, child_b.id]
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(mixed_batch["result"]["isError"], true);
+    assert_eq!(
+        parse_mcp_tool_text(&mixed_batch)["error"]["code"],
+        "PERMISSION_DENIED"
+    );
+
+    // Verify child_a and child_b were NOT mutated
+    let child_a_reloaded = service::get_session(&db, child_a.id.clone()).await.unwrap();
+    let child_b_reloaded = service::get_session(&db, child_b.id.clone()).await.unwrap();
+    assert!(
+        child_a_reloaded.workstream_dismissed_at.is_none(),
+        "fail-fast batch must not dismiss valid items when another item is unauthorized"
+    );
+    assert!(child_b_reloaded.workstream_dismissed_at.is_none());
+
+    // 8. System prompt documents captain_manage_workstream non-destructive lifecycle
+    let prompt = build_captain_system_prompt(&captain_a, Some(&project));
+    assert!(prompt.contains("captain_manage_workstream"));
+    assert!(prompt.contains("dismiss_workstream"));
+    assert!(prompt.contains("set_workstream_status"));
+    assert!(prompt.contains("restore_workstream"));
 }

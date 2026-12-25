@@ -15,7 +15,11 @@ use crate::events::EventSink;
 use crate::models::{Message, Project, Session, MESSAGE_VISIBILITY_VISIBLE, SESSION_KIND_CAPTAIN};
 use crate::service::AcpSessionManager;
 
-pub const CAPTAIN_TOOL_NAMES: &[&str] = &["captain_post_message", "captain_ask_user"];
+pub const CAPTAIN_TOOL_NAMES: &[&str] = &[
+    "captain_post_message",
+    "captain_ask_user",
+    "captain_manage_workstream",
+];
 pub const DEFAULT_WAKEUP_DEBOUNCE_MS: u64 = 3000;
 pub const DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS: usize = 10;
 pub const MAX_RECENT_TRACES_PER_SESSION: usize = 500;
@@ -1156,6 +1160,7 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
   - **Full workspace management**: You also have direct tools for **Inbox & triage** (`app_get_inbox`, `app_manage_inbox`), **Automations / scheduled jobs** (`app_list_automations`, `app_manage_automation`), **Git & worktrees** (`app_get_session_git`, `app_manage_session_git`), **Task queues** (`app_enqueue_task`, `app_list_tasks`, `app_cancel_task`, `app_manage_task_queue`), **Session search/org/handoff** (`app_search_sessions`, `app_manage_session`), **Usage & quotas** (`app_get_usage_and_quotas`), **Team presets** (`app_list_team_presets`, `app_manage_team_preset`), and **Remote project sync** (`app_sync_project_worker`).\n\
   - Use `app_list_agents` if you need to select a specific `agentId` or `model`.\n\
 - Use `app_list_sessions(childrenOnly: true)` and `app_get_session_status(sessionId)` to inspect your workstreams.\n\
+- **Workstream lifecycle**: Use `captain_manage_workstream(action, sessionId | sessionIds, status?)` to keep Active Workstreams tidy without deleting sessions or chat history: call `set_workstream_status` (`\"ready\"`, `\"merged\"`, or `\"failed\"`) once a PR lands or fails, `dismiss_workstream` (single `sessionId` or batch `sessionIds`) to archive completed/landed workstreams out of Active while preserving full history, and `restore_workstream` if a dismissed workstream becomes active again. Never use `app_delete_sessions` just to tidy completed workstreams.\n\
 - Use `app_send_prompt` or `app_answer_question` to steer a child session or answer routine technical questions it asks without bothering the user.\n\
 - **Stuck-child escalation**: If a child session gets stuck or fails, nudge/steer it once with a concrete hint; if it remains stuck or hits a genuine ambiguity, escalate cleanly to the user via `captain_ask_user` instead of spinning.\n\n\
 ### 3. AUTONOMOUS WAKEUPS & SILENCE DISCIPLINE\n\
@@ -2311,6 +2316,190 @@ pub async fn handle_captain_ask_user(
         "messageId": msg.id,
         "status": "awaiting_user_reply",
     }))
+}
+
+/// Non-destructively dismiss, restore, or update the lifecycle status of one or more
+/// child workstreams owned by the calling Captain session. Never deletes sessions or
+/// chat history.
+pub async fn handle_captain_manage_workstream(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    captain_session_id: &str,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    if !is_captain_session(db, captain_session_id).await {
+        return Err(AppControlError::permission_denied(
+            "Captain workstream actions are only available in Captain sessions.",
+        ));
+    }
+
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+
+    if !matches!(
+        action,
+        "dismiss_workstream" | "restore_workstream" | "set_workstream_status"
+    ) {
+        return Err(AppControlError::invalid_params(format!(
+            "Unsupported workstream action '{}'. Expected 'dismiss_workstream', 'restore_workstream', or 'set_workstream_status'.",
+            action
+        )));
+    }
+
+    let mut target_ids: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    if let Some(single) = args
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if seen.insert(single.to_string()) {
+            target_ids.push(single.to_string());
+        }
+    }
+    if let Some(ids_val) = args.get("sessionIds") {
+        if !ids_val.is_null() {
+            let arr = ids_val.as_array().ok_or_else(|| {
+                AppControlError::invalid_params("'sessionIds' must be an array of strings.")
+            })?;
+            for item in arr {
+                let s = item
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        AppControlError::invalid_params(
+                            "'sessionIds' items must be non-empty strings.",
+                        )
+                    })?;
+                if seen.insert(s.to_string()) {
+                    target_ids.push(s.to_string());
+                }
+            }
+        }
+    }
+    if target_ids.is_empty() {
+        return Err(AppControlError::invalid_params(
+            "Provide 'sessionId' or a non-empty 'sessionIds' array.",
+        ));
+    }
+
+    let normalized_status = if action == "set_workstream_status" {
+        let raw_status = args
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                AppControlError::invalid_params(
+                    "Missing required 'status' ('ready', 'merged', or 'failed') for set_workstream_status.",
+                )
+            })?;
+        let norm = crate::models::normalize_workstream_status(Some(raw_status))
+            .map_err(AppControlError::invalid_params)?
+            .ok_or_else(|| {
+                AppControlError::invalid_params(
+                    "Missing required 'status' ('ready', 'merged', or 'failed') for set_workstream_status.",
+                )
+            })?;
+        Some(norm)
+    } else {
+        None
+    };
+
+    // Validate all target sessions upfront (existence + strict Captain child ownership)
+    // before mutating any rows so batch calls are fail-fast.
+    for tid in &target_ids {
+        if tid == captain_session_id {
+            return Err(AppControlError::permission_denied(
+                "Cannot manage the calling Captain session itself as a child workstream.",
+            ));
+        }
+        let session = crate::service::get_session(db, tid.clone())
+            .await
+            .map_err(|_| {
+                AppControlError::not_found(format!("Workstream session '{}' not found.", tid))
+            })?;
+        let is_child = session
+            .parent_session_id
+            .as_deref()
+            .map(str::trim)
+            .map(|pid| pid == captain_session_id)
+            .unwrap_or(false);
+        if !is_child {
+            return Err(AppControlError::permission_denied(format!(
+                "Session '{}' is not a child workstream of this Captain session.",
+                tid
+            )));
+        }
+    }
+
+    let mut updated_sessions: Vec<Session> = Vec::with_capacity(target_ids.len());
+    for tid in &target_ids {
+        let updated = match action {
+            "dismiss_workstream" => dismiss_captain_workstream(db, acp_manager, sink, tid)
+                .await
+                .map_err(AppControlError::action_failed)?,
+            "restore_workstream" => restore_captain_workstream(db, acp_manager, sink, tid)
+                .await
+                .map_err(AppControlError::action_failed)?,
+            "set_workstream_status" => set_captain_workstream_status(
+                db,
+                acp_manager,
+                sink,
+                tid,
+                normalized_status.as_deref(),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?,
+            _ => unreachable!(),
+        };
+        updated_sessions.push(updated);
+    }
+
+    crate::app_control::workspace::emit_app_control_changed(sink, "sessions");
+
+    let workstreams: Vec<Value> = updated_sessions
+        .iter()
+        .map(|s| {
+            json!({
+                "sessionId": s.id,
+                "title": s.title,
+                "workstreamStatus": s.workstream_status,
+                "dismissedAt": s.workstream_dismissed_at.map(|dt| dt.to_rfc3339()),
+            })
+        })
+        .collect();
+
+    let count = updated_sessions.len();
+    match action {
+        "dismiss_workstream" => Ok(json!({
+            "action": action,
+            "dismissedCount": count,
+            "sessionIds": target_ids,
+            "workstreams": workstreams,
+        })),
+        "restore_workstream" => Ok(json!({
+            "action": action,
+            "restoredCount": count,
+            "sessionIds": target_ids,
+            "workstreams": workstreams,
+        })),
+        "set_workstream_status" => Ok(json!({
+            "action": action,
+            "status": normalized_status,
+            "updatedCount": count,
+            "sessionIds": target_ids,
+            "workstreams": workstreams,
+        })),
+        _ => unreachable!(),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

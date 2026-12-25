@@ -1230,6 +1230,36 @@ pub fn captain_tool_definitions() -> Value {
                 },
                 "required": ["question"]
             }
+        },
+        {
+            "name": "captain_manage_workstream",
+            "description": "Non-destructively manage child workstreams of the current Captain session without ever deleting sessions or chat history: dismiss single or multiple completed/landed workstreams from Active Workstreams, restore a dismissed workstream back to Active, or update a workstream's lifecycle status ('ready', 'merged', or 'failed').",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["dismiss_workstream", "restore_workstream", "set_workstream_status"],
+                        "description": "Workstream lifecycle action to perform."
+                    },
+                    "sessionId": {
+                        "type": "string",
+                        "description": "Single child workstream session ID."
+                    },
+                    "sessionIds": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "maxItems": 100,
+                        "description": "Batch of child workstream session IDs (supported for dismiss_workstream, restore_workstream, and set_workstream_status)."
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": ["ready", "merged", "failed"],
+                        "description": "Target workstream lifecycle status (required when action is 'set_workstream_status')."
+                    }
+                },
+                "required": ["action"]
+            }
         }
     ])
 }
@@ -1444,6 +1474,9 @@ async fn call_tool(
             }
             "captain_ask_user" => {
                 crate::captain::handle_captain_ask_user(db, &acp, sink, sid, obj).await
+            }
+            "captain_manage_workstream" => {
+                crate::captain::handle_captain_manage_workstream(db, &acp, sink, sid, obj).await
             }
             _ => Err(AppControlError::unknown_tool(name)),
         };
@@ -3032,6 +3065,63 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                         }
                     }
                 }
+            }
+            Ok(Value::Object(obj.clone()))
+        }
+        "captain_manage_workstream" => {
+            reject_unknown_keys(obj, &["action", "sessionId", "sessionIds", "status"])?;
+            let action = opt_non_empty_str(obj, "action")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+            validate_enum(
+                &action,
+                "action",
+                &[
+                    "dismiss_workstream",
+                    "restore_workstream",
+                    "set_workstream_status",
+                ],
+            )?;
+            let single_id = opt_non_empty_str(obj, "sessionId")?;
+            let mut has_batch_ids = false;
+            if let Some(ids_val) = obj.get("sessionIds") {
+                if !ids_val.is_null() {
+                    let arr = ids_val.as_array().ok_or_else(|| {
+                        AppControlError::invalid_params("'sessionIds' must be an array of strings.")
+                    })?;
+                    if arr.len() > 100 {
+                        return Err(AppControlError::invalid_params(
+                            "'sessionIds' supports at most 100 items.",
+                        ));
+                    }
+                    for item in arr {
+                        let s = item
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                AppControlError::invalid_params(
+                                    "'sessionIds' items must be non-empty strings.",
+                                )
+                            })?;
+                        if !s.is_empty() {
+                            has_batch_ids = true;
+                        }
+                    }
+                }
+            }
+            if single_id.is_none() && !has_batch_ids {
+                return Err(AppControlError::invalid_params(
+                    "Provide 'sessionId' or a non-empty 'sessionIds' array.",
+                ));
+            }
+            let status = opt_non_empty_str(obj, "status")?;
+            if let Some(ref st) = status {
+                validate_enum(st, "status", &["ready", "merged", "failed"])?;
+            }
+            if action == "set_workstream_status" && status.is_none() {
+                return Err(AppControlError::invalid_params(
+                    "Missing required 'status' ('ready', 'merged', or 'failed') for set_workstream_status.",
+                ));
             }
             Ok(Value::Object(obj.clone()))
         }
