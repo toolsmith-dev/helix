@@ -1133,10 +1133,29 @@ describe("api Tauri invoke wrappers", () => {
       captainCustomInstructions: "",
       uiMode: "advanced" as const,
       onboardingCompleted: false,
+      maxConcurrentLocalWorkstreams: 3,
+      resourceGuardMaxRamPercent: 85,
+      resourceGuardMaxCpuPercent: 90,
     };
     await api.updateUiSettings(sampleSettings);
     expect(mockedInvoke).toHaveBeenCalledWith("update_ui_settings", {
       settings: sampleSettings,
+    });
+
+    await api.getHostResourceSnapshot();
+    expect(mockedInvoke).toHaveBeenCalledWith("get_host_resource_snapshot");
+
+    await api.listQueuedWorkstreams();
+    expect(mockedInvoke).toHaveBeenCalledWith("list_queued_workstreams");
+
+    await api.forceStartQueuedWorkstream("s-q-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("force_start_queued_workstream", {
+      sessionId: "s-q-1",
+    });
+
+    await api.cancelQueuedWorkstream("s-q-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("cancel_queued_workstream", {
+      sessionId: "s-q-1",
     });
 
     await api.getUiAppearance();

@@ -34,6 +34,8 @@ vi.mock("../api", () => ({
   resumeTeamworkRun: vi.fn(),
   approveQueuedTask: vi.fn(),
   cancelQueuedTask: vi.fn(),
+  cancelQueuedWorkstream: vi.fn(),
+  forceStartQueuedWorkstream: vi.fn(),
   retryQueuedTask: vi.fn(),
   getQueuedTaskDiff: vi.fn(),
   updateProjectTaskQueueConfig: vi.fn(),
@@ -1427,5 +1429,75 @@ describe("MissionControlView", () => {
     // Clicking a Ready workstream row opens that session
     await user.click(readyRow);
     expect(onOpenSession).toHaveBeenCalledWith("ws-ready-2", "p-busy");
+  });
+
+  it("displays queued workstreams with Force Start and Cancel actions in Mission Control", async () => {
+    const queuedRollup: ProjectActivitySummary[] = [
+      {
+        ...sampleRollup[1],
+        queuedWorkstreamsCount: 1,
+        activeSessions: [
+          {
+            sessionId: "s-queued-mc",
+            title: "Build search index migration",
+            isTeamwork: false,
+            hasPendingPermission: false,
+            isQueued: true,
+            queueItemId: "q-mc-1",
+            queuePosition: 2,
+            queueReason: "ram_pressure",
+            queueReasonDetail: "RAM usage 89% >= 85% guard",
+          },
+        ],
+      },
+    ];
+
+    vi.mocked(api.getProjectActivityRollup).mockResolvedValue(queuedRollup);
+    vi.mocked(api.listAllQueuedTasks).mockResolvedValue([]);
+    vi.mocked(api.listActionNeededItems).mockResolvedValue([]);
+    vi.mocked(api.getGlobalTaskQueueState).mockResolvedValue({
+      globalPaused: false,
+    });
+    vi.mocked(api.forceStartQueuedWorkstream).mockResolvedValue({
+      queueItemId: "q-mc-1",
+      sessionId: "s-queued-mc",
+      action: "force_started",
+      ok: true,
+    });
+    vi.mocked(api.cancelQueuedWorkstream).mockResolvedValue({
+      queueItemId: "q-mc-1",
+      sessionId: "s-queued-mc",
+      action: "cancelled",
+      ok: true,
+    });
+
+    const user = userEvent.setup();
+    render(
+      <MissionControlView
+        projects={[sampleProjects[1]]}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByText(/Queued · waiting for resources/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("mc-queued-workstreams-count-p-busy"),
+    ).toHaveTextContent("1 queued");
+
+    await user.click(screen.getByTestId("mc-queued-force-start-s-queued-mc"));
+    await waitFor(() => {
+      expect(api.forceStartQueuedWorkstream).toHaveBeenCalledWith(
+        "s-queued-mc",
+      );
+    });
+
+    await user.click(screen.getByTestId("mc-queued-cancel-s-queued-mc"));
+    await waitFor(() => {
+      expect(api.cancelQueuedWorkstream).toHaveBeenCalledWith("s-queued-mc");
+    });
   });
 });

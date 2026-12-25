@@ -1755,4 +1755,71 @@ describe("SettingsModal", () => {
     await user.click(screen.getByTestId("settings-ui-mode-advanced"));
     expect(onUpdateSettings).toHaveBeenCalledWith({ uiMode: "advanced" });
   });
+
+  it("renders Resource Management & Concurrency controls and updates clamped settings", () => {
+    const onUpdateSettings = vi.fn();
+    const { rerender } = render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const section = screen.getByTestId("settings-resource-management-section");
+    expect(section).toBeInTheDocument();
+
+    const maxConcurrentInput = screen.getByLabelText(
+      "Max concurrent local workstreams",
+    ) as HTMLInputElement;
+    const ramInput = screen.getByLabelText(
+      "RAM pressure threshold (%)",
+    ) as HTMLInputElement;
+    const cpuInput = screen.getByLabelText(
+      "CPU pressure threshold (%)",
+    ) as HTMLInputElement;
+
+    expect(maxConcurrentInput.value).toBe("3");
+    expect(ramInput.value).toBe("85");
+    expect(cpuInput.value).toBe("90");
+
+    fireEvent.change(maxConcurrentInput, { target: { value: "15" } });
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      maxConcurrentLocalWorkstreams: 12,
+    });
+
+    fireEvent.change(ramInput, { target: { value: "0" } });
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      resourceGuardMaxRamPercent: 0,
+    });
+
+    fireEvent.change(cpuInput, { target: { value: "75" } });
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      resourceGuardMaxCpuPercent: 75,
+    });
+
+    rerender(
+      <SettingsModal
+        settings={{
+          ...DEFAULT_SETTINGS,
+          resourceGuardMaxRamPercent: 0,
+          resourceGuardMaxCpuPercent: 0,
+        }}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getAllByText("Disabled")).toHaveLength(2);
+  });
 });

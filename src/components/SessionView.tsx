@@ -419,6 +419,8 @@ import {
   dismissCaptainWorkstream,
   listCaptainWorkstreams,
   restoreCaptainWorkstream,
+  forceStartQueuedWorkstream,
+  cancelQueuedWorkstream,
   importAcpSession,
   listMcpServers,
   listProjectNodeMappings,
@@ -933,6 +935,10 @@ export default function SessionView({
       ).length,
     [activeCaptainWorkstreams],
   );
+  const queuedCaptainWorkstreamCount = useMemo(
+    () => activeCaptainWorkstreams.filter((w) => w.isQueued).length,
+    [activeCaptainWorkstreams],
+  );
   useEffect(() => {
     return subscribeSessionDraftUpdate((targetSessionId, nextText) => {
       if (targetSessionId === session.id) {
@@ -981,9 +987,28 @@ export default function SessionView({
   const handleCancelCaptainWorkstream = useCallback(
     async (childSessionId: string) => {
       try {
-        await cancelPrompt(childSessionId);
+        const target = captainWorkstreams.find(
+          (w) => w.sessionId === childSessionId,
+        );
+        if (target?.isQueued) {
+          await cancelQueuedWorkstream(childSessionId);
+        } else {
+          await cancelPrompt(childSessionId);
+        }
       } catch {
         // ignore cancel errors
+      } finally {
+        void refreshCaptainWorkstreams();
+      }
+    },
+    [captainWorkstreams, refreshCaptainWorkstreams],
+  );
+  const handleForceStartCaptainWorkstream = useCallback(
+    async (childSessionId: string) => {
+      try {
+        await forceStartQueuedWorkstream(childSessionId);
+      } catch {
+        // ignore force-start errors
       } finally {
         void refreshCaptainWorkstreams();
       }
@@ -1209,6 +1234,14 @@ export default function SessionView({
 
     listen<CaptainChildEventPayload>("captain-child-event", (event) => {
       if (!active || event.payload.captainSessionId !== session.id) return;
+      void refreshCaptainWorkstreams();
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    });
+
+    listen("workstream-queue-updated", () => {
+      if (!active) return;
       void refreshCaptainWorkstreams();
     }).then((fn) => {
       if (!active) fn();
@@ -7309,6 +7342,15 @@ export default function SessionView({
                     aria-hidden="true"
                   />
                 )}
+                {queuedCaptainWorkstreamCount > 0 && (
+                  <span
+                    data-testid="captain-workstreams-header-queued-chip"
+                    title="Queued · waiting for resources"
+                    className="inline-flex items-center px-1 py-0 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium tabular-nums"
+                  >
+                    {queuedCaptainWorkstreamCount} queued
+                  </span>
+                )}
               </button>
               {showFullControls && (
               <button
@@ -7810,6 +7852,9 @@ export default function SessionView({
             void handleRestoreCaptainWorkstream(wsId)
           }
           onClearCompleted={() => void handleClearCompletedCaptainWorkstreams()}
+          onForceStartWorkstream={(wsId) =>
+            void handleForceStartCaptainWorkstream(wsId)
+          }
           onRefresh={() => void refreshCaptainWorkstreams()}
           onClose={() => setShowCaptainWorkstreams(false)}
         />
@@ -9822,6 +9867,7 @@ export default function SessionView({
                 liveState={captainLiveState}
                 workstreamCount={activeCaptainWorkstreams.length}
                 runningWorkstreamCount={runningCaptainWorkstreamCount}
+                queuedWorkstreamCount={queuedCaptainWorkstreamCount}
                 pendingAttentionCount={
                   pendingPermissions.length + pendingQuestions.length
                 }

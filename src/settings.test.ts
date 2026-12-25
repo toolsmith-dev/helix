@@ -341,4 +341,48 @@ describe("sidebar navigation visibility & workspace shortcuts", () => {
     expect(sanitizedInvalid.uiMode).toBe("advanced");
     expect(sanitizedInvalid.onboardingCompleted).toBe(false);
   });
+
+  it("defaults, clamps, sanitizes, and persists local workstream resource guard settings", () => {
+    expect(DEFAULT_SETTINGS.maxConcurrentLocalWorkstreams).toBe(3);
+    expect(DEFAULT_SETTINGS.resourceGuardMaxRamPercent).toBe(85);
+    expect(DEFAULT_SETTINGS.resourceGuardMaxCpuPercent).toBe(90);
+
+    const clampedHigh = sanitizeSettings({
+      maxConcurrentLocalWorkstreams: 99,
+      resourceGuardMaxRamPercent: 150,
+      resourceGuardMaxCpuPercent: 200,
+    });
+    expect(clampedHigh.maxConcurrentLocalWorkstreams).toBe(12);
+    expect(clampedHigh.resourceGuardMaxRamPercent).toBe(100);
+    expect(clampedHigh.resourceGuardMaxCpuPercent).toBe(100);
+
+    const clampedLow = sanitizeSettings({
+      maxConcurrentLocalWorkstreams: 0,
+      resourceGuardMaxRamPercent: -10,
+      resourceGuardMaxCpuPercent: 0,
+    });
+    expect(clampedLow.maxConcurrentLocalWorkstreams).toBe(1);
+    expect(clampedLow.resourceGuardMaxRamPercent).toBe(0);
+    expect(clampedLow.resourceGuardMaxCpuPercent).toBe(0);
+
+    const invalid = sanitizeSettings({
+      maxConcurrentLocalWorkstreams: "three",
+      resourceGuardMaxRamPercent: Number.NaN,
+      resourceGuardMaxCpuPercent: null,
+    });
+    expect(invalid.maxConcurrentLocalWorkstreams).toBe(3);
+    expect(invalid.resourceGuardMaxRamPercent).toBe(85);
+    expect(invalid.resourceGuardMaxCpuPercent).toBe(90);
+
+    saveSettings({
+      ...DEFAULT_SETTINGS,
+      maxConcurrentLocalWorkstreams: 6,
+      resourceGuardMaxRamPercent: 75,
+      resourceGuardMaxCpuPercent: 0,
+    });
+    const loaded = loadSettings();
+    expect(loaded.maxConcurrentLocalWorkstreams).toBe(6);
+    expect(loaded.resourceGuardMaxRamPercent).toBe(75);
+    expect(loaded.resourceGuardMaxCpuPercent).toBe(0);
+  });
 });

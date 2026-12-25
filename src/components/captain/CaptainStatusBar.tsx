@@ -1,4 +1,5 @@
 import {
+  Clock,
   Compass,
   GitFork,
   Loader2,
@@ -13,6 +14,7 @@ interface CaptainStatusBarProps {
   liveState: CaptainLiveState | null;
   workstreamCount: number;
   runningWorkstreamCount: number;
+  queuedWorkstreamCount?: number;
   pendingAttentionCount?: number;
   isBusy?: boolean;
   onToggleWorkstreams: () => void;
@@ -45,6 +47,7 @@ export default function CaptainStatusBar({
   liveState,
   workstreamCount,
   runningWorkstreamCount,
+  queuedWorkstreamCount = 0,
   pendingAttentionCount = 0,
   isBusy = false,
   onToggleWorkstreams,
@@ -77,6 +80,7 @@ export default function CaptainStatusBar({
     !loopGuardPaused &&
     pendingAttentionCount === 0 &&
     workstreamCount === 0 &&
+    queuedWorkstreamCount === 0 &&
     effectiveState === "idle"
   ) {
     return null;
@@ -140,6 +144,16 @@ export default function CaptainStatusBar({
                 className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"
                 aria-hidden="true"
               />
+            )}
+            {queuedWorkstreamCount > 0 && (
+              <span
+                data-testid="captain-status-queued-chip"
+                title="Queued · waiting for resources"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium tabular-nums"
+              >
+                <Clock className="h-2.5 w-2.5 shrink-0" />
+                {queuedWorkstreamCount} queued
+              </span>
             )}
           </button>
 

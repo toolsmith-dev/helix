@@ -43,6 +43,29 @@ function parseSoundAlertVolume(value: unknown): number {
   return DEFAULT_SETTINGS.soundAlertVolume;
 }
 
+export const DEFAULT_MAX_CONCURRENT_LOCAL_WORKSTREAMS = 3;
+export const MIN_CONCURRENT_LOCAL_WORKSTREAMS = 1;
+export const MAX_CONCURRENT_LOCAL_WORKSTREAMS = 12;
+export const DEFAULT_RESOURCE_GUARD_MAX_RAM_PERCENT = 85;
+export const DEFAULT_RESOURCE_GUARD_MAX_CPU_PERCENT = 90;
+
+function parseMaxConcurrentLocalWorkstreams(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Math.min(
+      MAX_CONCURRENT_LOCAL_WORKSTREAMS,
+      Math.max(MIN_CONCURRENT_LOCAL_WORKSTREAMS, Math.round(value)),
+    );
+  }
+  return DEFAULT_MAX_CONCURRENT_LOCAL_WORKSTREAMS;
+}
+
+function parseResourceGuardPercent(value: unknown, fallback: number): number {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Math.min(100, Math.max(0, Math.round(value)));
+  }
+  return fallback;
+}
+
 export type WorkspaceShortcutId =
   | "missionControl"
   | "inbox"
@@ -256,6 +279,9 @@ export interface AppSettings {
   captainDefaultScope: "project" | "workspace";
   captainAutoOpenWorkstreams: boolean;
   captainCustomInstructions: string;
+  maxConcurrentLocalWorkstreams: number;
+  resourceGuardMaxRamPercent: number;
+  resourceGuardMaxCpuPercent: number;
 }
 
 export const SETTINGS_STORAGE_KEY = "helix_settings";
@@ -291,6 +317,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   captainDefaultScope: "project",
   captainAutoOpenWorkstreams: false,
   captainCustomInstructions: "",
+  maxConcurrentLocalWorkstreams: DEFAULT_MAX_CONCURRENT_LOCAL_WORKSTREAMS,
+  resourceGuardMaxRamPercent: DEFAULT_RESOURCE_GUARD_MAX_RAM_PERCENT,
+  resourceGuardMaxCpuPercent: DEFAULT_RESOURCE_GUARD_MAX_CPU_PERCENT,
 };
 
 export function sanitizeSettings(raw: unknown): AppSettings {
@@ -404,6 +433,17 @@ export function sanitizeSettings(raw: unknown): AppSettings {
       typeof parsed.captainCustomInstructions === "string"
         ? parsed.captainCustomInstructions.slice(0, 8000)
         : DEFAULT_SETTINGS.captainCustomInstructions,
+    maxConcurrentLocalWorkstreams: parseMaxConcurrentLocalWorkstreams(
+      parsed.maxConcurrentLocalWorkstreams,
+    ),
+    resourceGuardMaxRamPercent: parseResourceGuardPercent(
+      parsed.resourceGuardMaxRamPercent,
+      DEFAULT_RESOURCE_GUARD_MAX_RAM_PERCENT,
+    ),
+    resourceGuardMaxCpuPercent: parseResourceGuardPercent(
+      parsed.resourceGuardMaxCpuPercent,
+      DEFAULT_RESOURCE_GUARD_MAX_CPU_PERCENT,
+    ),
   };
 }
 

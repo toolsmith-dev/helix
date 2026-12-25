@@ -1302,9 +1302,71 @@ pub async fn handle_create_session(
     emit_app_control_changed(ctx.sink, "sessions");
 
     let mut prompt_dispatched = false;
+    let mut queued_summary: Option<crate::workstream_governor::QueuedWorkstreamSummary> = None;
     if let Some(prompt) = prompt_arg {
-        dispatch_prompt_async(ctx, session.id.clone(), prompt.to_string()).await?;
-        prompt_dispatched = true;
+        let is_remote = session
+            .worker_node_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|w| !w.is_empty());
+
+        service::create_message(
+            ctx.db,
+            session.id.clone(),
+            "user".to_string(),
+            prompt.to_string(),
+            None,
+        )
+        .await
+        .map_err(AppControlError::action_failed)?;
+
+        let submit = ctx
+            .acp_manager
+            .workstream_governor
+            .submit_or_enqueue(
+                ctx.sink.cloned(),
+                ctx.db.clone(),
+                Arc::clone(&ctx.acp_manager),
+                crate::workstream_governor::WorkstreamLaunchRequest {
+                    session_id: session.id.clone(),
+                    title: session.title.clone(),
+                    project_id: session.project_id.clone(),
+                    project_name: resolved_project.as_ref().map(|p| p.name.clone()),
+                    parent_session_id: session.parent_session_id.clone(),
+                    is_remote,
+                    calling_session_id: ctx.calling_session_id.map(str::to_string),
+                    payload: crate::workstream_governor::QueuedWorkstreamPayload::SessionPrompt {
+                        prompt: prompt.to_string(),
+                    },
+                },
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+
+        match submit {
+            crate::workstream_governor::SubmitWorkstreamOutcome::Admitted { bypassed_governor } => {
+                let db = ctx.db.clone();
+                let acp = Arc::clone(&ctx.acp_manager);
+                let sink = ctx.sink.cloned();
+                let sid = session.id.clone();
+                let prompt_str = prompt.to_string();
+                tokio::spawn(async move {
+                    let flight_guard = if bypassed_governor {
+                        None
+                    } else {
+                        Some(acp.workstream_governor.track_in_flight(sid.clone()))
+                    };
+                    let _ = service::send_prompt(sink.clone(), &db, &acp, sid, prompt_str, None).await;
+                    drop(flight_guard);
+                    acp.workstream_governor
+                        .trigger_drain(sink, db, Arc::clone(&acp));
+                });
+                prompt_dispatched = true;
+            }
+            crate::workstream_governor::SubmitWorkstreamOutcome::Queued(summary) => {
+                queued_summary = Some(summary);
+            }
+        }
     }
 
     let focused = if focus {
@@ -1318,9 +1380,29 @@ pub async fn handle_create_session(
         project_names.insert(proj.id, proj.name);
     }
 
+    if let Some(q) = queued_summary {
+        let message = format!(
+            "Queued waiting for local resources ({}). It will start automatically when capacity is available.",
+            q.reason_detail
+        );
+        return Ok(json!({
+            "session": serialize_session_summary(&session, &project_names, false, 0),
+            "promptDispatched": false,
+            "queued": true,
+            "status": "queued",
+            "queueItemId": q.id,
+            "queuePosition": q.position,
+            "queueReason": q.reason,
+            "queueReasonDetail": q.reason_detail,
+            "focused": focused,
+            "message": message,
+        }));
+    }
+
     Ok(json!({
         "session": serialize_session_summary(&session, &project_names, prompt_dispatched, 0),
         "promptDispatched": prompt_dispatched,
+        "queued": false,
         "focused": focused,
     }))
 }
@@ -4305,14 +4387,102 @@ pub async fn handle_start_teamwork(
         },
     };
 
-    let run = crate::teamwork::engine::start_teamwork_run(
+    let is_remote_teamwork = session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|w| !w.is_empty());
+    let project_name_for_queue = if let Some(ref pid) = session.project_id {
+        service::list_projects(ctx.db)
+            .await
+            .ok()
+            .and_then(|projs| projs.into_iter().find(|p| &p.id == pid).map(|p| p.name))
+    } else {
+        None
+    };
+
+    let submit = ctx
+        .acp_manager
+        .workstream_governor
+        .submit_or_enqueue(
+            ctx.sink.cloned(),
+            ctx.db.clone(),
+            Arc::clone(&ctx.acp_manager),
+            crate::workstream_governor::WorkstreamLaunchRequest {
+                session_id: session.id.clone(),
+                title: session.title.clone(),
+                project_id: session.project_id.clone(),
+                project_name: project_name_for_queue,
+                parent_session_id: session.parent_session_id.clone(),
+                is_remote: is_remote_teamwork,
+                calling_session_id: ctx.calling_session_id.map(str::to_string),
+                payload: crate::workstream_governor::QueuedWorkstreamPayload::TeamworkRun {
+                    input: input.clone(),
+                },
+            },
+        )
+        .await
+        .map_err(AppControlError::action_failed)?;
+
+    if let crate::workstream_governor::SubmitWorkstreamOutcome::Queued(q) = submit {
+        if focus {
+            if let Some(sink) = ctx.sink {
+                let _ = ctx
+                    .app_control
+                    .dispatch(
+                        sink,
+                        ctx.calling_session_id.map(str::to_string),
+                        "app_navigate",
+                        json!({ "action": "focus_session", "sessionId": session.id }),
+                    )
+                    .await;
+            }
+        }
+        let message = format!(
+            "Queued waiting for local resources ({}). It will start automatically when capacity is available.",
+            q.reason_detail
+        );
+        return Ok(json!({
+            "ok": true,
+            "queued": true,
+            "queueItemId": q.id,
+            "queuePosition": q.position,
+            "queueReason": q.reason,
+            "queueReasonDetail": q.reason_detail,
+            "runId": Value::Null,
+            "sessionId": session.id,
+            "title": session.title,
+            "status": "queued",
+            "autoTeam": auto_team,
+            "autoRunPlan": auto_run_plan,
+            "workerNodeId": session.worker_node_id,
+            "message": message,
+        }));
+    }
+
+    let run_res = crate::teamwork::engine::start_teamwork_run(
         ctx.sink.cloned(),
         ctx.db.clone(),
         Arc::clone(&ctx.acp_manager),
         input,
     )
-    .await
-    .map_err(AppControlError::action_failed)?;
+    .await;
+    // Once start_teamwork_run finishes inserting the DB row (or errors), release the
+    // temporary in-flight marker so active count comes from `teamwork_runs`.
+    ctx.acp_manager
+        .workstream_governor
+        .unmark_in_flight(&session.id);
+    let run = match run_res {
+        Ok(r) => r,
+        Err(err) => {
+            ctx.acp_manager.workstream_governor.trigger_drain(
+                ctx.sink.cloned(),
+                ctx.db.clone(),
+                Arc::clone(&ctx.acp_manager),
+            );
+            return Err(AppControlError::action_failed(err));
+        }
+    };
 
     if focus {
         if let Some(sink) = ctx.sink {
@@ -4333,6 +4503,7 @@ pub async fn handle_start_teamwork(
 
     Ok(json!({
         "ok": true,
+        "queued": false,
         "runId": run.id,
         "sessionId": run.session_id,
         "title": session.title,

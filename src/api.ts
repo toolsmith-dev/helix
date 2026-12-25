@@ -77,6 +77,7 @@ import type {
   GlobalTaskQueueState,
   HandoffSessionWorkerInput,
   HindsightBank,
+  HostResourceSnapshot,
   ImportExternalSessionItem,
   ImportExternalSessionsResult,
   ImportSource,
@@ -126,6 +127,9 @@ import type {
   ProjectSourceControl,
   ProjectTaskQueueConfig,
   QueuedTask,
+  QueuedWorkstreamActionResult,
+  QueuedWorkstreamSummary,
+  WorkstreamQueueUpdatedEvent,
   TaskDiffDetail,
   TestWebhookInput,
   TestWebhookResult,
@@ -525,6 +529,31 @@ export const rolloverCaptainSession = (
   newTitle: string,
 ): Promise<CaptainRolloverResult> =>
   invoke("rollover_captain_session", { fromSessionId, newTitle });
+
+// Host Resource Telemetry & Local Workstream Queue
+export const getHostResourceSnapshot = (): Promise<HostResourceSnapshot> =>
+  invoke("get_host_resource_snapshot");
+
+export const listQueuedWorkstreams = (): Promise<QueuedWorkstreamSummary[]> =>
+  invoke("list_queued_workstreams");
+
+export const forceStartQueuedWorkstream = (
+  sessionId: string,
+): Promise<QueuedWorkstreamActionResult> =>
+  invoke("force_start_queued_workstream", { sessionId });
+
+export const cancelQueuedWorkstream = (
+  sessionId: string,
+): Promise<QueuedWorkstreamActionResult> =>
+  invoke("cancel_queued_workstream", { sessionId });
+
+export const onWorkstreamQueueUpdated = (
+  cb: (event: WorkstreamQueueUpdatedEvent) => void,
+): Promise<() => void> =>
+  backendListen<WorkstreamQueueUpdatedEvent>(
+    "workstream-queue-updated",
+    (event) => cb(event.payload),
+  );
 
 // Attachments (content-addressed disk store + generated thumbnails)
 export const uploadAttachmentFile = async (

@@ -19,6 +19,12 @@ pub const UI_PREFERENCES_UPDATED_EVENT: &str = "ui-preferences-updated";
 pub const MAX_PINNED_SESSIONS: usize = 500;
 const MAX_CUSTOM_THEME_ID_LEN: usize = 128;
 
+pub const DEFAULT_MAX_CONCURRENT_LOCAL_WORKSTREAMS: u32 = 3;
+pub const MIN_CONCURRENT_LOCAL_WORKSTREAMS: u32 = 1;
+pub const MAX_CONCURRENT_LOCAL_WORKSTREAMS: u32 = 12;
+pub const DEFAULT_RESOURCE_GUARD_MAX_RAM_PERCENT: u32 = 85;
+pub const DEFAULT_RESOURCE_GUARD_MAX_CPU_PERCENT: u32 = 90;
+
 const VALID_CONTEXT_TRANSFER_DEFAULTS: [&str; 5] = ["ask", "compacted", "recent", "full", "fresh"];
 const VALID_SOUND_ALERT_PRESETS: [&str; 3] = ["soft-chime", "crisp-ping", "subtle-pop"];
 const VALID_COLOR_MODES: [&str; 3] = ["system", "dark", "light"];
@@ -91,6 +97,18 @@ fn default_shortcut_pull_requests() -> String {
 
 fn default_shortcut_issues() -> String {
     "Ctrl+Shift+U".to_string()
+}
+
+fn default_max_concurrent_local_workstreams() -> u32 {
+    DEFAULT_MAX_CONCURRENT_LOCAL_WORKSTREAMS
+}
+
+fn default_resource_guard_max_ram_percent() -> u32 {
+    DEFAULT_RESOURCE_GUARD_MAX_RAM_PERCENT
+}
+
+fn default_resource_guard_max_cpu_percent() -> u32 {
+    DEFAULT_RESOURCE_GUARD_MAX_CPU_PERCENT
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -176,6 +194,12 @@ pub struct UiSettings {
     pub ui_mode: String,
     #[serde(default)]
     pub onboarding_completed: bool,
+    #[serde(default = "default_max_concurrent_local_workstreams")]
+    pub max_concurrent_local_workstreams: u32,
+    #[serde(default = "default_resource_guard_max_ram_percent")]
+    pub resource_guard_max_ram_percent: u32,
+    #[serde(default = "default_resource_guard_max_cpu_percent")]
+    pub resource_guard_max_cpu_percent: u32,
 }
 
 impl Default for UiSettings {
@@ -208,6 +232,9 @@ impl Default for UiSettings {
             workspace_shortcuts: WorkspaceShortcuts::default(),
             ui_mode: default_ui_mode(),
             onboarding_completed: false,
+            max_concurrent_local_workstreams: default_max_concurrent_local_workstreams(),
+            resource_guard_max_ram_percent: default_resource_guard_max_ram_percent(),
+            resource_guard_max_cpu_percent: default_resource_guard_max_cpu_percent(),
         }
     }
 }
@@ -228,6 +255,11 @@ impl UiSettings {
         if !VALID_UI_MODES.contains(&self.ui_mode.as_str()) {
             self.ui_mode = default_ui_mode();
         }
+        self.max_concurrent_local_workstreams = self
+            .max_concurrent_local_workstreams
+            .clamp(MIN_CONCURRENT_LOCAL_WORKSTREAMS, MAX_CONCURRENT_LOCAL_WORKSTREAMS);
+        self.resource_guard_max_ram_percent = self.resource_guard_max_ram_percent.min(100);
+        self.resource_guard_max_cpu_percent = self.resource_guard_max_cpu_percent.min(100);
         self
     }
 }

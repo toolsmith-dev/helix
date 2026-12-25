@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   Compass,
+  Cpu,
   Download,
   FolderGit2,
   GitBranch,
@@ -76,6 +77,8 @@ import {
   DEFAULT_SETTINGS,
   DEFAULT_WORKSPACE_SHORTCUTS,
   formatKeyboardEventAsShortcut,
+  MAX_CONCURRENT_LOCAL_WORKSTREAMS,
+  MIN_CONCURRENT_LOCAL_WORKSTREAMS,
   type AppSettings,
   type ContextTransferDefault,
   type SoundAlertPreset,
@@ -1512,6 +1515,204 @@ export default function SettingsModal({
                         </Button>
                       </div>
                     )}
+                  </div>
+                </div>
+
+                <div
+                  data-testid="settings-resource-management-section"
+                  className="pt-3 space-y-2 border-t border-border/60"
+                >
+                  <div>
+                    <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                      <Cpu className="h-4 w-4 text-primary" />
+                      Resource Management &amp; Concurrency
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      Limit simultaneous local Captain workstreams and Teamwork runs, and queue additional local launches when host memory or CPU is under pressure.
+                    </p>
+                  </div>
+
+                  <div className="divide-y divide-border/60">
+                    <div
+                      data-setting-id="setting-max-concurrent-local-workstreams"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <label
+                          htmlFor="setting-max-concurrent-local-workstreams"
+                          className="block text-sm font-medium text-foreground"
+                        >
+                          Max concurrent local workstreams
+                        </label>
+                        <p className="text-xs text-muted-foreground">
+                          Maximum local workstreams allowed to run at once (1–12). Extra local runs queue FIFO until a slot frees up.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <input
+                          type="range"
+                          min={MIN_CONCURRENT_LOCAL_WORKSTREAMS}
+                          max={MAX_CONCURRENT_LOCAL_WORKSTREAMS}
+                          step={1}
+                          aria-label="Max concurrent local workstreams slider"
+                          value={settings.maxConcurrentLocalWorkstreams}
+                          onChange={(e) =>
+                            onUpdateSettings({
+                              maxConcurrentLocalWorkstreams: Math.min(
+                                MAX_CONCURRENT_LOCAL_WORKSTREAMS,
+                                Math.max(
+                                  MIN_CONCURRENT_LOCAL_WORKSTREAMS,
+                                  Math.round(Number(e.target.value)),
+                                ),
+                              ),
+                            })
+                          }
+                          className="w-24 accent-primary cursor-pointer"
+                        />
+                        <input
+                          id="setting-max-concurrent-local-workstreams"
+                          type="number"
+                          min={MIN_CONCURRENT_LOCAL_WORKSTREAMS}
+                          max={MAX_CONCURRENT_LOCAL_WORKSTREAMS}
+                          step={1}
+                          value={settings.maxConcurrentLocalWorkstreams}
+                          onChange={(e) => {
+                            const parsed = Number(e.target.value);
+                            if (!Number.isFinite(parsed)) return;
+                            onUpdateSettings({
+                              maxConcurrentLocalWorkstreams: Math.min(
+                                MAX_CONCURRENT_LOCAL_WORKSTREAMS,
+                                Math.max(
+                                  MIN_CONCURRENT_LOCAL_WORKSTREAMS,
+                                  Math.round(parsed),
+                                ),
+                              ),
+                            });
+                          }}
+                          className="w-16 h-8 px-2 rounded-md border border-border bg-background text-xs text-foreground text-right tabular-nums focus:outline-none focus:ring-1 focus:ring-primary"
+                        />
+                      </div>
+                    </div>
+
+                    <div
+                      data-setting-id="setting-resource-guard-max-ram-percent"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <label
+                          htmlFor="setting-resource-guard-max-ram-percent"
+                          className="block text-sm font-medium text-foreground"
+                        >
+                          RAM pressure threshold (%)
+                        </label>
+                        <p className="text-xs text-muted-foreground">
+                          Queue new local workstreams when host RAM usage reaches this percentage (0 = disabled; first local workstream always starts).
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={5}
+                          aria-label="RAM pressure threshold slider"
+                          value={settings.resourceGuardMaxRamPercent}
+                          onChange={(e) =>
+                            onUpdateSettings({
+                              resourceGuardMaxRamPercent: Math.min(
+                                100,
+                                Math.max(0, Math.round(Number(e.target.value))),
+                              ),
+                            })
+                          }
+                          className="w-24 accent-primary cursor-pointer"
+                        />
+                        <input
+                          id="setting-resource-guard-max-ram-percent"
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={1}
+                          value={settings.resourceGuardMaxRamPercent}
+                          onChange={(e) => {
+                            const parsed = Number(e.target.value);
+                            if (!Number.isFinite(parsed)) return;
+                            onUpdateSettings({
+                              resourceGuardMaxRamPercent: Math.min(
+                                100,
+                                Math.max(0, Math.round(parsed)),
+                              ),
+                            });
+                          }}
+                          className="w-16 h-8 px-2 rounded-md border border-border bg-background text-xs text-foreground text-right tabular-nums focus:outline-none focus:ring-1 focus:ring-primary"
+                        />
+                        <span className="text-xs text-muted-foreground w-14 tabular-nums">
+                          {settings.resourceGuardMaxRamPercent === 0
+                            ? "Disabled"
+                            : `${settings.resourceGuardMaxRamPercent}%`}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div
+                      data-setting-id="setting-resource-guard-max-cpu-percent"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <label
+                          htmlFor="setting-resource-guard-max-cpu-percent"
+                          className="block text-sm font-medium text-foreground"
+                        >
+                          CPU pressure threshold (%)
+                        </label>
+                        <p className="text-xs text-muted-foreground">
+                          Queue new local workstreams when host CPU usage reaches this percentage (0 = disabled; first local workstream always starts).
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={5}
+                          aria-label="CPU pressure threshold slider"
+                          value={settings.resourceGuardMaxCpuPercent}
+                          onChange={(e) =>
+                            onUpdateSettings({
+                              resourceGuardMaxCpuPercent: Math.min(
+                                100,
+                                Math.max(0, Math.round(Number(e.target.value))),
+                              ),
+                            })
+                          }
+                          className="w-24 accent-primary cursor-pointer"
+                        />
+                        <input
+                          id="setting-resource-guard-max-cpu-percent"
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={1}
+                          value={settings.resourceGuardMaxCpuPercent}
+                          onChange={(e) => {
+                            const parsed = Number(e.target.value);
+                            if (!Number.isFinite(parsed)) return;
+                            onUpdateSettings({
+                              resourceGuardMaxCpuPercent: Math.min(
+                                100,
+                                Math.max(0, Math.round(parsed)),
+                              ),
+                            });
+                          }}
+                          className="w-16 h-8 px-2 rounded-md border border-border bg-background text-xs text-foreground text-right tabular-nums focus:outline-none focus:ring-1 focus:ring-primary"
+                        />
+                        <span className="text-xs text-muted-foreground w-14 tabular-nums">
+                          {settings.resourceGuardMaxCpuPercent === 0
+                            ? "Disabled"
+                            : `${settings.resourceGuardMaxCpuPercent}%`}
+                        </span>
+                      </div>
+                    </div>
                   </div>
                 </div>
 

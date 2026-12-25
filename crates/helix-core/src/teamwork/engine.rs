@@ -1188,6 +1188,9 @@ async fn run_planner_phase(
             .await;
         }
         release_active_run(&acp_manager, &run_id, &run_notify).await;
+        acp_manager
+            .workstream_governor
+            .trigger_drain(sink, db, Arc::clone(&acp_manager));
         return;
     }
 
@@ -1198,6 +1201,9 @@ async fn run_planner_phase(
             .unwrap_or(false);
     if cancelled {
         release_active_run(&acp_manager, &run_id, &run_notify).await;
+        acp_manager
+            .workstream_governor
+            .trigger_drain(sink, db, Arc::clone(&acp_manager));
         return;
     }
 
@@ -2077,6 +2083,11 @@ async fn execute_teamwork_dag_inner(
                 )
                 .await;
             }
+            acp_manager.workstream_governor.trigger_drain(
+                sink.clone(),
+                db.clone(),
+                Arc::clone(&acp_manager),
+            );
             break;
         }
 
@@ -2253,6 +2264,11 @@ Please provide a concise, clear final summary for the user covering what was imp
         )
         .await;
     }
+    acp_manager.workstream_governor.trigger_drain(
+        sink.cloned(),
+        db.clone(),
+        Arc::clone(acp_manager),
+    );
 }
 
 pub async fn cancel_teamwork_run(
@@ -2298,6 +2314,9 @@ pub async fn cancel_teamwork_run(
         .await
         .remove(&run.session_id);
     emit_project_activity_for_session(&db, &acp_manager, sink.as_ref(), &run.session_id).await;
+    acp_manager
+        .workstream_governor
+        .trigger_drain(sink, db, Arc::clone(&acp_manager));
     Ok(run)
 }
 

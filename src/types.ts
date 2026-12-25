@@ -47,6 +47,11 @@ export interface ProjectActivitySessionRef {
   teamworkTaskKey?: string | null;
   teamworkRole?: string | null;
   teamworkTaskStatus?: string | null;
+  isQueued?: boolean;
+  queueItemId?: string | null;
+  queuePosition?: number | null;
+  queueReason?: WorkstreamQueueReason | string | null;
+  queueReasonDetail?: string | null;
 }
 
 export interface ProjectActivityTaskRef {
@@ -85,6 +90,7 @@ export interface ProjectActivitySummary {
   runningSessionsCount: number;
   runningTasksCount: number;
   queuedTasksCount: number;
+  queuedWorkstreamsCount?: number;
   needsReviewTasksCount: number;
   pendingPermissionsCount: number;
   pendingQuestionsCount?: number;
@@ -410,6 +416,61 @@ export type CaptainWorkstreamState =
 
 export type CaptainWorkstreamStatus = "ready" | "merged" | "failed";
 
+export type WorkstreamQueueReason =
+  | "concurrency_limit"
+  | "ram_pressure"
+  | "cpu_pressure"
+  | "resource_pressure";
+
+export type QueuedWorkstreamKind = "session" | "teamwork";
+
+export interface HostResourceSnapshot {
+  cpuUsagePercent: number;
+  cpuCores: number;
+  ramUsedBytes: number;
+  ramAvailableBytes: number;
+  ramTotalBytes: number;
+  ramUsedGb: number;
+  ramAvailableGb: number;
+  ramTotalGb: number;
+  ramUsedPercent: number;
+  activeLocalWorkstreams: number;
+  queuedLocalWorkstreams: number;
+  maxConcurrentLocalWorkstreams: number;
+  resourceGuardMaxRamPercent: number;
+  resourceGuardMaxCpuPercent: number;
+  ramPressure: boolean;
+  cpuPressure: boolean;
+  sampledAt: string;
+}
+
+export interface QueuedWorkstreamSummary {
+  id: string;
+  sessionId: string;
+  title: string;
+  projectId?: string | null;
+  projectName?: string | null;
+  parentSessionId?: string | null;
+  kind: QueuedWorkstreamKind;
+  status: "queued" | string;
+  reason: WorkstreamQueueReason | string;
+  reasonDetail: string;
+  position: number;
+  enqueuedAt: string;
+}
+
+export interface QueuedWorkstreamActionResult {
+  queueItemId: string;
+  sessionId: string;
+  action: "force_started" | "cancelled" | string;
+  ok: boolean;
+}
+
+export interface WorkstreamQueueUpdatedEvent {
+  queued: QueuedWorkstreamSummary[];
+  snapshot: HostResourceSnapshot;
+}
+
 export interface CaptainWorkstreamSummary {
   sessionId: string;
   title: string;
@@ -424,6 +485,13 @@ export interface CaptainWorkstreamSummary {
   state?: CaptainWorkstreamState;
   workstreamStatus?: string | null;
   dismissedAt?: string | null;
+  isQueued?: boolean;
+  queueItemId?: string | null;
+  queuePosition?: number | null;
+  queueReason?: WorkstreamQueueReason | string | null;
+  queueReasonDetail?: string | null;
+  queuedAt?: string | null;
+  isTeamwork?: boolean;
   lastMessagePreview: string | null;
   createdAt: string;
   updatedAt: string;

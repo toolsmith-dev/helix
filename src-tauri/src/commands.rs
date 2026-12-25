@@ -700,6 +700,55 @@ pub async fn set_captain_workstream_status(
 }
 
 #[tauri::command]
+pub async fn get_host_resource_snapshot(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<helix_core::host_resources::HostResourceSnapshot, String> {
+    Ok(service::get_host_resource_snapshot(&db, &acp_manager).await)
+}
+
+#[tauri::command]
+pub async fn list_queued_workstreams(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<Vec<helix_core::workstream_governor::QueuedWorkstreamSummary>, String> {
+    Ok(service::list_queued_workstreams(&acp_manager))
+}
+
+#[tauri::command]
+pub async fn force_start_queued_workstream(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<helix_core::workstream_governor::QueuedWorkstreamActionResult, String> {
+    let sink = sink_for(&app);
+    service::force_start_queued_workstream(
+        Some(sink),
+        db.inner().clone(),
+        Arc::clone(acp_manager.inner()),
+        session_id,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn cancel_queued_workstream(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<helix_core::workstream_governor::QueuedWorkstreamActionResult, String> {
+    let sink = sink_for(&app);
+    service::cancel_queued_workstream(
+        Some(sink),
+        db.inner().clone(),
+        Arc::clone(acp_manager.inner()),
+        session_id,
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn rollover_captain_session(
     app: AppHandle,
     db: State<'_, Db>,
@@ -1898,10 +1947,17 @@ pub async fn get_ui_settings(
 pub async fn update_ui_settings(
     app: AppHandle,
     db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
     settings: helix_core::ui_preferences::UiSettings,
 ) -> Result<helix_core::ui_preferences::UiSettings, String> {
     let sink = sink_for(&app);
-    service::update_ui_settings(&db, settings, Some(&sink)).await
+    let updated = service::update_ui_settings(&db, settings, Some(&sink)).await?;
+    acp_manager.workstream_governor.trigger_drain(
+        Some(sink),
+        db.inner().clone(),
+        Arc::clone(acp_manager.inner()),
+    );
+    Ok(updated)
 }
 
 #[tauri::command]

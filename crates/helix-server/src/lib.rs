@@ -2481,6 +2481,40 @@ async fn dispatch_command_core(
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "get_host_resource_snapshot" => {
+            let res = service::get_host_resource_snapshot(db, acp).await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_queued_workstreams" => {
+            let res = service::list_queued_workstreams(acp);
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "force_start_queued_workstream" => {
+            let key = opt_str_arg(args, "sessionId")
+                .or_else(|| opt_str_arg(args, "id"))
+                .ok_or_else(|| "Missing required 'sessionId' or 'id'".to_string())?;
+            let res = service::force_start_queued_workstream(
+                sink,
+                db.clone(),
+                Arc::clone(acp),
+                key,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "cancel_queued_workstream" => {
+            let key = opt_str_arg(args, "sessionId")
+                .or_else(|| opt_str_arg(args, "id"))
+                .ok_or_else(|| "Missing required 'sessionId' or 'id'".to_string())?;
+            let res = service::cancel_queued_workstream(
+                sink,
+                db.clone(),
+                Arc::clone(acp),
+                key,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "rollover_captain_session" => {
             let res = helix_core::captain::rollover_captain_session(
                 db,
@@ -3812,6 +3846,8 @@ async fn dispatch_command_extended(
                 Some(&state.event_sink),
             )
             .await?;
+            acp.workstream_governor
+                .trigger_drain(sink, db.clone(), Arc::clone(acp));
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "get_ui_appearance" => {

@@ -7,12 +7,14 @@ import {
   ChevronDown,
   ChevronRight,
   CircleDot,
+  Clock,
   FolderGit2,
   GitBranch,
   GitFork,
   GitMerge,
   HelpCircle,
   Loader2,
+  Play,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
@@ -34,6 +36,7 @@ interface CaptainWorkstreamsDrawerProps {
   onDismissWorkstream?: (sessionId: string) => void;
   onRestoreWorkstream?: (sessionId: string) => void;
   onClearCompleted?: () => void;
+  onForceStartWorkstream?: (sessionId: string) => void;
   onRefresh?: () => void;
   onClose?: () => void;
 }
@@ -64,6 +67,15 @@ function getWorkstreamStatusMeta(ws: CaptainWorkstreamSummary): {
   Icon: typeof Loader2;
   spin?: boolean;
 } {
+  if (ws.isQueued && !ws.hasPendingPermission && !ws.hasPendingQuestion) {
+    return {
+      state: "idle",
+      label: "Queued · waiting for resources",
+      className:
+        "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
+      Icon: Clock,
+    };
+  }
   const state = resolveWorkstreamState(ws);
   switch (state) {
     case "running":
@@ -128,6 +140,7 @@ export default function CaptainWorkstreamsDrawer({
   onDismissWorkstream,
   onRestoreWorkstream,
   onClearCompleted,
+  onForceStartWorkstream,
   onRefresh,
   onClose,
 }: CaptainWorkstreamsDrawerProps) {
@@ -137,6 +150,7 @@ export default function CaptainWorkstreamsDrawer({
   const dismissedWorkstreams = workstreams.filter((w) =>
     Boolean(w.dismissedAt),
   );
+  const queuedCount = activeWorkstreams.filter((w) => w.isQueued).length;
 
   const stateCounts: Record<CaptainWorkstreamState, number> = {
     needs_you: 0,
@@ -147,6 +161,9 @@ export default function CaptainWorkstreamsDrawer({
     idle: 0,
   };
   for (const ws of activeWorkstreams) {
+    if (ws.isQueued && !ws.hasPendingPermission && !ws.hasPendingQuestion) {
+      continue;
+    }
     stateCounts[resolveWorkstreamState(ws)] += 1;
   }
 
@@ -203,9 +220,9 @@ export default function CaptainWorkstreamsDrawer({
   const renderCard = (ws: CaptainWorkstreamSummary, isDismissed: boolean) => {
     const status = getWorkstreamStatusMeta(ws);
     const StatusIcon = status.Icon;
-    const isRunning = status.state === "running" || ws.isRunning;
+    const isRunning = !ws.isQueued && (status.state === "running" || ws.isRunning);
     const alwaysShowDismiss =
-      status.state === "ready" || status.state === "merged";
+      !ws.isQueued && (status.state === "ready" || status.state === "merged");
     const previewText = ws.lastMessagePreview
       ? stripMarkdown(ws.lastMessagePreview)
       : "";
@@ -214,7 +231,7 @@ export default function CaptainWorkstreamsDrawer({
       <div
         key={ws.sessionId}
         data-testid={`captain-workstream-${ws.sessionId}`}
-        data-workstream-state={status.state}
+        data-workstream-state={ws.isQueued ? "queued" : status.state}
         data-dismissed={isDismissed ? "true" : undefined}
         className={cn(
           "group rounded-lg border border-border/80 bg-background/80 p-2.5 space-y-1.5 hover:border-primary/40 transition-colors",
@@ -240,6 +257,11 @@ export default function CaptainWorkstreamsDrawer({
                   "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-medium",
                   status.className,
                 )}
+                title={
+                  ws.isQueued && ws.queueReasonDetail
+                    ? ws.queueReasonDetail
+                    : undefined
+                }
               >
                 <StatusIcon
                   className={cn(
@@ -249,6 +271,11 @@ export default function CaptainWorkstreamsDrawer({
                 />
                 {status.label}
               </span>
+              {ws.isQueued && typeof ws.queuePosition === "number" && (
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-muted/70 text-[10px] font-mono text-muted-foreground tabular-nums">
+                  #{ws.queuePosition}
+                </span>
+              )}
               {ws.projectName && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-muted/70 text-[10px] text-muted-foreground max-w-[130px] truncate">
                   <FolderGit2 className="h-2.5 w-2.5 shrink-0" />
@@ -268,7 +295,39 @@ export default function CaptainWorkstreamsDrawer({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            {!isDismissed && isRunning && onCancelWorkstream && (
+            {!isDismissed && ws.isQueued && onForceStartWorkstream && (
+              <button
+                type="button"
+                data-testid={`captain-workstream-force-start-${ws.sessionId}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onForceStartWorkstream(ws.sessionId);
+                }}
+                aria-label={`Force start workstream ${ws.title}`}
+                title="Start immediately, bypassing the local resource queue"
+                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md border border-primary/35 bg-primary/10 hover:bg-primary/20 text-primary text-[11px] font-medium transition-colors cursor-pointer"
+              >
+                <Play className="h-2.5 w-2.5 fill-current" />
+                <span>Force Start</span>
+              </button>
+            )}
+            {!isDismissed && ws.isQueued && onCancelWorkstream && (
+              <button
+                type="button"
+                data-testid={`captain-workstream-cancel-${ws.sessionId}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCancelWorkstream(ws.sessionId);
+                }}
+                aria-label={`Cancel queued workstream ${ws.title}`}
+                title="Cancel queued workstream"
+                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md border border-destructive/30 bg-destructive/10 hover:bg-destructive/20 text-destructive text-[11px] font-medium transition-colors cursor-pointer"
+              >
+                <X className="h-2.5 w-2.5" />
+                <span>Cancel</span>
+              </button>
+            )}
+            {!isDismissed && !ws.isQueued && isRunning && onCancelWorkstream && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -283,7 +342,7 @@ export default function CaptainWorkstreamsDrawer({
                 <span>Stop</span>
               </button>
             )}
-            {!isDismissed && !isRunning && onDismissWorkstream && (
+            {!isDismissed && !ws.isQueued && !isRunning && onDismissWorkstream && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -335,6 +394,16 @@ export default function CaptainWorkstreamsDrawer({
           </div>
         </div>
 
+        {ws.isQueued && ws.queueReasonDetail && (
+          <p
+            data-testid={`captain-workstream-queue-reason-${ws.sessionId}`}
+            className="text-[11px] text-amber-700 dark:text-amber-300/90 truncate"
+            title={ws.queueReasonDetail}
+          >
+            {ws.queueReasonDetail}
+          </p>
+        )}
+
         {previewText ? (
           <p className="text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
             {previewText}
@@ -377,6 +446,14 @@ export default function CaptainWorkstreamsDrawer({
                   <span className={seg.className}>{seg.text}</span>
                 </Fragment>
               ))}
+            </span>
+          )}
+          {queuedCount > 0 && (
+            <span
+              data-testid="captain-workstreams-queued-count"
+              className="text-[11px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium tabular-nums"
+            >
+              {queuedCount} queued
             </span>
           )}
         </div>

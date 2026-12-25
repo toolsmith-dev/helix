@@ -38,6 +38,9 @@ const nowIso = new Date().toISOString();
 let uiSettings = {
   uiMode: "advanced",
   onboardingCompleted: false,
+  maxConcurrentLocalWorkstreams: 3,
+  resourceGuardMaxRamPercent: 85,
+  resourceGuardMaxCpuPercent: 90,
 };
 
 const projects = [
@@ -241,6 +244,20 @@ let sessions = [
     created_at: nowIso,
     updated_at: nowIso,
   },
+  {
+    id: "ws-7",
+    project_id: "proj-1",
+    title: "Benchmark memory profiler",
+    agent_connection_id: "agent-claude",
+    acp_session_id: null,
+    session_kind: "chat",
+    parent_session_id: "cap-ws-active",
+    worktree_branch: "perf/mem-profiler",
+    workstream_status: null,
+    workstream_dismissed_at: null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  },
 ];
 
 const messagesBySession = {
@@ -439,6 +456,28 @@ const workstreamsByCaptain = {
       dismissedAt: nowIso,
       lastMessagePreview:
         "Polished 3-step onboarding wizard copy and screenshots.",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      sessionId: "ws-4",
+      title: "Benchmark memory profiler",
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      agentConnectionId: "agent-claude",
+      worktreePath: "C:\\dev\\helix-acp\\.worktrees\\mem-profiler",
+      worktreeBranch: "perf/mem-profiler",
+      isRunning: false,
+      isQueued: true,
+      queueItemId: "queue-ws-4",
+      queuePosition: 1,
+      queueReason: "ram_pressure",
+      queueReasonDetail: "Host RAM at 88% (limit 85%) — queued until resources drop",
+      queuedAt: nowIso,
+      hasPendingPermission: false,
+      hasPendingQuestion: false,
+      lastMessagePreview:
+        "Queued to run memory benchmarks across crates/helix-core once host RAM drops below 85%.",
       createdAt: nowIso,
       updatedAt: nowIso,
     },
@@ -812,6 +851,78 @@ function handleRpc(cmd, args) {
       return buildActionNeededItems();
     case "get_project_activity_rollup":
       return buildProjectActivityRollup();
+    case "get_host_resource_snapshot": {
+      const queuedList = (workstreamsByCaptain["cap-ws-active"] ?? []).filter(
+        (w) => w.isQueued,
+      );
+      return {
+        cpuUsagePercent: 42.5,
+        cpuCores: 16,
+        ramUsedBytes: 28 * 1024 ** 3,
+        ramAvailableBytes: 4 * 1024 ** 3,
+        ramTotalBytes: 32 * 1024 ** 3,
+        ramUsedGb: 28.0,
+        ramAvailableGb: 4.0,
+        ramTotalGb: 32.0,
+        ramUsedPercent: 87.5,
+        activeLocalWorkstreams: 1,
+        queuedLocalWorkstreams: queuedList.length,
+        maxConcurrentLocalWorkstreams:
+          uiSettings.maxConcurrentLocalWorkstreams ?? 3,
+        resourceGuardMaxRamPercent: uiSettings.resourceGuardMaxRamPercent ?? 85,
+        resourceGuardMaxCpuPercent: uiSettings.resourceGuardMaxCpuPercent ?? 90,
+        ramPressure: true,
+        cpuPressure: false,
+        sampledAt: new Date().toISOString(),
+      };
+    }
+    case "list_queued_workstreams":
+      return (workstreamsByCaptain["cap-ws-active"] ?? [])
+        .filter((w) => w.isQueued)
+        .map((w, idx) => ({
+          id: w.queueItemId ?? `queue-${w.sessionId}`,
+          sessionId: w.sessionId,
+          title: w.title,
+          projectId: w.projectId,
+          projectName: w.projectName,
+          parentSessionId: "cap-ws-active",
+          kind: "session",
+          status: "queued",
+          reason: w.queueReason ?? "ram_pressure",
+          reasonDetail: w.queueReasonDetail ?? "Waiting for resources",
+          position: idx + 1,
+          enqueuedAt: w.queuedAt ?? nowIso,
+        }));
+    case "force_start_queued_workstream": {
+      const target = (workstreamsByCaptain["cap-ws-active"] ?? []).find(
+        (w) => w.sessionId === args?.sessionId || w.queueItemId === args?.id,
+      );
+      if (target) {
+        target.isQueued = false;
+        target.isRunning = true;
+      }
+      return {
+        queueItemId: target?.queueItemId ?? "queue-ws-7",
+        sessionId: target?.sessionId ?? args?.sessionId ?? "ws-7",
+        action: "force_started",
+        ok: true,
+      };
+    }
+    case "cancel_queued_workstream": {
+      const target = (workstreamsByCaptain["cap-ws-active"] ?? []).find(
+        (w) => w.sessionId === args?.sessionId || w.queueItemId === args?.id,
+      );
+      if (target) {
+        target.isQueued = false;
+        target.isRunning = false;
+      }
+      return {
+        queueItemId: target?.queueItemId ?? "queue-ws-7",
+        sessionId: target?.sessionId ?? args?.sessionId ?? "ws-7",
+        action: "cancelled",
+        ok: true,
+      };
+    }
     case "get_global_task_queue_state":
       return { globalPaused: false };
     case "list_all_queued_tasks":

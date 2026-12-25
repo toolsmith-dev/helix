@@ -128,6 +128,16 @@ pub struct ActiveSessionBrief {
     pub teamwork_role: Option<String>,
     #[serde(default)]
     pub teamwork_task_status: Option<String>,
+    #[serde(default)]
+    pub is_queued: bool,
+    #[serde(default)]
+    pub queue_item_id: Option<String>,
+    #[serde(default)]
+    pub queue_position: Option<usize>,
+    #[serde(default)]
+    pub queue_reason: Option<String>,
+    #[serde(default)]
+    pub queue_reason_detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -172,6 +182,8 @@ pub struct ProjectActivitySummary {
     pub sort_order: i64,
     pub accent_color: Option<String>,
     pub running_sessions_count: usize,
+    #[serde(default)]
+    pub queued_workstreams_count: usize,
     pub running_tasks_count: usize,
     pub queued_tasks_count: usize,
     pub needs_review_tasks_count: usize,
@@ -1675,15 +1687,62 @@ async fn compute_rollup_for_projects(
                         teamwork_task_key: worker_info.map(|w| w.task_key.clone()),
                         teamwork_role: worker_info.map(|w| w.assigned_role.clone()),
                         teamwork_task_status: worker_info.map(|w| w.task_status.clone()),
+                        is_queued: false,
+                        queue_item_id: None,
+                        queue_position: None,
+                        queue_reason: None,
+                        queue_reason_detail: None,
                     });
             }
         }
     }
+
+    // Include queued local workstreams per project so Mission Control surfaces them cleanly.
+    for queued in acp_manager.workstream_governor.list_queued() {
+        let resolved_pid = queued.project_id.clone().or_else(|| {
+            queued
+                .parent_session_id
+                .as_deref()
+                .and_then(|psid| session_meta.get(psid))
+                .and_then(|(ppid, _, _)| ppid.clone())
+        });
+        if let Some(pid) = resolved_pid {
+            let entry_list = active_sessions_by_proj.entry(pid).or_default();
+            if !entry_list.iter().any(|s| s.session_id == queued.session_id) {
+                entry_list.push(ActiveSessionBrief {
+                    session_id: queued.session_id,
+                    title: queued.title,
+                    is_teamwork: queued.kind
+                        == crate::workstream_governor::QueuedWorkstreamKind::Teamwork,
+                    has_pending_permission: false,
+                    parent_session_id: queued.parent_session_id,
+                    teamwork_run_id: None,
+                    teamwork_run_status: if queued.kind
+                        == crate::workstream_governor::QueuedWorkstreamKind::Teamwork
+                    {
+                        Some("queued".to_string())
+                    } else {
+                        None
+                    },
+                    teamwork_task_key: None,
+                    teamwork_role: None,
+                    teamwork_task_status: None,
+                    is_queued: true,
+                    queue_item_id: Some(queued.id),
+                    queue_position: Some(queued.position),
+                    queue_reason: Some(queued.reason.as_str().to_string()),
+                    queue_reason_detail: Some(queued.reason_detail),
+                });
+            }
+        }
+    }
+
     for list in active_sessions_by_proj.values_mut() {
         list.sort_by(|a, b| {
-            a.parent_session_id
-                .is_some()
-                .cmp(&b.parent_session_id.is_some())
+            a.is_queued
+                .cmp(&b.is_queued)
+                .then_with(|| a.queue_position.cmp(&b.queue_position))
+                .then_with(|| a.parent_session_id.is_some().cmp(&b.parent_session_id.is_some()))
                 .then_with(|| a.teamwork_task_key.cmp(&b.teamwork_task_key))
                 .then_with(|| a.title.cmp(&b.title))
                 .then_with(|| a.session_id.cmp(&b.session_id))
@@ -1792,7 +1851,8 @@ async fn compute_rollup_for_projects(
         };
         let ready_workstreams_count = ready_workstreams.len();
 
-        let running_sessions_count = active_sessions.len();
+        let running_sessions_count = active_sessions.iter().filter(|s| !s.is_queued).count();
+        let queued_workstreams_count = active_sessions.iter().filter(|s| s.is_queued).count();
         let running_tasks_count = running_tasks.len();
         let queued_tasks_count = if is_archived {
             0
@@ -1846,6 +1906,7 @@ async fn compute_rollup_for_projects(
             sort_order: proj.sort_order,
             accent_color: proj.accent_color,
             running_sessions_count,
+            queued_workstreams_count,
             running_tasks_count,
             queued_tasks_count,
             needs_review_tasks_count,

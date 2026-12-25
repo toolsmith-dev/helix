@@ -213,6 +213,7 @@ pub struct AcpSessionManager {
     pub pending_messages: Arc<crate::pending_messages::PendingMessageStore>,
     pub connector_manager: Arc<crate::connectors::ConnectorManager>,
     pub captain_manager: Arc<crate::captain::CaptainManager>,
+    pub workstream_governor: Arc<crate::workstream_governor::LocalWorkstreamGovernor>,
 }
 
 impl Default for AcpSessionManager {
@@ -273,6 +274,7 @@ impl Default for AcpSessionManager {
             pending_messages: Arc::new(crate::pending_messages::PendingMessageStore::default()),
             connector_manager: Arc::new(crate::connectors::ConnectorManager::default()),
             captain_manager: Arc::new(crate::captain::CaptainManager::default()),
+            workstream_governor: Arc::new(crate::workstream_governor::LocalWorkstreamGovernor::default()),
         }
     }
 }
@@ -2523,6 +2525,43 @@ pub async fn set_captain_workstream_status(
         status.as_deref(),
     )
     .await
+}
+
+pub async fn get_host_resource_snapshot(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+) -> crate::host_resources::HostResourceSnapshot {
+    crate::host_resources::get_host_resource_snapshot(db, Some(acp_manager)).await
+}
+
+pub fn list_queued_workstreams(
+    acp_manager: &AcpSessionManager,
+) -> Vec<crate::workstream_governor::QueuedWorkstreamSummary> {
+    acp_manager.workstream_governor.list_queued()
+}
+
+pub async fn force_start_queued_workstream(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    session_id: String,
+) -> Result<crate::workstream_governor::QueuedWorkstreamActionResult, String> {
+    acp_manager
+        .workstream_governor
+        .force_start(sink, db, Arc::clone(&acp_manager), &session_id)
+        .await
+}
+
+pub async fn cancel_queued_workstream(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    session_id: String,
+) -> Result<crate::workstream_governor::QueuedWorkstreamActionResult, String> {
+    acp_manager
+        .workstream_governor
+        .cancel(sink, db, Arc::clone(&acp_manager), &session_id)
+        .await
 }
 
 pub async fn delete_message(
@@ -5274,6 +5313,14 @@ pub async fn cancel_prompt_for_session(
     acp_manager: &AcpSessionManager,
     session_id: String,
 ) -> Result<(), String> {
+    if acp_manager
+        .workstream_governor
+        .cancel_if_queued(sink.clone(), db, acp_manager, &session_id)
+        .await
+    {
+        return Ok(());
+    }
+
     if !acp_manager.pending_messages.has_priority(&session_id) {
         let (changed, state) = acp_manager.pending_messages.set_paused(&session_id, true);
         if changed {
@@ -7001,12 +7048,16 @@ pub async fn send_prompt(
     .await;
 
     handle_post_turn_pending_queue(
-        sink,
+        sink.clone(),
         db.clone(),
         Arc::clone(acp_manager),
         session_id,
         &outcome,
     );
+
+    acp_manager
+        .workstream_governor
+        .trigger_drain(sink, db.clone(), Arc::clone(acp_manager));
 
     outcome.map(|_| ())
 }

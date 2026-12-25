@@ -67,6 +67,9 @@ fn ui_settings_defaults_partial_serde_and_sanitization() {
     assert_eq!(json["desktopNotificationsEnabled"], false);
     assert_eq!(json["uiMode"], "advanced");
     assert_eq!(json["onboardingCompleted"], false);
+    assert_eq!(json["maxConcurrentLocalWorkstreams"], 3);
+    assert_eq!(json["resourceGuardMaxRamPercent"], 85);
+    assert_eq!(json["resourceGuardMaxCpuPercent"], 90);
 
     // Partial JSON fills omitted fields from Default
     let partial: UiSettings =
@@ -106,6 +109,29 @@ fn ui_settings_defaults_partial_serde_and_sanitization() {
     }
     .sanitized();
     assert_eq!(neg_vol.sound_alert_volume, 0.0);
+
+    // Resource guard settings clamp to valid ranges (1..=12 and 0..=100)
+    let low_guards = UiSettings {
+        max_concurrent_local_workstreams: 0,
+        resource_guard_max_ram_percent: 0,
+        resource_guard_max_cpu_percent: 0,
+        ..Default::default()
+    }
+    .sanitized();
+    assert_eq!(low_guards.max_concurrent_local_workstreams, 1);
+    assert_eq!(low_guards.resource_guard_max_ram_percent, 0);
+    assert_eq!(low_guards.resource_guard_max_cpu_percent, 0);
+
+    let high_guards = UiSettings {
+        max_concurrent_local_workstreams: 99,
+        resource_guard_max_ram_percent: 150,
+        resource_guard_max_cpu_percent: 250,
+        ..Default::default()
+    }
+    .sanitized();
+    assert_eq!(high_guards.max_concurrent_local_workstreams, 12);
+    assert_eq!(high_guards.resource_guard_max_ram_percent, 100);
+    assert_eq!(high_guards.resource_guard_max_cpu_percent, 100);
 }
 
 #[test]
@@ -445,4 +471,64 @@ async fn ui_settings_persists_sidebar_visibility_and_workspace_shortcuts() {
         events[0].1["settings"]["workspaceShortcuts"]["pullRequests"],
         ""
     );
+}
+
+#[tokio::test]
+async fn ui_settings_persists_and_clamps_resource_guard_settings() {
+    let db = init_memory_db().await.expect("init memory db");
+    let recorder = Arc::new(RecordingEventSink::new());
+    let sink: Arc<dyn EventSink> = recorder.clone();
+
+    // Legacy partial JSON without resource guard fields falls back to defaults (3, 85, 90)
+    service::set_app_setting(
+        &db,
+        UI_SETTINGS_APP_SETTING_KEY,
+        r#"{"compactMessages":true,"uiMode":"simple"}"#,
+    )
+    .await
+    .expect("seed legacy json");
+    let loaded_legacy = service::get_ui_settings(&db).await;
+    assert_eq!(loaded_legacy.max_concurrent_local_workstreams, 3);
+    assert_eq!(loaded_legacy.resource_guard_max_ram_percent, 85);
+    assert_eq!(loaded_legacy.resource_guard_max_cpu_percent, 90);
+    assert!(loaded_legacy.compact_messages);
+
+    // Persisting valid custom values round-trips via DB and emits camelCase event fields
+    let custom = UiSettings {
+        max_concurrent_local_workstreams: 6,
+        resource_guard_max_ram_percent: 75,
+        resource_guard_max_cpu_percent: 0,
+        ..Default::default()
+    };
+    let saved = service::update_ui_settings(&db, custom.clone(), Some(&sink))
+        .await
+        .expect("save custom resource guards");
+    assert_eq!(saved.max_concurrent_local_workstreams, 6);
+    assert_eq!(saved.resource_guard_max_ram_percent, 75);
+    assert_eq!(saved.resource_guard_max_cpu_percent, 0);
+    assert_eq!(service::get_ui_settings(&db).await, custom);
+
+    let events = recorder.take();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1["settings"]["maxConcurrentLocalWorkstreams"], 6);
+    assert_eq!(events[0].1["settings"]["resourceGuardMaxRamPercent"], 75);
+    assert_eq!(events[0].1["settings"]["resourceGuardMaxCpuPercent"], 0);
+
+    // Persisting out-of-range values clamps before writing to SQLite
+    let out_of_range = UiSettings {
+        max_concurrent_local_workstreams: 0,
+        resource_guard_max_ram_percent: 140,
+        resource_guard_max_cpu_percent: 999,
+        ..Default::default()
+    };
+    let clamped = service::update_ui_settings(&db, out_of_range, None)
+        .await
+        .expect("save clamped resource guards");
+    assert_eq!(clamped.max_concurrent_local_workstreams, 1);
+    assert_eq!(clamped.resource_guard_max_ram_percent, 100);
+    assert_eq!(clamped.resource_guard_max_cpu_percent, 100);
+    let persisted = service::get_ui_settings(&db).await;
+    assert_eq!(persisted.max_concurrent_local_workstreams, 1);
+    assert_eq!(persisted.resource_guard_max_ram_percent, 100);
+    assert_eq!(persisted.resource_guard_max_cpu_percent, 100);
 }

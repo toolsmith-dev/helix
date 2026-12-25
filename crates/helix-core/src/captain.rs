@@ -151,6 +151,20 @@ pub struct CaptainWorkstreamSummary {
     pub state: CaptainWorkstreamState,
     pub workstream_status: Option<String>,
     pub dismissed_at: Option<String>,
+    #[serde(default)]
+    pub is_queued: bool,
+    #[serde(default)]
+    pub queue_item_id: Option<String>,
+    #[serde(default)]
+    pub queue_position: Option<usize>,
+    #[serde(default)]
+    pub queue_reason: Option<String>,
+    #[serde(default)]
+    pub queue_reason_detail: Option<String>,
+    #[serde(default)]
+    pub queued_at: Option<String>,
+    #[serde(default)]
+    pub is_teamwork: bool,
     pub last_message_preview: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -1102,6 +1116,8 @@ pub async fn count_active_captain_children(
         .lock()
         .map(|g| g.keys().cloned().collect::<std::collections::HashSet<_>>())
         .unwrap_or_default();
+    let in_flight = acp_manager.workstream_governor.in_flight_session_ids();
+    let queued = acp_manager.workstream_governor.queued_by_session();
 
     let active_teamwork_sessions: HashSet<String> = sqlx::query_scalar::<_, String>(
         "SELECT DISTINCT session_id FROM teamwork_runs
@@ -1115,7 +1131,12 @@ pub async fn count_active_captain_children(
 
     child_ids
         .into_iter()
-        .filter(|id| active_turns.contains(id) || active_teamwork_sessions.contains(id))
+        .filter(|id| {
+            active_turns.contains(id)
+                || active_teamwork_sessions.contains(id)
+                || in_flight.contains(id)
+                || queued.contains_key(id)
+        })
         .count()
 }
 
@@ -1151,6 +1172,7 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
   - Pass `useWorktree: true` (and a clear `branchName` when helpful) whenever spawning coding workstreams in a git repository so parallel workers never collide.\n\
   - Give each child session a crisp, descriptive `title` and a self-contained `prompt` with exact requirements, file paths, and verification criteria.\n\
   - Pass `workerNodeId` (or `workerNodeName`) to `app_create_session` when a single child session should run on a specific remote worker node (listed under `Remote workers:` in `<workspace_state>`).\n\
+  - **Host resources & local concurrency queue**: Check the `Host resources:` line in `<workspace_state>` before fanning out parallel local workstreams. When active local workstreams reach the configured cap or local RAM/CPU exceeds configured pressure guards, newly spawned local workstreams or Teamwork runs are held in a `queued` state and drained FIFO automatically as capacity frees up (users can also force-start or cancel queued items). If local resources are tight and idle remote workers are listed under `Remote workers:`, prefer offloading new workstreams or Teamwork roles to a remote worker via `workerNodeId` / `targetNodeId`.\n\
   - **Teamwork orchestration**: When the user asks to use Teamwork, or when a goal benefits from a staged multi-role DAG (e.g. implement -> test on a Linux remote worker -> review), call `app_start_teamwork(goal, projectId/projectName?, autoTeam?: true, autoRunPlan?: true, roles?, workerNodeId?)`. In Auto Team mode, the Teamwork Planner automatically sees all available remote worker nodes and can assign specific roles or tasks to a remote worker via `targetNodeId` (or you can pass explicit `roles` with `targetNodeId` yourself).\n\
   - **Inspect & manage Teamwork runs**: Call `app_get_teamwork_status(runId | sessionId, includeWorkerMessages?)` to inspect the main orchestrator status, roles + remote worker assignments, topological DAG stages, per-task progress/summaries, board notes, and worker messages. Call `app_manage_teamwork(runId | sessionId, action, ...)` to `approve_plan`, `retry_task` (with optional `feedback` or `targetNodeId` reassignment), `skip_task`, `post_note`, `update_config`, `cancel`, or `steer_orchestrator`.\n\
   - **Full workspace management**: You also have direct tools for **Inbox & triage** (`app_get_inbox`, `app_manage_inbox`), **Automations / scheduled jobs** (`app_list_automations`, `app_manage_automation`), **Git & worktrees** (`app_get_session_git`, `app_manage_session_git`), **Task queues** (`app_enqueue_task`, `app_list_tasks`, `app_cancel_task`, `app_manage_task_queue`), **Session search/org/handoff** (`app_search_sessions`, `app_manage_session`), **Usage & quotas** (`app_get_usage_and_quotas`), **Team presets** (`app_list_team_presets`, `app_manage_team_preset`), and **Remote project sync** (`app_sync_project_worker`).\n\
@@ -1435,11 +1457,24 @@ pub(crate) async fn derive_workstreams_for_sessions(
     let project_names: HashMap<String, String> =
         projects.into_iter().map(|p| (p.id, p.name)).collect();
 
-    let active_ids: HashSet<String> = acp_manager
+    let mut active_ids: HashSet<String> = acp_manager
         .active_turns
         .lock()
         .map(|g| g.keys().cloned().collect())
         .unwrap_or_default();
+    active_ids.extend(acp_manager.workstream_governor.in_flight_session_ids());
+
+    let active_teamwork_sessions: HashSet<String> = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT session_id FROM teamwork_runs WHERE status IN ('planning', 'running')",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .collect();
+    active_ids.extend(active_teamwork_sessions.iter().cloned());
+
+    let queued_by_session = acp_manager.workstream_governor.queued_by_session();
 
     let pending_perm_sessions: HashSet<String> = {
         let perms = acp_manager.pending_permissions.lock().await;
@@ -1563,6 +1598,8 @@ pub(crate) async fn derive_workstreams_for_sessions(
             .and_then(|pid| project_names.get(pid))
             .cloned();
         let last_message_preview = fetch_latest_visible_assistant_preview(db, &child.id).await;
+        let queued_info = queued_by_session.get(&child.id);
+        let is_queued = queued_info.is_some();
 
         let active_runs = active_tw_run_ids_by_session.get(&child.id);
         let has_active_teamwork = active_runs.is_some_and(|v| !v.is_empty());
@@ -1584,7 +1621,12 @@ pub(crate) async fn derive_workstreams_for_sessions(
             }
         }
 
-        let is_running = active_ids.contains(&child.id) || has_active_teamwork;
+        let is_running = !is_queued && (active_ids.contains(&child.id) || has_active_teamwork);
+        let is_teamwork = has_active_teamwork
+            || active_teamwork_sessions.contains(&child.id)
+            || queued_info.is_some_and(|q| {
+                q.kind == crate::workstream_governor::QueuedWorkstreamKind::Teamwork
+            });
 
         let latest_tw = latest_tw_run_by_session.get(&child.id);
         let latest_tw_failed_or_blocked = latest_tw.is_some_and(|(rid, status)| {
@@ -1628,6 +1670,13 @@ pub(crate) async fn derive_workstreams_for_sessions(
             state,
             workstream_status: child.workstream_status,
             dismissed_at: child.workstream_dismissed_at.map(|dt| dt.to_rfc3339()),
+            is_queued,
+            queue_item_id: queued_info.map(|q| q.id.clone()),
+            queue_position: queued_info.map(|q| q.position),
+            queue_reason: queued_info.map(|q| q.reason.as_str().to_string()),
+            queue_reason_detail: queued_info.map(|q| q.reason_detail.clone()),
+            queued_at: queued_info.map(|q| q.enqueued_at.clone()),
+            is_teamwork,
             session_id: child.id,
             title: child.title,
             project_id: child.project_id,
@@ -2382,20 +2431,28 @@ pub async fn build_captain_live_workspace_state(
     .unwrap_or_default();
 
     let active_turns: HashSet<String> = if let Some(mgr) = acp_manager {
-        mgr.active_turns
+        let mut set: HashSet<String> = mgr
+            .active_turns
             .lock()
             .ok()
             .map(|g| g.keys().cloned().collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        set.extend(mgr.workstream_governor.in_flight_session_ids());
+        set
     } else {
         HashSet::new()
     };
+    let queued_by_session: HashMap<String, crate::workstream_governor::QueuedWorkstreamSummary> =
+        acp_manager
+            .map(|mgr| mgr.workstream_governor.queued_by_session())
+            .unwrap_or_default();
 
     let mut pending_attention_lines: Vec<String> = Vec::new();
     let mut workstream_lines: Vec<String> = Vec::new();
 
     for (cid, title, pid, branch) in &children {
         let is_running = active_turns.contains(cid);
+        let queued_info = queued_by_session.get(cid);
         let has_perm = if let Some(mgr) = acp_manager {
             has_pending_session_permission(mgr, cid).await
         } else {
@@ -2406,12 +2463,18 @@ pub async fn build_captain_live_workspace_state(
             "needs_approval"
         } else if has_q {
             "awaiting_answer"
+        } else if queued_info.is_some() {
+            "queued"
         } else if is_running {
             "running"
         } else {
             "idle"
         };
         let mut parts = vec![format!("id={}", cid), format!("status={}", status)];
+        if let Some(q) = queued_info {
+            parts.push(format!("queuePos=#{}", q.position));
+            parts.push(format!("queueReason={}", q.reason_detail));
+        }
         if let Some(pname) = pid.as_deref().and_then(|p| project_names.get(p)) {
             parts.push(format!("project={}", pname));
         }
@@ -2451,15 +2514,12 @@ pub async fn build_captain_live_workspace_state(
 
     let include_projects = session.project_id.is_none() && !projects.is_empty();
     let include_workers = !enabled_worker_nodes.is_empty();
-    if workstream_lines.is_empty()
-        && pending_attention_lines.is_empty()
-        && !include_projects
-        && !include_workers
-    {
-        return String::new();
-    }
+    let host_snapshot =
+        crate::host_resources::get_host_resource_snapshot(db, acp_manager).await;
 
     let mut out = String::from("<workspace_state>\n");
+    out.push_str(&host_snapshot.format_workspace_state_line());
+    out.push('\n');
     if !workstream_lines.is_empty() {
         out.push_str("Workstreams:\n");
         for line in &workstream_lines {

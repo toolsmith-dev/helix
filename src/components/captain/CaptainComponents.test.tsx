@@ -429,6 +429,76 @@ describe("CaptainWorkstreamsDrawer", () => {
       ),
     ).toBeTruthy();
   });
+
+  it("renders queued workstream badge, reason, and triggers Force Start and Cancel actions", () => {
+    const onOpenSession = vi.fn();
+    const onForceStartWorkstream = vi.fn();
+    const onCancelWorkstream = vi.fn();
+
+    const queuedWorkstream: CaptainWorkstreamSummary = {
+      ...sampleWorkstreams[0],
+      sessionId: "ws-queued-1",
+      title: "Refactor billing webhooks",
+      isRunning: false,
+      isQueued: true,
+      queueItemId: "q-1",
+      queuePosition: 1,
+      queueReason: "concurrency_limit",
+      queueReasonDetail: "Concurrency limit reached (3/3 active local workstreams)",
+      queuedAt: "2026-12-25T00:05:00Z",
+    };
+
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={[sampleWorkstreams[0], queuedWorkstream]}
+        onOpenSession={onOpenSession}
+        onForceStartWorkstream={onForceStartWorkstream}
+        onCancelWorkstream={onCancelWorkstream}
+      />,
+    );
+
+    expect(screen.getByTestId("captain-workstreams-queued-count")).toHaveTextContent(
+      "1 queued",
+    );
+    expect(screen.getByText("Queued · waiting for resources")).toBeTruthy();
+    expect(screen.getByText("#1")).toBeTruthy();
+    expect(
+      screen.getByTestId("captain-workstream-queue-reason-ws-queued-1"),
+    ).toHaveTextContent(
+      "Concurrency limit reached (3/3 active local workstreams)",
+    );
+
+    fireEvent.click(
+      screen.getByTestId("captain-workstream-force-start-ws-queued-1"),
+    );
+    expect(onForceStartWorkstream).toHaveBeenCalledWith("ws-queued-1");
+    expect(onOpenSession).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByTestId("captain-workstream-cancel-ws-queued-1"),
+    );
+    expect(onCancelWorkstream).toHaveBeenCalledWith("ws-queued-1");
+    expect(onOpenSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("CaptainStatusBar queued workstreams chip", () => {
+  it("shows queued count chip when workstreams are waiting for resources", () => {
+    render(
+      <CaptainStatusBar
+        liveState={null}
+        workstreamCount={2}
+        runningWorkstreamCount={1}
+        queuedWorkstreamCount={1}
+        onToggleWorkstreams={vi.fn()}
+        onToggleInternalLog={vi.fn()}
+      />,
+    );
+
+    const chip = screen.getByTestId("captain-status-queued-chip");
+    expect(chip).toHaveTextContent("1 queued");
+    expect(chip).toHaveAttribute("title", "Queued · waiting for resources");
+  });
 });
 
 describe("CaptainInternalLogPanel", () => {

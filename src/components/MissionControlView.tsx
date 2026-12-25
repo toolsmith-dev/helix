@@ -8,6 +8,7 @@ import {
   Bot,
   CheckCircle2,
   CircleDot,
+  Clock,
   FileDiff,
   FolderKanban,
   FolderPlus,
@@ -40,7 +41,9 @@ import {
 import {
   approveQueuedTask,
   cancelQueuedTask,
+  cancelQueuedWorkstream,
   createQueuedTask,
+  forceStartQueuedWorkstream,
   getGlobalTaskQueueState,
   getProjectActivityRollup,
   getQueuedTaskDiff,
@@ -607,6 +610,16 @@ export default function MissionControlView({
         })
         .catch(() => {});
 
+      void backendListen("workstream-queue-updated", () => {
+        if (!active) return;
+        scheduleActionAndRollupRefresh(false);
+      })
+        .then((fn) => {
+          if (active) unlisteners.push(fn);
+          else fn();
+        })
+        .catch(() => {});
+
       void backendListen("ws-reconnected", () => {
         if (!active) return;
         void loadData();
@@ -868,6 +881,32 @@ export default function MissionControlView({
     setItemBusy(key, true);
     try {
       await retryQueuedTask(taskId);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setItemBusy(key, false);
+    }
+  };
+
+  const handleForceStartQueuedWorkstream = async (sessionId: string) => {
+    const key = `queued-ws:${sessionId}`;
+    setItemBusy(key, true);
+    try {
+      await forceStartQueuedWorkstream(sessionId);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setItemBusy(key, false);
+    }
+  };
+
+  const handleCancelQueuedWorkstream = async (sessionId: string) => {
+    const key = `queued-ws:${sessionId}`;
+    setItemBusy(key, true);
+    try {
+      await cancelQueuedWorkstream(sessionId);
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1495,6 +1534,17 @@ export default function MissionControlView({
                     {readyWorkstreamsCount} ready
                   </span>
                 )}
+                {(summary.queuedWorkstreamsCount ?? 0) > 0 && (
+                  <>
+                    <span className="text-muted-foreground/50">·</span>
+                    <span
+                      data-testid={`mc-queued-workstreams-count-${project.id}`}
+                      className="tabular-nums text-amber-600 dark:text-amber-300 font-medium"
+                    >
+                      {summary.queuedWorkstreamsCount} queued
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </button>
@@ -1507,52 +1557,104 @@ export default function MissionControlView({
         {/* Active Sessions, Tasks & Attention Items */}
         {hasLiveContent && (
           <div className="space-y-1.5">
-            {groupedActiveSessions.slice(0, 3).map(({ session: sess, children }) => (
+            {groupedActiveSessions.slice(0, 3).map(({ session: sess, children }) => {
+              const queuedBusy = Boolean(busyIds[`queued-ws:${sess.sessionId}`]);
+              return (
               <div
                 key={sess.sessionId}
                 data-testid={`mc-session-group-${sess.sessionId}`}
                 className="space-y-1"
               >
-                <button
-                  type="button"
-                  data-testid={`mc-active-session-${sess.sessionId}`}
-                  onClick={() => onOpenSession(sess.sessionId, project.id)}
-                  className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-muted/45 hover:bg-accent/70 text-xs text-left transition-colors cursor-pointer"
-                >
-                  <span className="flex items-start gap-2 min-w-0">
-                    {sess.hasPendingPermission ? (
-                      <ShieldAlert className="h-3.5 w-3.5 text-amber-500 shrink-0 mt-0.5" />
-                    ) : sess.isTeamwork ? (
-                      <Users className="h-3.5 w-3.5 text-violet-400 shrink-0 mt-0.5" />
-                    ) : (
-                      <Loader2 className="h-3.5 w-3.5 text-emerald-500 animate-spin shrink-0 mt-0.5" />
-                    )}
-                    <span className="min-w-0 flex flex-col">
-                      <span className="truncate font-medium text-foreground">
-                        {sess.title}
-                      </span>
-                      <span className="text-[10px] text-muted-foreground truncate">
-                        {sess.hasPendingPermission
-                          ? "Waiting for approval"
-                          : sess.isTeamwork
-                            ? `Teamwork · ${formatTeamworkRunStatus(sess.teamworkRunStatus)}${children.length > 0 ? ` · ${children.length} worker${children.length === 1 ? "" : "s"}` : ""}`
-                            : `Running · ${relativeLabel}`}
+                <div className="flex items-center gap-1.5 rounded-lg bg-muted/45 hover:bg-accent/70 transition-colors">
+                  <button
+                    type="button"
+                    data-testid={`mc-active-session-${sess.sessionId}`}
+                    onClick={() => onOpenSession(sess.sessionId, project.id)}
+                    className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-2 text-xs text-left cursor-pointer"
+                  >
+                    <span className="flex items-start gap-2 min-w-0">
+                      {sess.hasPendingPermission ? (
+                        <ShieldAlert className="h-3.5 w-3.5 text-amber-500 shrink-0 mt-0.5" />
+                      ) : sess.isQueued ? (
+                        <Clock className="h-3.5 w-3.5 text-amber-500 shrink-0 mt-0.5" />
+                      ) : sess.isTeamwork ? (
+                        <Users className="h-3.5 w-3.5 text-violet-400 shrink-0 mt-0.5" />
+                      ) : (
+                        <Loader2 className="h-3.5 w-3.5 text-emerald-500 animate-spin shrink-0 mt-0.5" />
+                      )}
+                      <span className="min-w-0 flex flex-col">
+                        <span className="truncate font-medium text-foreground">
+                          {sess.title}
+                        </span>
+                        <span
+                          className={cn(
+                            "text-[10px] truncate",
+                            sess.isQueued
+                              ? "text-amber-700 dark:text-amber-300 font-medium"
+                              : "text-muted-foreground",
+                          )}
+                          title={
+                            sess.isQueued && sess.queueReasonDetail
+                              ? sess.queueReasonDetail
+                              : undefined
+                          }
+                        >
+                          {sess.hasPendingPermission
+                            ? "Waiting for approval"
+                            : sess.isQueued
+                              ? `Queued · waiting for resources${typeof sess.queuePosition === "number" ? ` (#${sess.queuePosition})` : ""}`
+                              : sess.isTeamwork
+                                ? `Teamwork · ${formatTeamworkRunStatus(sess.teamworkRunStatus)}${children.length > 0 ? ` · ${children.length} worker${children.length === 1 ? "" : "s"}` : ""}`
+                                : `Running · ${relativeLabel}`}
+                        </span>
                       </span>
                     </span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 shrink-0">
-                    {sess.isTeamwork && !sess.hasPendingPermission && (
-                      <span
-                        data-testid={`mc-teamwork-status-${sess.sessionId}`}
-                        className="inline-flex items-center gap-1 px-1.5 py-0 rounded-full bg-emerald-500/15 text-emerald-500 text-[10px] font-medium"
+                    <span className="inline-flex items-center gap-1.5 shrink-0">
+                      {!sess.isQueued && sess.isTeamwork && !sess.hasPendingPermission && (
+                        <span
+                          data-testid={`mc-teamwork-status-${sess.sessionId}`}
+                          className="inline-flex items-center gap-1 px-1.5 py-0 rounded-full bg-emerald-500/15 text-emerald-500 text-[10px] font-medium"
+                        >
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                          {formatTeamworkRunStatus(sess.teamworkRunStatus)}
+                        </span>
+                      )}
+                      <ArrowUpRight className="h-3 w-3 text-muted-foreground shrink-0" />
+                    </span>
+                  </button>
+                  {sess.isQueued && (
+                    <div className="flex items-center gap-1 pr-2 shrink-0">
+                      <button
+                        type="button"
+                        data-testid={`mc-queued-force-start-${sess.sessionId}`}
+                        disabled={queuedBusy}
+                        onClick={() =>
+                          void handleForceStartQueuedWorkstream(sess.sessionId)
+                        }
+                        aria-label={`Force start ${sess.title}`}
+                        title="Start immediately, bypassing the local resource queue"
+                        className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md border border-primary/35 bg-primary/10 hover:bg-primary/20 text-primary text-[10px] font-medium transition-colors cursor-pointer disabled:opacity-50"
                       >
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                        {formatTeamworkRunStatus(sess.teamworkRunStatus)}
-                      </span>
-                    )}
-                    <ArrowUpRight className="h-3 w-3 text-muted-foreground shrink-0" />
-                  </span>
-                </button>
+                        <Play className="h-2.5 w-2.5 fill-current" />
+                        <span>Force Start</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`mc-queued-cancel-${sess.sessionId}`}
+                        disabled={queuedBusy}
+                        onClick={() =>
+                          void handleCancelQueuedWorkstream(sess.sessionId)
+                        }
+                        aria-label={`Cancel queued workstream ${sess.title}`}
+                        title="Cancel queued workstream"
+                        className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md border border-destructive/30 bg-destructive/10 hover:bg-destructive/20 text-destructive text-[10px] font-medium transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                        <span>Cancel</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
                 {children.length > 0 && (
                   <div
                     data-testid={`mc-session-children-${sess.sessionId}`}
@@ -1601,7 +1703,8 @@ export default function MissionControlView({
                   </div>
                 )}
               </div>
-            ))}
+              );
+            })}
             {summary.runningTasks.slice(0, 2).map((task) => (
               <button
                 key={task.taskId}
@@ -1943,23 +2046,63 @@ export default function MissionControlView({
         <td className="py-2 px-2 text-xs tabular-nums text-muted-foreground">
           {groupedActiveSessions.length > 0 ? (
             <div className="space-y-1 max-w-xs">
-              {groupedActiveSessions.slice(0, 2).map(({ session: sess, children }) => (
+              {groupedActiveSessions.slice(0, 2).map(({ session: sess, children }) => {
+                const queuedBusy = Boolean(busyIds[`queued-ws:${sess.sessionId}`]);
+                return (
                 <div key={sess.sessionId} className="space-y-0.5">
-                  <button
-                    type="button"
-                    data-testid={`mc-table-session-${sess.sessionId}`}
-                    onClick={() => onOpenSession(sess.sessionId, project.id)}
-                    className="inline-flex items-center gap-1.5 max-w-full text-left text-foreground hover:text-primary transition-colors cursor-pointer"
-                  >
-                    {sess.hasPendingPermission ? (
-                      <ShieldAlert className="h-3 w-3 text-amber-500 shrink-0" />
-                    ) : sess.isTeamwork ? (
-                      <Users className="h-3 w-3 text-violet-400 shrink-0" />
-                    ) : (
-                      <Loader2 className="h-3 w-3 text-primary animate-spin shrink-0" />
+                  <div className="flex items-center gap-1.5 max-w-full">
+                    <button
+                      type="button"
+                      data-testid={`mc-table-session-${sess.sessionId}`}
+                      onClick={() => onOpenSession(sess.sessionId, project.id)}
+                      className="inline-flex items-center gap-1.5 min-w-0 text-left text-foreground hover:text-primary transition-colors cursor-pointer"
+                    >
+                      {sess.hasPendingPermission ? (
+                        <ShieldAlert className="h-3 w-3 text-amber-500 shrink-0" />
+                      ) : sess.isQueued ? (
+                        <Clock className="h-3 w-3 text-amber-500 shrink-0" />
+                      ) : sess.isTeamwork ? (
+                        <Users className="h-3 w-3 text-violet-400 shrink-0" />
+                      ) : (
+                        <Loader2 className="h-3 w-3 text-primary animate-spin shrink-0" />
+                      )}
+                      <span className="truncate">{sess.title}</span>
+                    </button>
+                    {sess.isQueued && (
+                      <span
+                        className="inline-flex items-center px-1.5 py-0 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium shrink-0"
+                        title={sess.queueReasonDetail ?? "Queued · waiting for resources"}
+                      >
+                        Queued · waiting for resources
+                      </span>
                     )}
-                    <span className="truncate">{sess.title}</span>
-                  </button>
+                    {sess.isQueued && (
+                      <span className="inline-flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={queuedBusy}
+                          onClick={() =>
+                            void handleForceStartQueuedWorkstream(sess.sessionId)
+                          }
+                          aria-label={`Force start ${sess.title}`}
+                          className="px-1.5 py-0.5 rounded border border-primary/35 bg-primary/10 hover:bg-primary/20 text-primary text-[10px] font-medium cursor-pointer disabled:opacity-50"
+                        >
+                          Force Start
+                        </button>
+                        <button
+                          type="button"
+                          disabled={queuedBusy}
+                          onClick={() =>
+                            void handleCancelQueuedWorkstream(sess.sessionId)
+                          }
+                          aria-label={`Cancel queued workstream ${sess.title}`}
+                          className="px-1.5 py-0.5 rounded border border-destructive/30 bg-destructive/10 hover:bg-destructive/20 text-destructive text-[10px] font-medium cursor-pointer disabled:opacity-50"
+                        >
+                          Cancel
+                        </button>
+                      </span>
+                    )}
+                  </div>
                   {children.length > 0 && (
                     <div
                       data-testid={`mc-table-session-children-${sess.sessionId}`}
@@ -1989,7 +2132,8 @@ export default function MissionControlView({
                     </div>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           ) : runningCount > 0 ? (
             `${runningCount} running`
