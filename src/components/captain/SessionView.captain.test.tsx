@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import SessionView from "../SessionView";
 import { DEFAULT_SETTINGS } from "../../settings";
 import { clearAllSessionSidePanelStates } from "../../utils/sessionSidePanelState";
+import { encodeChatBadgesForMessage } from "../../utils/chatMessageBadges";
 import type {
   CaptainLiveState,
   CaptainMessageEvent,
@@ -723,5 +724,48 @@ describe("SessionView Captain Mode integration", () => {
     await waitFor(() => {
       expect(onNewSession).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("renders sent quote pill badges with interactive preview in Captain threads", async () => {
+    listMessagesMock.mockResolvedValue([
+      {
+        id: "cap-user-quote-1",
+        session_id: "cap-1",
+        role: "user",
+        content: encodeChatBadgesForMessage(
+          {
+            quotes: [
+              {
+                text: "Workstream alpha finished tests\nReady for final review",
+              },
+            ],
+          },
+          "Go ahead and merge it.",
+        ),
+        attachments: "[]",
+        visibility: "visible",
+        created_at: "2026-12-25T00:00:00Z",
+      },
+    ]);
+
+    render(
+      <SessionView
+        session={captainSession}
+        projectName="helix-acp"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const badge = await screen.findByTestId("sent-quote-badge");
+    expect(badge).toHaveTextContent("Workstream alpha finished tests");
+    expect(badge).not.toHaveTextContent("Ready for final review");
+    expect(badge).not.toHaveAttribute("title");
+    expect(screen.getByText("Go ahead and merge it.")).toBeInTheDocument();
+
+    fireEvent.click(badge);
+    const popover = screen.getByTestId("sent-quote-popover");
+    expect(popover).toHaveTextContent("Workstream alpha finished tests");
+    expect(popover).toHaveTextContent("Ready for final review");
   });
 });

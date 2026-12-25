@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentSkill, ChatMacro } from "../types";
 import {
   encodeChatBadgesForMessage,
+  formatQuoteBadgePreview,
   parseChatBadgesFromMessage,
   parseLegacySkillSlashMessage,
   resolveMacroBadgesForDisplay,
@@ -156,5 +157,88 @@ describe("chatMessageBadges utilities", () => {
       badges: { command: { name: "compact" } },
       cleanContent: "",
     });
+  });
+
+  it("encodes and parses single, multiple, multi-line, and quote-only badges including --> escaping", () => {
+    const single = encodeChatBadgesForMessage(
+      { quotes: [{ text: "PKCE login on port 9119" }] },
+      "Why PKCE?",
+    );
+    expect(parseChatBadgesFromMessage(single)).toEqual({
+      badges: { quotes: [{ text: "PKCE login on port 9119" }] },
+      cleanContent: "Why PKCE?",
+    });
+
+    const multi = encodeChatBadgesForMessage(
+      {
+        quotes: [
+          { text: "Line one\r\nLine two --> arrow" },
+          { text: "   " },
+          { text: "Second snippet" },
+        ],
+        skill: { name: "review", description: "Code review" },
+      },
+      "Please compare these two",
+    );
+    expect(multi).not.toContain("--> arrow-->");
+    expect(parseChatBadgesFromMessage(multi)).toEqual({
+      badges: {
+        quotes: [
+          { text: "Line one\nLine two --> arrow" },
+          { text: "Second snippet" },
+        ],
+        skill: { name: "review", description: "Code review" },
+      },
+      cleanContent: "Please compare these two",
+    });
+
+    const quoteOnly = encodeChatBadgesForMessage(
+      { quotes: [{ text: "Standalone quoted response" }] },
+      "",
+    );
+    expect(quoteOnly.endsWith("-->")).toBe(true);
+    expect(parseChatBadgesFromMessage(quoteOnly)).toEqual({
+      badges: { quotes: [{ text: "Standalone quoted response" }] },
+      cleanContent: "",
+    });
+  });
+
+  it("defensively normalizes string entries in quotes payload and ignores empty quotes", () => {
+    const raw = `<!--HELIX_CHAT_BADGES:${JSON.stringify({ quotes: ["plain string quote", "", { text: "  " }] })}-->\nHello`;
+    expect(parseChatBadgesFromMessage(raw)).toEqual({
+      badges: { quotes: [{ text: "plain string quote" }] },
+      cleanContent: "Hello",
+    });
+
+    const emptyQuotes = `<!--HELIX_CHAT_BADGES:${JSON.stringify({ quotes: [{ text: "  " }] })}-->\nHello`;
+    expect(parseChatBadgesFromMessage(emptyQuotes)).toEqual({
+      badges: null,
+      cleanContent: emptyQuotes,
+    });
+  });
+
+  it("does not heuristically convert raw leading > markdown lines into quote badges", () => {
+    const rawMarkdown = "> Existing blockquote\n\nMy reply";
+    expect(parseChatBadgesFromMessage(rawMarkdown)).toEqual({
+      badges: null,
+      cleanContent: rawMarkdown,
+    });
+
+    const mixed = encodeChatBadgesForMessage(
+      { quotes: [{ text: "Attached quote" }] },
+      "> User typed markdown quote\n\nAnd commentary",
+    );
+    expect(parseChatBadgesFromMessage(mixed)).toEqual({
+      badges: { quotes: [{ text: "Attached quote" }] },
+      cleanContent: "> User typed markdown quote\n\nAnd commentary",
+    });
+  });
+
+  it("formats concise single-line previews with formatQuoteBadgePreview", () => {
+    expect(formatQuoteBadgePreview("Hello   world")).toBe("Hello world");
+    expect(formatQuoteBadgePreview("\n  \n  First   real   line \nSecond line")).toBe(
+      "First real line",
+    );
+    expect(formatQuoteBadgePreview("   \n\t  ")).toBe("");
   });
 });

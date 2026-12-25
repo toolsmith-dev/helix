@@ -16,10 +16,15 @@ export interface SentCommandBadge {
   description?: string;
 }
 
+export interface SentQuoteBadge {
+  text: string;
+}
+
 export interface ChatMessageBadges {
   macros?: SentMacroBadge[];
   skill?: SentSkillBadge;
   command?: SentCommandBadge;
+  quotes?: SentQuoteBadge[];
 }
 
 const BADGES_PREFIX = "<!--HELIX_CHAT_BADGES:";
@@ -32,12 +37,21 @@ export function encodeChatBadgesForMessage(
   const hasMacros = Boolean(badges.macros && badges.macros.length > 0);
   const hasSkill = Boolean(badges.skill);
   const hasCommand = Boolean(badges.command);
-  if (!hasMacros && !hasSkill && !hasCommand) return userText;
+  const normalizedQuotes = (badges.quotes ?? [])
+    .map((q) =>
+      q && typeof q.text === "string"
+        ? { text: q.text.replace(/\r\n/g, "\n").trim() }
+        : null,
+    )
+    .filter((q): q is SentQuoteBadge => Boolean(q && q.text.length > 0));
+  const hasQuotes = normalizedQuotes.length > 0;
+  if (!hasMacros && !hasSkill && !hasCommand && !hasQuotes) return userText;
 
   const normalized: ChatMessageBadges = {};
   if (hasMacros) normalized.macros = badges.macros;
   if (hasSkill) normalized.skill = badges.skill;
   if (hasCommand) normalized.command = badges.command;
+  if (hasQuotes) normalized.quotes = normalizedQuotes;
 
   // Escape `-->` inside JSON string values so it can never terminate the HTML comment early.
   const payload = JSON.stringify(normalized).replace(/-->/g, "--\\u003e");
@@ -103,7 +117,31 @@ export function parseChatBadgesFromMessage(content: string): {
     badges.command = obj.command as SentCommandBadge;
   }
 
-  if (!badges.macros && !badges.skill && !badges.command) {
+  if (Array.isArray(obj.quotes)) {
+    const validQuotes: SentQuoteBadge[] = [];
+    for (const q of obj.quotes) {
+      if (typeof q === "string") {
+        const trimmed = q.trim();
+        if (trimmed.length > 0) {
+          validQuotes.push({ text: trimmed });
+        }
+      } else if (
+        q &&
+        typeof q === "object" &&
+        typeof (q as SentQuoteBadge).text === "string"
+      ) {
+        const trimmed = (q as SentQuoteBadge).text.trim();
+        if (trimmed.length > 0) {
+          validQuotes.push({ text: trimmed });
+        }
+      }
+    }
+    if (validQuotes.length > 0) {
+      badges.quotes = validQuotes;
+    }
+  }
+
+  if (!badges.macros && !badges.skill && !badges.command && !badges.quotes) {
     return { badges: null, cleanContent: content };
   }
 
@@ -188,4 +226,16 @@ export function resolveMacroBadgesForDisplay(
   }
 
   return { macros: [], displayText: expandedText };
+}
+
+/**
+ * Format a compact single-line preview label for a quote badge pill
+ * (first non-empty line with internal whitespace collapsed).
+ */
+export function formatQuoteBadgePreview(text: string): string {
+  const firstNonEmptyLine = text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .find((line) => line.length > 0);
+  return firstNonEmptyLine ?? "";
 }

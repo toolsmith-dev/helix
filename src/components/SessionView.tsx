@@ -364,11 +364,13 @@ import {
 } from "../utils/chatSkills";
 import {
   encodeChatBadgesForMessage,
+  formatQuoteBadgePreview,
   parseChatBadgesFromMessage,
   parseLegacySkillSlashMessage,
   resolveMacroBadgesForDisplay,
   type ChatMessageBadges,
 } from "../utils/chatMessageBadges";
+import SentQuoteBadge from "./SentQuoteBadge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import {
@@ -4361,6 +4363,11 @@ export default function SessionView({
         : payloadOverride !== null
           ? [...payloadOverride.quotedSnippets]
           : [...quotedSnippets];
+    if (pendingQuotes.length > 0) {
+      sentChatBadges.quotes = pendingQuotes.map((quoteText) => ({
+        text: quoteText,
+      }));
+    }
     const pendingBrowserComments =
       stringOverride !== null
         ? []
@@ -4714,7 +4721,14 @@ export default function SessionView({
       }
     }
 
-    const quoteBlock = pendingQuotes.map((q) => `> ${q}`).join("\n\n");
+    const quoteBlock = pendingQuotes
+      .map((q) =>
+        q
+          .split(/\r?\n/)
+          .map((line) => `> ${line}`)
+          .join("\n"),
+      )
+      .join("\n\n");
     const combinedText = quoteBlock
       ? text
         ? `${quoteBlock}\n\n${text}`
@@ -4739,21 +4753,17 @@ export default function SessionView({
             : commentsForAgent
           : combinedText;
 
-    const displayCombinedText = quoteBlock
-      ? displayTextAfterMacros
-        ? `${quoteBlock}\n\n${displayTextAfterMacros}`
-        : quoteBlock
-      : displayTextAfterMacros;
-
     const displayText =
-      displayCombinedText ||
-      pendingAttachments
-        .map((a) =>
-          isImageAttachment(a)
-            ? `[Image: ${a.name ?? a.mimeType}]`
-            : `[File: ${a.name ?? a.mimeType}]`,
-        )
-        .join(" ");
+      displayTextAfterMacros ||
+      (pendingQuotes.length === 0
+        ? pendingAttachments
+            .map((a) =>
+              isImageAttachment(a)
+                ? `[Image: ${a.name ?? a.mimeType}]`
+                : `[File: ${a.name ?? a.mimeType}]`,
+            )
+            .join(" ")
+        : "");
 
     const persistedUserContent =
       fromQueue &&
@@ -6634,7 +6644,7 @@ export default function SessionView({
 
   const handleQuoteSelection = (raw: string) => {
     if (isReadOnlyChildSession) return;
-    const snippet = raw.replace(/\s+/g, " ").trim();
+    const snippet = raw.replace(/\r\n/g, "\n").trim();
     if (!snippet) return;
     setQuotedSnippets((prev) =>
       prev.includes(snippet) ? prev : [...prev, snippet],
@@ -6731,7 +6741,7 @@ export default function SessionView({
   useEffect(() => {
     if (!initialQuote && !initialParentContext && !initialTeamwork) return;
     if (initialQuote?.trim()) {
-      const snippet = initialQuote.replace(/\s+/g, " ").trim();
+      const snippet = initialQuote.replace(/\r\n/g, "\n").trim();
       setQuotedSnippets((prev) =>
         prev.includes(snippet) ? prev : [...prev, snippet],
       );
@@ -8728,7 +8738,8 @@ export default function SessionView({
                   const hasBadges = Boolean(
                     msgBadges?.command ||
                       msgBadges?.skill ||
-                      (msgBadges?.macros?.length ?? 0) > 0,
+                      (msgBadges?.macros?.length ?? 0) > 0 ||
+                      (msgBadges?.quotes?.length ?? 0) > 0,
                   );
                   const isCommentOnly =
                     (msgComments.length > 0 || msgDiffComments.length > 0) &&
@@ -8947,6 +8958,12 @@ export default function SessionView({
                                 </button>
                               );
                             })}
+                            {msgBadges?.quotes?.map((quote, quoteIdx) => (
+                              <SentQuoteBadge
+                                key={`${msg.id}-quote-${quoteIdx}`}
+                                text={quote.text}
+                              />
+                            ))}
                           </div>
                           {msgBadges?.macros?.map((macro, macroIdx) => {
                             const expandKey = `${msg.id}:${macroIdx}`;
@@ -10645,7 +10662,9 @@ export default function SessionView({
                   className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-primary/25 bg-primary/10 text-primary text-xs max-w-[260px]"
                 >
                   <Quote className="h-3 w-3 shrink-0 opacity-80" />
-                  <span className="truncate">{snippet}</span>
+                  <span className="truncate">
+                    {formatQuoteBadgePreview(snippet)}
+                  </span>
                   <button
                     type="button"
                     aria-label="Remove quote"

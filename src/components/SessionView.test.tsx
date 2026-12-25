@@ -19,6 +19,7 @@ import {
   clearPendingMessages,
   getPendingQueueState,
 } from "../utils/pendingMessages";
+import { encodeChatBadgesForMessage } from "../utils/chatMessageBadges";
 import type { Session, SessionConfigOption } from "../types";
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -2189,11 +2190,15 @@ describe("SessionView", () => {
     clearAllSessionScrollStates();
     clearAllSessionSidePanelStates();
     clearAllSessionTeamworkCanvasTabs();
+    const expectedPersistedQuote = encodeChatBadgesForMessage(
+      { quotes: [{ text: "PKCE login on port 9119" }] },
+      "Why PKCE?",
+    );
     vi.mocked(api.createMessage).mockResolvedValue({
       id: "m-side",
       session_id: "s1",
       role: "user",
-      content: "> PKCE login on port 9119\n\nWhy PKCE?",
+      content: expectedPersistedQuote,
       created_at: "2026-01-01T00:00:00Z",
     });
     vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
@@ -2222,7 +2227,7 @@ describe("SessionView", () => {
       expect(api.createMessage).toHaveBeenCalledWith(
         "s1",
         "user",
-        "> PKCE login on port 9119\n\nWhy PKCE?",
+        expectedPersistedQuote,
       );
       expect(api.sendPrompt).toHaveBeenCalledWith(
         "s1",
@@ -9412,6 +9417,155 @@ describe("SessionView", () => {
 
       fireEvent.keyDown(textarea, { key: "ArrowUp" });
       expect(textarea.value).toBe("/");
+    });
+  });
+
+  describe("Sent quote pill badges", () => {
+    it("renders single and multiple quotes as compact pills with hover/click preview while preserving user text and plain > markdown", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "u-multi-quote",
+          session_id: "s1",
+          role: "user",
+          content: encodeChatBadgesForMessage(
+            {
+              quotes: [
+                { text: "First quoted line\nSecond detail line" },
+                { text: "Another quoted response" },
+              ],
+            },
+            "Please compare these two points.",
+          ),
+          created_at: "2026-01-01T00:00:01Z",
+        },
+        {
+          id: "u-plain-markdown",
+          session_id: "s1",
+          role: "user",
+          content: "> Manual markdown blockquote\n\nKeep this untouched.",
+          created_at: "2026-01-01T00:00:02Z",
+        },
+      ]);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const quoteBadges = await screen.findAllByTestId("sent-quote-badge");
+      expect(quoteBadges).toHaveLength(2);
+      expect(quoteBadges[0]).toHaveTextContent("First quoted line");
+      expect(quoteBadges[0]).not.toHaveTextContent("Second detail line");
+      expect(quoteBadges[0]).not.toHaveAttribute("title");
+      expect(quoteBadges[1]).toHaveTextContent("Another quoted response");
+      expect(
+        screen.getByText("Please compare these two points."),
+      ).toBeInTheDocument();
+      // Raw leading > block from plain user message must not be converted to a pill
+      expect(
+        screen.getByText(/Manual markdown blockquote/),
+      ).toBeInTheDocument();
+
+      // Clicking a quote pill opens the full multi-line quoted text popover
+      await user.click(quoteBadges[0]);
+      const popover = screen.getByTestId("sent-quote-popover");
+      expect(popover).toHaveTextContent("First quoted line");
+      expect(popover).toHaveTextContent("Second detail line");
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByTestId("sent-quote-popover")).toBeNull();
+    });
+
+    it("serializes quoted messages into badge metadata for display while sending full > quote blocks to the agent", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.listAgentConnections).mockResolvedValue([
+        {
+          id: "a1",
+          name: "Agent 1",
+          transport: "stdio",
+          config: "{}",
+          is_default: true,
+          default_config_options: "{}",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      ]);
+      const storedMessages: Array<{
+        id: string;
+        session_id: string;
+        role: string;
+        content: string;
+        created_at: string;
+      }> = [
+        {
+          id: "a-msg-1",
+          session_id: "s1",
+          role: "assistant",
+          content: "Line A\nLine B",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: "a-msg-2",
+          session_id: "s1",
+          role: "assistant",
+          content: "Second answer",
+          created_at: "2026-01-01T00:00:01Z",
+        },
+      ];
+      vi.mocked(api.listMessagesForSession).mockImplementation(async () => [
+        ...storedMessages,
+      ]);
+      vi.mocked(api.createMessage).mockImplementation(async (_sid, role, content) => {
+        const created = {
+          id: "u-sent-quotes",
+          session_id: "s1",
+          role,
+          content,
+          created_at: "2026-01-01T00:00:02Z",
+        };
+        storedMessages.push(created);
+        return created;
+      });
+      vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+      render(
+        <SessionView
+          session={{ ...baseSession, agent_connection_id: "a1" }}
+          onBack={vi.fn()}
+        />,
+      );
+
+      const quoteButtons = await screen.findAllByRole("button", {
+        name: "Quote message",
+      });
+      await user.click(quoteButtons[0]);
+      await user.click(quoteButtons[1]);
+
+      const input = screen.getByPlaceholderText("Type a message...");
+      await user.type(input, "Explain both");
+      await user.click(screen.getByRole("button", { name: "Send" }));
+
+      const expectedPersisted = encodeChatBadgesForMessage(
+        {
+          quotes: [{ text: "Line A\nLine B" }, { text: "Second answer" }],
+        },
+        "Explain both",
+      );
+
+      await waitFor(() => {
+        expect(api.createMessage).toHaveBeenCalledWith(
+          "s1",
+          "user",
+          expectedPersisted,
+        );
+        expect(api.sendPrompt).toHaveBeenCalledWith(
+          "s1",
+          "> Line A\n> Line B\n\n> Second answer\n\nExplain both",
+          undefined,
+        );
+      });
+
+      const sentBadges = await screen.findAllByTestId("sent-quote-badge");
+      expect(sentBadges).toHaveLength(2);
+      expect(sentBadges[0]).toHaveTextContent("Line A");
+      expect(sentBadges[1]).toHaveTextContent("Second answer");
     });
   });
 });
