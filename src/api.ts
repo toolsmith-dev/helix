@@ -687,6 +687,12 @@ export const getSessionLiveState = (
 ): Promise<SessionLiveState | null> =>
   invoke("get_session_live_state", { sessionId });
 
+export const clearSessionLogs = (
+  sessionId: string,
+  scope?: "console" | "acp" | "all",
+): Promise<void> =>
+  invoke("clear_session_logs", { sessionId, scope: scope ?? null });
+
 export const getPendingMessages = (
   sessionId: string,
 ): Promise<PendingQueueState> =>

@@ -997,6 +997,40 @@ async fn run_remote_bridge_loop(
                                     }
                                 }
                             }
+                            "acp-log" => {
+                                if !remote_session_id.is_empty() {
+                                    let sid = payload
+                                        .get("sessionId")
+                                        .or_else(|| payload.get("session_id"))
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("");
+                                    if sid == remote_session_id {
+                                        crate::worker::remote_session::forward_remote_acp_log(
+                                            sink.as_ref(),
+                                            &acp_manager,
+                                            &local_session_id,
+                                            &payload,
+                                        );
+                                    }
+                                }
+                            }
+                            "acp-console" => {
+                                if !remote_session_id.is_empty() {
+                                    let sid = payload
+                                        .get("sessionId")
+                                        .or_else(|| payload.get("session_id"))
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("");
+                                    if sid == remote_session_id {
+                                        crate::worker::remote_session::forward_remote_acp_console(
+                                            sink.as_ref(),
+                                            &acp_manager,
+                                            &local_session_id,
+                                            &payload,
+                                        );
+                                    }
+                                }
+                            }
                             _ => {}
                         }
                     }

@@ -672,6 +672,7 @@ pub fn run() {
             commands::download_session_workspace_file,
             commands::send_prompt,
             commands::get_session_live_state,
+            commands::clear_session_logs,
             commands::get_pending_messages,
             commands::enqueue_pending_message,
             commands::remove_pending_message,

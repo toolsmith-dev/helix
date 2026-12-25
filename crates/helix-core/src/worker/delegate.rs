@@ -1209,6 +1209,44 @@ async fn stream_remote_delegation_events(
                             }
                         }
                     }
+                    "worker:acp_log" => {
+                        super::remote_session::forward_remote_acp_log_to_store(
+                            sink.as_ref(),
+                            None,
+                            &child_session_id,
+                            &payload,
+                        );
+                    }
+                    "worker:acp_console" => {
+                        super::remote_session::forward_remote_acp_console_to_store(
+                            sink.as_ref(),
+                            None,
+                            &child_session_id,
+                            &payload,
+                        );
+                    }
+                    "worker:plan" => {
+                        if let Some(entries_val) = payload.get("entries") {
+                            if let Ok(parsed) = serde_json::from_value::<
+                                Vec<crate::acp::protocol::PlanEntry>,
+                            >(entries_val.clone())
+                            {
+                                if let Ok(mut guard) = active_turn.plan.lock() {
+                                    *guard = parsed.clone();
+                                }
+                                if let Some(ref s) = sink {
+                                    s.emit(
+                                        "prompt-update",
+                                        json!({
+                                            "session_id": child_session_id,
+                                            "type": "plan",
+                                            "entries": parsed,
+                                        }),
+                                    );
+                                }
+                            }
+                        }
+                    }
                     "worker:finished" => {
                         finished_status = payload
                             .get("status")

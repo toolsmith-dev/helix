@@ -22,6 +22,7 @@ const POST_RPC_STOP_GRACE: Duration = Duration::from_secs(2);
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use uuid::Uuid;
 
+use crate::acp::protocol::PlanEntry;
 use crate::db::Db;
 use crate::events::EventSink;
 use crate::models::{
@@ -29,9 +30,9 @@ use crate::models::{
     REMOTE_SYNC_MODE_EXISTING_PATH, REMOTE_SYNC_MODE_GIT_BUNDLE, REMOTE_SYNC_MODE_NONE,
 };
 use crate::service::{
-    self, AcpSessionManager, ActiveTurnEntry, FileChangeEntry, PersistedSubagent,
-    PersistedToolCall, PromptAttachment, RevertDiffResult, SessionRemoteDirectoryListing,
-    WorkspaceFileContent, WorkspaceFileDownload,
+    self, AcpConsoleEvent, AcpLogEvent, AcpSessionManager, ActiveTurnEntry, FileChangeEntry,
+    PersistedCompaction, PersistedSubagent, PersistedToolCall, PromptAttachment, RevertDiffResult,
+    SessionLiveState, SessionRemoteDirectoryListing, WorkspaceFileContent, WorkspaceFileDownload,
 };
 use crate::teamwork::executor::{build_peer_events_ws_url, build_peer_events_ws_url_with_ticket};
 use crate::terminal::{PtyScrollback, PtySessionInfo};
@@ -954,15 +955,15 @@ async fn build_rehydration_context(
     Some(buf)
 }
 
-fn upsert_live_tool_call(tool_calls: &Arc<StdMutex<Vec<PersistedToolCall>>>, payload: &Value) {
-    let Some(call_id) = payload
+fn upsert_live_tool_call(
+    tool_calls: &Arc<StdMutex<Vec<PersistedToolCall>>>,
+    payload: &Value,
+) -> Option<PersistedToolCall> {
+    let call_id = payload
         .get("toolCallId")
         .and_then(|v| v.as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return;
-    };
+        .filter(|s| !s.is_empty())?;
     let incoming_title = payload
         .get("title")
         .and_then(|v| v.as_str())
@@ -996,13 +997,19 @@ fn upsert_live_tool_call(tool_calls: &Arc<StdMutex<Vec<PersistedToolCall>>>, pay
     if let Ok(mut list) = tool_calls.lock() {
         if let Some(existing) = list.iter_mut().find(|tc| tc.tool_call_id == call_id) {
             if let Some(t) = incoming_title {
-                existing.title = t.to_string();
+                if t != "Tool call" || existing.title.is_empty() {
+                    existing.title = t.to_string();
+                }
             }
             if let Some(n) = incoming_name {
                 existing.name = Some(n.to_string());
             }
             if let Some(s) = incoming_status {
-                existing.status = s.to_string();
+                if !(service::is_terminal_tool_or_subagent_status(&existing.status)
+                    && service::is_non_terminal_tool_or_subagent_status(s))
+                {
+                    existing.status = s.to_string();
+                }
             }
             if let Some(k) = incoming_kind {
                 existing.kind = Some(k.to_string());
@@ -1013,17 +1020,251 @@ fn upsert_live_tool_call(tool_calls: &Arc<StdMutex<Vec<PersistedToolCall>>>, pay
             if let Some(o) = incoming_output {
                 existing.output = Some(o.to_string());
             }
+            return Some(existing.clone());
         } else {
-            list.push(PersistedToolCall {
+            let item = PersistedToolCall {
                 tool_call_id: call_id.to_string(),
-                title: incoming_title.or(incoming_name).unwrap_or("Tool").to_string(),
+                title: incoming_title
+                    .or(incoming_name)
+                    .unwrap_or("Tool call")
+                    .to_string(),
                 name: incoming_name.map(String::from),
                 status: incoming_status.unwrap_or("pending").to_string(),
                 kind: incoming_kind.map(String::from),
                 command: incoming_command.map(String::from),
                 output: incoming_output.map(String::from),
                 pruned: None,
-            });
+            };
+            list.push(item.clone());
+            return Some(item);
+        }
+    }
+    None
+}
+
+fn upsert_live_compaction(
+    compactions: &Arc<StdMutex<Vec<PersistedCompaction>>>,
+    payload: &Value,
+) -> Option<PersistedCompaction> {
+    let raw = payload.get("compaction")?;
+    let incoming: PersistedCompaction = serde_json::from_value(raw.clone()).ok()?;
+    if incoming.compaction_id.trim().is_empty() {
+        return None;
+    }
+    if let Ok(mut list) = compactions.lock() {
+        return Some(service::apply_compaction_update(
+            &mut list,
+            incoming.compaction_id,
+            incoming.status,
+            incoming.summary,
+            incoming.error,
+            incoming.before_tokens,
+            incoming.after_tokens,
+        ));
+    }
+    Some(incoming)
+}
+
+pub(crate) fn forward_remote_acp_log_to_store(
+    sink: Option<&Arc<dyn EventSink>>,
+    acp_logs: Option<&StdMutex<HashMap<String, std::collections::VecDeque<AcpLogEvent>>>>,
+    local_session_id: &str,
+    payload: &Value,
+) -> bool {
+    let direction = payload
+        .get("direction")
+        .and_then(|v| v.as_str())
+        .unwrap_or("in")
+        .to_string();
+    let summary = payload
+        .get("summary")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let raw = payload
+        .get("raw")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if summary.is_empty() && raw.is_empty() {
+        return false;
+    }
+    let timestamp = payload
+        .get("timestamp")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| Utc::now().to_rfc3339());
+    service::emit_acp_log(
+        sink,
+        acp_logs,
+        AcpLogEvent {
+            session_id: local_session_id.to_string(),
+            timestamp,
+            direction,
+            summary,
+            raw,
+        },
+    );
+    true
+}
+
+pub(crate) fn forward_remote_acp_log(
+    sink: Option<&Arc<dyn EventSink>>,
+    acp_manager: &AcpSessionManager,
+    local_session_id: &str,
+    payload: &Value,
+) -> bool {
+    forward_remote_acp_log_to_store(
+        sink,
+        Some(&acp_manager.session_acp_logs),
+        local_session_id,
+        payload,
+    )
+}
+
+pub(crate) fn forward_remote_acp_console_to_store(
+    sink: Option<&Arc<dyn EventSink>>,
+    console_logs: Option<&StdMutex<HashMap<String, std::collections::VecDeque<AcpConsoleEvent>>>>,
+    local_session_id: &str,
+    payload: &Value,
+) -> bool {
+    let text = match payload.get("text").and_then(|v| v.as_str()) {
+        Some(t) => t.to_string(),
+        None => return false,
+    };
+    let source = payload
+        .get("source")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("info")
+        .to_string();
+    let title = payload
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    let timestamp = payload
+        .get("timestamp")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| Utc::now().to_rfc3339());
+    service::emit_console_event(
+        sink,
+        console_logs,
+        AcpConsoleEvent {
+            session_id: local_session_id.to_string(),
+            timestamp,
+            source,
+            title,
+            text,
+        },
+    );
+    true
+}
+
+pub(crate) fn forward_remote_acp_console(
+    sink: Option<&Arc<dyn EventSink>>,
+    acp_manager: &AcpSessionManager,
+    local_session_id: &str,
+    payload: &Value,
+) -> bool {
+    forward_remote_acp_console_to_store(
+        sink,
+        Some(&acp_manager.session_console_logs),
+        local_session_id,
+        payload,
+    )
+}
+
+#[derive(Debug, Clone, Default)]
+struct RemoteStopStats {
+    stop_reason: Option<String>,
+    steps: Option<i64>,
+    llm_ms: Option<i64>,
+    tool_ms: Option<i64>,
+    ttft_ms: Option<i64>,
+}
+
+impl RemoteStopStats {
+    fn capture_from_value(&mut self, val: &Value) {
+        if let Some(sr) = val
+            .get("stopReason")
+            .or_else(|| val.get("stop_reason"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            self.stop_reason = Some(sr.to_string());
+        }
+        if let Some(steps) = val.get("steps").and_then(|v| v.as_i64()) {
+            self.steps = Some(steps);
+        }
+        if let Some(llm_ms) = val.get("llmMs").and_then(|v| v.as_i64()) {
+            self.llm_ms = Some(llm_ms);
+        }
+        if let Some(tool_ms) = val.get("toolMs").and_then(|v| v.as_i64()) {
+            self.tool_ms = Some(tool_ms);
+        }
+        if let Some(ttft_ms) = val.get("ttftMs").and_then(|v| v.as_i64()) {
+            self.ttft_ms = Some(ttft_ms);
+        }
+    }
+
+    fn to_stop_payload(&self, session_id: &str) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("session_id".to_string(), json!(session_id));
+        obj.insert("type".to_string(), json!("stop"));
+        if let Some(ref sr) = self.stop_reason {
+            obj.insert("stopReason".to_string(), json!(sr));
+        }
+        if let Some(steps) = self.steps {
+            obj.insert("steps".to_string(), json!(steps));
+        }
+        if let Some(llm_ms) = self.llm_ms {
+            obj.insert("llmMs".to_string(), json!(llm_ms));
+        }
+        if let Some(tool_ms) = self.tool_ms {
+            obj.insert("toolMs".to_string(), json!(tool_ms));
+        }
+        if let Some(ttft_ms) = self.ttft_ms {
+            obj.insert("ttftMs".to_string(), json!(ttft_ms));
+        }
+        Value::Object(obj)
+    }
+}
+
+async fn sync_remote_logs_from_peer(
+    endpoint: &ResolvedPeerEndpoint,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    local_session_id: &str,
+    remote_sid: &str,
+    need_acp_logs: bool,
+    need_console_logs: bool,
+) {
+    if !need_acp_logs && !need_console_logs {
+        return;
+    }
+    let Ok(Some(remote_live)) = peer_rpc_call_with_timeout::<Option<SessionLiveState>>(
+        endpoint,
+        "get_session_live_state",
+        json!({ "sessionId": remote_sid }),
+        Duration::from_secs(5),
+    )
+    .await
+    else {
+        return;
+    };
+    if need_acp_logs {
+        for mut entry in remote_live.acp_logs {
+            entry.session_id = local_session_id.to_string();
+            service::emit_acp_log(sink, Some(&acp_manager.session_acp_logs), entry);
+        }
+    }
+    if need_console_logs {
+        for mut entry in remote_live.console_entries {
+            entry.session_id = local_session_id.to_string();
+            service::emit_console_event(sink, Some(&acp_manager.session_console_logs), entry);
         }
     }
 }
@@ -1155,6 +1396,9 @@ pub async fn send_remote_bound_prompt_with_outcome(
     if let Ok(mut active) = acp_manager.active_turns.lock() {
         active.insert(session.id.clone(), active_turn.clone());
     }
+    if let Some(ref pid) = session.project_id {
+        crate::activity::emit_project_activity_updated(db, acp_manager, sink.as_ref(), pid).await;
+    }
 
     let (cancel_tx, mut cancel_rx) = mpsc::unbounded_channel::<RemoteCancelReplyTx>();
     acp_manager
@@ -1203,24 +1447,35 @@ pub async fn send_remote_bound_prompt_with_outcome(
     // Reply Ok(()) to any late cancel request that raced with turn completion.
     respond_all_cancels(drain_pending_cancel_requests(&mut cancel_rx), Ok(()));
 
-    let recorded_tool_calls = active_turn
+    let terminal = match &result {
+        Err(_) => "failed",
+        Ok(outcome) if outcome.cancelled => "cancelled",
+        Ok(_) => "completed",
+    };
+
+    let mut recorded_tool_calls = active_turn
         .tool_calls
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
+    service::finalize_turn_tool_calls(&mut recorded_tool_calls, terminal);
     if !recorded_tool_calls.is_empty() {
         service::persist_turn_tool_calls(db, &session.id, &recorded_tool_calls).await;
+    }
+
+    let recorded_plan = active_turn
+        .plan
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    if !recorded_plan.is_empty() {
+        service::persist_turn_plan(db, &session.id, &recorded_plan).await;
     }
 
     let (recorded_subagents, finalized_subagents) = active_turn
         .subagents
         .lock()
         .map(|mut g| {
-            let terminal = match &result {
-                Err(_) => "failed",
-                Ok(outcome) if outcome.cancelled => "cancelled",
-                Ok(_) => "completed",
-            };
             let err_ref = result.as_ref().err().map(String::as_str);
             let finalized = service::finalize_turn_subagents(&mut g, terminal, err_ref);
             (g.clone(), finalized)
@@ -1240,6 +1495,15 @@ pub async fn send_remote_bound_prompt_with_outcome(
     }
     if !recorded_subagents.is_empty() {
         service::persist_turn_subagents(db, &session.id, &recorded_subagents).await;
+    }
+
+    let recorded_compactions = active_turn
+        .compactions
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    if !recorded_compactions.is_empty() {
+        service::persist_turn_compactions(db, &session.id, &recorded_compactions).await;
     }
 
     match result {
@@ -1380,19 +1644,24 @@ pub async fn send_remote_bound_prompt_with_outcome(
                 }
             }
             drop(active_turn_guard);
+            if let Some(ref pid) = session.project_id {
+                crate::activity::emit_project_activity_updated(db, acp_manager, sink.as_ref(), pid)
+                    .await;
+            }
             if let Some(ref s) = sink {
                 s.emit(
                     "prompt-update",
-                    json!({
-                        "session_id": session.id,
-                        "type": "stop",
-                    }),
+                    outcome.stop_stats.to_stop_payload(&session.id),
                 );
             }
             Ok(outcome.cancelled)
         }
         Err(err) => {
             drop(active_turn_guard);
+            if let Some(ref pid) = session.project_id {
+                crate::activity::emit_project_activity_updated(db, acp_manager, sink.as_ref(), pid)
+                    .await;
+            }
             if let Some(ref s) = sink {
                 s.emit(
                     "prompt-update",
@@ -1462,6 +1731,7 @@ struct RemoteTurnOutcome {
     cancelled: bool,
     remote_agent_id: Option<String>,
     remote_working_dir: Option<String>,
+    stop_stats: RemoteStopStats,
 }
 
 impl RemoteTurnOutcome {
@@ -1472,6 +1742,7 @@ impl RemoteTurnOutcome {
             cancelled: true,
             remote_agent_id: None,
             remote_working_dir: None,
+            stop_stats: RemoteStopStats::default(),
         }
     }
 }
@@ -1632,6 +1903,9 @@ async fn send_followup_to_live_remote_session(
 
     let mut accumulated_text = String::new();
     let mut file_changes: Vec<FileChangeEntry> = Vec::new();
+    let mut stop_stats = RemoteStopStats::default();
+    let mut saw_acp_log = false;
+    let mut saw_acp_console = false;
     let mut stream_error: Option<String> = None;
     let mut rpc_finished = false;
     let mut rpc_result: Option<Result<Value, String>> = None;
@@ -1686,10 +1960,49 @@ async fn send_followup_to_live_remote_session(
                         let Ok(envelope) = serde_json::from_str::<Value>(text.as_str()) else {
                             continue;
                         };
-                        if envelope.get("event").and_then(|v| v.as_str()) != Some("prompt-update") {
+                        let Some(event_name) = envelope.get("event").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        let payload = envelope.get("payload").cloned().unwrap_or(Value::Null);
+                        if event_name == "acp-log" {
+                            let sid = payload
+                                .get("sessionId")
+                                .or_else(|| payload.get("session_id"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if sid == remote_sid
+                                && forward_remote_acp_log(
+                                    sink.as_ref(),
+                                    acp_manager,
+                                    &session.id,
+                                    &payload,
+                                )
+                            {
+                                saw_acp_log = true;
+                            }
                             continue;
                         }
-                        let payload = envelope.get("payload").cloned().unwrap_or(Value::Null);
+                        if event_name == "acp-console" {
+                            let sid = payload
+                                .get("sessionId")
+                                .or_else(|| payload.get("session_id"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if sid == remote_sid
+                                && forward_remote_acp_console(
+                                    sink.as_ref(),
+                                    acp_manager,
+                                    &session.id,
+                                    &payload,
+                                )
+                            {
+                                saw_acp_console = true;
+                            }
+                            continue;
+                        }
+                        if event_name != "prompt-update" {
+                            continue;
+                        }
                         let sid = payload
                             .get("session_id")
                             .or_else(|| payload.get("sessionId"))
@@ -1741,22 +2054,23 @@ async fn send_followup_to_live_remote_session(
                                 }
                             }
                             "toolCall" => {
-                                upsert_live_tool_call(&active_turn.tool_calls, update);
-                                if let Some(ref s) = sink {
-                                    s.emit(
-                                        "prompt-update",
-                                        json!({
-                                            "session_id": session.id,
-                                            "type": "toolCall",
-                                            "toolCallId": update.get("toolCallId"),
-                                            "title": update.get("title"),
-                                            "name": update.get("name"),
-                                            "status": update.get("status"),
-                                            "kind": update.get("kind"),
-                                            "command": update.get("command"),
-                                            "output": update.get("output"),
-                                        }),
-                                    );
+                                if let Some(tc) = upsert_live_tool_call(&active_turn.tool_calls, update) {
+                                    if let Some(ref s) = sink {
+                                        s.emit(
+                                            "prompt-update",
+                                            json!({
+                                                "session_id": session.id,
+                                                "type": "toolCall",
+                                                "toolCallId": tc.tool_call_id,
+                                                "title": tc.title,
+                                                "name": tc.name,
+                                                "status": tc.status,
+                                                "kind": tc.kind,
+                                                "command": tc.command,
+                                                "output": tc.output,
+                                            }),
+                                        );
+                                    }
                                 }
                             }
                             "subagentUpdate" => {
@@ -1768,6 +2082,85 @@ async fn send_followup_to_live_remote_session(
                                                 "session_id": session.id,
                                                 "type": "subagentUpdate",
                                                 "subagent": sub,
+                                            }),
+                                        );
+                                    }
+                                }
+                            }
+                            "plan" => {
+                                if let Some(entries_val) = update.get("entries") {
+                                    if let Ok(parsed) =
+                                        serde_json::from_value::<Vec<PlanEntry>>(entries_val.clone())
+                                    {
+                                        if let Ok(mut guard) = active_turn.plan.lock() {
+                                            *guard = parsed.clone();
+                                        }
+                                        if let Some(ref s) = sink {
+                                            s.emit(
+                                                "prompt-update",
+                                                json!({
+                                                    "session_id": session.id,
+                                                    "type": "plan",
+                                                    "entries": parsed,
+                                                }),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            "compactionUpdate" => {
+                                if let Some(comp) =
+                                    upsert_live_compaction(&active_turn.compactions, update)
+                                {
+                                    if let Some(ref s) = sink {
+                                        s.emit(
+                                            "prompt-update",
+                                            json!({
+                                                "session_id": session.id,
+                                                "type": "compactionUpdate",
+                                                "compaction": comp,
+                                            }),
+                                        );
+                                    }
+                                }
+                            }
+                            "usage" => {
+                                if let Some(usage) = update.get("usage") {
+                                    if let Some(ref s) = sink {
+                                        s.emit(
+                                            "prompt-update",
+                                            json!({
+                                                "session_id": session.id,
+                                                "type": "usage",
+                                                "usage": usage,
+                                            }),
+                                        );
+                                    }
+                                }
+                            }
+                            "availableCommands" => {
+                                if let Some(commands) = update.get("commands") {
+                                    if let Some(ref s) = sink {
+                                        s.emit(
+                                            "prompt-update",
+                                            json!({
+                                                "session_id": session.id,
+                                                "type": "availableCommands",
+                                                "commands": commands,
+                                            }),
+                                        );
+                                    }
+                                }
+                            }
+                            "configOptions" => {
+                                if let Some(config_options) = update.get("configOptions") {
+                                    if let Some(ref s) = sink {
+                                        s.emit(
+                                            "prompt-update",
+                                            json!({
+                                                "session_id": session.id,
+                                                "type": "configOptions",
+                                                "configOptions": config_options,
                                             }),
                                         );
                                     }
@@ -1810,6 +2203,7 @@ async fn send_followup_to_live_remote_session(
                                 }
                             }
                             "stop" => {
+                                stop_stats.capture_from_value(update);
                                 saw_stop = true;
                                 if rpc_finished {
                                     break;
@@ -1840,6 +2234,22 @@ async fn send_followup_to_live_remote_session(
         }
     }
 
+    if !saw_acp_log || !saw_acp_console {
+        let need_acp = !saw_acp_log && acp_manager.get_acp_logs(&session.id).is_empty();
+        let need_console =
+            !saw_acp_console && acp_manager.get_console_entries(&session.id).is_empty();
+        sync_remote_logs_from_peer(
+            endpoint,
+            acp_manager,
+            sink.as_ref(),
+            &session.id,
+            remote_sid,
+            need_acp,
+            need_console,
+        )
+        .await;
+    }
+
     if let Some(Err(e)) = rpc_result {
         return Err(e);
     }
@@ -1861,6 +2271,7 @@ async fn send_followup_to_live_remote_session(
         cancelled: cancel_requested,
         remote_agent_id: followup_remote_agent_id,
         remote_working_dir: session.remote_working_dir.clone(),
+        stop_stats,
     })
 }
 
@@ -2192,6 +2603,9 @@ async fn dispatch_initial_remote_bound_turn(
 
     let mut accumulated_text = String::new();
     let mut file_changes: Vec<FileChangeEntry> = Vec::new();
+    let mut stop_stats = RemoteStopStats::default();
+    let mut saw_acp_log = false;
+    let mut saw_acp_console = false;
     let mut finished_error: Option<String> = None;
     let mut remote_session_id: Option<String> = None;
     let mut remote_working_dir_out: Option<String> = None;
@@ -2241,6 +2655,74 @@ async fn dispatch_initial_remote_bound_turn(
                             continue;
                         }
                         match event_name {
+                            "worker:session_created" => {
+                                if let Some(rsid) = payload
+                                    .get("remoteSessionId")
+                                    .and_then(|v| v.as_str())
+                                    .filter(|s| !s.trim().is_empty())
+                                {
+                                    remote_session_id = Some(rsid.to_string());
+                                    if let Some(rwd) = payload
+                                        .get("remoteWorkingDir")
+                                        .and_then(|v| v.as_str())
+                                        .filter(|s| !s.trim().is_empty())
+                                    {
+                                        remote_working_dir_out = Some(rwd.to_string());
+                                    }
+                                    let early_now = Utc::now();
+                                    let _ = query(
+                                        "UPDATE sessions SET remote_session_id = ?, remote_working_dir = COALESCE(?, remote_working_dir), updated_at = ? WHERE id = ?",
+                                    )
+                                    .bind(rsid)
+                                    .bind(&remote_working_dir_out)
+                                    .bind(&early_now)
+                                    .bind(&session.id)
+                                    .execute(db)
+                                    .await;
+                                }
+                            }
+                            "worker:acp_log" => {
+                                if forward_remote_acp_log(
+                                    sink.as_ref(),
+                                    acp_manager,
+                                    &session.id,
+                                    &payload,
+                                ) {
+                                    saw_acp_log = true;
+                                }
+                            }
+                            "worker:acp_console" => {
+                                if forward_remote_acp_console(
+                                    sink.as_ref(),
+                                    acp_manager,
+                                    &session.id,
+                                    &payload,
+                                ) {
+                                    saw_acp_console = true;
+                                }
+                            }
+                            "worker:status" => {
+                                if let Some(msg_text) = payload
+                                    .get("message")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    let status = payload
+                                        .get("status")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("info");
+                                    let source = if status == "error" { "stderr" } else { "info" };
+                                    service::emit_console(
+                                        sink.as_ref(),
+                                        Some(&acp_manager.session_console_logs),
+                                        &session.id,
+                                        source,
+                                        Some(endpoint.node.name.clone()),
+                                        msg_text,
+                                    );
+                                }
+                            }
                             "worker:chunk" => {
                                 let kind = payload
                                     .get("kind")
@@ -2284,22 +2766,25 @@ async fn dispatch_initial_remote_bound_turn(
                                 }
                             }
                             "worker:tool_call" => {
-                                upsert_live_tool_call(&active_turn.tool_calls, &payload);
-                                if let Some(ref s) = sink {
-                                    s.emit(
-                                        "prompt-update",
-                                        json!({
-                                            "session_id": session.id,
-                                            "type": "toolCall",
-                                            "toolCallId": payload.get("toolCallId"),
-                                            "title": payload.get("title"),
-                                            "name": payload.get("name"),
-                                            "status": payload.get("status"),
-                                            "kind": payload.get("kind"),
-                                            "command": payload.get("command"),
-                                            "output": payload.get("output"),
-                                        }),
-                                    );
+                                if let Some(tc) =
+                                    upsert_live_tool_call(&active_turn.tool_calls, &payload)
+                                {
+                                    if let Some(ref s) = sink {
+                                        s.emit(
+                                            "prompt-update",
+                                            json!({
+                                                "session_id": session.id,
+                                                "type": "toolCall",
+                                                "toolCallId": tc.tool_call_id,
+                                                "title": tc.title,
+                                                "name": tc.name,
+                                                "status": tc.status,
+                                                "kind": tc.kind,
+                                                "command": tc.command,
+                                                "output": tc.output,
+                                            }),
+                                        );
+                                    }
                                 }
                             }
                             "worker:subagent" => {
@@ -2315,6 +2800,86 @@ async fn dispatch_initial_remote_bound_turn(
                                         );
                                     }
                                 }
+                            }
+                            "worker:plan" => {
+                                if let Some(entries_val) = payload.get("entries") {
+                                    if let Ok(parsed) =
+                                        serde_json::from_value::<Vec<PlanEntry>>(entries_val.clone())
+                                    {
+                                        if let Ok(mut guard) = active_turn.plan.lock() {
+                                            *guard = parsed.clone();
+                                        }
+                                        if let Some(ref s) = sink {
+                                            s.emit(
+                                                "prompt-update",
+                                                json!({
+                                                    "session_id": session.id,
+                                                    "type": "plan",
+                                                    "entries": parsed,
+                                                }),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            "worker:compaction" => {
+                                if let Some(comp) =
+                                    upsert_live_compaction(&active_turn.compactions, &payload)
+                                {
+                                    if let Some(ref s) = sink {
+                                        s.emit(
+                                            "prompt-update",
+                                            json!({
+                                                "session_id": session.id,
+                                                "type": "compactionUpdate",
+                                                "compaction": comp,
+                                            }),
+                                        );
+                                    }
+                                }
+                            }
+                            "worker:available_commands" => {
+                                if let Some(commands) = payload.get("commands") {
+                                    if let Some(ref s) = sink {
+                                        s.emit(
+                                            "prompt-update",
+                                            json!({
+                                                "session_id": session.id,
+                                                "type": "availableCommands",
+                                                "commands": commands,
+                                            }),
+                                        );
+                                    }
+                                }
+                            }
+                            "worker:config_options" => {
+                                if let Some(config_options) = payload.get("configOptions") {
+                                    if let Some(ref s) = sink {
+                                        s.emit(
+                                            "prompt-update",
+                                            json!({
+                                                "session_id": session.id,
+                                                "type": "configOptions",
+                                                "configOptions": config_options,
+                                            }),
+                                        );
+                                    }
+                                }
+                            }
+                            "worker:stats" => {
+                                if let Some(usage) = payload.get("usage").filter(|v| !v.is_null()) {
+                                    if let Some(ref s) = sink {
+                                        s.emit(
+                                            "prompt-update",
+                                            json!({
+                                                "session_id": session.id,
+                                                "type": "usage",
+                                                "usage": usage,
+                                            }),
+                                        );
+                                    }
+                                }
+                                stop_stats.capture_from_value(&payload);
                             }
                             "worker:file_changes" => {
                                 if let Some(changes_val) = payload.get("changes") {
@@ -2353,16 +2918,20 @@ async fn dispatch_initial_remote_bound_turn(
                                     .and_then(|v| v.as_str())
                                     .filter(|s| !s.trim().is_empty())
                                     .map(String::from);
-                                remote_session_id = payload
+                                if let Some(rsid) = payload
                                     .get("remoteSessionId")
                                     .and_then(|v| v.as_str())
                                     .filter(|s| !s.trim().is_empty())
-                                    .map(String::from);
-                                remote_working_dir_out = payload
+                                {
+                                    remote_session_id = Some(rsid.to_string());
+                                }
+                                if let Some(rwd) = payload
                                     .get("remoteWorkingDir")
                                     .and_then(|v| v.as_str())
                                     .filter(|s| !s.trim().is_empty())
-                                    .map(String::from);
+                                {
+                                    remote_working_dir_out = Some(rwd.to_string());
+                                }
                                 break;
                             }
                             _ => {}
@@ -2381,6 +2950,25 @@ async fn dispatch_initial_remote_bound_turn(
                     }
                 }
             }
+        }
+    }
+
+    // Backfill remote ACP logs / console entries if the peer didn't emit worker:acp_log / worker:acp_console
+    // (e.g., older peer server version or dropped WS frames).
+    if let Some(ref rsid) = remote_session_id {
+        if !saw_acp_log || !saw_acp_console {
+            let need_acp = !saw_acp_log && acp_manager.get_acp_logs(&session.id).is_empty();
+            let need_console = !saw_acp_console;
+            sync_remote_logs_from_peer(
+                endpoint,
+                acp_manager,
+                sink.as_ref(),
+                &session.id,
+                rsid,
+                need_acp,
+                need_console,
+            )
+            .await;
         }
     }
 
@@ -2408,6 +2996,7 @@ async fn dispatch_initial_remote_bound_turn(
         cancelled: cancel_requested,
         remote_agent_id: effective_agent_id,
         remote_working_dir: Some(final_working_dir),
+        stop_stats,
     })
 }
 
@@ -3007,4 +3596,70 @@ pub async fn commit_remote_session_changes(
         json!({ "dir": dir, "message": message }),
     )
     .await
+}
+
+pub async fn fetch_remote_session_live_state(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session: &Session,
+) -> Result<Option<SessionLiveState>, String> {
+    let remote_sid = match session
+        .remote_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(sid) => sid,
+        None => return Ok(None),
+    };
+    let endpoint = resolve_endpoint_for_bound_session(db, acp_manager, session).await?;
+    let mut live_opt = peer_rpc_call_with_timeout::<Option<SessionLiveState>>(
+        &endpoint,
+        "get_session_live_state",
+        json!({ "sessionId": remote_sid }),
+        Duration::from_secs(5),
+    )
+    .await?;
+
+    if let Some(ref mut live) = live_opt {
+        live.session_id = session.id.clone();
+        for entry in &mut live.console_entries {
+            entry.session_id = session.id.clone();
+        }
+        for entry in &mut live.acp_logs {
+            entry.session_id = session.id.clone();
+        }
+        for perm in &mut live.pending_permissions {
+            if let Some(obj) = perm.as_object_mut() {
+                obj.insert("sessionId".to_string(), json!(session.id));
+            }
+        }
+    }
+    Ok(live_opt)
+}
+
+pub async fn clear_remote_session_logs(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session: &Session,
+    scope: Option<&str>,
+) -> Result<(), String> {
+    let remote_sid = match session
+        .remote_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(sid) => sid,
+        None => return Ok(()),
+    };
+    let endpoint = resolve_endpoint_for_bound_session(db, acp_manager, session).await?;
+    let _ = peer_rpc_call_with_timeout::<Value>(
+        &endpoint,
+        "clear_session_logs",
+        json!({ "sessionId": remote_sid, "scope": scope }),
+        Duration::from_secs(5),
+    )
+    .await?;
+    Ok(())
 }

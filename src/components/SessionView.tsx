@@ -382,6 +382,7 @@ import {
   getSessionGitBranch,
   getSessionGitDiff,
   getSessionLiveState,
+  clearSessionLogs,
   getSessionStats,
   getTeamworkRunSnapshot,
   handoffSessionWorker,
@@ -565,6 +566,7 @@ interface PromptUpdatePayload {
     | "configOptions"
     | "toolCall"
     | "subagentUpdate"
+    | "fileChanges"
     | "plan"
     | "usage"
     | "compactionUpdate"
@@ -576,6 +578,7 @@ interface PromptUpdatePayload {
   configOptions?: SessionConfigOption[];
   entries?: PlanEntry[];
   subagent?: AcpSubagentState;
+  changes?: FileChangeEntry[];
   compaction?: CompactionItem;
   usage?: Record<string, unknown>;
   steps?: number;
@@ -1938,6 +1941,35 @@ export default function SessionView({
       notifyNativeBrowserLayoutChanged({ animateMs: 420, force: true });
     }
   }, [isVisible, showSidePanel, sidePanelTab]);
+
+  useEffect(() => {
+    if (!showSidePanel || (sidePanelTab !== "log" && sidePanelTab !== "console")) {
+      return;
+    }
+    let cancelled = false;
+    void Promise.resolve(getSessionLiveState?.(session.id))
+      .then((live) => {
+        if (cancelled || !live) return;
+        if (live.consoleEntries && live.consoleEntries.length > 0) {
+          setConsoleEntries((prev) =>
+            prev.length === 0 || live.consoleEntries!.length > prev.length
+              ? live.consoleEntries!
+              : prev,
+          );
+        }
+        if (live.acpLogs && live.acpLogs.length > 0) {
+          setAcpLogs((prev) =>
+            prev.length === 0 || live.acpLogs!.length > prev.length
+              ? live.acpLogs!
+              : prev,
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [session.id, showSidePanel, sidePanelTab]);
   const closeSidePanelTab = (tab: SidePanelTabId) => {
     setOpenSidePanelTabs((prev) => {
       const idx = prev.indexOf(tab);
@@ -2335,6 +2367,8 @@ export default function SessionView({
     setPlanEntries([]);
     setLiveSubagents([]);
     setLiveCompactions([]);
+    setAcpLogs([]);
+    setConsoleEntries([]);
     setSwarmMembers([]);
     const savedScroll = getSessionScrollState(session.id);
     isNearBottomRef.current = savedScroll?.isNearBottom ?? true;
@@ -2737,6 +2771,8 @@ export default function SessionView({
         event.payload.type === "subagentUpdate" &&
         event.payload.subagent
       ) {
+        syncRemoteTurnStart();
+        setIsLoading(true);
         const incoming = event.payload.subagent;
         setLiveSubagents((prev) => {
           const idx = prev.findIndex((s) => s.sessionId === incoming.sessionId);
@@ -2747,7 +2783,14 @@ export default function SessionView({
           }
           return [...prev, incoming];
         });
+      } else if (
+        event.payload.type === "fileChanges" &&
+        Array.isArray(event.payload.changes)
+      ) {
+        setReviewChanges(event.payload.changes);
       } else if (event.payload.type === "plan" && event.payload.entries) {
+        syncRemoteTurnStart();
+        setIsLoading(true);
         setPlanEntries(event.payload.entries);
       } else if (event.payload.type === "usage" && event.payload.usage) {
         const usagePayload = event.payload.usage;
@@ -2757,6 +2800,8 @@ export default function SessionView({
         event.payload.type === "compactionUpdate" &&
         event.payload.compaction
       ) {
+        syncRemoteTurnStart();
+        setIsLoading(true);
         const incoming = event.payload.compaction;
         setLiveCompactions((prev) => {
           const idx = prev.findIndex(
@@ -11044,11 +11089,17 @@ export default function SessionView({
                 {(sidePanelTab === "console" || sidePanelTab === "log") && (
                   <button
                     type="button"
-                    onClick={() =>
-                      sidePanelTab === "console"
-                        ? setConsoleEntries([])
-                        : setAcpLogs([])
-                    }
+                    onClick={() => {
+                      const scope = sidePanelTab === "console" ? "console" : "acp";
+                      if (scope === "console") {
+                        setConsoleEntries([]);
+                      } else {
+                        setAcpLogs([]);
+                      }
+                      void Promise.resolve(
+                        clearSessionLogs?.(session.id, scope),
+                      ).catch(() => {});
+                    }}
                     className="h-9 md:h-auto px-2.5 md:px-1.5 py-1.5 md:py-0.5 rounded text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
                   >
                     Clear

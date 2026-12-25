@@ -2739,10 +2739,21 @@ pub async fn send_prompt(
 
 #[tauri::command]
 pub async fn get_session_live_state(
+    db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
 ) -> Result<Option<service::SessionLiveState>, String> {
-    Ok(service::get_session_live_state(&acp_manager, session_id).await)
+    Ok(service::get_session_live_state_for_session(&db, &acp_manager, session_id).await)
+}
+
+#[tauri::command]
+pub async fn clear_session_logs(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    scope: Option<String>,
+) -> Result<(), String> {
+    service::clear_session_logs_for_session(&db, &acp_manager, session_id, scope).await
 }
 
 #[tauri::command]

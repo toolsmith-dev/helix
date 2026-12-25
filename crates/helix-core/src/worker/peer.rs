@@ -239,6 +239,50 @@ impl EventSink for RemoteWorkerEventSink {
                             );
                         }
                     }
+                    "plan" => {
+                        if let Some(entries) = update.get("entries") {
+                            self.inner.emit(
+                                "worker:plan",
+                                json!({
+                                    "remoteTaskId": self.remote_task_id,
+                                    "entries": entries,
+                                }),
+                            );
+                        }
+                    }
+                    "compactionUpdate" => {
+                        if let Some(compaction) = update.get("compaction") {
+                            self.inner.emit(
+                                "worker:compaction",
+                                json!({
+                                    "remoteTaskId": self.remote_task_id,
+                                    "compaction": compaction,
+                                }),
+                            );
+                        }
+                    }
+                    "availableCommands" => {
+                        if let Some(commands) = update.get("commands") {
+                            self.inner.emit(
+                                "worker:available_commands",
+                                json!({
+                                    "remoteTaskId": self.remote_task_id,
+                                    "commands": commands,
+                                }),
+                            );
+                        }
+                    }
+                    "configOptions" => {
+                        if let Some(config_options) = update.get("configOptions") {
+                            self.inner.emit(
+                                "worker:config_options",
+                                json!({
+                                    "remoteTaskId": self.remote_task_id,
+                                    "configOptions": config_options,
+                                }),
+                            );
+                        }
+                    }
                     "fileChanges" => {
                         if let Some(changes) = update.get("changes") {
                             self.inner.emit(
@@ -304,6 +348,42 @@ impl EventSink for RemoteWorkerEventSink {
                     }
                     _ => {}
                 }
+            }
+        } else if event == "acp-log" {
+            let sid = payload
+                .get("sessionId")
+                .or_else(|| payload.get("session_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if sid == self.local_session_id {
+                self.inner.emit(
+                    "worker:acp_log",
+                    json!({
+                        "remoteTaskId": self.remote_task_id,
+                        "timestamp": payload.get("timestamp"),
+                        "direction": payload.get("direction"),
+                        "summary": payload.get("summary"),
+                        "raw": payload.get("raw"),
+                    }),
+                );
+            }
+        } else if event == "acp-console" {
+            let sid = payload
+                .get("sessionId")
+                .or_else(|| payload.get("session_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if sid == self.local_session_id {
+                self.inner.emit(
+                    "worker:acp_console",
+                    json!({
+                        "remoteTaskId": self.remote_task_id,
+                        "timestamp": payload.get("timestamp"),
+                        "source": payload.get("source"),
+                        "title": payload.get("title"),
+                        "text": payload.get("text"),
+                    }),
+                );
             }
         }
         self.inner.emit(event, payload);
@@ -934,6 +1014,14 @@ async fn run_remote_task(
         .await?;
         created_session_id = Some(session.id.clone());
         *local_session_id_slot.lock().await = Some(session.id.clone());
+        event_sink.emit(
+            "worker:session_created",
+            json!({
+                "remoteTaskId": remote_task_id,
+                "remoteSessionId": session.id,
+                "remoteWorkingDir": effective_working_dir_out,
+            }),
+        );
 
         if effective_perm_mode == PERMISSION_MODE_ALLOW_ALL {
             acp_manager

@@ -59,6 +59,7 @@ vi.mock("../api", () => ({
   browserSendKey: vi.fn(),
   cancelPrompt: vi.fn(),
   cancelTeamworkRun: vi.fn(),
+  clearSessionLogs: vi.fn().mockResolvedValue(undefined),
   checkAgentSupportsMcpHttp: vi.fn().mockResolvedValue(true),
   checkSessionAgentAuth: vi.fn().mockResolvedValue(false),
   checkoutProjectGitBranch: vi.fn(),
@@ -609,5 +610,172 @@ describe("SessionView remote-bound worker indicators, handoff, Teamwork, and Sto
     expect(screen.getAllByText("Explain the Linux build failure")).toHaveLength(
       1,
     );
+  });
+
+  it("renders live tool calls, thoughts, plan, fileChanges, ACP logs, and ACP console on remote worker sessions (#49)", async () => {
+    const user = userEvent.setup();
+    render(
+      <SessionView session={remoteBoundSession} settings={DEFAULT_SETTINGS} />,
+    );
+
+    await screen.findByTestId("session-worker-pill");
+
+    // Emit live thought, tool call, plan, fileChanges, acp-log, and acp-console events
+    await act(async () => {
+      emitEvent("prompt-update", {
+        session_id: remoteBoundSession.id,
+        type: "thoughtDelta",
+        delta: "Analyzing remote workspace...",
+      });
+      emitEvent("prompt-update", {
+        session_id: remoteBoundSession.id,
+        type: "toolCall",
+        toolCallId: "tc-remote-live-1",
+        title: "Run remote cargo test",
+        name: "bash",
+        status: "in_progress",
+        kind: "execute",
+        command: "cargo test",
+      });
+      emitEvent("prompt-update", {
+        session_id: remoteBoundSession.id,
+        type: "plan",
+        entries: [
+          {
+            content: "Verify remote tests",
+            priority: "high",
+            status: "in_progress",
+          },
+        ],
+      });
+      emitEvent("prompt-update", {
+        session_id: remoteBoundSession.id,
+        type: "fileChanges",
+        changes: [
+          {
+            path: "src/remote.rs",
+            status: "modified",
+            added: 1,
+            removed: 0,
+            diff: "+pub fn ok() {}",
+          },
+        ],
+      });
+      emitEvent("acp-log", {
+        sessionId: remoteBoundSession.id,
+        timestamp: "2026-01-01T12:00:00Z",
+        direction: "out",
+        summary: "session/prompt",
+        raw: '{"method":"session/prompt"}',
+      });
+      emitEvent("acp-console", {
+        sessionId: remoteBoundSession.id,
+        timestamp: "2026-01-01T12:00:01Z",
+        source: "command",
+        title: "bash",
+        text: "$ cargo test",
+      });
+    });
+
+    // Live activity displays "Running tool…" and live plan + tool call (not stuck on generic Responding…)
+    expect(await screen.findByText("Running tool…")).toBeInTheDocument();
+    expect(screen.getByText("Verify remote tests")).toBeInTheDocument();
+
+    // Open side panel -> check ACP Console & ACP Log tabs show live counts and entries
+    const toggleSidePanelBtn = screen.getByRole("button", {
+      name: /side panel|tools|inspector/i,
+    });
+    await user.click(toggleSidePanelBtn);
+
+    const acpConsoleLauncherBtn = await screen.findByRole("button", {
+      name: /ACP Console/i,
+    });
+    await user.click(acpConsoleLauncherBtn);
+    expect(await screen.findByText("$ cargo test")).toBeInTheDocument();
+
+    // Open ACP Log tab via New Tab (+) launcher
+    await user.click(screen.getByRole("button", { name: /Add side panel tab/i }));
+    const acpLogLauncherBtn = await screen.findByRole("button", {
+      name: /ACP Log/i,
+    });
+    await user.click(acpLogLauncherBtn);
+    expect(await screen.findByText("session/prompt")).toBeInTheDocument();
+
+    // Clicking Clear invokes clearSessionLogs with scope "acp" and empties the panel
+    await user.click(screen.getByRole("button", { name: /^Clear$/i }));
+    await waitFor(() => {
+      expect(api.clearSessionLogs).toHaveBeenCalledWith(
+        remoteBoundSession.id,
+        "acp",
+      );
+      expect(screen.getByText("No ACP traffic yet.")).toBeInTheDocument();
+    });
+  });
+
+  it("hydrates historical remote ACP logs and console entries when opening side panel tabs (#49)", async () => {
+    const user = userEvent.setup();
+    // Initial mount returns null, then opening ACP Log tab fetches remote-backfilled logs
+    vi.mocked(api.getSessionLiveState)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({
+        sessionId: remoteBoundSession.id,
+        startedAtMs: 0,
+        isRunning: false,
+        streamingText: "",
+        streamingThought: "",
+        toolCalls: [],
+        plan: [],
+        subagents: [],
+        compactions: [],
+        pendingPermissions: [],
+        acpLogs: [
+          {
+            sessionId: remoteBoundSession.id,
+            timestamp: "2026-01-01T12:10:00Z",
+            direction: "in",
+            summary: "session/update (tool_call)",
+            raw: '{"jsonrpc":"2.0"}',
+          },
+        ],
+        consoleEntries: [
+          {
+            sessionId: remoteBoundSession.id,
+            timestamp: "2026-01-01T12:10:01Z",
+            source: "stdout",
+            title: "bash",
+            text: "all remote checks green",
+          },
+        ],
+      });
+
+    render(
+      <SessionView session={remoteBoundSession} settings={DEFAULT_SETTINGS} />,
+    );
+
+    await screen.findByTestId("session-worker-pill");
+
+    const toggleSidePanelBtn = screen.getByRole("button", {
+      name: /side panel|tools|inspector/i,
+    });
+    await user.click(toggleSidePanelBtn);
+
+    const acpLogLauncherBtn = await screen.findByRole("button", {
+      name: /ACP Log/i,
+    });
+    await user.click(acpLogLauncherBtn);
+
+    expect(
+      await screen.findByText("session/update (tool_call)"),
+    ).toBeInTheDocument();
+
+    // Switch to ACP Console tab and verify hydrated console output is visible
+    await user.click(screen.getByRole("button", { name: /Add side panel tab/i }));
+    const acpConsoleLauncherBtn = await screen.findByRole("button", {
+      name: /ACP Console/i,
+    });
+    await user.click(acpConsoleLauncherBtn);
+    expect(
+      await screen.findByText("all remote checks green"),
+    ).toBeInTheDocument();
   });
 });

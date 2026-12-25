@@ -330,11 +330,28 @@ impl AcpSessionManager {
     }
 
     pub fn clear_session_logs(&self, session_id: &str) {
-        if let Ok(mut map) = self.session_console_logs.lock() {
-            map.remove(session_id);
+        self.clear_session_logs_scoped(session_id, None);
+    }
+
+    pub fn clear_session_logs_scoped(&self, session_id: &str, scope: Option<&str>) {
+        let normalized = scope.map(|s| s.trim().to_ascii_lowercase());
+        let clear_console = matches!(
+            normalized.as_deref(),
+            None | Some("") | Some("all") | Some("console")
+        );
+        let clear_acp = matches!(
+            normalized.as_deref(),
+            None | Some("") | Some("all") | Some("acp") | Some("log")
+        );
+        if clear_console {
+            if let Ok(mut map) = self.session_console_logs.lock() {
+                map.remove(session_id);
+            }
         }
-        if let Ok(mut map) = self.session_acp_logs.lock() {
-            map.remove(session_id);
+        if clear_acp {
+            if let Ok(mut map) = self.session_acp_logs.lock() {
+                map.remove(session_id);
+            }
         }
     }
 
@@ -647,6 +664,133 @@ pub async fn get_session_live_state(
     }
 
     None
+}
+
+/// Same as `get_session_live_state`, but when the session is bound to a remote worker node
+/// with an established `remote_session_id`, also merges/fetches live state and buffered
+/// ACP logs/console entries from the remote peer if local hub buffers are empty or not running.
+pub async fn get_session_live_state_for_session(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+) -> Option<SessionLiveState> {
+    let local = get_session_live_state(acp_manager, session_id.clone()).await;
+
+    let session = match fetch_session(db, &session_id).await {
+        Ok(s) => s,
+        Err(_) => return local,
+    };
+    let has_remote_binding = session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+        && session
+            .remote_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some();
+    if !has_remote_binding {
+        return local;
+    }
+
+    let need_remote = match local.as_ref() {
+        None => true,
+        Some(l) => !l.is_running || l.acp_logs.is_empty() || l.console_entries.is_empty(),
+    };
+    if !need_remote {
+        return local;
+    }
+
+    let Ok(Some(remote)) =
+        crate::worker::remote_session::fetch_remote_session_live_state(db, acp_manager, &session)
+            .await
+    else {
+        return local;
+    };
+
+    // Hydrate hub buffers when empty so subsequent calls / switches are instant.
+    if local
+        .as_ref()
+        .map(|l| l.console_entries.is_empty())
+        .unwrap_or(true)
+    {
+        for entry in &remote.console_entries {
+            acp_manager.push_console_entry(entry.clone());
+        }
+    }
+    if local
+        .as_ref()
+        .map(|l| l.acp_logs.is_empty())
+        .unwrap_or(true)
+    {
+        for entry in &remote.acp_logs {
+            acp_manager.push_acp_log(entry.clone());
+        }
+    }
+
+    match local {
+        None => Some(remote),
+        Some(mut l) => {
+            if l.console_entries.is_empty() && !remote.console_entries.is_empty() {
+                l.console_entries = remote.console_entries;
+            }
+            if l.acp_logs.is_empty() && !remote.acp_logs.is_empty() {
+                l.acp_logs = remote.acp_logs;
+            }
+            if l.pending_permissions.is_empty() && !remote.pending_permissions.is_empty() {
+                l.pending_permissions = remote.pending_permissions;
+            }
+            if !l.is_running && remote.is_running {
+                l.is_running = true;
+                l.started_at_ms = remote.started_at_ms;
+                l.streaming_text = remote.streaming_text;
+                l.streaming_thought = remote.streaming_thought;
+                l.tool_calls = remote.tool_calls;
+                l.plan = remote.plan;
+                l.subagents = remote.subagents;
+                l.compactions = remote.compactions;
+            }
+            Some(l)
+        }
+    }
+}
+
+/// Clears buffered ACP console/log entries for a session locally and, for remote-bound
+/// sessions, best-effort forwards the clear request to the remote worker peer.
+pub async fn clear_session_logs_for_session(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    scope: Option<String>,
+) -> Result<(), String> {
+    acp_manager.clear_session_logs_scoped(&session_id, scope.as_deref());
+    if let Ok(session) = fetch_session(db, &session_id).await {
+        let has_remote_binding = session
+            .worker_node_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some()
+            && session
+                .remote_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some();
+        if has_remote_binding {
+            let _ = crate::worker::remote_session::clear_remote_session_logs(
+                db,
+                acp_manager,
+                &session,
+                scope.as_deref(),
+            )
+            .await;
+        }
+    }
+    Ok(())
 }
 
 pub async fn list_active_sessions(
@@ -2896,6 +3040,10 @@ enum PromptUpdate {
     SubagentUpdate {
         subagent: PersistedSubagent,
     },
+    #[serde(rename_all = "camelCase")]
+    FileChanges {
+        changes: Vec<FileChangeEntry>,
+    },
     Usage {
         usage: Value,
     },
@@ -3013,7 +3161,7 @@ fn emit_event<T: serde::Serialize>(sink: Option<&Arc<dyn EventSink>>, event: &st
     }
 }
 
-fn emit_acp_log(
+pub(crate) fn emit_acp_log(
     sink: Option<&Arc<dyn EventSink>>,
     acp_logs: Option<&StdMutex<HashMap<String, VecDeque<AcpLogEvent>>>>,
     entry: AcpLogEvent,
@@ -3022,6 +3170,17 @@ fn emit_acp_log(
         record_acp_log(store, entry.clone());
     }
     emit_event(sink, "acp-log", entry);
+}
+
+pub(crate) fn emit_console_event(
+    sink: Option<&Arc<dyn EventSink>>,
+    console_logs: Option<&StdMutex<HashMap<String, VecDeque<AcpConsoleEvent>>>>,
+    entry: AcpConsoleEvent,
+) {
+    if let Some(store) = console_logs {
+        record_console_entry(store, entry.clone());
+    }
+    emit_event(sink, "acp-console", entry);
 }
 
 pub(crate) fn emit_console(
@@ -3039,10 +3198,7 @@ pub(crate) fn emit_console(
         title,
         text: text.into(),
     };
-    if let Some(store) = console_logs {
-        record_console_entry(store, entry.clone());
-    }
-    emit_event(sink, "acp-console", entry);
+    emit_console_event(sink, console_logs, entry);
 }
 
 fn summarize_acp_message(raw: &str) -> String {
@@ -5173,14 +5329,14 @@ pub fn apply_subagent_update(
     entry.clone()
 }
 
-fn is_terminal_tool_or_subagent_status(status: &str) -> bool {
+pub(crate) fn is_terminal_tool_or_subagent_status(status: &str) -> bool {
     matches!(
         status.trim().to_ascii_lowercase().as_str(),
         "completed" | "failed" | "error" | "cancelled" | "canceled" | "killed" | "stopped"
     )
 }
 
-fn is_non_terminal_tool_or_subagent_status(status: &str) -> bool {
+pub(crate) fn is_non_terminal_tool_or_subagent_status(status: &str) -> bool {
     matches!(
         status.trim().to_ascii_lowercase().as_str(),
         "" | "pending" | "in_progress" | "running"
@@ -5370,7 +5526,11 @@ pub fn append_compaction_summary_chunk(
     item
 }
 
-async fn persist_turn_compactions(db: &Db, session_id: &str, compactions: &[PersistedCompaction]) {
+pub(crate) async fn persist_turn_compactions(
+    db: &Db,
+    session_id: &str,
+    compactions: &[PersistedCompaction],
+) {
     for compaction in compactions {
         if let Ok(json) = serde_json::to_string(compaction) {
             let _ = create_message_internal(db, session_id, "compaction", &json).await;
@@ -5378,7 +5538,7 @@ async fn persist_turn_compactions(db: &Db, session_id: &str, compactions: &[Pers
     }
 }
 
-async fn persist_turn_plan(db: &Db, session_id: &str, entries: &[PlanEntry]) {
+pub(crate) async fn persist_turn_plan(db: &Db, session_id: &str, entries: &[PlanEntry]) {
     if entries.is_empty() {
         return;
     }
@@ -8634,6 +8794,18 @@ async fn send_prompt_inner(
             .unwrap_or(TurnFileChangeScope::FullWorkspace);
         if scope != TurnFileChangeScope::None {
             let changes = compute_turn_file_changes_scoped(snapshot, &scope);
+            if !changes.is_empty() {
+                emit_event(
+                    sink.as_ref(),
+                    "prompt-update",
+                    PromptUpdateEvent {
+                        session_id: session_id.clone(),
+                        update: PromptUpdate::FileChanges {
+                            changes: changes.clone(),
+                        },
+                    },
+                );
+            }
             persist_turn_file_changes(db, &session_id, changes).await;
         }
     }

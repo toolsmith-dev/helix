@@ -2739,8 +2739,20 @@ async fn dispatch_command_core(
             Ok(Value::Null)
         }
         "get_session_live_state" => {
-            let res = service::get_session_live_state(acp, str_arg(args, "sessionId")?).await;
+            let res =
+                service::get_session_live_state_for_session(db, acp, str_arg(args, "sessionId")?)
+                    .await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "clear_session_logs" => {
+            service::clear_session_logs_for_session(
+                db,
+                acp,
+                str_arg(args, "sessionId")?,
+                opt_str_arg(args, "scope"),
+            )
+            .await?;
+            Ok(Value::Null)
         }
         "get_pending_messages" => {
             let res = service::get_pending_messages(acp, str_arg(args, "sessionId")?);
