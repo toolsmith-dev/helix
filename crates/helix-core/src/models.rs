@@ -95,6 +95,25 @@ pub const WORKSTREAM_STATUS_READY: &str = "ready";
 pub const WORKSTREAM_STATUS_MERGED: &str = "merged";
 pub const WORKSTREAM_STATUS_FAILED: &str = "failed";
 
+pub const CAPTAIN_DELEGATION_STATUS_ACTIVE: &str = "active";
+pub const CAPTAIN_DELEGATION_STATUS_COMPLETED: &str = "completed";
+pub const CAPTAIN_DELEGATION_STATUS_FAILED: &str = "failed";
+pub const CAPTAIN_DELEGATION_STATUS_SUPERSEDED: &str = "superseded";
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptainDelegation {
+    pub id: String,
+    pub workspace_captain_session_id: String,
+    pub project_captain_session_id: String,
+    pub project_id: String,
+    pub title: Option<String>,
+    pub goal: String,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
 pub fn normalize_workstream_status(value: Option<&str>) -> Result<Option<String>, String> {
     let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);

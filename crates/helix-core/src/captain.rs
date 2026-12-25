@@ -12,13 +12,18 @@ use uuid::Uuid;
 use crate::app_control::AppControlError;
 use crate::db::Db;
 use crate::events::EventSink;
-use crate::models::{Message, Project, Session, MESSAGE_VISIBILITY_VISIBLE, SESSION_KIND_CAPTAIN};
+use crate::models::{
+    CaptainDelegation, Message, Project, Session, CAPTAIN_DELEGATION_STATUS_ACTIVE,
+    CAPTAIN_DELEGATION_STATUS_COMPLETED, CAPTAIN_DELEGATION_STATUS_FAILED,
+    CAPTAIN_DELEGATION_STATUS_SUPERSEDED, MESSAGE_VISIBILITY_VISIBLE, SESSION_KIND_CAPTAIN,
+};
 use crate::service::AcpSessionManager;
 
 pub const CAPTAIN_TOOL_NAMES: &[&str] = &[
     "captain_post_message",
     "captain_ask_user",
     "captain_manage_workstream",
+    "captain_delegate_to_project",
 ];
 pub const DEFAULT_WAKEUP_DEBOUNCE_MS: u64 = 3000;
 pub const DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS: usize = 10;
@@ -176,6 +181,16 @@ pub struct CaptainWorkstreamSummary {
     pub teamwork_completed_tasks: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teamwork_total_tasks: Option<u32>,
+    #[serde(default)]
+    pub is_project_captain: bool,
+    #[serde(default)]
+    pub nested_active_workstream_count: usize,
+    #[serde(default)]
+    pub nested_workstream_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation_status: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -199,6 +214,7 @@ struct CaptainSessionRuntime {
     active_turn_id: Option<String>,
     active_turn_kind: Option<CaptainTurnKind>,
     comms_tool_called: bool,
+    rollup_emitted_in_turn: bool,
     state: CaptainState,
     summary: String,
     active_child_count: usize,
@@ -214,6 +230,7 @@ impl Default for CaptainSessionRuntime {
             active_turn_id: None,
             active_turn_kind: None,
             comms_tool_called: false,
+            rollup_emitted_in_turn: false,
             state: CaptainState::Idle,
             summary: String::new(),
             active_child_count: 0,
@@ -233,6 +250,8 @@ pub enum CaptainChildEventKind {
     PermissionRequested,
     QuestionAsked,
     Cancelled,
+    ProjectCaptainMilestone,
+    ProjectCaptainBlocker,
 }
 
 impl CaptainChildEventKind {
@@ -243,6 +262,8 @@ impl CaptainChildEventKind {
             CaptainChildEventKind::PermissionRequested => "permission_requested",
             CaptainChildEventKind::QuestionAsked => "question_asked",
             CaptainChildEventKind::Cancelled => "cancelled",
+            CaptainChildEventKind::ProjectCaptainMilestone => "project_captain_milestone",
+            CaptainChildEventKind::ProjectCaptainBlocker => "project_captain_blocker",
         }
     }
 
@@ -253,6 +274,8 @@ impl CaptainChildEventKind {
             CaptainChildEventKind::PermissionRequested => "permission_requested",
             CaptainChildEventKind::QuestionAsked => "question",
             CaptainChildEventKind::Cancelled => "cancelled",
+            CaptainChildEventKind::ProjectCaptainMilestone => "milestone",
+            CaptainChildEventKind::ProjectCaptainBlocker => "blocker",
         }
     }
 }
@@ -355,6 +378,7 @@ impl CaptainManager {
         rt.active_turn_id = Some(turn_id);
         rt.active_turn_kind = Some(turn_kind);
         rt.comms_tool_called = false;
+        rt.rollup_emitted_in_turn = false;
         rt.active_child_count = active_child_count;
         if turn_kind == CaptainTurnKind::UserInitiated {
             rt.consecutive_autonomous_wakeups = 0;
@@ -380,6 +404,19 @@ impl CaptainManager {
         let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         map.get(session_id)
             .map(|rt| rt.comms_tool_called)
+            .unwrap_or(false)
+    }
+
+    pub fn mark_rollup_emitted_in_turn(&self, session_id: &str) {
+        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = map.entry(session_id.to_string()).or_default();
+        rt.rollup_emitted_in_turn = true;
+    }
+
+    pub fn rollup_emitted_in_turn(&self, session_id: &str) -> bool {
+        let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(session_id)
+            .map(|rt| rt.rollup_emitted_in_turn)
             .unwrap_or(false)
     }
 
@@ -547,12 +584,34 @@ impl CaptainManager {
             .unwrap_or(false)
     }
 
+    pub fn peek_pending_wakeups(&self, captain_session_id: &str) -> Vec<CaptainPendingChildEvent> {
+        let map = self
+            .pending_wakeups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.get(captain_session_id)
+            .map(|b| b.events.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
     /// Buffer a child event into the per-Captain coalescer and schedule a debounced
     /// flush task if one is not already active.
     pub fn enqueue_child_event(
         &self,
         db: Db,
         acp_manager: Weak<AcpSessionManager>,
+        sink: Option<Arc<dyn EventSink>>,
+        event: CaptainPendingChildEvent,
+    ) {
+        self.enqueue_child_event_opt_flush(db, Some(acp_manager), sink, event);
+    }
+
+    /// Buffer a child event into the per-Captain coalescer and optionally schedule a
+    /// debounced flush task when a `Weak<AcpSessionManager>` handle is available.
+    pub fn enqueue_child_event_opt_flush(
+        &self,
+        db: Db,
+        acp_manager: Option<Weak<AcpSessionManager>>,
         sink: Option<Arc<dyn EventSink>>,
         event: CaptainPendingChildEvent,
     ) {
@@ -566,7 +625,7 @@ impl CaptainManager {
             batch
                 .events
                 .insert((event.child_session_id.clone(), event.event_kind), event);
-            if batch.timer_scheduled {
+            if acp_manager.is_none() || batch.timer_scheduled {
                 false
             } else {
                 batch.timer_scheduled = true;
@@ -575,8 +634,10 @@ impl CaptainManager {
         };
 
         if should_spawn {
-            let debounce_ms = self.wakeup_debounce_ms();
-            Self::spawn_wakeup_flush(db, acp_manager, sink, captain_id, debounce_ms);
+            if let Some(weak) = acp_manager {
+                let debounce_ms = self.wakeup_debounce_ms();
+                Self::spawn_wakeup_flush(db, weak, sink, captain_id, debounce_ms);
+            }
         }
     }
 
@@ -830,6 +891,24 @@ impl CaptainManager {
                     return;
                 };
                 let Some(meta) = resolve_captain_child_meta(db, child_id).await else {
+                    if kind == "error" && is_captain_session(db, child_id).await {
+                        let msg = payload
+                            .get("message")
+                            .and_then(|v| v.as_str())
+                            .map(|s| truncate_preview(s, 300))
+                            .unwrap_or_else(|| "Project Captain turn failed".to_string());
+                        rollup_project_captain_event(
+                            db,
+                            acp_manager,
+                            Some(Arc::downgrade(acp_manager)),
+                            sink,
+                            child_id,
+                            CaptainChildEventKind::ProjectCaptainBlocker,
+                            Some(msg),
+                            Some(CAPTAIN_DELEGATION_STATUS_FAILED),
+                        )
+                        .await;
+                    }
                     return;
                 };
 
@@ -1117,7 +1196,17 @@ pub async fn count_active_captain_children(
     .await
     .unwrap_or_default();
 
-    if child_ids.is_empty() {
+    let delegated_project_captain_ids: Vec<String> = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT project_captain_session_id FROM captain_delegations
+         WHERE workspace_captain_session_id = ? AND status = ?",
+    )
+    .bind(captain_session_id)
+    .bind(CAPTAIN_DELEGATION_STATUS_ACTIVE)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    if child_ids.is_empty() && delegated_project_captain_ids.is_empty() {
         return 0;
     }
 
@@ -1139,7 +1228,7 @@ pub async fn count_active_captain_children(
     .into_iter()
     .collect();
 
-    child_ids
+    let mut count = child_ids
         .into_iter()
         .filter(|id| {
             active_turns.contains(id)
@@ -1147,22 +1236,52 @@ pub async fn count_active_captain_children(
                 || in_flight.contains(id)
                 || queued.contains_key(id)
         })
-        .count()
+        .count();
+
+    for pc_id in delegated_project_captain_ids {
+        let pc_running =
+            active_turns.contains(&pc_id) || acp_manager.captain_manager.is_in_turn(&pc_id);
+        if pc_running {
+            count += 1;
+            continue;
+        }
+        // Check if this delegated Project Captain has any active direct child workstreams.
+        let nested_ids: Vec<String> = sqlx::query_scalar::<_, String>(
+            "SELECT id FROM sessions WHERE parent_session_id = ?",
+        )
+        .bind(&pc_id)
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
+        if nested_ids.iter().any(|id| {
+            active_turns.contains(id)
+                || active_teamwork_sessions.contains(id)
+                || in_flight.contains(id)
+                || queued.contains_key(id)
+        }) {
+            count += 1;
+        }
+    }
+
+    count
 }
 
 pub fn build_captain_system_prompt(session: &Session, project_opt: Option<&Project>) -> String {
     let scope_block = if let Some(project) = project_opt {
         format!(
-            "You are a **Project-Scoped Captain** for project **\"{}\"** (`projectId`: `{}`, working dir: `{}`). Child sessions you create default to this project; use `useWorktree: true` to isolate parallel feature/fix branches within this repository.",
+            "You are a **Project-Scoped Captain** for project **\"{}\"** (`projectId`: `{}`, working dir: `{}`). Child sessions you create default to this project; use `useWorktree: true` to isolate parallel feature/fix branches within this repository.\n\
+             When you receive a `[Workspace Captain Delegation]` prompt, you are executing a delegated goal from the Workspace-Wide Captain: coordinate it within this project using child workstreams, and report milestones (`captain_post_message` with `kind: \"milestone\"` / `\"summary\"` / `\"alert\"`) or blockers (`captain_ask_user`) — these automatically roll up to the Workspace Captain while keeping this project thread clean for the user. Do NOT call `captain_delegate_to_project` (delegation is strictly 1-level).",
             project.name, project.id, project.working_dir
         )
     } else if let Some(ref pid) = session.project_id {
         format!(
-            "You are a **Project-Scoped Captain** for project `{}`. Child sessions you create default to this project; use `useWorktree: true` to isolate parallel feature/fix branches within this repository.",
+            "You are a **Project-Scoped Captain** for project `{}`. Child sessions you create default to this project; use `useWorktree: true` to isolate parallel feature/fix branches within this repository.\n\
+             When you receive a `[Workspace Captain Delegation]` prompt, you are executing a delegated goal from the Workspace-Wide Captain: coordinate it within this project using child workstreams, and report milestones (`captain_post_message` with `kind: \"milestone\"` / `\"summary\"` / `\"alert\"`) or blockers (`captain_ask_user`) — these automatically roll up to the Workspace Captain while keeping this project thread clean for the user. Do NOT call `captain_delegate_to_project` (delegation is strictly 1-level).",
             pid
         )
     } else {
-        "You are a **Workspace-Wide Captain** spanning all Helix projects. Use `app_list_projects` to discover available projects and always pass `projectId` or `projectName` (plus `useWorktree: true` for coding tasks) when spawning child workstreams across repositories.".to_string()
+        "You are a **Workspace-Wide Captain** spanning all Helix projects. Use `app_list_projects` to discover available projects and always pass `projectId` or `projectName` (plus `useWorktree: true` for coding tasks) when spawning child workstreams across repositories.\n\
+         **Hierarchical delegation**: When a goal is substantial, multi-step, or best coordinated within a specific project, delegate it to that project's Captain via `captain_delegate_to_project(projectId | projectName, goal, title?, focus?)` (see existing Project Captains under `Project Captains:` in `<workspace_state>`). Project Captains report milestones, summaries, alerts, and blockers back to you automatically. For quick single-repo tasks or direct cross-repo workstreams, you may still spawn child sessions directly with `app_create_session`.".to_string()
     };
 
     format!(
@@ -1288,6 +1407,13 @@ pub fn build_captain_wakeup_prompt(events: &[CaptainPendingChildEvent]) -> Strin
     ];
     for ev in events {
         let mut details = vec![format!("sessionId={}", ev.child_session_id)];
+        if matches!(
+            ev.event_kind,
+            CaptainChildEventKind::ProjectCaptainMilestone
+                | CaptainChildEventKind::ProjectCaptainBlocker
+        ) {
+            details.push("projectCaptain=true".to_string());
+        }
         if let Some(ref pname) = ev.project_name {
             details.push(format!("project={}", pname));
         }
@@ -1609,6 +1735,7 @@ pub(crate) async fn derive_workstreams_for_sessions(
 
     let mut out = Vec::with_capacity(children.len());
     for child in children {
+        let is_project_captain = child.session_kind.eq_ignore_ascii_case(SESSION_KIND_CAPTAIN);
         let project_name = child
             .project_id
             .as_deref()
@@ -1638,7 +1765,45 @@ pub(crate) async fn derive_workstreams_for_sessions(
             }
         }
 
-        let is_running = !is_queued && (active_ids.contains(&child.id) || has_active_teamwork);
+        let mut nested_workstream_count = 0usize;
+        let mut nested_active_workstream_count = 0usize;
+        if is_project_captain {
+            let nested_rows: Vec<(String, Option<chrono::DateTime<Utc>>)> = sqlx::query_as(
+                "SELECT id, workstream_dismissed_at FROM sessions WHERE parent_session_id = ?",
+            )
+            .bind(&child.id)
+            .fetch_all(db)
+            .await
+            .unwrap_or_default();
+            for (nid, dismissed_opt) in &nested_rows {
+                if dismissed_opt.is_none() {
+                    nested_workstream_count += 1;
+                }
+                let nested_active = active_ids.contains(nid)
+                    || active_tw_run_ids_by_session
+                        .get(nid)
+                        .is_some_and(|v| !v.is_empty());
+                if nested_active {
+                    nested_active_workstream_count += 1;
+                }
+                if pending_perm_sessions.contains(nid) {
+                    has_pending_permission = true;
+                }
+                if pending_q_sessions.contains(nid) {
+                    has_pending_question = true;
+                }
+            }
+            if has_pending_child_permission(acp_manager, &child.id).await {
+                has_pending_permission = true;
+            }
+        }
+
+        let is_running = !is_queued
+            && (active_ids.contains(&child.id)
+                || has_active_teamwork
+                || (is_project_captain
+                    && (nested_active_workstream_count > 0
+                        || acp_manager.captain_manager.is_in_turn(&child.id))));
         let is_teamwork = has_active_teamwork
             || active_teamwork_sessions.contains(&child.id)
             || queued_info.is_some_and(|q| {
@@ -1716,6 +1881,11 @@ pub(crate) async fn derive_workstreams_for_sessions(
             teamwork_status,
             teamwork_completed_tasks,
             teamwork_total_tasks,
+            is_project_captain,
+            nested_active_workstream_count,
+            nested_workstream_count,
+            delegation_id: None,
+            delegation_status: None,
             created_at: child.created_at.to_rfc3339(),
             updated_at: child.updated_at.to_rfc3339(),
         });
@@ -1729,7 +1899,7 @@ pub async fn list_captain_workstreams(
     acp_manager: &AcpSessionManager,
     captain_session_id: &str,
 ) -> Result<Vec<CaptainWorkstreamSummary>, String> {
-    let children: Vec<Session> = sqlx::query_as(
+    let mut children: Vec<Session> = sqlx::query_as(
         "SELECT * FROM sessions WHERE parent_session_id = ? ORDER BY updated_at DESC",
     )
     .bind(captain_session_id)
@@ -1737,7 +1907,52 @@ pub async fn list_captain_workstreams(
     .await
     .map_err(|e| e.to_string())?;
 
-    derive_workstreams_for_sessions(db, acp_manager, children).await
+    // Include delegated Project Captains for Workspace Captains (deduplicated by Project Captain).
+    let delegations: Vec<CaptainDelegation> = sqlx::query_as(
+        "SELECT * FROM captain_delegations
+         WHERE workspace_captain_session_id = ? AND status != ?
+         ORDER BY updated_at DESC, created_at DESC, rowid DESC",
+    )
+    .bind(captain_session_id)
+    .bind(CAPTAIN_DELEGATION_STATUS_SUPERSEDED)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    let mut seen_ids: HashSet<String> = children.iter().map(|s| s.id.clone()).collect();
+    let mut delegation_by_pc: HashMap<String, CaptainDelegation> = HashMap::new();
+    for del in delegations {
+        if delegation_by_pc.contains_key(&del.project_captain_session_id) {
+            continue;
+        }
+        let pc_id = del.project_captain_session_id.clone();
+        delegation_by_pc.insert(pc_id.clone(), del);
+        if seen_ids.insert(pc_id.clone()) {
+            if let Ok(pc_session) = crate::service::get_session(db, pc_id).await {
+                children.push(pc_session);
+            }
+        }
+    }
+
+    let mut summaries = derive_workstreams_for_sessions(db, acp_manager, children).await?;
+    for ws in &mut summaries {
+        if let Some(del) = delegation_by_pc.get(&ws.session_id) {
+            ws.is_project_captain = true;
+            ws.delegation_id = Some(del.id.clone());
+            ws.delegation_status = Some(del.status.clone());
+            if !ws.has_pending_permission && !ws.has_pending_question && !ws.is_running {
+                if del.status == CAPTAIN_DELEGATION_STATUS_FAILED {
+                    ws.state = CaptainWorkstreamState::Failed;
+                } else if del.status == CAPTAIN_DELEGATION_STATUS_COMPLETED
+                    && ws.state == CaptainWorkstreamState::Idle
+                {
+                    ws.state = CaptainWorkstreamState::Ready;
+                }
+            }
+        }
+    }
+    summaries.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    Ok(summaries)
 }
 
 pub async fn dismiss_captain_workstream(
@@ -2023,9 +2238,183 @@ pub fn milestone_looks_like_needs_attention(
     HANDOFF_CUES.iter().any(|cue| lower.contains(cue))
 }
 
+pub async fn list_active_delegations_for_project_captain(
+    db: &Db,
+    project_captain_session_id: &str,
+) -> Vec<CaptainDelegation> {
+    sqlx::query_as::<_, CaptainDelegation>(
+        "SELECT * FROM captain_delegations
+         WHERE project_captain_session_id = ? AND status = ?
+         ORDER BY updated_at DESC, created_at DESC, rowid DESC",
+    )
+    .bind(project_captain_session_id)
+    .bind(CAPTAIN_DELEGATION_STATUS_ACTIVE)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default()
+}
+
+/// Bubble a milestone, completion, or blocker event from a delegated Project Captain
+/// back up to its delegating Workspace Captain(s) via `[Captain Event Batch]`.
+pub async fn rollup_project_captain_event(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    acp_weak: Option<Weak<AcpSessionManager>>,
+    sink: Option<&Arc<dyn EventSink>>,
+    project_captain_session_id: &str,
+    event_kind: CaptainChildEventKind,
+    summary: Option<String>,
+    new_delegation_status: Option<&str>,
+) -> usize {
+    let delegations = list_active_delegations_for_project_captain(db, project_captain_session_id).await;
+    if delegations.is_empty() {
+        return 0;
+    }
+
+    let Ok(pc_session) = crate::service::get_session(db, project_captain_session_id.to_string()).await
+    else {
+        return 0;
+    };
+
+    let project_name = match pc_session.project_id.as_deref() {
+        Some(pid) => sqlx::query_scalar::<_, String>("SELECT name FROM projects WHERE id = ? LIMIT 1")
+            .bind(pid)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
+
+    let now = Utc::now().to_rfc3339();
+    let mut notified_captains: HashSet<String> = HashSet::new();
+
+    for del in delegations {
+        if let Some(next_status) = new_delegation_status {
+            let _ = sqlx::query(
+                "UPDATE captain_delegations SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            )
+            .bind(next_status)
+            .bind(&del.id)
+            .execute(db)
+            .await;
+        }
+        if !notified_captains.insert(del.workspace_captain_session_id.clone()) {
+            continue;
+        }
+        if !is_captain_session(db, &del.workspace_captain_session_id).await {
+            continue;
+        }
+
+        emit_captain_child_event(
+            sink,
+            CaptainChildEventPayload {
+                captain_session_id: del.workspace_captain_session_id.clone(),
+                child_session_id: pc_session.id.clone(),
+                child_title: pc_session.title.clone(),
+                project_id: pc_session.project_id.clone(),
+                project_name: project_name.clone(),
+                worktree_branch: pc_session.worktree_branch.clone(),
+                event_kind: event_kind.ui_event_kind().to_string(),
+                summary: summary.clone(),
+                timestamp: now.clone(),
+            },
+        );
+
+        acp_manager.captain_manager.enqueue_child_event_opt_flush(
+            db.clone(),
+            acp_weak.clone(),
+            sink.cloned(),
+            CaptainPendingChildEvent {
+                captain_session_id: del.workspace_captain_session_id,
+                child_session_id: pc_session.id.clone(),
+                child_title: pc_session.title.clone(),
+                project_id: pc_session.project_id.clone(),
+                project_name: project_name.clone(),
+                worktree_branch: pc_session.worktree_branch.clone(),
+                event_kind,
+                summary: summary.clone(),
+                timestamp: now.clone(),
+            },
+        );
+    }
+
+    if !notified_captains.is_empty() {
+        acp_manager
+            .captain_manager
+            .mark_rollup_emitted_in_turn(project_captain_session_id);
+    }
+    notified_captains.len()
+}
+
+/// Called when a Project Captain finishes a turn and transitions to `Idle` (zero active
+/// nested children, no pending questions/permissions). If it has an active delegation and
+/// has not already rolled up a milestone/blocker in this turn, bubble a completion rollup
+/// up to the delegating Workspace Captain.
+pub async fn rollup_project_captain_completion_if_needed(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    sink: Option<&Arc<dyn EventSink>>,
+    project_captain_session_id: &str,
+) {
+    if acp_manager
+        .captain_manager
+        .rollup_emitted_in_turn(project_captain_session_id)
+    {
+        return;
+    }
+    let delegations = list_active_delegations_for_project_captain(db, project_captain_session_id).await;
+    if delegations.is_empty() {
+        return;
+    }
+    let preview = fetch_latest_visible_assistant_preview(db, project_captain_session_id)
+        .await
+        .unwrap_or_else(|| "Delegated work completed".to_string());
+    let _ = rollup_project_captain_event(
+        db,
+        acp_manager,
+        Some(Arc::downgrade(acp_manager)),
+        sink,
+        project_captain_session_id,
+        CaptainChildEventKind::ProjectCaptainMilestone,
+        Some(preview),
+        Some(CAPTAIN_DELEGATION_STATUS_COMPLETED),
+    )
+    .await;
+}
+
 pub async fn handle_captain_post_message(
     db: &Db,
     acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    handle_captain_post_message_inner(db, acp_manager, None, sink, session_id, args).await
+}
+
+pub async fn handle_captain_post_message_with_arc(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    handle_captain_post_message_inner(
+        db,
+        acp_manager,
+        Some(Arc::downgrade(acp_manager)),
+        sink,
+        session_id,
+        args,
+    )
+    .await
+}
+
+async fn handle_captain_post_message_inner(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    acp_weak: Option<Weak<AcpSessionManager>>,
     sink: Option<&Arc<dyn EventSink>>,
     session_id: &str,
     args: &Map<String, Value>,
@@ -2257,6 +2646,46 @@ pub async fn handle_captain_post_message(
     acp_manager.captain_manager.mark_comms_tool_called(session_id);
     emit_captain_message(sink, session_id, msg.clone());
 
+    // Upward rollup for delegated Project Captains posting milestone / summary / alert messages.
+    let should_rollup = kind.eq_ignore_ascii_case("milestone")
+        || kind.eq_ignore_ascii_case("summary")
+        || kind.eq_ignore_ascii_case("alert");
+    if should_rollup {
+        let is_alert_or_failed = kind.eq_ignore_ascii_case("alert")
+            || workstream_status.as_deref() == Some(crate::models::WORKSTREAM_STATUS_FAILED);
+        let rollup_kind = if is_alert_or_failed {
+            CaptainChildEventKind::ProjectCaptainBlocker
+        } else {
+            CaptainChildEventKind::ProjectCaptainMilestone
+        };
+        let next_delegation_status = match workstream_status.as_deref() {
+            Some(crate::models::WORKSTREAM_STATUS_FAILED) => Some(CAPTAIN_DELEGATION_STATUS_FAILED),
+            Some(crate::models::WORKSTREAM_STATUS_READY)
+            | Some(crate::models::WORKSTREAM_STATUS_MERGED) => {
+                Some(CAPTAIN_DELEGATION_STATUS_COMPLETED)
+            }
+            _ if kind.eq_ignore_ascii_case("milestone") => {
+                Some(CAPTAIN_DELEGATION_STATUS_COMPLETED)
+            }
+            _ => None,
+        };
+        let summary_body = match title {
+            Some(t) => format!("[{}] {}: {}", kind, t, content),
+            None => format!("[{}] {}", kind, content),
+        };
+        let _ = rollup_project_captain_event(
+            db,
+            acp_manager,
+            acp_weak,
+            sink,
+            session_id,
+            rollup_kind,
+            Some(truncate_preview(&summary_body, 360)),
+            next_delegation_status,
+        )
+        .await;
+    }
+
     let mut response = json!({
         "messageId": msg.id,
         "kind": kind,
@@ -2273,6 +2702,35 @@ pub async fn handle_captain_post_message(
 pub async fn handle_captain_ask_user(
     db: &Db,
     acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    handle_captain_ask_user_inner(db, acp_manager, None, sink, session_id, args).await
+}
+
+pub async fn handle_captain_ask_user_with_arc(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    handle_captain_ask_user_inner(
+        db,
+        acp_manager,
+        Some(Arc::downgrade(acp_manager)),
+        sink,
+        session_id,
+        args,
+    )
+    .await
+}
+
+async fn handle_captain_ask_user_inner(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    acp_weak: Option<Weak<AcpSessionManager>>,
     sink: Option<&Arc<dyn EventSink>>,
     session_id: &str,
     args: &Map<String, Value>,
@@ -2386,6 +2844,23 @@ pub async fn handle_captain_ask_user(
     if let Some(ref pid) = project_id {
         crate::activity::emit_project_activity_updated(db, acp_manager, sink, pid).await;
     }
+
+    // Upward blocker rollup for delegated Project Captains asking a blocking question.
+    let blocker_summary = match header {
+        Some(h) => format!("[blocker] {}: {}", h, question),
+        None => format!("[blocker] {}", question),
+    };
+    let _ = rollup_project_captain_event(
+        db,
+        acp_manager,
+        acp_weak,
+        sink,
+        session_id,
+        CaptainChildEventKind::ProjectCaptainBlocker,
+        Some(truncate_preview(&blocker_summary, 360)),
+        None,
+    )
+    .await;
 
     Ok(json!({
         "messageId": msg.id,
@@ -2575,6 +3050,251 @@ pub async fn handle_captain_manage_workstream(
         })),
         _ => unreachable!(),
     }
+}
+
+fn spawn_delegated_captain_turn(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    project_captain_id: String,
+    prompt: String,
+) {
+    tokio::spawn(async move {
+        let _ = crate::service::send_captain_turn(
+            sink,
+            &db,
+            &acp_manager,
+            project_captain_id,
+            prompt,
+            None,
+            CaptainTurnKind::UserInitiated,
+        )
+        .await;
+    });
+}
+
+pub async fn handle_captain_delegate_to_project(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let caller = crate::service::get_session(db, session_id.to_string())
+        .await
+        .map_err(AppControlError::internal)?;
+
+    if !caller.session_kind.eq_ignore_ascii_case(SESSION_KIND_CAPTAIN) {
+        return Err(AppControlError::permission_denied(
+            "captain_delegate_to_project is only available in Captain sessions.",
+        ));
+    }
+
+    // Strict 1-level hierarchy guard: ONLY a Workspace-Wide Captain (project_id IS NULL) may delegate.
+    if caller
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+    {
+        return Err(AppControlError::permission_denied(
+            "captain_delegate_to_project is only available to Workspace-Wide Captains. Project Captains cannot delegate to other Captains.",
+        ));
+    }
+
+    let project_query = args
+        .get("projectId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            args.get("projectName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .ok_or_else(|| {
+            AppControlError::invalid_params("Missing required 'projectId' or 'projectName'.")
+        })?;
+
+    let goal = args
+        .get("goal")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            args.get("task")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'goal' or 'task'."))?;
+
+    let title = args
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let focus = args
+        .get("focus")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let project = crate::app_control::workspace::resolve_project(db, project_query).await?;
+
+    // Find or lazily create the target project's Captain session (keeping parent_session_id = NULL).
+    let (project_captain, created) =
+        match find_latest_captain_session(db, Some(&project.id))
+            .await
+            .map_err(AppControlError::internal)?
+        {
+            Some(existing) => (existing, false),
+            None => {
+                let cap_title = format!("{} Captain", project.name);
+                let agent_conn_id = project
+                    .default_agent_connection_id
+                    .clone()
+                    .or_else(|| caller.agent_connection_id.clone());
+                let created_session = crate::service::create_session_with_worker_and_kind(
+                    db,
+                    Some(project.id.clone()),
+                    cap_title,
+                    agent_conn_id,
+                    None,
+                    Some(SESSION_KIND_CAPTAIN.to_string()),
+                )
+                .await
+                .map_err(AppControlError::internal)?;
+                (created_session, true)
+            }
+        };
+
+    // Supersede any prior active delegation for this (workspace_captain, project_captain) pair.
+    let _ = sqlx::query(
+        "UPDATE captain_delegations
+         SET status = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE workspace_captain_session_id = ?
+           AND project_captain_session_id = ?
+           AND status = ?",
+    )
+    .bind(CAPTAIN_DELEGATION_STATUS_SUPERSEDED)
+    .bind(&caller.id)
+    .bind(&project_captain.id)
+    .bind(CAPTAIN_DELEGATION_STATUS_ACTIVE)
+    .execute(db)
+    .await;
+
+    let delegation_id = Uuid::new_v4().to_string();
+    let now = Utc::now();
+    sqlx::query(
+        "INSERT INTO captain_delegations (
+            id, workspace_captain_session_id, project_captain_session_id,
+            project_id, title, goal, status, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&delegation_id)
+    .bind(&caller.id)
+    .bind(&project_captain.id)
+    .bind(&project.id)
+    .bind(title)
+    .bind(goal)
+    .bind(CAPTAIN_DELEGATION_STATUS_ACTIVE)
+    .bind(now)
+    .bind(now)
+    .execute(db)
+    .await
+    .map_err(|e| AppControlError::internal(format!("Failed to record delegation: {}", e)))?;
+
+    let _ = clear_workstream_dismissed_if_needed(db, &project_captain.id).await;
+
+    // Build delegated prompt for the Project Captain.
+    let mut prompt_lines = vec![format!(
+        "[Workspace Captain Delegation] (from Workspace Captain sessionId={})",
+        caller.id
+    )];
+    if let Some(t) = title {
+        prompt_lines.push(format!("Title: {}", t));
+    }
+    if let Some(f) = focus {
+        prompt_lines.push(format!("Focus: {}", f));
+    }
+    prompt_lines.push(String::new());
+    prompt_lines.push(goal.to_string());
+    prompt_lines.push(String::new());
+    prompt_lines.push(
+        "Coordinate this goal within your project using child workstreams as appropriate. \
+         Report key milestones, completion summaries, or alerts via captain_post_message \
+         (kind='milestone'/'summary'/'alert') and escalate true blockers via captain_ask_user — \
+         they will automatically roll up to the Workspace Captain."
+            .to_string(),
+    );
+    let delegated_prompt = prompt_lines.join("\n");
+
+    let msg_meta = json!({
+        "delegatedByCaptainId": caller.id,
+        "delegationId": delegation_id,
+        "title": title,
+    })
+    .to_string();
+    let _ = crate::service::create_message_with_visibility(
+        db,
+        &project_captain.id,
+        "user",
+        &delegated_prompt,
+        "[]",
+        MESSAGE_VISIBILITY_VISIBLE,
+        Some(&msg_meta),
+    )
+    .await;
+
+    // Dispatch asynchronously to the Project Captain session via a non-async helper
+    // so rustc's opaque-type Send checker does not form a cycle with AppControlMcpServer.
+    spawn_delegated_captain_turn(
+        sink.cloned(),
+        db.clone(),
+        Arc::clone(acp_manager),
+        project_captain.id.clone(),
+        delegated_prompt,
+    );
+
+    if let Some((turn_id, turn_kind)) = acp_manager.captain_manager.current_turn_info(&caller.id) {
+        emit_captain_trace(
+            sink,
+            &acp_manager.captain_manager,
+            CaptainInternalTraceEvent {
+                session_id: caller.id.clone(),
+                turn_id,
+                turn_kind,
+                trace_type: "delegation".to_string(),
+                summary: format!(
+                    "Delegated to {} Captain ({})",
+                    project.name, project_captain.id
+                ),
+                payload: json!({
+                    "delegationId": delegation_id,
+                    "projectId": project.id,
+                    "projectName": project.name,
+                    "projectCaptainSessionId": project_captain.id,
+                    "created": created,
+                }),
+                timestamp: Utc::now().to_rfc3339(),
+            },
+        );
+    }
+
+    crate::activity::emit_project_activity_updated(db, acp_manager, sink, &project.id).await;
+
+    Ok(json!({
+        "delegationId": delegation_id,
+        "workspaceCaptainSessionId": caller.id,
+        "projectCaptainSessionId": project_captain.id,
+        "projectId": project.id,
+        "projectName": project.name,
+        "created": created,
+        "status": "dispatched",
+    }))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2776,6 +3496,106 @@ pub async fn build_captain_live_workspace_state(
         }
     }
 
+    // For Workspace-Wide Captains (project_id IS NULL), collect existing Project Captains
+    // (latest Captain session per project) with live state, active workstream count, and
+    // pending attention count.
+    let mut project_captain_lines: Vec<String> = Vec::new();
+    if session.project_id.is_none() {
+        let raw_project_captains: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id, project_id FROM sessions
+             WHERE LOWER(session_kind) = ?
+               AND project_id IS NOT NULL
+               AND TRIM(project_id) != ''
+             ORDER BY updated_at DESC, created_at DESC, rowid DESC",
+        )
+        .bind(SESSION_KIND_CAPTAIN)
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
+
+        let active_delegated_pc_ids: HashSet<String> = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT project_captain_session_id FROM captain_delegations
+             WHERE workspace_captain_session_id = ? AND status = ?",
+        )
+        .bind(&session.id)
+        .bind(CAPTAIN_DELEGATION_STATUS_ACTIVE)
+        .fetch_all(db)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+
+        let mut seen_projects: HashSet<String> = HashSet::new();
+        for (pc_id, pc_pid) in raw_project_captains {
+            if !seen_projects.insert(pc_pid.clone()) {
+                continue;
+            }
+            let active_ws_count = if let Some(mgr) = acp_manager {
+                count_active_captain_children(db, mgr, &pc_id).await
+            } else {
+                0
+            };
+            let live_state_str = if let Some(mgr) = acp_manager {
+                mgr.captain_manager
+                    .get_live_state(&pc_id, active_ws_count)
+                    .state
+                    .as_str()
+                    .to_string()
+            } else {
+                "idle".to_string()
+            };
+
+            let mut pending_attention = 0usize;
+            if has_pending_visible_question(db, &pc_id).await {
+                pending_attention += 1;
+            }
+            let child_q_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(DISTINCT q.session_id)
+                 FROM pending_session_questions q
+                 INNER JOIN sessions s ON s.id = q.session_id
+                 WHERE s.parent_session_id = ?",
+            )
+            .bind(&pc_id)
+            .fetch_one(db)
+            .await
+            .unwrap_or(0);
+            pending_attention += child_q_count.max(0) as usize;
+            if let Some(mgr) = acp_manager {
+                let perms = mgr.pending_permissions.lock().await;
+                let perm_count = perms
+                    .values()
+                    .filter(|p| {
+                        p.session_id == pc_id
+                            || p.event_payload
+                                .get("parentSessionId")
+                                .and_then(|v| v.as_str())
+                                == Some(pc_id.as_str())
+                    })
+                    .count();
+                pending_attention += perm_count;
+            }
+
+            let pname = project_names
+                .get(&pc_pid)
+                .cloned()
+                .unwrap_or_else(|| pc_pid.clone());
+            let mut parts = vec![
+                format!("projectId={}", pc_pid),
+                format!("sessionId={}", pc_id),
+                format!("state={}", live_state_str),
+                format!("activeWorkstreams={}", active_ws_count),
+                format!("pendingAttention={}", pending_attention),
+            ];
+            if active_delegated_pc_ids.contains(&pc_id) {
+                parts.push("delegated=active".to_string());
+            }
+            project_captain_lines.push(format!("- {} ({})", pname, parts.join(", ")));
+            if project_captain_lines.len() >= 25 {
+                break;
+            }
+        }
+    }
+
     let enabled_worker_nodes: Vec<crate::worker_nodes::WorkerNode> =
         crate::worker_nodes::list_worker_nodes(db)
             .await
@@ -2784,6 +3604,8 @@ pub async fn build_captain_live_workspace_state(
             .filter(|n| n.enabled)
             .collect();
 
+    let include_project_captains =
+        session.project_id.is_none() && !project_captain_lines.is_empty();
     let include_projects = session.project_id.is_none() && !projects.is_empty();
     let include_workers = !enabled_worker_nodes.is_empty();
     let host_snapshot =
@@ -2804,6 +3626,13 @@ pub async fn build_captain_live_workspace_state(
     if !pending_attention_lines.is_empty() {
         out.push_str("Pending attention:\n");
         for line in &pending_attention_lines {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if include_project_captains {
+        out.push_str("Project Captains:\n");
+        for line in &project_captain_lines {
             out.push_str(line);
             out.push('\n');
         }
@@ -3003,6 +3832,19 @@ pub async fn reparent_active_captain_workstreams(
     if from_captain_id == to_captain_id {
         return Ok(Vec::new());
     }
+    // Always carry over active Workspace Captain -> Project Captain delegations on /new rollover,
+    // even if there are no direct child workstreams.
+    let _ = sqlx::query(
+        "UPDATE captain_delegations
+         SET workspace_captain_session_id = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE workspace_captain_session_id = ? AND status = ?",
+    )
+    .bind(to_captain_id)
+    .bind(from_captain_id)
+    .bind(CAPTAIN_DELEGATION_STATUS_ACTIVE)
+    .execute(db)
+    .await;
+
     let child_ids: Vec<String> =
         sqlx::query_scalar::<_, String>("SELECT id FROM sessions WHERE parent_session_id = ?")
             .bind(from_captain_id)
@@ -3036,6 +3878,7 @@ pub async fn reparent_active_captain_workstreams(
             .map_err(|e| e.to_string())?;
         reparented.push(cid);
     }
+
     Ok(reparented)
 }
 

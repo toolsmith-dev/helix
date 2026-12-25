@@ -7092,6 +7092,7 @@ async fn finalize_captain_status(
     db: &Db,
     acp_manager: &Arc<AcpSessionManager>,
     session_id: &str,
+    allow_completion_rollup: bool,
 ) {
     let active_children =
         crate::captain::count_active_captain_children(db, acp_manager, session_id).await;
@@ -7125,6 +7126,15 @@ async fn finalize_captain_status(
         .captain_manager
         .end_turn(session_id, next_state, summary, active_children);
     crate::captain::emit_captain_status(sink, status);
+    if allow_completion_rollup && next_state == crate::captain::CaptainState::Idle {
+        crate::captain::rollup_project_captain_completion_if_needed(
+            db,
+            acp_manager,
+            sink,
+            session_id,
+        )
+        .await;
+    }
     acp_manager.captain_manager.flush_deferred_wakeups_if_any(
         db.clone(),
         Arc::downgrade(acp_manager),
@@ -7175,7 +7185,7 @@ async fn send_prompt_with_captain_policy(
     let completion = match outcome {
         Ok(c) => c,
         Err(err) => {
-            finalize_captain_status(sink.as_ref(), db, acp_manager, &session_id).await;
+            finalize_captain_status(sink.as_ref(), db, acp_manager, &session_id, false).await;
             return Err(err);
         }
     };
@@ -7252,7 +7262,7 @@ async fn send_prompt_with_captain_policy(
         }
     }
 
-    finalize_captain_status(sink.as_ref(), db, acp_manager, &session_id).await;
+    finalize_captain_status(sink.as_ref(), db, acp_manager, &session_id, true).await;
     Ok(completion)
 }
 

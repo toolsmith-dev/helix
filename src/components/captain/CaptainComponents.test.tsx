@@ -623,6 +623,117 @@ describe("CaptainWorkstreamsDrawer", () => {
       resolveWorkstreamState({ ...base, teamworkStatus: "blocked" }),
     ).toBe("failed");
   });
+
+  it("renders delegated Project Captain cards with Project Captain badge, project pill, nested workstream counts, and click-to-open alongside regular workstreams", () => {
+    const onOpenSession = vi.fn();
+    const mixed: CaptainWorkstreamSummary[] = [
+      {
+        sessionId: "pc-api",
+        title: "Captain — helix-api",
+        projectId: "proj-1",
+        projectName: "helix-api",
+        agentConnectionId: "agent-1",
+        worktreePath: null,
+        worktreeBranch: null,
+        isRunning: true,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "running",
+        workstreamStatus: null,
+        dismissedAt: null,
+        lastMessagePreview: "Coordinating OAuth token refresh and rate limits.",
+        isProjectCaptain: true,
+        nestedActiveWorkstreamCount: 2,
+        nestedWorkstreamCount: 3,
+        delegationId: "del-1",
+        delegationStatus: "active",
+        createdAt: "2026-12-25T00:00:00Z",
+        updatedAt: "2026-12-25T00:05:00Z",
+      },
+      {
+        sessionId: "pc-web",
+        title: "Captain — helix-web",
+        projectId: "proj-2",
+        projectName: "helix-web",
+        agentConnectionId: "agent-1",
+        worktreePath: null,
+        worktreeBranch: null,
+        isRunning: false,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "ready",
+        workstreamStatus: null,
+        dismissedAt: null,
+        lastMessagePreview: "Completed responsive login updates.",
+        isProjectCaptain: true,
+        nestedActiveWorkstreamCount: 0,
+        nestedWorkstreamCount: 2,
+        delegationId: "del-2",
+        delegationStatus: "completed",
+        createdAt: "2026-12-25T00:00:00Z",
+        updatedAt: "2026-12-25T00:04:00Z",
+      },
+      sampleWorkstreams[0],
+    ];
+
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={mixed}
+        onOpenSession={onOpenSession}
+      />,
+    );
+
+    // Delegated Project Captain #1: running with 2 active / 3 total nested workstreams
+    const pcApiCard = screen.getByTestId("captain-workstream-pc-api");
+    expect(pcApiCard.getAttribute("data-project-captain")).toBe("true");
+    expect(
+      screen.getByTestId("captain-workstream-project-captain-badge-pc-api")
+        .textContent,
+    ).toContain("Project Captain");
+    expect(
+      screen.getByTestId("captain-workstream-project-pill-pc-api").textContent,
+    ).toContain("helix-api");
+    expect(
+      screen.getByTestId("captain-workstream-nested-count-pc-api").textContent,
+    ).toBe("2 active / 3 workstreams");
+
+    // Delegated Project Captain #2: ready with 0 active · 2 workstreams
+    const pcWebCard = screen.getByTestId("captain-workstream-pc-web");
+    expect(pcWebCard.getAttribute("data-project-captain")).toBe("true");
+    expect(
+      screen.getByTestId("captain-workstream-project-captain-badge-pc-web")
+        .textContent,
+    ).toContain("Project Captain");
+    expect(
+      screen.getByTestId("captain-workstream-project-pill-pc-web").textContent,
+    ).toContain("helix-web");
+    expect(
+      screen.getByTestId("captain-workstream-nested-count-pc-web").textContent,
+    ).toBe("0 active · 2 workstreams");
+
+    // Regular workstream has no Project Captain badge or nested count
+    const regularCard = screen.getByTestId("captain-workstream-ws-1");
+    expect(regularCard.getAttribute("data-project-captain")).toBeNull();
+    expect(
+      screen.queryByTestId("captain-workstream-project-captain-badge-ws-1"),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId("captain-workstream-nested-count-ws-1"),
+    ).toBeNull();
+
+    // Click-to-open works for delegated Project Captain via both title and Open button
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Open Project Captain Captain — helix-api",
+      }),
+    );
+    expect(onOpenSession).toHaveBeenCalledWith("pc-api");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Captain — helix-web" }),
+    );
+    expect(onOpenSession).toHaveBeenCalledWith("pc-web");
+  });
 });
 
 describe("CaptainStatusBar queued workstreams chip", () => {

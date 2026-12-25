@@ -8,6 +8,7 @@ import {
   ChevronRight,
   CircleDot,
   Clock,
+  Compass,
   FolderGit2,
   GitBranch,
   GitFork,
@@ -240,6 +241,26 @@ function getWorkstreamStatusMeta(ws: CaptainWorkstreamSummary): {
   }
 }
 
+function formatNestedWorkstreamLabel(
+  activeCount: number,
+  totalCount: number,
+): string {
+  if (activeCount > 0 && totalCount > activeCount) {
+    return `${activeCount} active / ${totalCount} workstreams`;
+  }
+  if (activeCount > 0) {
+    return activeCount === 1
+      ? "1 active workstream"
+      : `${activeCount} active workstreams`;
+  }
+  if (totalCount > 0) {
+    return totalCount === 1
+      ? "0 active · 1 workstream"
+      : `0 active · ${totalCount} workstreams`;
+  }
+  return "0 active workstreams";
+}
+
 export default function CaptainWorkstreamsDrawer({
   workstreams,
   loading = false,
@@ -330,6 +351,12 @@ export default function CaptainWorkstreamsDrawer({
     const teamworkBadge = getTeamworkBadgeMeta(ws);
     const StatusIcon = status.Icon;
     const isRunning = !ws.isQueued && (status.state === "running" || ws.isRunning);
+    const isProjectCaptain = Boolean(ws.isProjectCaptain);
+    const nestedActiveCount = ws.nestedActiveWorkstreamCount ?? 0;
+    const nestedTotalCount = Math.max(
+      ws.nestedWorkstreamCount ?? 0,
+      nestedActiveCount,
+    );
     const alwaysShowDismiss =
       !ws.isQueued && (status.state === "ready" || status.state === "merged");
     const previewText = ws.lastMessagePreview
@@ -341,9 +368,13 @@ export default function CaptainWorkstreamsDrawer({
         key={ws.sessionId}
         data-testid={`captain-workstream-${ws.sessionId}`}
         data-workstream-state={ws.isQueued ? "queued" : status.state}
+        data-project-captain={isProjectCaptain ? "true" : undefined}
         data-dismissed={isDismissed ? "true" : undefined}
         className={cn(
-          "group rounded-lg border border-border/80 bg-background/80 p-2.5 space-y-1.5 hover:border-primary/40 transition-colors",
+          "group rounded-lg border p-2.5 space-y-1.5 transition-colors",
+          isProjectCaptain && !isDismissed
+            ? "border-indigo-500/35 bg-indigo-500/[0.04] dark:bg-indigo-500/[0.06] hover:border-indigo-500/55"
+            : "border-border/80 bg-background/80 hover:border-primary/40",
           isDismissed && "opacity-75 hover:opacity-100 bg-background/50",
         )}
       >
@@ -361,6 +392,15 @@ export default function CaptainWorkstreamsDrawer({
               {ws.title}
             </button>
             <div className="flex flex-wrap items-center gap-1.5 mt-1">
+              {isProjectCaptain && (
+                <span
+                  data-testid={`captain-workstream-project-captain-badge-${ws.sessionId}`}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-indigo-500/30 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[10px] font-medium"
+                >
+                  <Compass className="h-2.5 w-2.5 shrink-0" />
+                  <span>Project Captain</span>
+                </span>
+              )}
               <span
                 className={cn(
                   "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-medium",
@@ -399,9 +439,37 @@ export default function CaptainWorkstreamsDrawer({
                 </span>
               )}
               {ws.projectName && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-muted/70 text-[10px] text-muted-foreground max-w-[130px] truncate">
+                <span
+                  data-testid={`captain-workstream-project-pill-${ws.sessionId}`}
+                  className={cn(
+                    "inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] max-w-[130px] truncate",
+                    isProjectCaptain
+                      ? "bg-muted/80 text-foreground/80 border border-border/60 font-medium"
+                      : "bg-muted/70 text-muted-foreground",
+                  )}
+                >
                   <FolderGit2 className="h-2.5 w-2.5 shrink-0" />
                   <span className="truncate">{ws.projectName}</span>
+                </span>
+              )}
+              {isProjectCaptain && (
+                <span
+                  data-testid={`captain-workstream-nested-count-${ws.sessionId}`}
+                  title={`${nestedActiveCount} active of ${nestedTotalCount} nested workstreams`}
+                  className={cn(
+                    "inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] tabular-nums",
+                    nestedActiveCount > 0
+                      ? "border-cyan-500/25 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 font-medium"
+                      : "border-border/60 bg-muted/60 text-muted-foreground",
+                  )}
+                >
+                  <GitFork className="h-2.5 w-2.5 shrink-0" />
+                  <span>
+                    {formatNestedWorkstreamLabel(
+                      nestedActiveCount,
+                      nestedTotalCount,
+                    )}
+                  </span>
                 </span>
               )}
               {ws.worktreeBranch && (
@@ -506,8 +574,16 @@ export default function CaptainWorkstreamsDrawer({
                 e.stopPropagation();
                 onOpenSession(ws.sessionId);
               }}
-              aria-label={`Open workstream ${ws.title}`}
-              title="Open workstream session"
+              aria-label={
+                isProjectCaptain
+                  ? `Open Project Captain ${ws.title}`
+                  : `Open workstream ${ws.title}`
+              }
+              title={
+                isProjectCaptain
+                  ? "Open Project Captain session"
+                  : "Open workstream session"
+              }
               className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border/80 bg-muted/50 hover:bg-accent text-foreground text-[11px] font-medium transition-colors cursor-pointer"
             >
               <span>Open</span>

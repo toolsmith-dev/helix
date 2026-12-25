@@ -2307,9 +2307,11 @@ fn captain_tools_registry_schema_and_param_validation() {
     assert_eq!(def_names.len(), CAPTAIN_TOOL_NAMES.len());
     assert_eq!(def_names, const_names);
     assert!(def_names.contains("captain_manage_workstream"));
+    assert!(def_names.contains("captain_delegate_to_project"));
 
     // Captain tools must not leak into general workspace or UI tool registries
     assert!(!WORKSPACE_TOOL_NAMES.contains(&"captain_manage_workstream"));
+    assert!(!WORKSPACE_TOOL_NAMES.contains(&"captain_delegate_to_project"));
     let ui_defs = app_control_tool_definitions();
     let ui_names: std::collections::HashSet<&str> = ui_defs
         .as_array()
@@ -2318,6 +2320,7 @@ fn captain_tools_registry_schema_and_param_validation() {
         .filter_map(|t| t["name"].as_str())
         .collect();
     assert!(!ui_names.contains("captain_manage_workstream"));
+    assert!(!ui_names.contains("captain_delegate_to_project"));
 
     // 2. Verify captain_manage_workstream JSON schema shape
     let manage_def = cap_arr
@@ -2380,4 +2383,111 @@ fn captain_tools_registry_schema_and_param_validation() {
             invalid
         );
     }
+}
+
+#[test]
+fn captain_tool_registry_and_delegate_to_project_validation() {
+    let cap_tools = captain_tool_definitions();
+    let cap_tools = cap_tools.as_array().expect("captain tool definitions array");
+
+    // Every registered Captain tool definition must match CAPTAIN_TOOL_NAMES 1:1.
+    assert_eq!(cap_tools.len(), CAPTAIN_TOOL_NAMES.len());
+    let def_names: std::collections::HashSet<&str> = cap_tools
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    let const_names: std::collections::HashSet<&str> =
+        CAPTAIN_TOOL_NAMES.iter().copied().collect();
+    assert_eq!(def_names.len(), CAPTAIN_TOOL_NAMES.len());
+    assert_eq!(def_names, const_names);
+    assert!(def_names.contains("captain_delegate_to_project"));
+
+    // Valid parameter combinations for captain_delegate_to_project
+    assert!(validate_tool_params(
+        "captain_delegate_to_project",
+        &json!({
+            "projectId": "proj-1",
+            "goal": "Implement OAuth callback",
+            "title": "OAuth Callback",
+            "focus": "Keep token storage encrypted"
+        })
+    )
+    .is_ok());
+    assert!(validate_tool_params(
+        "captain_delegate_to_project",
+        &json!({
+            "projectName": "Alpha",
+            "task": "Fix flaky integration test"
+        })
+    )
+    .is_ok());
+
+    // Missing projectId/projectName
+    assert_eq!(
+        validate_tool_params(
+            "captain_delegate_to_project",
+            &json!({ "goal": "No project specified" })
+        )
+        .unwrap_err()
+        .code,
+        "INVALID_PARAMS"
+    );
+
+    // Missing goal/task
+    assert_eq!(
+        validate_tool_params(
+            "captain_delegate_to_project",
+            &json!({ "projectId": "proj-1" })
+        )
+        .unwrap_err()
+        .code,
+        "INVALID_PARAMS"
+    );
+
+    // Unknown key rejected
+    assert_eq!(
+        validate_tool_params(
+            "captain_delegate_to_project",
+            &json!({
+                "projectId": "proj-1",
+                "goal": "Do work",
+                "unknownField": true
+            })
+        )
+        .unwrap_err()
+        .code,
+        "INVALID_PARAMS"
+    );
+
+    // Oversized goal, title, focus rejected
+    let long_goal = "a".repeat(32_001);
+    assert_eq!(
+        validate_tool_params(
+            "captain_delegate_to_project",
+            &json!({ "projectId": "proj-1", "goal": long_goal })
+        )
+        .unwrap_err()
+        .code,
+        "INVALID_PARAMS"
+    );
+    let long_title = "t".repeat(161);
+    assert_eq!(
+        validate_tool_params(
+            "captain_delegate_to_project",
+            &json!({ "projectId": "proj-1", "goal": "ok", "title": long_title })
+        )
+        .unwrap_err()
+        .code,
+        "INVALID_PARAMS"
+    );
+    let long_focus = "f".repeat(1_001);
+    assert_eq!(
+        validate_tool_params(
+            "captain_delegate_to_project",
+            &json!({ "projectId": "proj-1", "goal": "ok", "focus": long_focus })
+        )
+        .unwrap_err()
+        .code,
+        "INVALID_PARAMS"
+    );
 }

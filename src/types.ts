@@ -471,6 +471,12 @@ export interface WorkstreamQueueUpdatedEvent {
   snapshot: HostResourceSnapshot;
 }
 
+export type CaptainDelegationStatus =
+  | "active"
+  | "completed"
+  | "failed"
+  | "superseded";
+
 export interface CaptainWorkstreamSummary {
   sessionId: string;
   title: string;
@@ -496,6 +502,11 @@ export interface CaptainWorkstreamSummary {
   teamworkStatus?: string | null;
   teamworkCompletedTasks?: number | null;
   teamworkTotalTasks?: number | null;
+  isProjectCaptain?: boolean;
+  nestedActiveWorkstreamCount?: number;
+  nestedWorkstreamCount?: number;
+  delegationId?: string | null;
+  delegationStatus?: CaptainDelegationStatus | string | null;
   createdAt: string;
   updatedAt: string;
 }

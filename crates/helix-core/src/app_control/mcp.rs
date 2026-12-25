@@ -1260,6 +1260,39 @@ pub fn captain_tool_definitions() -> Value {
                 },
                 "required": ["action"]
             }
+        },
+        {
+            "name": "captain_delegate_to_project",
+            "description": "Delegate a project-scoped goal or task from a Workspace-Wide Captain to a target project's Captain session. Finds or lazily creates the Project Captain, records the delegation link, and dispatches the goal. Strictly 1-level: only Workspace-Wide Captains (project_id IS NULL) may call this tool.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "projectId": {
+                        "type": "string",
+                        "description": "Target project ID (provide either projectId or projectName)."
+                    },
+                    "projectName": {
+                        "type": "string",
+                        "description": "Target project name (provide either projectId or projectName)."
+                    },
+                    "goal": {
+                        "type": "string",
+                        "description": "Self-contained goal or task description for the Project Captain (provide either goal or task, max 32000 chars)."
+                    },
+                    "task": {
+                        "type": "string",
+                        "description": "Alias for 'goal': self-contained task description for the Project Captain (max 32000 chars)."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Optional short title for this delegation (max 160 chars)."
+                    },
+                    "focus": {
+                        "type": "string",
+                        "description": "Optional focus area or constraints for the Project Captain (max 1000 chars)."
+                    }
+                }
+            }
         }
     ])
 }
@@ -1470,10 +1503,13 @@ async fn call_tool(
         let obj = as_object(&validated)?;
         return match name {
             "captain_post_message" => {
-                crate::captain::handle_captain_post_message(db, &acp, sink, sid, obj).await
+                crate::captain::handle_captain_post_message_with_arc(db, &acp, sink, sid, obj).await
             }
             "captain_ask_user" => {
-                crate::captain::handle_captain_ask_user(db, &acp, sink, sid, obj).await
+                crate::captain::handle_captain_ask_user_with_arc(db, &acp, sink, sid, obj).await
+            }
+            "captain_delegate_to_project" => {
+                crate::captain::handle_captain_delegate_to_project(db, &acp, sink, sid, obj).await
             }
             "captain_manage_workstream" => {
                 crate::captain::handle_captain_manage_workstream(db, &acp, sink, sid, obj).await
@@ -3122,6 +3158,44 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                 return Err(AppControlError::invalid_params(
                     "Missing required 'status' ('ready', 'merged', or 'failed') for set_workstream_status.",
                 ));
+            }
+            Ok(Value::Object(obj.clone()))
+        }
+        "captain_delegate_to_project" => {
+            reject_unknown_keys(
+                obj,
+                &["projectId", "projectName", "goal", "task", "title", "focus"],
+            )?;
+            let project_id = opt_non_empty_str(obj, "projectId")?;
+            let project_name = opt_non_empty_str(obj, "projectName")?;
+            if project_id.is_none() && project_name.is_none() {
+                return Err(AppControlError::invalid_params(
+                    "Missing required 'projectId' or 'projectName'.",
+                ));
+            }
+            let goal = opt_non_empty_str(obj, "goal")?;
+            let task = opt_non_empty_str(obj, "task")?;
+            let effective_goal = goal.or(task).ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'goal' or 'task'.")
+            })?;
+            if effective_goal.chars().count() > 32_000 {
+                return Err(AppControlError::invalid_params(
+                    "'goal'/'task' exceeds maximum length of 32000 characters.",
+                ));
+            }
+            if let Some(title) = opt_non_empty_str(obj, "title")? {
+                if title.chars().count() > 160 {
+                    return Err(AppControlError::invalid_params(
+                        "'title' exceeds maximum length of 160 characters.",
+                    ));
+                }
+            }
+            if let Some(focus) = opt_non_empty_str(obj, "focus")? {
+                if focus.chars().count() > 1_000 {
+                    return Err(AppControlError::invalid_params(
+                        "'focus' exceeds maximum length of 1000 characters.",
+                    ));
+                }
             }
             Ok(Value::Object(obj.clone()))
         }
