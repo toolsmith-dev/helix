@@ -6798,6 +6798,7 @@ function App() {
           onUpdateSettings={(patch) =>
             commitSettings((prev) => ({ ...prev, ...patch }))
           }
+          onChangeUiMode={handleChangeUiMode}
           onResetSettings={() => commitSettings({ ...DEFAULT_SETTINGS })}
           onUpdateAppearance={updateAppearance}
           onResetAppearance={() => commitAppearance(resetAppearance())}
@@ -6928,6 +6929,8 @@ function App() {
           onSetProjectGroup={handleSetProjectGroup}
           onOpenMcpServers={() => setShowMcpServers(true)}
           onOpenSettings={() => openSettings("chat")}
+          uiMode={settings.uiMode}
+          onChangeUiMode={handleChangeUiMode}
           appearance={appearance}
           customThemes={customThemes}
           systemPrefersDark={systemPrefersDarkState}

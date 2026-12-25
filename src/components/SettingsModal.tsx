@@ -79,6 +79,7 @@ import {
   type AppSettings,
   type ContextTransferDefault,
   type SoundAlertPreset,
+  type UiMode,
   type WorkspaceShortcutId,
 } from "../settings";
 import { playSoundAlert } from "../utils/soundAlerts";
@@ -183,6 +184,7 @@ interface SettingsModalProps {
   initialTab?: SettingsTab;
   onAgentsChanged?: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onChangeUiMode?: (mode: UiMode) => void;
   onResetSettings: () => void;
   onUpdateAppearance: (patch: Partial<AppearanceSettings>) => void;
   onResetAppearance: () => void;
@@ -305,6 +307,7 @@ export default function SettingsModal({
   initialTab = "chat",
   onAgentsChanged,
   onUpdateSettings,
+  onChangeUiMode,
   onResetSettings,
   onUpdateAppearance,
   onResetAppearance,
@@ -1198,6 +1201,70 @@ export default function SettingsModal({
             {activeTab === "voice" && isDesktopApp && <VoiceSettingsPanel />}
             {activeTab === "chat" && (
               <div className="space-y-2.5">
+                <div
+                  id="setting-workspace-mode"
+                  data-setting-id="setting-workspace-mode"
+                  className="pb-3 border-b border-border/60"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-sm font-semibold text-foreground">
+                        Workspace Mode
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        Choose between Simple (focused Captain chat) and Advanced (multi-tab projects, sidebar, and panes).
+                      </p>
+                    </div>
+                    <div
+                      role="group"
+                      aria-label="Workspace mode"
+                      data-testid="settings-ui-mode-toggle"
+                      className="inline-flex items-center self-start sm:self-auto rounded-lg border border-border bg-muted/50 p-0.5 shrink-0"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={settings.uiMode === "simple"}
+                        data-testid="settings-ui-mode-simple"
+                        onClick={() => {
+                          if (onChangeUiMode) {
+                            onChangeUiMode("simple");
+                          } else {
+                            onUpdateSettings({ uiMode: "simple" });
+                          }
+                        }}
+                        className={cn(
+                          "px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer",
+                          settings.uiMode === "simple"
+                            ? "bg-primary text-primary-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        Simple
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={settings.uiMode === "advanced"}
+                        data-testid="settings-ui-mode-advanced"
+                        onClick={() => {
+                          if (onChangeUiMode) {
+                            onChangeUiMode("advanced");
+                          } else {
+                            onUpdateSettings({ uiMode: "advanced" });
+                          }
+                        }}
+                        className={cn(
+                          "px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer",
+                          settings.uiMode === "advanced"
+                            ? "bg-primary text-primary-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        Advanced
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
                 <div className="mb-1">
                   <h3 className="text-sm font-semibold">Chat Window</h3>
                   <p className="text-xs text-muted-foreground">

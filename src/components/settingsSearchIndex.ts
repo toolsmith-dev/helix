@@ -403,6 +403,15 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
 
   // --- Chat ---
   makeSetting({
+    id: "chat:workspace-mode",
+    tab: "chat",
+    section: "Workspace Mode",
+    label: "Workspace Mode",
+    description: "Choose between Simple (focused Captain chat) and Advanced (multi-tab projects, sidebar, and panes).",
+    keywords: ["workspace mode", "simple mode", "advanced mode", "ui mode", "switch mode", "captain", "layout"],
+    anchorId: "setting-workspace-mode",
+  }),
+  makeSetting({
     id: "chat:show-thinking",
     tab: "chat",
     section: "Chat Window",

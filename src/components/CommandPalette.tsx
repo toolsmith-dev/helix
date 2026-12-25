@@ -13,6 +13,7 @@ import {
   Plus,
   Search,
   Server,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
 import type {
@@ -35,6 +36,7 @@ import {
   type ThemePresetId,
 } from "../themes";
 import { cn } from "../lib/utils";
+import type { UiMode } from "../settings";
 import { Input } from "./ui/input";
 
 interface CommandPaletteProps {
@@ -68,6 +70,8 @@ interface CommandPaletteProps {
     groupName: string | null,
   ) => Promise<void> | void;
   onOpenSettings?: () => void;
+  uiMode?: UiMode;
+  onChangeUiMode?: (mode: UiMode) => void;
   /** When provided, quick theme/mode switching commands are searchable. */
   appearance?: AppearanceSettings;
   customThemes?: CustomTheme[];
@@ -149,6 +153,8 @@ export default function CommandPalette({
   onSetProjectLifecycle,
   onSetProjectGroup,
   onOpenSettings,
+  uiMode = "advanced",
+  onChangeUiMode,
   appearance,
   customThemes = [],
   systemPrefersDark,
@@ -532,6 +538,33 @@ export default function CommandPalette({
             },
           ]
         : []),
+      ...(onChangeUiMode
+        ? [
+            {
+              id: "action-switch-ui-mode",
+              group: "Actions" as const,
+              label:
+                uiMode === "simple"
+                  ? "Switch to Advanced Mode"
+                  : "Switch to Simple Mode",
+              subtitle:
+                uiMode === "simple"
+                  ? "Show full sidebar, tabs, and multi-pane workspace"
+                  : "Focused single-thread Captain workspace",
+              icon: "action" as const,
+              keywords: [
+                "simple mode",
+                "advanced mode",
+                "workspace mode",
+                "switch mode",
+              ],
+              onSelect: () => {
+                onChangeUiMode(uiMode === "simple" ? "advanced" : "simple");
+                onClose();
+              },
+            },
+          ]
+        : []),
       ...(onOpenSettings
         ? [
             {
@@ -875,6 +908,8 @@ export default function CommandPalette({
     onSetProjectGroup,
     groupTargetProject,
     onOpenSettings,
+    uiMode,
+    onChangeUiMode,
     onJumpToNextAttentionTab,
     attentionTabCount,
     attentionShortcutLabel,
@@ -1032,6 +1067,8 @@ export default function CommandPalette({
                           <Bot className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                         ) : item.id === "action-backends" ? (
                           <Server className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        ) : item.id === "action-switch-ui-mode" ? (
+                          <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                         ) : (
                           <Plus className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                         )}

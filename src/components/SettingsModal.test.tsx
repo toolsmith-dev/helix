@@ -1665,4 +1665,94 @@ describe("SettingsModal", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("renders Workspace Mode control and invokes onChangeUiMode or falls back to onUpdateSettings", async () => {
+    const user = userEvent.setup();
+    const onChangeUiMode = vi.fn();
+    const onUpdateSettings = vi.fn();
+
+    const { rerender } = render(
+      <SettingsModal
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={onUpdateSettings}
+        onChangeUiMode={onChangeUiMode}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("settings-ui-mode-toggle")).toBeInTheDocument();
+    const simpleBtn = screen.getByTestId("settings-ui-mode-simple");
+    const advancedBtn = screen.getByTestId("settings-ui-mode-advanced");
+    expect(simpleBtn).toHaveAttribute("aria-pressed", "false");
+    expect(advancedBtn).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(simpleBtn);
+    expect(onChangeUiMode).toHaveBeenCalledWith("simple");
+    expect(onUpdateSettings).not.toHaveBeenCalled();
+
+    rerender(
+      <SettingsModal
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={onUpdateSettings}
+        onChangeUiMode={onChangeUiMode}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("settings-ui-mode-simple")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("settings-ui-mode-advanced")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    await user.click(screen.getByTestId("settings-ui-mode-advanced"));
+    expect(onChangeUiMode).toHaveBeenCalledWith("advanced");
+    expect(onUpdateSettings).not.toHaveBeenCalled();
+
+    // Fallback to onUpdateSettings when onChangeUiMode is omitted
+    rerender(
+      <SettingsModal
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByTestId("settings-ui-mode-simple"));
+    expect(onUpdateSettings).toHaveBeenCalledWith({ uiMode: "simple" });
+
+    rerender(
+      <SettingsModal
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByTestId("settings-ui-mode-advanced"));
+    expect(onUpdateSettings).toHaveBeenCalledWith({ uiMode: "advanced" });
+  });
 });

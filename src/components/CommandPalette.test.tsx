@@ -507,4 +507,95 @@ describe("CommandPalette", () => {
     expect(onNewProject).toHaveBeenCalledTimes(2);
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it("exposes dynamic Simple / Advanced workspace mode action searchable by keywords", async () => {
+    const user = userEvent.setup();
+    const onChangeUiMode = vi.fn();
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <CommandPalette
+        projects={[project]}
+        sessionsByProject={{ p1: [] }}
+        standaloneSessions={[quickSession]}
+        onSelectProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onNewQuickChat={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    // Omitted when handler is not provided
+    expect(screen.queryByText("Switch to Simple Mode")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Switch to Advanced Mode"),
+    ).not.toBeInTheDocument();
+
+    // Advanced mode -> offers Switch to Simple Mode
+    rerender(
+      <CommandPalette
+        projects={[project]}
+        sessionsByProject={{ p1: [] }}
+        standaloneSessions={[quickSession]}
+        onSelectProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onNewQuickChat={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        uiMode="advanced"
+        onChangeUiMode={onChangeUiMode}
+        onClose={onClose}
+      />,
+    );
+
+    const search = screen.getByLabelText("Search commands, projects, and chats");
+    for (const kw of [
+      "simple mode",
+      "advanced mode",
+      "workspace mode",
+      "switch mode",
+    ]) {
+      await user.clear(search);
+      await user.type(search, kw);
+      expect(screen.getByText("Switch to Simple Mode")).toBeInTheDocument();
+    }
+
+    await user.click(screen.getByText("Switch to Simple Mode"));
+    expect(onChangeUiMode).toHaveBeenCalledWith("simple");
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Simple mode -> offers Switch to Advanced Mode
+    rerender(
+      <CommandPalette
+        projects={[project]}
+        sessionsByProject={{ p1: [] }}
+        standaloneSessions={[quickSession]}
+        onSelectProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onNewQuickChat={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        uiMode="simple"
+        onChangeUiMode={onChangeUiMode}
+        onClose={onClose}
+      />,
+    );
+
+    for (const kw of [
+      "simple mode",
+      "advanced mode",
+      "workspace mode",
+      "switch mode",
+    ]) {
+      await user.clear(search);
+      await user.type(search, kw);
+      expect(screen.getByText("Switch to Advanced Mode")).toBeInTheDocument();
+    }
+
+    await user.click(screen.getByText("Switch to Advanced Mode"));
+    expect(onChangeUiMode).toHaveBeenCalledWith("advanced");
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
 });

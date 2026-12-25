@@ -133,6 +133,7 @@ describe("settingsSearchIndex", () => {
     });
 
     it.each([
+      ["workspace mode", "chat", "setting-workspace-mode"],
       ["thinking", "chat", "setting-show-thinking"],
       ["diff", "chat", "setting-show-file-diffs"],
       ["worktree", "worktrees", "setting-worktree-checkpoints-enabled"],

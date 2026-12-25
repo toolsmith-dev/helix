@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
+  ArrowLeftRight,
   Check,
   ChevronDown,
   Columns2,
@@ -238,7 +239,7 @@ export default function TitleBar({
   return (
     <div
       data-tauri-drag-region="deep"
-      className="sticky top-0 z-40 h-11 md:h-10 px-2 border-b border-border bg-card/95 helix-glass-surface backdrop-blur-sm flex items-center justify-between gap-2 md:gap-3 shrink-0 select-none"
+      className="sticky top-0 z-40 w-full min-w-0 h-11 md:h-10 px-1.5 sm:px-2 border-b border-border bg-card/95 helix-glass-surface backdrop-blur-sm flex items-center justify-between gap-1.5 sm:gap-2 md:gap-3 shrink-0 select-none"
     >
       <div className="flex items-center gap-1 md:gap-1.5 shrink-0">
         <div ref={menuContainerRef} className="relative flex items-center">
@@ -457,11 +458,13 @@ export default function TitleBar({
             aria-label="Command palette"
             title={`Search projects, chats, or commands (${paletteShortcut})`}
             onClick={onOpenCommandPalette}
-            className="w-full max-w-md h-9 md:h-7 px-2.5 md:px-3 rounded-md border border-border/80 bg-muted/50 hover:bg-muted text-xs text-muted-foreground hover:text-foreground flex items-center justify-between gap-2 transition-colors min-w-0"
+            className="w-full max-w-md h-9 md:h-7 px-2 sm:px-2.5 md:px-3 rounded-md border border-border/80 bg-muted/50 hover:bg-muted text-xs text-muted-foreground hover:text-foreground flex items-center justify-center min-[370px]:justify-between gap-1.5 sm:gap-2 transition-colors min-w-0"
           >
-            <span className="flex items-center gap-2 min-w-0 truncate">
+            <span className="flex items-center gap-1.5 sm:gap-2 min-w-0 truncate">
               <Search className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate sm:hidden">Search…</span>
+              <span className="truncate hidden min-[370px]:inline sm:hidden">
+                Search…
+              </span>
               <span className="truncate hidden sm:inline">
                 Search projects, chats, or commands…
               </span>
@@ -480,10 +483,10 @@ export default function TitleBar({
             aria-label="Install Helix app"
             title="Install Helix as an app"
             onClick={onInstallPwa}
-            className="h-9 md:h-7 px-2.5 rounded-md border border-border/80 bg-muted/40 hover:bg-accent text-muted-foreground hover:text-foreground text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="h-9 w-9 sm:w-auto md:h-7 px-0 sm:px-2.5 rounded-md border border-border/80 bg-muted/40 hover:bg-accent text-muted-foreground hover:text-foreground text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0"
           >
             <Download className="h-3.5 w-3.5 shrink-0" />
-            <span>Install</span>
+            <span className="hidden sm:inline">Install</span>
           </button>
         )}
         {availableUpdate && onInstallUpdate && (
@@ -493,13 +496,13 @@ export default function TitleBar({
             title={`Helix v${availableUpdate.version} is available — click to install and restart`}
             disabled={isInstallingUpdate}
             onClick={onInstallUpdate}
-            className="h-7 px-2.5 rounded-md border border-primary/40 bg-primary/15 hover:bg-primary/25 text-primary text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+            className="h-9 md:h-7 px-2 sm:px-2.5 rounded-md border border-primary/40 bg-primary/15 hover:bg-primary/25 text-primary text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
           >
             {!isInstallingUpdate && (
               <span className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse shrink-0" />
             )}
             <Download className="h-3.5 w-3.5 shrink-0" />
-            <span>
+            <span className="hidden sm:inline">
               {isInstallingUpdate
                 ? updateProgress != null
                   ? `Updating… ${updateProgress}%`
@@ -509,41 +512,65 @@ export default function TitleBar({
           </button>
         )}
         {showWorkspaceControls && onChangeUiMode && (
-          <div
-            role="group"
-            aria-label="Workspace mode"
-            data-testid="ui-mode-toggle"
-            className="inline-flex items-center rounded-full border border-border/80 bg-muted/50 p-0.5 text-[11px] font-medium shrink-0"
-          >
+          <>
             <button
               type="button"
-              data-testid="ui-mode-simple"
-              aria-pressed={uiMode === "simple"}
-              title="Simple Mode — calm Captain-first workspace"
-              onClick={() => onChangeUiMode("simple")}
-              className={`px-2 py-0.5 rounded-full transition-colors cursor-pointer ${
+              data-testid="ui-mode-toggle-mobile"
+              aria-label={
                 uiMode === "simple"
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
+                  ? "Simple Mode — switch to Advanced Mode"
+                  : "Advanced Mode — switch to Simple Mode"
+              }
+              aria-pressed={uiMode === "simple"}
+              title={
+                uiMode === "simple"
+                  ? "Simple Mode — tap to switch to Advanced Mode"
+                  : "Advanced Mode — tap to switch to Simple Mode"
+              }
+              onClick={() =>
+                onChangeUiMode(uiMode === "simple" ? "advanced" : "simple")
+              }
+              className="sm:hidden h-9 px-2.5 rounded-full border border-border/80 bg-muted/50 hover:bg-accent text-foreground text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              Simple
+              <ArrowLeftRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              <span>{uiMode === "simple" ? "Simple" : "Advanced"}</span>
             </button>
-            <button
-              type="button"
-              data-testid="ui-mode-advanced"
-              aria-pressed={uiMode === "advanced"}
-              title="Advanced Mode — full Mission Control"
-              onClick={() => onChangeUiMode("advanced")}
-              className={`px-2 py-0.5 rounded-full transition-colors cursor-pointer ${
-                uiMode === "advanced"
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
+            <div
+              role="group"
+              aria-label="Workspace mode"
+              data-testid="ui-mode-toggle"
+              className="hidden sm:inline-flex items-center rounded-full border border-border/80 bg-muted/50 p-0.5 text-[11px] font-medium shrink-0"
             >
-              Advanced
-            </button>
-          </div>
+              <button
+                type="button"
+                data-testid="ui-mode-simple"
+                aria-pressed={uiMode === "simple"}
+                title="Simple Mode — calm Captain-first workspace"
+                onClick={() => onChangeUiMode("simple")}
+                className={`px-2 py-0.5 rounded-full transition-colors cursor-pointer ${
+                  uiMode === "simple"
+                    ? "bg-background text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Simple
+              </button>
+              <button
+                type="button"
+                data-testid="ui-mode-advanced"
+                aria-pressed={uiMode === "advanced"}
+                title="Advanced Mode — full Mission Control"
+                onClick={() => onChangeUiMode("advanced")}
+                className={`px-2 py-0.5 rounded-full transition-colors cursor-pointer ${
+                  uiMode === "advanced"
+                    ? "bg-background text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Advanced
+              </button>
+            </div>
+          </>
         )}
         {showWorkspaceControls && onChangeLayoutMode && uiMode !== "simple" && (
           <div className="hidden md:flex items-center gap-0.5">

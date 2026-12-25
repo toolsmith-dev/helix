@@ -452,4 +452,99 @@ describe("TitleBar", () => {
     await user.click(screen.getByTestId("ui-mode-advanced"));
     expect(onChangeUiMode).toHaveBeenCalledWith("advanced");
   });
+
+  it("renders a compact mobile mode switcher alongside the desktop segmented pill and toggles modes", async () => {
+    const user = userEvent.setup();
+    mockIsTauri.value = false;
+    const onChangeUiMode = vi.fn();
+
+    const { rerender } = render(
+      <TitleBar
+        uiMode="advanced"
+        onChangeUiMode={onChangeUiMode}
+        onToggleSidebar={vi.fn()}
+        onOpenCommandPalette={vi.fn()}
+        canInstallPwa
+        onInstallPwa={vi.fn()}
+      />,
+    );
+
+    const mobileToggle = screen.getByTestId("ui-mode-toggle-mobile");
+    const desktopToggle = screen.getByTestId("ui-mode-toggle");
+
+    // Mobile button is shown on < sm while desktop segmented pill is shown on sm+
+    expect(mobileToggle.className).toContain("sm:hidden");
+    expect(mobileToggle.className).toContain("h-9");
+    expect(desktopToggle.className).toContain("hidden");
+    expect(desktopToggle.className).toContain("sm:inline-flex");
+
+    expect(mobileToggle).toHaveTextContent("Advanced");
+    expect(mobileToggle).toHaveAttribute(
+      "aria-label",
+      "Advanced Mode — switch to Simple Mode",
+    );
+    expect(mobileToggle).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(mobileToggle);
+    expect(onChangeUiMode).toHaveBeenCalledWith("simple");
+
+    rerender(
+      <TitleBar
+        uiMode="simple"
+        onChangeUiMode={onChangeUiMode}
+        onToggleSidebar={vi.fn()}
+        onOpenCommandPalette={vi.fn()}
+        canInstallPwa
+        onInstallPwa={vi.fn()}
+      />,
+    );
+
+    const updatedMobileToggle = screen.getByTestId("ui-mode-toggle-mobile");
+    expect(updatedMobileToggle).toHaveTextContent("Simple");
+    expect(updatedMobileToggle).toHaveAttribute(
+      "aria-label",
+      "Simple Mode — switch to Advanced Mode",
+    );
+    expect(updatedMobileToggle).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(updatedMobileToggle);
+    expect(onChangeUiMode).toHaveBeenCalledWith("advanced");
+  });
+
+  it("collapses install and update badge labels on mobile viewports to prevent overflow", () => {
+    mockIsTauri.value = false;
+    const updateInfo = {
+      version: "0.2.0",
+      currentVersion: "0.1.1",
+      install: vi.fn(),
+    };
+
+    render(
+      <TitleBar
+        uiMode="advanced"
+        onChangeUiMode={vi.fn()}
+        onToggleSidebar={vi.fn()}
+        onOpenCommandPalette={vi.fn()}
+        canInstallPwa
+        onInstallPwa={vi.fn()}
+        availableUpdate={updateInfo}
+        onInstallUpdate={vi.fn()}
+      />,
+    );
+
+    const installBtn = screen.getByRole("button", { name: "Install Helix app" });
+    expect(installBtn.className).toContain("w-9");
+    expect(installBtn.className).toContain("sm:w-auto");
+    expect(installBtn.querySelector("span")?.className).toContain("hidden");
+    expect(installBtn.querySelector("span")?.className).toContain("sm:inline");
+
+    const updateBtn = screen.getByRole("button", {
+      name: "Install update v0.2.0",
+    });
+    const updateLabelSpan = Array.from(updateBtn.querySelectorAll("span")).find(
+      (el) => el.textContent?.includes("Update v0.2.0"),
+    );
+    expect(updateLabelSpan?.className).toContain("hidden");
+    expect(updateLabelSpan?.className).toContain("sm:inline");
+  });
 });
