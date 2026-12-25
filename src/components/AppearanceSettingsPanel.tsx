@@ -759,7 +759,10 @@ export default function AppearanceSettingsPanel({
       </div>
 
       {/* 2. Color mode */}
-      <section className="space-y-2 border-t border-border/60 pt-3">
+      <section
+        data-setting-id="setting-appearance-color-mode"
+        className="space-y-2 border-t border-border/60 pt-3"
+      >
         <div>
           <p className="text-xs font-medium text-foreground">Color mode</p>
           <p className="text-[11px] text-muted-foreground">
@@ -783,7 +786,10 @@ export default function AppearanceSettingsPanel({
       </section>
 
       {/* 3. Theme preset (progressive disclosure: active polarity only) */}
-      <section className="space-y-2 border-t border-border/60 pt-3">
+      <section
+        data-setting-id="setting-appearance-theme-preset"
+        className="space-y-2 border-t border-border/60 pt-3"
+      >
         <div className="flex items-center justify-between gap-2">
           <p className="text-xs font-medium text-foreground">Theme</p>
           {appearance.colorMode === "system" && (
@@ -809,7 +815,10 @@ export default function AppearanceSettingsPanel({
       </section>
 
       {/* 3b. Custom themes (CRUD via dedicated createPortal modal) */}
-      <section className="space-y-2 border-t border-border/60 pt-3">
+      <section
+        data-setting-id="setting-appearance-custom-themes"
+        className="space-y-2 border-t border-border/60 pt-3"
+      >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <p className="text-xs font-medium text-foreground">
@@ -1085,7 +1094,10 @@ export default function AppearanceSettingsPanel({
       </section>
 
       {/* 4. Accent color */}
-      <section className="space-y-2 border-t border-border/60 pt-3">
+      <section
+        data-setting-id="setting-appearance-accent-color"
+        className="space-y-2 border-t border-border/60 pt-3"
+      >
         <div>
           <p className="text-xs font-medium text-foreground">Accent color</p>
           <p className="text-[11px] text-muted-foreground">
@@ -1131,7 +1143,10 @@ export default function AppearanceSettingsPanel({
 
       {/* 5. Interface scale & shape */}
       <section className="space-y-2.5 border-t border-border/60 pt-3">
-        <div className="flex flex-col gap-1.5">
+        <div
+          data-setting-id="setting-appearance-font-size"
+          className="flex flex-col gap-1.5"
+        >
           <p className="text-xs font-medium text-foreground">Font size</p>
           <SegmentedRadiogroup
             ariaLabel="Font size"
@@ -1144,7 +1159,10 @@ export default function AppearanceSettingsPanel({
             onChange={(fontSize) => onUpdateAppearance({ fontSize })}
           />
         </div>
-        <div className="flex flex-col gap-1.5">
+        <div
+          data-setting-id="setting-appearance-corner-radius"
+          className="flex flex-col gap-1.5"
+        >
           <p className="text-xs font-medium text-foreground">Corner radius</p>
           <SegmentedRadiogroup
             ariaLabel="Corner radius"

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Bot,
@@ -19,6 +19,7 @@ import {
   Mic,
   Palette,
   RotateCcw,
+  Search,
   Send,
   Server,
   Settings,
@@ -120,6 +121,13 @@ import WorkerNodesPanel from "./WorkerNodesPanel";
 import AutomationsPanel from "./AutomationsPanel";
 import ConnectorsSettingsPanel from "./ConnectorsSettingsPanel";
 import WorktreeSettingsPanel from "./WorktreeSettingsPanel";
+import {
+  getMatchingSettingsTabs,
+  groupSettingsSearchMatches,
+  searchSettings,
+  sortSettingsTabs,
+  type SettingsSearchItem,
+} from "./settingsSearchIndex";
 
 const DEFAULT_HINDSIGHT_TIMEOUTS: HindsightTimeouts = {
   requestSecs: 15,
@@ -211,6 +219,7 @@ function ToggleRow({
 }: ToggleRowProps) {
   return (
     <div
+      data-setting-id={id}
       className={cn(
         "flex items-center justify-between gap-4 py-3",
         disabled && "opacity-50",
@@ -318,6 +327,13 @@ export default function SettingsModal({
   const [activeTab, setActiveTab] = useState<SettingsTab>(() =>
     resolveTab(initialTab),
   );
+  const [searchQuery, setSearchQuery] = useState("");
+  const [highlightedAnchorId, setHighlightedAnchorId] = useState<string | null>(
+    null,
+  );
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const contentScrollRef = useRef<HTMLDivElement | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
   const [perfLogVersion, setPerfLogVersion] = useState(0);
   const [perfCopied, setPerfCopied] = useState(false);
   const [showRemoteBrowserExePicker, setShowRemoteBrowserExePicker] =
@@ -729,25 +745,217 @@ export default function SettingsModal({
     }
   };
 
-  const tabs: Array<{ id: SettingsTab; label: string; icon: typeof MessageSquare }> = [
-    { id: "chat", label: "Chat", icon: MessageSquare },
-    { id: "macros", label: "Macros", icon: Zap },
-    { id: "automations", label: "Automations", icon: CalendarClock },
-    { id: "skills", label: "Skills", icon: Sparkles },
-    ...(isDesktopApp ? [{ id: "voice" as const, label: "Voice", icon: Mic }] : []),
-    { id: "agents", label: "ACP Agents", icon: Bot },
-    { id: "connectors", label: "Connectors", icon: Send },
-    { id: "worker_nodes", label: "Worker Nodes", icon: Server },
-    { id: "secrets", label: "Secrets", icon: KeyRound },
-    { id: "source_control", label: "Source Control", icon: GitBranch },
-    { id: "worktrees", label: "Worktrees", icon: FolderGit2 },
-    { id: "memory", label: "Memory", icon: Brain },
-    { id: "browser", label: "Browser", icon: Globe },
-    { id: "storage", label: "Storage", icon: HardDrive },
-    { id: "appearance", label: "Appearance", icon: Palette },
-    { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
-    { id: "about", label: "About", icon: Info },
-  ];
+  const allTabs = useMemo(
+    () =>
+      sortSettingsTabs<
+        { id: SettingsTab; label: string; icon: typeof MessageSquare }
+      >([
+        { id: "chat", label: "Chat", icon: MessageSquare },
+        { id: "macros", label: "Macros", icon: Zap },
+        { id: "automations", label: "Automations", icon: CalendarClock },
+        { id: "skills", label: "Skills", icon: Sparkles },
+        ...(isDesktopApp
+          ? [{ id: "voice" as const, label: "Voice", icon: Mic }]
+          : []),
+        { id: "agents", label: "ACP Agents", icon: Bot },
+        { id: "connectors", label: "Connectors", icon: Send },
+        { id: "worker_nodes", label: "Worker Nodes", icon: Server },
+        { id: "secrets", label: "Secrets", icon: KeyRound },
+        { id: "source_control", label: "Source Control", icon: GitBranch },
+        { id: "worktrees", label: "Worktrees", icon: FolderGit2 },
+        { id: "memory", label: "Memory", icon: Brain },
+        { id: "browser", label: "Browser", icon: Globe },
+        { id: "storage", label: "Storage", icon: HardDrive },
+        { id: "appearance", label: "Appearance", icon: Palette },
+        { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
+        { id: "about", label: "About", icon: Info },
+      ]),
+    [isDesktopApp],
+  );
+
+  const tabIconById = useMemo(
+    () =>
+      Object.fromEntries(allTabs.map((t) => [t.id, t.icon])) as Partial<
+        Record<SettingsTab, typeof MessageSquare>
+      >,
+    [allTabs],
+  );
+
+  const trimmedSearchQuery = searchQuery.trim();
+  const isSearching = trimmedSearchQuery.length > 0;
+
+  const visibleTabs = useMemo(() => {
+    if (!isSearching) return allTabs;
+    const matchingSet = new Set(
+      getMatchingSettingsTabs(trimmedSearchQuery, { isDesktopApp }),
+    );
+    return allTabs.filter((tab) => matchingSet.has(tab.id));
+  }, [allTabs, isSearching, trimmedSearchQuery, isDesktopApp]);
+
+  const searchMatches = useMemo(() => {
+    if (!isSearching) return [];
+    return searchSettings(trimmedSearchQuery, {
+      isDesktopApp,
+      includeCategories: true,
+    });
+  }, [isSearching, trimmedSearchQuery, isDesktopApp]);
+
+  const groupedSearchResults = useMemo(
+    () => groupSettingsSearchMatches(searchMatches),
+    [searchMatches],
+  );
+
+  const displayResultCount = useMemo(
+    () =>
+      groupedSearchResults.reduce((total, group) => {
+        const settingMatches = group.matches.filter(
+          (m) => m.item.kind === "setting",
+        );
+        return (
+          total +
+          (settingMatches.length > 0
+            ? settingMatches.length
+            : group.matches.length)
+        );
+      }, 0),
+    [groupedSearchResults],
+  );
+
+  const clearHighlight = useCallback(() => {
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+    setHighlightedAnchorId(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleModalEscape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (e.defaultPrevented || recordingShortcutId) return;
+      if (showCaptainPromptModal) {
+        e.preventDefault();
+        setShowCaptainPromptModal(false);
+        return;
+      }
+      if (showRemoteBrowserExePicker) return;
+      if (document.querySelectorAll('[role="dialog"]').length > 1) return;
+
+      e.preventDefault();
+      if (searchQuery.length > 0) {
+        setSearchQuery("");
+      } else {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleModalEscape);
+    return () => window.removeEventListener("keydown", handleModalEscape);
+  }, [
+    recordingShortcutId,
+    showCaptainPromptModal,
+    showRemoteBrowserExePicker,
+    searchQuery,
+    onClose,
+  ]);
+
+  const handleJumpToSearchItem = useCallback(
+    (item: Pick<SettingsSearchItem, "tab" | "anchorId">) => {
+      const targetTab = !isDesktopApp && item.tab === "voice" ? "chat" : item.tab;
+      setActiveTab(targetTab);
+      setSearchQuery("");
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+      if (item.anchorId) {
+        setHighlightedAnchorId(item.anchorId);
+      } else {
+        setHighlightedAnchorId(null);
+        if (contentScrollRef.current) {
+          contentScrollRef.current.scrollTop = 0;
+        }
+      }
+    },
+    [isDesktopApp],
+  );
+
+  useEffect(() => {
+    if (!highlightedAnchorId || isSearching) return;
+    const container = contentScrollRef.current;
+    if (!container) return;
+
+    let highlightedEl: HTMLElement | null = null;
+    const highlightClasses = [
+      "ring-2",
+      "ring-primary/70",
+      "bg-primary/10",
+      "rounded-md",
+      "transition-colors",
+    ];
+
+    const applyHighlight = () => {
+      const safeId = highlightedAnchorId.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+      let target = container.querySelector<HTMLElement>(
+        `[data-setting-id="${safeId}"]`,
+      );
+      if (!target) {
+        const byId = document.getElementById(highlightedAnchorId);
+        if (byId && container.contains(byId)) {
+          target = byId;
+        }
+      }
+      if (!target) return false;
+
+      highlightedEl = target;
+      target.setAttribute("data-setting-highlighted", "true");
+      target.classList.add(...highlightClasses);
+      if (typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      return true;
+    };
+
+    const foundImmediately = applyHighlight();
+    let retryTimer: number | null = null;
+    if (!foundImmediately) {
+      retryTimer = window.setTimeout(() => {
+        applyHighlight();
+      }, 120);
+    }
+
+    highlightTimerRef.current = window.setTimeout(() => {
+      highlightTimerRef.current = null;
+      if (highlightedEl) {
+        highlightedEl.removeAttribute("data-setting-highlighted");
+        highlightedEl.classList.remove(...highlightClasses);
+      }
+      setHighlightedAnchorId(null);
+    }, 2200);
+
+    return () => {
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
+      if (highlightedEl) {
+        highlightedEl.removeAttribute("data-setting-highlighted");
+        highlightedEl.classList.remove(...highlightClasses);
+      }
+    };
+  }, [highlightedAnchorId, activeTab, isSearching]);
+
+  const handleClearSearch = () => {
+    setSearchQuery("");
+    searchInputRef.current?.focus();
+  };
 
   return (
     <div
@@ -757,10 +965,36 @@ export default function SettingsModal({
       aria-label="Settings"
     >
       <div className="w-full max-w-3xl h-[92dvh] sm:h-[620px] max-h-[92dvh] sm:max-h-[88dvh] rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-card/60">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 px-4 py-3 border-b border-border bg-card/60">
+          <div className="flex items-center gap-2 shrink-0">
             <Settings className="h-4 w-4 text-primary" />
             <h2 className="text-sm font-semibold">Settings</h2>
+          </div>
+          <div className="order-3 sm:order-2 w-full sm:flex-1 sm:max-w-sm relative">
+            <Search
+              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              ref={searchInputRef}
+              type="text"
+              role="searchbox"
+              aria-label="Search settings"
+              placeholder="Search settings…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="h-8 pl-8 pr-8 text-xs bg-background/80"
+            />
+            {searchQuery.length > 0 && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={handleClearSearch}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 h-6 w-6 rounded inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
           </div>
           <Button
             type="button"
@@ -768,7 +1002,7 @@ export default function SettingsModal({
             size="icon"
             aria-label="Close settings"
             onClick={onClose}
-            className="h-9 w-9 sm:h-7 sm:w-7"
+            className="order-2 sm:order-3 h-9 w-9 sm:h-7 sm:w-7 shrink-0"
           >
             <X className="h-4 w-4" />
           </Button>
@@ -780,31 +1014,160 @@ export default function SettingsModal({
             aria-label="Settings sections"
             className="w-full sm:w-44 shrink-0 border-b sm:border-b-0 sm:border-r border-border bg-muted/20 p-2 flex sm:flex-col gap-1 overflow-x-auto max-sm:no-scrollbar sm:overflow-y-auto sm:overflow-x-hidden sm:min-h-0 whitespace-nowrap"
           >
-            {tabs.map((tab) => {
-              const Icon = tab.icon;
-              const selected = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  onClick={() => setActiveTab(tab.id)}
-                  className={cn(
-                    "flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors text-left cursor-pointer border-b-2 sm:border-b-0 sm:border-l-2 shrink-0",
-                    selected
-                      ? "border-primary bg-primary/10 text-foreground rounded-b-none sm:rounded-b-md sm:rounded-l-none"
-                      : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-                  )}
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
+            {visibleTabs.length === 0 ? (
+              <div className="px-2.5 py-2 text-[11px] text-muted-foreground whitespace-normal">
+                No matching categories
+              </div>
+            ) : (
+              visibleTabs.map((tab) => {
+                const Icon = tab.icon;
+                const selected = !isSearching && activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => {
+                      setActiveTab(tab.id);
+                      if (isSearching) {
+                        setSearchQuery("");
+                      }
+                      clearHighlight();
+                    }}
+                    className={cn(
+                      "flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors text-left cursor-pointer border-b-2 sm:border-b-0 sm:border-l-2 shrink-0",
+                      selected
+                        ? "border-primary bg-primary/10 text-foreground rounded-b-none sm:rounded-b-md sm:rounded-l-none"
+                        : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                    )}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })
+            )}
           </nav>
 
-          <div className="flex-1 overflow-auto p-4 space-y-3">
+          <div
+            ref={contentScrollRef}
+            className="flex-1 overflow-auto p-4 space-y-3"
+          >
+            {isSearching ? (
+              groupedSearchResults.length === 0 ? (
+                <div
+                  role="status"
+                  className="flex flex-col items-center justify-center text-center py-12 px-4 space-y-3"
+                >
+                  <div className="h-10 w-10 rounded-full bg-muted/60 flex items-center justify-center text-muted-foreground">
+                    <Search className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <div className="space-y-1 max-w-sm">
+                    <p className="text-sm font-medium text-foreground">
+                      No settings found
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      No categories or settings match &ldquo;{trimmedSearchQuery}&rdquo;. Try searching for &ldquo;thinking&rdquo;, &ldquo;diff&rdquo;, &ldquo;theme&rdquo;, &ldquo;worktree&rdquo;, or &ldquo;shortcut&rdquo;.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleClearSearch}
+                  >
+                    Clear search
+                  </Button>
+                </div>
+              ) : (
+                <div className="space-y-4" aria-label="Settings search results">
+                  <div className="flex items-center justify-between gap-2 pb-1 border-b border-border/60">
+                    <p className="text-xs text-muted-foreground">
+                      <span className="font-medium text-foreground">
+                        {displayResultCount}{" "}
+                        {displayResultCount === 1 ? "result" : "results"}
+                      </span>{" "}
+                      across {groupedSearchResults.length}{" "}
+                      {groupedSearchResults.length === 1
+                        ? "category"
+                        : "categories"}
+                    </p>
+                    <span className="text-[11px] text-muted-foreground hidden sm:inline">
+                      Press Esc to clear
+                    </span>
+                  </div>
+
+                  {groupedSearchResults.map((group) => {
+                    const GroupIcon = tabIconById[group.tab] ?? Settings;
+                    const settingMatches = group.matches.filter(
+                      (m) => m.item.kind === "setting",
+                    );
+                    const itemsToRender =
+                      settingMatches.length > 0
+                        ? settingMatches
+                        : group.matches;
+
+                    return (
+                      <section key={group.tab} className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                            <GroupIcon
+                              className="h-3.5 w-3.5 text-primary shrink-0"
+                              aria-hidden="true"
+                            />
+                            <h3>{group.categoryLabel}</h3>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleJumpToSearchItem({ tab: group.tab })
+                            }
+                            className="text-[11px] text-muted-foreground hover:text-primary transition-colors cursor-pointer"
+                          >
+                            Open {group.categoryLabel}
+                          </button>
+                        </div>
+
+                        <div className="rounded-lg border border-border/70 divide-y divide-border/60 overflow-hidden bg-card/30">
+                          {itemsToRender.map(({ item }) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => handleJumpToSearchItem(item)}
+                              className="w-full flex items-center justify-between gap-3 px-3 py-2.5 text-left hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring transition-colors cursor-pointer"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-xs font-medium text-foreground">
+                                    {item.label}
+                                  </span>
+                                  {item.section &&
+                                    item.section !== group.categoryLabel &&
+                                    item.section !== item.label && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                                        {item.section}
+                                      </span>
+                                    )}
+                                </div>
+                                <p className="text-[11px] text-muted-foreground line-clamp-2">
+                                  {item.description}
+                                </p>
+                              </div>
+                              <ChevronRight
+                                className="h-3.5 w-3.5 text-muted-foreground shrink-0"
+                                aria-hidden="true"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+                    );
+                  })}
+                </div>
+              )
+            ) : (
+              <>
             {activeTab === "agents" && (
               <AgentConnectionPanel
                 embedded
@@ -1026,7 +1389,11 @@ export default function SettingsModal({
                       />
                     </div>
 
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3">
+                    <div
+                      id="setting-captain-prompt"
+                      data-setting-id="setting-captain-prompt"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3"
+                    >
                       <div className="min-w-0 space-y-0.5">
                         <div className="text-sm font-medium text-foreground">
                           Captain prompt customization
@@ -1053,7 +1420,11 @@ export default function SettingsModal({
                     </div>
 
                     {onOpenOnboardingWizard && (
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3">
+                      <div
+                        id="setting-onboarding-wizard"
+                        data-setting-id="setting-onboarding-wizard"
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3"
+                      >
                         <div className="min-w-0 space-y-0.5">
                           <div className="text-sm font-medium text-foreground">
                             First-run setup wizard
@@ -1531,7 +1902,11 @@ export default function SettingsModal({
                   </div>
                 )}
 
-                <div className="pt-3 border-t border-border/60 flex flex-wrap items-center justify-between gap-3">
+                <div
+                  id="setting-chat-reset"
+                  data-setting-id="setting-chat-reset"
+                  className="pt-3 border-t border-border/60 flex flex-wrap items-center justify-between gap-3"
+                >
                   <div className="min-w-0">
                     <h3 className="text-sm font-semibold">Reset Chat Settings</h3>
                     <p className="text-xs text-muted-foreground">
@@ -2208,7 +2583,11 @@ export default function SettingsModal({
                   onSaveCustomTheme={onSaveCustomTheme}
                   onDeleteCustomTheme={onDeleteCustomTheme}
                 />
-                <div className="pt-3 border-t border-border/60 flex flex-wrap items-center justify-between gap-3">
+                <div
+                  id="setting-appearance-reset"
+                  data-setting-id="setting-appearance-reset"
+                  className="pt-3 border-t border-border/60 flex flex-wrap items-center justify-between gap-3"
+                >
                   <div className="min-w-0">
                     <h3 className="text-sm font-semibold">Reset Appearance</h3>
                     <p className="text-xs text-muted-foreground">
@@ -2259,7 +2638,11 @@ export default function SettingsModal({
 
             {activeTab === "shortcuts" && (
               <div className="space-y-4">
-                <div className="flex items-start justify-between gap-3">
+                <div
+                  id="setting-shortcuts-workspace"
+                  data-setting-id="setting-shortcuts-workspace"
+                  className="flex items-start justify-between gap-3"
+                >
                   <div>
                     <h3 className="text-sm font-semibold">
                       Workspace Navigation Shortcuts
@@ -2372,7 +2755,11 @@ export default function SettingsModal({
                   })}
                 </div>
 
-                <div className="pt-2 space-y-2 border-t border-border/60">
+                <div
+                  id="setting-shortcuts-general"
+                  data-setting-id="setting-shortcuts-general"
+                  className="pt-2 space-y-2 border-t border-border/60"
+                >
                   <div>
                     <h3 className="text-sm font-semibold">
                       General &amp; Chat Shortcuts
@@ -2407,7 +2794,11 @@ export default function SettingsModal({
                   </p>
                 </div>
 
-                <div className="border-t border-border/60 divide-y divide-border/60">
+                <div
+                  id="setting-about-info"
+                  data-setting-id="setting-about-info"
+                  className="border-t border-border/60 divide-y divide-border/60"
+                >
                   <div className="flex items-center justify-between gap-3 py-2.5 text-xs">
                     <span className="text-muted-foreground">Application</span>
                     <span className="font-medium text-foreground">Helix</span>
@@ -2426,7 +2817,11 @@ export default function SettingsModal({
                   </div>
                 </div>
 
-                <div className="border-t border-border/60 pt-4 space-y-2.5">
+                <div
+                  id="setting-about-updates"
+                  data-setting-id="setting-about-updates"
+                  className="border-t border-border/60 pt-4 space-y-2.5"
+                >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 space-y-0.5">
                       <p className="text-sm font-medium text-foreground">
@@ -2519,7 +2914,11 @@ export default function SettingsModal({
                   </div>
 
                   {isRemoteServer && serverUpdateConfig?.selfUpdateSupported && (
-                    <label className="flex items-center justify-between gap-3 pt-2 border-t border-border/50 cursor-pointer">
+                    <label
+                      id="setting-about-server-auto-update"
+                      data-setting-id="setting-about-server-auto-update"
+                      className="flex items-center justify-between gap-3 pt-2 border-t border-border/50 cursor-pointer"
+                    >
                       <div className="min-w-0">
                         <p className="text-xs font-medium text-foreground">
                           Automatic server updates (when idle)
@@ -2565,7 +2964,11 @@ export default function SettingsModal({
                   )}
                 </div>
 
-                <div className="border-t border-border/60 pt-4 space-y-2.5">
+                <div
+                  id="setting-about-perf-log"
+                  data-setting-id="setting-about-perf-log"
+                  className="border-t border-border/60 pt-4 space-y-2.5"
+                >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 space-y-0.5">
                       <p className="text-sm font-medium text-foreground">
@@ -2624,6 +3027,8 @@ export default function SettingsModal({
                   </pre>
                 </div>
               </div>
+            )}
+              </>
             )}
           </div>
         </div>

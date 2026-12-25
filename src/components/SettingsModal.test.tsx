@@ -1406,4 +1406,263 @@ describe("SettingsModal", () => {
       await screen.findByText("Messaging Connectors"),
     ).toBeInTheDocument();
   });
+
+  it("orders Settings sidebar categories strictly alphabetically (A -> Z) on desktop and web while keeping Chat as default", () => {
+    const { rerender } = render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const desktopTabLabels = screen
+      .getAllByRole("tab")
+      .map((el) => el.textContent?.trim());
+    expect(desktopTabLabels).toEqual([
+      "About",
+      "ACP Agents",
+      "Appearance",
+      "Automations",
+      "Browser",
+      "Chat",
+      "Connectors",
+      "Macros",
+      "Memory",
+      "Secrets",
+      "Shortcuts",
+      "Skills",
+      "Source Control",
+      "Storage",
+      "Voice",
+      "Worker Nodes",
+      "Worktrees",
+    ]);
+    expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+    try {
+      rerender(
+        <SettingsModal
+          settings={DEFAULT_SETTINGS}
+          appearance={TEST_APPEARANCE}
+          systemPrefersDark={true}
+          onUpdateSettings={vi.fn()}
+          onResetSettings={vi.fn()}
+          onUpdateAppearance={vi.fn()}
+          onResetAppearance={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+      const webTabLabels = screen
+        .getAllByRole("tab")
+        .map((el) => el.textContent?.trim());
+      expect(webTabLabels).toEqual([
+        "About",
+        "ACP Agents",
+        "Appearance",
+        "Automations",
+        "Browser",
+        "Chat",
+        "Connectors",
+        "Macros",
+        "Memory",
+        "Secrets",
+        "Shortcuts",
+        "Skills",
+        "Source Control",
+        "Storage",
+        "Worker Nodes",
+        "Worktrees",
+      ]);
+    } finally {
+      vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+    }
+  });
+
+  it("filters sidebar categories and displays grouped search results when searching by category name", async () => {
+    const user = userEvent.setup();
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const searchInput = screen.getByRole("searchbox", {
+      name: "Search settings",
+    });
+    await user.type(searchInput, "memory");
+
+    const filteredTabs = screen
+      .getAllByRole("tab")
+      .map((el) => el.textContent?.trim());
+    expect(filteredTabs).toContain("Memory");
+    expect(filteredTabs).not.toContain("About");
+    expect(filteredTabs).not.toContain("Appearance");
+
+    expect(
+      screen.getByRole("button", { name: "Open Memory" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Active Provider")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Open Memory" }));
+    expect(searchInput).toHaveValue("");
+    expect(screen.getByRole("tab", { name: "Memory" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getAllByRole("tab")).toHaveLength(17);
+  });
+
+  it("searches by individual setting title, description, and keyword and jumps/highlights the matched setting", async () => {
+    const user = userEvent.setup();
+    const scrollIntoViewMock = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+    try {
+      render(
+        <SettingsModal
+          settings={DEFAULT_SETTINGS}
+          appearance={TEST_APPEARANCE}
+          systemPrefersDark={true}
+          initialTab="about"
+          onUpdateSettings={vi.fn()}
+          onResetSettings={vi.fn()}
+          onUpdateAppearance={vi.fn()}
+          onResetAppearance={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      const searchInput = screen.getByRole("searchbox", {
+        name: "Search settings",
+      });
+
+      // Search by setting title ("thinking")
+      await user.type(searchInput, "thinking");
+      expect(
+        screen.getAllByRole("tab").map((el) => el.textContent?.trim()),
+      ).toEqual(["Chat"]);
+      await user.click(
+        screen.getByRole("button", { name: /Show thinking process/i }),
+      );
+
+      expect(searchInput).toHaveValue("");
+      expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      const thinkingRow = document.querySelector(
+        '[data-setting-id="setting-show-thinking"]',
+      );
+      expect(thinkingRow).not.toBeNull();
+      expect(thinkingRow).toHaveAttribute("data-setting-highlighted", "true");
+      expect(scrollIntoViewMock).toHaveBeenCalled();
+
+      // Search by description/title ("headless") -> matches About & Browser alphabetically, jumps to Browser tab
+      scrollIntoViewMock.mockClear();
+      await user.type(searchInput, "headless");
+      expect(
+        screen.getAllByRole("tab").map((el) => el.textContent?.trim()),
+      ).toEqual(["About", "Browser"]);
+      await user.click(screen.getByRole("button", { name: /Headless mode/i }));
+
+      expect(screen.getByRole("tab", { name: "Browser" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      const headlessRow = document.querySelector(
+        '[data-setting-id="setting-browser-headless"]',
+      );
+      expect(headlessRow).toHaveAttribute("data-setting-highlighted", "true");
+      expect(scrollIntoViewMock).toHaveBeenCalled();
+
+      // Search by keyword ("palette") -> jumps to Appearance tab
+      scrollIntoViewMock.mockClear();
+      await user.type(searchInput, "palette");
+      await user.click(screen.getByRole("button", { name: /Theme preset/i }));
+      expect(screen.getByRole("tab", { name: "Appearance" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      const themePresetSection = document.querySelector(
+        '[data-setting-id="setting-appearance-theme-preset"]',
+      );
+      expect(themePresetSection).toHaveAttribute(
+        "data-setting-highlighted",
+        "true",
+      );
+      expect(scrollIntoViewMock).toHaveBeenCalled();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it("clears search with the × button, clears non-empty search on Escape before closing modal, and shows a clean empty state", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    const searchInput = screen.getByRole("searchbox", {
+      name: "Search settings",
+    });
+    expect(
+      screen.queryByRole("button", { name: "Clear search" }),
+    ).not.toBeInTheDocument();
+
+    // Unmatched query renders empty state
+    await user.type(searchInput, "xyznonexistent999");
+    expect(screen.getByText("No settings found")).toBeInTheDocument();
+    expect(screen.getByText(/xyznonexistent999/)).toBeInTheDocument();
+    expect(screen.getByText("No matching categories")).toBeInTheDocument();
+
+    // Header × clear button has no redundant title attribute (no doubled tooltips)
+    const clearButtons = screen.getAllByRole("button", { name: "Clear search" });
+    expect(clearButtons.length).toBeGreaterThanOrEqual(2);
+    expect(clearButtons[0]).not.toHaveAttribute("title");
+
+    // Clicking × button clears search and restores tabs
+    await user.click(clearButtons[0]);
+    expect(searchInput).toHaveValue("");
+    expect(screen.queryByText("No settings found")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("tab")).toHaveLength(17);
+
+    // Pressing Escape when search is non-empty clears search instead of closing modal
+    await user.type(searchInput, "worktree");
+    expect(searchInput).toHaveValue("worktree");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(searchInput).toHaveValue("");
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Pressing Escape when search is empty closes the modal
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });
