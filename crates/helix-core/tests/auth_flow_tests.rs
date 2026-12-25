@@ -253,7 +253,7 @@ async fn deepseek_api_key_flow_stores_encrypted_secret_and_binds_env() {
     let dir = std::env::temp_dir().join(format!("helix_auth_ds_{}", Uuid::new_v4()));
     fs::create_dir_all(&dir).unwrap();
     let db = init_db_at(&dir.join("test.db")).await.unwrap();
-    let store = Arc::new(SecretStore::init(Some(&dir)).unwrap());
+    let store = Arc::new(SecretStore::init_from_keyfile_dir(&dir).unwrap());
 
     let conn = create_agent_connection(
         &db,
@@ -320,7 +320,7 @@ async fn credentials_auth_flow_stores_encrypted_secret_and_updates_agent_env() {
     let dir = std::env::temp_dir().join(format!("helix_auth_cred_{}", Uuid::new_v4()));
     fs::create_dir_all(&dir).unwrap();
     let db = init_db_at(&dir.join("test.db")).await.unwrap();
-    let store = Arc::new(SecretStore::init(Some(&dir)).unwrap());
+    let store = Arc::new(SecretStore::init_from_keyfile_dir(&dir).unwrap());
 
     let conn = create_agent_connection(
         &db,

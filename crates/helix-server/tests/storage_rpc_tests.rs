@@ -40,7 +40,8 @@ async fn start_file_backed_test_server(
     let dir = TempTestDir::new(prefix);
     let db_path = dir.path.join("helix-test.db");
     let db = init_db_at(&db_path).await.expect("init file db");
-    let secret_store = SecretStore::init(Some(&dir.path)).expect("init secret store");
+    let secret_store =
+        SecretStore::init_from_keyfile_dir(&dir.path).expect("init secret store");
     let acp_manager = Arc::new(AcpSessionManager::with_secret_store_and_data_dir(
         Arc::new(secret_store),
         dir.path.clone(),
