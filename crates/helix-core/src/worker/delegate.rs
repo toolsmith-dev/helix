@@ -135,6 +135,26 @@ impl RemoteDelegationTracker {
     }
 }
 
+fn extract_cross_platform_path_leaf(path: &std::path::Path) -> Option<&str> {
+    let raw = path.to_str()?.trim();
+    let trimmed = raw.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let leaf = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let is_windows_drive = leaf.len() == 2
+        && leaf.as_bytes()[0].is_ascii_alphabetic()
+        && leaf.as_bytes()[1] == b':';
+    if is_windows_drive || leaf == "." || leaf == ".." {
+        return None;
+    }
+    Some(leaf)
+}
+
 /// Compute a zero-config default remote workspace directory (`~/helix-workspaces/<slug>`)
 /// when no explicit `project_node_mappings` row is configured for a worker node.
 pub fn default_remote_working_dir(
@@ -142,10 +162,7 @@ pub fn default_remote_working_dir(
     local_dir: Option<&std::path::Path>,
 ) -> String {
     let raw = local_dir
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .and_then(extract_cross_platform_path_leaf)
         .or_else(|| project_name.map(str::trim).filter(|s| !s.is_empty()))
         .unwrap_or("default");
 

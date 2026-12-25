@@ -172,6 +172,22 @@ fn default_remote_working_dir_sanitizes_repo_and_project_names() {
         "~/helix-workspaces/helix-acp"
     );
     assert_eq!(
+        default_remote_working_dir(Some("My App"), Some(Path::new("C:\\dev\\helix-acp\\"))),
+        "~/helix-workspaces/helix-acp"
+    );
+    assert_eq!(
+        default_remote_working_dir(Some("My App"), Some(Path::new("/home/dev/helix-acp/"))),
+        "~/helix-workspaces/helix-acp"
+    );
+    assert_eq!(
+        default_remote_working_dir(Some("My App"), Some(Path::new("C:\\"))),
+        "~/helix-workspaces/My-App"
+    );
+    assert_eq!(
+        default_remote_working_dir(None, Some(Path::new("C:\\"))),
+        "~/helix-workspaces/default"
+    );
+    assert_eq!(
         default_remote_working_dir(Some("Helix ACP Harness!"), None),
         "~/helix-workspaces/Helix-ACP-Harness"
     );

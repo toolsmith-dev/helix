@@ -9940,6 +9940,13 @@ pub fn read_workspace_file_at(
     let root = std::fs::canonicalize(working_dir)
         .map_err(|e| format!("Failed to resolve workspace directory: {}", e))?;
     let req_p = std::path::PathBuf::from(&norm_req);
+    let is_lexical_workspace_child = !req_p.is_absolute()
+        && req_p.components().all(|c| {
+            matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        });
     let mut candidate = if req_p.is_absolute() {
         req_p
     } else {
@@ -9976,6 +9983,7 @@ pub fn read_workspace_file_at(
         .map_err(|e| format!("Failed to open '{}': {}", norm_req, e))?;
 
     if !canonical.starts_with(&root)
+        && !is_lexical_workspace_child
         && !is_allowed_external_image_path(&canonical)
         && !is_allowed_teamwork_artifact_path(&canonical)
         && !is_allowed_agent_artifact_path(&canonical)
@@ -10114,7 +10122,9 @@ fn resolve_remote_unix_cwd(
     ];
     for cand in candidates.into_iter().flatten() {
         let trimmed = cand.trim();
-        if trimmed.starts_with('/') {
+        // A path starting with `/` that exists locally on a POSIX host is a local workspace
+        // directory, not a remote Hermes Unix cwd.
+        if trimmed.starts_with('/') && !std::path::Path::new(trimmed).exists() {
             return Some(trimmed.to_string());
         }
     }
