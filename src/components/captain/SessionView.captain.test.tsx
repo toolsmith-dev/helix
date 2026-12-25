@@ -1055,4 +1055,77 @@ describe("SessionView Captain Mode integration", () => {
       openSpy.mockRestore();
     }
   });
+
+  it("counts active Teamwork and awaiting_approval workstreams accurately in Captain header and status bar", async () => {
+    listCaptainWorkstreamsMock.mockResolvedValue([
+      {
+        sessionId: "ws-tw-1",
+        title: "Teamwork Runner",
+        projectId: "proj-1",
+        projectName: "Helix",
+        agentConnectionId: null,
+        worktreePath: "/tmp/wt-tw-1",
+        worktreeBranch: "feat/tw-1",
+        isRunning: false,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "running",
+        teamworkStatus: "running",
+        teamworkCompletedTasks: 2,
+        teamworkTotalTasks: 5,
+        lastMessagePreview: "Executing DAG tasks",
+        createdAt: "2026-12-25T00:00:02Z",
+        updatedAt: "2026-12-25T00:00:03Z",
+      },
+      {
+        sessionId: "ws-tw-2",
+        title: "Teamwork Plan Review",
+        projectId: "proj-1",
+        projectName: "Helix",
+        agentConnectionId: null,
+        worktreePath: "/tmp/wt-tw-2",
+        worktreeBranch: "feat/tw-2",
+        isRunning: false,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "needs_you",
+        teamworkStatus: "awaiting_approval",
+        teamworkCompletedTasks: 0,
+        teamworkTotalTasks: 3,
+        lastMessagePreview: "Plan ready for approval",
+        createdAt: "2026-12-25T00:00:04Z",
+        updatedAt: "2026-12-25T00:00:05Z",
+      },
+    ] satisfies CaptainWorkstreamSummary[]);
+
+    render(
+      <SessionView
+        session={captainSession}
+        settings={DEFAULT_SETTINGS}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-workstreams-running-dot")).toBeTruthy();
+      expect(screen.getByTestId("captain-workstreams-attention-dot")).toBeTruthy();
+      expect(screen.getByTestId("captain-status-bar-running-dot")).toBeTruthy();
+      expect(screen.getByTestId("captain-status-bar-attention-dot")).toBeTruthy();
+    });
+
+    // Open workstreams drawer and verify Running + Teamwork 2/5 and Needs approval + Teamwork 0/3
+    fireEvent.click(screen.getByTestId("captain-workstreams-toggle"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-workstreams-drawer")).toBeTruthy();
+      expect(
+        screen.getByTestId("captain-workstream-teamwork-ws-tw-1").textContent,
+      ).toBe("Teamwork 2/5");
+      expect(
+        screen.getByTestId("captain-workstream-teamwork-ws-tw-2").textContent,
+      ).toBe("Teamwork 0/3");
+      expect(screen.getByText("Running")).toBeTruthy();
+      expect(screen.getByText("Needs approval")).toBeTruthy();
+    });
+  });
 });

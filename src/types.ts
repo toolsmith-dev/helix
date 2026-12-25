@@ -493,6 +493,9 @@ export interface CaptainWorkstreamSummary {
   queuedAt?: string | null;
   isTeamwork?: boolean;
   lastMessagePreview: string | null;
+  teamworkStatus?: string | null;
+  teamworkCompletedTasks?: number | null;
+  teamworkTotalTasks?: number | null;
   createdAt: string;
   updatedAt: string;
 }

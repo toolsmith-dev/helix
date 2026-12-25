@@ -15,6 +15,7 @@ interface CaptainStatusBarProps {
   workstreamCount: number;
   runningWorkstreamCount: number;
   queuedWorkstreamCount?: number;
+  attentionWorkstreamCount?: number;
   pendingAttentionCount?: number;
   isBusy?: boolean;
   onToggleWorkstreams: () => void;
@@ -48,6 +49,7 @@ export default function CaptainStatusBar({
   workstreamCount,
   runningWorkstreamCount,
   queuedWorkstreamCount = 0,
+  attentionWorkstreamCount = 0,
   pendingAttentionCount = 0,
   isBusy = false,
   onToggleWorkstreams,
@@ -60,7 +62,9 @@ export default function CaptainStatusBar({
       ? "thinking"
       : runningWorkstreamCount > 0
         ? "waiting_on_children"
-        : "idle");
+        : pendingAttentionCount > 0 || attentionWorkstreamCount > 0
+          ? "awaiting_user"
+          : "idle");
 
   const isActive =
     isBusy ||
@@ -139,8 +143,16 @@ export default function CaptainStatusBar({
                 ? "1 workstream"
                 : `${workstreamCount} workstreams`}
             </span>
+            {attentionWorkstreamCount > 0 && (
+              <span
+                data-testid="captain-status-bar-attention-dot"
+                className="h-1.5 w-1.5 rounded-full bg-amber-500"
+                aria-hidden="true"
+              />
+            )}
             {runningWorkstreamCount > 0 && (
               <span
+                data-testid="captain-status-bar-running-dot"
                 className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"
                 aria-hidden="true"
               />

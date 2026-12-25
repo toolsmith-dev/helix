@@ -19,6 +19,7 @@ import {
   RotateCcw,
   ShieldAlert,
   Square,
+  Users,
   X,
 } from "lucide-react";
 import type {
@@ -41,23 +42,124 @@ interface CaptainWorkstreamsDrawerProps {
   onClose?: () => void;
 }
 
+function resolveTeamworkFallbackState(
+  teamworkStatus?: string | null,
+): CaptainWorkstreamState | null {
+  const normalized = teamworkStatus?.trim().toLowerCase();
+  if (!normalized) return null;
+  if (normalized === "awaiting_approval") return "needs_you";
+  if (
+    normalized === "planning" ||
+    normalized === "running" ||
+    normalized === "synthesizing"
+  ) {
+    return "running";
+  }
+  if (normalized === "failed" || normalized === "blocked") return "failed";
+  return null;
+}
+
 export function resolveWorkstreamState(
   ws: CaptainWorkstreamSummary,
 ): CaptainWorkstreamState {
+  const teamworkFallback = resolveTeamworkFallbackState(ws.teamworkStatus);
   if (ws.state) {
+    if (ws.state === "idle" && teamworkFallback) {
+      return teamworkFallback;
+    }
     return ws.state;
   }
   if (ws.hasPendingPermission || ws.hasPendingQuestion) {
     return "needs_you";
   }
-  if (ws.isRunning) {
+  if (teamworkFallback === "needs_you") {
+    return "needs_you";
+  }
+  if (ws.isRunning || teamworkFallback === "running") {
     return "running";
   }
   const explicit = ws.workstreamStatus?.trim().toLowerCase();
-  if (explicit === "failed") return "failed";
+  if (explicit === "failed" || teamworkFallback === "failed") return "failed";
   if (explicit === "merged") return "merged";
   if (explicit === "ready") return "ready";
   return "idle";
+}
+
+function getTeamworkBadgeMeta(ws: CaptainWorkstreamSummary): {
+  label: string;
+  title: string;
+  className: string;
+} | null {
+  const normalized = ws.teamworkStatus?.trim().toLowerCase();
+  if (!normalized) return null;
+
+  const hasTaskCounts =
+    typeof ws.teamworkTotalTasks === "number" && ws.teamworkTotalTasks > 0;
+  const completed =
+    typeof ws.teamworkCompletedTasks === "number"
+      ? ws.teamworkCompletedTasks
+      : 0;
+  const progress = hasTaskCounts
+    ? `${completed}/${ws.teamworkTotalTasks}`
+    : null;
+
+  let label: string;
+  let className: string;
+
+  switch (normalized) {
+    case "planning":
+      label = progress ? `Teamwork ${progress}` : "Teamwork planning";
+      className =
+        "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/25";
+      break;
+    case "running":
+      label = progress ? `Teamwork ${progress}` : "Teamwork running";
+      className =
+        "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/25";
+      break;
+    case "synthesizing":
+      label = progress ? `Teamwork ${progress}` : "Teamwork synthesizing";
+      className =
+        "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/25";
+      break;
+    case "awaiting_approval":
+      label = progress ? `Teamwork ${progress}` : "Teamwork awaiting approval";
+      className =
+        "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25";
+      break;
+    case "failed":
+    case "blocked":
+      label = progress ? `Teamwork ${progress}` : `Teamwork ${normalized}`;
+      className =
+        "bg-red-500/10 text-red-700 dark:text-red-300 border-red-500/25";
+      break;
+    case "paused":
+      label = progress ? `Teamwork ${progress}` : "Teamwork paused";
+      className =
+        "bg-muted/70 text-muted-foreground border-border/70";
+      break;
+    case "completed":
+      label = progress ? `Teamwork ${progress}` : "Teamwork done";
+      className =
+        "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25";
+      break;
+    case "cancelled":
+      label = progress ? `Teamwork ${progress}` : "Teamwork cancelled";
+      className =
+        "bg-muted/70 text-muted-foreground border-border/70";
+      break;
+    default:
+      label = progress ? `Teamwork ${progress}` : `Teamwork ${normalized}`;
+      className =
+        "bg-muted/70 text-muted-foreground border-border/70";
+      break;
+  }
+
+  const title = hasTaskCounts
+    ? `Teamwork (${normalized.replace(/_/g, " ")}) — ${completed}/${ws.teamworkTotalTasks} tasks completed`
+    : `Teamwork (${normalized.replace(/_/g, " ")})`;
+
+  return { label, title, className };
 }
 
 function getWorkstreamStatusMeta(ws: CaptainWorkstreamSummary): {
@@ -77,6 +179,7 @@ function getWorkstreamStatusMeta(ws: CaptainWorkstreamSummary): {
     };
   }
   const state = resolveWorkstreamState(ws);
+  const teamworkNormalized = ws.teamworkStatus?.trim().toLowerCase();
   switch (state) {
     case "running":
       return {
@@ -87,16 +190,21 @@ function getWorkstreamStatusMeta(ws: CaptainWorkstreamSummary): {
         Icon: Loader2,
         spin: true,
       };
-    case "needs_you":
+    case "needs_you": {
+      const isTeamworkApproval =
+        teamworkNormalized === "awaiting_approval" &&
+        !ws.hasPendingQuestion &&
+        !ws.hasPendingPermission;
       return {
         state,
-        label: "Needs you",
+        label: isTeamworkApproval ? "Needs approval" : "Needs you",
         className:
           "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
         Icon: ws.hasPendingQuestion && !ws.hasPendingPermission
           ? HelpCircle
           : ShieldAlert,
       };
+    }
     case "ready":
       return {
         state,
@@ -219,6 +327,7 @@ export default function CaptainWorkstreamsDrawer({
 
   const renderCard = (ws: CaptainWorkstreamSummary, isDismissed: boolean) => {
     const status = getWorkstreamStatusMeta(ws);
+    const teamworkBadge = getTeamworkBadgeMeta(ws);
     const StatusIcon = status.Icon;
     const isRunning = !ws.isQueued && (status.state === "running" || ws.isRunning);
     const alwaysShowDismiss =
@@ -274,6 +383,19 @@ export default function CaptainWorkstreamsDrawer({
               {ws.isQueued && typeof ws.queuePosition === "number" && (
                 <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-muted/70 text-[10px] font-mono text-muted-foreground tabular-nums">
                   #{ws.queuePosition}
+                </span>
+              )}
+              {teamworkBadge && (
+                <span
+                  data-testid={`captain-workstream-teamwork-${ws.sessionId}`}
+                  title={teamworkBadge.title}
+                  className={cn(
+                    "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-medium tabular-nums",
+                    teamworkBadge.className,
+                  )}
+                >
+                  <Users className="h-2.5 w-2.5 shrink-0" />
+                  <span>{teamworkBadge.label}</span>
                 </span>
               )}
               {ws.projectName && (

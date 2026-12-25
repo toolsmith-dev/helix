@@ -170,6 +170,12 @@ pub struct CaptainWorkstreamSummary {
     #[serde(default)]
     pub is_teamwork: bool,
     pub last_message_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teamwork_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teamwork_completed_tasks: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teamwork_total_tasks: Option<u32>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -1532,8 +1538,14 @@ pub(crate) async fn derive_workstreams_for_sessions(
     let mut active_worker_sessions_by_run: HashMap<String, Vec<String>> = HashMap::new();
     let mut blocked_tw_runs: HashSet<String> = HashSet::new();
     let mut failed_task_tw_runs: HashSet<String> = HashSet::new();
+    let mut tw_task_counts_by_run: HashMap<String, (u32, u32)> = HashMap::new();
 
     for (run_id, task_status, worker_sid_opt) in tw_tasks {
+        let counts = tw_task_counts_by_run.entry(run_id.clone()).or_insert((0, 0));
+        counts.1 = counts.1.saturating_add(1);
+        if task_status == "completed" {
+            counts.0 = counts.0.saturating_add(1);
+        }
         if task_status == "blocked" {
             blocked_tw_runs.insert(run_id.clone());
         } else if task_status == "failed" {
@@ -1634,13 +1646,23 @@ pub(crate) async fn derive_workstreams_for_sessions(
             });
 
         let latest_tw = latest_tw_run_by_session.get(&child.id);
+        let latest_tw_awaiting_approval =
+            latest_tw.is_some_and(|(_, status)| status == "awaiting_approval");
         let latest_tw_failed_or_blocked = latest_tw.is_some_and(|(rid, status)| {
-            status == "failed"
+            matches!(status.as_str(), "failed" | "blocked")
                 || (!matches!(status.as_str(), "completed" | "cancelled")
                     && (blocked_tw_runs.contains(rid)
                         || (status == "paused" && failed_task_tw_runs.contains(rid))))
         });
         let latest_tw_completed = latest_tw.is_some_and(|(_, status)| status == "completed");
+
+        let (teamwork_status, teamwork_completed_tasks, teamwork_total_tasks) =
+            if let Some((rid, status)) = latest_tw {
+                let (completed, total) = tw_task_counts_by_run.get(rid).copied().unwrap_or((0, 0));
+                (Some(status.clone()), Some(completed), Some(total))
+            } else {
+                (None, None, None)
+            };
 
         let explicit_status = child
             .workstream_status
@@ -1648,25 +1670,26 @@ pub(crate) async fn derive_workstreams_for_sessions(
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty());
 
-        let state = if has_pending_permission || has_pending_question {
-            CaptainWorkstreamState::NeedsYou
-        } else if is_running {
-            CaptainWorkstreamState::Running
-        } else if explicit_status.as_deref() == Some(crate::models::WORKSTREAM_STATUS_FAILED)
-            || latest_tw_failed_or_blocked
-        {
-            CaptainWorkstreamState::Failed
-        } else if explicit_status.as_deref() == Some(crate::models::WORKSTREAM_STATUS_MERGED) {
-            CaptainWorkstreamState::Merged
-        } else if explicit_status.as_deref() == Some(crate::models::WORKSTREAM_STATUS_READY)
-            || latest_tw_completed
-            || milestone_referenced_ids.contains(&child.id)
-            || last_message_preview.is_some()
-        {
-            CaptainWorkstreamState::Ready
-        } else {
-            CaptainWorkstreamState::Idle
-        };
+        let state =
+            if has_pending_permission || has_pending_question || latest_tw_awaiting_approval {
+                CaptainWorkstreamState::NeedsYou
+            } else if is_running {
+                CaptainWorkstreamState::Running
+            } else if explicit_status.as_deref() == Some(crate::models::WORKSTREAM_STATUS_FAILED)
+                || latest_tw_failed_or_blocked
+            {
+                CaptainWorkstreamState::Failed
+            } else if explicit_status.as_deref() == Some(crate::models::WORKSTREAM_STATUS_MERGED) {
+                CaptainWorkstreamState::Merged
+            } else if explicit_status.as_deref() == Some(crate::models::WORKSTREAM_STATUS_READY)
+                || latest_tw_completed
+                || milestone_referenced_ids.contains(&child.id)
+                || last_message_preview.is_some()
+            {
+                CaptainWorkstreamState::Ready
+            } else {
+                CaptainWorkstreamState::Idle
+            };
 
         out.push(CaptainWorkstreamSummary {
             is_running,
@@ -1690,6 +1713,9 @@ pub(crate) async fn derive_workstreams_for_sessions(
             worktree_path: child.worktree_path,
             worktree_branch: child.worktree_branch,
             last_message_preview,
+            teamwork_status,
+            teamwork_completed_tasks,
+            teamwork_total_tasks,
             created_at: child.created_at.to_rfc3339(),
             updated_at: child.updated_at.to_rfc3339(),
         });
@@ -2591,10 +2617,11 @@ async fn has_pending_session_permission(
 ) -> bool {
     let perms = acp_manager.pending_permissions.lock().await;
     perms.values().any(|p| {
-        p.event_payload
-            .get("sessionId")
-            .and_then(|v| v.as_str())
-            == Some(session_id)
+        p.session_id == session_id
+            || p.event_payload
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                == Some(session_id)
     })
 }
 
@@ -2640,15 +2667,68 @@ pub async fn build_captain_live_workspace_state(
     let mut workstream_lines: Vec<String> = Vec::new();
 
     for (cid, title, pid, branch) in &children {
-        let is_running = active_turns.contains(cid);
         let queued_info = queued_by_session.get(cid);
-        let has_perm = if let Some(mgr) = acp_manager {
+        let latest_tw_info = if let Ok(runs) =
+            crate::teamwork::list_teamwork_runs_for_session(db, cid.clone()).await
+        {
+            if let Some(latest_run) = runs.into_iter().next() {
+                let tasks = crate::teamwork::list_teamwork_tasks(db, &latest_run.id)
+                    .await
+                    .unwrap_or_default();
+                Some((latest_run, tasks))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let mut has_perm = if let Some(mgr) = acp_manager {
             has_pending_session_permission(mgr, cid).await
         } else {
             false
         };
-        let has_q = has_pending_visible_question(db, cid).await;
-        let status = if has_perm {
+        let mut has_q = has_pending_visible_question(db, cid).await;
+
+        let mut tw_is_active = false;
+        let mut tw_awaiting_approval = false;
+        let mut tw_failed_or_blocked = false;
+
+        if let Some((ref latest_run, ref tasks)) = latest_tw_info {
+            let st = latest_run.status.as_str();
+            tw_is_active = matches!(st, "planning" | "running" | "synthesizing");
+            tw_awaiting_approval = st == "awaiting_approval";
+            let has_blocked_task = tasks.iter().any(|t| t.status == "blocked");
+            let has_failed_task = tasks.iter().any(|t| t.status == "failed");
+            tw_failed_or_blocked = matches!(st, "failed" | "blocked")
+                || (!matches!(st, "completed" | "cancelled")
+                    && (has_blocked_task || (st == "paused" && has_failed_task)));
+
+            if tw_is_active {
+                for task in tasks {
+                    if let Some(wsid) = task
+                        .worker_session_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if !has_perm {
+                            if let Some(mgr) = acp_manager {
+                                if has_pending_session_permission(mgr, wsid).await {
+                                    has_perm = true;
+                                }
+                            }
+                        }
+                        if !has_q && has_pending_visible_question(db, wsid).await {
+                            has_q = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        let is_running = active_turns.contains(cid) || tw_is_active;
+        let status = if has_perm || tw_awaiting_approval {
             "needs_approval"
         } else if has_q {
             "awaiting_answer"
@@ -2656,6 +2736,8 @@ pub async fn build_captain_live_workspace_state(
             "queued"
         } else if is_running {
             "running"
+        } else if tw_failed_or_blocked {
+            "failed"
         } else {
             "idle"
         };
@@ -2670,24 +2752,25 @@ pub async fn build_captain_live_workspace_state(
         if let Some(br) = branch.as_deref().filter(|b| !b.trim().is_empty()) {
             parts.push(format!("branch={}", br));
         }
-        if let Ok(runs) = crate::teamwork::list_teamwork_runs_for_session(db, cid.clone()).await {
-            if let Some(latest_run) = runs.first() {
-                let tasks = crate::teamwork::list_teamwork_tasks(db, &latest_run.id)
-                    .await
-                    .unwrap_or_default();
-                let done = tasks.iter().filter(|t| t.status == "completed").count();
-                parts.push(format!(
-                    "teamwork={} ({}/{} done, runId={})",
-                    latest_run.status,
-                    done,
-                    tasks.len(),
-                    latest_run.id
-                ));
-            }
+        if let Some((ref latest_run, ref tasks)) = latest_tw_info {
+            let done = tasks.iter().filter(|t| t.status == "completed").count();
+            parts.push(format!(
+                "teamwork={} ({}/{} done, runId={})",
+                latest_run.status,
+                done,
+                tasks.len(),
+                latest_run.id
+            ));
         }
         workstream_lines.push(format!("- {} ({})", title, parts.join(", ")));
         if has_perm {
-            pending_attention_lines.push(format!("- {} ({}) waiting for permission approval", title, cid));
+            pending_attention_lines
+                .push(format!("- {} ({}) waiting for permission approval", title, cid));
+        } else if tw_awaiting_approval {
+            pending_attention_lines.push(format!(
+                "- {} ({}) waiting for teamwork plan approval",
+                title, cid
+            ));
         } else if has_q {
             pending_attention_lines.push(format!("- {} ({}) asked a question", title, cid));
         }

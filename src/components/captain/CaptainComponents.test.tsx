@@ -2,7 +2,9 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import CaptainMessageCard from "./CaptainMessageCard";
 import CaptainStatusBar from "./CaptainStatusBar";
-import CaptainWorkstreamsDrawer from "./CaptainWorkstreamsDrawer";
+import CaptainWorkstreamsDrawer, {
+  resolveWorkstreamState,
+} from "./CaptainWorkstreamsDrawer";
 import CaptainInternalLogPanel from "./CaptainInternalLogPanel";
 import type {
   CaptainInternalTraceEvent,
@@ -155,6 +157,24 @@ describe("CaptainStatusBar", () => {
       screen.getByRole("button", { name: "Toggle Captain Internal Log" }),
     );
     expect(onToggleInternalLog).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows amber attention indicator and awaiting_user summary when a workstream needs approval", () => {
+    render(
+      <CaptainStatusBar
+        liveState={null}
+        workstreamCount={1}
+        runningWorkstreamCount={0}
+        attentionWorkstreamCount={1}
+        pendingAttentionCount={1}
+        onToggleWorkstreams={vi.fn()}
+        onToggleInternalLog={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Waiting for your input")).toBeTruthy();
+    expect(screen.getByTestId("captain-status-bar-attention-dot")).toBeTruthy();
+    expect(screen.queryByTestId("captain-status-bar-running-dot")).toBeNull();
   });
 });
 
@@ -479,6 +499,129 @@ describe("CaptainWorkstreamsDrawer", () => {
     );
     expect(onCancelWorkstream).toHaveBeenCalledWith("ws-queued-1");
     expect(onOpenSession).not.toHaveBeenCalled();
+  });
+
+  it("renders active Teamwork workstreams as Running with compact progress, awaiting_approval as Needs approval, and failed as Failed instead of Idle", () => {
+    const teamworkWorkstreams: CaptainWorkstreamSummary[] = [
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-tw-running",
+        title: "Teamwork API refactor",
+        isRunning: false,
+        state: "running",
+        teamworkStatus: "running",
+        teamworkCompletedTasks: 2,
+        teamworkTotalTasks: 5,
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-tw-planning",
+        title: "Teamwork migration plan",
+        isRunning: false,
+        state: undefined,
+        teamworkStatus: "planning",
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-tw-approval",
+        title: "Teamwork schema changes",
+        isRunning: false,
+        state: "needs_you",
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        teamworkStatus: "awaiting_approval",
+        teamworkCompletedTasks: 0,
+        teamworkTotalTasks: 4,
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-tw-failed",
+        title: "Teamwork broken build",
+        isRunning: false,
+        state: undefined,
+        teamworkStatus: "failed",
+        teamworkCompletedTasks: 1,
+        teamworkTotalTasks: 3,
+      },
+    ];
+
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={teamworkWorkstreams}
+        onOpenSession={vi.fn()}
+        onCancelWorkstream={vi.fn()}
+      />,
+    );
+
+    // None of the Teamwork workstreams should show as Idle
+    expect(screen.queryByText("Idle")).toBeNull();
+
+    // Running & planning workstreams both resolve to running
+    const runningCard = screen.getByTestId("captain-workstream-ws-tw-running");
+    expect(runningCard.getAttribute("data-workstream-state")).toBe("running");
+    expect(
+      screen.getByTestId("captain-workstream-teamwork-ws-tw-running").textContent,
+    ).toBe("Teamwork 2/5");
+
+    const planningCard = screen.getByTestId("captain-workstream-ws-tw-planning");
+    expect(planningCard.getAttribute("data-workstream-state")).toBe("running");
+    expect(
+      screen.getByTestId("captain-workstream-teamwork-ws-tw-planning").textContent,
+    ).toBe("Teamwork planning");
+    expect(screen.getAllByText("Running")).toHaveLength(2);
+
+    // awaiting_approval renders with Needs approval badge & needs_you state
+    const approvalCard = screen.getByTestId("captain-workstream-ws-tw-approval");
+    expect(approvalCard.getAttribute("data-workstream-state")).toBe("needs_you");
+    expect(screen.getByText("Needs approval")).toBeTruthy();
+    expect(
+      screen.getByTestId("captain-workstream-teamwork-ws-tw-approval").textContent,
+    ).toBe("Teamwork 0/4");
+
+    // failed renders as Failed with progress
+    const failedCard = screen.getByTestId("captain-workstream-ws-tw-failed");
+    expect(failedCard.getAttribute("data-workstream-state")).toBe("failed");
+    expect(screen.getByText("Failed")).toBeTruthy();
+    expect(
+      screen.getByTestId("captain-workstream-teamwork-ws-tw-failed").textContent,
+    ).toBe("Teamwork 1/3");
+
+    // Header counts reflect 1 needs you, 2 running, 1 failed
+    const headerCounts =
+      screen.getByTestId("captain-workstreams-header-counts").textContent ?? "";
+    expect(headerCounts).toContain("1 needs you");
+    expect(headerCounts).toContain("2 running");
+    expect(headerCounts).toContain("1 failed");
+    expect(headerCounts).not.toContain("idle");
+  });
+
+  it("resolveWorkstreamState falls back to teamworkStatus when state is omitted or stale idle", () => {
+    const base: CaptainWorkstreamSummary = {
+      ...sampleWorkstreams[0],
+      isRunning: false,
+      hasPendingPermission: false,
+      hasPendingQuestion: false,
+      state: undefined,
+    };
+
+    expect(
+      resolveWorkstreamState({ ...base, teamworkStatus: "planning" }),
+    ).toBe("running");
+    expect(
+      resolveWorkstreamState({ ...base, state: "idle", teamworkStatus: "running" }),
+    ).toBe("running");
+    expect(
+      resolveWorkstreamState({ ...base, teamworkStatus: "synthesizing" }),
+    ).toBe("running");
+    expect(
+      resolveWorkstreamState({ ...base, state: "idle", teamworkStatus: "awaiting_approval" }),
+    ).toBe("needs_you");
+    expect(
+      resolveWorkstreamState({ ...base, teamworkStatus: "failed" }),
+    ).toBe("failed");
+    expect(
+      resolveWorkstreamState({ ...base, teamworkStatus: "blocked" }),
+    ).toBe("failed");
   });
 });
 

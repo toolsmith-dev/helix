@@ -212,7 +212,9 @@ import NewChatContextBar from "./NewChatContextBar";
 import PermissionRequestCard from "./PermissionRequestCard";
 import CaptainMessageCard from "./captain/CaptainMessageCard";
 import CaptainStatusBar from "./captain/CaptainStatusBar";
-import CaptainWorkstreamsDrawer from "./captain/CaptainWorkstreamsDrawer";
+import CaptainWorkstreamsDrawer, {
+  resolveWorkstreamState,
+} from "./captain/CaptainWorkstreamsDrawer";
 import CaptainInternalLogPanel from "./captain/CaptainInternalLogPanel";
 import PendingMessagesBar from "./PendingMessagesBar";
 import MarkdownMessage from "./MarkdownMessage";
@@ -931,7 +933,14 @@ export default function SessionView({
   const runningCaptainWorkstreamCount = useMemo(
     () =>
       activeCaptainWorkstreams.filter(
-        (w) => w.state === "running" || (!w.state && w.isRunning),
+        (w) => resolveWorkstreamState(w) === "running",
+      ).length,
+    [activeCaptainWorkstreams],
+  );
+  const attentionCaptainWorkstreamCount = useMemo(
+    () =>
+      activeCaptainWorkstreams.filter(
+        (w) => resolveWorkstreamState(w) === "needs_you",
       ).length,
     [activeCaptainWorkstreams],
   );
@@ -1055,9 +1064,7 @@ export default function SessionView({
     setCaptainWorkstreams((prev) =>
       prev.map((w) => {
         if (w.dismissedAt) return w;
-        const st =
-          w.state ??
-          (w.workstreamStatus?.trim().toLowerCase() as string | undefined);
+        const st = resolveWorkstreamState(w);
         return st === "ready" || st === "merged"
           ? { ...w, dismissedAt: nowIso }
           : w;
@@ -1241,6 +1248,22 @@ export default function SessionView({
     });
 
     listen("workstream-queue-updated", () => {
+      if (!active) return;
+      void refreshCaptainWorkstreams();
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    });
+
+    listen<TeamworkRun>("teamwork:run_updated", () => {
+      if (!active) return;
+      void refreshCaptainWorkstreams();
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    });
+
+    listen<TeamworkTask>("teamwork:task_updated", () => {
       if (!active) return;
       void refreshCaptainWorkstreams();
     }).then((fn) => {
@@ -7336,8 +7359,16 @@ export default function SessionView({
                 <span className="tabular-nums text-[11px] px-1 rounded bg-background/70">
                   {activeCaptainWorkstreams.length}
                 </span>
+                {attentionCaptainWorkstreamCount > 0 && (
+                  <span
+                    data-testid="captain-workstreams-attention-dot"
+                    className="h-1.5 w-1.5 rounded-full bg-amber-500"
+                    aria-hidden="true"
+                  />
+                )}
                 {runningCaptainWorkstreamCount > 0 && (
                   <span
+                    data-testid="captain-workstreams-running-dot"
                     className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"
                     aria-hidden="true"
                   />
@@ -9868,8 +9899,11 @@ export default function SessionView({
                 workstreamCount={activeCaptainWorkstreams.length}
                 runningWorkstreamCount={runningCaptainWorkstreamCount}
                 queuedWorkstreamCount={queuedCaptainWorkstreamCount}
+                attentionWorkstreamCount={attentionCaptainWorkstreamCount}
                 pendingAttentionCount={
-                  pendingPermissions.length + pendingQuestions.length
+                  pendingPermissions.length +
+                  pendingQuestions.length +
+                  attentionCaptainWorkstreamCount
                 }
                 isBusy={isLoading}
                 onToggleWorkstreams={() => {
