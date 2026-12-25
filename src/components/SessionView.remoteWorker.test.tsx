@@ -504,4 +504,110 @@ describe("SessionView remote-bound worker indicators, handoff, Teamwork, and Sto
       );
     });
   });
+
+  it("does not duplicate the submitted user prompt after switching tabs and returning on a remote worker (#48)", async () => {
+    const user = userEvent.setup();
+    const persistedMessages: Array<import("../types").Message> = [];
+    let isRemoteTurnRunning = false;
+    let resolveSendPrompt!: () => void;
+
+    vi.mocked(api.listMessagesForSession).mockImplementation(async () => [
+      ...persistedMessages,
+    ]);
+    vi.mocked(api.createMessage).mockImplementation(
+      async (sessionId, role, content) => {
+        const created: import("../types").Message = {
+          id: `msg-${persistedMessages.length + 1}`,
+          session_id: sessionId,
+          role: role as import("../types").Message["role"],
+          content,
+          created_at: new Date().toISOString(),
+        };
+        persistedMessages.push(created);
+        return created;
+      },
+    );
+    vi.mocked(api.sendPrompt).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          isRemoteTurnRunning = true;
+          resolveSendPrompt = resolve;
+        }),
+    );
+    vi.mocked(api.getSessionLiveState).mockImplementation(async () =>
+      isRemoteTurnRunning
+        ? {
+            sessionId: remoteBoundSession.id,
+            startedAtMs: Date.now(),
+            isRunning: true,
+            streamingText: "Inspecting remote Linux logs...",
+            streamingThought: "",
+            toolCalls: [],
+            plan: [],
+            subagents: [],
+            compactions: [],
+            pendingPermissions: [],
+          }
+        : null,
+    );
+
+    const firstMount = render(
+      <SessionView session={remoteBoundSession} settings={DEFAULT_SETTINGS} />,
+    );
+
+    const textarea = await screen.findByPlaceholderText(/message|ask|type/i);
+    await user.type(textarea, "Explain the Linux build failure");
+    fireEvent.keyDown(textarea, { key: "Enter", code: "Enter" });
+
+    await waitFor(() => {
+      expect(api.createMessage).toHaveBeenCalledTimes(1);
+      expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getAllByText("Explain the Linux build failure")).toHaveLength(
+      1,
+    );
+
+    // Simulate switching away to another tab while the remote turn is still running.
+    firstMount.unmount();
+
+    // Simulate switching back to the remote chat tab (remounts SessionView and re-hydrates).
+    render(
+      <SessionView session={remoteBoundSession} settings={DEFAULT_SETTINGS} />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Inspecting remote Linux logs..."),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getAllByText("Explain the Linux build failure")).toHaveLength(
+      1,
+    );
+
+    // Finish the remote turn (backend persists assistant message and emits stop).
+    isRemoteTurnRunning = false;
+    persistedMessages.push({
+      id: `msg-${persistedMessages.length + 1}`,
+      session_id: remoteBoundSession.id,
+      role: "assistant",
+      content: "The musl linker flag was missing.",
+      created_at: new Date().toISOString(),
+    });
+    await act(async () => {
+      resolveSendPrompt();
+      emitEvent("prompt-update", {
+        session_id: remoteBoundSession.id,
+        type: "stop",
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("The musl linker flag was missing."),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getAllByText("Explain the Linux build failure")).toHaveLength(
+      1,
+    );
+  });
 });

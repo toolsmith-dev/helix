@@ -912,19 +912,24 @@ async fn resolve_local_working_dir(db: &Db, session: &Session) -> Option<PathBuf
     None
 }
 
-async fn build_rehydration_context(db: &Db, session_id: &str, exclude_message_id: Option<&str>) -> Option<String> {
+async fn build_rehydration_context(
+    db: &Db,
+    session_id: &str,
+    current_user_prompt: &str,
+) -> Option<String> {
     let messages = service::list_messages_for_session(db, session_id.to_string())
         .await
         .ok()?;
-    let turns: Vec<(String, String)> = messages
+    let mut turns: Vec<(String, String)> = messages
         .into_iter()
-        .filter(|m| {
-            exclude_message_id.map(|ex| m.id != ex).unwrap_or(true)
-                && (m.role == "user" || m.role == "assistant")
-                && !m.content.trim().is_empty()
-        })
+        .filter(|m| (m.role == "user" || m.role == "assistant") && !m.content.trim().is_empty())
         .map(|m| (m.role, m.content))
         .collect();
+    if let Some((last_role, last_content)) = turns.last() {
+        if last_role == "user" && last_content.trim() == current_user_prompt.trim() {
+            turns.pop();
+        }
+    }
     if turns.is_empty() {
         return None;
     }
@@ -1103,15 +1108,9 @@ pub async fn send_remote_bound_prompt_with_outcome(
 
     let node = worker_nodes::get_worker_node(db, &worker_node_id).await?;
 
-    // Persist the user message locally first (matching local `send_prompt` behavior).
-    let user_msg = service::create_message(
-        db,
-        session.id.clone(),
-        "user".to_string(),
-        content.clone(),
-        attachments.clone(),
-    )
-    .await?;
+    // Note: callers (UI, pending-message drain loop, activity/app-control helpers)
+    // persist the user message via `create_message` before invoking `send_prompt`,
+    // matching local `send_prompt_inner` which never inserts a duplicate user row.
 
     let had_default_title = service::is_default_session_title(&session.title);
     let provisional_title: Option<String> = if had_default_title {
@@ -1184,7 +1183,6 @@ pub async fn send_remote_bound_prompt_with_outcome(
             &endpoint,
             &content,
             attachments.as_deref(),
-            &user_msg.id,
             &active_turn,
             &title_ctx,
             &mut cancel_rx,
@@ -1486,7 +1484,6 @@ async fn run_remote_bound_turn(
     endpoint: &ResolvedPeerEndpoint,
     content: &str,
     attachments: Option<&[PromptAttachment]>,
-    user_msg_id: &str,
     active_turn: &ActiveTurnEntry,
     title_ctx: &RemoteTitleContext,
     cancel_rx: &mut RemoteCancelRx,
@@ -1546,7 +1543,7 @@ async fn run_remote_bound_turn(
             .execute(db)
             .await;
 
-        let rehydration_prefix = build_rehydration_context(db, &session.id, Some(user_msg_id)).await;
+        let rehydration_prefix = build_rehydration_context(db, &session.id, content).await;
         return dispatch_initial_remote_bound_turn(
             sink,
             db,
