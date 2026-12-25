@@ -791,4 +791,130 @@ describe("SessionView Captain Mode integration", () => {
     fireEvent.click(badges[1]);
     expect(screen.getByText("Workstream beta deployed staging", { selector: "[data-testid='sent-quote-popover-body']" })).toBeInTheDocument();
   });
+
+  it("renders Markdown in Captain captain_ask_user pending and answered question cards and isolates option link clicks", async () => {
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+
+    try {
+      const pendingCmd = JSON.stringify({
+        questions: [
+          {
+            question: [
+              "Captain needs **approval** for *parallel* `worktree` merge:",
+              "",
+              "- Check [PR #71](https://example.com/pr/71)",
+              "- Verify CI status",
+              "",
+              "1. Merge backend",
+              "2. Merge frontend",
+            ].join("\n"),
+            is_multi_select: false,
+            options: [
+              "(Recommended) **Auto-merge** via `gh pr merge` ([docs](https://example.com/merge))",
+              "Hold for *manual* review",
+            ],
+          },
+        ],
+      });
+
+      const answeredCmd = JSON.stringify({
+        questions: [
+          {
+            question: "Which **target-branch** should `captain` use?",
+            is_multi_select: false,
+            options: ["(Recommended) `main` branch", "Release *staging* branch"],
+          },
+        ],
+      });
+
+      const captainQuestionMessages: Message[] = [
+        {
+          id: "cap-q-old",
+          session_id: "cap-1",
+          role: "tool",
+          visibility: "visible",
+          content: JSON.stringify({
+            toolCallId: "captain-ask-1",
+            name: "ask_question",
+            title: "Captain question",
+            status: "completed",
+            command: answeredCmd,
+          }),
+          created_at: "2026-12-25T00:00:01Z",
+        },
+        {
+          id: "cap-a-old",
+          session_id: "cap-1",
+          role: "user",
+          visibility: "visible",
+          content: "(Recommended) `main` branch",
+          created_at: "2026-12-25T00:00:02Z",
+        },
+        {
+          id: "cap-q-pending",
+          session_id: "cap-1",
+          role: "tool",
+          visibility: "visible",
+          content: JSON.stringify({
+            toolCallId: "captain-ask-2",
+            name: "ask_question",
+            title: "Captain question",
+            status: "in_progress",
+            command: pendingCmd,
+          }),
+          created_at: "2026-12-25T00:00:03Z",
+        },
+      ];
+
+      listMessagesMock.mockResolvedValue(captainQuestionMessages);
+
+      const { container } = render(
+        <SessionView
+          session={captainSession}
+          projectName="Helix"
+          settings={DEFAULT_SETTINGS}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      // Answered Captain question card renders Markdown
+      await waitFor(() => {
+        expect(screen.getByTestId("answered-question-card")).toBeTruthy();
+      });
+      expect(screen.getByText("target-branch").tagName).toBe("STRONG");
+      expect(screen.getByText("captain").tagName).toBe("CODE");
+      expect(screen.getByText("main").tagName).toBe("CODE");
+
+      // Pending Captain question card renders rich Markdown
+      expect(screen.getByText("approval").tagName).toBe("STRONG");
+      expect(screen.getByText("parallel").tagName).toBe("EM");
+      expect(screen.getByText("worktree").tagName).toBe("CODE");
+      expect(screen.getByRole("link", { name: "PR #71" })).toHaveAttribute(
+        "href",
+        "https://example.com/pr/71",
+      );
+      expect(container.querySelectorAll("ul li").length).toBeGreaterThanOrEqual(2);
+      expect(container.querySelectorAll("ol li").length).toBeGreaterThanOrEqual(2);
+
+      // Option inline Markdown + safe link click does not select option
+      expect(screen.getByText("Auto-merge").tagName).toBe("STRONG");
+      expect(screen.getByText("gh pr merge").tagName).toBe("CODE");
+      expect(screen.getByText("manual").tagName).toBe("EM");
+
+      const submitBtn = screen.getByRole("button", { name: "Submit answer" });
+      expect(submitBtn).toBeDisabled();
+
+      fireEvent.click(screen.getByRole("link", { name: "docs" }));
+      expect(openSpy).toHaveBeenCalledWith(
+        "https://example.com/merge",
+        "_blank",
+        "noreferrer",
+      );
+      const autoMergeBtn = screen.getByRole("button", { name: /Auto-merge/i });
+      expect(autoMergeBtn).toHaveAttribute("aria-pressed", "false");
+      expect(submitBtn).toBeDisabled();
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
 });

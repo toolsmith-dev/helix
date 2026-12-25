@@ -45,6 +45,8 @@ import type {
   TeamworkBlockedActionPayload,
 } from "../types";
 import { cn } from "../lib/utils";
+import { stripMarkdown } from "../utils/stripMarkdown";
+import MarkdownMessage from "./MarkdownMessage";
 import { computeSnoozePresetIso, formatRelativeTime } from "./ProjectSidebar";
 import OriginPlatformBadge, { getOriginPlatform } from "./OriginPlatformBadge";
 import { Button } from "./ui/button";
@@ -880,15 +882,29 @@ export default function ActionNeededCard({
             <Icon
               className={cn("h-3.5 w-3.5 shrink-0 mt-0.5", kindMeta.iconClass)}
             />
-            <span
-              title={displayTitle}
-              className={cn(
-                "text-xs font-semibold text-foreground leading-snug break-words",
-                compact ? "truncate" : "line-clamp-2",
-              )}
-            >
-              {displayTitle}
-            </span>
+            {questionPayload ? (
+              <MarkdownMessage
+                content={displayTitle}
+                variant="inline"
+                stopLinkPropagation
+                sessionId={questionPayload.sessionId}
+                title={stripMarkdown(displayTitle)}
+                className={cn(
+                  "text-xs font-semibold text-foreground leading-snug break-words",
+                  compact ? "truncate" : "line-clamp-2",
+                )}
+              />
+            ) : (
+              <span
+                title={displayTitle}
+                className={cn(
+                  "text-xs font-semibold text-foreground leading-snug break-words",
+                  compact ? "truncate" : "line-clamp-2",
+                )}
+              >
+                {displayTitle}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground flex-wrap">
             <span
@@ -1341,11 +1357,20 @@ export default function ActionNeededCard({
           ) : (
             <>
               {visibleQuestionPrompts.length > 0 && (
-                <div className="text-xs text-foreground/90 space-y-1">
+                <div className="text-xs text-foreground/90 space-y-1.5">
                   {visibleQuestionPrompts.slice(0, 2).map((line, idx) => (
-                    <p key={idx} className="line-clamp-3">
-                      {line}
-                    </p>
+                    <MarkdownMessage
+                      key={idx}
+                      content={line}
+                      variant="compact"
+                      preserveLineBreaks
+                      stopLinkPropagation
+                      sessionId={questionPayload.sessionId}
+                      className={cn(
+                        "text-xs text-foreground/90",
+                        compact && "line-clamp-3",
+                      )}
+                    />
                   ))}
                 </div>
               )}
@@ -1354,30 +1379,63 @@ export default function ActionNeededCard({
                   data-testid={`question-option-chips-${item.id}`}
                   className="flex flex-wrap gap-1.5"
                 >
-                  {parsedQuestions.options.slice(0, 6).map((opt) => (
-                    <button
-                      key={`${opt.value}:${opt.label}`}
-                      type="button"
-                      disabled={isBusy}
-                      title={opt.title ?? opt.label}
-                      onClick={() =>
-                        void runAction("answer_option", async () => {
-                          await answerSessionQuestion(
-                            questionPayload.sessionId,
-                            opt.value,
-                          );
-                        })
-                      }
-                      className={cn(
-                        "px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 max-w-full truncate text-left",
-                        opt.recommended
-                          ? "border-primary/45 bg-primary/15 hover:bg-primary/25 text-primary"
-                          : "border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400",
-                      )}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+                  {parsedQuestions.options.slice(0, 6).map((opt) => {
+                    const submitOption = () =>
+                      void runAction("answer_option", async () => {
+                        await answerSessionQuestion(
+                          questionPayload.sessionId,
+                          opt.value,
+                        );
+                      });
+                    return (
+                      <div
+                        key={`${opt.value}:${opt.label}`}
+                        role="button"
+                        tabIndex={isBusy ? -1 : 0}
+                        aria-disabled={isBusy || undefined}
+                        title={stripMarkdown(opt.title ?? opt.label)}
+                        onClick={(e) => {
+                          if (isBusy) return;
+                          if (
+                            e.target instanceof HTMLElement &&
+                            e.target.closest("a, button")
+                          ) {
+                            return;
+                          }
+                          submitOption();
+                        }}
+                        onKeyDown={(e) => {
+                          if (isBusy) return;
+                          if (
+                            e.target instanceof HTMLElement &&
+                            e.target.closest("a, button")
+                          ) {
+                            return;
+                          }
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            submitOption();
+                          }
+                        }}
+                        className={cn(
+                          "px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors max-w-full truncate text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                          isBusy
+                            ? "opacity-50 pointer-events-none"
+                            : "cursor-pointer",
+                          opt.recommended
+                            ? "border-primary/45 bg-primary/15 hover:bg-primary/25 text-primary"
+                            : "border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400",
+                        )}
+                      >
+                        <MarkdownMessage
+                          content={opt.label}
+                          variant="inline"
+                          stopLinkPropagation
+                          sessionId={questionPayload.sessionId}
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
               )}
               <form
@@ -1397,7 +1455,7 @@ export default function ActionNeededCard({
                   value={inlineInput}
                   onChange={(e) => setInlineInput(e.target.value)}
                   placeholder="Type your answer..."
-                  aria-label={`Answer question for ${item.sessionTitle ?? item.title}`}
+                  aria-label={`Answer question for ${item.sessionTitle ?? stripMarkdown(item.title)}`}
                   className="h-7 text-xs flex-1"
                 />
                 <Button

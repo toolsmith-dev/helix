@@ -56,6 +56,7 @@ import {
   updateProjectTaskQueueConfig,
 } from "../api";
 import { backendListen } from "../backend";
+import { stripMarkdown } from "../utils/stripMarkdown";
 import type {
   ActionNeededItem,
   AgentConnection,
@@ -1664,7 +1665,10 @@ export default function MissionControlView({
                       <ShieldAlert className="h-3.5 w-3.5 text-amber-500 shrink-0" />
                     )}
                     <span className="truncate text-foreground">
-                      {item.sessionTitle || item.title}
+                      {item.sessionTitle ||
+                        (item.kind === "pending_question"
+                          ? stripMarkdown(item.title)
+                          : item.title)}
                     </span>
                   </span>
                   <span className="text-[10px] text-amber-500 font-semibold shrink-0">

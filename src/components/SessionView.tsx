@@ -8760,6 +8760,9 @@ export default function SessionView({
                         <AnsweredQuestionCard
                           questions={answeredQuestions}
                           answerContent={cleanContent}
+                          sessionId={session.id}
+                          onOpenFile={openWorkspaceFile}
+                          knownFiles={teamworkArtifacts}
                         />
                         {turnCheckpointForMsg && (
                           <button
@@ -9565,6 +9568,9 @@ export default function SessionView({
             questions={pendingQuestions}
             disabled={isLoading}
             onSubmit={(answer) => void send(answer)}
+            sessionId={session.id}
+            onOpenFile={openWorkspaceFile}
+            knownFiles={teamworkArtifacts}
           />
         )}
         {error && (

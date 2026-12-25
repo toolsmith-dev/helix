@@ -81,6 +81,8 @@ export interface FileOpenRange {
   endLine?: number;
 }
 
+export type MarkdownMessageVariant = "default" | "compact" | "inline";
+
 interface MarkdownMessageProps {
   content: string;
   sessionId?: string;
@@ -90,6 +92,10 @@ interface MarkdownMessageProps {
   knownFiles?: Array<{ name: string; path: string }>;
   isStreaming?: boolean;
   className?: string;
+  title?: string;
+  variant?: MarkdownMessageVariant;
+  preserveLineBreaks?: boolean;
+  stopLinkPropagation?: boolean;
 }
 
 const INLINE_FILE_EXT_RE =
@@ -233,6 +239,40 @@ export function stripHtmlCommentsOutsideCode(content: string): string {
           sIdx % 2 === 1 ? seg : seg.replace(/<!--[\s\S]*?-->/g, ""),
         )
         .join("");
+    })
+    .join("");
+}
+
+const BLOCK_BOUNDARY_LINE_RE =
+  /^\s{0,3}(?:#{1,6}\s+|(?:[-*+]|\d+[.)])\s+|>|(?:[-*_]\s*){3,}$|\|)/;
+const TABLE_SEPARATOR_RE = /^\s*\|?[\s:-]+\|[\s|:-]*$/;
+
+/**
+ * Converts single newlines between consecutive prose lines (outside fenced code
+ * blocks and Markdown block boundaries) into Markdown hard breaks (`  \n`) so
+ * multi-line question strings don't collapse into a single wall of text.
+ */
+export function preserveSoftLineBreaks(content: string): string {
+  const normalized = content.replace(/\r\n?/g, "\n");
+  const fencedParts = normalized.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g);
+  return fencedParts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part;
+      const lines = part.split("\n");
+      for (let i = 0; i < lines.length - 1; i++) {
+        const cur = lines[i];
+        const next = lines[i + 1];
+        if (!cur.trim() || !next.trim()) continue;
+        if (cur.endsWith("  ") || cur.endsWith("\\")) continue;
+        if (BLOCK_BOUNDARY_LINE_RE.test(cur) || BLOCK_BOUNDARY_LINE_RE.test(next)) {
+          continue;
+        }
+        if (TABLE_SEPARATOR_RE.test(cur) || TABLE_SEPARATOR_RE.test(next)) {
+          continue;
+        }
+        lines[i] = `${cur}  `;
+      }
+      return lines.join("\n");
     })
     .join("");
 }
@@ -468,7 +508,12 @@ function createMarkdownComponents(
   >,
   isStreamingRef: React.RefObject<boolean>,
   unclosedMermaidSourceRef: React.RefObject<string | null>,
+  variant: MarkdownMessageVariant,
+  stopLinkPropagationRef: React.RefObject<boolean>,
 ): Components {
+  const isCompact = variant === "compact";
+  const isInline = variant === "inline";
+
   return {
   div: ({ children, ...rest }) => {
     const attrs = rest as Record<string, unknown>;
@@ -509,39 +554,107 @@ function createMarkdownComponents(
       onImageContextMenu={onImageContextMenuRef.current}
     />
   ),
-  h1: ({ children }) => (
-    <h1 className="text-lg font-bold mt-3 mb-1.5">{children}</h1>
-  ),
-  h2: ({ children }) => (
-    <h2 className="text-base font-bold mt-3 mb-1.5">{children}</h2>
-  ),
-  h3: ({ children }) => (
-    <h3 className="text-sm font-semibold mt-2.5 mb-1">{children}</h3>
-  ),
-  h4: ({ children }) => (
-    <h4 className="text-sm font-medium mt-2 mb-1">{children}</h4>
-  ),
-  p: ({ children }) => <p className="leading-relaxed">{children}</p>,
+  h1: ({ children }) =>
+    isInline ? (
+      <strong className="font-semibold">{children}</strong>
+    ) : (
+      <h1
+        className={
+          isCompact
+            ? "text-base font-bold first:mt-0 mt-2 mb-1"
+            : "text-lg font-bold mt-3 mb-1.5"
+        }
+      >
+        {children}
+      </h1>
+    ),
+  h2: ({ children }) =>
+    isInline ? (
+      <strong className="font-semibold">{children}</strong>
+    ) : (
+      <h2
+        className={
+          isCompact
+            ? "text-sm font-bold first:mt-0 mt-1.5 mb-0.5"
+            : "text-base font-bold mt-3 mb-1.5"
+        }
+      >
+        {children}
+      </h2>
+    ),
+  h3: ({ children }) =>
+    isInline ? (
+      <strong className="font-semibold">{children}</strong>
+    ) : (
+      <h3
+        className={
+          isCompact
+            ? "text-sm font-semibold first:mt-0 mt-1.5 mb-0.5"
+            : "text-sm font-semibold mt-2.5 mb-1"
+        }
+      >
+        {children}
+      </h3>
+    ),
+  h4: ({ children }) =>
+    isInline ? (
+      <strong className="font-semibold">{children}</strong>
+    ) : (
+      <h4
+        className={
+          isCompact
+            ? "text-xs font-semibold first:mt-0 mt-1 mb-0.5"
+            : "text-sm font-medium mt-2 mb-1"
+        }
+      >
+        {children}
+      </h4>
+    ),
+  p: ({ children }) =>
+    isInline ? (
+      <>{children}</>
+    ) : (
+      <p className={isCompact ? "m-0 leading-snug" : "leading-relaxed"}>
+        {children}
+      </p>
+    ),
+  strong: ({ children }) => <strong className="font-bold">{children}</strong>,
   ul: ({ className, children }) => (
     <ul
       className={
         className?.includes("contains-task-list")
-          ? "list-none pl-1 space-y-1"
-          : "list-disc pl-5 space-y-1"
+          ? isCompact
+            ? "list-none pl-1 space-y-0.5 font-normal"
+            : "list-none pl-1 space-y-1"
+          : isCompact
+            ? "list-disc pl-4 space-y-0.5 font-normal"
+            : "list-disc pl-5 space-y-1"
       }
     >
       {children}
     </ul>
   ),
   ol: ({ children }) => (
-    <ol className="list-decimal pl-5 space-y-1">{children}</ol>
+    <ol
+      className={
+        isCompact
+          ? "list-decimal pl-4 space-y-0.5 font-normal"
+          : "list-decimal pl-5 space-y-1"
+      }
+    >
+      {children}
+    </ol>
   ),
   li: ({ className, children }) => (
     <li
       className={
         className?.includes("task-list-item")
-          ? "leading-relaxed flex items-start gap-2"
-          : "leading-relaxed"
+          ? isCompact
+            ? "leading-snug flex items-start gap-1.5"
+            : "leading-relaxed flex items-start gap-2"
+          : isCompact
+            ? "leading-snug"
+            : "leading-relaxed"
       }
     >
       {children}
@@ -563,12 +676,18 @@ function createMarkdownComponents(
     return <input type={type} checked={checked} {...rest} />;
   },
   blockquote: ({ children }) => (
-    <blockquote className="border-l-4 border-border pl-3 italic text-muted-foreground">
+    <blockquote
+      className={
+        isCompact
+          ? "border-l-2 border-border pl-2.5 italic text-muted-foreground font-normal"
+          : "border-l-4 border-border pl-3 italic text-muted-foreground"
+      }
+    >
       {children}
     </blockquote>
   ),
   hr: () => (
-    <hr className="border-border my-3" />
+    <hr className={isCompact ? "border-border my-1.5" : "border-border my-3"} />
   ),
   a: ({ href, children }) => {
     const fileTarget = href ? parseFileUrlTarget(href) : null;
@@ -588,6 +707,9 @@ function createMarkdownComponents(
         }
         onClick={(e) => {
           e.preventDefault();
+          if (stopLinkPropagationRef.current) {
+            e.stopPropagation();
+          }
           if (fileTarget) {
             if (onOpenFileRef.current) {
               if (fileTarget.range) {
@@ -610,6 +732,14 @@ function createMarkdownComponents(
             } else {
               window.open(href, "_blank", "noreferrer");
             }
+          }
+        }}
+        onKeyDown={(e) => {
+          if (
+            stopLinkPropagationRef.current &&
+            (e.key === "Enter" || e.key === " ")
+          ) {
+            e.stopPropagation();
           }
         }}
         onContextMenu={(e) => {
@@ -660,11 +790,22 @@ function createMarkdownComponents(
             type="button"
             data-markdown-inline-code="true"
             title={`Open ${resolved.path}`}
-            onClick={() => {
+            onClick={(e) => {
+              if (stopLinkPropagationRef.current) {
+                e.stopPropagation();
+              }
               if (resolved.range) {
                 onOpenFileRef.current?.(resolved.path, resolved.range);
               } else {
                 onOpenFileRef.current?.(resolved.path);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (
+                stopLinkPropagationRef.current &&
+                (e.key === "Enter" || e.key === " ")
+              ) {
+                e.stopPropagation();
               }
             }}
             onContextMenu={(e) => {
@@ -683,7 +824,13 @@ function createMarkdownComponents(
       }
     }
     return (
-      <code className="px-1.5 py-0.5 rounded bg-muted font-mono text-xs break-words [overflow-wrap:anywhere]">
+      <code
+        className={
+          isCompact || isInline
+            ? "px-1 py-px rounded bg-muted/90 border border-border/60 font-mono text-[0.88em] font-normal text-foreground break-words [overflow-wrap:anywhere]"
+            : "px-1.5 py-0.5 rounded bg-muted font-mono text-xs break-words [overflow-wrap:anywhere]"
+        }
+      >
         {children}
       </code>
     );
@@ -728,6 +875,10 @@ const MarkdownMessage = memo(function MarkdownMessage({
   knownFiles,
   isStreaming = false,
   className,
+  title,
+  variant = "default",
+  preserveLineBreaks = false,
+  stopLinkPropagation = false,
 }: MarkdownMessageProps) {
   const [fileLinkMenu, setFileLinkMenu] = useState<{
     path?: string;
@@ -796,6 +947,8 @@ const MarkdownMessage = memo(function MarkdownMessage({
   sessionIdRef.current = sessionId;
   const isStreamingRef = useRef(isStreaming);
   isStreamingRef.current = isStreaming;
+  const stopLinkPropagationRef = useRef(stopLinkPropagation);
+  stopLinkPropagationRef.current = stopLinkPropagation;
   const unclosedMermaidSourceRef = useRef<string | null>(null);
   unclosedMermaidSourceRef.current = getUnclosedMermaidSource(content);
   const mathExpressionsRef = useRef<Map<string, ExtractedMath>>(new Map());
@@ -815,28 +968,44 @@ const MarkdownMessage = memo(function MarkdownMessage({
         onImageContextMenuRef,
         isStreamingRef,
         unclosedMermaidSourceRef,
+        variant,
+        stopLinkPropagationRef,
       ),
-    [],
+    [variant],
   );
   const processedContent = useMemo(() => {
     const cleaned = stripHtmlCommentsOutsideCode(content);
-    const { text: mathProtected, expressions } = extractSafeMath(cleaned);
+    const normalized =
+      variant === "inline" ? cleaned.replace(/\r?\n+/g, " ") : cleaned;
+    const { text: mathProtected, expressions } = extractSafeMath(normalized);
     mathExpressionsRef.current = expressions;
+    const withBreaks =
+      preserveLineBreaks && variant !== "inline"
+        ? preserveSoftLineBreaks(mathProtected)
+        : mathProtected;
     return onOpenFile
-      ? linkifyFileAndLineReferences(mathProtected)
-      : mathProtected;
-  }, [content, Boolean(onOpenFile)]);
+      ? linkifyFileAndLineReferences(withBreaks)
+      : withBreaks;
+  }, [content, Boolean(onOpenFile), preserveLineBreaks, variant]);
   const canDownload = Boolean(onDownloadFile || sessionId);
 
-  return (
-    <div
-      data-markdown-root="true"
-      className={
-        className
+  const rootClassName =
+    variant === "inline"
+      ? className
+        ? `break-words [overflow-wrap:anywhere] min-w-0 ${className}`
+        : "break-words [overflow-wrap:anywhere] min-w-0"
+      : variant === "compact"
+        ? className
+          ? `space-y-1.5 leading-snug break-words [overflow-wrap:anywhere] min-w-0 ${className}`
+          : "space-y-1.5 text-sm leading-snug break-words [overflow-wrap:anywhere] min-w-0"
+        : className
           ? `space-y-2.5 leading-relaxed break-words [overflow-wrap:anywhere] min-w-0 ${className}`
-          : "space-y-2.5 text-sm leading-relaxed break-words [overflow-wrap:anywhere] min-w-0"
-      }
-    >
+          : "space-y-2.5 text-sm leading-relaxed break-words [overflow-wrap:anywhere] min-w-0";
+
+  const RootTag = variant === "inline" ? "span" : "div";
+
+  return (
+    <RootTag data-markdown-root="true" title={title} className={rootClassName}>
       <ReactMarkdown
         remarkPlugins={remarkPlugins}
         urlTransform={allowSafeAndFileUrls}
@@ -945,7 +1114,7 @@ const MarkdownMessage = memo(function MarkdownMessage({
           </div>,
           document.body,
         )}
-    </div>
+    </RootTag>
   );
 });
 

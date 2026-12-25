@@ -12,6 +12,8 @@ import {
 } from "lucide-react";
 import type { Message, ToolCallState } from "../types";
 import { cn } from "../lib/utils";
+import { stripMarkdown } from "../utils/stripMarkdown";
+import MarkdownMessage, { type FileOpenRange } from "./MarkdownMessage";
 import { Button } from "./ui/button";
 
 export interface ParsedQuestion {
@@ -523,12 +525,18 @@ interface QuestionChoiceCardProps {
   questions: ParsedQuestion[];
   disabled?: boolean;
   onSubmit: (answer: string) => void;
+  sessionId?: string;
+  onOpenFile?: (path: string, range?: FileOpenRange) => void;
+  knownFiles?: Array<{ name: string; path: string }>;
 }
 
 export function QuestionChoiceCard({
   questions,
   disabled = false,
   onSubmit,
+  sessionId,
+  onOpenFile,
+  knownFiles,
 }: QuestionChoiceCardProps) {
   const [answers, setAnswers] = useState<Record<number, QuestionAnswerState>>(
     {},
@@ -615,11 +623,21 @@ export function QuestionChoiceCard({
         return (
           <div key={`${q.question}-${qIdx}`} className="space-y-2">
             <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-1.5 font-semibold text-sm text-foreground">
-                <HelpCircle className="h-4 w-4 text-primary shrink-0" />
-                <span>{q.question}</span>
+              <div className="flex items-start gap-1.5 min-w-0 flex-1 font-medium text-sm text-foreground">
+                <span className="inline-flex items-center h-[1.375em] shrink-0">
+                  <HelpCircle className="h-4 w-4 text-primary shrink-0" />
+                </span>
+                <MarkdownMessage
+                  content={q.question}
+                  variant="compact"
+                  preserveLineBreaks
+                  sessionId={sessionId}
+                  onOpenFile={onOpenFile}
+                  knownFiles={knownFiles}
+                  className="flex-1 min-w-0 text-sm text-foreground"
+                />
               </div>
-              <span className="text-[11px] text-muted-foreground shrink-0">
+              <span className="text-[11px] text-muted-foreground shrink-0 mt-0.5">
                 {q.isMultiSelect ? "Select multiple" : "Select one"}
               </span>
             </div>
@@ -631,39 +649,73 @@ export function QuestionChoiceCard({
                 const cleanLabel = opt.replace("(Recommended)", "").trim();
 
                 return (
-                  <button
+                  <div
                     key={opt}
-                    type="button"
-                    disabled={disabled}
+                    role="button"
+                    tabIndex={disabled ? -1 : 0}
+                    aria-disabled={disabled || undefined}
                     aria-pressed={isSelected}
-                    onClick={() => toggleOption(qIdx, opt, q.isMultiSelect)}
+                    onClick={(e) => {
+                      if (disabled) return;
+                      if (
+                        e.target instanceof HTMLElement &&
+                        e.target.closest("a, button")
+                      ) {
+                        return;
+                      }
+                      toggleOption(qIdx, opt, q.isMultiSelect);
+                    }}
+                    onKeyDown={(e) => {
+                      if (disabled) return;
+                      if (
+                        e.target instanceof HTMLElement &&
+                        e.target.closest("a, button")
+                      ) {
+                        return;
+                      }
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        toggleOption(qIdx, opt, q.isMultiSelect);
+                      }
+                    }}
                     className={cn(
-                      "w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-left transition-colors cursor-pointer",
+                      "w-full flex items-start justify-between gap-2 px-3 py-2 rounded-lg border text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                      disabled ? "opacity-50 pointer-events-none" : "cursor-pointer",
                       isSelected
                         ? "border-primary bg-primary/10 text-foreground"
                         : "border-border/70 bg-background/60 hover:bg-accent/50 text-foreground/90",
                     )}
                   >
-                    <span className="flex items-center gap-2 min-w-0">
-                      {q.isMultiSelect ? (
-                        isSelected ? (
-                          <CheckSquare className="h-4 w-4 text-primary shrink-0" />
+                    <span className="flex items-start gap-2 min-w-0 flex-1">
+                      <span className="inline-flex items-center h-[1.375em] shrink-0">
+                        {q.isMultiSelect ? (
+                          isSelected ? (
+                            <CheckSquare className="h-4 w-4 text-primary shrink-0" />
+                          ) : (
+                            <Square className="h-4 w-4 text-muted-foreground shrink-0" />
+                          )
+                        ) : isSelected ? (
+                          <Dot className="h-4 w-4 text-primary shrink-0 scale-150" />
                         ) : (
-                          <Square className="h-4 w-4 text-muted-foreground shrink-0" />
-                        )
-                      ) : isSelected ? (
-                        <Dot className="h-4 w-4 text-primary shrink-0 scale-150" />
-                      ) : (
-                        <Circle className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                      )}
-                      <span className="break-words">{cleanLabel || opt}</span>
+                          <Circle className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        )}
+                      </span>
+                      <MarkdownMessage
+                        content={cleanLabel || opt}
+                        variant="inline"
+                        stopLinkPropagation
+                        sessionId={sessionId}
+                        onOpenFile={onOpenFile}
+                        knownFiles={knownFiles}
+                        className="min-w-0 leading-snug"
+                      />
                     </span>
                     {isRecommended && (
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/15 text-primary font-medium shrink-0">
                         Recommended
                       </span>
                     )}
-                  </button>
+                  </div>
                 );
               })}
 
@@ -700,7 +752,7 @@ export function QuestionChoiceCard({
                   <div className="px-3 pb-2.5">
                     <input
                       type="text"
-                      aria-label={`Custom answer for ${q.question}`}
+                      aria-label={`Custom answer for ${stripMarkdown(q.question) || q.question}`}
                       placeholder="Type your custom answer..."
                       value={state.customText}
                       disabled={disabled}
@@ -886,11 +938,17 @@ export function matchAnsweredQuestions(
 interface AnsweredQuestionCardProps {
   questions: ParsedQuestion[];
   answerContent: string;
+  sessionId?: string;
+  onOpenFile?: (path: string, range?: FileOpenRange) => void;
+  knownFiles?: Array<{ name: string; path: string }>;
 }
 
 export function AnsweredQuestionCard({
   questions,
   answerContent,
+  sessionId,
+  onOpenFile,
+  knownFiles,
 }: AnsweredQuestionCardProps) {
   const [showAllOptions, setShowAllOptions] = useState(false);
   const matched = matchAnsweredQuestions(questions, answerContent);
@@ -914,9 +972,19 @@ export function AnsweredQuestionCard({
         return (
           <div key={`${q.question}-${qIdx}`} className="space-y-2">
             <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-1.5 font-semibold text-sm text-foreground">
-                <HelpCircle className="h-4 w-4 text-primary shrink-0" />
-                <span>{q.question}</span>
+              <div className="flex items-start gap-1.5 min-w-0 flex-1 font-medium text-sm text-foreground">
+                <span className="inline-flex items-center h-[1.375em] shrink-0">
+                  <HelpCircle className="h-4 w-4 text-primary shrink-0" />
+                </span>
+                <MarkdownMessage
+                  content={q.question}
+                  variant="compact"
+                  preserveLineBreaks
+                  sessionId={sessionId}
+                  onOpenFile={onOpenFile}
+                  knownFiles={knownFiles}
+                  className="flex-1 min-w-0 text-sm text-foreground"
+                />
               </div>
               {qIdx === 0 && (
                 <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-medium shrink-0">
@@ -936,25 +1004,34 @@ export function AnsweredQuestionCard({
                   <div
                     key={opt}
                     className={cn(
-                      "w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-left",
+                      "w-full flex items-start justify-between gap-2 px-3 py-2 rounded-lg border text-left",
                       isSelected
                         ? "border-primary/50 bg-primary/10 text-foreground"
                         : "border-border/50 bg-background/40 text-muted-foreground opacity-70",
                     )}
                   >
-                    <span className="flex items-center gap-2 min-w-0">
-                      {q.isMultiSelect ? (
-                        isSelected ? (
-                          <CheckSquare className="h-4 w-4 text-primary shrink-0" />
+                    <span className="flex items-start gap-2 min-w-0 flex-1">
+                      <span className="inline-flex items-center h-[1.375em] shrink-0">
+                        {q.isMultiSelect ? (
+                          isSelected ? (
+                            <CheckSquare className="h-4 w-4 text-primary shrink-0" />
+                          ) : (
+                            <Square className="h-4 w-4 text-muted-foreground shrink-0" />
+                          )
+                        ) : isSelected ? (
+                          <Check className="h-4 w-4 text-primary shrink-0" />
                         ) : (
-                          <Square className="h-4 w-4 text-muted-foreground shrink-0" />
-                        )
-                      ) : isSelected ? (
-                        <Check className="h-4 w-4 text-primary shrink-0" />
-                      ) : (
-                        <Circle className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                      )}
-                      <span className="break-words">{cleanLabel || opt}</span>
+                          <Circle className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        )}
+                      </span>
+                      <MarkdownMessage
+                        content={cleanLabel || opt}
+                        variant="inline"
+                        sessionId={sessionId}
+                        onOpenFile={onOpenFile}
+                        knownFiles={knownFiles}
+                        className="min-w-0 leading-snug"
+                      />
                     </span>
                     {isRecommended && (
                       <span

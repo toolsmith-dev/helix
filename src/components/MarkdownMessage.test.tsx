@@ -11,7 +11,10 @@ import {
 import { applyThemeToDocument, DEFAULT_APPEARANCE } from "../themes";
 import { clearLatexCacheForTest } from "../utils/katexRenderer";
 import { clearMermaidCacheForTest } from "../utils/mermaidRenderer";
-import MarkdownMessage, { fileUrlToPath } from "./MarkdownMessage";
+import MarkdownMessage, {
+  fileUrlToPath,
+  preserveSoftLineBreaks,
+} from "./MarkdownMessage";
 
 const mermaidMocks = vi.hoisted(() => ({
   initialize: vi.fn(),
@@ -573,5 +576,94 @@ describe("MarkdownMessage", () => {
 
     // Only the 3 real math expressions rendered KaTeX
     expect(container.querySelectorAll(".katex").length).toBe(3);
+  });
+
+  it("preserveSoftLineBreaks converts single prose newlines into hard breaks without mangling blocks", () => {
+    const input = [
+      "First line of prose",
+      "Second line of prose",
+      "",
+      "- Bullet one",
+      "- Bullet two",
+      "",
+      "1. Numbered one",
+      "2. Numbered two",
+      "",
+      "```ts",
+      "const a = 1;",
+      "const b = 2;",
+      "```",
+    ].join("\n");
+
+    const result = preserveSoftLineBreaks(input);
+    expect(result).toContain("First line of prose  \nSecond line of prose");
+    expect(result).toContain("- Bullet one\n- Bullet two");
+    expect(result).toContain("1. Numbered one\n2. Numbered two");
+    expect(result).toContain("```ts\nconst a = 1;\nconst b = 2;\n```");
+  });
+
+  it("renders compact and inline variants cleanly and stops link propagation when stopLinkPropagation is set", async () => {
+    const user = userEvent.setup();
+    const onParentClick = vi.fn();
+    const onParentKeyDown = vi.fn();
+    const onOpenFile = vi.fn();
+
+    const compactMd = [
+      "Choose **bold**, *italic*, and `inline_code`.",
+      "Soft newline preserved.",
+      "",
+      "Second paragraph with [Docs](https://example.com/docs).",
+      "",
+      "- Bullet item",
+      "",
+      "1. First step",
+    ].join("\n");
+
+    const { container: compactContainer } = render(
+      <MarkdownMessage
+        content={compactMd}
+        variant="compact"
+        preserveLineBreaks
+      />,
+    );
+
+    expect(compactContainer.firstElementChild).toHaveClass("space-y-1.5");
+    expect(screen.getByText("bold").tagName).toBe("STRONG");
+    expect(screen.getByText("italic").tagName).toBe("EM");
+    expect(screen.getByText("inline_code").tagName).toBe("CODE");
+    expect(compactContainer.querySelector("br")).toBeInTheDocument();
+    expect(compactContainer.querySelectorAll("p").length).toBeGreaterThanOrEqual(2);
+    expect(compactContainer.querySelector("ul li")).toHaveTextContent("Bullet item");
+    expect(compactContainer.querySelector("ol li")).toHaveTextContent("First step");
+
+    const { container: inlineContainer } = render(
+      <div onClick={onParentClick} onKeyDown={onParentKeyDown}>
+        <MarkdownMessage
+          content="Use **fast** *mode* (`src/App.tsx`) — see [Spec](https://example.com/spec)"
+          variant="inline"
+          stopLinkPropagation
+          onOpenFile={onOpenFile}
+        />
+      </div>,
+    );
+
+    const inlineRoot = inlineContainer.querySelector('[data-markdown-root="true"]');
+    expect(inlineRoot?.tagName).toBe("SPAN");
+    expect(inlineRoot?.querySelector("p")).toBeNull();
+    expect(screen.getByText("fast").tagName).toBe("STRONG");
+    expect(screen.getByText("mode").tagName).toBe("EM");
+
+    const specLink = screen.getByRole("link", { name: "Spec" });
+    await user.click(specLink);
+    expect(openUrl).toHaveBeenCalledWith("https://example.com/spec");
+    expect(onParentClick).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(specLink, { key: "Enter" });
+    expect(onParentKeyDown).not.toHaveBeenCalled();
+
+    const fileBtn = screen.getByRole("button", { name: /src\/App\.tsx/i });
+    await user.click(fileBtn);
+    expect(onOpenFile).toHaveBeenCalledWith("src/App.tsx");
+    expect(onParentClick).not.toHaveBeenCalled();
   });
 });

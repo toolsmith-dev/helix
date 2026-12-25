@@ -9626,4 +9626,116 @@ describe("SessionView", () => {
       expect(popover).toHaveTextContent("Quoted-only line 2");
     });
   });
+
+  describe("interactive question cards Markdown rendering", () => {
+    it("renders Markdown in standard chat ask_question pending and answered cards and isolates option link clicks", async () => {
+      const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+
+      try {
+        const answeredCmd = JSON.stringify({
+          questions: [
+            {
+              question: "Use **strict** mode in `tsconfig.json`?",
+              is_multi_select: false,
+              options: ["(Recommended) Yes, enable `strict`", "No, *relaxed* checks"],
+            },
+          ],
+        });
+
+        const pendingCmd = JSON.stringify({
+          questions: [
+            {
+              question: [
+                "Select a **test** *runner* for `frontend`:",
+                "Review [Testing Guide](https://example.com/testing).",
+                "",
+                "- Fast **jsdom** execution",
+                "- Native TypeScript support",
+                "",
+                "1. Unit tests",
+                "2. Component tests",
+              ].join("\n"),
+              is_multi_select: false,
+              options: [
+                "(Recommended) **Vitest** with `happy-dom` ([docs](https://example.com/vitest))",
+                "*Jest* legacy setup",
+              ],
+            },
+          ],
+        });
+
+        vi.mocked(api.listMessagesForSession).mockResolvedValue([
+          {
+            id: "m-q1",
+            session_id: "s1",
+            role: "tool",
+            content: JSON.stringify({
+              toolCallId: "tc-ask-1",
+              name: "ask_question",
+              title: "Run ask_question",
+              status: "completed",
+              command: answeredCmd,
+            }),
+            created_at: "2026-01-01T00:00:01Z",
+          },
+          {
+            id: "m-u1",
+            session_id: "s1",
+            role: "user",
+            content: "(Recommended) Yes, enable `strict`",
+            created_at: "2026-01-01T00:00:02Z",
+          },
+          {
+            id: "m-q2",
+            session_id: "s1",
+            role: "tool",
+            content: JSON.stringify({
+              toolCallId: "tc-ask-2",
+              name: "ask_question",
+              title: "Run ask_question",
+              status: "in_progress",
+              command: pendingCmd,
+            }),
+            created_at: "2026-01-01T00:00:03Z",
+          },
+        ]);
+
+        const { container } = render(
+          <SessionView session={baseSession} onBack={vi.fn()} />,
+        );
+
+        // Answered question card Markdown
+        await waitFor(() => {
+          expect(screen.getByTestId("answered-question-card")).toBeInTheDocument();
+        });
+        expect(screen.getByText("tsconfig.json").tagName).toBe("CODE");
+
+        // Pending question card rich Markdown
+        expect(screen.getByText("test").tagName).toBe("STRONG");
+        expect(screen.getByText("runner").tagName).toBe("EM");
+        expect(screen.getByText("frontend").tagName).toBe("CODE");
+        expect(screen.getByRole("link", { name: "Testing Guide" })).toHaveAttribute(
+          "href",
+          "https://example.com/testing",
+        );
+        expect(container.querySelectorAll("ul li").length).toBeGreaterThanOrEqual(2);
+        expect(container.querySelectorAll("ol li").length).toBeGreaterThanOrEqual(2);
+
+        // Option inline Markdown + safe link click does not toggle option
+        expect(screen.getByText("Vitest").tagName).toBe("STRONG");
+        expect(screen.getByText("happy-dom").tagName).toBe("CODE");
+        expect(screen.getByText("Jest").tagName).toBe("EM");
+
+        const submitBtn = screen.getByRole("button", { name: "Submit answer" });
+        expect(submitBtn).toBeDisabled();
+
+        fireEvent.click(screen.getByRole("link", { name: "docs" }));
+        const vitestBtn = screen.getByRole("button", { name: /Vitest/i });
+        expect(vitestBtn).toHaveAttribute("aria-pressed", "false");
+        expect(submitBtn).toBeDisabled();
+      } finally {
+        openSpy.mockRestore();
+      }
+    });
+  });
 });

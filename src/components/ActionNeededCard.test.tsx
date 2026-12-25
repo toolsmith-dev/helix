@@ -550,4 +550,131 @@ describe("ActionNeededCard helpers & component", () => {
       vi.useRealTimers();
     }
   });
+
+  it("renders Markdown in pending_question header, body, and option chips and prevents link clicks from selecting or submitting", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    const onResolved = vi.fn();
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    vi.mocked(api.answerSessionQuestion).mockResolvedValue(undefined as never);
+
+    try {
+      const questionBody = [
+        "Pick a **migration** *plan* for `schema.sql`:",
+        "See [RFC](https://example.com/rfc) for context.",
+        "",
+        "- Keep zero downtime",
+        "- Preserve audit logs",
+        "",
+        "1. Run dry-run",
+        "2. Apply migration",
+      ].join("\n");
+
+      const item: ActionNeededItem = {
+        id: "question:s-md:m-md",
+        kind: "pending_question",
+        projectId: "p1",
+        projectName: "Helix",
+        projectAccentColor: null,
+        sessionId: "s-md",
+        sessionTitle: "DB Migration",
+        title: "Choose **migration** `mode` ([guide](https://example.com/header-guide))",
+        subtitle: "Waiting for your answer",
+        createdAt: "2026-01-03T12:00:00Z",
+        payload: {
+          sessionId: "s-md",
+          messageId: "m-md",
+          questions: {
+            questions: [
+              {
+                question: questionBody,
+                is_multi_select: false,
+                options: [
+                  "(Recommended) **Online** `v2` ([spec](https://example.com/opt-spec))",
+                  "*Offline* window",
+                ],
+              },
+            ],
+          },
+        },
+      };
+
+      const { container } = render(
+        <ActionNeededCard
+          item={item}
+          onOpenSession={vi.fn()}
+          onSelect={onSelect}
+          onResolved={onResolved}
+        />,
+      );
+
+      // Header inline Markdown + stripped tooltip
+      const headerRoot = container.querySelector(
+        '[data-markdown-root="true"][title]',
+      );
+      expect(headerRoot?.getAttribute("title")).toBe(
+        "Choose migration mode (guide)",
+      );
+      expect(screen.getByText("mode").tagName).toBe("CODE");
+
+      // Body compact Markdown (bold, italics, inline code, links, lists, paragraphs)
+      expect(screen.getByText("plan").tagName).toBe("EM");
+      expect(screen.getByText("schema.sql").tagName).toBe("CODE");
+      expect(screen.getByRole("link", { name: "RFC" })).toHaveAttribute(
+        "href",
+        "https://example.com/rfc",
+      );
+      expect(container.querySelectorAll("ul li")).toHaveLength(2);
+      expect(container.querySelectorAll("ol li")).toHaveLength(2);
+
+      // Option chip inline Markdown + stripped tooltip
+      const chipsWrap = screen.getByTestId(
+        "question-option-chips-question:s-md:m-md",
+      );
+      expect(screen.getByText("Online").tagName).toBe("STRONG");
+      expect(screen.getByText("v2").tagName).toBe("CODE");
+      expect(screen.getByText("Offline").tagName).toBe("EM");
+      const firstChip = chipsWrap.querySelector('[role="button"]');
+      expect(firstChip?.getAttribute("title")).not.toContain("**");
+      expect(firstChip?.getAttribute("title")).not.toContain("`");
+
+      // Clicking a link in the header opens URL without selecting the card
+      await user.click(screen.getByRole("link", { name: "guide" }));
+      expect(openSpy).toHaveBeenCalledWith(
+        "https://example.com/header-guide",
+        "_blank",
+        "noreferrer",
+      );
+      expect(onSelect).not.toHaveBeenCalled();
+
+      // Clicking a link in the body opens URL without selecting the card
+      await user.click(screen.getByRole("link", { name: "RFC" }));
+      expect(openSpy).toHaveBeenCalledWith(
+        "https://example.com/rfc",
+        "_blank",
+        "noreferrer",
+      );
+      expect(onSelect).not.toHaveBeenCalled();
+
+      // Clicking a link inside an option chip opens URL without submitting the option
+      await user.click(screen.getByRole("link", { name: "spec" }));
+      expect(openSpy).toHaveBeenCalledWith(
+        "https://example.com/opt-spec",
+        "_blank",
+        "noreferrer",
+      );
+      expect(api.answerSessionQuestion).not.toHaveBeenCalled();
+      expect(onSelect).not.toHaveBeenCalled();
+
+      // Clicking the option chip itself submits the answer
+      await user.click(screen.getByText("Offline"));
+      expect(api.answerSessionQuestion).toHaveBeenCalledWith(
+        "s-md",
+        "*Offline* window",
+      );
+      expect(onResolved).toHaveBeenCalledTimes(1);
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   AnsweredQuestionCard,
@@ -223,6 +223,104 @@ describe("QuestionChoiceCard", () => {
 
     await user.click(screen.getByRole("button", { name: "Submit answer" }));
     expect(onSubmit).toHaveBeenCalledWith("Sound, High scores, Replay mode");
+  });
+
+  it("renders rich Markdown in pending question bodies and inline Markdown in option descriptions", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    const onOpenFile = vi.fn();
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+
+    try {
+      const richQuestion = [
+        "Choose **deployment** *strategy* for `helix-server`:",
+        "Please check [Release Docs](https://example.com/release).",
+        "",
+        "Consider these factors:",
+        "- Zero **downtime** cutover",
+        "- Automatic rollback",
+        "",
+        "1. Validate `staging`",
+        "2. Promote to production",
+      ].join("\n");
+
+      const { container } = render(
+        <QuestionChoiceCard
+          questions={[
+            {
+              question: richQuestion,
+              isMultiSelect: false,
+              options: [
+                "(Recommended) **Blue/Green** — *instant* switch via `deploy.sh` ([guide](https://example.com/blue-green))",
+                "Canary — inspect `src/api.ts` before full rollout",
+              ],
+            },
+          ]}
+          onSubmit={onSubmit}
+          onOpenFile={onOpenFile}
+        />,
+      );
+
+      // Question body Markdown elements
+      expect(screen.getByText("deployment").tagName).toBe("STRONG");
+      expect(screen.getByText("strategy").tagName).toBe("EM");
+      expect(screen.getByText("helix-server").tagName).toBe("CODE");
+      expect(screen.getByRole("link", { name: "Release Docs" })).toHaveAttribute(
+        "href",
+        "https://example.com/release",
+      );
+      expect(container.querySelector("br")).toBeInTheDocument();
+      expect(container.querySelectorAll("ul li")).toHaveLength(2);
+      expect(container.querySelectorAll("ol li")).toHaveLength(2);
+      expect(screen.getByText("staging").tagName).toBe("CODE");
+
+      // Option inline Markdown elements
+      expect(screen.getByText("Blue/Green").tagName).toBe("STRONG");
+      expect(screen.getByText("instant").tagName).toBe("EM");
+      expect(screen.getByText("deploy.sh").tagName).toBe("CODE");
+
+      const submitBtn = screen.getByRole("button", { name: "Submit answer" });
+      expect(submitBtn).toBeDisabled();
+
+      // Clicking a link inside an option opens the link safely without selecting/submitting the option
+      const optionLink = screen.getByRole("link", { name: "guide" });
+      await user.click(optionLink);
+      expect(openSpy).toHaveBeenCalledWith(
+        "https://example.com/blue-green",
+        "_blank",
+        "noreferrer",
+      );
+      const blueGreenRow = screen.getByRole("button", { name: /Blue\/Green/i });
+      expect(blueGreenRow).toHaveAttribute("aria-pressed", "false");
+      expect(submitBtn).toBeDisabled();
+      expect(onSubmit).not.toHaveBeenCalled();
+
+      // Pressing Enter on the link inside an option also does NOT toggle the option
+      fireEvent.keyDown(optionLink, { key: "Enter" });
+      expect(blueGreenRow).toHaveAttribute("aria-pressed", "false");
+
+      // Clicking a workspace file pill inside an option calls onOpenFile without toggling the option
+      await user.click(screen.getByRole("button", { name: "src/api.ts" }));
+      expect(onOpenFile).toHaveBeenCalledWith("src/api.ts");
+      const canaryRow = screen.getByRole("button", { name: /Canary/i });
+      expect(canaryRow).toHaveAttribute("aria-pressed", "false");
+
+      // Keyboard activation on the option row itself selects it
+      fireEvent.keyDown(blueGreenRow, { key: "Enter" });
+      expect(blueGreenRow).toHaveAttribute("aria-pressed", "true");
+      expect(submitBtn).toBeEnabled();
+
+      // Custom answer aria-label strips raw Markdown syntax
+      await user.click(screen.getByRole("button", { name: /Custom answer/i }));
+      const customInput = screen.getByPlaceholderText("Type your custom answer...");
+      expect(customInput.getAttribute("aria-label")).not.toContain("**");
+      expect(customInput.getAttribute("aria-label")).not.toContain("`");
+      expect(customInput.getAttribute("aria-label")).toContain(
+        "Choose deployment strategy for helix-server",
+      );
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 });
 
@@ -492,5 +590,65 @@ describe("stripRenderedQuestionsFromContent", () => {
     expect(matched[1].customAnswer).toBeNull();
     expect(matched[2].selectedOptions).toEqual([]);
     expect(matched[2].customAnswer).toBe("Self-hosted Docker");
+  });
+
+  it("renders rich Markdown in AnsweredQuestionCard question bodies and selected/expanded options", async () => {
+    const user = userEvent.setup();
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+
+    try {
+      const questions = [
+        {
+          question: [
+            "Which **auth** *provider* should `helix-core` use?",
+            "",
+            "- Supports [OAuth2](https://example.com/oauth)",
+            "- Works offline",
+            "",
+            "1. Primary login",
+            "2. Token refresh",
+          ].join("\n"),
+          options: [
+            "(Recommended) **OIDC** with `pkce` ([docs](https://example.com/oidc))",
+            "Local *API keys* only",
+          ],
+          isMultiSelect: false,
+        },
+      ];
+
+      const { container } = render(
+        <AnsweredQuestionCard
+          questions={questions}
+          answerContent="(Recommended) **OIDC** with `pkce` ([docs](https://example.com/oidc))"
+        />,
+      );
+
+      // Question body Markdown
+      expect(screen.getByText("auth").tagName).toBe("STRONG");
+      expect(screen.getByText("provider").tagName).toBe("EM");
+      expect(screen.getByText("helix-core").tagName).toBe("CODE");
+      expect(screen.getByRole("link", { name: "OAuth2" })).toHaveAttribute(
+        "href",
+        "https://example.com/oauth",
+      );
+      expect(container.querySelectorAll("ul li")).toHaveLength(2);
+      expect(container.querySelectorAll("ol li")).toHaveLength(2);
+
+      // Selected option inline Markdown
+      expect(screen.getByText("OIDC").tagName).toBe("STRONG");
+      expect(screen.getByText("pkce").tagName).toBe("CODE");
+      await user.click(screen.getByRole("link", { name: "docs" }));
+      expect(openSpy).toHaveBeenCalledWith(
+        "https://example.com/oidc",
+        "_blank",
+        "noreferrer",
+      );
+
+      // Expanded unselected option also renders inline Markdown
+      await user.click(screen.getByRole("button", { name: /Show all 2 options/i }));
+      expect(screen.getByText("API keys").tagName).toBe("EM");
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 });
