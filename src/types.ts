@@ -66,6 +66,15 @@ export interface ProjectActivityPermissionRef {
   eventPayload: PermissionRequestEvent | Record<string, unknown>;
 }
 
+export interface ReadyWorkstreamBrief {
+  sessionId: string;
+  parentSessionId: string;
+  title: string;
+  worktreeBranch: string | null;
+  worktreePath: string | null;
+  updatedAt: string;
+}
+
 export interface ProjectActivitySummary {
   projectId: string;
   lifecycleStatus: ProjectLifecycleStatus;
@@ -82,6 +91,8 @@ export interface ProjectActivitySummary {
   blockedTeamworkCount?: number;
   actionNotificationsCount?: number;
   needsAttentionCount: number;
+  readyWorkstreamsCount?: number;
+  readyWorkstreams?: ReadyWorkstreamBrief[];
   lastActivityAt: string;
   autoStart: boolean;
   maxConcurrency: number;
@@ -389,6 +400,16 @@ export interface CaptainChildEventPayload {
   timestamp: string;
 }
 
+export type CaptainWorkstreamState =
+  | "running"
+  | "needs_you"
+  | "ready"
+  | "merged"
+  | "failed"
+  | "idle";
+
+export type CaptainWorkstreamStatus = "ready" | "merged" | "failed";
+
 export interface CaptainWorkstreamSummary {
   sessionId: string;
   title: string;
@@ -400,10 +421,15 @@ export interface CaptainWorkstreamSummary {
   isRunning: boolean;
   hasPendingPermission: boolean;
   hasPendingQuestion: boolean;
+  state?: CaptainWorkstreamState;
+  workstreamStatus?: string | null;
+  dismissedAt?: string | null;
   lastMessagePreview: string | null;
   createdAt: string;
   updatedAt: string;
 }
+
+export type CaptainWorkstream = CaptainWorkstreamSummary;
 
 export interface CaptainLiveState {
   sessionId: string;
@@ -455,6 +481,8 @@ export interface Session {
   origin_platform?: string | null;
   originConnectorId?: string | null;
   originPlatform?: string | null;
+  workstream_status?: string | null;
+  workstream_dismissed_at?: string | null;
   created_at: string;
   updated_at: string;
 }

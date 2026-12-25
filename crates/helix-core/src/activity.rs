@@ -153,6 +153,17 @@ pub struct PendingPermissionBrief {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ReadyWorkstreamBrief {
+    pub session_id: String,
+    pub parent_session_id: String,
+    pub title: String,
+    pub worktree_branch: Option<String>,
+    pub worktree_path: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProjectActivitySummary {
     pub project_id: String,
     pub lifecycle_status: String,
@@ -169,6 +180,7 @@ pub struct ProjectActivitySummary {
     pub blocked_teamwork_count: usize,
     pub action_notifications_count: usize,
     pub needs_attention_count: usize,
+    pub ready_workstreams_count: usize,
     pub last_activity_at: DateTime<Utc>,
     pub auto_start: bool,
     pub max_concurrency: i64,
@@ -177,6 +189,7 @@ pub struct ProjectActivitySummary {
     pub running_tasks: Vec<TaskBrief>,
     pub needs_review_tasks: Vec<TaskBrief>,
     pub pending_permissions: Vec<PendingPermissionBrief>,
+    pub ready_workstreams: Vec<ReadyWorkstreamBrief>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1177,6 +1190,19 @@ pub async fn answer_session_question(
     )
     .await?;
 
+    if session
+        .session_kind
+        .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN)
+    {
+        let _ = crate::notifications::dismiss_open_captain_milestone_notifications(
+            db,
+            Some(acp_manager.as_ref()),
+            sink.as_ref(),
+            session_id,
+        )
+        .await;
+    }
+
     emit_inbox_updated(
         sink.as_ref(),
         "question_answered",
@@ -1240,6 +1266,16 @@ pub async fn reply_to_notification(
 
     let updated_notif =
         dismiss_notification(db, Some(acp_manager.as_ref()), sink.as_ref(), notification_id).await?;
+
+    if crate::captain::is_captain_session(db, &session_id).await {
+        let _ = crate::notifications::dismiss_open_captain_milestone_notifications(
+            db,
+            Some(acp_manager.as_ref()),
+            sink.as_ref(),
+            &session_id,
+        )
+        .await;
+    }
 
     let db_clone = db.clone();
     let acp_clone = Arc::clone(acp_manager);
@@ -1654,6 +1690,70 @@ async fn compute_rollup_for_projects(
         });
     }
 
+    // 4b. Collect non-dismissed Ready Captain workstreams per project
+    let captain_children: Vec<Session> = query_as::<_, Session>(
+        "SELECT s.* FROM sessions s
+         INNER JOIN sessions p ON p.id = s.parent_session_id
+         WHERE LOWER(p.session_kind) = ?
+           AND s.workstream_dismissed_at IS NULL
+           AND s.project_id IS NOT NULL
+         ORDER BY s.updated_at DESC",
+    )
+    .bind(crate::models::SESSION_KIND_CAPTAIN)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut ready_workstreams_by_proj: HashMap<String, Vec<ReadyWorkstreamBrief>> = HashMap::new();
+    if !captain_children.is_empty() {
+        let child_meta: HashMap<String, (String, DateTime<Utc>)> = captain_children
+            .iter()
+            .filter_map(|c| {
+                let parent_id = c
+                    .parent_session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?
+                    .to_string();
+                Some((c.id.clone(), (parent_id, c.updated_at)))
+            })
+            .collect();
+
+        let derived =
+            crate::captain::derive_workstreams_for_sessions(db, acp_manager, captain_children)
+                .await?;
+        for ws in derived {
+            if ws.state != crate::captain::CaptainWorkstreamState::Ready || ws.dismissed_at.is_some()
+            {
+                continue;
+            }
+            let Some(pid) = ws.project_id.clone() else {
+                continue;
+            };
+            let Some((parent_session_id, updated_at)) = child_meta.get(&ws.session_id) else {
+                continue;
+            };
+            ready_workstreams_by_proj
+                .entry(pid)
+                .or_default()
+                .push(ReadyWorkstreamBrief {
+                    session_id: ws.session_id,
+                    parent_session_id: parent_session_id.clone(),
+                    title: ws.title,
+                    worktree_branch: ws.worktree_branch,
+                    worktree_path: ws.worktree_path,
+                    updated_at: *updated_at,
+                });
+        }
+        for list in ready_workstreams_by_proj.values_mut() {
+            list.sort_by(|a, b| {
+                b.updated_at
+                    .cmp(&a.updated_at)
+                    .then_with(|| a.session_id.cmp(&b.session_id))
+            });
+        }
+    }
+
     // 5. Assemble per-project summaries
     let mut summaries = Vec::with_capacity(projects.len());
     for proj in projects {
@@ -1685,6 +1785,12 @@ async fn compute_rollup_for_projects(
         } else {
             pending_perms_by_proj.remove(&proj.id).unwrap_or_default()
         };
+        let ready_workstreams = if is_suppressed {
+            Vec::new()
+        } else {
+            ready_workstreams_by_proj.remove(&proj.id).unwrap_or_default()
+        };
+        let ready_workstreams_count = ready_workstreams.len();
 
         let running_sessions_count = active_sessions.len();
         let running_tasks_count = running_tasks.len();
@@ -1748,6 +1854,7 @@ async fn compute_rollup_for_projects(
             blocked_teamwork_count,
             action_notifications_count,
             needs_attention_count,
+            ready_workstreams_count,
             last_activity_at,
             auto_start,
             max_concurrency,
@@ -1756,6 +1863,7 @@ async fn compute_rollup_for_projects(
             running_tasks,
             needs_review_tasks,
             pending_permissions,
+            ready_workstreams,
         });
     }
 

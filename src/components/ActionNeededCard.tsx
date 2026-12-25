@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   BellRing,
   Check,
+  CheckCircle2,
   Clock,
   FileDiff,
   GitBranch,
@@ -260,6 +261,70 @@ export function reconcileProjectActivitySummary(
     needsAttentionCount,
     healthState,
   };
+}
+
+export interface CaptainMilestoneSuggestedAction {
+  label: string;
+  prompt: string;
+}
+
+export interface CaptainMilestoneActionMetadata {
+  captainSessionId: string | null;
+  suggestedActions: CaptainMilestoneSuggestedAction[];
+  workstreamStatus: string | null;
+}
+
+export function parseCaptainMilestoneActionPayload(
+  actionPayloadJson?: string | null,
+): CaptainMilestoneActionMetadata {
+  if (!actionPayloadJson || typeof actionPayloadJson !== "string") {
+    return {
+      captainSessionId: null,
+      suggestedActions: [],
+      workstreamStatus: null,
+    };
+  }
+  try {
+    const parsed = JSON.parse(actionPayloadJson) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") {
+      return {
+        captainSessionId: null,
+        suggestedActions: [],
+        workstreamStatus: null,
+      };
+    }
+    const captainSessionId =
+      typeof parsed.captainSessionId === "string" &&
+      parsed.captainSessionId.trim()
+        ? parsed.captainSessionId.trim()
+        : null;
+    const workstreamStatus =
+      typeof parsed.workstreamStatus === "string" &&
+      parsed.workstreamStatus.trim()
+        ? parsed.workstreamStatus.trim()
+        : null;
+    const rawActions = Array.isArray(parsed.suggestedActions)
+      ? parsed.suggestedActions
+      : [];
+    const suggestedActions: CaptainMilestoneSuggestedAction[] = [];
+    for (const entry of rawActions) {
+      if (!entry || typeof entry !== "object") continue;
+      const obj = entry as Record<string, unknown>;
+      const label = typeof obj.label === "string" ? obj.label.trim() : "";
+      const prompt = typeof obj.prompt === "string" ? obj.prompt.trim() : "";
+      if (label && prompt) {
+        suggestedActions.push({ label, prompt });
+        if (suggestedActions.length >= 6) break;
+      }
+    }
+    return { captainSessionId, suggestedActions, workstreamStatus };
+  } catch {
+    return {
+      captainSessionId: null,
+      suggestedActions: [],
+      workstreamStatus: null,
+    };
+  }
 }
 
 export interface ActionNeededCardProps {
@@ -705,6 +770,15 @@ export default function ActionNeededCard({
     }
   };
 
+  const notifPayload =
+    item.kind === "agent_notification"
+      ? (item.payload as AgentNotificationActionPayload)
+      : null;
+  const isCaptainMilestone = notifPayload?.kind === "captain_milestone";
+  const milestoneMeta = isCaptainMilestone
+    ? parseCaptainMilestoneActionPayload(notifPayload?.actionPayloadJson)
+    : null;
+
   const kindMeta = (() => {
     switch (item.kind) {
       case "pending_permission":
@@ -741,6 +815,16 @@ export default function ActionNeededCard({
         };
       case "agent_notification":
       default:
+        if (isCaptainMilestone) {
+          return {
+            label: "Milestone",
+            icon: CheckCircle2,
+            iconClass: "text-emerald-600 dark:text-emerald-400",
+            badgeClass:
+              "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
+            cardBorder: "border-emerald-500/35",
+          };
+        }
         return {
           label: "Agent Alert",
           icon: BellRing,
@@ -772,13 +856,15 @@ export default function ActionNeededCard({
       }
       return;
     }
-    if (item.sessionId) {
-      onOpenSession(item.sessionId, item.projectId);
+    const targetSession = item.sessionId || milestoneMeta?.captainSessionId;
+    if (targetSession) {
+      onOpenSession(targetSession, item.projectId);
     }
   };
 
   const canJump = Boolean(
     item.sessionId ||
+      milestoneMeta?.captainSessionId ||
       (item.kind === "teamwork_blocked" &&
         ((item.payload as TeamworkBlockedActionPayload).workerSessionId ||
           (item.payload as TeamworkBlockedActionPayload).sessionId)) ||
@@ -800,10 +886,6 @@ export default function ActionNeededCard({
   const reviewPayload =
     item.kind === "task_needs_review"
       ? (item.payload as TaskNeedsReviewActionPayload)
-      : null;
-  const notifPayload =
-    item.kind === "agent_notification"
-      ? (item.payload as AgentNotificationActionPayload)
       : null;
 
   const permissionPreview = permPayload
@@ -828,6 +910,7 @@ export default function ActionNeededCard({
 
   const snoozeSessionId =
     item.sessionId ||
+    milestoneMeta?.captainSessionId ||
     teamworkPayload?.workerSessionId ||
     teamworkPayload?.sessionId ||
     reviewPayload?.sessionId ||
@@ -992,10 +1075,11 @@ export default function ActionNeededCard({
               }}
               className={cn(
                 hoverJumpButton &&
+                  !isCaptainMilestone &&
                   "sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus:opacity-100 transition-opacity",
               )}
             >
-              Jump
+              {isCaptainMilestone ? "Jump to Captain" : "Jump"}
               {!compact && <ArrowUpRight className="h-3 w-3 ml-0.5" />}
             </Button>
           )}
@@ -1476,8 +1560,46 @@ export default function ActionNeededCard({
         </div>
       )}
 
+      {/* Captain Milestone Suggested Quick-Reply Actions */}
+      {isCaptainMilestone &&
+        notifPayload &&
+        milestoneMeta &&
+        milestoneMeta.suggestedActions.length > 0 && (
+          <div
+            data-testid={`milestone-suggested-actions-${item.id}`}
+            onClick={(e) => e.stopPropagation()}
+            className="flex flex-wrap gap-1.5"
+          >
+            {milestoneMeta.suggestedActions.map((action, idx) => {
+              const actionKey = `suggested_action:${idx}`;
+              return (
+                <button
+                  key={`${action.label}:${idx}`}
+                  type="button"
+                  disabled={isBusy}
+                  title={action.prompt}
+                  onClick={() => {
+                    void runAction(actionKey, async () => {
+                      await replyToNotification(
+                        notifPayload.notificationId,
+                        action.prompt,
+                      );
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {busyAction === actionKey && (
+                    <Loader2 className="h-2.5 w-2.5 animate-spin shrink-0" />
+                  )}
+                  <span>{action.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
       {/* Agent Notification Inline Reply */}
-      {notifPayload && item.sessionId && (
+      {notifPayload && (item.sessionId || milestoneMeta?.captainSessionId) && (
         <form
           onClick={(e) => e.stopPropagation()}
           onSubmit={(e) => {
@@ -1495,7 +1617,11 @@ export default function ActionNeededCard({
             data-action-inline-input="true"
             value={inlineInput}
             onChange={(e) => setInlineInput(e.target.value)}
-            placeholder="Quick reply to agent..."
+            placeholder={
+              isCaptainMilestone
+                ? "Reply to Captain..."
+                : "Quick reply to agent..."
+            }
             aria-label={`Reply to ${notifPayload.title}`}
             className="h-7 text-xs flex-1"
           />

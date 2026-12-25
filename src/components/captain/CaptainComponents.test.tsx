@@ -181,8 +181,7 @@ describe("CaptainWorkstreamsDrawer", () => {
     );
 
     expect(screen.getByText("Running")).toBeTruthy();
-    expect(screen.getByText("Needs Approval")).toBeTruthy();
-    expect(screen.getByText("Needs Answer")).toBeTruthy();
+    expect(screen.getAllByText("Needs you")).toHaveLength(2);
     expect(screen.getByText("feat/auth-middleware")).toBeTruthy();
     expect(screen.getByText("helix-web")).toBeTruthy();
 
@@ -199,6 +198,183 @@ describe("CaptainWorkstreamsDrawer", () => {
       }),
     );
     expect(onCancelWorkstream).toHaveBeenCalledWith("ws-1");
+  });
+
+  it("renders all 6 state badges, active header state counts, and Clear completed button when ready/merged exist", () => {
+    const onClearCompleted = vi.fn();
+    const onDismissWorkstream = vi.fn();
+    const allStateWorkstreams: CaptainWorkstreamSummary[] = [
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-running",
+        title: "Running task",
+        state: "running",
+        isRunning: true,
+        dismissedAt: null,
+      },
+      {
+        ...sampleWorkstreams[1],
+        sessionId: "ws-needs",
+        title: "Needs input task",
+        state: "needs_you",
+        isRunning: false,
+        hasPendingPermission: true,
+        dismissedAt: null,
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-ready",
+        title: "Ready PR task",
+        state: "ready",
+        workstreamStatus: "ready",
+        isRunning: false,
+        dismissedAt: null,
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-merged",
+        title: "Merged branch task",
+        state: "merged",
+        workstreamStatus: "merged",
+        isRunning: false,
+        dismissedAt: null,
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-failed",
+        title: "Failed build task",
+        state: "failed",
+        workstreamStatus: "failed",
+        isRunning: false,
+        dismissedAt: null,
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-idle",
+        title: "Idle draft task",
+        state: "idle",
+        isRunning: false,
+        dismissedAt: null,
+      },
+    ];
+
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={allStateWorkstreams}
+        onOpenSession={vi.fn()}
+        onDismissWorkstream={onDismissWorkstream}
+        onClearCompleted={onClearCompleted}
+      />,
+    );
+
+    expect(screen.getByText("Running")).toBeTruthy();
+    expect(screen.getByText("Needs you")).toBeTruthy();
+    expect(screen.getByText("Ready")).toBeTruthy();
+    expect(screen.getByText("Merged")).toBeTruthy();
+    expect(screen.getByText("Failed")).toBeTruthy();
+    expect(screen.getByText("Idle")).toBeTruthy();
+
+    // Header active count & state summary
+    expect(screen.getByTestId("captain-workstreams-active-count").textContent).toBe("6");
+    const headerCounts = screen.getByTestId("captain-workstreams-header-counts").textContent ?? "";
+    expect(headerCounts).toContain("1 needs you");
+    expect(headerCounts).toContain("1 running");
+    expect(headerCounts).toContain("1 ready");
+    expect(headerCounts).toContain("1 failed");
+    expect(headerCounts).toContain("1 merged");
+    expect(headerCounts).toContain("1 idle");
+
+    // Running card has no dismiss button
+    expect(screen.queryByTestId("captain-workstream-dismiss-ws-running")).toBeNull();
+
+    // Ready & Merged have always-visible dismiss button; Failed/Idle/Needs-you have hover-visible dismiss button
+    const readyDismiss = screen.getByTestId("captain-workstream-dismiss-ws-ready");
+    expect(readyDismiss.className).toContain("opacity-100");
+    const mergedDismiss = screen.getByTestId("captain-workstream-dismiss-ws-merged");
+    expect(mergedDismiss.className).toContain("opacity-100");
+    const failedDismiss = screen.getByTestId("captain-workstream-dismiss-ws-failed");
+    expect(failedDismiss.className).toContain("opacity-0");
+    expect(failedDismiss.className).toContain("group-hover:opacity-100");
+
+    fireEvent.click(readyDismiss);
+    expect(onDismissWorkstream).toHaveBeenCalledWith("ws-ready");
+
+    // Clear completed button triggers callback
+    const clearBtn = screen.getByTestId("captain-workstreams-clear-completed");
+    expect(clearBtn.textContent).toBe("Clear completed");
+    fireEvent.click(clearBtn);
+    expect(onClearCompleted).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides Clear completed when no active Ready/Merged workstreams exist and collapses/expands Completed (N) with Restore and Open", () => {
+    const onOpenSession = vi.fn();
+    const onRestoreWorkstream = vi.fn();
+    const mixedWorkstreams: CaptainWorkstreamSummary[] = [
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-active-1",
+        title: "Active runner",
+        state: "running",
+        isRunning: true,
+        dismissedAt: null,
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-done-1",
+        title: "Shipped auth PR",
+        state: "ready",
+        workstreamStatus: "ready",
+        isRunning: false,
+        dismissedAt: "2026-12-25T01:00:00Z",
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-done-2",
+        title: "Merged docs fix",
+        state: "merged",
+        workstreamStatus: "merged",
+        isRunning: false,
+        dismissedAt: "2026-12-25T01:05:00Z",
+      },
+    ];
+
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={mixedWorkstreams}
+        onOpenSession={onOpenSession}
+        onRestoreWorkstream={onRestoreWorkstream}
+        onClearCompleted={vi.fn()}
+      />,
+    );
+
+    // Only 1 active workstream counted in header
+    expect(screen.getByTestId("captain-workstreams-active-count").textContent).toBe("1");
+    expect(screen.getByTestId("captain-workstreams-header-counts").textContent).toContain("1 running");
+    // No active ready/merged -> Clear completed hidden
+    expect(screen.queryByTestId("captain-workstreams-clear-completed")).toBeNull();
+
+    // Completed (2) section starts collapsed
+    const completedToggle = screen.getByTestId("captain-workstreams-completed-toggle");
+    expect(completedToggle.textContent).toContain("Completed (2)");
+    expect(completedToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("captain-workstreams-completed-list")).toBeNull();
+    expect(screen.queryByText("Shipped auth PR")).toBeNull();
+
+    // Expand Completed (2)
+    fireEvent.click(completedToggle);
+    expect(completedToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("captain-workstreams-completed-list")).toBeTruthy();
+    expect(screen.getByText("Shipped auth PR")).toBeTruthy();
+    expect(screen.getByText("Merged docs fix")).toBeTruthy();
+
+    // Restore and Open actions work on dismissed cards
+    fireEvent.click(screen.getByTestId("captain-workstream-restore-ws-done-1"));
+    expect(onRestoreWorkstream).toHaveBeenCalledWith("ws-done-1");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open workstream Shipped auth PR" }),
+    );
+    expect(onOpenSession).toHaveBeenCalledWith("ws-done-1");
   });
 
   it("stops click propagation when opening a workstream so parent pane focus does not override tab switch", () => {

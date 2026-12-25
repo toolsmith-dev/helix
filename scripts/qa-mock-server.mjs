@@ -1,4 +1,5 @@
 import http from "node:http";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -198,6 +199,48 @@ let sessions = [
     created_at: nowIso,
     updated_at: nowIso,
   },
+  {
+    id: "ws-4",
+    project_id: "proj-2",
+    title: "Add telemetry exporter",
+    agent_connection_id: "agent-claude",
+    acp_session_id: "acp-ws-4",
+    session_kind: "chat",
+    parent_session_id: "cap-ws-active",
+    worktree_branch: "feat/otel-export",
+    workstream_status: "merged",
+    workstream_dismissed_at: null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  },
+  {
+    id: "ws-5",
+    project_id: "proj-1",
+    title: "Upgrade SQLite FTS5 index",
+    agent_connection_id: "agent-claude",
+    acp_session_id: "acp-ws-5",
+    session_kind: "chat",
+    parent_session_id: "cap-ws-active",
+    worktree_branch: "chore/fts5-upgrade",
+    workstream_status: "failed",
+    workstream_dismissed_at: null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  },
+  {
+    id: "ws-6",
+    project_id: "proj-1",
+    title: "Update onboarding copy",
+    agent_connection_id: "agent-claude",
+    acp_session_id: "acp-ws-6",
+    session_kind: "chat",
+    parent_session_id: "cap-ws-active",
+    worktree_branch: "docs/onboarding-copy",
+    workstream_status: "ready",
+    workstream_dismissed_at: nowIso,
+    created_at: nowIso,
+    updated_at: nowIso,
+  },
 ];
 
 const messagesBySession = {
@@ -255,23 +298,53 @@ const messagesBySession = {
       created_at: nowIso,
     },
   ],
+  "ws-4": [
+    {
+      id: "w4-m1",
+      session_id: "ws-4",
+      role: "assistant",
+      content: "Merged PR #104 into main after CI passed.",
+      created_at: nowIso,
+    },
+  ],
+  "ws-5": [
+    {
+      id: "w5-m1",
+      session_id: "ws-5",
+      role: "assistant",
+      content: "Build failed: migration checksum mismatch on test fixture.",
+      created_at: nowIso,
+    },
+  ],
+  "ws-6": [
+    {
+      id: "w6-m1",
+      session_id: "ws-6",
+      role: "assistant",
+      content: "Polished 3-step onboarding wizard copy and screenshots.",
+      created_at: nowIso,
+    },
+  ],
 };
 
 const workstreamsByCaptain = {
   "cap-ws-active": [
     {
-      sessionId: "ws-1",
-      title: "Review PR #59",
-      projectId: "proj-1",
-      projectName: "helix-acp",
+      sessionId: "ws-3",
+      title: "Migrate auth middleware",
+      projectId: "proj-2",
+      projectName: "cloud-workers",
       agentConnectionId: "agent-claude",
-      worktreePath: "C:\\dev\\helix-acp\\.worktrees\\pr-59",
-      worktreeBranch: "fix/pr-59-review",
+      worktreePath: "C:\\dev\\cloud-workers\\.worktrees\\auth-v2",
+      worktreeBranch: "refactor/auth-v2",
       isRunning: false,
-      hasPendingPermission: false,
+      hasPendingPermission: true,
       hasPendingQuestion: false,
+      state: "needs_you",
+      workstreamStatus: null,
+      dismissedAt: null,
       lastMessagePreview:
-        "## Verdict: **Ready to Approve** *(pending Frontend CI green)* Commit `b081573` cleans up the [workstream drawer](https://example.com) and passes all checks.",
+        "Waiting for approval to run `cargo test --workspace` before pushing.",
       createdAt: nowIso,
       updatedAt: nowIso,
     },
@@ -286,24 +359,86 @@ const workstreamsByCaptain = {
       isRunning: true,
       hasPendingPermission: false,
       hasPendingQuestion: false,
+      state: "running",
+      workstreamStatus: null,
+      dismissedAt: null,
       lastMessagePreview:
         "### Progress\n- Updated **border tokens** in `SessionView.tsx`\n- Running *Vitest* suite now...",
       createdAt: nowIso,
       updatedAt: nowIso,
     },
     {
-      sessionId: "ws-3",
-      title: "Migrate auth middleware",
+      sessionId: "ws-1",
+      title: "Review PR #59",
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      agentConnectionId: "agent-claude",
+      worktreePath: "C:\\dev\\helix-acp\\.worktrees\\pr-59",
+      worktreeBranch: "fix/pr-59-review",
+      isRunning: false,
+      hasPendingPermission: false,
+      hasPendingQuestion: false,
+      state: "ready",
+      workstreamStatus: "ready",
+      dismissedAt: null,
+      lastMessagePreview:
+        "## Verdict: **Ready to Approve** *(pending Frontend CI green)* Commit `b081573` cleans up the [workstream drawer](https://example.com) and passes all checks.",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      sessionId: "ws-4",
+      title: "Add telemetry exporter",
       projectId: "proj-2",
       projectName: "cloud-workers",
       agentConnectionId: "agent-claude",
-      worktreePath: "C:\\dev\\cloud-workers\\.worktrees\\auth-v2",
-      worktreeBranch: "refactor/auth-v2",
+      worktreePath: "C:\\dev\\cloud-workers\\.worktrees\\otel",
+      worktreeBranch: "feat/otel-export",
       isRunning: false,
-      hasPendingPermission: true,
+      hasPendingPermission: false,
       hasPendingQuestion: false,
+      state: "merged",
+      workstreamStatus: "merged",
+      dismissedAt: null,
+      lastMessagePreview: "Merged PR #104 into main after CI passed.",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      sessionId: "ws-5",
+      title: "Upgrade SQLite FTS5 index",
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      agentConnectionId: "agent-claude",
+      worktreePath: "C:\\dev\\helix-acp\\.worktrees\\fts5",
+      worktreeBranch: "chore/fts5-upgrade",
+      isRunning: false,
+      hasPendingPermission: false,
+      hasPendingQuestion: false,
+      state: "failed",
+      workstreamStatus: "failed",
+      dismissedAt: null,
       lastMessagePreview:
-        "Waiting for approval to run `cargo test --workspace` before pushing.",
+        "Build failed: migration checksum mismatch on test fixture.",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      sessionId: "ws-6",
+      title: "Update onboarding copy",
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      agentConnectionId: "agent-claude",
+      worktreePath: "C:\\dev\\helix-acp\\.worktrees\\onboarding-copy",
+      worktreeBranch: "docs/onboarding-copy",
+      isRunning: false,
+      hasPendingPermission: false,
+      hasPendingQuestion: false,
+      state: "ready",
+      workstreamStatus: "ready",
+      dismissedAt: nowIso,
+      lastMessagePreview:
+        "Polished 3-step onboarding wizard copy and screenshots.",
       createdAt: nowIso,
       updatedAt: nowIso,
     },
@@ -325,6 +460,208 @@ const pendingPermissions = [
     createdAt: nowIso,
   },
 ];
+
+let notifications = [
+  {
+    id: "notif-milestone-1",
+    projectId: "proj-1",
+    sessionId: "cap-ws-active",
+    kind: "captain_milestone",
+    urgency: "action_needed",
+    title: "PR #59 review ready to merge",
+    body: "Review PR #59 passed all unit checks on `fix/pr-59-review`. Want me to merge it or open a follow-up PR for contrast polish?",
+    actionPayloadJson: JSON.stringify({
+      captainSessionId: "cap-ws-active",
+      messageId: "m2",
+      relatedSessionIds: ["ws-1"],
+      workstreamStatus: "ready",
+      needsAttention: true,
+      suggestedActions: [
+        { label: "Merge PR #59", prompt: "Go ahead and merge PR #59 into main." },
+        { label: "Open draft PR", prompt: "Open a draft PR for the contrast polish branch." },
+        { label: "Hold for QA", prompt: "Hold off merging until full QA finishes." },
+      ],
+    }),
+    readAt: null,
+    dismissedAt: null,
+    createdAt: nowIso,
+  },
+  {
+    id: "notif-milestone-2",
+    projectId: "proj-2",
+    sessionId: "cap-ws-active",
+    kind: "captain_milestone",
+    urgency: "info",
+    title: "Telemetry exporter merged into main",
+    body: "PR #104 (`feat/otel-export`) passed CI and was merged cleanly.",
+    actionPayloadJson: JSON.stringify({
+      captainSessionId: "cap-ws-active",
+      messageId: "w4-m1",
+      relatedSessionIds: ["ws-4"],
+      workstreamStatus: "merged",
+      needsAttention: false,
+      suggestedActions: [],
+    }),
+    readAt: null,
+    dismissedAt: null,
+    createdAt: nowIso,
+  },
+];
+
+function buildActionNeededItems() {
+  const items = [];
+  for (const n of notifications) {
+    if (n.dismissedAt || n.urgency !== "action_needed") continue;
+    const proj = projects.find((p) => p.id === n.projectId);
+    const sess = sessions.find((s) => s.id === n.sessionId);
+    items.push({
+      id: `notif:${n.id}`,
+      kind: "agent_notification",
+      projectId: n.projectId,
+      projectName: proj?.name ?? null,
+      projectAccentColor: null,
+      sessionId: n.sessionId,
+      sessionTitle: sess?.title ?? "Workspace Captain",
+      title: n.title,
+      subtitle: n.body,
+      createdAt: n.createdAt,
+      payload: {
+        notificationId: n.id,
+        kind: n.kind,
+        urgency: n.urgency,
+        title: n.title,
+        body: n.body,
+        actionPayloadJson: n.actionPayloadJson,
+        readAt: n.readAt,
+      },
+    });
+  }
+  for (const p of pendingPermissions) {
+    const sess = sessions.find((s) => s.id === p.sessionId);
+    const proj = projects.find((pr) => pr.id === sess?.project_id);
+    items.push({
+      id: `perm:${p.requestId}`,
+      kind: "pending_permission",
+      projectId: proj?.id ?? null,
+      projectName: proj?.name ?? null,
+      projectAccentColor: null,
+      sessionId: p.sessionId,
+      sessionTitle: sess?.title ?? "Workstream",
+      title: p.title,
+      subtitle: "Waiting for approval to execute cargo test --workspace",
+      createdAt: p.createdAt,
+      payload: {
+        requestId: p.requestId,
+        sessionId: p.sessionId,
+        parentSessionId: sess?.parent_session_id ?? null,
+        toolName: p.title,
+        eventPayload: p,
+      },
+    });
+  }
+  return items;
+}
+
+function buildProjectActivityRollup() {
+  const allWorkstreams = Object.values(workstreamsByCaptain).flat();
+  return projects.map((proj) => {
+    const projReady = allWorkstreams
+      .filter((w) => w.projectId === proj.id && !w.dismissedAt && w.state === "ready")
+      .map((w) => ({
+        sessionId: w.sessionId,
+        parentSessionId: "cap-ws-active",
+        title: w.title,
+        worktreeBranch: w.worktreeBranch,
+        worktreePath: w.worktreePath,
+        updatedAt: w.updatedAt,
+      }));
+    const projRunning = allWorkstreams.filter(
+      (w) => w.projectId === proj.id && !w.dismissedAt && w.isRunning,
+    );
+    const projPerms = pendingPermissions.filter((p) => {
+      const s = sessions.find((x) => x.id === p.sessionId);
+      return s?.project_id === proj.id;
+    });
+    const projActionNotifs = notifications.filter(
+      (n) => !n.dismissedAt && n.urgency === "action_needed" && n.projectId === proj.id,
+    );
+    const needsAttentionCount = projPerms.length + projActionNotifs.length;
+    const healthState =
+      needsAttentionCount > 0
+        ? "needs_you"
+        : projRunning.length > 0
+          ? "busy"
+          : "idle";
+    return {
+      projectId: proj.id,
+      lifecycleStatus: proj.lifecycle_status,
+      pinned: proj.pinned,
+      groupName: null,
+      sortOrder: proj.sort_order,
+      accentColor: null,
+      runningSessionsCount: projRunning.length,
+      runningTasksCount: 0,
+      queuedTasksCount: 0,
+      needsReviewTasksCount: 0,
+      pendingPermissionsCount: projPerms.length,
+      pendingQuestionsCount: 0,
+      blockedTeamworkCount: 0,
+      actionNotificationsCount: projActionNotifs.length,
+      needsAttentionCount,
+      readyWorkstreamsCount: projReady.length,
+      readyWorkstreams: projReady,
+      lastActivityAt: nowIso,
+      autoStart: true,
+      maxConcurrency: 2,
+      healthState,
+      activeSessions: projRunning.map((w) => ({
+        sessionId: w.sessionId,
+        title: w.title,
+        startedAtMs: Date.now() - 45000,
+      })),
+      runningTasks: [],
+      needsReviewTasks: [],
+      pendingPermissions: projPerms.map((p) => ({
+        requestId: p.requestId,
+        sessionId: p.sessionId,
+        toolName: p.title,
+        eventPayload: p,
+      })),
+    };
+  });
+}
+
+const wsClients = new Set();
+function broadcastWsEvent(event, payload) {
+  const frameText = JSON.stringify({ event, payload });
+  const dataBuf = Buffer.from(frameText, "utf8");
+  let header;
+  if (dataBuf.length < 126) {
+    header = Buffer.from([0x81, dataBuf.length]);
+  } else if (dataBuf.length < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x81;
+    header[1] = 126;
+    header.writeUInt16BE(dataBuf.length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x81;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(dataBuf.length), 2);
+  }
+  const frame = Buffer.concat([header, dataBuf]);
+  for (const socket of wsClients) {
+    if (!socket.destroyed) {
+      try {
+        socket.write(frame);
+      } catch {
+        wsClients.delete(socket);
+      }
+    } else {
+      wsClients.delete(socket);
+    }
+  }
+}
 
 function handleRpc(cmd, args) {
   switch (cmd) {
@@ -472,24 +809,13 @@ function handleRpc(cmd, args) {
         },
       ];
     case "list_action_needed_items":
-      return [
-        {
-          id: "act-1",
-          kind: "permission",
-          sessionId: "ws-3",
-          sessionTitle: "Migrate auth middleware",
-          projectId: "proj-2",
-          projectName: "cloud-workers",
-          title: "Run cargo test --workspace",
-          summary: "Waiting for approval to execute cargo test --workspace",
-          requestId: "perm-1",
-          createdAt: nowIso,
-        },
-      ];
+      return buildActionNeededItems();
     case "get_project_activity_rollup":
-      return [];
+      return buildProjectActivityRollup();
     case "get_global_task_queue_state":
-      return { paused: false, activeCount: 0, queuedCount: 0 };
+      return { globalPaused: false };
+    case "list_all_queued_tasks":
+      return [];
     case "session_supports_images":
       return true;
     case "get_session_git_branch":
@@ -504,6 +830,59 @@ function handleRpc(cmd, args) {
       return { authenticated: true, needsAuth: false };
     case "list_captain_workstreams":
       return workstreamsByCaptain[args?.sessionId] ?? [];
+    case "dismiss_captain_workstream": {
+      const sid = args?.sessionId;
+      const ts = new Date().toISOString();
+      for (const list of Object.values(workstreamsByCaptain)) {
+        const w = list.find((item) => item.sessionId === sid);
+        if (w) w.dismissedAt = ts;
+      }
+      const sess = sessions.find((s) => s.id === sid) ?? null;
+      if (sess) sess.workstream_dismissed_at = ts;
+      broadcastWsEvent("project:activity_updated", {});
+      return sess;
+    }
+    case "restore_captain_workstream": {
+      const sid = args?.sessionId;
+      for (const list of Object.values(workstreamsByCaptain)) {
+        const w = list.find((item) => item.sessionId === sid);
+        if (w) w.dismissedAt = null;
+      }
+      const sess = sessions.find((s) => s.id === sid) ?? null;
+      if (sess) sess.workstream_dismissed_at = null;
+      broadcastWsEvent("project:activity_updated", {});
+      return sess;
+    }
+    case "clear_completed_captain_workstreams": {
+      const capId = args?.sessionId ?? args?.captainSessionId;
+      const ts = new Date().toISOString();
+      const cleared = [];
+      for (const w of workstreamsByCaptain[capId] ?? []) {
+        if (!w.dismissedAt && (w.state === "ready" || w.state === "merged")) {
+          w.dismissedAt = ts;
+          cleared.push(w.sessionId);
+          const sess = sessions.find((s) => s.id === w.sessionId);
+          if (sess) sess.workstream_dismissed_at = ts;
+        }
+      }
+      broadcastWsEvent("project:activity_updated", {});
+      return cleared;
+    }
+    case "set_captain_workstream_status": {
+      const sid = args?.sessionId;
+      const status = args?.status ?? null;
+      for (const list of Object.values(workstreamsByCaptain)) {
+        const w = list.find((item) => item.sessionId === sid);
+        if (w) {
+          w.workstreamStatus = status;
+          if (status) w.state = status;
+        }
+      }
+      const sess = sessions.find((s) => s.id === sid) ?? null;
+      if (sess) sess.workstream_status = status;
+      broadcastWsEvent("project:activity_updated", {});
+      return sess;
+    }
     case "forget_memory":
       return null;
     case "rollover_captain_session": {
@@ -613,8 +992,60 @@ function handleRpc(cmd, args) {
     case "list_pending_questions":
       return [];
     case "list_inbox_items":
-    case "get_inbox_summary":
-      return [];
+      return buildActionNeededItems();
+    case "get_inbox_summary": {
+      const actionNeeded = buildActionNeededItems();
+      const unreadNotificationsCount = notifications.filter(
+        (n) => !n.dismissedAt && !n.readAt,
+      ).length;
+      return {
+        actionNeededCount: actionNeeded.length,
+        unreadNotificationsCount,
+        totalBadgeCount: actionNeeded.length + unreadNotificationsCount,
+        snoozedSessionsCount: 0,
+        actionNeeded,
+        snoozedSessions: [],
+      };
+    }
+    case "list_notifications":
+      return notifications.filter((n) => !n.dismissedAt);
+    case "dismiss_notification": {
+      const id = args?.id ?? args?.notificationId;
+      const n = notifications.find((x) => x.id === id);
+      if (n) n.dismissedAt = new Date().toISOString();
+      broadcastWsEvent("inbox:updated", {});
+      broadcastWsEvent("project:activity_updated", {});
+      return n ?? null;
+    }
+    case "mark_notification_read": {
+      const id = args?.id ?? args?.notificationId;
+      const n = notifications.find((x) => x.id === id);
+      if (n) n.readAt = new Date().toISOString();
+      broadcastWsEvent("inbox:updated", {});
+      return n ?? null;
+    }
+    case "reply_to_notification": {
+      const id = args?.id ?? args?.notificationId;
+      const reply = args?.reply ?? args?.content ?? "";
+      const n = notifications.find((x) => x.id === id);
+      if (n) {
+        n.dismissedAt = new Date().toISOString();
+        n.readAt = n.readAt ?? new Date().toISOString();
+        if (n.sessionId && reply) {
+          messagesBySession[n.sessionId] = messagesBySession[n.sessionId] ?? [];
+          messagesBySession[n.sessionId].push({
+            id: `msg-${Date.now()}`,
+            session_id: n.sessionId,
+            role: "user",
+            content: reply,
+            created_at: new Date().toISOString(),
+          });
+        }
+      }
+      broadcastWsEvent("inbox:updated", {});
+      broadcastWsEvent("project:activity_updated", {});
+      return n ?? null;
+    }
     case "list_remote_directory":
       return {
         path: args?.path || "C:\\dev",
@@ -640,7 +1071,6 @@ function handleRpc(cmd, args) {
     case "list_git_branches":
     case "list_pull_requests":
     case "list_issues":
-    case "list_notifications":
     case "list_scheduled_tasks":
     case "list_custom_themes":
     case "list_provider_quotas":
@@ -696,6 +1126,25 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (url.pathname === "/api/qa/emit" && req.method === "POST") {
+    let body = "";
+    req.on("data", (chunk) => {
+      body += chunk;
+    });
+    req.on("end", () => {
+      try {
+        const { event, payload } = JSON.parse(body || "{}");
+        if (event) broadcastWsEvent(event, payload);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, clients: wsClients.size }));
+      } catch (e) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: String(e) }));
+      }
+    });
+    return;
+  }
+
   if (url.pathname.startsWith("/api/rpc/")) {
     const cmd = decodeURIComponent(url.pathname.slice("/api/rpc/".length));
     let body = "";
@@ -730,6 +1179,27 @@ const server = http.createServer((req, res) => {
   }
   res.writeHead(200, { "Content-Type": mime });
   res.end(content);
+});
+
+server.on("upgrade", (req, socket) => {
+  const key = req.headers["sec-websocket-key"];
+  if (!key) {
+    socket.destroy();
+    return;
+  }
+  const accept = crypto
+    .createHash("sha1")
+    .update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    .digest("base64");
+  socket.write(
+    "HTTP/1.1 101 Switching Protocols\r\n" +
+      "Upgrade: websocket\r\n" +
+      "Connection: Upgrade\r\n" +
+      `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+  );
+  wsClients.add(socket);
+  socket.on("close", () => wsClients.delete(socket));
+  socket.on("error", () => wsClients.delete(socket));
 });
 
 server.listen(PORT, "127.0.0.1", () => {

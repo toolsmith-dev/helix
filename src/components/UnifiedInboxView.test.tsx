@@ -942,4 +942,93 @@ describe("UnifiedInboxView", () => {
       );
     });
   });
+
+  it("renders Captain Milestone cards in Action Needed and Notifications tabs with Jump to Captain and suggestedActions", async () => {
+    const user = userEvent.setup();
+    const onOpenSession = vi.fn();
+    vi.mocked(api.replyToNotification).mockResolvedValue({} as never);
+
+    const milestoneActionItem: ActionNeededItem = {
+      id: "notif:cap-ms-1",
+      kind: "agent_notification",
+      projectId: "p1",
+      projectName: "Payments",
+      projectAccentColor: null,
+      sessionId: "s-captain-1",
+      sessionTitle: "Workspace Captain",
+      title: "Billing refactor complete",
+      subtitle: null,
+      createdAt: "2026-12-25T12:00:00Z",
+      payload: {
+        notificationId: "cap-ms-1",
+        kind: "captain_milestone",
+        urgency: "action_needed",
+        title: "Billing refactor complete",
+        body: "Workstream passed all tests. Should I open a PR?",
+        actionPayloadJson: JSON.stringify({
+          captainSessionId: "s-captain-1",
+          suggestedActions: [
+            { label: "Open PR", prompt: "Yes, please open a PR." },
+          ],
+        }),
+      },
+    };
+
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      ...sampleSummary,
+      actionNeededCount: 1,
+      totalBadgeCount: 2,
+      unreadNotificationsCount: 1,
+      actionNeeded: [milestoneActionItem],
+    });
+    vi.mocked(api.listNotifications).mockResolvedValue([
+      {
+        id: "cap-ms-info-1",
+        projectId: "p1",
+        sessionId: "s-captain-1",
+        kind: "captain_milestone",
+        urgency: "info",
+        title: "Docs updated",
+        body: "README updated with new config options.",
+        actionPayloadJson: JSON.stringify({ captainSessionId: "s-captain-1" }),
+        readAt: null,
+        dismissedAt: null,
+        createdAt: "2026-12-25T11:30:00Z",
+      },
+    ]);
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={onOpenSession}
+      />,
+    );
+
+    const card = await screen.findByTestId("action-needed-card-notif:cap-ms-1");
+    expect(within(card).getByText("Milestone")).toBeInTheDocument();
+    expect(within(card).queryByText("Agent Alert")).not.toBeInTheDocument();
+
+    // Quick-reply action button works
+    await user.click(within(card).getByRole("button", { name: "Open PR" }));
+    expect(api.replyToNotification).toHaveBeenCalledWith(
+      "cap-ms-1",
+      "Yes, please open a PR.",
+    );
+
+    // Jump to Captain opens the Captain session
+    await user.click(
+      within(card).getByRole("button", { name: /Jump to Captain/i }),
+    );
+    expect(onOpenSession).toHaveBeenCalledWith("s-captain-1", "p1");
+
+    // Notifications tab also styles captain_milestone with Milestone badge and Jump to Captain
+    await user.click(screen.getByRole("tab", { name: /Notifications/i }));
+    const notifRow = await screen.findByTestId(
+      "inbox-notification-cap-ms-info-1",
+    );
+    expect(within(notifRow).getByText("Milestone")).toBeInTheDocument();
+    expect(
+      within(notifRow).getByRole("button", { name: /Jump to Captain/i }),
+    ).toBeInTheDocument();
+  });
 });

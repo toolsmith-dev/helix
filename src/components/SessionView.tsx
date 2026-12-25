@@ -415,7 +415,10 @@ import {
   listMessagesForSession,
   listAgentConnections,
   listAgentAcpSessions,
+  clearCompletedCaptainWorkstreams,
+  dismissCaptainWorkstream,
   listCaptainWorkstreams,
+  restoreCaptainWorkstream,
   importAcpSession,
   listMcpServers,
   listProjectNodeMappings,
@@ -919,9 +922,16 @@ export default function SessionView({
   const [captainLiveTraces, setCaptainLiveTraces] = useState<
     CaptainInternalTraceEvent[]
   >([]);
-  const runningCaptainWorkstreamCount = useMemo(
-    () => captainWorkstreams.filter((w) => w.isRunning).length,
+  const activeCaptainWorkstreams = useMemo(
+    () => captainWorkstreams.filter((w) => !w.dismissedAt),
     [captainWorkstreams],
+  );
+  const runningCaptainWorkstreamCount = useMemo(
+    () =>
+      activeCaptainWorkstreams.filter(
+        (w) => w.state === "running" || (!w.state && w.isRunning),
+      ).length,
+    [activeCaptainWorkstreams],
   );
   useEffect(() => {
     return subscribeSessionDraftUpdate((targetSessionId, nextText) => {
@@ -980,6 +990,62 @@ export default function SessionView({
     },
     [refreshCaptainWorkstreams],
   );
+  const handleDismissCaptainWorkstream = useCallback(
+    async (childSessionId: string) => {
+      const nowIso = new Date().toISOString();
+      setCaptainWorkstreams((prev) =>
+        prev.map((w) =>
+          w.sessionId === childSessionId ? { ...w, dismissedAt: nowIso } : w,
+        ),
+      );
+      try {
+        await dismissCaptainWorkstream(childSessionId);
+      } catch {
+        // refresh will reconcile
+      } finally {
+        void refreshCaptainWorkstreams();
+      }
+    },
+    [refreshCaptainWorkstreams],
+  );
+  const handleRestoreCaptainWorkstream = useCallback(
+    async (childSessionId: string) => {
+      setCaptainWorkstreams((prev) =>
+        prev.map((w) =>
+          w.sessionId === childSessionId ? { ...w, dismissedAt: null } : w,
+        ),
+      );
+      try {
+        await restoreCaptainWorkstream(childSessionId);
+      } catch {
+        // refresh will reconcile
+      } finally {
+        void refreshCaptainWorkstreams();
+      }
+    },
+    [refreshCaptainWorkstreams],
+  );
+  const handleClearCompletedCaptainWorkstreams = useCallback(async () => {
+    const nowIso = new Date().toISOString();
+    setCaptainWorkstreams((prev) =>
+      prev.map((w) => {
+        if (w.dismissedAt) return w;
+        const st =
+          w.state ??
+          (w.workstreamStatus?.trim().toLowerCase() as string | undefined);
+        return st === "ready" || st === "merged"
+          ? { ...w, dismissedAt: nowIso }
+          : w;
+      }),
+    );
+    try {
+      await clearCompletedCaptainWorkstreams(session.id);
+    } catch {
+      // refresh will reconcile
+    } finally {
+      void refreshCaptainWorkstreams();
+    }
+  }, [session.id, refreshCaptainWorkstreams]);
 
   const [captainMemoryGroups, setCaptainMemoryGroups] = useState<
     CaptainMemorySavedGroup[]
@@ -7235,7 +7301,7 @@ export default function SessionView({
                 <GitFork className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden sm:inline">Workstreams</span>
                 <span className="tabular-nums text-[11px] px-1 rounded bg-background/70">
-                  {captainWorkstreams.length}
+                  {activeCaptainWorkstreams.length}
                 </span>
                 {runningCaptainWorkstreamCount > 0 && (
                   <span
@@ -7737,6 +7803,13 @@ export default function SessionView({
           loading={captainWorkstreamsLoading}
           onOpenSession={(wsId) => onOpenSession?.(wsId)}
           onCancelWorkstream={(wsId) => void handleCancelCaptainWorkstream(wsId)}
+          onDismissWorkstream={(wsId) =>
+            void handleDismissCaptainWorkstream(wsId)
+          }
+          onRestoreWorkstream={(wsId) =>
+            void handleRestoreCaptainWorkstream(wsId)
+          }
+          onClearCompleted={() => void handleClearCompletedCaptainWorkstreams()}
           onRefresh={() => void refreshCaptainWorkstreams()}
           onClose={() => setShowCaptainWorkstreams(false)}
         />
@@ -9747,7 +9820,7 @@ export default function SessionView({
             {!isSimpleMode && (
               <CaptainStatusBar
                 liveState={captainLiveState}
-                workstreamCount={captainWorkstreams.length}
+                workstreamCount={activeCaptainWorkstreams.length}
                 runningWorkstreamCount={runningCaptainWorkstreamCount}
                 pendingAttentionCount={
                   pendingPermissions.length + pendingQuestions.length

@@ -2481,6 +2481,50 @@ pub async fn list_captain_workstreams(
     crate::captain::list_captain_workstreams(db, acp_manager, &session_id).await
 }
 
+pub async fn dismiss_captain_workstream(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: String,
+) -> Result<Session, String> {
+    crate::captain::dismiss_captain_workstream(db, acp_manager, sink, &session_id).await
+}
+
+pub async fn restore_captain_workstream(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: String,
+) -> Result<Session, String> {
+    crate::captain::restore_captain_workstream(db, acp_manager, sink, &session_id).await
+}
+
+pub async fn clear_completed_captain_workstreams(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: String,
+) -> Result<Vec<String>, String> {
+    crate::captain::clear_completed_captain_workstreams(db, acp_manager, sink, &session_id).await
+}
+
+pub async fn set_captain_workstream_status(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: String,
+    status: Option<String>,
+) -> Result<Session, String> {
+    crate::captain::set_captain_workstream_status(
+        db,
+        acp_manager,
+        sink,
+        &session_id,
+        status.as_deref(),
+    )
+    .await
+}
+
 pub async fn delete_message(
     db: &Db,
     acp_manager: &AcpSessionManager,
@@ -7051,6 +7095,16 @@ async fn send_prompt_with_captain_policy(
     let is_captain = crate::captain::is_captain_session(db, &session_id).await;
     let captain_kind_opt = if is_captain { Some(turn_kind) } else { None };
 
+    if is_captain && turn_kind == crate::captain::CaptainTurnKind::UserInitiated {
+        let _ = crate::notifications::dismiss_open_captain_milestone_notifications(
+            db,
+            Some(acp_manager.as_ref()),
+            sink.as_ref(),
+            &session_id,
+        )
+        .await;
+    }
+
     let outcome = send_prompt_inner(
         sink.clone(),
         db,
@@ -7196,6 +7250,9 @@ async fn send_prompt_inner(
     let _prompt_guard = prompt_lock.lock().await;
 
     let session = fetch_session(db, &session_id).await?;
+    if session.workstream_dismissed_at.is_some() {
+        let _ = crate::captain::clear_workstream_dismissed_if_needed(db, &session_id).await;
+    }
     if allow_remote_routing
         && session
             .worker_node_id

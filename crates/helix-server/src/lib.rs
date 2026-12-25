@@ -2290,11 +2290,20 @@ async fn dispatch_command_core(
                 db,
                 acp,
                 session_id.clone(),
-                role,
+                role.clone(),
                 content,
                 attachments,
             )
             .await?;
+            if role == "user" && helix_core::captain::is_captain_session(db, &session_id).await {
+                let _ = helix_core::notifications::dismiss_open_captain_milestone_notifications(
+                    db,
+                    Some(acp.as_ref()),
+                    Some(&state.event_sink),
+                    &session_id,
+                )
+                .await;
+            }
             if had_pending_question {
                 let project_id = service::get_session(db, session_id.clone())
                     .await
@@ -2426,6 +2435,50 @@ async fn dispatch_command_core(
         "list_captain_workstreams" => {
             let res =
                 service::list_captain_workstreams(db, acp, str_arg(args, "sessionId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "dismiss_captain_workstream" => {
+            let res = service::dismiss_captain_workstream(
+                db,
+                acp,
+                Some(&state.event_sink),
+                str_arg(args, "sessionId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "restore_captain_workstream" => {
+            let res = service::restore_captain_workstream(
+                db,
+                acp,
+                Some(&state.event_sink),
+                str_arg(args, "sessionId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "clear_completed_captain_workstreams" => {
+            let captain_id = opt_str_arg(args, "sessionId")
+                .or_else(|| opt_str_arg(args, "captainSessionId"))
+                .ok_or_else(|| "Missing required argument 'sessionId'".to_string())?;
+            let res = service::clear_completed_captain_workstreams(
+                db,
+                acp,
+                Some(&state.event_sink),
+                captain_id,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "set_captain_workstream_status" => {
+            let res = service::set_captain_workstream_status(
+                db,
+                acp,
+                Some(&state.event_sink),
+                str_arg(args, "sessionId")?,
+                opt_str_arg(args, "status"),
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "rollover_captain_session" => {

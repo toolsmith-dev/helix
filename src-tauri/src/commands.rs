@@ -469,9 +469,25 @@ pub async fn create_message(
     } else {
         false
     };
-    let msg =
-        service::create_message_with_store(&db, &acp, session_id.clone(), role, content, attachments)
-            .await?;
+    let msg = service::create_message_with_store(
+        &db,
+        &acp,
+        session_id.clone(),
+        role.clone(),
+        content,
+        attachments,
+    )
+    .await?;
+    if role == "user" && helix_core::captain::is_captain_session(&db, &session_id).await {
+        let sink = sink_for(&app);
+        let _ = helix_core::notifications::dismiss_open_captain_milestone_notifications(
+            &db,
+            Some(&acp),
+            Some(&sink),
+            &session_id,
+        )
+        .await;
+    }
     if had_pending_question {
         let project_id = service::get_session(&db, session_id.clone())
             .await
@@ -636,6 +652,51 @@ pub async fn list_captain_workstreams(
     session_id: String,
 ) -> Result<Vec<helix_core::captain::CaptainWorkstreamSummary>, String> {
     service::list_captain_workstreams(&db, &acp_manager, session_id).await
+}
+
+#[tauri::command]
+pub async fn dismiss_captain_workstream(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<Session, String> {
+    let sink = sink_for(&app);
+    service::dismiss_captain_workstream(&db, &acp_manager, Some(&sink), session_id).await
+}
+
+#[tauri::command]
+pub async fn restore_captain_workstream(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<Session, String> {
+    let sink = sink_for(&app);
+    service::restore_captain_workstream(&db, &acp_manager, Some(&sink), session_id).await
+}
+
+#[tauri::command]
+pub async fn clear_completed_captain_workstreams(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<Vec<String>, String> {
+    let sink = sink_for(&app);
+    service::clear_completed_captain_workstreams(&db, &acp_manager, Some(&sink), session_id).await
+}
+
+#[tauri::command]
+pub async fn set_captain_workstream_status(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    status: Option<String>,
+) -> Result<Session, String> {
+    let sink = sink_for(&app);
+    service::set_captain_workstream_status(&db, &acp_manager, Some(&sink), session_id, status).await
 }
 
 #[tauri::command]

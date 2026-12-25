@@ -15,6 +15,7 @@ use crate::models::Session;
 use crate::service::AcpSessionManager;
 
 pub const NOTIFICATION_KIND_NOTIFY_USER: &str = "notify_user";
+pub const NOTIFICATION_KIND_CAPTAIN_MILESTONE: &str = "captain_milestone";
 pub const NOTIFICATION_KIND_COMPLETION: &str = "completion";
 pub const NOTIFICATION_KIND_ERROR: &str = "error";
 pub const NOTIFICATION_KIND_WEBHOOK_FAILURE: &str = "webhook_failure";
@@ -418,6 +419,85 @@ pub async fn dismiss_notification(
         crate::activity::emit_project_activity_updated(db, acp, sink, pid).await;
     }
     Ok(notif)
+}
+
+/// Dismisses all open `captain_milestone` `action_needed` notifications for a given
+/// Captain session (for example, when the user replies in that Captain thread).
+pub async fn dismiss_open_captain_milestone_notifications(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+    sink: Option<&Arc<dyn EventSink>>,
+    captain_session_id: &str,
+) -> Result<Vec<Notification>, String> {
+    let open_ids: Vec<String> = query_scalar(
+        "SELECT id FROM notifications
+         WHERE session_id = ?
+           AND kind = ?
+           AND urgency = ?
+           AND dismissed_at IS NULL",
+    )
+    .bind(captain_session_id)
+    .bind(NOTIFICATION_KIND_CAPTAIN_MILESTONE)
+    .bind(NOTIFICATION_URGENCY_ACTION_NEEDED)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if open_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let now = Utc::now();
+    query(
+        "UPDATE notifications
+         SET dismissed_at = COALESCE(dismissed_at, ?),
+             read_at = COALESCE(read_at, ?)
+         WHERE session_id = ?
+           AND kind = ?
+           AND urgency = ?
+           AND dismissed_at IS NULL",
+    )
+    .bind(now)
+    .bind(now)
+    .bind(captain_session_id)
+    .bind(NOTIFICATION_KIND_CAPTAIN_MILESTONE)
+    .bind(NOTIFICATION_URGENCY_ACTION_NEEDED)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut updated = Vec::with_capacity(open_ids.len());
+    let mut affected_projects = std::collections::HashSet::new();
+    for id in open_ids {
+        if let Ok(notif) = get_notification(db, &id).await {
+            if let Some(ref pid) = notif.project_id {
+                affected_projects.insert(pid.clone());
+            }
+            if let Some(s) = sink {
+                if let Ok(payload) = serde_json::to_value(&notif) {
+                    s.emit(EVENT_NOTIFICATION_UPDATED, payload);
+                }
+            }
+            updated.push(notif);
+        }
+    }
+
+    if !updated.is_empty() {
+        let primary_project = updated.first().and_then(|n| n.project_id.as_deref());
+        emit_inbox_updated(
+            sink,
+            "captain_milestone_resolved",
+            primary_project,
+            Some(captain_session_id),
+        );
+        if let Some(acp) = acp_manager {
+            for pid in affected_projects {
+                crate::activity::emit_project_activity_updated(db, acp, sink, &pid).await;
+            }
+        }
+    }
+
+    Ok(updated)
 }
 
 pub async fn dismiss_all_notifications(

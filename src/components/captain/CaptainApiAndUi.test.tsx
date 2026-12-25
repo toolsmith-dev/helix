@@ -17,10 +17,14 @@ vi.mock("../../backend", () => ({
 }));
 
 import {
+  clearCompletedCaptainWorkstreams,
   createSession,
+  dismissCaptainWorkstream,
   getCaptainLiveState,
   listCaptainWorkstreams,
   listMessagesForSession,
+  restoreCaptainWorkstream,
+  setCaptainWorkstreamStatus,
 } from "../../api";
 
 describe("Captain Mode API camelCase contracts", () => {
@@ -67,6 +71,30 @@ describe("Captain Mode API camelCase contracts", () => {
     await listCaptainWorkstreams("cap-1");
     expect(invokeMock).toHaveBeenCalledWith("list_captain_workstreams", {
       sessionId: "cap-1",
+    });
+
+    await dismissCaptainWorkstream("ws-1");
+    expect(invokeMock).toHaveBeenCalledWith("dismiss_captain_workstream", {
+      sessionId: "ws-1",
+    });
+
+    await restoreCaptainWorkstream("ws-1");
+    expect(invokeMock).toHaveBeenCalledWith("restore_captain_workstream", {
+      sessionId: "ws-1",
+    });
+
+    await clearCompletedCaptainWorkstreams("cap-1");
+    expect(invokeMock).toHaveBeenCalledWith(
+      "clear_completed_captain_workstreams",
+      {
+        sessionId: "cap-1",
+      },
+    );
+
+    await setCaptainWorkstreamStatus("ws-1", "merged");
+    expect(invokeMock).toHaveBeenCalledWith("set_captain_workstream_status", {
+      sessionId: "ws-1",
+      status: "merged",
     });
   });
 });

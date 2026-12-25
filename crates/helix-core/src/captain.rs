@@ -117,6 +117,24 @@ pub struct CaptainChildEventPayload {
     pub timestamp: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptainWorkstreamState {
+    NeedsYou,
+    Running,
+    Failed,
+    Merged,
+    Ready,
+    Idle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptainSuggestedAction {
+    pub label: String,
+    pub prompt: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptainWorkstreamSummary {
@@ -130,6 +148,9 @@ pub struct CaptainWorkstreamSummary {
     pub is_running: bool,
     pub has_pending_permission: bool,
     pub has_pending_question: bool,
+    pub state: CaptainWorkstreamState,
+    pub workstream_status: Option<String>,
+    pub dismissed_at: Option<String>,
     pub last_message_preview: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -1082,9 +1103,19 @@ pub async fn count_active_captain_children(
         .map(|g| g.keys().cloned().collect::<std::collections::HashSet<_>>())
         .unwrap_or_default();
 
+    let active_teamwork_sessions: HashSet<String> = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT session_id FROM teamwork_runs
+         WHERE status IN ('planning', 'running', 'synthesizing')",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .collect();
+
     child_ids
         .into_iter()
-        .filter(|id| active_turns.contains(id))
+        .filter(|id| active_turns.contains(id) || active_teamwork_sessions.contains(id))
         .count()
 }
 
@@ -1108,7 +1139,8 @@ pub fn build_captain_system_prompt(session: &Session, project_opt: Option<&Proje
 You are the **Helix Captain** — an autonomous engineering coordinator managing a clean, single-thread conversation with the user while delegating implementation work to parallel child sessions (workstreams).\n\n\
 ### 1. HARD RULE — TOOL-ONLY USER COMMUNICATION\n\
 - The user **CANNOT** see your raw assistant text, thinking, or tool call logs. Your raw output is hidden in an internal trace log.\n\
-- To speak to the user, you **MUST** call `captain_post_message(content, kind?, title?, relatedSessionIds?)`.\n\
+- To speak to the user, you **MUST** call `captain_post_message(content, kind?, title?, relatedSessionIds?, needsAttention?, suggestedActions?, workstreamStatus?)`.\n\
+- When reporting a completed deliverable, PR/merge handoff, or blocker, use `kind: \"milestone\"` with `relatedSessionIds`, `workstreamStatus` (`\"ready\"`, `\"merged\"`, or `\"failed\"`), `needsAttention: true` (when user review/decision/merge is needed) or `needsAttention: false` (for FYI-only milestones), and concise `suggestedActions` (`[{{ label, prompt }}]`) for one-click follow-ups.\n\
 - To ask the user a question or request a decision, you **MUST** call `captain_ask_user(question, header?, options?, multiSelect?, relatedSessionId?)`.\n\
 - When the user sends you a direct message, ALWAYS respond via `captain_post_message` or `captain_ask_user` (for example, acknowledging a plan you just kicked off, answering a question, or asking for clarification).\n\
 - Never repeat the same update twice in one turn.\n\n\
@@ -1390,19 +1422,11 @@ pub async fn enrich_child_permission_payload(
     Some(meta)
 }
 
-pub async fn list_captain_workstreams(
+pub(crate) async fn derive_workstreams_for_sessions(
     db: &Db,
     acp_manager: &AcpSessionManager,
-    captain_session_id: &str,
+    children: Vec<Session>,
 ) -> Result<Vec<CaptainWorkstreamSummary>, String> {
-    let children: Vec<Session> = sqlx::query_as(
-        "SELECT * FROM sessions WHERE parent_session_id = ? ORDER BY updated_at DESC",
-    )
-    .bind(captain_session_id)
-    .fetch_all(db)
-    .await
-    .map_err(|e| e.to_string())?;
-
     if children.is_empty() {
         return Ok(Vec::new());
     }
@@ -1431,6 +1455,106 @@ pub async fn list_captain_workstreams(
     .into_iter()
     .collect();
 
+    // Teamwork runs & worker sessions for state derivation
+    let tw_runs: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT id, session_id, status
+         FROM teamwork_runs
+         ORDER BY created_at DESC, rowid DESC",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    let mut latest_tw_run_by_session: HashMap<String, (String, String)> = HashMap::new();
+    let mut active_tw_run_ids_by_session: HashMap<String, Vec<String>> = HashMap::new();
+    let mut active_tw_run_ids: HashSet<String> = HashSet::new();
+
+    for (run_id, sess_id, status) in tw_runs {
+        latest_tw_run_by_session
+            .entry(sess_id.clone())
+            .or_insert_with(|| (run_id.clone(), status.clone()));
+        if matches!(status.as_str(), "planning" | "running" | "synthesizing") {
+            active_tw_run_ids.insert(run_id.clone());
+            active_tw_run_ids_by_session
+                .entry(sess_id)
+                .or_default()
+                .push(run_id);
+        }
+    }
+
+    let tw_tasks: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT run_id, status, worker_session_id FROM teamwork_tasks",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    let mut active_worker_sessions_by_run: HashMap<String, Vec<String>> = HashMap::new();
+    let mut blocked_tw_runs: HashSet<String> = HashSet::new();
+    let mut failed_task_tw_runs: HashSet<String> = HashSet::new();
+
+    for (run_id, task_status, worker_sid_opt) in tw_tasks {
+        if task_status == "blocked" {
+            blocked_tw_runs.insert(run_id.clone());
+        } else if task_status == "failed" {
+            failed_task_tw_runs.insert(run_id.clone());
+        }
+        if active_tw_run_ids.contains(&run_id) {
+            if let Some(wsid) = worker_sid_opt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                active_worker_sessions_by_run
+                    .entry(run_id)
+                    .or_default()
+                    .push(wsid.to_string());
+            }
+        }
+    }
+
+    // Collect session IDs referenced by Captain milestone messages
+    let parent_ids: HashSet<String> = children
+        .iter()
+        .filter_map(|c| {
+            c.parent_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        })
+        .collect();
+    let mut milestone_referenced_ids: HashSet<String> = HashSet::new();
+    for pid in parent_ids {
+        let meta_rows: Vec<String> = sqlx::query_scalar(
+            "SELECT metadata_json FROM messages
+             WHERE session_id = ? AND visibility = 'visible' AND metadata_json IS NOT NULL",
+        )
+        .bind(&pid)
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
+        for raw_meta in meta_rows {
+            let Ok(parsed) = serde_json::from_str::<Value>(&raw_meta) else {
+                continue;
+            };
+            let is_milestone = parsed
+                .get("captainMessageKind")
+                .and_then(Value::as_str)
+                .is_some_and(|k| k.eq_ignore_ascii_case("milestone"));
+            if !is_milestone {
+                continue;
+            }
+            if let Some(arr) = parsed.get("relatedSessionIds").and_then(Value::as_array) {
+                for item in arr {
+                    if let Some(sid) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        milestone_referenced_ids.insert(sid.to_string());
+                    }
+                }
+            }
+        }
+    }
+
     let mut out = Vec::with_capacity(children.len());
     for child in children {
         let project_name = child
@@ -1439,10 +1563,71 @@ pub async fn list_captain_workstreams(
             .and_then(|pid| project_names.get(pid))
             .cloned();
         let last_message_preview = fetch_latest_visible_assistant_preview(db, &child.id).await;
+
+        let active_runs = active_tw_run_ids_by_session.get(&child.id);
+        let has_active_teamwork = active_runs.is_some_and(|v| !v.is_empty());
+
+        let mut has_pending_permission = pending_perm_sessions.contains(&child.id);
+        let mut has_pending_question = pending_q_sessions.contains(&child.id);
+        if let Some(run_ids) = active_runs {
+            for rid in run_ids {
+                if let Some(workers) = active_worker_sessions_by_run.get(rid) {
+                    for wsid in workers {
+                        if pending_perm_sessions.contains(wsid) {
+                            has_pending_permission = true;
+                        }
+                        if pending_q_sessions.contains(wsid) {
+                            has_pending_question = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        let is_running = active_ids.contains(&child.id) || has_active_teamwork;
+
+        let latest_tw = latest_tw_run_by_session.get(&child.id);
+        let latest_tw_failed_or_blocked = latest_tw.is_some_and(|(rid, status)| {
+            status == "failed"
+                || (!matches!(status.as_str(), "completed" | "cancelled")
+                    && (blocked_tw_runs.contains(rid)
+                        || (status == "paused" && failed_task_tw_runs.contains(rid))))
+        });
+        let latest_tw_completed = latest_tw.is_some_and(|(_, status)| status == "completed");
+
+        let explicit_status = child
+            .workstream_status
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+
+        let state = if has_pending_permission || has_pending_question {
+            CaptainWorkstreamState::NeedsYou
+        } else if is_running {
+            CaptainWorkstreamState::Running
+        } else if explicit_status.as_deref() == Some(crate::models::WORKSTREAM_STATUS_FAILED)
+            || latest_tw_failed_or_blocked
+        {
+            CaptainWorkstreamState::Failed
+        } else if explicit_status.as_deref() == Some(crate::models::WORKSTREAM_STATUS_MERGED) {
+            CaptainWorkstreamState::Merged
+        } else if explicit_status.as_deref() == Some(crate::models::WORKSTREAM_STATUS_READY)
+            || latest_tw_completed
+            || milestone_referenced_ids.contains(&child.id)
+            || last_message_preview.is_some()
+        {
+            CaptainWorkstreamState::Ready
+        } else {
+            CaptainWorkstreamState::Idle
+        };
+
         out.push(CaptainWorkstreamSummary {
-            is_running: active_ids.contains(&child.id),
-            has_pending_permission: pending_perm_sessions.contains(&child.id),
-            has_pending_question: pending_q_sessions.contains(&child.id),
+            is_running,
+            has_pending_permission,
+            has_pending_question,
+            state,
+            workstream_status: child.workstream_status,
+            dismissed_at: child.workstream_dismissed_at.map(|dt| dt.to_rfc3339()),
             session_id: child.id,
             title: child.title,
             project_id: child.project_id,
@@ -1457,6 +1642,152 @@ pub async fn list_captain_workstreams(
     }
 
     Ok(out)
+}
+
+pub async fn list_captain_workstreams(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    captain_session_id: &str,
+) -> Result<Vec<CaptainWorkstreamSummary>, String> {
+    let children: Vec<Session> = sqlx::query_as(
+        "SELECT * FROM sessions WHERE parent_session_id = ? ORDER BY updated_at DESC",
+    )
+    .bind(captain_session_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    derive_workstreams_for_sessions(db, acp_manager, children).await
+}
+
+pub async fn dismiss_captain_workstream(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+) -> Result<Session, String> {
+    let now = Utc::now();
+    let res = sqlx::query(
+        "UPDATE sessions SET workstream_dismissed_at = COALESCE(workstream_dismissed_at, ?) WHERE id = ?",
+    )
+    .bind(now)
+    .bind(session_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if res.rows_affected() == 0 {
+        return Err(format!("Session '{}' not found", session_id));
+    }
+
+    let session = crate::service::get_session(db, session_id.to_string()).await?;
+    if let Some(ref pid) = session.project_id {
+        crate::activity::emit_project_activity_updated(db, acp_manager, sink, pid).await;
+    }
+    Ok(session)
+}
+
+pub async fn restore_captain_workstream(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+) -> Result<Session, String> {
+    let res = sqlx::query("UPDATE sessions SET workstream_dismissed_at = NULL WHERE id = ?")
+        .bind(session_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if res.rows_affected() == 0 {
+        return Err(format!("Session '{}' not found", session_id));
+    }
+
+    let session = crate::service::get_session(db, session_id.to_string()).await?;
+    if let Some(ref pid) = session.project_id {
+        crate::activity::emit_project_activity_updated(db, acp_manager, sink, pid).await;
+    }
+    Ok(session)
+}
+
+pub async fn clear_completed_captain_workstreams(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    captain_session_id: &str,
+) -> Result<Vec<String>, String> {
+    let workstreams = list_captain_workstreams(db, acp_manager, captain_session_id).await?;
+    let now = Utc::now();
+    let mut dismissed_ids = Vec::new();
+    let mut affected_projects = HashSet::new();
+
+    for ws in workstreams {
+        if ws.dismissed_at.is_none()
+            && matches!(
+                ws.state,
+                CaptainWorkstreamState::Ready | CaptainWorkstreamState::Merged
+            )
+        {
+            sqlx::query(
+                "UPDATE sessions SET workstream_dismissed_at = ? WHERE id = ? AND workstream_dismissed_at IS NULL",
+            )
+            .bind(now)
+            .bind(&ws.session_id)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+            if let Some(pid) = ws.project_id {
+                affected_projects.insert(pid);
+            }
+            dismissed_ids.push(ws.session_id);
+        }
+    }
+
+    for pid in affected_projects {
+        crate::activity::emit_project_activity_updated(db, acp_manager, sink, &pid).await;
+    }
+
+    Ok(dismissed_ids)
+}
+
+pub async fn set_captain_workstream_status(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+    status: Option<&str>,
+) -> Result<Session, String> {
+    let normalized = crate::models::normalize_workstream_status(status)?;
+    let res = sqlx::query("UPDATE sessions SET workstream_status = ? WHERE id = ?")
+        .bind(&normalized)
+        .bind(session_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if res.rows_affected() == 0 {
+        return Err(format!("Session '{}' not found", session_id));
+    }
+
+    let session = crate::service::get_session(db, session_id.to_string()).await?;
+    if let Some(ref pid) = session.project_id {
+        crate::activity::emit_project_activity_updated(db, acp_manager, sink, pid).await;
+    }
+    Ok(session)
+}
+
+pub async fn clear_workstream_dismissed_if_needed(
+    db: &Db,
+    session_id: &str,
+) -> Result<bool, String> {
+    let res = sqlx::query(
+        "UPDATE sessions SET workstream_dismissed_at = NULL WHERE id = ? AND workstream_dismissed_at IS NOT NULL",
+    )
+    .bind(session_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(res.rows_affected() > 0)
 }
 
 /// A structured option from a `captain_ask_user` question card.
@@ -1573,6 +1904,45 @@ pub fn format_captain_message_for_connector(msg: &Message) -> Option<String> {
     format_captain_message_for_connector_with_options(msg).map(|m| m.markdown)
 }
 
+pub fn milestone_looks_like_needs_attention(
+    title: Option<&str>,
+    content: &str,
+    has_suggested_actions: bool,
+) -> bool {
+    if has_suggested_actions {
+        return true;
+    }
+    let mut combined = String::new();
+    if let Some(t) = title {
+        combined.push_str(t);
+        combined.push('\n');
+    }
+    combined.push_str(content);
+    let lower = combined.to_ascii_lowercase();
+    if lower.contains('?') {
+        return true;
+    }
+    const HANDOFF_CUES: &[&str] = &[
+        "ready to merge",
+        "ready for merge",
+        "merge into",
+        "open a pr",
+        "open pr",
+        "create a pr",
+        "pull request",
+        "ready for review",
+        "please review",
+        "your approval",
+        "let me know if",
+        "would you like",
+        "want me to",
+        "how would you like",
+        "shall i",
+        "should i",
+    ];
+    HANDOFF_CUES.iter().any(|cue| lower.contains(cue))
+}
+
 pub async fn handle_captain_post_message(
     db: &Db,
     acp_manager: &AcpSessionManager,
@@ -1604,6 +1974,49 @@ pub async fn handle_captain_post_message(
                 .collect()
         })
         .unwrap_or_default();
+    let explicit_needs_attention = args.get("needsAttention").and_then(Value::as_bool);
+    let suggested_actions: Vec<CaptainSuggestedAction> = args
+        .get("suggestedActions")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    let label = obj
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())?
+                        .to_string();
+                    let prompt = obj
+                        .get("prompt")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())?
+                        .to_string();
+                    Some(CaptainSuggestedAction { label, prompt })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let workstream_status = crate::models::normalize_workstream_status(
+        args.get("workstreamStatus").and_then(Value::as_str),
+    )
+    .map_err(AppControlError::invalid_params)?;
+
+    let is_milestone = kind.eq_ignore_ascii_case("milestone");
+    let effective_needs_attention = if is_milestone {
+        match explicit_needs_attention {
+            Some(v) => v,
+            None => milestone_looks_like_needs_attention(
+                title,
+                content,
+                !suggested_actions.is_empty(),
+            ),
+        }
+    } else {
+        explicit_needs_attention.unwrap_or(false)
+    };
 
     let turn_kind = acp_manager
         .captain_manager
@@ -1617,6 +2030,15 @@ pub async fn handle_captain_post_message(
     }
     if !related_session_ids.is_empty() {
         meta.insert("relatedSessionIds".to_string(), json!(related_session_ids));
+    }
+    if is_milestone || explicit_needs_attention.is_some() {
+        meta.insert("needsAttention".to_string(), json!(effective_needs_attention));
+    }
+    if !suggested_actions.is_empty() {
+        meta.insert("suggestedActions".to_string(), json!(suggested_actions));
+    }
+    if let Some(ref ws_status) = workstream_status {
+        meta.insert("workstreamStatus".to_string(), json!(ws_status));
     }
     if let Some(tk) = turn_kind {
         meta.insert("turnKind".to_string(), json!(tk));
@@ -1636,14 +2058,136 @@ pub async fn handle_captain_post_message(
     .await
     .map_err(AppControlError::internal)?;
 
+    // Persist workstream_status onto related workstreams when provided
+    let mut affected_projects: HashSet<String> = HashSet::new();
+    if let Some(ref ws_status) = workstream_status {
+        for rid in &related_session_ids {
+            let res = sqlx::query("UPDATE sessions SET workstream_status = ? WHERE id = ?")
+                .bind(ws_status)
+                .bind(rid)
+                .execute(db)
+                .await;
+            if let Ok(r) = res {
+                if r.rows_affected() > 0 {
+                    if let Ok(Some(Some(pid))) = sqlx::query_scalar::<_, Option<String>>(
+                        "SELECT project_id FROM sessions WHERE id = ?",
+                    )
+                    .bind(rid)
+                    .fetch_optional(db)
+                    .await
+                    {
+                        affected_projects.insert(pid);
+                    }
+                }
+            }
+        }
+    }
+
+    // Route milestone messages to the Unified Inbox as Notifications
+    let mut notification_id: Option<String> = None;
+    if is_milestone {
+        let mut resolved_project_id: Option<String> =
+            sqlx::query_scalar::<_, Option<String>>("SELECT project_id FROM sessions WHERE id = ?")
+                .bind(session_id)
+                .fetch_optional(db)
+                .await
+                .ok()
+                .flatten()
+                .flatten()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+
+        if resolved_project_id.is_none() {
+            for rid in &related_session_ids {
+                if let Ok(Some(Some(pid))) = sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT project_id FROM sessions WHERE id = ?",
+                )
+                .bind(rid)
+                .fetch_optional(db)
+                .await
+                {
+                    let trimmed = pid.trim();
+                    if !trimmed.is_empty() {
+                        resolved_project_id = Some(trimmed.to_string());
+                        break;
+                    }
+                }
+            }
+        }
+
+        let notif_title = title
+            .map(|t| t.to_string())
+            .or_else(|| {
+                content
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .map(|l| truncate_preview(l, 120))
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Captain Milestone".to_string());
+        let notif_body = truncate_preview(content, 500);
+        let urgency = if effective_needs_attention {
+            crate::notifications::NOTIFICATION_URGENCY_ACTION_NEEDED
+        } else {
+            crate::notifications::NOTIFICATION_URGENCY_INFO
+        };
+
+        let mut action_payload = Map::new();
+        action_payload.insert("captainSessionId".to_string(), json!(session_id));
+        action_payload.insert("messageId".to_string(), json!(msg.id));
+        if !related_session_ids.is_empty() {
+            action_payload.insert("relatedSessionIds".to_string(), json!(related_session_ids));
+        }
+        if !suggested_actions.is_empty() {
+            action_payload.insert("suggestedActions".to_string(), json!(suggested_actions));
+        }
+        if let Some(ref ws_status) = workstream_status {
+            action_payload.insert("workstreamStatus".to_string(), json!(ws_status));
+        }
+        action_payload.insert("needsAttention".to_string(), json!(effective_needs_attention));
+        let action_payload_json = serde_json::to_string(&Value::Object(action_payload)).ok();
+
+        if let Ok(notif) = crate::notifications::create_notification(
+            db,
+            sink,
+            crate::notifications::CreateNotificationInput {
+                project_id: resolved_project_id.clone(),
+                session_id: Some(session_id.to_string()),
+                kind: Some(crate::notifications::NOTIFICATION_KIND_CAPTAIN_MILESTONE.to_string()),
+                urgency: Some(urgency.to_string()),
+                title: notif_title,
+                body: Some(notif_body),
+                action_payload_json,
+            },
+        )
+        .await
+        {
+            if let Some(ref pid) = notif.project_id {
+                affected_projects.insert(pid.clone());
+            }
+            notification_id = Some(notif.id);
+        }
+    }
+
+    for pid in affected_projects {
+        crate::activity::emit_project_activity_updated(db, acp_manager, sink, &pid).await;
+    }
+
     acp_manager.captain_manager.mark_comms_tool_called(session_id);
     emit_captain_message(sink, session_id, msg.clone());
 
-    Ok(json!({
+    let mut response = json!({
         "messageId": msg.id,
         "kind": kind,
         "createdAt": msg.created_at,
-    }))
+    });
+    if let Some(nid) = notification_id {
+        if let Some(obj) = response.as_object_mut() {
+            obj.insert("notificationId".to_string(), json!(nid));
+        }
+    }
+    Ok(response)
 }
 
 pub async fn handle_captain_ask_user(

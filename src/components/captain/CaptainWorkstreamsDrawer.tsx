@@ -1,17 +1,28 @@
+import { Fragment, useState } from "react";
 import {
+  AlertCircle,
+  Archive,
   ArrowUpRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  CircleDot,
   FolderGit2,
   GitBranch,
   GitFork,
+  GitMerge,
   HelpCircle,
   Loader2,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   Square,
   X,
 } from "lucide-react";
-import type { CaptainWorkstreamSummary } from "../../types";
+import type {
+  CaptainWorkstreamState,
+  CaptainWorkstreamSummary,
+} from "../../types";
 import { cn } from "../../lib/utils";
 import { stripMarkdown } from "../../utils/stripMarkdown";
 
@@ -20,45 +31,93 @@ interface CaptainWorkstreamsDrawerProps {
   loading?: boolean;
   onOpenSession: (sessionId: string) => void;
   onCancelWorkstream?: (sessionId: string) => void;
+  onDismissWorkstream?: (sessionId: string) => void;
+  onRestoreWorkstream?: (sessionId: string) => void;
+  onClearCompleted?: () => void;
   onRefresh?: () => void;
   onClose?: () => void;
 }
 
+export function resolveWorkstreamState(
+  ws: CaptainWorkstreamSummary,
+): CaptainWorkstreamState {
+  if (ws.state) {
+    return ws.state;
+  }
+  if (ws.hasPendingPermission || ws.hasPendingQuestion) {
+    return "needs_you";
+  }
+  if (ws.isRunning) {
+    return "running";
+  }
+  const explicit = ws.workstreamStatus?.trim().toLowerCase();
+  if (explicit === "failed") return "failed";
+  if (explicit === "merged") return "merged";
+  if (explicit === "ready") return "ready";
+  return "idle";
+}
+
 function getWorkstreamStatusMeta(ws: CaptainWorkstreamSummary): {
+  state: CaptainWorkstreamState;
   label: string;
   className: string;
   Icon: typeof Loader2;
   spin?: boolean;
 } {
-  if (ws.hasPendingPermission) {
-    return {
-      label: "Needs Approval",
-      className:
-        "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
-      Icon: ShieldAlert,
-    };
+  const state = resolveWorkstreamState(ws);
+  switch (state) {
+    case "running":
+      return {
+        state,
+        label: "Running",
+        className:
+          "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30",
+        Icon: Loader2,
+        spin: true,
+      };
+    case "needs_you":
+      return {
+        state,
+        label: "Needs you",
+        className:
+          "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
+        Icon: ws.hasPendingQuestion && !ws.hasPendingPermission
+          ? HelpCircle
+          : ShieldAlert,
+      };
+    case "ready":
+      return {
+        state,
+        label: "Ready",
+        className:
+          "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+        Icon: CheckCircle2,
+      };
+    case "merged":
+      return {
+        state,
+        label: "Merged",
+        className:
+          "bg-emerald-500/10 text-emerald-700/80 dark:text-emerald-400/80 border-emerald-500/20",
+        Icon: GitMerge,
+      };
+    case "failed":
+      return {
+        state,
+        label: "Failed",
+        className:
+          "bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30",
+        Icon: AlertCircle,
+      };
+    case "idle":
+    default:
+      return {
+        state: "idle",
+        label: "Idle",
+        className: "bg-muted text-muted-foreground border-border/70",
+        Icon: CircleDot,
+      };
   }
-  if (ws.hasPendingQuestion) {
-    return {
-      label: "Needs Answer",
-      className:
-        "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30",
-      Icon: HelpCircle,
-    };
-  }
-  if (ws.isRunning) {
-    return {
-      label: "Running",
-      className: "bg-primary/15 text-primary border-primary/30",
-      Icon: Loader2,
-      spin: true,
-    };
-  }
-  return {
-    label: "Idle",
-    className: "bg-muted text-muted-foreground border-border/70",
-    Icon: CheckCircle2,
-  };
 }
 
 export default function CaptainWorkstreamsDrawer({
@@ -66,13 +125,224 @@ export default function CaptainWorkstreamsDrawer({
   loading = false,
   onOpenSession,
   onCancelWorkstream,
+  onDismissWorkstream,
+  onRestoreWorkstream,
+  onClearCompleted,
   onRefresh,
   onClose,
 }: CaptainWorkstreamsDrawerProps) {
-  const runningCount = workstreams.filter((w) => w.isRunning).length;
-  const attentionCount = workstreams.filter(
-    (w) => w.hasPendingPermission || w.hasPendingQuestion,
-  ).length;
+  const [showCompleted, setShowCompleted] = useState(false);
+
+  const activeWorkstreams = workstreams.filter((w) => !w.dismissedAt);
+  const dismissedWorkstreams = workstreams.filter((w) =>
+    Boolean(w.dismissedAt),
+  );
+
+  const stateCounts: Record<CaptainWorkstreamState, number> = {
+    needs_you: 0,
+    running: 0,
+    ready: 0,
+    failed: 0,
+    merged: 0,
+    idle: 0,
+  };
+  for (const ws of activeWorkstreams) {
+    stateCounts[resolveWorkstreamState(ws)] += 1;
+  }
+
+  const clearableCompletedCount = stateCounts.ready + stateCounts.merged;
+
+  const headerStateSegments: Array<{
+    key: CaptainWorkstreamState;
+    text: string;
+    className: string;
+  }> = [];
+  if (stateCounts.needs_you > 0) {
+    headerStateSegments.push({
+      key: "needs_you",
+      text: `${stateCounts.needs_you} needs you`,
+      className: "text-amber-700 dark:text-amber-300 font-medium",
+    });
+  }
+  if (stateCounts.running > 0) {
+    headerStateSegments.push({
+      key: "running",
+      text: `${stateCounts.running} running`,
+      className: "text-cyan-700 dark:text-cyan-300 font-medium",
+    });
+  }
+  if (stateCounts.ready > 0) {
+    headerStateSegments.push({
+      key: "ready",
+      text: `${stateCounts.ready} ready`,
+      className: "text-emerald-700 dark:text-emerald-300 font-medium",
+    });
+  }
+  if (stateCounts.failed > 0) {
+    headerStateSegments.push({
+      key: "failed",
+      text: `${stateCounts.failed} failed`,
+      className: "text-red-700 dark:text-red-300 font-medium",
+    });
+  }
+  if (stateCounts.merged > 0) {
+    headerStateSegments.push({
+      key: "merged",
+      text: `${stateCounts.merged} merged`,
+      className: "text-emerald-700/80 dark:text-emerald-400/80 font-medium",
+    });
+  }
+  if (stateCounts.idle > 0) {
+    headerStateSegments.push({
+      key: "idle",
+      text: `${stateCounts.idle} idle`,
+      className: "text-muted-foreground",
+    });
+  }
+
+  const renderCard = (ws: CaptainWorkstreamSummary, isDismissed: boolean) => {
+    const status = getWorkstreamStatusMeta(ws);
+    const StatusIcon = status.Icon;
+    const isRunning = status.state === "running" || ws.isRunning;
+    const alwaysShowDismiss =
+      status.state === "ready" || status.state === "merged";
+    const previewText = ws.lastMessagePreview
+      ? stripMarkdown(ws.lastMessagePreview)
+      : "";
+
+    return (
+      <div
+        key={ws.sessionId}
+        data-testid={`captain-workstream-${ws.sessionId}`}
+        data-workstream-state={status.state}
+        data-dismissed={isDismissed ? "true" : undefined}
+        className={cn(
+          "group rounded-lg border border-border/80 bg-background/80 p-2.5 space-y-1.5 hover:border-primary/40 transition-colors",
+          isDismissed && "opacity-75 hover:opacity-100 bg-background/50",
+        )}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenSession(ws.sessionId);
+              }}
+              className="text-xs font-semibold text-foreground hover:text-primary text-left truncate block w-full cursor-pointer"
+              title={ws.title}
+            >
+              {ws.title}
+            </button>
+            <div className="flex flex-wrap items-center gap-1.5 mt-1">
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-medium",
+                  status.className,
+                )}
+              >
+                <StatusIcon
+                  className={cn(
+                    "h-2.5 w-2.5 shrink-0",
+                    status.spin && "animate-spin",
+                  )}
+                />
+                {status.label}
+              </span>
+              {ws.projectName && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-muted/70 text-[10px] text-muted-foreground max-w-[130px] truncate">
+                  <FolderGit2 className="h-2.5 w-2.5 shrink-0" />
+                  <span className="truncate">{ws.projectName}</span>
+                </span>
+              )}
+              {ws.worktreeBranch && (
+                <span
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-muted/70 font-mono text-[10px] text-muted-foreground max-w-[150px] truncate"
+                  title={ws.worktreeBranch}
+                >
+                  <GitBranch className="h-2.5 w-2.5 shrink-0" />
+                  <span className="truncate">{ws.worktreeBranch}</span>
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {!isDismissed && isRunning && onCancelWorkstream && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCancelWorkstream(ws.sessionId);
+                }}
+                aria-label={`Cancel workstream ${ws.title}`}
+                title="Stop workstream"
+                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md border border-destructive/30 bg-destructive/10 hover:bg-destructive/20 text-destructive text-[11px] font-medium transition-colors cursor-pointer"
+              >
+                <Square className="h-2.5 w-2.5 fill-current" />
+                <span>Stop</span>
+              </button>
+            )}
+            {!isDismissed && !isRunning && onDismissWorkstream && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDismissWorkstream(ws.sessionId);
+                }}
+                aria-label={`Dismiss workstream ${ws.title}`}
+                title="Dismiss workstream"
+                data-testid={`captain-workstream-dismiss-${ws.sessionId}`}
+                className={cn(
+                  "p-1 rounded-md border border-transparent hover:border-border/80 hover:bg-accent text-muted-foreground hover:text-foreground transition-all cursor-pointer",
+                  alwaysShowDismiss
+                    ? "opacity-100"
+                    : "opacity-0 group-hover:opacity-100 focus:opacity-100 focus-visible:opacity-100",
+                )}
+              >
+                <Archive className="h-3 w-3" />
+              </button>
+            )}
+            {isDismissed && onRestoreWorkstream && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRestoreWorkstream(ws.sessionId);
+                }}
+                aria-label={`Restore workstream ${ws.title}`}
+                title="Restore to active workstreams"
+                data-testid={`captain-workstream-restore-${ws.sessionId}`}
+                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md border border-border/80 bg-muted/40 hover:bg-accent text-muted-foreground hover:text-foreground text-[11px] font-medium transition-colors cursor-pointer"
+              >
+                <RotateCcw className="h-2.5 w-2.5" />
+                <span>Restore</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenSession(ws.sessionId);
+              }}
+              aria-label={`Open workstream ${ws.title}`}
+              title="Open workstream session"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border/80 bg-muted/50 hover:bg-accent text-foreground text-[11px] font-medium transition-colors cursor-pointer"
+            >
+              <span>Open</span>
+              <ArrowUpRight className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+
+        {previewText ? (
+          <p className="text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
+            {previewText}
+          </p>
+        ) : null}
+      </div>
+    );
+  };
 
   return (
     <section
@@ -81,27 +351,48 @@ export default function CaptainWorkstreamsDrawer({
       className="border-b border-border bg-card/70 backdrop-blur-sm"
     >
       <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-border/60">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-wrap">
           <GitFork className="h-3.5 w-3.5 text-primary shrink-0" />
           <h3 className="text-xs font-semibold text-foreground">
             Active Workstreams
           </h3>
-          <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground tabular-nums">
-            {workstreams.length}
+          <span
+            data-testid="captain-workstreams-active-count"
+            className="text-[11px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground tabular-nums"
+          >
+            {activeWorkstreams.length}
           </span>
-          {runningCount > 0 && (
-            <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-primary/15 text-primary font-medium tabular-nums">
-              {runningCount} running
-            </span>
-          )}
-          {attentionCount > 0 && (
-            <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium tabular-nums">
-              {attentionCount} waiting
+          {headerStateSegments.length > 0 && (
+            <span
+              data-testid="captain-workstreams-header-counts"
+              className="inline-flex items-center gap-1.5 text-[11px] tabular-nums"
+            >
+              {headerStateSegments.map((seg, idx) => (
+                <Fragment key={seg.key}>
+                  {idx > 0 && (
+                    <span className="text-muted-foreground/60" aria-hidden="true">
+                      ·
+                    </span>
+                  )}
+                  <span className={seg.className}>{seg.text}</span>
+                </Fragment>
+              ))}
             </span>
           )}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {clearableCompletedCount > 0 && onClearCompleted && (
+            <button
+              type="button"
+              onClick={onClearCompleted}
+              disabled={loading}
+              data-testid="captain-workstreams-clear-completed"
+              className="px-2 py-1 rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-50"
+            >
+              Clear completed
+            </button>
+          )}
           {onRefresh && (
             <button
               type="button"
@@ -130,111 +421,43 @@ export default function CaptainWorkstreamsDrawer({
         </div>
       </div>
 
-      <div className="max-h-64 overflow-y-auto px-4 py-2.5">
-        {workstreams.length === 0 ? (
+      <div className="max-h-72 overflow-y-auto px-4 py-2.5 space-y-2.5">
+        {activeWorkstreams.length === 0 ? (
           <p className="text-xs text-muted-foreground py-2">
-            No active workstreams yet. Ask Captain to tackle a task and it will
-            delegate here.
+            {dismissedWorkstreams.length > 0
+              ? "No active workstreams. Completed workstreams are archived below."
+              : "No active workstreams yet. Ask Captain to tackle a task and it will delegate here."}
           </p>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {workstreams.map((ws) => {
-              const status = getWorkstreamStatusMeta(ws);
-              const StatusIcon = status.Icon;
-              return (
-                <div
-                  key={ws.sessionId}
-                  data-testid={`captain-workstream-${ws.sessionId}`}
-                  className="rounded-lg border border-border/80 bg-background/80 p-2.5 space-y-1.5 hover:border-primary/40 transition-colors"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenSession(ws.sessionId);
-                        }}
-                        className="text-xs font-semibold text-foreground hover:text-primary text-left truncate block w-full cursor-pointer"
-                        title={ws.title}
-                      >
-                        {ws.title}
-                      </button>
-                      <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                        <span
-                          className={cn(
-                            "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-medium",
-                            status.className,
-                          )}
-                        >
-                          <StatusIcon
-                            className={cn(
-                              "h-2.5 w-2.5 shrink-0",
-                              status.spin && "animate-spin",
-                            )}
-                          />
-                          {status.label}
-                        </span>
-                        {ws.projectName && (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-muted/70 text-[10px] text-muted-foreground max-w-[130px] truncate">
-                            <FolderGit2 className="h-2.5 w-2.5 shrink-0" />
-                            <span className="truncate">{ws.projectName}</span>
-                          </span>
-                        )}
-                        {ws.worktreeBranch && (
-                          <span
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-muted/70 font-mono text-[10px] text-muted-foreground max-w-[150px] truncate"
-                            title={ws.worktreeBranch}
-                          >
-                            <GitBranch className="h-2.5 w-2.5 shrink-0" />
-                            <span className="truncate">{ws.worktreeBranch}</span>
-                          </span>
-                        )}
-                      </div>
-                    </div>
+            {activeWorkstreams.map((ws) => renderCard(ws, false))}
+          </div>
+        )}
 
-                    <div className="flex items-center gap-1 shrink-0">
-                      {ws.isRunning && onCancelWorkstream && (
-                        <button
-                          type="button"
-                          onClick={() => onCancelWorkstream(ws.sessionId)}
-                          aria-label={`Cancel workstream ${ws.title}`}
-                          title="Stop workstream"
-                          className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md border border-destructive/30 bg-destructive/10 hover:bg-destructive/20 text-destructive text-[11px] font-medium transition-colors cursor-pointer"
-                        >
-                          <Square className="h-2.5 w-2.5 fill-current" />
-                          <span>Stop</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenSession(ws.sessionId);
-                        }}
-                        aria-label={`Open workstream ${ws.title}`}
-                        title="Open workstream session"
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border/80 bg-muted/50 hover:bg-accent text-foreground text-[11px] font-medium transition-colors cursor-pointer"
-                      >
-                        <span>Open</span>
-                        <ArrowUpRight className="h-3 w-3" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {(() => {
-                    const previewText = ws.lastMessagePreview
-                      ? stripMarkdown(ws.lastMessagePreview)
-                      : "";
-                    return previewText ? (
-                      <p className="text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
-                        {previewText}
-                      </p>
-                    ) : null;
-                  })()}
-                </div>
-              );
-            })}
+        {dismissedWorkstreams.length > 0 && (
+          <div className="pt-1 border-t border-border/60">
+            <button
+              type="button"
+              onClick={() => setShowCompleted((v) => !v)}
+              aria-expanded={showCompleted}
+              data-testid="captain-workstreams-completed-toggle"
+              className="inline-flex items-center gap-1.5 py-1 text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+            >
+              {showCompleted ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>Completed ({dismissedWorkstreams.length})</span>
+            </button>
+            {showCompleted && (
+              <div
+                data-testid="captain-workstreams-completed-list"
+                className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2"
+              >
+                {dismissedWorkstreams.map((ws) => renderCard(ws, true))}
+              </div>
+            )}
           </div>
         )}
       </div>

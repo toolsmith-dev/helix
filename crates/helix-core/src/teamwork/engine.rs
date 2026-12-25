@@ -1006,6 +1006,9 @@ pub async fn start_teamwork_run(
         return Err("Goal prompt cannot be empty".to_string());
     }
     let session = service::get_session(&db, input.session_id.clone()).await?;
+    if session.workstream_dismissed_at.is_some() {
+        let _ = crate::captain::clear_workstream_dismissed_if_needed(&db, &input.session_id).await;
+    }
     let mut cfg = resolve_run_config(&db, &input).await?;
     let mut container_fallback_note: Option<String> = None;
 

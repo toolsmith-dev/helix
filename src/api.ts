@@ -32,6 +32,9 @@ import type {
   BulkAgentSpec,
   CaptainLiveState,
   CaptainRolloverResult,
+  CaptainWorkstream,
+  CaptainWorkstreamState,
+  CaptainWorkstreamStatus,
   CaptainWorkstreamSummary,
   ChatMacro,
   ContextTransferMode,
@@ -115,6 +118,7 @@ import type {
   PrViewState,
   Project,
   ProjectActivitySummary,
+  ReadyWorkstreamBrief,
   ProjectDevinConfig,
   ProjectGitBranches,
   ProjectLifecycleStatus,
@@ -476,6 +480,15 @@ export const listMessagesForSession = (
   );
 
 // Captain Mode
+export type {
+  CaptainWorkstream,
+  CaptainWorkstreamState,
+  CaptainWorkstreamStatus,
+  CaptainWorkstreamSummary,
+  ProjectActivitySummary,
+  ReadyWorkstreamBrief,
+};
+
 export const getCaptainLiveState = (
   sessionId: string,
 ): Promise<CaptainLiveState> =>
@@ -485,6 +498,27 @@ export const listCaptainWorkstreams = (
   sessionId: string,
 ): Promise<CaptainWorkstreamSummary[]> =>
   invoke("list_captain_workstreams", { sessionId });
+
+export const dismissCaptainWorkstream = (
+  sessionId: string,
+): Promise<Session> =>
+  invoke("dismiss_captain_workstream", { sessionId });
+
+export const restoreCaptainWorkstream = (
+  sessionId: string,
+): Promise<Session> =>
+  invoke("restore_captain_workstream", { sessionId });
+
+export const clearCompletedCaptainWorkstreams = (
+  sessionId: string,
+): Promise<string[]> =>
+  invoke("clear_completed_captain_workstreams", { sessionId });
+
+export const setCaptainWorkstreamStatus = (
+  sessionId: string,
+  status: CaptainWorkstreamStatus | null,
+): Promise<Session> =>
+  invoke("set_captain_workstream_status", { sessionId, status });
 
 export const rolloverCaptainSession = (
   fromSessionId: string,

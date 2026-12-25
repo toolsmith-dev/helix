@@ -1159,6 +1159,34 @@ pub fn captain_tool_definitions() -> Value {
                         "type": "array",
                         "items": { "type": "string" },
                         "description": "Optional child workstream session IDs referenced by this update."
+                    },
+                    "needsAttention": {
+                        "type": "boolean",
+                        "description": "For kind='milestone': set true when user action, review, or a merge/PR decision is needed (routes to Inbox Action Needed); set false for FYI milestones."
+                    },
+                    "suggestedActions": {
+                        "type": "array",
+                        "maxItems": 6,
+                        "description": "Optional quick-action reply buttons displayed on milestone cards and Inbox notifications.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "label": {
+                                    "type": "string",
+                                    "description": "Short button label (max 80 chars)."
+                                },
+                                "prompt": {
+                                    "type": "string",
+                                    "description": "Prompt text sent back to Captain when clicked (max 2000 chars)."
+                                }
+                            },
+                            "required": ["label", "prompt"]
+                        }
+                    },
+                    "workstreamStatus": {
+                        "type": "string",
+                        "enum": ["ready", "merged", "failed"],
+                        "description": "Optional lifecycle status to persist onto the child workstreams listed in relatedSessionIds."
                     }
                 },
                 "required": ["content"]
@@ -2857,7 +2885,18 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             Ok(Value::Object(obj.clone()))
         }
         "captain_post_message" => {
-            reject_unknown_keys(obj, &["content", "kind", "title", "relatedSessionIds"])?;
+            reject_unknown_keys(
+                obj,
+                &[
+                    "content",
+                    "kind",
+                    "title",
+                    "relatedSessionIds",
+                    "needsAttention",
+                    "suggestedActions",
+                    "workstreamStatus",
+                ],
+            )?;
             let content = opt_non_empty_str(obj, "content")?
                 .ok_or_else(|| AppControlError::invalid_params("Missing required 'content'."))?;
             if content.chars().count() > 32_000 {
@@ -2890,6 +2929,58 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                         }
                     }
                 }
+            }
+            if let Some(na_val) = obj.get("needsAttention") {
+                if !na_val.is_null() && !na_val.is_boolean() {
+                    return Err(AppControlError::invalid_params(
+                        "'needsAttention' must be a boolean.",
+                    ));
+                }
+            }
+            if let Some(actions_val) = obj.get("suggestedActions") {
+                if !actions_val.is_null() {
+                    let arr = actions_val.as_array().ok_or_else(|| {
+                        AppControlError::invalid_params(
+                            "'suggestedActions' must be an array of { label, prompt } objects.",
+                        )
+                    })?;
+                    if arr.len() > 6 {
+                        return Err(AppControlError::invalid_params(
+                            "'suggestedActions' supports at most 6 items.",
+                        ));
+                    }
+                    for item in arr {
+                        let item_obj = item.as_object().ok_or_else(|| {
+                            AppControlError::invalid_params(
+                                "'suggestedActions' items must be objects with 'label' and 'prompt'.",
+                            )
+                        })?;
+                        reject_unknown_keys(item_obj, &["label", "prompt"])?;
+                        let label = opt_non_empty_str(item_obj, "label")?.ok_or_else(|| {
+                            AppControlError::invalid_params(
+                                "'suggestedActions' item missing required 'label'.",
+                            )
+                        })?;
+                        if label.chars().count() > 80 {
+                            return Err(AppControlError::invalid_params(
+                                "'suggestedActions[].label' exceeds maximum length of 80 characters.",
+                            ));
+                        }
+                        let prompt = opt_non_empty_str(item_obj, "prompt")?.ok_or_else(|| {
+                            AppControlError::invalid_params(
+                                "'suggestedActions' item missing required 'prompt'.",
+                            )
+                        })?;
+                        if prompt.chars().count() > 2_000 {
+                            return Err(AppControlError::invalid_params(
+                                "'suggestedActions[].prompt' exceeds maximum length of 2000 characters.",
+                            ));
+                        }
+                    }
+                }
+            }
+            if let Some(status) = opt_non_empty_str(obj, "workstreamStatus")? {
+                validate_enum(&status, "workstreamStatus", &["ready", "merged", "failed"])?;
             }
             Ok(Value::Object(obj.clone()))
         }

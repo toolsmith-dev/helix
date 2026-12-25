@@ -42,6 +42,9 @@ vi.mock("../../backend", async (importOriginal) => {
 const listMessagesMock = vi.fn();
 const getCaptainLiveStateMock = vi.fn();
 const listCaptainWorkstreamsMock = vi.fn();
+const dismissCaptainWorkstreamMock = vi.fn();
+const restoreCaptainWorkstreamMock = vi.fn();
+const clearCompletedCaptainWorkstreamsMock = vi.fn();
 const respondPermissionMock = vi.fn();
 const forgetMemoryMock = vi.fn();
 const getSessionStatsMock = vi.fn();
@@ -59,6 +62,12 @@ vi.mock("../../api", async (importOriginal) => {
     getCaptainLiveState: (...args: unknown[]) => getCaptainLiveStateMock(...args),
     listCaptainWorkstreams: (...args: unknown[]) =>
       listCaptainWorkstreamsMock(...args),
+    dismissCaptainWorkstream: (...args: unknown[]) =>
+      dismissCaptainWorkstreamMock(...args),
+    restoreCaptainWorkstream: (...args: unknown[]) =>
+      restoreCaptainWorkstreamMock(...args),
+    clearCompletedCaptainWorkstreams: (...args: unknown[]) =>
+      clearCompletedCaptainWorkstreamsMock(...args),
     respondPermission: (...args: unknown[]) => respondPermissionMock(...args),
     forgetMemory: (...args: unknown[]) => forgetMemoryMock(...args),
     getSessionLiveState: vi.fn().mockResolvedValue({
@@ -790,6 +799,135 @@ describe("SessionView Captain Mode integration", () => {
     // Click pins the second quote badge preview
     fireEvent.click(badges[1]);
     expect(screen.getByText("Workstream beta deployed staging", { selector: "[data-testid='sent-quote-popover-body']" })).toBeInTheDocument();
+  });
+
+  it("counts active (non-dismissed) workstreams only in the Workstreams toggle and wires dismiss, restore, and clear completed", async () => {
+    const initialWorkstreams: CaptainWorkstreamSummary[] = [
+      {
+        sessionId: "ws-running",
+        title: "API refactor",
+        projectId: "proj-1",
+        projectName: "Helix",
+        agentConnectionId: null,
+        worktreePath: "/tmp/wt-api",
+        worktreeBranch: "feat/api",
+        isRunning: true,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "running",
+        workstreamStatus: null,
+        dismissedAt: null,
+        lastMessagePreview: "Running tests...",
+        createdAt: "2026-12-25T00:00:01Z",
+        updatedAt: "2026-12-25T00:00:02Z",
+      },
+      {
+        sessionId: "ws-ready",
+        title: "UI polish",
+        projectId: "proj-1",
+        projectName: "Helix",
+        agentConnectionId: null,
+        worktreePath: "/tmp/wt-ui",
+        worktreeBranch: "feat/ui",
+        isRunning: false,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "ready",
+        workstreamStatus: "ready",
+        dismissedAt: null,
+        lastMessagePreview: "PR ready for review",
+        createdAt: "2026-12-25T00:00:01Z",
+        updatedAt: "2026-12-25T00:00:03Z",
+      },
+      {
+        sessionId: "ws-archived",
+        title: "Old migration",
+        projectId: "proj-1",
+        projectName: "Helix",
+        agentConnectionId: null,
+        worktreePath: null,
+        worktreeBranch: "chore/old",
+        isRunning: false,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "merged",
+        workstreamStatus: "merged",
+        dismissedAt: "2026-12-25T00:10:00Z",
+        lastMessagePreview: "Merged to main",
+        createdAt: "2026-12-25T00:00:00Z",
+        updatedAt: "2026-12-25T00:10:00Z",
+      },
+    ];
+
+    let currentList = initialWorkstreams.map((w) => ({ ...w }));
+    listCaptainWorkstreamsMock.mockImplementation(async () =>
+      currentList.map((w) => ({ ...w })),
+    );
+    dismissCaptainWorkstreamMock.mockImplementation(async (sid: string) => {
+      currentList = currentList.map((w) =>
+        w.sessionId === sid
+          ? { ...w, dismissedAt: "2026-12-25T01:00:00Z" }
+          : w,
+      );
+      return {};
+    });
+    restoreCaptainWorkstreamMock.mockImplementation(async (sid: string) => {
+      currentList = currentList.map((w) =>
+        w.sessionId === sid ? { ...w, dismissedAt: null } : w,
+      );
+      return {};
+    });
+    clearCompletedCaptainWorkstreamsMock.mockImplementation(async () => {
+      currentList = currentList.map((w) =>
+        !w.dismissedAt && (w.state === "ready" || w.state === "merged")
+          ? { ...w, dismissedAt: "2026-12-25T01:05:00Z" }
+          : w,
+      );
+      return ["ws-ready"];
+    });
+
+    render(
+      <SessionView
+        session={captainSession}
+        settings={DEFAULT_SETTINGS}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    // Top-right toggle counts 2 active workstreams (excluding ws-archived)
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-workstreams-toggle").textContent).toContain("2");
+    });
+
+    // Open drawer and dismiss ws-ready
+    fireEvent.click(screen.getByTestId("captain-workstreams-toggle"));
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-workstreams-drawer")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId("captain-workstream-dismiss-ws-ready"));
+    await waitFor(() => {
+      expect(dismissCaptainWorkstreamMock).toHaveBeenCalledWith("ws-ready");
+      expect(screen.getByTestId("captain-workstreams-toggle").textContent).toContain("1");
+    });
+
+    // Expand Completed (2) and restore ws-ready
+    fireEvent.click(screen.getByTestId("captain-workstreams-completed-toggle"));
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-workstream-restore-ws-ready")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId("captain-workstream-restore-ws-ready"));
+    await waitFor(() => {
+      expect(restoreCaptainWorkstreamMock).toHaveBeenCalledWith("ws-ready");
+      expect(screen.getByTestId("captain-workstreams-toggle").textContent).toContain("2");
+    });
+
+    // Clear completed dismisses ws-ready via RPC
+    fireEvent.click(screen.getByTestId("captain-workstreams-clear-completed"));
+    await waitFor(() => {
+      expect(clearCompletedCaptainWorkstreamsMock).toHaveBeenCalledWith("cap-1");
+      expect(screen.getByTestId("captain-workstreams-toggle").textContent).toContain("1");
+    });
   });
 
   it("renders Markdown in Captain captain_ask_user pending and answered question cards and isolates option link clicks", async () => {

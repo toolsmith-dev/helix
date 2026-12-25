@@ -677,4 +677,96 @@ describe("ActionNeededCard helpers & component", () => {
       openSpy.mockRestore();
     }
   });
+  it("renders captain_milestone with green Milestone badge, Jump to Captain, suggestedActions quick replies, inline reply, snooze, and dismiss", async () => {
+    const user = userEvent.setup();
+    const onOpenSession = vi.fn();
+    const onResolved = vi.fn();
+    vi.mocked(api.replyToNotification).mockResolvedValue({} as never);
+    vi.mocked(api.dismissNotification).mockResolvedValue({} as never);
+
+    const milestoneItem: ActionNeededItem = {
+      id: "notif:cap-m1",
+      kind: "agent_notification",
+      projectId: "p1",
+      projectName: "Payments",
+      projectAccentColor: null,
+      sessionId: "cap-sess-1",
+      sessionTitle: "Workspace Captain",
+      title: "PR #42 ready for merge",
+      subtitle: null,
+      createdAt: "2026-12-25T12:00:00Z",
+      payload: {
+        notificationId: "cap-m1",
+        kind: "captain_milestone",
+        urgency: "action_needed",
+        title: "PR #42 ready for merge",
+        body: "All checks passed on workstream feat/auth-refresh. Ready to merge?",
+        actionPayloadJson: JSON.stringify({
+          captainSessionId: "cap-sess-1",
+          messageId: "msg-1",
+          suggestedActions: [
+            { label: "Merge PR", prompt: "Please merge PR #42 now." },
+            { label: "Hold off", prompt: "Hold off on merging until QA signs off." },
+          ],
+          workstreamStatus: "ready",
+          needsAttention: true,
+        }),
+      },
+    };
+
+    render(
+      <ActionNeededCard
+        item={milestoneItem}
+        hoverJumpButton
+        onOpenSession={onOpenSession}
+        onResolved={onResolved}
+      />,
+    );
+
+    // Distinct green Milestone badge instead of generic Agent Alert
+    expect(screen.getByText("Milestone")).toBeInTheDocument();
+    expect(screen.queryByText("Agent Alert")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "All checks passed on workstream feat/auth-refresh. Ready to merge?",
+      ),
+    ).toBeInTheDocument();
+
+    // Jump to Captain button opens the Captain session
+    const jumpBtn = screen.getByRole("button", { name: /Jump to Captain/i });
+    await user.click(jumpBtn);
+    expect(onOpenSession).toHaveBeenCalledWith("cap-sess-1", "p1");
+
+    // Suggested quick-reply actions send prompt via replyToNotification
+    const actionsWrap = screen.getByTestId(
+      "milestone-suggested-actions-notif:cap-m1",
+    );
+    expect(actionsWrap).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Merge PR" }));
+    expect(api.replyToNotification).toHaveBeenCalledWith(
+      "cap-m1",
+      "Please merge PR #42 now.",
+    );
+    expect(onResolved).toHaveBeenCalledTimes(1);
+
+    // Inline reply box also sends via replyToNotification
+    const replyInput = screen.getByPlaceholderText("Reply to Captain...");
+    await user.type(replyInput, "Looks good, ship it");
+    await user.click(screen.getByRole("button", { name: "Reply" }));
+    expect(api.replyToNotification).toHaveBeenCalledWith(
+      "cap-m1",
+      "Looks good, ship it",
+    );
+
+    // Snooze button is present
+    expect(
+      screen.getByRole("button", { name: "Snooze PR #42 ready for merge" }),
+    ).toBeInTheDocument();
+
+    // Dismiss button calls dismissNotification
+    await user.click(
+      screen.getByRole("button", { name: "Dismiss PR #42 ready for merge" }),
+    );
+    expect(api.dismissNotification).toHaveBeenCalledWith("cap-m1");
+  });
 });

@@ -60,6 +60,7 @@ import { stripMarkdown } from "../utils/stripMarkdown";
 import type {
   ActionNeededItem,
   AgentConnection,
+  AgentNotificationActionPayload,
   CrossProjectQueuedTask,
   PendingPermissionActionPayload,
   Project,
@@ -150,6 +151,8 @@ function buildFallbackSummary(project: Project): ProjectActivitySummary {
     needsReviewTasksCount: 0,
     pendingPermissionsCount: 0,
     needsAttentionCount: 0,
+    readyWorkstreamsCount: 0,
+    readyWorkstreams: [],
     lastActivityAt: project.updated_at,
     autoStart: true,
     maxConcurrency: 1,
@@ -741,6 +744,9 @@ export default function MissionControlView({
             [s.title, s.teamworkTaskKey ?? "", s.teamworkRole ?? ""].join(" "),
           ),
           ...summary.runningTasks.map((t) => t.title),
+          ...(summary.readyWorkstreams ?? []).map((ws) =>
+            [ws.title, ws.worktreeBranch ?? ""].join(" "),
+          ),
         ]
           .join(" ")
           .toLowerCase();
@@ -999,9 +1005,14 @@ export default function MissionControlView({
       },
     );
 
+    const readyWorkstreams = summary.readyWorkstreams ?? [];
+    const readyWorkstreamsCount =
+      summary.readyWorkstreamsCount ?? readyWorkstreams.length;
+
     const hasLiveContent =
       groupedActiveSessions.length > 0 ||
       summary.runningTasks.length > 0 ||
+      readyWorkstreams.length > 0 ||
       summary.needsReviewTasks.length > 0 ||
       cardAttentionItems.length > 0;
     const isRichCard =
@@ -1323,6 +1334,14 @@ export default function MissionControlView({
             </button>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {readyWorkstreamsCount > 0 && (
+                <span
+                  data-testid={`mc-ready-pill-${project.id}`}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 text-[10px] font-medium tabular-nums shrink-0"
+                >
+                  {readyWorkstreamsCount} ready
+                </span>
+              )}
               {summary.queuedTasksCount > 0 && (
                 <button
                   type="button"
@@ -1448,13 +1467,15 @@ export default function MissionControlView({
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground flex-wrap">
                 <span
                   className={cn(
                     "h-1.5 w-1.5 rounded-full shrink-0",
                     summary.healthState === "needs_you"
                       ? "bg-amber-500 animate-pulse"
-                      : "bg-emerald-500 animate-pulse",
+                      : summary.healthState === "busy"
+                        ? "bg-emerald-500 animate-pulse"
+                        : "bg-emerald-500",
                   )}
                 />
                 <span title={relativeTitle}>{relativeLabel}</span>
@@ -1465,6 +1486,14 @@ export default function MissionControlView({
                       {summary.runningSessionsCount + summary.runningTasksCount} active
                     </span>
                   </>
+                )}
+                {readyWorkstreamsCount > 0 && (
+                  <span
+                    data-testid={`mc-ready-pill-${project.id}`}
+                    className="inline-flex items-center gap-1 px-1.5 py-0 rounded-full border border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 text-[10px] font-medium tabular-nums shrink-0"
+                  >
+                    {readyWorkstreamsCount} ready
+                  </span>
                 )}
               </div>
             </div>
@@ -1601,6 +1630,40 @@ export default function MissionControlView({
                 </span>
               </button>
             ))}
+            {readyWorkstreams.slice(0, 3).map((ws) => (
+              <button
+                key={ws.sessionId}
+                type="button"
+                data-testid={`mc-ready-workstream-${ws.sessionId}`}
+                onClick={() => onOpenSession(ws.sessionId, project.id)}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-emerald-500/20 bg-emerald-500/8 hover:bg-emerald-500/15 text-xs text-left transition-colors cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span className="truncate font-medium text-foreground">
+                    {ws.title}
+                  </span>
+                  {ws.worktreeBranch && (
+                    <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0 rounded bg-muted/70 text-[10px] font-mono text-muted-foreground shrink-0">
+                      <GitBranch className="h-2.5 w-2.5" />
+                      {ws.worktreeBranch}
+                    </span>
+                  )}
+                </span>
+                <span className="inline-flex items-center gap-1 shrink-0">
+                  <span className="text-[10px] text-emerald-700 dark:text-emerald-400 font-medium">
+                    Ready
+                  </span>
+                  <ArrowUpRight className="h-3 w-3 text-muted-foreground shrink-0" />
+                </span>
+              </button>
+            ))}
+            {readyWorkstreams.length > 3 && (
+              <div className="px-2.5 text-[10px] text-muted-foreground">
+                +{readyWorkstreams.length - 3} more ready workstream
+                {readyWorkstreams.length - 3 === 1 ? "" : "s"}
+              </div>
+            )}
             {summary.needsReviewTasks.slice(0, 2).map((task) => (
               <button
                 key={task.taskId}
@@ -1630,14 +1693,20 @@ export default function MissionControlView({
                         .sessionId ||
                       item.sessionId)
                   : item.sessionId;
+              const isMilestoneNotif =
+                item.kind === "agent_notification" &&
+                (item.payload as AgentNotificationActionPayload).kind ===
+                  "captain_milestone";
               const badgeLabel =
                 item.kind === "pending_question"
                   ? "Question"
                   : item.kind === "teamwork_blocked"
                     ? "Teamwork"
-                    : item.kind === "agent_notification"
-                      ? "Alert"
-                      : "Approve";
+                    : isMilestoneNotif
+                      ? "Milestone"
+                      : item.kind === "agent_notification"
+                        ? "Alert"
+                        : "Approve";
               return (
                 <button
                   key={item.id}
@@ -1652,26 +1721,42 @@ export default function MissionControlView({
                       onOpenProject(project.id);
                     }
                   }}
-                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/15 text-xs text-left transition-colors cursor-pointer"
+                  className={cn(
+                    "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-left transition-colors cursor-pointer",
+                    isMilestoneNotif
+                      ? "bg-emerald-500/10 hover:bg-emerald-500/15"
+                      : "bg-amber-500/10 hover:bg-amber-500/15",
+                  )}
                 >
                   <span className="inline-flex items-center gap-2 min-w-0">
                     {item.kind === "pending_question" ? (
                       <HelpCircle className="h-3.5 w-3.5 text-amber-500 shrink-0" />
                     ) : item.kind === "teamwork_blocked" ? (
                       <AlertTriangle className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                    ) : isMilestoneNotif ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     ) : item.kind === "agent_notification" ? (
                       <BellRing className="h-3.5 w-3.5 text-amber-500 shrink-0" />
                     ) : (
                       <ShieldAlert className="h-3.5 w-3.5 text-amber-500 shrink-0" />
                     )}
                     <span className="truncate text-foreground">
-                      {item.sessionTitle ||
-                        (item.kind === "pending_question"
-                          ? stripMarkdown(item.title)
-                          : item.title)}
+                      {isMilestoneNotif
+                        ? item.title
+                        : item.sessionTitle ||
+                          (item.kind === "pending_question"
+                            ? stripMarkdown(item.title)
+                            : item.title)}
                     </span>
                   </span>
-                  <span className="text-[10px] text-amber-500 font-semibold shrink-0">
+                  <span
+                    className={cn(
+                      "text-[10px] font-semibold shrink-0",
+                      isMilestoneNotif
+                        ? "text-emerald-700 dark:text-emerald-400"
+                        : "text-amber-500",
+                    )}
+                  >
                     {badgeLabel}
                   </span>
                 </button>
@@ -1792,6 +1877,8 @@ export default function MissionControlView({
     const isPaused = summary.lifecycleStatus === "paused";
     const isArchived = summary.lifecycleStatus === "archived";
     const runningCount = summary.runningSessionsCount + summary.runningTasksCount;
+    const readyWorkstreamsCount =
+      summary.readyWorkstreamsCount ?? summary.readyWorkstreams?.length ?? 0;
     const groupedActiveSessions = groupActiveSessions(summary.activeSessions);
     const relTime = formatRelativeTime(summary.lastActivityAt);
     const relativeLabel =
@@ -1834,14 +1921,24 @@ export default function MissionControlView({
           className="py-2 px-2 text-xs tabular-nums text-muted-foreground whitespace-nowrap"
           title={relativeTitle}
         >
-          {summary.healthState === "busy" ? (
-            <span className="inline-flex items-center gap-1.5 text-emerald-500 font-medium">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              {relativeLabel}
-            </span>
-          ) : (
-            relativeLabel
-          )}
+          <span className="inline-flex items-center gap-1.5">
+            {summary.healthState === "busy" ? (
+              <span className="inline-flex items-center gap-1.5 text-emerald-500 font-medium">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                {relativeLabel}
+              </span>
+            ) : (
+              relativeLabel
+            )}
+            {readyWorkstreamsCount > 0 && (
+              <span
+                data-testid={`mc-table-ready-pill-${project.id}`}
+                className="inline-flex items-center px-1.5 py-0 rounded-full border border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 text-[10px] font-medium tabular-nums"
+              >
+                {readyWorkstreamsCount} ready
+              </span>
+            )}
+          </span>
         </td>
         <td className="py-2 px-2 text-xs tabular-nums text-muted-foreground">
           {groupedActiveSessions.length > 0 ? (

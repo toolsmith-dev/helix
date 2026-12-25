@@ -10,6 +10,7 @@ import {
 import * as api from "../api";
 import { backendListen } from "../backend";
 import type {
+  ActionNeededItem,
   CrossProjectQueuedTask,
   Project,
   ProjectActivitySummary,
@@ -1312,5 +1313,119 @@ describe("MissionControlView", () => {
         within(screen.getByTestId("mc-section-idle")).getByText("Payments"),
       ).toBeInTheDocument();
     });
+  });
+
+  it("shows green N ready pill next to Active now, compact Ready workstream rows, and NEEDS YOU elevation for Captain milestones", async () => {
+    const user = userEvent.setup();
+    const onOpenSession = vi.fn();
+
+    const milestoneItem: ActionNeededItem = {
+      id: "notif:cap-ms-mc",
+      kind: "agent_notification",
+      projectId: "p-attn",
+      projectName: "Payments",
+      projectAccentColor: "#f59e0b",
+      sessionId: "cap-sess-pay",
+      sessionTitle: "Payments Captain",
+      title: "Checkout PR ready to merge",
+      subtitle: null,
+      createdAt: "2026-12-25T12:00:00Z",
+      payload: {
+        notificationId: "cap-ms-mc",
+        kind: "captain_milestone",
+        urgency: "action_needed",
+        title: "Checkout PR ready to merge",
+        body: "All tests pass on feat/checkout-v2.",
+        actionPayloadJson: JSON.stringify({
+          captainSessionId: "cap-sess-pay",
+          needsAttention: true,
+        }),
+      },
+    };
+
+    const rollupWithReady: ProjectActivitySummary[] = [
+      {
+        ...sampleRollup[0],
+        needsReviewTasksCount: 0,
+        pendingPermissionsCount: 0,
+        actionNotificationsCount: 1,
+        needsAttentionCount: 1,
+        needsReviewTasks: [],
+        pendingPermissions: [],
+        healthState: "needs_you",
+        readyWorkstreamsCount: 1,
+        readyWorkstreams: [
+          {
+            sessionId: "ws-ready-1",
+            parentSessionId: "cap-sess-pay",
+            title: "Checkout v2 migration",
+            worktreeBranch: "feat/checkout-v2",
+            worktreePath: "/repo/.worktrees/checkout-v2",
+            updatedAt: "2026-12-25T11:55:00Z",
+          },
+        ],
+      },
+      {
+        ...sampleRollup[1],
+        readyWorkstreamsCount: 2,
+        readyWorkstreams: [
+          {
+            sessionId: "ws-ready-2",
+            parentSessionId: "cap-sess-search",
+            title: "Vector index compaction",
+            worktreeBranch: "feat/vector-compact",
+            worktreePath: "/repo/.worktrees/vector-compact",
+            updatedAt: "2026-12-25T11:50:00Z",
+          },
+          {
+            sessionId: "ws-ready-3",
+            parentSessionId: "cap-sess-search",
+            title: "Query benchmark cleanup",
+            worktreeBranch: null,
+            worktreePath: null,
+            updatedAt: "2026-12-25T11:40:00Z",
+          },
+        ],
+      },
+    ];
+
+    vi.mocked(api.getProjectActivityRollup).mockResolvedValue(rollupWithReady);
+    vi.mocked(api.listActionNeededItems).mockResolvedValue([milestoneItem]);
+
+    render(
+      <MissionControlView
+        projects={[sampleProjects[0], sampleProjects[1]]}
+        onOpenProject={vi.fn()}
+        onOpenSession={onOpenSession}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    // NEEDS YOU elevation renders the Captain milestone card with green Milestone badge
+    const needsYouCard = await screen.findByTestId(
+      "mc-needs-you-item-notif:cap-ms-mc",
+    );
+    expect(within(needsYouCard).getByText("Milestone")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("mc-section-needs-attention")).getByText(
+        "Payments",
+      ),
+    ).toBeInTheDocument();
+
+    // Busy project shows green "2 ready" pill next to Active now and compact Ready workstream rows
+    const busyCard = screen.getByTestId("mc-project-card-p-busy");
+    expect(within(busyCard).getByTestId("mc-ready-pill-p-busy")).toHaveTextContent(
+      "2 ready",
+    );
+    const readyRow = within(busyCard).getByTestId(
+      "mc-ready-workstream-ws-ready-2",
+    );
+    expect(within(readyRow).getByText("Vector index compaction")).toBeInTheDocument();
+    expect(within(readyRow).getByText("feat/vector-compact")).toBeInTheDocument();
+    expect(within(readyRow).getByText("Ready")).toBeInTheDocument();
+
+    // Clicking a Ready workstream row opens that session
+    await user.click(readyRow);
+    expect(onOpenSession).toHaveBeenCalledWith("ws-ready-2", "p-busy");
   });
 });

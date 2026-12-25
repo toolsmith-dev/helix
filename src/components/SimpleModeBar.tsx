@@ -53,12 +53,14 @@ export type SimpleModeNavView =
   | "prs"
   | "issues";
 export type SimpleModeActiveView = SimpleModeNavView;
+export type CaptainUnreadKind = "milestone" | "update";
 
 export interface SimpleModeBarProps {
   captainSessions: Session[];
   activeCaptainSessionId: string | null;
   projects: Project[];
   runningSessionIds?: ReadonlySet<string>;
+  unreadCaptainSessions?: Readonly<Record<string, CaptainUnreadKind>>;
   inboxBadgeCount: number;
   showingInbox: boolean;
   activeView?: SimpleModeActiveView;
@@ -79,6 +81,7 @@ export default function SimpleModeBar({
   activeCaptainSessionId,
   projects,
   runningSessionIds,
+  unreadCaptainSessions,
   inboxBadgeCount,
   showingInbox,
   activeView = showingInbox ? "inbox" : "chat",
@@ -101,6 +104,31 @@ export default function SimpleModeBar({
     captainSessions.find((s) => s.id === activeCaptainSessionId) ??
     captainSessions[0] ??
     null;
+
+  const captainSessionIdSet = new Set(captainSessions.map((s) => s.id));
+  const unreadEntries = Object.entries(unreadCaptainSessions ?? {}).filter(
+    ([id]) => captainSessionIdSet.has(id),
+  );
+  const anyUnreadKind: CaptainUnreadKind | null = unreadEntries.some(
+    ([, kind]) => kind === "milestone",
+  )
+    ? "milestone"
+    : unreadEntries.length > 0
+      ? "update"
+      : null;
+  const effectiveActiveCaptainId =
+    activeSession?.id ?? activeCaptainSessionId ?? null;
+  const otherUnreadEntries = unreadEntries.filter(
+    ([id]) => id !== effectiveActiveCaptainId,
+  );
+  const otherUnreadKind: CaptainUnreadKind | null = otherUnreadEntries.some(
+    ([, kind]) => kind === "milestone",
+  )
+    ? "milestone"
+    : otherUnreadEntries.length > 0
+      ? "update"
+      : null;
+  const isOnChatView = !showingInbox && activeView === "chat";
 
   const projectNameById = new Map(projects.map((p) => [p.id, p.name]));
   const disambiguatedTitles = disambiguateCaptainTabTitles(captainSessions);
@@ -160,6 +188,23 @@ export default function SimpleModeBar({
           >
             <Compass className="h-3.5 w-3.5 text-primary shrink-0" />
             <span className="truncate">{triggerLabel}</span>
+            {otherUnreadKind && (
+              <span
+                data-testid="simple-captain-switcher-unread-dot"
+                data-unread-kind={otherUnreadKind}
+                aria-label={
+                  otherUnreadKind === "milestone"
+                    ? "Another Captain thread has an unread milestone"
+                    : "Another Captain thread has unread updates"
+                }
+                className={cn(
+                  "h-2 w-2 rounded-full shrink-0",
+                  otherUnreadKind === "milestone"
+                    ? "bg-emerald-500"
+                    : "bg-primary",
+                )}
+              />
+            )}
             <ChevronDown
               className={cn(
                 "h-3 w-3 text-muted-foreground shrink-0 transition-transform duration-150",
@@ -281,6 +326,7 @@ export default function SimpleModeBar({
                         const isSelected = sess.id === activeCaptainSessionId;
                         const isRunning =
                           runningSessionIds?.has(sess.id) ?? false;
+                        const unreadKind = unreadCaptainSessions?.[sess.id] ?? null;
                         const projName = sess.project_id
                           ? projectNameById.get(sess.project_id)
                           : undefined;
@@ -324,6 +370,23 @@ export default function SimpleModeBar({
                                 <span className="text-[10px] text-muted-foreground/75 tabular-nums">
                                   {relTime}
                                 </span>
+                              )}
+                              {unreadKind && (
+                                <span
+                                  data-testid={`simple-captain-row-unread-dot-${sess.id}`}
+                                  data-unread-kind={unreadKind}
+                                  aria-label={
+                                    unreadKind === "milestone"
+                                      ? "Unread milestone"
+                                      : "Unread update"
+                                  }
+                                  className={cn(
+                                    "h-2 w-2 rounded-full shrink-0",
+                                    unreadKind === "milestone"
+                                      ? "bg-emerald-500"
+                                      : "bg-primary",
+                                  )}
+                                />
                               )}
                               {isRunning && (
                                 <span
@@ -436,6 +499,23 @@ export default function SimpleModeBar({
                 >
                   <Icon className="h-3 w-3 shrink-0 opacity-80 hidden sm:inline-block" />
                   <span>{item.label}</span>
+                  {item.id === "chat" && !isOnChatView && anyUnreadKind && (
+                    <span
+                      data-testid="simple-view-chat-unread-dot"
+                      data-unread-kind={anyUnreadKind}
+                      aria-label={
+                        anyUnreadKind === "milestone"
+                          ? "Unread Captain milestone"
+                          : "Unread Captain update"
+                      }
+                      className={cn(
+                        "h-1.5 w-1.5 rounded-full shrink-0",
+                        anyUnreadKind === "milestone"
+                          ? "bg-emerald-500"
+                          : "bg-primary",
+                      )}
+                    />
+                  )}
                   {item.badge !== undefined && (
                     <span
                       className={cn(

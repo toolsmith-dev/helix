@@ -227,4 +227,93 @@ describe("SimpleModeBar", () => {
     expect(screen.queryByTestId("simple-view-prs")).toBeNull();
     expect(screen.queryByTestId("simple-view-issues")).toBeNull();
   });
+
+  it("renders per-Captain unread dots on Chat nav pill, switcher button, and thread rows (green for milestone, primary for update) and clears when read", async () => {
+    const user = userEvent.setup();
+
+    const { rerender } = render(
+      <SimpleModeBar
+        captainSessions={captainSessions}
+        activeCaptainSessionId="cap-1"
+        projects={projects}
+        unreadCaptainSessions={{ "cap-1": "update", "cap-2": "milestone" }}
+        inboxBadgeCount={0}
+        showingInbox={false}
+        activeView="mission_control"
+        onSelectView={vi.fn()}
+        onSelectCaptainSession={vi.fn()}
+        onNewCaptainSession={vi.fn()}
+        onToggleInbox={vi.fn()}
+      />,
+    );
+
+    // Away from Chat: Chat nav pill shows green milestone dot (milestone takes precedence over update)
+    const chatDot = screen.getByTestId("simple-view-chat-unread-dot");
+    expect(chatDot).toHaveAttribute("data-unread-kind", "milestone");
+    expect(chatDot.className).toContain("bg-emerald-500");
+
+    // Switcher button shows green dot because another Captain thread (cap-2) has an unread milestone
+    const switcherDot = screen.getByTestId(
+      "simple-captain-switcher-unread-dot",
+    );
+    expect(switcherDot).toHaveAttribute("data-unread-kind", "milestone");
+    expect(switcherDot.className).toContain("bg-emerald-500");
+
+    // Open switcher menu: each unread row shows its specific unread kind dot
+    await user.click(screen.getByTestId("simple-captain-switcher"));
+    const row1Dot = screen.getByTestId("simple-captain-row-unread-dot-cap-1");
+    expect(row1Dot).toHaveAttribute("data-unread-kind", "update");
+    expect(row1Dot.className).toContain("bg-primary");
+    const row2Dot = screen.getByTestId("simple-captain-row-unread-dot-cap-2");
+    expect(row2Dot).toHaveAttribute("data-unread-kind", "milestone");
+    expect(row2Dot.className).toContain("bg-emerald-500");
+
+    // Returning to Chat view hides the Chat nav pill dot; with only update on other thread, switcher shows primary dot
+    rerender(
+      <SimpleModeBar
+        captainSessions={captainSessions}
+        activeCaptainSessionId="cap-1"
+        projects={projects}
+        unreadCaptainSessions={{ "cap-2": "update" }}
+        inboxBadgeCount={0}
+        showingInbox={false}
+        activeView="chat"
+        onSelectView={vi.fn()}
+        onSelectCaptainSession={vi.fn()}
+        onNewCaptainSession={vi.fn()}
+        onToggleInbox={vi.fn()}
+      />,
+    );
+    expect(
+      screen.queryByTestId("simple-view-chat-unread-dot"),
+    ).not.toBeInTheDocument();
+    const updatedSwitcherDot = screen.getByTestId(
+      "simple-captain-switcher-unread-dot",
+    );
+    expect(updatedSwitcherDot).toHaveAttribute("data-unread-kind", "update");
+    expect(updatedSwitcherDot.className).toContain("bg-primary");
+
+    // Clearing unread state removes all unread dots
+    rerender(
+      <SimpleModeBar
+        captainSessions={captainSessions}
+        activeCaptainSessionId="cap-2"
+        projects={projects}
+        unreadCaptainSessions={{}}
+        inboxBadgeCount={0}
+        showingInbox={false}
+        activeView="chat"
+        onSelectView={vi.fn()}
+        onSelectCaptainSession={vi.fn()}
+        onNewCaptainSession={vi.fn()}
+        onToggleInbox={vi.fn()}
+      />,
+    );
+    expect(
+      screen.queryByTestId("simple-view-chat-unread-dot"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("simple-captain-switcher-unread-dot"),
+    ).not.toBeInTheDocument();
+  });
 });

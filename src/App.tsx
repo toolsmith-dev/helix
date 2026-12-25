@@ -87,6 +87,7 @@ import type {
   AppControlChangedEvent,
   AppControlRequestEvent,
   CaptainMemorySavedEvent,
+  CaptainMessageEvent,
   ForkSessionResult,
   InboxSummary,
   NativeBrowserAgentOpenPayload,
@@ -206,7 +207,9 @@ import FirstRunWizardModal, {
 } from "./components/FirstRunWizardModal";
 import UsageReportModal from "./components/UsageReportModal";
 import TitleBar, { type LayoutMode } from "./components/TitleBar";
-import SimpleModeBar from "./components/SimpleModeBar";
+import SimpleModeBar, {
+  type CaptainUnreadKind,
+} from "./components/SimpleModeBar";
 import { usePwaInstallPrompt } from "./pwa";
 import { checkForAppUpdate, type UpdateInfo } from "./updater";
 import {
@@ -439,6 +442,9 @@ function App() {
   const topSimpleOverlay =
     simpleOverlayStack[simpleOverlayStack.length - 1] ?? null;
   const [simpleShowInbox, setSimpleShowInbox] = useState(false);
+  const [unreadCaptainSessions, setUnreadCaptainSessions] = useState<
+    Record<string, CaptainUnreadKind>
+  >({});
   const [isMobile, setIsMobile] = useState<boolean>(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
       return false;
@@ -974,6 +980,27 @@ function App() {
   const isWindowFocusedRef = useRef<boolean>(computeWindowFocused());
   const focusedSessionIdRef = useRef<string | null>(focusedSessionId);
   focusedSessionIdRef.current = focusedSessionId;
+  const isOnChatSurface =
+    !simpleShowInbox &&
+    !topSimpleOverlay &&
+    !showInbox &&
+    !showMissionControl &&
+    !focusedPrTabId &&
+    !focusedIssueTabId &&
+    !focusedProjectTabId &&
+    openSessions.length > 0;
+  const isOnChatSurfaceRef = useRef<boolean>(isOnChatSurface);
+  isOnChatSurfaceRef.current = isOnChatSurface;
+
+  useEffect(() => {
+    if (!isOnChatSurface || !focusedSessionId) return;
+    setUnreadCaptainSessions((prev) => {
+      if (!(focusedSessionId in prev)) return prev;
+      const next = { ...prev };
+      delete next[focusedSessionId];
+      return next;
+    });
+  }, [isOnChatSurface, focusedSessionId]);
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
   const openSessionsRef = useRef<Session[]>(openSessions);
@@ -1548,6 +1575,39 @@ function App() {
     register(
       backendListen<Session>("session-updated", (event) => {
         handleSessionUpdated(event.payload);
+      }),
+    );
+
+    register(
+      backendListen<CaptainMessageEvent>("captain-message", (event) => {
+        const payload = event.payload;
+        if (!payload?.sessionId || !payload.message) return;
+        const msg = payload.message;
+        if (msg.visibility === "internal" || msg.role === "user") return;
+        const sid = payload.sessionId;
+        if (isOnChatSurfaceRef.current && focusedSessionIdRef.current === sid) {
+          return;
+        }
+        let unreadKind: CaptainUnreadKind = "update";
+        if (msg.metadata_json) {
+          try {
+            const meta = JSON.parse(msg.metadata_json) as {
+              captainMessageKind?: string;
+            };
+            if (meta?.captainMessageKind === "milestone") {
+              unreadKind = "milestone";
+            }
+          } catch {
+            // ignore malformed metadata
+          }
+        }
+        setUnreadCaptainSessions((prev) => {
+          const existing = prev[sid];
+          if (existing === "milestone" || existing === unreadKind) {
+            return prev;
+          }
+          return { ...prev, [sid]: unreadKind };
+        });
       }),
     );
 
@@ -5515,6 +5575,7 @@ function App() {
                   .map(([id]) => id),
               )
             }
+            unreadCaptainSessions={unreadCaptainSessions}
             inboxBadgeCount={inboxBadgeCount}
             showingInbox={simpleShowInbox}
             activeView={

@@ -91,6 +91,25 @@ pub fn normalize_remote_sync_mode(value: Option<&str>) -> Result<Option<String>,
 pub const SESSION_KIND_STANDARD: &str = "standard";
 pub const SESSION_KIND_CAPTAIN: &str = "captain";
 
+pub const WORKSTREAM_STATUS_READY: &str = "ready";
+pub const WORKSTREAM_STATUS_MERGED: &str = "merged";
+pub const WORKSTREAM_STATUS_FAILED: &str = "failed";
+
+pub fn normalize_workstream_status(value: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "ready" => Ok(Some(WORKSTREAM_STATUS_READY.to_string())),
+        "merged" => Ok(Some(WORKSTREAM_STATUS_MERGED.to_string())),
+        "failed" => Ok(Some(WORKSTREAM_STATUS_FAILED.to_string())),
+        other => Err(format!(
+            "Invalid workstream_status '{}'. Expected 'ready', 'merged', or 'failed'.",
+            other
+        )),
+    }
+}
+
 pub fn default_session_kind() -> String {
     SESSION_KIND_STANDARD.to_string()
 }
@@ -142,6 +161,10 @@ pub struct Session {
     pub origin_platform: Option<String>,
     #[serde(default = "default_session_kind")]
     pub session_kind: String,
+    #[serde(default)]
+    pub workstream_status: Option<String>,
+    #[serde(default)]
+    pub workstream_dismissed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
