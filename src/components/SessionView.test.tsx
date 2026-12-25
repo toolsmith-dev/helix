@@ -9567,5 +9567,63 @@ describe("SessionView", () => {
       expect(sentBadges[0]).toHaveTextContent("Line A");
       expect(sentBadges[1]).toHaveTextContent("Second answer");
     });
+
+    it("supports quote-only messages, hover preview, coexistence with skill badges, and leaves normal messages without quotes untouched", async () => {
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "u-normal",
+          session_id: "s1",
+          role: "user",
+          content: "Just a regular message without quotes.",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: "u-quote-only",
+          session_id: "s1",
+          role: "user",
+          content: encodeChatBadgesForMessage(
+            {
+              quotes: [{ text: "Quoted-only line 1\nQuoted-only line 2" }],
+            },
+            "",
+          ),
+          created_at: "2026-01-01T00:00:01Z",
+        },
+        {
+          id: "u-skill-and-quote",
+          session_id: "s1",
+          role: "user",
+          content: encodeChatBadgesForMessage(
+            {
+              skill: { name: "review", description: "Code review" },
+              quotes: [{ text: "Snippet alongside skill" }],
+            },
+            "Check this with review skill",
+          ),
+          created_at: "2026-01-01T00:00:02Z",
+        },
+      ]);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      expect(
+        await screen.findByText("Just a regular message without quotes."),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("Check this with review skill"),
+      ).toBeInTheDocument();
+      expect(screen.getByText("$review")).toBeInTheDocument();
+
+      const badges = screen.getAllByTestId("sent-quote-badge");
+      expect(badges).toHaveLength(2);
+      expect(badges[0]).toHaveTextContent("Quoted-only line 1");
+      expect(badges[1]).toHaveTextContent("Snippet alongside skill");
+
+      // Hover opens full multi-line quoted text preview
+      fireEvent.mouseEnter(badges[0]);
+      const popover = screen.getByTestId("sent-quote-popover");
+      expect(popover).toHaveTextContent("Quoted-only line 1");
+      expect(popover).toHaveTextContent("Quoted-only line 2");
+    });
   });
 });

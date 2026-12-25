@@ -241,4 +241,57 @@ describe("chatMessageBadges utilities", () => {
     );
     expect(formatQuoteBadgePreview("   \n\t  ")).toBe("");
   });
+
+  it("omits badge metadata when all quotes are whitespace-only and coexists with command/skill/macro badges", () => {
+    expect(
+      encodeChatBadgesForMessage(
+        { quotes: [{ text: "   " }, { text: "\n\t" }] },
+        "Plain user message",
+      ),
+    ).toBe("Plain user message");
+
+    const combined = encodeChatBadgesForMessage(
+      {
+        command: { name: "plan", description: "Plan changes" },
+        skill: { name: "review", description: "Review code" },
+        macros: [
+          {
+            trigger: "brief",
+            description: "Keep it brief",
+            expandedText: "Keep it brief.",
+          },
+        ],
+        quotes: [
+          { text: "Quote alpha" },
+          { text: "Quote beta\nLine 2" },
+        ],
+      },
+      "Summarize both",
+    );
+
+    expect(parseChatBadgesFromMessage(combined)).toEqual({
+      badges: {
+        command: { name: "plan", description: "Plan changes" },
+        skill: { name: "review", description: "Review code" },
+        macros: [
+          {
+            trigger: "brief",
+            description: "Keep it brief",
+            expandedText: "Keep it brief.",
+          },
+        ],
+        quotes: [
+          { text: "Quote alpha" },
+          { text: "Quote beta\nLine 2" },
+        ],
+      },
+      cleanContent: "Summarize both",
+    });
+
+    const malformed = "<!--HELIX_CHAT_BADGES:{invalid-json-->\nUser text";
+    expect(parseChatBadgesFromMessage(malformed)).toEqual({
+      badges: null,
+      cleanContent: malformed,
+    });
+  });
 });

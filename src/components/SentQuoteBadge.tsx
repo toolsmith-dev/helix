@@ -128,8 +128,8 @@ export default function SentQuoteBadge({ text, className }: SentQuoteBadgeProps)
     };
 
     const handleScroll = (event: Event) => {
-      const target = event.target as Node | null;
-      if (target && popoverRef.current?.contains(target)) {
+      const target = event.target;
+      if (target instanceof Node && popoverRef.current?.contains(target)) {
         return;
       }
       if (!isPinned) {

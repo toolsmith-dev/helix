@@ -115,4 +115,67 @@ describe("SentQuoteBadge", () => {
     const { container } = render(<SentQuoteBadge text={"   \n  "} />);
     expect(container).toBeEmptyDOMElement();
   });
+
+  it("closes pinned popover via the Close button and handles scroll + viewport placement", async () => {
+    const user = userEvent.setup();
+    const longQuote = Array.from({ length: 25 }, (_, i) => `Line ${i + 1} of long quote`).join("\n");
+    render(<SentQuoteBadge text={longQuote} />);
+
+    const badge = screen.getByTestId("sent-quote-badge");
+
+    // Near top of viewport -> flips below trigger (no translateY(-100%))
+    vi.spyOn(badge, "getBoundingClientRect").mockReturnValue({
+      top: 40,
+      bottom: 64,
+      left: 100,
+      right: 220,
+      width: 120,
+      height: 24,
+      x: 100,
+      y: 40,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.mouseEnter(badge);
+    const hoverPopover = screen.getByTestId("sent-quote-popover");
+    expect(hoverPopover.style.transform).toBe("");
+    const body = screen.getByTestId("sent-quote-popover-body");
+    expect(body.textContent).toBe(longQuote);
+    expect(body.className).toContain("whitespace-pre-wrap");
+    expect(body.className).toContain("overflow-y-auto");
+
+    // Scrolling inside the popover body keeps it open
+    fireEvent.scroll(body);
+    expect(screen.getByTestId("sent-quote-popover")).toBeInTheDocument();
+
+    // External scroll closes an unpinned hover popover
+    fireEvent.scroll(window);
+    expect(screen.queryByTestId("sent-quote-popover")).toBeNull();
+
+    // Plenty of room above -> positions above trigger with translateY(-100%)
+    vi.spyOn(badge, "getBoundingClientRect").mockReturnValue({
+      top: 320,
+      bottom: 344,
+      left: 100,
+      right: 220,
+      width: 120,
+      height: 24,
+      x: 100,
+      y: 320,
+      toJSON: () => ({}),
+    });
+
+    await user.click(badge);
+    const pinnedPopover = screen.getByTestId("sent-quote-popover");
+    expect(pinnedPopover.style.transform).toBe("translateY(-100%)");
+
+    // External scroll does NOT close a pinned popover
+    fireEvent.scroll(window);
+    expect(screen.getByTestId("sent-quote-popover")).toBeInTheDocument();
+
+    // Close button inside pinned popover dismisses it
+    await user.click(screen.getByRole("button", { name: "Close quote preview" }));
+    expect(screen.queryByTestId("sent-quote-popover")).toBeNull();
+    expect(badge).toHaveAttribute("aria-expanded", "false");
+  });
 });

@@ -729,6 +729,15 @@ describe("SessionView Captain Mode integration", () => {
   it("renders sent quote pill badges with interactive preview in Captain threads", async () => {
     listMessagesMock.mockResolvedValue([
       {
+        id: "cap-user-normal",
+        session_id: "cap-1",
+        role: "user",
+        content: "Regular Captain check-in without quotes.",
+        attachments: "[]",
+        visibility: "visible",
+        created_at: "2026-12-25T00:00:00Z",
+      },
+      {
         id: "cap-user-quote-1",
         session_id: "cap-1",
         role: "user",
@@ -738,13 +747,16 @@ describe("SessionView Captain Mode integration", () => {
               {
                 text: "Workstream alpha finished tests\nReady for final review",
               },
+              {
+                text: "Workstream beta deployed staging",
+              },
             ],
           },
           "Go ahead and merge it.",
         ),
         attachments: "[]",
         visibility: "visible",
-        created_at: "2026-12-25T00:00:00Z",
+        created_at: "2026-12-25T00:00:01Z",
       },
     ]);
 
@@ -757,15 +769,26 @@ describe("SessionView Captain Mode integration", () => {
       />,
     );
 
-    const badge = await screen.findByTestId("sent-quote-badge");
-    expect(badge).toHaveTextContent("Workstream alpha finished tests");
-    expect(badge).not.toHaveTextContent("Ready for final review");
-    expect(badge).not.toHaveAttribute("title");
+    expect(
+      await screen.findByText("Regular Captain check-in without quotes."),
+    ).toBeInTheDocument();
+
+    const badges = screen.getAllByTestId("sent-quote-badge");
+    expect(badges).toHaveLength(2);
+    expect(badges[0]).toHaveTextContent("Workstream alpha finished tests");
+    expect(badges[0]).not.toHaveTextContent("Ready for final review");
+    expect(badges[0]).not.toHaveAttribute("title");
+    expect(badges[1]).toHaveTextContent("Workstream beta deployed staging");
     expect(screen.getByText("Go ahead and merge it.")).toBeInTheDocument();
 
-    fireEvent.click(badge);
-    const popover = screen.getByTestId("sent-quote-popover");
-    expect(popover).toHaveTextContent("Workstream alpha finished tests");
-    expect(popover).toHaveTextContent("Ready for final review");
+    // Hover opens full multi-line preview
+    fireEvent.mouseEnter(badges[0]);
+    const hoverPopover = screen.getByTestId("sent-quote-popover");
+    expect(hoverPopover).toHaveTextContent("Workstream alpha finished tests");
+    expect(hoverPopover).toHaveTextContent("Ready for final review");
+
+    // Click pins the second quote badge preview
+    fireEvent.click(badges[1]);
+    expect(screen.getByText("Workstream beta deployed staging", { selector: "[data-testid='sent-quote-popover-body']" })).toBeInTheDocument();
   });
 });
