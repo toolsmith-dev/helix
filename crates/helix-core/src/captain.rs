@@ -151,6 +151,10 @@ pub struct CaptainWorkstreamSummary {
     pub title: String,
     pub project_id: Option<String>,
     pub project_name: Option<String>,
+    #[serde(default)]
+    pub project_accent_color: Option<String>,
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
     pub agent_connection_id: Option<String>,
     pub worktree_path: Option<String>,
     pub worktree_branch: Option<String>,
@@ -178,6 +182,10 @@ pub struct CaptainWorkstreamSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teamwork_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teamwork_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teamwork_run_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teamwork_completed_tasks: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teamwork_total_tasks: Option<u32>,
@@ -191,6 +199,8 @@ pub struct CaptainWorkstreamSummary {
     pub delegation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -1457,6 +1467,81 @@ fn truncate_preview(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// Extract the first pull-request / merge-request URL from arbitrary text or markdown.
+/// Supports GitHub/GHE (`/pull/<n>`), GitLab (`/merge_requests/<n>`),
+/// Bitbucket (`/pull-requests/<n>`), and Azure DevOps (`/pullrequest/<n>`).
+pub fn extract_pr_url(text: &str) -> Option<String> {
+    let mut rest = text;
+    while let Some(start) = match (rest.find("https://"), rest.find("http://")) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    } {
+        let candidate_slice = &rest[start..];
+        let end = candidate_slice
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '<' | '>' | '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}'
+                    )
+            })
+            .unwrap_or(candidate_slice.len());
+        let raw_url = &candidate_slice[..end];
+        let cleaned = raw_url.trim_end_matches(|c: char| {
+            matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '*' | '_' | '~' | '/')
+        });
+        if is_pr_url(cleaned) {
+            return Some(cleaned.to_string());
+        }
+        let advance = start + end.max(1);
+        if advance >= rest.len() {
+            break;
+        }
+        rest = &rest[advance..];
+    }
+    None
+}
+
+fn is_pr_url(url: &str) -> bool {
+    let after_scheme = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or("");
+    let Some(slash_idx) = after_scheme.find('/') else {
+        return false;
+    };
+    let host = &after_scheme[..slash_idx];
+    let host_only = host.split(':').next().unwrap_or("");
+    if host_only.is_empty()
+        || (!host_only.contains('.') && !host_only.eq_ignore_ascii_case("localhost"))
+    {
+        return false;
+    }
+    let path = &after_scheme[slash_idx..];
+    let path_only = path.split(['?', '#']).next().unwrap_or(path);
+    const MARKERS: &[&str] = &[
+        "/pull/",
+        "/merge_requests/",
+        "/pull-requests/",
+        "/pullrequest/",
+    ];
+    for marker in MARKERS {
+        if let Some(pos) = path_only.find(marker) {
+            let after = &path_only[pos + marker.len()..];
+            let digits_len = after.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if digits_len > 0 {
+                let next_byte = after.as_bytes().get(digits_len).copied();
+                if next_byte.is_none() || next_byte == Some(b'/') {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 async fn fetch_latest_visible_assistant_preview(db: &Db, session_id: &str) -> Option<String> {
     let content: Option<String> = sqlx::query_scalar(
         "SELECT content FROM messages \
@@ -1471,6 +1556,28 @@ async fn fetch_latest_visible_assistant_preview(db: &Db, session_id: &str) -> Op
     content
         .map(|c| truncate_preview(&c, 240))
         .filter(|s| !s.is_empty())
+}
+
+async fn fetch_latest_visible_assistant_preview_and_pr_url(
+    db: &Db,
+    session_id: &str,
+) -> (Option<String>, Option<String>) {
+    let contents: Vec<String> = sqlx::query_scalar(
+        "SELECT content FROM messages \
+         WHERE session_id = ? AND role = 'assistant' AND visibility = 'visible' \
+         ORDER BY created_at DESC, rowid DESC LIMIT 5",
+    )
+    .bind(session_id)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    let preview = contents
+        .first()
+        .map(|c| truncate_preview(c, 240))
+        .filter(|s| !s.is_empty());
+    let pr_url = contents.iter().find_map(|c| extract_pr_url(c));
+    (preview, pr_url)
 }
 
 async fn fetch_pending_question_preview(db: &Db, session_id: &str) -> Option<String> {
@@ -1591,8 +1698,10 @@ pub(crate) async fn derive_workstreams_for_sessions(
     }
 
     let projects = crate::service::list_projects(db).await.unwrap_or_default();
-    let project_names: HashMap<String, String> =
-        projects.into_iter().map(|p| (p.id, p.name)).collect();
+    let project_meta: HashMap<String, (String, Option<String>)> = projects
+        .into_iter()
+        .map(|p| (p.id, (p.name, p.accent_color)))
+        .collect();
 
     let mut active_ids: HashSet<String> = acp_manager
         .active_turns
@@ -1627,7 +1736,48 @@ pub(crate) async fn derive_workstreams_for_sessions(
     .into_iter()
     .collect();
 
-    // Teamwork runs & worker sessions for state derivation
+    // Attached PR URLs from source control links & queued tasks
+    let sc_pr_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT session_id, url
+         FROM session_source_control_links
+         WHERE LOWER(link_type) IN ('pull_request', 'pr')
+           AND TRIM(url) != ''
+         ORDER BY updated_at DESC, created_at DESC, rowid DESC",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    let mut pr_url_by_session: HashMap<String, String> = HashMap::new();
+    for (sid, url) in sc_pr_rows {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            pr_url_by_session
+                .entry(sid)
+                .or_insert_with(|| trimmed.to_string());
+        }
+    }
+
+    let qt_pr_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT session_id, pr_url
+         FROM queued_tasks
+         WHERE session_id IS NOT NULL
+           AND pr_url IS NOT NULL
+           AND TRIM(pr_url) != ''
+         ORDER BY updated_at DESC, rowid DESC",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    for (sid, url) in qt_pr_rows {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            pr_url_by_session
+                .entry(sid)
+                .or_insert_with(|| trimmed.to_string());
+        }
+    }
+
+    // Teamwork runs & worker sessions for state derivation and progress aggregation
     let tw_runs: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT id, session_id, status
          FROM teamwork_runs
@@ -1654,39 +1804,53 @@ pub(crate) async fn derive_workstreams_for_sessions(
         }
     }
 
-    let tw_tasks: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT run_id, status, worker_session_id FROM teamwork_tasks",
+    let tw_tasks: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT run_id, status, worker_session_id, result_summary
+         FROM teamwork_tasks
+         ORDER BY updated_at DESC, rowid DESC",
     )
     .fetch_all(db)
     .await
     .unwrap_or_default();
 
     let mut active_worker_sessions_by_run: HashMap<String, Vec<String>> = HashMap::new();
+    let mut all_worker_sessions_by_run: HashMap<String, Vec<String>> = HashMap::new();
     let mut blocked_tw_runs: HashSet<String> = HashSet::new();
     let mut failed_task_tw_runs: HashSet<String> = HashSet::new();
     let mut tw_task_counts_by_run: HashMap<String, (u32, u32)> = HashMap::new();
+    let mut tw_pr_url_by_run: HashMap<String, String> = HashMap::new();
 
-    for (run_id, task_status, worker_sid_opt) in tw_tasks {
+    for (run_id, task_status, worker_sid_opt, result_summary_opt) in tw_tasks {
         let counts = tw_task_counts_by_run.entry(run_id.clone()).or_insert((0, 0));
         counts.1 = counts.1.saturating_add(1);
         if task_status == "completed" {
             counts.0 = counts.0.saturating_add(1);
-        }
-        if task_status == "blocked" {
+        } else if task_status == "blocked" {
             blocked_tw_runs.insert(run_id.clone());
         } else if task_status == "failed" {
             failed_task_tw_runs.insert(run_id.clone());
         }
-        if active_tw_run_ids.contains(&run_id) {
-            if let Some(wsid) = worker_sid_opt
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
+        if let Some(wsid) = worker_sid_opt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            all_worker_sessions_by_run
+                .entry(run_id.clone())
+                .or_default()
+                .push(wsid.to_string());
+            if active_tw_run_ids.contains(&run_id) {
                 active_worker_sessions_by_run
-                    .entry(run_id)
+                    .entry(run_id.clone())
                     .or_default()
                     .push(wsid.to_string());
+            }
+        }
+        if !tw_pr_url_by_run.contains_key(&run_id) {
+            if let Some(summary) = result_summary_opt.as_deref() {
+                if let Some(url) = extract_pr_url(summary) {
+                    tw_pr_url_by_run.insert(run_id, url);
+                }
             }
         }
     }
@@ -1736,12 +1900,14 @@ pub(crate) async fn derive_workstreams_for_sessions(
     let mut out = Vec::with_capacity(children.len());
     for child in children {
         let is_project_captain = child.session_kind.eq_ignore_ascii_case(SESSION_KIND_CAPTAIN);
-        let project_name = child
+        let (project_name, project_accent_color) = child
             .project_id
             .as_deref()
-            .and_then(|pid| project_names.get(pid))
-            .cloned();
-        let last_message_preview = fetch_latest_visible_assistant_preview(db, &child.id).await;
+            .and_then(|pid| project_meta.get(pid))
+            .map(|(name, color)| (Some(name.clone()), color.clone()))
+            .unwrap_or((None, None));
+        let (last_message_preview, parsed_msg_pr_url) =
+            fetch_latest_visible_assistant_preview_and_pr_url(db, &child.id).await;
         let queued_info = queued_by_session.get(&child.id);
         let is_queued = queued_info.is_some();
 
@@ -1821,14 +1987,40 @@ pub(crate) async fn derive_workstreams_for_sessions(
         });
         let latest_tw_completed = latest_tw.is_some_and(|(_, status)| status == "completed");
 
-        let (teamwork_status, teamwork_completed_tasks, teamwork_total_tasks) =
-            if let Some((rid, status)) = latest_tw {
-                let (completed, total) = tw_task_counts_by_run.get(rid).copied().unwrap_or((0, 0));
-                (Some(status.clone()), Some(completed), Some(total))
-            } else {
-                (None, None, None)
-            };
+        let (
+            teamwork_status,
+            teamwork_run_id,
+            teamwork_run_status,
+            teamwork_completed_tasks,
+            teamwork_total_tasks,
+        ) = if let Some((rid, status)) = latest_tw {
+            let (completed, total) = tw_task_counts_by_run.get(rid).copied().unwrap_or((0, 0));
+            (
+                Some(status.clone()),
+                Some(rid.clone()),
+                Some(status.clone()),
+                Some(completed),
+                Some(total),
+            )
+        } else {
+            (None, None, None, None, None)
+        };
 
+        let pr_url = pr_url_by_session
+            .get(&child.id)
+            .cloned()
+            .or(parsed_msg_pr_url)
+            .or_else(|| {
+                let (rid, _) = latest_tw?;
+                if let Some(workers) = all_worker_sessions_by_run.get(rid) {
+                    for wsid in workers {
+                        if let Some(url) = pr_url_by_session.get(wsid) {
+                            return Some(url.clone());
+                        }
+                    }
+                }
+                tw_pr_url_by_run.get(rid).cloned()
+            });
         let explicit_status = child
             .workstream_status
             .as_deref()
@@ -1874,11 +2066,15 @@ pub(crate) async fn derive_workstreams_for_sessions(
             title: child.title,
             project_id: child.project_id,
             project_name,
+            project_accent_color,
+            parent_session_id: child.parent_session_id,
             agent_connection_id: child.agent_connection_id,
             worktree_path: child.worktree_path,
             worktree_branch: child.worktree_branch,
             last_message_preview,
             teamwork_status,
+            teamwork_run_id,
+            teamwork_run_status,
             teamwork_completed_tasks,
             teamwork_total_tasks,
             is_project_captain,
@@ -1886,6 +2082,7 @@ pub(crate) async fn derive_workstreams_for_sessions(
             nested_workstream_count,
             delegation_id: None,
             delegation_status: None,
+            pr_url,
             created_at: child.created_at.to_rfc3339(),
             updated_at: child.updated_at.to_rfc3339(),
         });
@@ -1953,6 +2150,74 @@ pub async fn list_captain_workstreams(
     }
     summaries.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     Ok(summaries)
+}
+
+pub async fn list_all_workstreams(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: Option<&str>,
+    include_dismissed: bool,
+) -> Result<Vec<CaptainWorkstreamSummary>, String> {
+    let trimmed_pid = project_id.map(str::trim).filter(|s| !s.is_empty());
+
+    let children: Vec<Session> = match (trimmed_pid, include_dismissed) {
+        (Some(pid), true) => {
+            sqlx::query_as(
+                "SELECT s.* FROM sessions s
+                 INNER JOIN sessions p ON p.id = s.parent_session_id
+                 WHERE LOWER(p.session_kind) = ?
+                   AND s.project_id = ?
+                 ORDER BY s.updated_at DESC, s.created_at DESC",
+            )
+            .bind(SESSION_KIND_CAPTAIN)
+            .bind(pid)
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?
+        }
+        (Some(pid), false) => {
+            sqlx::query_as(
+                "SELECT s.* FROM sessions s
+                 INNER JOIN sessions p ON p.id = s.parent_session_id
+                 WHERE LOWER(p.session_kind) = ?
+                   AND s.project_id = ?
+                   AND s.workstream_dismissed_at IS NULL
+                 ORDER BY s.updated_at DESC, s.created_at DESC",
+            )
+            .bind(SESSION_KIND_CAPTAIN)
+            .bind(pid)
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?
+        }
+        (None, true) => {
+            sqlx::query_as(
+                "SELECT s.* FROM sessions s
+                 INNER JOIN sessions p ON p.id = s.parent_session_id
+                 WHERE LOWER(p.session_kind) = ?
+                 ORDER BY s.updated_at DESC, s.created_at DESC",
+            )
+            .bind(SESSION_KIND_CAPTAIN)
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?
+        }
+        (None, false) => {
+            sqlx::query_as(
+                "SELECT s.* FROM sessions s
+                 INNER JOIN sessions p ON p.id = s.parent_session_id
+                 WHERE LOWER(p.session_kind) = ?
+                   AND s.workstream_dismissed_at IS NULL
+                 ORDER BY s.updated_at DESC, s.created_at DESC",
+            )
+            .bind(SESSION_KIND_CAPTAIN)
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?
+        }
+    };
+
+    derive_workstreams_for_sessions(db, acp_manager, children).await
 }
 
 pub async fn dismiss_captain_workstream(

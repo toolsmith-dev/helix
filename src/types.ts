@@ -482,6 +482,8 @@ export interface CaptainWorkstreamSummary {
   title: string;
   projectId: string | null;
   projectName: string | null;
+  projectAccentColor?: string | null;
+  parentSessionId?: string | null;
   agentConnectionId: string | null;
   worktreePath: string | null;
   worktreeBranch: string | null;
@@ -500,6 +502,8 @@ export interface CaptainWorkstreamSummary {
   isTeamwork?: boolean;
   lastMessagePreview: string | null;
   teamworkStatus?: string | null;
+  teamworkRunId?: string | null;
+  teamworkRunStatus?: string | null;
   teamworkCompletedTasks?: number | null;
   teamworkTotalTasks?: number | null;
   isProjectCaptain?: boolean;
@@ -507,6 +511,7 @@ export interface CaptainWorkstreamSummary {
   nestedWorkstreamCount?: number;
   delegationId?: string | null;
   delegationStatus?: CaptainDelegationStatus | string | null;
+  prUrl?: string | null;
   createdAt: string;
   updatedAt: string;
 }

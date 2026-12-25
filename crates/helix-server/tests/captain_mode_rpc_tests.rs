@@ -274,6 +274,22 @@ async fn test_captain_workstreams_and_forwarded_permission_rpc() {
     assert_eq!(arr[0]["sessionId"], json!(child_id));
     assert_eq!(arr[0]["worktreeBranch"], json!("feat/feature-a"));
     assert_eq!(arr[0]["hasPendingPermission"], json!(true));
+    assert_eq!(arr[0]["parentSessionId"], json!(captain_id));
+
+    // list_all_workstreams RPC returns cross-project Captain workstreams
+    let all_workstreams = rpc(
+        &client,
+        &base_url,
+        &token,
+        "list_all_workstreams",
+        json!({ "projectId": project_id, "includeDismissed": true }),
+    )
+    .await;
+    let all_arr = all_workstreams.as_array().unwrap();
+    assert_eq!(all_arr.len(), 1);
+    assert_eq!(all_arr[0]["sessionId"], json!(child_id));
+    assert_eq!(all_arr[0]["parentSessionId"], json!(captain_id));
+    assert_eq!(all_arr[0]["hasPendingPermission"], json!(true));
 
     // get_session_live_state on Captain returns the forwarded child permission
     let live = rpc(

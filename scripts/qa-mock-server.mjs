@@ -33,7 +33,13 @@ const MIME = {
   ".ttf": "font/ttf",
 };
 
-const nowIso = new Date().toISOString();
+const nowMs = Date.now();
+const nowIso = new Date(nowMs).toISOString();
+const twoHoursAgoIso = new Date(nowMs - 2 * 60 * 60 * 1000).toISOString();
+const threeDaysAgoIso = new Date(nowMs - 3 * 24 * 60 * 60 * 1000).toISOString();
+const fourteenDaysAgoIso = new Date(
+  nowMs - 14 * 24 * 60 * 60 * 1000,
+).toISOString();
 
 let uiSettings = {
   uiMode: "advanced",
@@ -54,6 +60,7 @@ const projects = [
     default_config_options: "{}",
     permission_policy: "ask",
     lifecycle_status: "active",
+    accent_color: "#6366f1",
     pinned: true,
     sort_order: 0,
     created_at: nowIso,
@@ -69,6 +76,7 @@ const projects = [
     default_config_options: "{}",
     permission_policy: "ask",
     lifecycle_status: "active",
+    accent_color: "#10b981",
     pinned: false,
     sort_order: 1,
     created_at: nowIso,
@@ -347,10 +355,33 @@ const messagesBySession = {
 const workstreamsByCaptain = {
   "cap-ws-active": [
     {
+      sessionId: "ws-7",
+      title: "Add WebSocket heartbeat metrics",
+      projectId: "proj-2",
+      projectName: "cloud-workers",
+      projectAccentColor: "#10b981",
+      parentSessionId: "cap-ws-active",
+      agentConnectionId: "agent-claude",
+      worktreePath: "C:\\dev\\cloud-workers\\.worktrees\\ws-heartbeat",
+      worktreeBranch: "feat/ws-heartbeat",
+      isRunning: false,
+      hasPendingPermission: false,
+      hasPendingQuestion: false,
+      state: "idle",
+      workstreamStatus: null,
+      dismissedAt: null,
+      lastMessagePreview:
+        "Queued behind auth middleware refactor; waiting for worker slot.",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
       sessionId: "ws-3",
       title: "Migrate auth middleware",
       projectId: "proj-2",
       projectName: "cloud-workers",
+      projectAccentColor: "#10b981",
+      parentSessionId: "cap-ws-active",
       agentConnectionId: "agent-claude",
       worktreePath: "C:\\dev\\cloud-workers\\.worktrees\\auth-v2",
       worktreeBranch: "refactor/auth-v2",
@@ -370,6 +401,8 @@ const workstreamsByCaptain = {
       title: "Fix dark mode contrast",
       projectId: "proj-1",
       projectName: "helix-acp",
+      projectAccentColor: "#6366f1",
+      parentSessionId: "cap-ws-active",
       agentConnectionId: "agent-claude",
       worktreePath: "C:\\dev\\helix-acp\\.worktrees\\contrast",
       worktreeBranch: "feat/contrast-polish",
@@ -379,6 +412,10 @@ const workstreamsByCaptain = {
       state: "running",
       workstreamStatus: null,
       dismissedAt: null,
+      teamworkRunId: "tw-run-qa-1",
+      teamworkRunStatus: "running",
+      teamworkCompletedTasks: 2,
+      teamworkTotalTasks: 4,
       lastMessagePreview:
         "### Progress\n- Updated **border tokens** in `SessionView.tsx`\n- Running *Vitest* suite now...",
       createdAt: nowIso,
@@ -389,6 +426,8 @@ const workstreamsByCaptain = {
       title: "Review PR #59",
       projectId: "proj-1",
       projectName: "helix-acp",
+      projectAccentColor: "#6366f1",
+      parentSessionId: "cap-ws-active",
       agentConnectionId: "agent-claude",
       worktreePath: "C:\\dev\\helix-acp\\.worktrees\\pr-59",
       worktreeBranch: "fix/pr-59-review",
@@ -398,6 +437,7 @@ const workstreamsByCaptain = {
       state: "ready",
       workstreamStatus: "ready",
       dismissedAt: null,
+      prUrl: "https://github.com/toolsmith-dev/helix/pull/59",
       lastMessagePreview:
         "## Verdict: **Ready to Approve** *(pending Frontend CI green)* Commit `b081573` cleans up the [workstream drawer](https://example.com) and passes all checks.",
       createdAt: nowIso,
@@ -408,6 +448,8 @@ const workstreamsByCaptain = {
       title: "Add telemetry exporter",
       projectId: "proj-2",
       projectName: "cloud-workers",
+      projectAccentColor: "#10b981",
+      parentSessionId: "cap-ws-active",
       agentConnectionId: "agent-claude",
       worktreePath: "C:\\dev\\cloud-workers\\.worktrees\\otel",
       worktreeBranch: "feat/otel-export",
@@ -417,15 +459,18 @@ const workstreamsByCaptain = {
       state: "merged",
       workstreamStatus: "merged",
       dismissedAt: null,
+      prUrl: "https://github.com/toolsmith-dev/helix/pull/104",
       lastMessagePreview: "Merged PR #104 into main after CI passed.",
-      createdAt: nowIso,
-      updatedAt: nowIso,
+      createdAt: twoHoursAgoIso,
+      updatedAt: twoHoursAgoIso,
     },
     {
       sessionId: "ws-5",
       title: "Upgrade SQLite FTS5 index",
       projectId: "proj-1",
       projectName: "helix-acp",
+      projectAccentColor: "#6366f1",
+      parentSessionId: "cap-ws-active",
       agentConnectionId: "agent-claude",
       worktreePath: "C:\\dev\\helix-acp\\.worktrees\\fts5",
       worktreeBranch: "chore/fts5-upgrade",
@@ -445,6 +490,8 @@ const workstreamsByCaptain = {
       title: "Update onboarding copy",
       projectId: "proj-1",
       projectName: "helix-acp",
+      projectAccentColor: "#6366f1",
+      parentSessionId: "cap-ws-active",
       agentConnectionId: "agent-claude",
       worktreePath: "C:\\dev\\helix-acp\\.worktrees\\onboarding-copy",
       worktreeBranch: "docs/onboarding-copy",
@@ -453,11 +500,33 @@ const workstreamsByCaptain = {
       hasPendingQuestion: false,
       state: "ready",
       workstreamStatus: "ready",
-      dismissedAt: nowIso,
+      dismissedAt: threeDaysAgoIso,
       lastMessagePreview:
         "Polished 3-step onboarding wizard copy and screenshots.",
-      createdAt: nowIso,
-      updatedAt: nowIso,
+      createdAt: threeDaysAgoIso,
+      updatedAt: threeDaysAgoIso,
+    },
+    {
+      sessionId: "ws-8",
+      title: "Refactor ACP stdio transport",
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      projectAccentColor: "#6366f1",
+      parentSessionId: "cap-ws-active",
+      agentConnectionId: "agent-claude",
+      worktreePath: "C:\\dev\\helix-acp\\.worktrees\\acp-stdio",
+      worktreeBranch: "refactor/acp-stdio",
+      isRunning: false,
+      hasPendingPermission: false,
+      hasPendingQuestion: false,
+      state: "merged",
+      workstreamStatus: "merged",
+      dismissedAt: null,
+      prUrl: "https://github.com/toolsmith-dev/helix/pull/88",
+      lastMessagePreview:
+        "Merged PR #88: zero-copy framing for ACP stdio JSON-RPC messages.",
+      createdAt: fourteenDaysAgoIso,
+      updatedAt: fourteenDaysAgoIso,
     },
     {
       sessionId: "ws-4",
@@ -926,7 +995,30 @@ function handleRpc(cmd, args) {
     case "get_global_task_queue_state":
       return { globalPaused: false };
     case "list_all_queued_tasks":
-      return [];
+      return [
+        {
+          id: "qa-task-queued-1",
+          projectId: "proj-1",
+          projectName: "helix-acp",
+          projectLifecycleStatus: "active",
+          projectAccentColor: "#6366f1",
+          title: "Benchmark WebSocket reconnect jitter",
+          description: "",
+          prompt: "Add jittered backoff benchmarks for WebSocket reconnection",
+          status: "queued",
+          priority: 0,
+          position: 0,
+          executionMode: "prompt",
+          configOptionsJson: "{}",
+          useWorktree: true,
+          worktreeBranch: "perf/ws-backoff",
+          sessionId: null,
+          attemptCount: 0,
+          maxRetries: 1,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      ];
     case "session_supports_images":
       return true;
     case "get_session_git_branch":
@@ -941,6 +1033,17 @@ function handleRpc(cmd, args) {
       return { authenticated: true, needsAuth: false };
     case "list_captain_workstreams":
       return workstreamsByCaptain[args?.sessionId] ?? [];
+    case "list_all_workstreams": {
+      const includeDismissed = args?.includeDismissed ?? true;
+      const projectId = args?.projectId ?? null;
+      return Object.values(workstreamsByCaptain)
+        .flat()
+        .filter((w) => {
+          if (projectId && w.projectId !== projectId) return false;
+          if (!includeDismissed && w.dismissedAt) return false;
+          return true;
+        });
+    }
     case "dismiss_captain_workstream": {
       const sid = args?.sessionId;
       const ts = new Date().toISOString();

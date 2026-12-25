@@ -2483,6 +2483,21 @@ pub async fn list_captain_workstreams(
     crate::captain::list_captain_workstreams(db, acp_manager, &session_id).await
 }
 
+pub async fn list_all_workstreams(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    project_id: Option<String>,
+    include_dismissed: Option<bool>,
+) -> Result<Vec<crate::captain::CaptainWorkstreamSummary>, String> {
+    crate::captain::list_all_workstreams(
+        db,
+        acp_manager,
+        project_id.as_deref(),
+        include_dismissed.unwrap_or(true),
+    )
+    .await
+}
+
 pub async fn dismiss_captain_workstream(
     db: &Db,
     acp_manager: &AcpSessionManager,

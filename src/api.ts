@@ -503,6 +503,15 @@ export const listCaptainWorkstreams = (
 ): Promise<CaptainWorkstreamSummary[]> =>
   invoke("list_captain_workstreams", { sessionId });
 
+export const listAllWorkstreams = (opts?: {
+  projectId?: string | null;
+  includeDismissed?: boolean;
+}): Promise<CaptainWorkstreamSummary[]> =>
+  invoke("list_all_workstreams", {
+    projectId: opts?.projectId ?? null,
+    includeDismissed: opts?.includeDismissed ?? true,
+  });
+
 export const dismissCaptainWorkstream = (
   sessionId: string,
 ): Promise<Session> =>

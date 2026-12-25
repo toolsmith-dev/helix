@@ -2437,6 +2437,13 @@ async fn dispatch_command_core(
                 service::list_captain_workstreams(db, acp, str_arg(args, "sessionId")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_all_workstreams" => {
+            let project_id = opt_str_arg(args, "projectId");
+            let include_dismissed = opt_bool_arg(args, "includeDismissed")?;
+            let res =
+                service::list_all_workstreams(db, acp, project_id, include_dismissed).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "dismiss_captain_workstream" => {
             let res = service::dismiss_captain_workstream(
                 db,

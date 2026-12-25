@@ -655,6 +655,16 @@ pub async fn list_captain_workstreams(
 }
 
 #[tauri::command]
+pub async fn list_all_workstreams(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: Option<String>,
+    include_dismissed: Option<bool>,
+) -> Result<Vec<helix_core::captain::CaptainWorkstreamSummary>, String> {
+    service::list_all_workstreams(&db, &acp_manager, project_id, include_dismissed).await
+}
+
+#[tauri::command]
 pub async fn dismiss_captain_workstream(
     app: AppHandle,
     db: State<'_, Db>,

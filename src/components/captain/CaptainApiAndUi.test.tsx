@@ -21,6 +21,7 @@ import {
   createSession,
   dismissCaptainWorkstream,
   getCaptainLiveState,
+  listAllWorkstreams,
   listCaptainWorkstreams,
   listMessagesForSession,
   restoreCaptainWorkstream,
@@ -71,6 +72,18 @@ describe("Captain Mode API camelCase contracts", () => {
     await listCaptainWorkstreams("cap-1");
     expect(invokeMock).toHaveBeenCalledWith("list_captain_workstreams", {
       sessionId: "cap-1",
+    });
+
+    await listAllWorkstreams();
+    expect(invokeMock).toHaveBeenCalledWith("list_all_workstreams", {
+      projectId: null,
+      includeDismissed: true,
+    });
+
+    await listAllWorkstreams({ projectId: "proj-1", includeDismissed: false });
+    expect(invokeMock).toHaveBeenCalledWith("list_all_workstreams", {
+      projectId: "proj-1",
+      includeDismissed: false,
     });
 
     await dismissCaptainWorkstream("ws-1");

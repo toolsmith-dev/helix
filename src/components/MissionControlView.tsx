@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   CircleDot,
   Clock,
+  Columns3,
   FileDiff,
   FolderKanban,
   FolderPlus,
@@ -43,17 +44,20 @@ import {
   cancelQueuedTask,
   cancelQueuedWorkstream,
   createQueuedTask,
+  dismissCaptainWorkstream,
   forceStartQueuedWorkstream,
   getGlobalTaskQueueState,
   getProjectActivityRollup,
   getQueuedTaskDiff,
   listActionNeededItems,
   listAllQueuedTasks,
+  listAllWorkstreams,
   onGlobalTaskQueueStateUpdated,
   onInboxUpdated,
   onProjectActivityUpdated,
   pauseAllTaskQueues,
   processTaskQueueNow,
+  restoreCaptainWorkstream,
   resumeAllTaskQueues,
   retryQueuedTask,
   updateProjectTaskQueueConfig,
@@ -64,6 +68,7 @@ import type {
   ActionNeededItem,
   AgentConnection,
   AgentNotificationActionPayload,
+  CaptainWorkstreamSummary,
   CrossProjectQueuedTask,
   PendingPermissionActionPayload,
   Project,
@@ -86,6 +91,7 @@ import ActionNeededCard, {
   subscribeDismissedActionItemIds,
 } from "./ActionNeededCard";
 import { formatRelativeTime, projectMonogram } from "./ProjectSidebar";
+import MissionControlKanbanBoard from "./MissionControlKanbanBoard";
 import SearchableConfigSelect from "./SearchableConfigSelect";
 import {
   TaskQueueHelpBanner,
@@ -98,6 +104,7 @@ import { OverlayScrollArea } from "./OverlayScrollArea";
 
 export type MissionControlTab = "projects" | "task_queue";
 export type MissionControlViewMode = "cards" | "table";
+export type MissionControlLayoutMode = "list" | "board";
 
 export interface MissionControlViewProps {
   projects: Project[];
@@ -132,6 +139,21 @@ export interface MissionControlViewProps {
 }
 
 const VIEW_MODE_STORAGE_KEY = "helix_mc_view_mode";
+const LAYOUT_MODE_STORAGE_KEY = "helix_mc_layout_mode";
+
+function safeListAllWorkstreams(opts?: {
+  projectId?: string | null;
+  includeDismissed?: boolean;
+}): Promise<CaptainWorkstreamSummary[]> {
+  try {
+    if (typeof listAllWorkstreams === "function") {
+      return listAllWorkstreams(opts);
+    }
+  } catch {
+    // Graceful fallback when tests partially mock ../api without listAllWorkstreams
+  }
+  return Promise.resolve([]);
+}
 
 function buildFallbackSummary(project: Project): ProjectActivitySummary {
   const lifecycle = project.lifecycle_status ?? "active";
@@ -252,6 +274,12 @@ export default function MissionControlView({
   onSetProjectLifecycle,
 }: MissionControlViewProps) {
   const [activeTab, setActiveTab] = useState<MissionControlTab>(initialTab);
+  const [layoutMode, setLayoutMode] = useState<MissionControlLayoutMode>(() => {
+    if (typeof window === "undefined") return "list";
+    return localStorage.getItem(LAYOUT_MODE_STORAGE_KEY) === "board"
+      ? "board"
+      : "list";
+  });
   const [viewMode, setViewMode] = useState<MissionControlViewMode>(() => {
     if (typeof window === "undefined") return "cards";
     return localStorage.getItem(VIEW_MODE_STORAGE_KEY) === "table"
@@ -267,6 +295,9 @@ export default function MissionControlView({
     ActionNeededItem[] | null
   >(null);
   const [allTasks, setAllTasks] = useState<CrossProjectQueuedTask[]>([]);
+  const [workstreams, setWorkstreams] = useState<CaptainWorkstreamSummary[]>(
+    [],
+  );
   const [globalPaused, setGlobalPaused] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -336,6 +367,9 @@ export default function MissionControlView({
   useEffect(() => {
     if (navigationNonce === undefined) return;
     setActiveTab(initialTab);
+    if (initialTab === "task_queue") {
+      setLayoutMode("list");
+    }
     setTaskStatusFilter(initialTaskStatusFilter);
     setTaskProjectFilter(initialTaskProjectFilter);
   }, [
@@ -380,6 +414,14 @@ export default function MissionControlView({
     }
   }, [viewMode]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(LAYOUT_MODE_STORAGE_KEY, layoutMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [layoutMode]);
+
   const activityById = useMemo(() => {
     const validIds = new Set(projects.map((p) => p.id));
     const merged: Record<string, ProjectActivitySummary> = {};
@@ -404,7 +446,7 @@ export default function MissionControlView({
     setLoading(true);
     setError(null);
     try {
-      const [rollupRes, tasksRes, globalRes, actionRes] =
+      const [rollupRes, tasksRes, globalRes, actionRes, workstreamsRes] =
         await Promise.allSettled([
           typeof getProjectActivityRollup === "function"
             ? getProjectActivityRollup()
@@ -418,6 +460,7 @@ export default function MissionControlView({
           typeof listActionNeededItems === "function"
             ? listActionNeededItems()
             : Promise.resolve(null),
+          safeListAllWorkstreams({ includeDismissed: true }),
         ]);
       if (!isMountedRef.current || seq !== loadSeqRef.current) return;
 
@@ -478,6 +521,18 @@ export default function MissionControlView({
           actionRes.reason instanceof Error
             ? actionRes.reason.message
             : String(actionRes.reason),
+        );
+      }
+
+      if (workstreamsRes.status === "fulfilled") {
+        if (Array.isArray(workstreamsRes.value)) {
+          setWorkstreams(workstreamsRes.value);
+        }
+      } else {
+        errors.push(
+          workstreamsRes.reason instanceof Error
+            ? workstreamsRes.reason.message
+            : String(workstreamsRes.reason),
         );
       }
 
@@ -557,6 +612,12 @@ export default function MissionControlView({
             })
             .catch(() => {});
         }
+        void safeListAllWorkstreams({ includeDismissed: true })
+          .then((items) => {
+            if (!active || seq !== actionRefreshSeq) return;
+            if (Array.isArray(items)) setWorkstreams(items);
+          })
+          .catch(() => {});
       }, 25);
     };
 
@@ -1000,6 +1061,43 @@ export default function MissionControlView({
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setItemBusy("global-pause", false);
+    }
+  };
+
+  const handleDismissWorkstream = async (sessionId: string) => {
+    const key = `ws:${sessionId}`;
+    setItemBusy(key, true);
+    try {
+      await dismissCaptainWorkstream(sessionId);
+      const dismissedAt = new Date().toISOString();
+      setWorkstreams((prev) =>
+        prev.map((ws) =>
+          ws.sessionId === sessionId ? { ...ws, dismissedAt } : ws,
+        ),
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setItemBusy(key, false);
+    }
+  };
+
+  const handleRestoreWorkstream = async (sessionId: string) => {
+    const key = `ws:${sessionId}`;
+    setItemBusy(key, true);
+    try {
+      await restoreCaptainWorkstream(sessionId);
+      setWorkstreams((prev) =>
+        prev.map((ws) =>
+          ws.sessionId === sessionId ? { ...ws, dismissedAt: null } : ws,
+        ),
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setItemBusy(key, false);
     }
   };
 
@@ -2294,19 +2392,62 @@ export default function MissionControlView({
     >
       {/* Top Header Bar */}
       <header className="px-5 py-3 border-b border-border/80 bg-card/40 flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex flex-wrap items-center gap-3 min-w-0">
           <h1 className="text-base font-semibold text-foreground tracking-tight">
             Mission Control
           </h1>
+
+          {/* List | Board segmented toggle */}
+          <div
+            role="group"
+            aria-label="Mission Control view"
+            data-testid="mc-layout-toggle"
+            className="inline-flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5"
+          >
+            <button
+              type="button"
+              data-testid="mc-layout-toggle-list"
+              aria-pressed={layoutMode === "list"}
+              onClick={() => setLayoutMode("list")}
+              className={cn(
+                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer",
+                layoutMode === "list"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <List className="h-3.5 w-3.5" />
+              <span>List</span>
+            </button>
+            <button
+              type="button"
+              data-testid="mc-layout-toggle-board"
+              aria-pressed={layoutMode === "board"}
+              onClick={() => setLayoutMode("board")}
+              className={cn(
+                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer",
+                layoutMode === "board"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Columns3 className="h-3.5 w-3.5" />
+              <span>Board</span>
+            </button>
+          </div>
+
           <div className="inline-flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5">
             <button
               type="button"
               role="tab"
-              aria-selected={activeTab === "projects"}
-              onClick={() => setActiveTab("projects")}
+              aria-selected={layoutMode === "list" && activeTab === "projects"}
+              onClick={() => {
+                setLayoutMode("list");
+                setActiveTab("projects");
+              }}
               className={cn(
                 "px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer",
-                activeTab === "projects"
+                layoutMode === "list" && activeTab === "projects"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
               )}
@@ -2316,11 +2457,16 @@ export default function MissionControlView({
             <button
               type="button"
               role="tab"
-              aria-selected={activeTab === "task_queue"}
-              onClick={() => setActiveTab("task_queue")}
+              aria-selected={
+                layoutMode === "list" && activeTab === "task_queue"
+              }
+              onClick={() => {
+                setLayoutMode("list");
+                setActiveTab("task_queue");
+              }}
               className={cn(
                 "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer",
-                activeTab === "task_queue"
+                layoutMode === "list" && activeTab === "task_queue"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
               )}
@@ -2393,7 +2539,10 @@ export default function MissionControlView({
 
       <OverlayScrollArea
         className="flex-1 min-h-0"
-        contentClassName="p-5 space-y-5 max-w-7xl mx-auto w-full"
+        contentClassName={cn(
+          "p-5 space-y-5 mx-auto w-full",
+          layoutMode === "board" ? "max-w-[1600px]" : "max-w-7xl",
+        )}
       >
         {/* Top Needs You Strip (shared ActionNeededCard with UnifiedInboxView) */}
         {needsYouItems.length > 0 && (
@@ -2464,7 +2613,23 @@ export default function MissionControlView({
           </section>
         )}
 
-        {activeTab === "projects" ? (
+        {layoutMode === "board" ? (
+          <MissionControlKanbanBoard
+            workstreams={workstreams}
+            queuedTasks={allTasks}
+            projects={projects}
+            loading={loading}
+            busyIds={busyIds}
+            onOpenSession={onOpenSession}
+            onOpenProject={onOpenProject}
+            onDismissWorkstream={handleDismissWorkstream}
+            onRestoreWorkstream={handleRestoreWorkstream}
+            onOpenTaskQueue={() => {
+              setLayoutMode("list");
+              setActiveTab("task_queue");
+            }}
+          />
+        ) : activeTab === "projects" ? (
           projects.length === 0 ? (
             /* Clean First-Run Empty State with Quick Launch Cards */
             <div className="py-8 flex flex-col items-center justify-center space-y-6">

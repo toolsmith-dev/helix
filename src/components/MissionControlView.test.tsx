@@ -20,6 +20,9 @@ import type {
 vi.mock("../api", () => ({
   getProjectActivityRollup: vi.fn(),
   listAllQueuedTasks: vi.fn(),
+  listAllWorkstreams: vi.fn().mockResolvedValue([]),
+  dismissCaptainWorkstream: vi.fn(),
+  restoreCaptainWorkstream: vi.fn(),
   getGlobalTaskQueueState: vi.fn(),
   pauseAllTaskQueues: vi.fn(),
   resumeAllTaskQueues: vi.fn(),
