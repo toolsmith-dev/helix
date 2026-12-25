@@ -859,34 +859,56 @@ async fn app_control_config_workspace_actions_backward_compat_and_persistence() 
 
 #[tokio::test]
 async fn workspace_tools_list_gating_and_disabled_blocking() {
-    assert_eq!(WORKSPACE_TOOL_NAMES.len(), 22);
-    assert_eq!(
-        app_control_workspace_tool_definitions()
-            .as_array()
-            .unwrap()
-            .len(),
-        22
-    );
+    let ui_tools = app_control_tool_definitions();
+    let ui_tools = ui_tools.as_array().unwrap();
+    let ws_tools = app_control_workspace_tool_definitions();
+    let ws_tools = ws_tools.as_array().unwrap();
+
+    // Every registered workspace tool definition must match WORKSPACE_TOOL_NAMES 1:1.
+    assert_eq!(ws_tools.len(), WORKSPACE_TOOL_NAMES.len());
+    let ws_def_names: std::collections::HashSet<&str> = ws_tools
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    let ws_const_names: std::collections::HashSet<&str> =
+        WORKSPACE_TOOL_NAMES.iter().copied().collect();
+    assert_eq!(ws_def_names.len(), WORKSPACE_TOOL_NAMES.len());
+    assert_eq!(ws_def_names, ws_const_names);
+
+    let expected_ui_count = ui_tools.len();
+    let expected_all_count = expected_ui_count + WORKSPACE_TOOL_NAMES.len();
+
     assert_eq!(
         app_control_tool_definitions_for_config(false)
             .as_array()
             .unwrap()
             .len(),
-        12
+        expected_ui_count
     );
     assert_eq!(
         app_control_tool_definitions_for_config(true)
             .as_array()
             .unwrap()
             .len(),
-        34
+        expected_all_count
     );
 
     let h = WorkspaceHarness::start(true, false).await;
 
-    // 1. workspace_actions_enabled=false -> tools/list exposes only 12 UI tools
+    // 1. workspace_actions_enabled=false -> tools/list exposes only UI tools (no workspace tools)
     let tools_off = h.list_tools().await;
-    assert_eq!(tools_off.len(), 12);
+    assert_eq!(tools_off.len(), expected_ui_count);
+    let names_off: Vec<&str> = tools_off
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for ws_name in WORKSPACE_TOOL_NAMES {
+        assert!(
+            !names_off.contains(ws_name),
+            "workspace tool {} should be hidden when workspace_actions_enabled=false",
+            ws_name
+        );
+    }
 
     // 2. Calling a workspace tool while workspace_actions_enabled=false returns WORKSPACE_ACTIONS_DISABLED
     let blocked = h.call_tool(Some("sess-1"), "app_list_sessions", json!({})).await;
@@ -902,7 +924,7 @@ async fn workspace_tools_list_gating_and_disabled_blocking() {
         false
     );
 
-    // 4. Enable workspace_actions_enabled -> tools/list exposes all 34 tools
+    // 4. Enable workspace_actions_enabled -> tools/list exposes all UI + workspace tools
     save_app_control_config(
         &h.db,
         AppControlConfig {
@@ -914,7 +936,7 @@ async fn workspace_tools_list_gating_and_disabled_blocking() {
     .unwrap();
 
     let tools_on = h.list_tools().await;
-    assert_eq!(tools_on.len(), 34);
+    assert_eq!(tools_on.len(), expected_all_count);
     let names: Vec<&str> = tools_on
         .iter()
         .map(|t| t["name"].as_str().unwrap())
