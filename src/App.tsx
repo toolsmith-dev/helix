@@ -6911,6 +6911,10 @@ function App() {
           }
           onSelectSearchHit={(hit) => void handleSelectSearchHit(hit)}
           onMoveSessionToProject={handleMoveSessionToProject}
+          onNewProject={() => {
+            setPendingNewProjectForSessionId(null);
+            setShowCreateProject(true);
+          }}
           onNewQuickChat={handleCreateStandaloneSession}
           onOpenAgents={() => openSettings("agents")}
           onOpenBackends={() => setShowBackends(true)}

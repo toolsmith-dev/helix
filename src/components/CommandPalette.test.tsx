@@ -443,4 +443,68 @@ describe("CommandPalette", () => {
     expect(onSelectSearchHit).toHaveBeenCalledWith(hit);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("exposes New Project action, matches search keywords, and triggers callback + close", async () => {
+    const user = userEvent.setup();
+    const onNewProject = vi.fn();
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <CommandPalette
+        projects={[project]}
+        sessionsByProject={{ p1: [] }}
+        standaloneSessions={[quickSession]}
+        onSelectProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onNewQuickChat={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    // Omitted when handler is not provided
+    expect(screen.queryByText("New Project")).not.toBeInTheDocument();
+
+    rerender(
+      <CommandPalette
+        projects={[project]}
+        sessionsByProject={{ p1: [] }}
+        standaloneSessions={[quickSession]}
+        onSelectProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onNewProject={onNewProject}
+        onNewQuickChat={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    // Visible in default ACTIONS list with subtitle
+    expect(screen.getByText("New Project")).toBeInTheDocument();
+    expect(
+      screen.getByText("Create or open a workspace project"),
+    ).toBeInTheDocument();
+
+    const search = screen.getByLabelText("Search commands, projects, and chats");
+
+    for (const keyword of ["new project", "create project", "add project"]) {
+      await user.clear(search);
+      await user.type(search, keyword);
+      expect(screen.getByText("New Project")).toBeInTheDocument();
+    }
+
+    // Trigger via click
+    await user.click(screen.getByText("New Project"));
+    expect(onNewProject).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Trigger via Enter key
+    await user.clear(search);
+    await user.type(search, "create project");
+    await user.keyboard("{Enter}");
+    expect(onNewProject).toHaveBeenCalledTimes(2);
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
 });

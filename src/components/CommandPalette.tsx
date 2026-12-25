@@ -6,6 +6,7 @@ import {
   FileSearch,
   FolderInput,
   FolderKanban,
+  FolderPlus,
   Loader2,
   MessageSquare,
   Palette,
@@ -48,6 +49,7 @@ interface CommandPaletteProps {
     session: Session,
     projectId: string | null,
   ) => Promise<void> | void;
+  onNewProject?: () => void;
   onNewQuickChat: () => void;
   onOpenAgents: () => void;
   onOpenBackends: () => void;
@@ -94,7 +96,15 @@ interface PaletteItem {
   subtitle?: string;
   snippet?: string;
   badge?: string;
-  icon: "action" | "project" | "chat" | "theme" | "move" | "attention" | "search-hit";
+  icon:
+    | "action"
+    | "new-project"
+    | "project"
+    | "chat"
+    | "theme"
+    | "move"
+    | "attention"
+    | "search-hit";
   keywords?: string[];
   onSelect: () => void;
 }
@@ -126,6 +136,7 @@ export default function CommandPalette({
   onSelectSession,
   onSelectSearchHit,
   onMoveSessionToProject,
+  onNewProject,
   onNewQuickChat,
   onOpenAgents,
   onOpenBackends,
@@ -368,6 +379,28 @@ export default function CommandPalette({
                 setMode("move-session");
                 setQuery("");
                 setActiveIndex(0);
+              },
+            },
+          ]
+        : []),
+      ...(onNewProject
+        ? [
+            {
+              id: "action-new-project",
+              group: "Actions" as const,
+              label: "New Project",
+              subtitle: "Create or open a workspace project",
+              icon: "new-project" as const,
+              keywords: [
+                "new project",
+                "create project",
+                "add project",
+                "workspace",
+                "folder",
+              ],
+              onSelect: () => {
+                onNewProject();
+                onClose();
               },
             },
           ]
@@ -821,6 +854,7 @@ export default function CommandPalette({
     onSelectProject,
     onSelectSession,
     onSelectSearchHit,
+    onNewProject,
     onNewQuickChat,
     onOpenAgents,
     onOpenBackends,
@@ -980,7 +1014,9 @@ export default function CommandPalette({
                   >
                     <div className="w-full flex items-center justify-between gap-2">
                       <span className="flex items-center gap-2 min-w-0">
-                        {item.icon === "project" ? (
+                        {item.icon === "new-project" ? (
+                          <FolderPlus className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        ) : item.icon === "project" ? (
                           <FolderKanban className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                         ) : item.icon === "chat" ? (
                           <MessageSquare className="h-3.5 w-3.5 text-muted-foreground shrink-0" />

@@ -5218,4 +5218,85 @@ describe("App", () => {
       await screen.findByTestId("first-run-wizard-modal"),
     ).toBeInTheDocument();
   });
+
+  it("opens ProjectCreateModal from Command Palette New Project action in Standard Mode and Simple Mode", async () => {
+    const user = userEvent.setup();
+    const workspaceCaptain: Session = {
+      id: "cap-ws-new-proj",
+      project_id: null,
+      title: "Workspace Captain",
+      agent_connection_id: null,
+      acp_session_id: null,
+      session_kind: "captain",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:05:00Z",
+    };
+
+    vi.mocked(api.listProjects).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([workspaceCaptain]);
+
+    render(<App />);
+
+    // Standard (Advanced) Mode: open Command Palette via Ctrl+K
+    expect(
+      await screen.findByRole("button", { name: "Toggle sidebar" }),
+    ).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(
+      await screen.findByRole("dialog", { name: "Command palette" }),
+    ).toBeInTheDocument();
+
+    const stdSearch = screen.getByLabelText("Search commands, projects, and chats");
+    await user.type(stdSearch, "create project");
+    await user.click(screen.getByText("New Project"));
+
+    // Palette closes and Create Project modal opens
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Command palette" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      await screen.findByRole("dialog", { name: "Create project" }),
+    ).toBeInTheDocument();
+
+    // Close Create Project modal
+    await user.click(screen.getByRole("button", { name: "Close create project" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Create project" }),
+      ).not.toBeInTheDocument();
+    });
+
+    // Switch to Simple Mode (sidebar hidden, SimpleModeBar visible)
+    await user.click(screen.getByTestId("ui-mode-simple"));
+    expect(await screen.findByTestId("simple-mode-bar")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Toggle sidebar" }),
+    ).not.toBeInTheDocument();
+
+    // Open Command Palette via Ctrl+K in Simple Mode
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(
+      await screen.findByRole("dialog", { name: "Command palette" }),
+    ).toBeInTheDocument();
+
+    const simpleSearch = screen.getByLabelText(
+      "Search commands, projects, and chats",
+    );
+    await user.type(simpleSearch, "add project");
+    await user.click(screen.getByText("New Project"));
+
+    // Palette closes and Create Project modal is rendered and accessible in Simple Mode
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Command palette" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      await screen.findByRole("dialog", { name: "Create project" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Create a Project")).toBeInTheDocument();
+  });
 });
