@@ -460,28 +460,53 @@ export default function UnifiedInboxView({
     [onOpenSession, onOpenMissionControlTaskQueue],
   );
 
+  const keyboardStateRef = useRef({
+    activeTab,
+    filteredActionItems,
+    selectedIndex,
+    jumpToActionItem,
+    loadInbox,
+    handleDismissActionItem,
+  });
+  keyboardStateRef.current = {
+    activeTab,
+    filteredActionItems,
+    selectedIndex,
+    jumpToActionItem,
+    loadInbox,
+    handleDismissActionItem,
+  };
+
   // Keyboard navigation in Action Needed tab
   useEffect(() => {
-    if (activeTab !== "action_needed") return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const {
+        activeTab: currentTab,
+        filteredActionItems: currentItems,
+        selectedIndex: currentIndex,
+        jumpToActionItem: currentJump,
+        loadInbox: currentLoadInbox,
+        handleDismissActionItem: currentDismiss,
+      } = keyboardStateRef.current;
+      if (currentTab !== "action_needed") return;
       if (isEditableElement(e.target)) return;
       if (hasOpenModalDialog()) return;
-      if (filteredActionItems.length === 0) return;
+      if (currentItems.length === 0) return;
 
       if (e.key === "ArrowDown") {
         e.preventDefault();
         setSelectedIndex((prev) =>
-          Math.min(filteredActionItems.length - 1, prev + 1),
+          Math.min(currentItems.length - 1, prev + 1),
         );
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         setSelectedIndex((prev) => Math.max(0, prev - 1));
       } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (isInteractiveControl(e.target)) return;
-        const current = filteredActionItems[selectedIndex];
+        const current = currentItems[currentIndex];
         if (current) {
           e.preventDefault();
-          jumpToActionItem(current);
+          currentJump(current);
         }
       } else if (
         e.key.toLowerCase() === "a" &&
@@ -491,13 +516,13 @@ export default function UnifiedInboxView({
         !e.shiftKey
       ) {
         if (keyboardActionBusyRef.current) return;
-        const current = filteredActionItems[selectedIndex];
+        const current = currentItems[currentIndex];
         if (current && canQuickApproveActionNeededItem(current)) {
           e.preventDefault();
           keyboardActionBusyRef.current = true;
           void quickApproveActionNeededItem(current)
             .then((handled) => {
-              if (handled) void loadInbox();
+              if (handled) void currentLoadInbox();
             })
             .catch((err) => {
               setError(err instanceof Error ? err.message : String(err));
@@ -528,7 +553,7 @@ export default function UnifiedInboxView({
         !e.shiftKey
       ) {
         if (keyboardActionBusyRef.current) return;
-        const current = filteredActionItems[selectedIndex];
+        const current = currentItems[currentIndex];
         if (!current) return;
         if (current.kind === "pending_permission") {
           e.preventDefault();
@@ -537,7 +562,7 @@ export default function UnifiedInboxView({
             current.payload as PendingPermissionActionPayload,
             "deny",
           )
-            .then(() => void loadInbox())
+            .then(() => void currentLoadInbox())
             .catch((err) =>
               setError(err instanceof Error ? err.message : String(err)),
             )
@@ -549,7 +574,7 @@ export default function UnifiedInboxView({
           const p = current.payload as AgentNotificationActionPayload;
           keyboardActionBusyRef.current = true;
           void dismissNotification(p.notificationId)
-            .then(() => void loadInbox())
+            .then(() => void currentLoadInbox())
             .catch((err) =>
               setError(err instanceof Error ? err.message : String(err)),
             )
@@ -558,21 +583,14 @@ export default function UnifiedInboxView({
             });
         } else {
           e.preventDefault();
-          handleDismissActionItem(current);
+          currentDismiss(current);
         }
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    activeTab,
-    filteredActionItems,
-    selectedIndex,
-    jumpToActionItem,
-    loadInbox,
-    handleDismissActionItem,
-  ]);
+  }, []);
 
   const handleMarkRead = async (id: string) => {
     setBusyNotifIds((prev) => ({ ...prev, [id]: true }));
