@@ -1134,7 +1134,7 @@ export default function ActionNeededCard({
           )}
 
           {snoozeSessionId && typeof snoozeSession === "function" && (
-            <div ref={snoozeRef} className="relative group/snooze">
+            <div ref={snoozeRef} className="relative">
               <Button
                 type="button"
                 size="xs"
@@ -1142,7 +1142,7 @@ export default function ActionNeededCard({
                 disabled={isBusy}
                 aria-label={`Snooze ${item.title}`}
                 aria-expanded={snoozeOpen}
-                title="Snooze session"
+                title={snoozeOpen ? undefined : "Snooze session"}
                 onClick={(e) => {
                   e.stopPropagation();
                   setSnoozeOpen((v) => !v);
@@ -1155,14 +1155,6 @@ export default function ActionNeededCard({
                   <Clock className="h-3.5 w-3.5" />
                 )}
               </Button>
-              {!snoozeOpen && (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-popover px-1.5 py-0.5 text-[10px] font-medium text-popover-foreground border border-border shadow-md opacity-0 group-hover/snooze:opacity-100 group-focus-within/snooze:opacity-100 transition-opacity z-20"
-                >
-                  Snooze
-                </span>
-              )}
               {snoozeOpen &&
                 typeof document !== "undefined" &&
                 createPortal(
@@ -1260,35 +1252,27 @@ export default function ActionNeededCard({
           )}
 
           {(notifPayload || reviewPayload || onDismissItem) && (
-            <div className="relative group/dismiss">
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                disabled={isBusy}
-                aria-label={`Dismiss ${notifPayload?.title ?? item.title}`}
-                title={notifPayload || reviewPayload ? "Dismiss" : "Archive / Dismiss"}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleDismissCard();
-                }}
-                className="px-1.5 text-muted-foreground hover:text-foreground"
-              >
-                {busyAction === "dismiss" ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : notifPayload || reviewPayload ? (
-                  <X className="h-3.5 w-3.5" />
-                ) : (
-                  <Archive className="h-3.5 w-3.5" />
-                )}
-              </Button>
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute -top-7 right-0 whitespace-nowrap rounded bg-popover px-1.5 py-0.5 text-[10px] font-medium text-popover-foreground border border-border shadow-md opacity-0 group-hover/dismiss:opacity-100 group-focus-within/dismiss:opacity-100 transition-opacity z-20"
-              >
-                {notifPayload || reviewPayload ? "Dismiss" : "Archive"}
-              </span>
-            </div>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={isBusy}
+              aria-label={`Dismiss ${notifPayload?.title ?? item.title}`}
+              title={notifPayload || reviewPayload ? "Dismiss" : "Archive / Dismiss"}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleDismissCard();
+              }}
+              className="px-1.5 text-muted-foreground hover:text-foreground"
+            >
+              {busyAction === "dismiss" ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : notifPayload || reviewPayload ? (
+                <X className="h-3.5 w-3.5" />
+              ) : (
+                <Archive className="h-3.5 w-3.5" />
+              )}
+            </Button>
           )}
         </div>
       </div>

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import AppTooltipLayer from "./AppTooltipLayer";
 import ActionNeededCard, {
   DISMISSED_ACTION_ITEMS_KEY,
   buildActionNeededFallbackFromActivity,
@@ -473,5 +474,80 @@ describe("ActionNeededCard helpers & component", () => {
     expect(api.cancelQueuedTask).toHaveBeenCalledWith("t-rev-1");
     expect(onResolved).toHaveBeenCalledTimes(1);
     expect(onDismissItem).not.toHaveBeenCalled();
+  });
+
+  it("renders only the single unified AppTooltipLayer tooltip on Snooze and Dismiss buttons without duplicate inline tooltips", () => {
+    vi.useFakeTimers();
+    try {
+      const item: ActionNeededItem = {
+        id: "perm:req-tooltip",
+        kind: "pending_permission",
+        projectId: "p1",
+        projectName: "Payments",
+        projectAccentColor: null,
+        sessionId: "s-1",
+        sessionTitle: "Fix checkout",
+        title: "run_command",
+        subtitle: "Tool permission requested",
+        createdAt: "2026-01-03T12:00:00Z",
+        payload: {
+          requestId: "req-tooltip",
+          sessionId: "s-1",
+          toolName: "run_command",
+        },
+      };
+
+      const { container } = render(
+        <div>
+          <AppTooltipLayer />
+          <ActionNeededCard
+            item={item}
+            onOpenSession={vi.fn()}
+            onDismissItem={vi.fn()}
+          />
+        </div>,
+      );
+
+      // No duplicate inline CSS hover tooltip spans inside the card
+      expect(
+        container.querySelector('span[aria-hidden="true"]'),
+      ).not.toBeInTheDocument();
+
+      const snoozeBtn = screen.getByRole("button", {
+        name: "Snooze run_command",
+      });
+      const dismissBtn = screen.getByRole("button", {
+        name: "Dismiss run_command",
+      });
+
+      expect(snoozeBtn).toHaveAttribute("title", "Snooze session");
+      expect(dismissBtn).toHaveAttribute("title", "Archive / Dismiss");
+
+      // Hover Snooze -> single unified tooltip from AppTooltipLayer
+      fireEvent.mouseOver(snoozeBtn);
+      act(() => {
+        vi.advanceTimersByTime(160);
+      });
+      expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+      expect(screen.getByRole("tooltip")).toHaveTextContent("Snooze session");
+      fireEvent.mouseOut(snoozeBtn);
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+      // Hover Dismiss -> single unified tooltip from AppTooltipLayer
+      fireEvent.mouseOver(dismissBtn);
+      act(() => {
+        vi.advanceTimersByTime(160);
+      });
+      expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+      expect(screen.getByRole("tooltip")).toHaveTextContent("Archive / Dismiss");
+      fireEvent.mouseOut(dismissBtn);
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+      // Opening the Snooze menu suppresses the title tooltip while open
+      fireEvent.click(snoozeBtn);
+      expect(snoozeBtn).not.toHaveAttribute("title");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
