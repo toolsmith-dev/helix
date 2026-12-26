@@ -11874,6 +11874,40 @@ pub fn read_workspace_file_with_fallback(
     read_workspace_file_at(parent_dir, requested_path).map_err(|_| primary_err)
 }
 
+pub fn read_workspace_file_with_roots(
+    working_dir: &str,
+    fallback_project_dir: Option<&str>,
+    additional_allowed_roots: &[String],
+    requested_path: &str,
+) -> Result<WorkspaceFileContent, String> {
+    let primary_err =
+        match read_workspace_file_with_fallback(working_dir, fallback_project_dir, requested_path) {
+            Ok(content) => return Ok(content),
+            Err(err) => err,
+        };
+
+    let mut saw_outside_err = false;
+    for extra_root in additional_allowed_roots {
+        let trimmed = extra_root.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match read_workspace_file_at(trimmed, requested_path) {
+            Ok(content) => return Ok(content),
+            Err(err) => {
+                if err.contains("outside the workspace directory") {
+                    saw_outside_err = true;
+                }
+            }
+        }
+    }
+
+    if saw_outside_err && !primary_err.contains("outside the workspace directory") {
+        return Err("Path is outside the workspace directory".to_string());
+    }
+    Err(primary_err)
+}
+
 struct HermesFallbackTarget {
     config: crate::acp::hermes_gateway::HermesGatewayConfig,
     is_current_agent: bool,
@@ -12249,18 +12283,7 @@ pub async fn read_session_workspace_file_with_secrets(
         Some(pid) => Some(fetch_project(db, pid).await?),
         None => None,
     };
-    let agent_config = match session.agent_connection_id.as_deref() {
-        Some(aid) => fetch_agent_connection(db, aid)
-            .await
-            .map(|a| a.config)
-            .unwrap_or_default(),
-        None => String::new(),
-    };
-    let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
-    let fallback_project_dir = project
-        .as_ref()
-        .map(|p| p.working_dir.trim())
-        .filter(|s| !s.is_empty());
+    let roots = resolve_allowed_workspace_roots_for_session(db, &session, project.as_ref()).await;
 
     let is_devin_url = crate::acp::devin_api::parse_devin_attachment_url(&path).is_some();
 
@@ -12284,7 +12307,12 @@ pub async fn read_session_workspace_file_with_secrets(
     }
 
     // Local-first: works immediately for local sessions and sessions switched between local & remote.
-    let local_err = match read_workspace_file_with_fallback(&cwd, fallback_project_dir, &path) {
+    let local_err = match read_workspace_file_with_roots(
+        &roots.working_dir,
+        roots.fallback_project_dir.as_deref(),
+        &roots.additional_allowed_roots,
+        &path,
+    ) {
         Ok(content) => return Ok(content),
         Err(err) => err,
     };
@@ -12531,6 +12559,45 @@ pub fn resolve_workspace_path_with_fallback(
     resolve_workspace_path_at(parent_dir, requested_path, allow_dir).map_err(|_| primary_err)
 }
 
+pub fn resolve_workspace_path_with_roots(
+    working_dir: &str,
+    fallback_project_dir: Option<&str>,
+    additional_allowed_roots: &[String],
+    requested_path: &str,
+    allow_dir: bool,
+) -> Result<std::path::PathBuf, String> {
+    let primary_err = match resolve_workspace_path_with_fallback(
+        working_dir,
+        fallback_project_dir,
+        requested_path,
+        allow_dir,
+    ) {
+        Ok(p) => return Ok(p),
+        Err(err) => err,
+    };
+
+    let mut saw_outside_err = false;
+    for extra_root in additional_allowed_roots {
+        let trimmed = extra_root.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match resolve_workspace_path_at(trimmed, requested_path, allow_dir) {
+            Ok(p) => return Ok(p),
+            Err(err) => {
+                if err.contains("outside the workspace directory") {
+                    saw_outside_err = true;
+                }
+            }
+        }
+    }
+
+    if saw_outside_err && !primary_err.contains("outside the workspace directory") {
+        return Err("Path is outside the workspace directory".to_string());
+    }
+    Err(primary_err)
+}
+
 pub fn read_workspace_file_for_download_at(
     working_dir: &str,
     requested_path: &str,
@@ -12562,15 +12629,37 @@ pub fn read_workspace_file_for_download_at(
     })
 }
 
-async fn resolve_session_workspace_dirs(
+#[derive(Debug, Clone)]
+pub struct SessionWorkspaceRoots {
+    pub working_dir: String,
+    pub fallback_project_dir: Option<String>,
+    pub additional_allowed_roots: Vec<String>,
+}
+
+fn is_workspace_captain_session(session: &Session) -> bool {
+    session
+        .session_kind
+        .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN)
+        && session
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+}
+
+/// Resolves the allowed workspace roots for `session`.
+///
+/// - Standard sessions & Project Captains: `(session working_dir, optional project working_dir)`
+///   with no additional roots.
+/// - Workspace Captain sessions (`session_kind == "captain"` and `project_id IS NULL`):
+///   also includes all registered Helix project `working_dir`s and active child workstream
+///   worktree paths so the File Browser can open/preview/download files across projects.
+pub async fn resolve_allowed_workspace_roots_for_session(
     db: &Db,
-    session_id: &str,
-) -> Result<(String, Option<String>), String> {
-    let session = fetch_session(db, session_id).await?;
-    let project = match session.project_id.as_deref() {
-        Some(pid) => Some(fetch_project(db, pid).await?),
-        None => None,
-    };
+    session: &Session,
+    project: Option<&Project>,
+) -> SessionWorkspaceRoots {
     let agent_config = match session.agent_connection_id.as_deref() {
         Some(aid) => fetch_agent_connection(db, aid)
             .await
@@ -12578,13 +12667,54 @@ async fn resolve_session_workspace_dirs(
             .unwrap_or_default(),
         None => String::new(),
     };
-    let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
-    let fallback_project_dir = project
-        .and_then(|p| {
-            let trimmed = p.working_dir.trim().to_string();
-            if trimmed.is_empty() { None } else { Some(trimmed) }
-        });
-    Ok((cwd, fallback_project_dir))
+    let working_dir = resolve_session_working_dir(session, project, &agent_config);
+    let fallback_project_dir = project.and_then(|p| {
+        let trimmed = p.working_dir.trim().to_string();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    });
+
+    let mut additional_allowed_roots = Vec::new();
+    if is_workspace_captain_session(session) {
+        let mut seen = std::collections::HashSet::new();
+        let norm_primary = working_dir.trim().to_string();
+        if !norm_primary.is_empty() {
+            seen.insert(norm_primary);
+        }
+
+        let project_dirs: Vec<String> = sqlx::query_scalar(
+            "SELECT working_dir FROM projects \
+             WHERE working_dir IS NOT NULL AND TRIM(working_dir) != ''",
+        )
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
+
+        let child_worktree_dirs: Vec<String> = sqlx::query_scalar(
+            "SELECT worktree_path FROM sessions \
+             WHERE parent_session_id = ? AND worktree_path IS NOT NULL AND TRIM(worktree_path) != ''",
+        )
+        .bind(&session.id)
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
+
+        for dir in project_dirs.into_iter().chain(child_worktree_dirs) {
+            let trimmed = dir.trim().to_string();
+            if !trimmed.is_empty() && seen.insert(trimmed.clone()) {
+                additional_allowed_roots.push(trimmed);
+            }
+        }
+    }
+
+    SessionWorkspaceRoots {
+        working_dir,
+        fallback_project_dir,
+        additional_allowed_roots,
+    }
 }
 
 pub async fn resolve_session_workspace_path(
@@ -12592,8 +12722,19 @@ pub async fn resolve_session_workspace_path(
     session_id: String,
     path: String,
 ) -> Result<String, String> {
-    let (cwd, fallback) = resolve_session_workspace_dirs(db, &session_id).await?;
-    let canonical = resolve_workspace_path_with_fallback(&cwd, fallback.as_deref(), &path, true)?;
+    let session = fetch_session(db, &session_id).await?;
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let roots = resolve_allowed_workspace_roots_for_session(db, &session, project.as_ref()).await;
+    let canonical = resolve_workspace_path_with_roots(
+        &roots.working_dir,
+        roots.fallback_project_dir.as_deref(),
+        &roots.additional_allowed_roots,
+        &path,
+        true,
+    )?;
     Ok(strip_windows_verbatim_prefix(&canonical))
 }
 
@@ -12684,18 +12825,7 @@ pub async fn read_session_workspace_file_for_download_with_secrets(
         Some(pid) => Some(fetch_project(db, pid).await?),
         None => None,
     };
-    let agent_config = match session.agent_connection_id.as_deref() {
-        Some(aid) => fetch_agent_connection(db, aid)
-            .await
-            .map(|a| a.config)
-            .unwrap_or_default(),
-        None => String::new(),
-    };
-    let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
-    let fallback_project_dir = project
-        .as_ref()
-        .map(|p| p.working_dir.trim())
-        .filter(|s| !s.is_empty());
+    let roots = resolve_allowed_workspace_roots_for_session(db, &session, project.as_ref()).await;
 
     if crate::acp::devin_api::parse_devin_attachment_url(&path).is_some() {
         let (att, devin_err) = download_devin_fallback_attachment(
@@ -12720,7 +12850,13 @@ pub async fn read_session_workspace_file_for_download_with_secrets(
         }));
     }
 
-    let local_err = match resolve_workspace_path_with_fallback(&cwd, fallback_project_dir, &path, false) {
+    let local_err = match resolve_workspace_path_with_roots(
+        &roots.working_dir,
+        roots.fallback_project_dir.as_deref(),
+        &roots.additional_allowed_roots,
+        &path,
+        false,
+    ) {
         Ok(canonical) => {
             // Enforce the 200 MB cap on local workspace downloads so files over
             // the limit are rejected before being read into memory + base64.
@@ -12971,8 +13107,14 @@ pub async fn resolve_session_workspace_media_source(
         }));
     }
 
-    let (cwd, fallback) = resolve_session_workspace_dirs(db, &session_id).await?;
-    let local_err = match resolve_workspace_path_with_fallback(&cwd, fallback.as_deref(), &path, false) {
+    let roots = resolve_allowed_workspace_roots_for_session(db, &session, project.as_ref()).await;
+    let local_err = match resolve_workspace_path_with_roots(
+        &roots.working_dir,
+        roots.fallback_project_dir.as_deref(),
+        &roots.additional_allowed_roots,
+        &path,
+        false,
+    ) {
         Ok(canonical) => {
             let meta = std::fs::metadata(&canonical)
                 .map_err(|e| format!("Failed to stat '{}': {}", path, e))?;
@@ -13247,18 +13389,7 @@ pub async fn save_session_workspace_file_to_dir_with_secrets(
         Some(pid) => Some(fetch_project(db, pid).await?),
         None => None,
     };
-    let agent_config = match session.agent_connection_id.as_deref() {
-        Some(aid) => fetch_agent_connection(db, aid)
-            .await
-            .map(|a| a.config)
-            .unwrap_or_default(),
-        None => String::new(),
-    };
-    let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
-    let fallback_project_dir = project
-        .as_ref()
-        .map(|p| p.working_dir.trim())
-        .filter(|s| !s.is_empty());
+    let roots = resolve_allowed_workspace_roots_for_session(db, &session, project.as_ref()).await;
 
     if crate::acp::devin_api::parse_devin_attachment_url(&path).is_some() {
         let (att, devin_err) = download_devin_fallback_attachment(
@@ -13278,7 +13409,13 @@ pub async fn save_session_workspace_file_to_dir_with_secrets(
         }));
     }
 
-    let local_err = match resolve_workspace_path_with_fallback(&cwd, fallback_project_dir, &path, false) {
+    let local_err = match resolve_workspace_path_with_roots(
+        &roots.working_dir,
+        roots.fallback_project_dir.as_deref(),
+        &roots.additional_allowed_roots,
+        &path,
+        false,
+    ) {
         Ok(canonical) => return copy_file_to_dir_unique(&canonical, dest_dir),
         Err(err) => err,
     };
