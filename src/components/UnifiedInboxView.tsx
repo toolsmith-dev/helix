@@ -14,6 +14,7 @@ import {
   Loader2,
   RefreshCw,
   Send,
+  SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
@@ -144,6 +145,7 @@ export default function UnifiedInboxView({
   const [projectFilter, setProjectFilter] = useState<string>("__all__");
   const [searchQuery, setSearchQuery] = useState("");
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [snoozedExpanded, setSnoozedExpanded] = useState(false);
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
@@ -697,9 +699,9 @@ export default function UnifiedInboxView({
       className="h-full flex flex-col bg-background overflow-hidden"
     >
       {/* Top Header */}
-      <header className="px-3 sm:px-5 py-2.5 sm:py-3 border-b border-border/80 bg-card/40 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 shrink-0">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 min-w-0">
-          <div className="flex items-center gap-2">
+      <header className="px-3 md:px-5 py-1.5 md:py-3 border-b border-border/80 bg-card/40 flex flex-nowrap md:flex-wrap items-center justify-between gap-1.5 md:gap-3 shrink-0">
+        <div className="flex items-center gap-x-2 md:gap-x-3 gap-y-1.5 md:flex-wrap min-w-0">
+          <div className="hidden md:flex items-center gap-2">
             <Inbox className="h-4 w-4 text-primary shrink-0" />
             <h1 className="text-base font-semibold text-foreground tracking-tight whitespace-nowrap">
               Inbox
@@ -709,7 +711,7 @@ export default function UnifiedInboxView({
           <div
             role="tablist"
             aria-label="Inbox sections"
-            className="inline-flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5 max-w-full"
+            className="inline-flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5 max-w-full min-w-0"
           >
             <button
               type="button"
@@ -717,7 +719,7 @@ export default function UnifiedInboxView({
               aria-selected={activeTab === "action_needed"}
               onClick={() => setActiveTab("action_needed")}
               className={cn(
-                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
+                "px-2 md:px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1 md:gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
                 activeTab === "action_needed"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
@@ -739,7 +741,7 @@ export default function UnifiedInboxView({
               aria-selected={activeTab === "notifications"}
               onClick={() => setActiveTab("notifications")}
               className={cn(
-                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
+                "px-2 md:px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1 md:gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
                 activeTab === "notifications"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
@@ -758,7 +760,7 @@ export default function UnifiedInboxView({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1 md:gap-2 shrink-0">
           {activeTab === "action_needed" && filteredActionItems.length > 0 && (
             <span
               data-testid="inbox-keyboard-hints"
@@ -793,21 +795,55 @@ export default function UnifiedInboxView({
           <Button
             type="button"
             size="xs"
+            variant={
+              mobileFiltersOpen ||
+              (activeTab === "action_needed"
+                ? hasActiveActionFilters
+                : hasActiveNotifFilters)
+                ? "secondary"
+                : "outline"
+            }
+            data-testid="inbox-mobile-filter-toggle"
+            aria-label="Toggle inbox filters"
+            aria-expanded={mobileFiltersOpen}
+            onClick={() => setMobileFiltersOpen((v) => !v)}
+            className="md:hidden h-7 px-2 relative"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            {(activeTab === "action_needed"
+              ? hasActiveActionFilters
+              : hasActiveNotifFilters) && (
+              <span
+                aria-hidden="true"
+                className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-primary"
+              />
+            )}
+          </Button>
+          <Button
+            type="button"
+            size="xs"
             variant="outline"
             disabled={loading}
             onClick={() => void loadInbox()}
             aria-label="Refresh Inbox"
+            className="h-7 px-2 md:px-2.5"
           >
             <RefreshCw
-              className={cn("h-3.5 w-3.5 mr-1", loading && "animate-spin")}
+              className={cn("h-3.5 w-3.5 md:mr-1", loading && "animate-spin")}
             />
-            Refresh
+            <span className="hidden md:inline">Refresh</span>
           </Button>
         </div>
       </header>
 
       {/* Filter Toolbar (aligned with main content container) */}
-      <div className="border-b border-border/60 bg-card/20 shrink-0">
+      <div
+        data-testid="inbox-filter-toolbar"
+        className={cn(
+          mobileFiltersOpen ? "block" : "hidden md:block",
+          "border-b border-border/60 bg-card/20 shrink-0",
+        )}
+      >
         <div className="px-3 sm:px-5 py-2.5 max-w-3xl mx-auto w-full flex flex-wrap items-center justify-between gap-2">
           <div
             className={cn(
@@ -897,7 +933,7 @@ export default function UnifiedInboxView({
 
       <OverlayScrollArea
         className="flex-1 min-h-0"
-        contentClassName="p-3 sm:p-5 space-y-4 max-w-3xl mx-auto w-full"
+        contentClassName="p-2.5 sm:p-5 space-y-3 sm:space-y-4 max-w-3xl mx-auto w-full"
       >
         {activeTab === "action_needed" ? (
           <>

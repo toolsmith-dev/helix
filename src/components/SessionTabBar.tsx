@@ -912,7 +912,7 @@ export default function SessionTabBar({
     <>
       <header
         ref={headerRef}
-        className="h-10 md:h-9 bg-muted/25 helix-glass-tab-bar flex items-stretch min-w-0 shrink-0 select-none"
+        className="h-8 md:h-9 bg-muted/25 helix-glass-tab-bar flex items-stretch min-w-0 shrink-0 select-none"
       >
         {canScrollLeft && (
           <button
@@ -920,7 +920,7 @@ export default function SessionTabBar({
             aria-label="Scroll tabs left"
             title="Scroll tabs left"
             onClick={() => scrollTabsBy(-1)}
-            className="h-full px-1.5 flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/40 border-r border-border/50 border-b border-border transition-colors shrink-0"
+            className="hidden md:flex h-full px-1.5 items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/40 border-r border-border/50 border-b border-border transition-colors shrink-0"
           >
             <ChevronLeft className="h-3.5 w-3.5" />
           </button>
@@ -1004,7 +1004,7 @@ export default function SessionTabBar({
                     onCloseMissionControlTab();
                   }}
                   className={cn(
-                    "h-7 w-7 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
+                    "h-6 w-6 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
                     focusedMissionControlTab
                       ? "opacity-80 md:opacity-70 hover:opacity-100"
                       : "opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100",
@@ -1083,7 +1083,7 @@ export default function SessionTabBar({
                     onCloseInboxTab();
                   }}
                   className={cn(
-                    "h-7 w-7 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
+                    "h-6 w-6 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
                     focusedInboxTab
                       ? "opacity-80 md:opacity-70 hover:opacity-100"
                       : "opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100",
@@ -1334,7 +1334,7 @@ export default function SessionTabBar({
                     onCloseSession(s.id);
                   }}
                   className={cn(
-                    "h-7 w-7 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
+                    "h-6 w-6 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
                     isFocused
                       ? cn(
                           "opacity-80 md:opacity-70 hover:opacity-100",
@@ -1425,7 +1425,7 @@ export default function SessionTabBar({
                       onCloseProjectTab(project.id);
                     }}
                     className={cn(
-                      "h-7 w-7 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
+                      "h-6 w-6 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
                       isFocused
                         ? "opacity-80 md:opacity-70 hover:opacity-100"
                         : "opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100",
@@ -1515,7 +1515,7 @@ export default function SessionTabBar({
                       onClosePrTab(tab.id);
                     }}
                     className={cn(
-                      "h-7 w-7 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
+                      "h-6 w-6 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
                       isFocused
                         ? "opacity-80 md:opacity-70 hover:opacity-100"
                         : "opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100",
@@ -1605,7 +1605,7 @@ export default function SessionTabBar({
                       onCloseIssueTab(tab.id);
                     }}
                     className={cn(
-                      "h-7 w-7 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
+                      "h-6 w-6 md:h-auto md:w-auto md:p-0.5 inline-flex items-center justify-center rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-opacity shrink-0",
                       isFocused
                         ? "opacity-80 md:opacity-70 hover:opacity-100"
                         : "opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100",
@@ -1625,7 +1625,7 @@ export default function SessionTabBar({
             aria-label="Scroll tabs right"
             title="Scroll tabs right"
             onClick={() => scrollTabsBy(1)}
-            className="h-full px-1.5 flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/40 border-l border-border/50 border-b border-border transition-colors shrink-0"
+            className="hidden md:flex h-full px-1.5 items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/40 border-l border-border/50 border-b border-border transition-colors shrink-0"
           >
             <ChevronRight className="h-3.5 w-3.5" />
           </button>
@@ -1638,7 +1638,7 @@ export default function SessionTabBar({
             title="New chat"
             disabled={isCreatingSession}
             onClick={onNewTab}
-            className="h-full px-3 md:px-2.5 flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/40 border-b border-border transition-colors shrink-0 disabled:opacity-50 disabled:pointer-events-none"
+            className="h-full px-2 md:px-2.5 flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/40 border-b border-border transition-colors shrink-0 disabled:opacity-50 disabled:pointer-events-none"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
@@ -1668,7 +1668,7 @@ export default function SessionTabBar({
               setAllTabsMenuPos({ right, top });
             }}
             className={cn(
-              "h-full px-2 flex items-center gap-1 text-xs border-l border-border/50 border-b border-border transition-colors shrink-0",
+              "h-full px-1.5 md:px-2 flex items-center gap-1 text-xs border-l border-border/50 border-b border-border transition-colors shrink-0",
               allTabsMenuPos
                 ? "bg-background text-foreground"
                 : "text-muted-foreground hover:text-foreground hover:bg-background/40",

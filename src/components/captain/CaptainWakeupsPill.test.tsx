@@ -379,4 +379,19 @@ describe("CaptainWakeupsPill", () => {
       screen.queryByTestId("captain-wakeup-last-stderr-wk-ok"),
     ).toBeNull();
   });
+
+  it("uses compact icon+count mobile classes while keeping full countdown on sm+", () => {
+    const wakeup = makeWakeup({
+      fireAt: new Date(fixedNowMs + 45 * 1000).toISOString(),
+    });
+    render(<CaptainWakeupsPill wakeups={[wakeup]} onCancel={vi.fn()} />);
+
+    const pill = screen.getByTestId("captain-wakeups-pill");
+    expect(pill.className).toContain("px-1.5");
+    expect(pill.className).toContain("sm:px-2");
+
+    const countdown = screen.getByTestId("captain-wakeups-countdown");
+    expect(countdown.className).toContain("hidden");
+    expect(countdown.className).toContain("sm:inline");
+  });
 });

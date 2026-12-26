@@ -966,13 +966,13 @@ export default function SettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-1.5 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Settings"
     >
       <div className="w-full max-w-3xl h-[92dvh] sm:h-[620px] max-h-[92dvh] sm:max-h-[88dvh] rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col">
-        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 px-4 py-3 border-b border-border bg-card/60">
+        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-2.5 px-3 py-2 sm:px-4 sm:py-3 border-b border-border bg-card/60">
           <div className="flex items-center gap-2 shrink-0">
             <Settings className="h-4 w-4 text-primary" />
             <h2 className="text-sm font-semibold">Settings</h2>
@@ -990,7 +990,7 @@ export default function SettingsModal({
               placeholder="Search settings…"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="h-8 pl-8 pr-8 text-xs bg-background/80"
+              className="h-7 sm:h-8 pl-8 pr-8 text-xs bg-background/80"
             />
             {searchQuery.length > 0 && (
               <button
@@ -1019,7 +1019,7 @@ export default function SettingsModal({
           <nav
             role="tablist"
             aria-label="Settings sections"
-            className="w-full sm:w-44 shrink-0 border-b sm:border-b-0 sm:border-r border-border bg-muted/20 p-2 flex sm:flex-col gap-1 overflow-x-auto max-sm:no-scrollbar sm:overflow-y-auto sm:overflow-x-hidden sm:min-h-0 whitespace-nowrap"
+            className="w-full sm:w-44 shrink-0 border-b sm:border-b-0 sm:border-r border-border bg-muted/20 p-1.5 sm:p-2 flex sm:flex-col gap-1 overflow-x-auto max-sm:no-scrollbar sm:overflow-y-auto sm:overflow-x-hidden sm:min-h-0 whitespace-nowrap"
           >
             {visibleTabs.length === 0 ? (
               <div className="px-2.5 py-2 text-[11px] text-muted-foreground whitespace-normal">
@@ -1043,7 +1043,7 @@ export default function SettingsModal({
                       clearHighlight();
                     }}
                     className={cn(
-                      "flex items-center gap-2 px-3 py-2 rounded-md text-xs font-medium transition-colors text-left cursor-pointer border-b-2 sm:border-b-0 sm:border-l-2 shrink-0",
+                      "flex items-center gap-1.5 sm:gap-2 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-md text-xs font-medium transition-colors text-left cursor-pointer border-b-2 sm:border-b-0 sm:border-l-2 shrink-0",
                       selected
                         ? "border-primary bg-primary/10 text-foreground rounded-b-none sm:rounded-b-md sm:rounded-l-none"
                         : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground",
@@ -1059,7 +1059,7 @@ export default function SettingsModal({
 
           <div
             ref={contentScrollRef}
-            className="flex-1 overflow-auto p-4 space-y-3"
+            className="flex-1 overflow-auto p-3 sm:p-4 space-y-3"
           >
             {isSearching ? (
               groupedSearchResults.length === 0 ? (

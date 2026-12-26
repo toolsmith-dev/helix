@@ -2083,4 +2083,29 @@ describe("SettingsModal", () => {
       HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
     }
   });
+
+  it("uses tightened mobile (< sm) spacing and horizontally scrollable category tabs without breaking desktop layout", () => {
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    expect(dialog.className).toContain("p-1.5");
+    expect(dialog.className).toContain("sm:p-4");
+
+    const tablist = screen.getByRole("tablist", { name: "Settings sections" });
+    expect(tablist.className).toContain("overflow-x-auto");
+    expect(tablist.className).toContain("sm:flex-col");
+    expect(tablist.className).toContain("p-1.5");
+    expect(tablist.className).toContain("sm:p-2");
+  });
 });

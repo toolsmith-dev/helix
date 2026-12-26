@@ -499,7 +499,7 @@ export default function CaptainPlanDrawer({
       >
         {/* Top Header + Draft Bar */}
         <div className="shrink-0 border-b border-border bg-card/95 backdrop-blur-sm">
-          <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+          <div className="flex items-center justify-between gap-2 px-3 sm:px-4 py-2 sm:py-2.5">
             <div className="flex items-center gap-2 min-w-0">
               <ClipboardList className="h-4 w-4 text-primary shrink-0" />
               <h2 className="text-sm font-semibold text-foreground truncate">
@@ -548,7 +548,7 @@ export default function CaptainPlanDrawer({
           {plans.length > 0 && (
             <div
               data-testid="captain-plan-draft-bar"
-              className="flex items-center gap-1.5 px-4 pb-2.5 overflow-x-auto"
+              className="flex items-center gap-1.5 px-3 sm:px-4 pb-2 sm:pb-2.5 overflow-x-auto no-scrollbar"
               role="tablist"
               aria-label="Planning drafts"
             >
@@ -858,9 +858,9 @@ export default function CaptainPlanDrawer({
             {latestAssistantMessage && (
               <div
                 data-testid="captain-plan-handoff-bar"
-                className="shrink-0 border-t border-border bg-card/95 backdrop-blur-sm px-4 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                className="shrink-0 border-t border-border bg-card/95 backdrop-blur-sm px-3 sm:px-4 py-2 sm:py-2.5 flex items-center justify-between gap-2"
               >
-                <div className="min-w-0 flex-1">
+                <div className="hidden sm:block min-w-0 flex-1">
                   <p className="text-xs font-medium text-foreground truncate">
                     Ready to hand off to Captain
                   </p>
@@ -871,12 +871,12 @@ export default function CaptainPlanDrawer({
                       : ""}
                   </p>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center justify-end gap-2 w-full sm:w-auto shrink-0">
                   <button
                     type="button"
                     data-testid="captain-plan-insert-composer-btn"
                     onClick={() => handleHandoff("insert")}
-                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-border bg-background hover:bg-accent text-foreground text-xs font-medium transition-colors cursor-pointer"
+                    className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-md border border-border bg-background hover:bg-accent text-foreground text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <FileEdit className="h-3.5 w-3.5 shrink-0" />
                     <span>Insert into Composer</span>
@@ -885,7 +885,7 @@ export default function CaptainPlanDrawer({
                     type="button"
                     data-testid="captain-plan-send-captain-btn"
                     onClick={() => handleHandoff("send")}
-                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-medium transition-colors cursor-pointer"
+                    className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-md bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <span>Send to Captain</span>
                     <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />

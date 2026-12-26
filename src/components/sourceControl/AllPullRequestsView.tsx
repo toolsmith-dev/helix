@@ -160,6 +160,7 @@ export default function AllPullRequestsView({
   const [groupMode, setGroupMode] = useState<GroupMode>(DEFAULT_PR_FILTER_STATE.groupMode);
   const [density, setDensity] = useState<DensityMode>(DEFAULT_PR_FILTER_STATE.density);
   const [showMoreFilters, setShowMoreFilters] = useState(false);
+  const [mobileToolbarOpen, setMobileToolbarOpen] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState(DEFAULT_PR_FILTER_STATE.search);
 
@@ -932,31 +933,50 @@ export default function AllPullRequestsView({
         )}
       >
         {/* Header + Queues + Toolbar */}
-        <div className="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-border/80 space-y-2.5 shrink-0 bg-card/30">
+        <div className="px-2.5 md:px-4 py-2 md:py-3 border-b border-border/80 space-y-1.5 md:space-y-2.5 shrink-0 bg-card/30">
           {/* Title row */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
+          <div className="flex flex-nowrap md:flex-wrap items-center justify-between gap-1.5 md:gap-2">
+            <div className="flex items-center gap-1.5 md:gap-2 min-w-0">
               <GitPullRequest className="h-4 w-4 text-primary shrink-0" />
               <h1 className="text-sm font-semibold text-foreground truncate">
                 Pull Requests
               </h1>
-              <Badge variant="secondary" className="text-[10px] tabular-nums">
+              <Badge variant="secondary" className="text-[10px] tabular-nums shrink-0">
                 {filteredItems.length}
                 {items.length !== filteredItems.length ? ` / ${items.length}` : ""}
               </Badge>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 md:gap-1.5 shrink-0">
               {creatableProjects.length > 0 && configuredCount > 0 && (
                 <Button
                   type="button"
                   size="sm"
                   onClick={() => setShowCreateModal(true)}
-                  className="h-7 text-xs px-2.5"
+                  aria-label="New PR"
+                  className="h-7 text-xs px-2 md:px-2.5"
                 >
-                  <Plus className="h-3.5 w-3.5 mr-1" />
-                  New PR
+                  <Plus className="h-3.5 w-3.5 md:mr-1" />
+                  <span className="hidden md:inline">New PR</span>
                 </Button>
               )}
+              <Button
+                type="button"
+                variant={mobileToolbarOpen || hasAnyFilter ? "secondary" : "outline"}
+                size="icon"
+                data-testid="pr-mobile-filters-toggle"
+                aria-label="Toggle pull request filters"
+                aria-expanded={mobileToolbarOpen}
+                onClick={() => setMobileToolbarOpen((v) => !v)}
+                className="md:hidden h-7 w-7 relative"
+              >
+                <Filter className="h-3.5 w-3.5" />
+                {hasAnyFilter && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-primary"
+                  />
+                )}
+              </Button>
               <Button
                 type="button"
                 variant="ghost"
@@ -974,7 +994,7 @@ export default function AllPullRequestsView({
                     ? "Compact row density"
                     : "Comfortable row density"
                 }
-                className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                className="hidden md:inline-flex h-7 w-7 text-muted-foreground hover:text-foreground"
               >
                 {density === "comfortable" ? (
                   <List className="h-3.5 w-3.5" />
@@ -1027,7 +1047,11 @@ export default function AllPullRequestsView({
           {(linkedProjects.length > 0 || unlinkedProjects.length > 0) && (
             <div
               aria-label="Connected repositories"
-              className="flex items-center gap-1.5 text-[11px] min-w-0"
+              data-testid="pr-connected-repos-strip"
+              className={cn(
+                mobileToolbarOpen ? "flex" : "hidden md:flex",
+                "items-center gap-1.5 text-[11px] min-w-0",
+              )}
             >
               {linkedProjects.length > 0 && (
                 <div className="flex items-center gap-1.5 overflow-x-auto min-w-0 flex-1 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -1178,7 +1202,7 @@ export default function AllPullRequestsView({
           <div
             role="tablist"
             aria-label="Pull request triage queues"
-            className="flex items-center gap-1 flex-wrap"
+            className="flex items-center gap-1 flex-nowrap overflow-x-auto no-scrollbar md:flex-wrap"
           >
             {queueTabs.map((tab) => {
               const active = queue === tab.id;
@@ -1190,7 +1214,7 @@ export default function AllPullRequestsView({
                   aria-selected={active}
                   onClick={() => handleSelectQueue(tab.id)}
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors whitespace-nowrap",
+                    "inline-flex items-center gap-1.5 rounded-md border px-2 md:px-2.5 py-1 text-xs transition-colors whitespace-nowrap shrink-0",
                     active
                       ? "border-primary/50 bg-primary/12 text-foreground font-medium shadow-2xs"
                       : "border-transparent bg-muted/40 text-muted-foreground hover:bg-muted/70 hover:text-foreground",
@@ -1217,7 +1241,13 @@ export default function AllPullRequestsView({
           </div>
 
           {/* Primary Search / Sort / Group / Filter Row */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div
+            data-testid="pr-primary-filter-row"
+            className={cn(
+              mobileToolbarOpen ? "flex" : "hidden md:flex",
+              "flex-wrap items-center gap-1.5",
+            )}
+          >
             <div className="relative flex-1 min-w-[160px]">
               <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2" />
               <Input
@@ -1327,7 +1357,12 @@ export default function AllPullRequestsView({
 
           {/* Expandable Multi-Facet Filter Bar */}
           {showMoreFilters && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/60">
+            <div
+              className={cn(
+                mobileToolbarOpen ? "flex" : "hidden md:flex",
+                "flex-wrap items-center gap-1.5 pt-1 border-t border-border/60",
+              )}
+            >
               <div className="w-28">
                 <SearchableConfigSelect
                   ariaLabel="Combined PR state filter"
@@ -1441,7 +1476,7 @@ export default function AllPullRequestsView({
         </div>
 
         {/* PR List Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
+        <div className="flex-1 min-h-0 overflow-y-auto p-2.5 md:p-4 space-y-2.5 md:space-y-3">
           {fatalError && (
             <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
               {fatalError}

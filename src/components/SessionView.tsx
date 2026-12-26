@@ -7856,7 +7856,7 @@ export default function SessionView({
         data-pane-focused={compact ? (isFocused ? "true" : "false") : undefined}
         onPointerDown={onTileHeaderPointerDown}
         className={cn(
-          "shrink-0 flex items-center justify-between border-b gap-2 transition-colors",
+          "shrink-0 flex flex-nowrap items-center justify-between border-b gap-1.5 md:gap-2 min-w-0 overflow-hidden transition-colors",
           compact
             ? cn(
                 "h-8 px-2.5 py-0 border-t-2",
@@ -7864,11 +7864,11 @@ export default function SessionView({
                   ? "border-t-primary bg-primary/[0.06] border-b-primary/25"
                   : "border-t-transparent bg-background helix-glass-header border-b-border",
               )
-            : "px-2.5 py-1.5 sm:px-3 sm:py-2 bg-background helix-glass-header border-b-border",
+            : "h-10 md:h-11 px-2 sm:px-3 py-0 bg-background helix-glass-header border-b-border",
           onTileHeaderPointerDown && "cursor-grab active:cursor-grabbing select-none",
         )}
       >
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-center gap-1 md:gap-1.5 min-w-0 flex-1 overflow-hidden">
           {onTileHeaderPointerDown && (
             <GripVertical
               className="h-3.5 w-3.5 text-muted-foreground/50 shrink-0"
@@ -7922,7 +7922,7 @@ export default function SessionView({
               }}
             />
           ) : (
-            <div className="group flex items-center gap-1 min-w-0">
+            <div className="group flex items-center gap-1 min-w-0 overflow-hidden">
               {isCaptainSession ? (() => {
                 const captainHeader = getCaptainHeaderDisplay(
                   title,
@@ -7946,16 +7946,25 @@ export default function SessionView({
                             : "Workspace-Wide Captain"
                       }
                       className={cn(
-                        "inline-flex items-center gap-1 rounded-full bg-primary/15 text-primary text-[11px] font-semibold shrink-0",
+                        "inline-flex items-center gap-1 rounded-full bg-primary/15 text-primary text-[11px] font-semibold min-w-0 max-w-full overflow-hidden md:shrink-0",
                         captainHeader.badgeLabel
-                          ? "px-2 py-0.5 mr-1"
+                          ? isSimpleMode
+                            ? "p-1 md:px-2 md:py-0.5 mr-0.5 md:mr-1"
+                            : "px-2 py-0.5 mr-0.5 md:mr-1"
                           : "p-1 mr-0.5",
                         !captainHeader.showTitle && "cursor-pointer",
                       )}
                     >
                       <Compass className="h-3 w-3 shrink-0" />
                       {captainHeader.badgeLabel && (
-                        <span>{captainHeader.badgeLabel}</span>
+                        <span
+                          className={cn(
+                            "truncate",
+                            isSimpleMode && "hidden md:inline",
+                          )}
+                        >
+                          {captainHeader.badgeLabel}
+                        </span>
                       )}
                     </span>
                     {captainHeader.showTitle && (
@@ -7986,7 +7995,7 @@ export default function SessionView({
                   setIsEditingTitle(true);
                 }}
                 className={cn(
-                  "group-hover:opacity-100 focus:opacity-100 p-2 md:p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 transition-opacity",
+                  "hidden md:inline-flex group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 transition-opacity",
                   compact ? "opacity-0" : "opacity-60",
                 )}
               >
@@ -8015,7 +8024,7 @@ export default function SessionView({
                   });
                 }}
                 className={cn(
-                  "inline-flex items-center gap-1.5 h-7 px-2 rounded-md border text-xs font-medium transition-colors cursor-pointer shrink-0",
+                  "inline-flex items-center gap-1 sm:gap-1.5 h-7 px-1.5 sm:px-2 rounded-md border text-xs font-medium transition-colors cursor-pointer shrink-0",
                   showCaptainWorkstreams
                     ? "border-primary/40 bg-primary/15 text-primary"
                     : "border-border/80 bg-muted/40 hover:bg-accent text-foreground/85 hover:text-foreground",
@@ -8041,13 +8050,21 @@ export default function SessionView({
                   />
                 )}
                 {queuedCaptainWorkstreamCount > 0 && (
-                  <span
-                    data-testid="captain-workstreams-header-queued-chip"
-                    title="Queued · waiting for resources"
-                    className="inline-flex items-center px-1 py-0 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium tabular-nums"
-                  >
-                    {queuedCaptainWorkstreamCount} queued
-                  </span>
+                  <>
+                    {attentionCaptainWorkstreamCount === 0 && (
+                      <span
+                        className="sm:hidden h-1.5 w-1.5 rounded-full bg-amber-500"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span
+                      data-testid="captain-workstreams-header-queued-chip"
+                      title="Queued · waiting for resources"
+                      className="hidden sm:inline-flex items-center px-1 py-0 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium tabular-nums"
+                    >
+                      {queuedCaptainWorkstreamCount} queued
+                    </span>
+                  </>
                 )}
               </button>
               <button
@@ -8063,7 +8080,7 @@ export default function SessionView({
                   });
                 }}
                 className={cn(
-                  "inline-flex items-center gap-1.5 h-7 px-2 rounded-md border text-xs font-medium transition-colors cursor-pointer shrink-0",
+                  "inline-flex items-center gap-1 sm:gap-1.5 h-7 px-1.5 sm:px-2 rounded-md border text-xs font-medium transition-colors cursor-pointer shrink-0",
                   showCaptainPlanDrawer
                     ? "border-primary/40 bg-primary/15 text-primary"
                     : "border-border/80 bg-muted/40 hover:bg-accent text-foreground/85 hover:text-foreground",
@@ -8097,7 +8114,7 @@ export default function SessionView({
                   }
                 }}
                 className={cn(
-                  "inline-flex items-center gap-1.5 h-7 px-2 rounded-md border text-xs font-medium transition-colors cursor-pointer shrink-0",
+                  "hidden md:inline-flex items-center gap-1.5 h-7 px-2 rounded-md border text-xs font-medium transition-colors cursor-pointer shrink-0",
                   showSidePanel && sidePanelTab === "captain-log"
                     ? "border-primary/40 bg-primary/15 text-primary"
                     : "border-border/80 bg-muted/40 hover:bg-accent text-foreground/85 hover:text-foreground",
@@ -8165,7 +8182,7 @@ export default function SessionView({
                 data-branch-kind={isWorktreeSession ? "worktree" : "repo"}
                 title={tooltip}
                 className={cn(
-                  "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-mono max-w-[96px] sm:max-w-[140px] md:max-w-[180px] truncate shrink-0",
+                  "hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-mono max-w-[96px] sm:max-w-[140px] md:max-w-[180px] truncate shrink-0",
                   isWorktreeSession
                     ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
                     : "border-border bg-muted/50 text-muted-foreground",
@@ -8249,7 +8266,7 @@ export default function SessionView({
                 aria-expanded={showHeaderOverflowMenu}
                 title="More actions"
                 onClick={() => setShowHeaderOverflowMenu((v) => !v)}
-                className="h-9 w-9 md:h-6 md:w-6 relative"
+                className="h-7 w-7 md:h-6 md:w-6 relative"
               >
                 <MoreHorizontal className="h-3.5 w-3.5" />
                 {(browserState.isOpen || activeTerminalCount > 0) && (
@@ -8262,6 +8279,43 @@ export default function SessionView({
                   aria-label="Tile actions"
                   className="absolute right-0 top-full mt-1 w-48 rounded-lg border border-border bg-card text-card-foreground shadow-xl p-1 z-50 text-xs"
                 >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowHeaderOverflowMenu(false);
+                      setDraftTitle(title);
+                      setIsEditingTitle(true);
+                    }}
+                    className="md:hidden w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-left hover:bg-accent"
+                  >
+                    <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span>Rename chat</span>
+                  </button>
+                  {isCaptainSession && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowHeaderOverflowMenu(false);
+                        if (showSidePanel && sidePanelTab === "captain-log") {
+                          setShowSidePanel(false);
+                        } else {
+                          openSidePanelTab("captain-log");
+                          void refreshCaptainInternalLog();
+                        }
+                      }}
+                      className="md:hidden w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-accent"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span>Internal Log</span>
+                      </span>
+                      {showSidePanel && sidePanelTab === "captain-log" && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-primary" />
+                      )}
+                    </button>
+                  )}
                   {!session.worktree_branch && session.project_id && (
                     <button
                       type="button"
@@ -8362,6 +8416,37 @@ export default function SessionView({
                       <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                     )}
                   </button>
+                  {onDetachWindow && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowHeaderOverflowMenu(false);
+                        if (showSidePanel && sidePanelTab === "browser") {
+                          markPendingBrowserTransferOpen(session.id);
+                        }
+                        onDetachWindow();
+                      }}
+                      className="md:hidden w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-left hover:bg-accent"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>Pop out to window</span>
+                    </button>
+                  )}
+                  {onClose && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowHeaderOverflowMenu(false);
+                        onClose();
+                      }}
+                      className="md:hidden w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-left text-destructive hover:bg-destructive/10"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      <span>Close chat</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -8489,7 +8574,7 @@ export default function SessionView({
           ))}
           {!compact && (onExpandTile || onClose) && (
             <span
-              className="h-4 w-px bg-border/70 mx-0.5 shrink-0"
+              className="hidden md:inline-block h-4 w-px bg-border/70 mx-0.5 shrink-0"
               aria-hidden="true"
             />
           )}
@@ -8508,7 +8593,7 @@ export default function SessionView({
                 onDetachWindow();
               }}
               className={cn(
-                compact ? "h-6 w-6" : "h-9 w-9 md:h-7 md:w-7",
+                compact ? "h-6 w-6" : "hidden md:inline-flex md:h-7 md:w-7",
                 "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -8561,7 +8646,7 @@ export default function SessionView({
                 onClose();
               }}
               className={cn(
-                compact ? "h-6 w-6" : "h-9 w-9 md:h-7 md:w-7",
+                compact ? "h-6 w-6" : "hidden md:inline-flex md:h-7 md:w-7",
                 "text-muted-foreground hover:text-foreground",
               )}
             >

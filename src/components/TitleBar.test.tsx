@@ -167,7 +167,7 @@ describe("TitleBar", () => {
     expect(onInstallPwa).toHaveBeenCalledTimes(1);
   });
 
-  it("uses touch-friendly mobile sizing and compact search label on small screens", () => {
+  it("uses compact h-10 mobile bar with icon-only search button on small screens and full search bar on md+", () => {
     render(
       <TitleBar
         onToggleSidebar={vi.fn()}
@@ -175,15 +175,22 @@ describe("TitleBar", () => {
       />,
     );
 
+    const bar = screen.getByTestId("title-bar");
+    expect(bar.className).toContain("h-10");
+
     const toggleBtn = screen.getByRole("button", { name: "Toggle sidebar" });
-    expect(toggleBtn.className).toContain("h-9");
-    expect(toggleBtn.className).toContain("w-9");
+    expect(toggleBtn.className).toContain("h-8");
+    expect(toggleBtn.className).toContain("w-8");
     expect(toggleBtn.className).toContain("md:h-7");
 
     const paletteBtn = screen.getByRole("button", { name: "Command palette" });
-    expect(paletteBtn.className).toContain("h-9");
-    expect(paletteBtn).toHaveTextContent("Search…");
+    expect(paletteBtn.className).toContain("h-8");
+    expect(paletteBtn.className).toContain("w-8");
+    expect(paletteBtn.className).toContain("md:w-[280px]");
     expect(paletteBtn).toHaveTextContent("Search projects, chats, or commands…");
+    const labelSpan = screen.getByText("Search projects, chats, or commands…");
+    expect(labelSpan.className).toContain("hidden");
+    expect(labelSpan.className).toContain("md:inline");
   });
 
   it("marks the entire titlebar as a deep Tauri drag region without shadowing inner nodes", () => {
@@ -475,7 +482,7 @@ describe("TitleBar", () => {
 
     // Mobile button is shown on < sm while desktop segmented pill is shown on sm+
     expect(mobileToggle.className).toContain("sm:hidden");
-    expect(mobileToggle.className).toContain("h-9");
+    expect(mobileToggle.className).toContain("h-8");
     expect(desktopToggle.className).toContain("hidden");
     expect(desktopToggle.className).toContain("sm:inline-flex");
 
@@ -534,7 +541,7 @@ describe("TitleBar", () => {
     );
 
     const installBtn = screen.getByRole("button", { name: "Install Helix app" });
-    expect(installBtn.className).toContain("w-9");
+    expect(installBtn.className).toContain("w-8");
     expect(installBtn.className).toContain("sm:w-auto");
     expect(installBtn.querySelector("span")?.className).toContain("hidden");
     expect(installBtn.querySelector("span")?.className).toContain("sm:inline");
@@ -576,7 +583,7 @@ describe("TitleBar", () => {
 
     const paletteBtn = screen.getByRole("button", { name: "Command palette" });
     expect(columns[1]).toContainElement(paletteBtn);
-    expect(paletteBtn.className).toContain("w-full");
+    expect(paletteBtn.className).toContain("w-8");
     expect(paletteBtn.className).toContain("md:w-[280px]");
     expect(paletteBtn.className).toContain("lg:w-[380px]");
     expect(paletteBtn.className).toContain("xl:w-[420px]");

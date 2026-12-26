@@ -878,9 +878,9 @@ export default function TaskQueueBoard({
   return (
     <div className="space-y-4">
       {/* Header Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card/60 px-4 py-3">
-        <div className="space-y-0.5">
-          <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 md:gap-3 rounded-xl border border-border bg-card/60 px-3 py-2 md:px-4 md:py-3">
+        <div className="space-y-0.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5 md:gap-2">
             <ListTodo className="h-4 w-4 text-primary" />
             <h3 className="text-sm font-semibold text-foreground">Unattended Task Queue</h3>
             <Badge

@@ -1687,4 +1687,42 @@ describe("MissionControlView", () => {
     );
     expect(screen.queryByTestId("mc-kanban-board")).not.toBeInTheDocument();
   });
+
+  it("collapses project & task-queue filter toolbars behind the mobile toggle on < md while keeping desktop md:flex intact", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("helix_mc_layout_mode", "list");
+
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+        onOpenCreateProject={vi.fn()}
+      />,
+    );
+
+    const filterBar = await screen.findByTestId("mc-projects-filter-bar");
+    const toggleBtn = screen.getByTestId("mc-mobile-filter-toggle");
+    const projectsCount = screen.getByTestId("mc-projects-tab-count");
+    expect(projectsCount.className).toContain("hidden");
+    expect(projectsCount.className).toContain("sm:inline");
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    expect(filterBar.className).toContain("hidden");
+    expect(filterBar.className).toContain("md:flex");
+
+    await user.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    expect(filterBar.className).not.toContain("hidden");
+    expect(filterBar.className).toContain("flex");
+
+    // Switch to Task Queue and verify mobile controls toggle cleanly
+    await user.click(screen.getByRole("tab", { name: /Task Queue/i }));
+    const tqControls = await screen.findByTestId("mc-task-queue-mobile-controls");
+    expect(tqControls.className).toContain("flex");
+
+    await user.click(screen.getByTestId("mc-mobile-filter-toggle"));
+    expect(tqControls.className).toContain("hidden");
+    expect(tqControls.className).toContain("md:flex");
+  });
 });

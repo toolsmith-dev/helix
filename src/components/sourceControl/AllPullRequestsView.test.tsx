@@ -793,4 +793,34 @@ describe("AllPullRequestsView", () => {
       );
     });
   });
+
+  it("compresses mobile (< md) header chrome with horizontally scrollable queue tabs and collapsible filter toolbar", async () => {
+    render(
+      <AllPullRequestsView
+        projects={PROJECTS}
+        onOpenPullRequestTab={vi.fn()}
+      />,
+    );
+
+    await screen.findByText("GitHub Feature");
+
+    const queueTablist = screen.getByRole("tablist", {
+      name: "Pull request triage queues",
+    });
+    expect(queueTablist.className).toContain("flex-nowrap");
+    expect(queueTablist.className).toContain("overflow-x-auto");
+    expect(queueTablist.className).toContain("md:flex-wrap");
+
+    const toggleBtn = screen.getByTestId("pr-mobile-filters-toggle");
+    const primaryFilterRow = screen.getByTestId("pr-primary-filter-row");
+    expect(toggleBtn.className).toContain("md:hidden");
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    expect(primaryFilterRow.className).toContain("hidden");
+    expect(primaryFilterRow.className).toContain("md:flex");
+
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    expect(primaryFilterRow.className).toContain("flex");
+    expect(primaryFilterRow.className).not.toContain("hidden");
+  });
 });

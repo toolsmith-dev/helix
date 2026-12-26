@@ -34,6 +34,7 @@ import {
   RotateCcw,
   Send,
   ShieldAlert,
+  SlidersHorizontal,
   Table2,
   Users,
   X,
@@ -304,6 +305,7 @@ export default function MissionControlView({
   });
   const [groupFilter, setGroupFilter] = useState<string>("__all__");
   const [searchQuery, setSearchQuery] = useState("");
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [localActivityById, setLocalActivityById] = useState<
     Record<string, ProjectActivitySummary>
   >({});
@@ -2424,15 +2426,20 @@ export default function MissionControlView({
     );
   };
 
+  const hasActiveProjectFilters =
+    searchQuery.trim().length > 0 || groupFilter !== "__all__";
+  const hasActiveTaskFilters =
+    taskProjectFilter !== "__all__" || taskStatusFilter !== "active";
+
   return (
     <div
       data-testid="mission-control-view"
       className="h-full flex flex-col bg-background overflow-hidden"
     >
       {/* Top Header Bar */}
-      <header className="px-3 sm:px-5 py-2.5 sm:py-3 border-b border-border/80 bg-card/40 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 shrink-0">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 min-w-0">
-          <h1 className="text-base font-semibold text-foreground tracking-tight whitespace-nowrap">
+      <header className="px-2 sm:px-3 md:px-5 py-1.5 md:py-3 border-b border-border/80 bg-card/40 flex flex-nowrap md:flex-wrap items-center justify-between gap-1 sm:gap-1.5 md:gap-3 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 md:gap-x-3 md:gap-y-2 md:flex-wrap min-w-0">
+          <h1 className="hidden md:block text-base font-semibold text-foreground tracking-tight whitespace-nowrap">
             Mission Control
           </h1>
 
@@ -2441,7 +2448,7 @@ export default function MissionControlView({
             role="group"
             aria-label="Mission Control view"
             data-testid="mc-layout-toggle"
-            className="inline-flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5 max-w-full"
+            className="inline-flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5 max-w-full shrink-0"
           >
             <button
               type="button"
@@ -2449,13 +2456,13 @@ export default function MissionControlView({
               aria-pressed={layoutMode === "board"}
               onClick={() => setLayoutMode("board")}
               className={cn(
-                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
+                "px-1.5 sm:px-2 md:px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
                 layoutMode === "board"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
-              <Columns3 className="h-3.5 w-3.5" />
+              <Columns3 className="hidden sm:inline h-3.5 w-3.5" />
               <span>Board</span>
             </button>
             <button
@@ -2464,18 +2471,18 @@ export default function MissionControlView({
               aria-pressed={layoutMode === "list"}
               onClick={() => setLayoutMode("list")}
               className={cn(
-                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
+                "px-1.5 sm:px-2 md:px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
                 layoutMode === "list"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
-              <List className="h-3.5 w-3.5" />
+              <List className="hidden sm:inline h-3.5 w-3.5" />
               <span>List</span>
             </button>
           </div>
 
-          <div className="inline-flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5 max-w-full">
+          <div className="inline-flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5 max-w-full min-w-0">
             <button
               type="button"
               role="tab"
@@ -2485,13 +2492,19 @@ export default function MissionControlView({
                 setActiveTab("projects");
               }}
               className={cn(
-                "px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap",
+                "px-1.5 sm:px-2 md:px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap",
                 layoutMode === "list" && activeTab === "projects"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
-              Projects ({projects.length})
+              <span>Projects</span>{" "}
+              <span
+                data-testid="mc-projects-tab-count"
+                className="hidden sm:inline"
+              >
+                ({projects.length})
+              </span>
             </button>
             <button
               type="button"
@@ -2504,15 +2517,18 @@ export default function MissionControlView({
                 setActiveTab("task_queue");
               }}
               className={cn(
-                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
+                "px-1.5 sm:px-2 md:px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1 sm:gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
                 layoutMode === "list" && activeTab === "task_queue"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
-              <span>Task Queue</span>
+              <span>
+                <span className="hidden md:inline">Task</span>{" "}
+                <span>Queue</span>
+              </span>
               {activeTasksCount > 0 && (
-                <span className="px-1.5 py-0 rounded-full bg-primary/15 text-primary text-[10px] font-semibold tabular-nums">
+                <span className="px-1 sm:px-1.5 py-0 rounded-full bg-primary/15 text-primary text-[10px] font-semibold tabular-nums">
                   {activeTasksCount}
                 </span>
               )}
@@ -2520,16 +2536,50 @@ export default function MissionControlView({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1 md:gap-2 shrink-0">
           {globalPaused && (
             <span
               data-testid="mc-global-paused-badge"
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-500 text-[11px] font-medium"
+              className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-500 text-[11px] font-medium"
             >
               <Pause className="h-3 w-3" />
               Queues Paused
             </span>
           )}
+          {layoutMode === "list" &&
+            (activeTab === "task_queue" || projects.length > 0) && (
+              <Button
+                type="button"
+                size="xs"
+                variant={
+                  mobileFiltersOpen ||
+                  (activeTab === "projects"
+                    ? hasActiveProjectFilters
+                    : hasActiveTaskFilters)
+                    ? "secondary"
+                    : "outline"
+                }
+                data-testid="mc-mobile-filter-toggle"
+                aria-label={
+                  activeTab === "projects"
+                    ? "Toggle project filters"
+                    : "Toggle task queue filters"
+                }
+                aria-expanded={mobileFiltersOpen}
+                onClick={() => setMobileFiltersOpen((v) => !v)}
+                className="md:hidden h-7 px-1.5 sm:px-2 relative"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                {(activeTab === "projects"
+                  ? hasActiveProjectFilters
+                  : hasActiveTaskFilters) && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-primary"
+                  />
+                )}
+              </Button>
+            )}
           <Button
             type="button"
             size="xs"
@@ -2537,20 +2587,23 @@ export default function MissionControlView({
             disabled={loading}
             onClick={() => void loadData()}
             aria-label="Refresh Mission Control"
+            className="h-7 px-1.5 sm:px-2 md:px-2.5"
           >
             <RefreshCw
-              className={cn("h-3.5 w-3.5 mr-1", loading && "animate-spin")}
+              className={cn("h-3.5 w-3.5 md:mr-1", loading && "animate-spin")}
             />
-            Refresh
+            <span className="hidden md:inline">Refresh</span>
           </Button>
           {onOpenCreateProject && (
             <Button
               type="button"
               size="xs"
               onClick={onOpenCreateProject}
+              aria-label="New Project"
+              className="h-7 px-1.5 sm:px-2 md:px-2.5"
             >
-              <FolderPlus className="h-3.5 w-3.5 mr-1" />
-              New Project
+              <FolderPlus className="h-3.5 w-3.5 md:mr-1" />
+              <span className="hidden md:inline">New Project</span>
             </Button>
           )}
         </div>
@@ -2579,7 +2632,7 @@ export default function MissionControlView({
       <OverlayScrollArea
         className="flex-1 min-h-0"
         contentClassName={cn(
-          "p-3 sm:p-5 space-y-5 mx-auto w-full",
+          "p-2.5 md:p-5 space-y-3 md:space-y-5 mx-auto w-full",
           layoutMode === "board" ? "max-w-[1600px]" : "max-w-7xl",
         )}
       >
@@ -2800,9 +2853,15 @@ export default function MissionControlView({
             </div>
           ) : (
             /* Projects Sub-Tab */
-            <div className="space-y-5">
+            <div className="space-y-3 md:space-y-5">
               {/* Filter & View Mode Toolbar */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                data-testid="mc-projects-filter-bar"
+                className={cn(
+                  mobileFiltersOpen ? "flex" : "hidden md:flex",
+                  "flex-wrap items-center justify-between gap-2",
+                )}
+              >
                 <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
                   <Input
                     value={searchQuery}
@@ -2894,9 +2953,9 @@ export default function MissionControlView({
           )
         ) : (
           /* Sub-Tab 2: Cross-Project Task Queue */
-          <div data-testid="mc-task-queue-tab" className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
+          <div data-testid="mc-task-queue-tab" className="space-y-3 md:space-y-4">
+            <div className="flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between gap-2">
+              <div className="flex items-center gap-1 md:gap-1.5 overflow-x-auto no-scrollbar flex-nowrap md:flex-wrap min-w-0">
                 {(
                   [
                     { id: "active", label: "Active" },
@@ -2912,7 +2971,7 @@ export default function MissionControlView({
                     aria-pressed={taskStatusFilter === opt.id}
                     onClick={() => setTaskStatusFilter(opt.id)}
                     className={cn(
-                      "px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap",
+                      "px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0",
                       taskStatusFilter === opt.id
                         ? "bg-primary/15 text-primary"
                         : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
@@ -2921,7 +2980,7 @@ export default function MissionControlView({
                     {opt.label}
                   </button>
                 ))}
-                <div className="w-full sm:w-44">
+                <div className="hidden md:block md:w-44">
                   <SearchableConfigSelect
                     ariaLabel="Filter tasks by project"
                     optionName="Project"
@@ -2933,7 +2992,23 @@ export default function MissionControlView({
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div
+                data-testid="mc-task-queue-mobile-controls"
+                className={cn(
+                  mobileFiltersOpen ? "flex" : "hidden md:flex",
+                  "flex-wrap items-center gap-1.5",
+                )}
+              >
+                <div className="w-full sm:w-44 md:hidden">
+                  <SearchableConfigSelect
+                    ariaLabel="Filter tasks by project (mobile)"
+                    optionName="Project"
+                    choices={taskProjectChoices}
+                    value={taskProjectFilter}
+                    onChange={setTaskProjectFilter}
+                    variant="compact"
+                  />
+                </div>
                 <TaskQueueHelpButton
                   open={queueHelp.open}
                   onToggle={queueHelp.toggle}
