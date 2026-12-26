@@ -616,6 +616,20 @@ impl CaptainManager {
             .unwrap_or_default()
     }
 
+    /// Discard any buffered autonomous wakeup events for a Captain session (e.g. when the
+    /// user explicitly clicks Stop) so a pending debounce timer or post-turn flush cannot
+    /// immediately restart Captain.
+    pub fn clear_pending_wakeups(&self, captain_session_id: &str) {
+        let mut map = self
+            .pending_wakeups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(batch) = map.get_mut(captain_session_id) {
+            batch.events.clear();
+            batch.timer_scheduled = false;
+        }
+    }
+
     /// Buffer a child event into the per-Captain coalescer and schedule a debounced
     /// flush task if one is not already active.
     pub fn enqueue_child_event(

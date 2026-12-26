@@ -59,6 +59,15 @@ vi.mock("../api", () => ({
   browserSendKey: vi.fn(),
   cancelPrompt: vi.fn(),
   cancelTeamworkRun: vi.fn(),
+  cancelCaptainWakeup: vi.fn().mockResolvedValue(undefined),
+  clearCompletedCaptainWorkstreams: vi.fn().mockResolvedValue(0),
+  dismissCaptainWorkstream: vi.fn().mockResolvedValue(undefined),
+  getCaptainLiveState: vi.fn().mockResolvedValue(null),
+  listCaptainPlans: vi.fn().mockResolvedValue([]),
+  listCaptainWakeups: vi.fn().mockResolvedValue([]),
+  listCaptainWorkstreams: vi.fn().mockResolvedValue([]),
+  listNotifications: vi.fn().mockResolvedValue([]),
+  restoreCaptainWorkstream: vi.fn().mockResolvedValue(undefined),
   clearSessionLogs: vi.fn().mockResolvedValue(undefined),
   checkAgentSupportsMcpHttp: vi.fn().mockResolvedValue(true),
   checkSessionAgentAuth: vi.fn().mockResolvedValue(false),
@@ -777,5 +786,108 @@ describe("SessionView remote-bound worker indicators, handoff, Teamwork, and Sto
     expect(
       await screen.findByText("all remote checks green"),
     ).toBeInTheDocument();
+  });
+
+  it("shows Stopping feedback on Stop click and cancels Captain autonomous wakeup via captain-status", async () => {
+    const user = userEvent.setup();
+    const captainSession: Session = {
+      id: "captain-stop-1",
+      project_id: "proj-1",
+      title: "Project Captain",
+      agent_connection_id: "agent-1",
+      acp_session_id: "acp-cap-1",
+      session_kind: "captain",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    let resolveCancel!: () => void;
+    vi.mocked(api.cancelPrompt).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveCancel = resolve;
+        }),
+    );
+    vi.mocked(api.getSessionLiveState).mockResolvedValue({
+      sessionId: captainSession.id,
+      startedAtMs: Date.now(),
+      isRunning: true,
+      streamingText: "",
+      streamingThought: "",
+      toolCalls: [],
+      plan: [],
+      subagents: [],
+      compactions: [],
+      pendingPermissions: [],
+    });
+
+    render(
+      <SessionView
+        session={captainSession}
+        settings={DEFAULT_SETTINGS}
+        initialIsLoading={false}
+      />,
+    );
+
+    // Wait for event listeners to mount, then emit an autonomous wakeup captain-status
+    await waitFor(() => {
+      expect(vi.mocked(listen)).toHaveBeenCalled();
+    });
+
+    await act(async () => {
+      emitEvent("captain-status", {
+        sessionId: captainSession.id,
+        state: "thinking",
+        summary: "Reviewing workstream updates…",
+        activeChildCount: 1,
+        activeTurnKind: "autonomous_wakeup",
+        consecutiveWakeups: 1,
+        loopGuardPaused: false,
+        updatedAt: new Date().toISOString(),
+      });
+    });
+
+    // Stop button must appear during an autonomous Captain wakeup
+    const stopBtn = await screen.findByRole("button", {
+      name: /Stop generation/i,
+    });
+    expect(stopBtn).not.toBeDisabled();
+
+    await user.click(stopBtn);
+
+    // Immediate visual feedback: button switches to "Stopping generation" and is disabled
+    const stoppingBtn = await screen.findByRole("button", {
+      name: /Stopping generation/i,
+    });
+    expect(stoppingBtn).toBeDisabled();
+    expect(api.cancelPrompt).toHaveBeenCalledWith(captainSession.id);
+
+    // Clicking again while stopping should be ignored
+    await user.click(stoppingBtn);
+    expect(api.cancelPrompt).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveCancel();
+    });
+
+    // When backend finishes force-cancelling and emits idle captain-status, loading clears
+    await act(async () => {
+      emitEvent("captain-status", {
+        sessionId: captainSession.id,
+        state: "idle",
+        summary: "",
+        activeChildCount: 0,
+        activeTurnKind: null,
+        consecutiveWakeups: 1,
+        loopGuardPaused: false,
+        updatedAt: new Date().toISOString(),
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: /Stop(ping)? generation/i }),
+      ).not.toBeInTheDocument();
+    });
   });
 });
