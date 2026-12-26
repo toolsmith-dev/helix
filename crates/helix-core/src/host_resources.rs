@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System, MINIMUM_CPU_UPDATE_INTERVAL};
 
 use crate::db::Db;
-use crate::models::SESSION_KIND_CAPTAIN;
+use crate::models::{SESSION_KIND_CAPTAIN, SESSION_KIND_PLANNING};
 use crate::service::AcpSessionManager;
 use crate::ui_preferences::UiSettings;
 
@@ -277,7 +277,9 @@ pub async fn count_active_local_workstreams(
             // An in-flight session id not yet/no longer in DB shouldn't inflate counts.
             continue;
         };
-        if session_kind.eq_ignore_ascii_case(SESSION_KIND_CAPTAIN) {
+        if session_kind.eq_ignore_ascii_case(SESSION_KIND_CAPTAIN)
+            || session_kind.eq_ignore_ascii_case(SESSION_KIND_PLANNING)
+        {
             continue;
         }
         let is_remote = worker_node_id

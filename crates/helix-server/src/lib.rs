@@ -309,6 +309,7 @@ fn build_api_router(state: Arc<ServerState>) -> Router {
             "/api/sessions/{id}/workspace-file-stream",
             get(stream_session_workspace_file_http),
         )
+        .route("/api/sessions/{id}/plans", get(list_captain_plans_http))
         .route("/api/events", get(ws_events))
         .route("/api/worker/capabilities", get(worker_capabilities))
         .route(
@@ -690,6 +691,20 @@ async fn get_devices(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))?;
     Ok(Json(serde_json::to_value(devices).unwrap()))
+}
+
+async fn list_captain_plans_http(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth(&headers, &state).await?;
+    let plans = service::list_captain_plans(&state.db, id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))?;
+    let payload = serde_json::to_value(plans)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+    Ok(Json(payload))
 }
 
 async fn remove_device(
@@ -2143,6 +2158,7 @@ async fn dispatch_command_core(
             let remote_sync_mode = opt_str_arg(args, "remoteSyncMode");
             let save_project_mapping = args.get("saveProjectMapping").and_then(|v| v.as_bool());
             let session_kind = opt_str_arg(args, "sessionKind");
+            let parent_session_id = opt_str_arg(args, "parentSessionId");
             let worker_opts = if worker_node_id.is_some()
                 || remote_working_dir.is_some()
                 || remote_sync_mode.is_some()
@@ -2157,13 +2173,14 @@ async fn dispatch_command_core(
             } else {
                 None
             };
-            let res = service::create_session_with_worker_and_kind(
+            let res = service::create_session_with_worker_kind_and_parent(
                 db,
                 opt_str_arg(args, "projectId"),
                 str_arg(args, "title")?,
                 opt_str_arg(args, "agentConnectionId"),
                 worker_opts,
                 session_kind,
+                parent_session_id,
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
@@ -2435,6 +2452,10 @@ async fn dispatch_command_core(
         "list_captain_workstreams" => {
             let res =
                 service::list_captain_workstreams(db, acp, str_arg(args, "sessionId")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "list_captain_plans" => {
+            let res = service::list_captain_plans(db, str_arg(args, "sessionId")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "list_all_workstreams" => {

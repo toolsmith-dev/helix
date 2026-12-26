@@ -339,7 +339,7 @@ export interface Skill {
 
 export type RemoteSyncMode = "existing_path" | "git_bundle" | "none";
 
-export type SessionKind = "standard" | "captain";
+export type SessionKind = "standard" | "captain" | "planning";
 
 export type MessageVisibility = "visible" | "internal";
 

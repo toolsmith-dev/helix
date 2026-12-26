@@ -414,6 +414,23 @@ impl LocalWorkstreamGovernor {
             });
         }
 
+        // Planning sessions bypass the local workstream governor so brainstorming
+        // is never queued behind active execution workstreams or resource guards.
+        let is_planning: bool = sqlx::query_scalar::<_, String>(
+            "SELECT session_kind FROM sessions WHERE id = ? LIMIT 1",
+        )
+        .bind(&req.session_id)
+        .fetch_optional(&db)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|k| k.eq_ignore_ascii_case(crate::models::SESSION_KIND_PLANNING));
+        if is_planning {
+            return Ok(SubmitWorkstreamOutcome::Admitted {
+                bypassed_governor: true,
+            });
+        }
+
         let summary_to_emit: Option<QueuedWorkstreamSummary> = {
             let _guard = self.admission_lock.lock().await;
 

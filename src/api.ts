@@ -397,6 +397,7 @@ export const createSession = (
   agentConnectionId?: string,
   workerOptions?: CreateSessionWorkerOptions,
   sessionKind?: SessionKind,
+  parentSessionId?: string | null,
 ): Promise<Session> =>
   invoke("create_session", {
     projectId,
@@ -415,6 +416,7 @@ export const createSession = (
       ? { saveProjectMapping: workerOptions.saveProjectMapping }
       : {}),
     ...(sessionKind !== undefined ? { sessionKind } : {}),
+    ...(parentSessionId !== undefined ? { parentSessionId } : {}),
   });
 
 export const handoffSessionWorker = (
@@ -506,6 +508,9 @@ export const listCaptainWorkstreams = (
   sessionId: string,
 ): Promise<CaptainWorkstreamSummary[]> =>
   invoke("list_captain_workstreams", { sessionId });
+
+export const listCaptainPlans = (sessionId: string): Promise<Session[]> =>
+  invoke("list_captain_plans", { sessionId });
 
 export const listAllWorkstreams = (opts?: {
   projectId?: string | null;

@@ -321,3 +321,133 @@ async fn test_captain_workstreams_and_forwarded_permission_rpc() {
     let decision = rx.await.expect("child permission resolved");
     assert_eq!(decision.as_deref(), Some("allow"));
 }
+
+#[tokio::test]
+async fn test_captain_planning_sessions_http_and_rpc() {
+    let (base_url, token, _db, _acp) = start_test_server().await;
+    let client = reqwest::Client::new();
+
+    let proj = rpc(
+        &client,
+        &base_url,
+        &token,
+        "create_project",
+        json!({
+            "name": "Plan HTTP Repo",
+            "description": "",
+            "instructions": "",
+            "workingDir": "/tmp/plan-http-repo"
+        }),
+    )
+    .await;
+    let project_id = proj["id"].as_str().unwrap().to_string();
+
+    let captain = rpc(
+        &client,
+        &base_url,
+        &token,
+        "create_session",
+        json!({
+            "projectId": null,
+            "title": "Workspace Captain",
+            "sessionKind": "captain"
+        }),
+    )
+    .await;
+    let captain_id = captain["id"].as_str().unwrap().to_string();
+
+    // Create a planning session via create_session RPC
+    let plan = rpc(
+        &client,
+        &base_url,
+        &token,
+        "create_session",
+        json!({
+            "projectId": project_id,
+            "title": "Grill Me: Issue 135",
+            "sessionKind": "planning",
+            "parentSessionId": captain_id
+        }),
+    )
+    .await;
+    assert_eq!(plan["session_kind"], json!("planning"));
+    assert_eq!(plan["parent_session_id"], json!(captain_id));
+    assert_eq!(plan["project_id"], json!(project_id));
+    let plan_id = plan["id"].as_str().unwrap().to_string();
+
+    // Create a normal workstream child for comparison
+    let ws = rpc(
+        &client,
+        &base_url,
+        &token,
+        "create_session",
+        json!({
+            "projectId": project_id,
+            "title": "Build Feature",
+            "sessionKind": "standard",
+            "parentSessionId": captain_id
+        }),
+    )
+    .await;
+    let ws_id = ws["id"].as_str().unwrap().to_string();
+
+    // list_captain_plans RPC returns ONLY the planning session
+    let rpc_plans = rpc(
+        &client,
+        &base_url,
+        &token,
+        "list_captain_plans",
+        json!({ "sessionId": captain_id }),
+    )
+    .await;
+    let rpc_plans_arr = rpc_plans.as_array().unwrap();
+    assert_eq!(rpc_plans_arr.len(), 1);
+    assert_eq!(rpc_plans_arr[0]["id"], json!(plan_id));
+
+    // GET /api/sessions/{id}/plans HTTP endpoint returns ONLY the planning session
+    let http_resp = client
+        .get(format!("{}/api/sessions/{}/plans", base_url, captain_id))
+        .bearer_auth(&token)
+        .header("X-Helix-Device-Id", "test-device")
+        .send()
+        .await
+        .unwrap();
+    assert!(http_resp.status().is_success());
+    let http_plans: Value = http_resp.json().await.unwrap();
+    let http_plans_arr = http_plans.as_array().unwrap();
+    assert_eq!(http_plans_arr.len(), 1);
+    assert_eq!(http_plans_arr[0]["id"], json!(plan_id));
+
+    // list_captain_workstreams RPC excludes the planning session
+    let workstreams = rpc(
+        &client,
+        &base_url,
+        &token,
+        "list_captain_workstreams",
+        json!({ "sessionId": captain_id }),
+    )
+    .await;
+    let ws_arr = workstreams.as_array().unwrap();
+    assert_eq!(ws_arr.len(), 1);
+    assert_eq!(ws_arr[0]["sessionId"], json!(ws_id));
+
+    // delete_session removes the planning draft cleanly
+    let _ = rpc(
+        &client,
+        &base_url,
+        &token,
+        "delete_session",
+        json!({ "id": plan_id }),
+    )
+    .await;
+
+    let rpc_plans_after = rpc(
+        &client,
+        &base_url,
+        &token,
+        "list_captain_plans",
+        json!({ "sessionId": captain_id }),
+    )
+    .await;
+    assert_eq!(rpc_plans_after.as_array().unwrap().len(), 0);
+}

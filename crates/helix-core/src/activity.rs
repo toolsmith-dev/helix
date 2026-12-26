@@ -1680,27 +1680,27 @@ async fn compute_rollup_for_projects(
         }
     }
 
-    let mut session_meta: HashMap<String, (Option<String>, String, Option<String>)> =
+    let mut session_meta: HashMap<String, (Option<String>, String, Option<String>, String)> =
         HashMap::new();
     if !relevant_session_ids.is_empty() {
-        let rows: Vec<(String, Option<String>, String, Option<String>)> =
-            query_as("SELECT id, project_id, title, parent_session_id FROM sessions")
+        let rows: Vec<(String, Option<String>, String, Option<String>, String)> =
+            query_as("SELECT id, project_id, title, parent_session_id, session_kind FROM sessions")
                 .fetch_all(db)
                 .await
                 .map_err(|e| e.to_string())?;
         // Include parent sessions referenced by relevant child sessions so project_id fallbacks resolve.
         let mut parent_ids_needed: HashSet<String> = HashSet::new();
-        for (sid, _, _, parent_sid) in &rows {
+        for (sid, _, _, parent_sid, _) in &rows {
             if relevant_session_ids.contains(sid) {
                 if let Some(psid) = parent_sid.as_deref().filter(|s| !s.trim().is_empty()) {
                     parent_ids_needed.insert(psid.to_string());
                 }
             }
         }
-        for (sid, pid, title, parent_sid) in rows {
+        for (sid, pid, title, parent_sid, session_kind) in rows {
             if relevant_session_ids.contains(&sid) || parent_ids_needed.contains(&sid) {
                 let normalized_parent = parent_sid.filter(|s| !s.trim().is_empty());
-                session_meta.insert(sid, (pid, title, normalized_parent));
+                session_meta.insert(sid, (pid, title, normalized_parent, session_kind));
             }
         }
     }
@@ -1724,7 +1724,7 @@ async fn compute_rollup_for_projects(
             .or_else(|| {
                 session_meta
                     .get(&perm.session_id)
-                    .and_then(|(_, _, parent_sid)| parent_sid.clone())
+                    .and_then(|(_, _, parent_sid, _)| parent_sid.clone())
             });
         if let Some(ref parent_id) = payload_parent_id {
             perm_session_ids.insert(parent_id.clone());
@@ -1736,13 +1736,13 @@ async fn compute_rollup_for_projects(
             .or_else(|| {
                 session_meta
                     .get(&perm.session_id)
-                    .and_then(|(pid, _, _)| pid.clone())
+                    .and_then(|(pid, _, _, _)| pid.clone())
             })
             .or_else(|| {
                 payload_parent_id
                     .as_deref()
                     .and_then(|parent_id| session_meta.get(parent_id))
-                    .and_then(|(pid, _, _)| pid.clone())
+                    .and_then(|(pid, _, _, _)| pid.clone())
             });
 
         if let Some(pid) = resolved_pid {
@@ -1758,7 +1758,10 @@ async fn compute_rollup_for_projects(
     combined_running_sessions.extend(active_teamwork_worker_session_ids.iter().cloned());
 
     for sid in combined_running_sessions {
-        if let Some((pid_opt, title, db_parent_sid)) = session_meta.get(&sid) {
+        if let Some((pid_opt, title, db_parent_sid, session_kind)) = session_meta.get(&sid) {
+            if session_kind.eq_ignore_ascii_case(crate::models::SESSION_KIND_PLANNING) {
+                continue;
+            }
             let worker_info = teamwork_worker_meta.get(&sid);
             let parent_run_info = active_teamwork_runs_by_session.get(&sid);
             let resolved_parent_sid = worker_info
@@ -1768,7 +1771,7 @@ async fn compute_rollup_for_projects(
                 resolved_parent_sid
                     .as_deref()
                     .and_then(|psid| session_meta.get(psid))
-                    .and_then(|(ppid, _, _)| ppid.clone())
+                    .and_then(|(ppid, _, _, _)| ppid.clone())
             });
 
             if let Some(pid) = resolved_pid {
@@ -1812,7 +1815,7 @@ async fn compute_rollup_for_projects(
                 .parent_session_id
                 .as_deref()
                 .and_then(|psid| session_meta.get(psid))
-                .and_then(|(ppid, _, _)| ppid.clone())
+                .and_then(|(ppid, _, _, _)| ppid.clone())
         });
         if let Some(pid) = resolved_pid {
             let entry_list = active_sessions_by_proj.entry(pid).or_default();
@@ -1862,11 +1865,13 @@ async fn compute_rollup_for_projects(
         "SELECT s.* FROM sessions s
          INNER JOIN sessions p ON p.id = s.parent_session_id
          WHERE LOWER(p.session_kind) = ?
+           AND LOWER(s.session_kind) != ?
            AND s.workstream_dismissed_at IS NULL
            AND s.project_id IS NOT NULL
          ORDER BY s.updated_at DESC",
     )
     .bind(crate::models::SESSION_KIND_CAPTAIN)
+    .bind(crate::models::SESSION_KIND_PLANNING)
     .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;

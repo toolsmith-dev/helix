@@ -1454,7 +1454,33 @@ pub async fn create_session_with_worker_and_kind(
     worker_opts: Option<crate::worker::CreateSessionWorkerOptions>,
     session_kind: Option<String>,
 ) -> Result<Session, String> {
+    create_session_with_worker_kind_and_parent(
+        db,
+        project_id,
+        title,
+        agent_connection_id,
+        worker_opts,
+        session_kind,
+        None,
+    )
+    .await
+}
+
+pub async fn create_session_with_worker_kind_and_parent(
+    db: &Db,
+    project_id: Option<String>,
+    title: String,
+    agent_connection_id: Option<String>,
+    worker_opts: Option<crate::worker::CreateSessionWorkerOptions>,
+    session_kind: Option<String>,
+    parent_session_id: Option<String>,
+) -> Result<Session, String> {
     let normalized_kind = crate::models::normalize_session_kind(session_kind.as_deref())?;
+    let normalized_parent_id = parent_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
     let worker_node_id = worker_opts
         .as_ref()
         .and_then(|o| o.worker_node_id.as_deref())
@@ -1555,13 +1581,14 @@ pub async fn create_session_with_worker_and_kind(
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
     query(
-        "INSERT INTO sessions (id, project_id, title, agent_connection_id, acp_session_id, worker_node_id, remote_session_id, remote_working_dir, remote_sync_mode, remote_agent_connection_id, session_kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO sessions (id, project_id, title, agent_connection_id, acp_session_id, parent_session_id, worker_node_id, remote_session_id, remote_working_dir, remote_sync_mode, remote_agent_connection_id, session_kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&project_id)
     .bind(&title)
     .bind(&resolved_agent_id)
     .bind(None::<&str>)
+    .bind(&normalized_parent_id)
     .bind(&worker_node_id)
     .bind(None::<&str>)
     .bind(&remote_working_dir)
@@ -2491,6 +2518,13 @@ pub async fn list_captain_workstreams(
     session_id: String,
 ) -> Result<Vec<crate::captain::CaptainWorkstreamSummary>, String> {
     crate::captain::list_captain_workstreams(db, acp_manager, &session_id).await
+}
+
+pub async fn list_captain_plans(
+    db: &Db,
+    session_id: String,
+) -> Result<Vec<Session>, String> {
+    crate::captain::list_captain_plans(db, &session_id).await
 }
 
 pub async fn list_all_workstreams(

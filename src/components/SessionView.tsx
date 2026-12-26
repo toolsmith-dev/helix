@@ -28,6 +28,7 @@ import {
   ChevronRight,
   ChevronUp,
   CircleDot,
+  ClipboardList,
   Clock,
   Compass,
   Copy,
@@ -224,6 +225,7 @@ import CaptainWakeupsPill from "./captain/CaptainWakeupsPill";
 import CaptainWorkstreamsDrawer, {
   resolveWorkstreamState,
 } from "./captain/CaptainWorkstreamsDrawer";
+import CaptainPlanDrawer from "./captain/CaptainPlanDrawer";
 import CaptainInternalLogPanel from "./captain/CaptainInternalLogPanel";
 import PendingMessagesBar from "./PendingMessagesBar";
 import MarkdownMessage from "./MarkdownMessage";
@@ -438,6 +440,7 @@ import {
   dismissCaptainWorkstream,
   listCaptainWakeups,
   cancelCaptainWakeup,
+  listCaptainPlans,
   listCaptainWorkstreams,
   restoreCaptainWorkstream,
   forceStartQueuedWorkstream,
@@ -569,6 +572,10 @@ interface SessionViewProps {
     model?: string | null;
   }) => void;
   compact?: boolean;
+  isPlanningDrawer?: boolean;
+  initialAutoSendPrompt?: { token: string; text: string } | null;
+  onConsumeInitialAutoSendPrompt?: () => void;
+  onMessagesChange?: (messages: Message[]) => void;
   hideParentBackButton?: boolean;
   isFocused?: boolean;
   isVisible?: boolean;
@@ -865,6 +872,10 @@ export default function SessionView({
   initialIsLoading = false,
   onActivityChange,
   compact = false,
+  isPlanningDrawer = false,
+  initialAutoSendPrompt = null,
+  onConsumeInitialAutoSendPrompt,
+  onMessagesChange,
   hideParentBackButton = false,
   isFocused = true,
   isVisible = true,
@@ -918,6 +929,7 @@ export default function SessionView({
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState(session.title);
   const isCaptainSession = session.session_kind === "captain";
+  const isPlanningSession = session.session_kind === "planning";
   const isSimpleMode = activeSettings.uiMode === "simple";
   const [showSimpleAdvancedControls, setShowSimpleAdvancedControls] =
     useState(false);
@@ -930,6 +942,17 @@ export default function SessionView({
   const [captainWorkstreams, setCaptainWorkstreams] = useState<
     CaptainWorkstreamSummary[]
   >([]);
+  const [captainPlans, setCaptainPlans] = useState<Session[]>([]);
+  const [captainPlansLoading, setCaptainPlansLoading] = useState(false);
+  const [showCaptainPlanDrawer, setShowCaptainPlanDrawer] = useState(false);
+  const effectiveIsFocused = isFocused && !showCaptainPlanDrawer;
+  useEffect(() => {
+    setShowCaptainPlanDrawer(false);
+    setCaptainPlans([]);
+  }, [session.id]);
+  useEffect(() => {
+    onMessagesChange?.(messages);
+  }, [messages, onMessagesChange]);
   const [captainWakeups, setCaptainWakeups] = useState<CaptainWakeup[]>([]);
   const [captainWorkstreamsLoading, setCaptainWorkstreamsLoading] =
     useState(false);
@@ -993,6 +1016,23 @@ export default function SessionView({
       }
     }
   }, [isCaptainSession, session.id]);
+
+  const refreshCaptainPlans = useCallback(async () => {
+    if (!isCaptainSession || isPlanningDrawer) return;
+    setCaptainPlansLoading(true);
+    try {
+      const list = await listCaptainPlans(session.id);
+      if (mountedRef.current && sessionIdRef.current === session.id) {
+        setCaptainPlans(Array.isArray(list) ? list : []);
+      }
+    } catch {
+      // ignore transient errors
+    } finally {
+      if (mountedRef.current) {
+        setCaptainPlansLoading(false);
+      }
+    }
+  }, [isCaptainSession, isPlanningDrawer, session.id]);
   const refreshCaptainWakeups = useCallback(async () => {
     if (!isCaptainSession) return;
     try {
@@ -1432,6 +1472,7 @@ export default function SessionView({
         })
         .catch(() => {});
       void refreshCaptainWorkstreams();
+      void refreshCaptainPlans();
       void refreshCaptainWakeups();
       void refreshCaptainNotifications();
     };
@@ -1590,6 +1631,7 @@ export default function SessionView({
     isCaptainSession,
     session.id,
     refreshCaptainWorkstreams,
+    refreshCaptainPlans,
     refreshCaptainWakeups,
     refreshCaptainNotifications,
   ]);
@@ -2402,7 +2444,8 @@ export default function SessionView({
     if (teamworkCanvasTabSessionIdRef.current !== session.id) return;
     setSessionTeamworkCanvasTab(session.id, teamworkCanvasTab);
   }, [session.id, teamworkCanvasTab]);
-  const isReadOnlyChildSession = Boolean(session.parent_session_id);
+  const isReadOnlyChildSession =
+    Boolean(session.parent_session_id) && !isPlanningSession;
   const isCenteredEmptyChat =
     messages.length === 0 &&
     !isLoading &&
@@ -6324,7 +6367,7 @@ export default function SessionView({
   );
 
   useEffect(() => {
-    if (isInactiveTile || !voiceSupported) return;
+    if (isInactiveTile || !effectiveIsFocused || !voiceSupported) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         (e.ctrlKey || e.metaKey) &&
@@ -6343,7 +6386,7 @@ export default function SessionView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isInactiveTile, voiceSupported, voiceState.phase]);
+  }, [isInactiveTile, effectiveIsFocused, voiceSupported, voiceState.phase]);
 
   useEffect(() => {
     linkableLoadedProjectRef.current = null;
@@ -7339,9 +7382,22 @@ export default function SessionView({
     onConsumeInitialDraft?.();
   }, [session.id, initialQuote, initialParentContext, initialTeamwork]);
 
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const consumedAutoSendTokenRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!initialAutoSendPrompt) return;
+    if (consumedAutoSendTokenRef.current === initialAutoSendPrompt.token) {
+      return;
+    }
+    consumedAutoSendTokenRef.current = initialAutoSendPrompt.token;
+    onConsumeInitialAutoSendPrompt?.();
+    void sendRef.current(initialAutoSendPrompt.text);
+  }, [initialAutoSendPrompt, onConsumeInitialAutoSendPrompt]);
+
   const focusComposerIfSafe = useCallback(() => {
-    if (!isFocused || isMobileViewport || isEditingTitle) return;
-    if (document.querySelector('[role="dialog"]')) return;
+    if (!effectiveIsFocused || isMobileViewport || isEditingTitle) return;
+    if (!isPlanningDrawer && document.querySelector('[role="dialog"]')) return;
     const el = composerInputRef.current;
     if (!el || el.disabled) return;
     const active = document.activeElement;
@@ -7374,18 +7430,18 @@ export default function SessionView({
     } catch {
       // ignore if environment rejects selection range
     }
-  }, [isFocused, isMobileViewport, isEditingTitle]);
+  }, [effectiveIsFocused, isMobileViewport, isEditingTitle, isPlanningDrawer]);
 
   useEffect(() => {
-    if (!isFocused) return;
+    if (!effectiveIsFocused) return;
     const rafId = window.requestAnimationFrame(() => {
       focusComposerIfSafe();
     });
     return () => window.cancelAnimationFrame(rafId);
-  }, [session.id, isFocused, focusRequestToken, focusComposerIfSafe]);
+  }, [session.id, effectiveIsFocused, focusRequestToken, focusComposerIfSafe]);
 
   useEffect(() => {
-    if (!isFocused) return;
+    if (!effectiveIsFocused) return;
     const handleWindowFocus = () => {
       if (document.visibilityState === "hidden") return;
       window.requestAnimationFrame(() => {
@@ -7398,7 +7454,7 @@ export default function SessionView({
       window.removeEventListener("focus", handleWindowFocus);
       document.removeEventListener("visibilitychange", handleWindowFocus);
     };
-  }, [isFocused, focusComposerIfSafe]);
+  }, [effectiveIsFocused, focusComposerIfSafe]);
 
   useEffect(() => {
     const onSelectionChange = () => {
@@ -7781,6 +7837,7 @@ export default function SessionView({
           </div>
         </div>
       )}
+      {!isPlanningDrawer && (
       <div
         data-pane-header="true"
         data-pane-focused={compact ? (isFocused ? "true" : "false") : undefined}
@@ -7977,6 +8034,38 @@ export default function SessionView({
                     className="inline-flex items-center px-1 py-0 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium tabular-nums"
                   >
                     {queuedCaptainWorkstreamCount} queued
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                data-testid="captain-plan-toggle"
+                aria-label="Toggle Plan Drawer"
+                aria-expanded={showCaptainPlanDrawer}
+                onClick={() => {
+                  setShowCaptainPlanDrawer((v) => {
+                    const next = !v;
+                    if (next) void refreshCaptainPlans();
+                    return next;
+                  });
+                }}
+                className={cn(
+                  "inline-flex items-center gap-1.5 h-7 px-2 rounded-md border text-xs font-medium transition-colors cursor-pointer shrink-0",
+                  showCaptainPlanDrawer
+                    ? "border-primary/40 bg-primary/15 text-primary"
+                    : "border-border/80 bg-muted/40 hover:bg-accent text-foreground/85 hover:text-foreground",
+                )}
+              >
+                <ClipboardList className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">
+                  {captainPlans.length > 0 ? "Plans" : "Plan"}
+                </span>
+                {captainPlans.length > 0 && (
+                  <span
+                    data-testid="captain-plan-count-badge"
+                    className="tabular-nums text-[11px] px-1 rounded bg-background/70"
+                  >
+                    {captainPlans.length}
                   </span>
                 )}
               </button>
@@ -8468,8 +8557,9 @@ export default function SessionView({
           )}
         </div>
       </div>
+      )}
 
-      {isCaptainSession && showCaptainWorkstreams && (
+      {isCaptainSession && !isPlanningDrawer && showCaptainWorkstreams && (
         <CaptainWorkstreamsDrawer
           workstreams={captainWorkstreams}
           loading={captainWorkstreamsLoading}
@@ -8487,6 +8577,57 @@ export default function SessionView({
           }
           onRefresh={() => void refreshCaptainWorkstreams()}
           onClose={() => setShowCaptainWorkstreams(false)}
+        />
+      )}
+
+      {isCaptainSession && !isPlanningDrawer && showCaptainPlanDrawer && (
+        <CaptainPlanDrawer
+          captainSession={session}
+          plans={captainPlans}
+          loading={captainPlansLoading}
+          projects={projects}
+          currentProjectName={projectName}
+          defaultAgentId={selectedAgentId}
+          onPlansChange={setCaptainPlans}
+          onSendToCaptain={(handoffText) => {
+            setShowCaptainPlanDrawer(false);
+            void send(handoffText);
+          }}
+          onInsertIntoComposer={(handoffText) => {
+            setShowCaptainPlanDrawer(false);
+            setInput(handoffText);
+            window.requestAnimationFrame(() => {
+              composerInputRef.current?.focus();
+            });
+          }}
+          onClose={() => setShowCaptainPlanDrawer(false)}
+          renderPlanningSession={({
+            session: planSession,
+            projectName: planProjectName,
+            initialAutoSendPrompt: planInitialAutoSend,
+            onConsumeInitialAutoSendPrompt: onConsumePlanAutoSend,
+            onMessagesChange: onPlanMessagesChange,
+            onSessionUpdated: onPlanSessionUpdated,
+          }) => (
+            <SessionView
+              key={planSession.id}
+              session={planSession}
+              projectName={planProjectName}
+              projects={projects}
+              settings={settings}
+              onUpdateSettings={onUpdateSettings}
+              onOpenSession={onOpenSession}
+              onOpenAgents={onOpenAgents}
+              onOpenSettingsTab={onOpenSettingsTab}
+              isPlanningDrawer
+              compact
+              isFocused
+              initialAutoSendPrompt={planInitialAutoSend}
+              onConsumeInitialAutoSendPrompt={onConsumePlanAutoSend}
+              onMessagesChange={onPlanMessagesChange}
+              onSessionUpdated={onPlanSessionUpdated}
+            />
+          )}
         />
       )}
 
@@ -8562,7 +8703,7 @@ export default function SessionView({
               onDismiss={() => setWorktreeSetupDismissed(true)}
             />
           )}
-          {session.parent_session_id && (
+          {session.parent_session_id && !isPlanningSession && (
             <div
               data-testid="teamwork-child-session-banner"
               role="region"

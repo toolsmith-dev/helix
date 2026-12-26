@@ -271,6 +271,17 @@ let sessions = [
     updated_at: nowIso,
   },
   {
+    id: "plan-1",
+    project_id: "proj-1",
+    title: "Grill Me: Captain Plan Drawer UX",
+    agent_connection_id: "agent-claude",
+    acp_session_id: "acp-plan-1",
+    session_kind: "planning",
+    parent_session_id: "cap-ws-active",
+    created_at: twoHoursAgoIso,
+    updated_at: nowIso,
+  },
+  {
     id: "ws-1",
     project_id: "proj-1",
     title: "Review PR #59",
@@ -466,6 +477,22 @@ const messagesBySession = {
       session_id: "ws-5",
       role: "assistant",
       content: "Build failed: migration checksum mismatch on test fixture.",
+      created_at: nowIso,
+    },
+  ],
+  "plan-1": [
+    {
+      id: "p1-m1",
+      session_id: "plan-1",
+      role: "user",
+      content: "/grill-me\n\nLet's design a first-class Plan / Grill-Me slide-over drawer in Captain & Simple Mode with 1-click Send to Captain handoff.",
+      created_at: twoHoursAgoIso,
+    },
+    {
+      id: "p1-m2",
+      session_id: "plan-1",
+      role: "assistant",
+      content: "## Finalized Implementation Plan\n\n1. **Backend Isolation**: Add `session_kind = \"planning\"` and exclude planning drafts from `list_captain_workstreams`, Mission Control Kanban, `maxConcurrentLocalWorkstreams`, and `[Captain Event Batch]` rollup.\n2. **Slide-Over Drawer**: Mount `CaptainPlanDrawer` beside the Captain header with draft tabs, `+ New Plan` starter cards (`Grill Me`, `Draft Spec / Plan`, `Freeform Brainstorm`), and `SearchableConfigSelect` project picker.\n3. **1-Click Handoff**: Sticky footer bar with **Send to Captain** (direct dispatch) and **Insert into Composer** (review/edit before sending).",
       created_at: nowIso,
     },
   ],
@@ -1106,13 +1133,20 @@ function handleRpc(cmd, args) {
         title: args?.title || "Workspace Captain",
         agent_connection_id: args?.agentConnectionId ?? "agent-claude",
         acp_session_id: null,
-        session_kind: args?.sessionKind ?? "chat",
+        session_kind: args?.sessionKind ?? "standard",
+        parent_session_id: args?.parentSessionId ?? null,
         created_at: nowIso,
         updated_at: nowIso,
       };
       sessions.unshift(s);
       messagesBySession[s.id] = [];
       return s;
+    }
+    case "delete_session": {
+      const targetId = args?.id;
+      sessions = sessions.filter((s) => s.id !== targetId);
+      delete messagesBySession[targetId];
+      return true;
     }
     case "list_messages":
     case "list_messages_for_session":
@@ -1248,6 +1282,12 @@ function handleRpc(cmd, args) {
       return { authenticated: true, needsAuth: false };
     case "list_captain_workstreams":
       return workstreamsByCaptain[args?.sessionId] ?? [];
+    case "list_captain_plans":
+      return sessions.filter(
+        (s) =>
+          s.parent_session_id === args?.sessionId &&
+          String(s.session_kind || "").toLowerCase() === "planning",
+      );
     case "list_captain_wakeups":
       return (wakeupsByCaptain[args?.sessionId] ?? []).filter(
         (w) => w.status === "pending",

@@ -16,6 +16,7 @@ use crate::models::{
     CaptainDelegation, Message, Project, Session, CAPTAIN_DELEGATION_STATUS_ACTIVE,
     CAPTAIN_DELEGATION_STATUS_COMPLETED, CAPTAIN_DELEGATION_STATUS_FAILED,
     CAPTAIN_DELEGATION_STATUS_SUPERSEDED, MESSAGE_VISIBILITY_VISIBLE, SESSION_KIND_CAPTAIN,
+    SESSION_KIND_PLANNING,
 };
 use crate::service::AcpSessionManager;
 
@@ -1210,9 +1211,10 @@ pub async fn count_active_captain_children(
     captain_session_id: &str,
 ) -> usize {
     let child_ids: Vec<String> = sqlx::query_scalar::<_, String>(
-        "SELECT id FROM sessions WHERE parent_session_id = ?",
+        "SELECT id FROM sessions WHERE parent_session_id = ? AND LOWER(session_kind) != ?",
     )
     .bind(captain_session_id)
+    .bind(SESSION_KIND_PLANNING)
     .fetch_all(db)
     .await
     .unwrap_or_default();
@@ -1268,9 +1270,10 @@ pub async fn count_active_captain_children(
         }
         // Check if this delegated Project Captain has any active direct child workstreams.
         let nested_ids: Vec<String> = sqlx::query_scalar::<_, String>(
-            "SELECT id FROM sessions WHERE parent_session_id = ?",
+            "SELECT id FROM sessions WHERE parent_session_id = ? AND LOWER(session_kind) != ?",
         )
         .bind(&pc_id)
+        .bind(SESSION_KIND_PLANNING)
         .fetch_all(db)
         .await
         .unwrap_or_default();
@@ -1374,6 +1377,9 @@ pub async fn notify_captain_teamwork_run_event(
     let Ok(child) = crate::service::get_session(db, child_session_id.to_string()).await else {
         return;
     };
+    if child.session_kind.eq_ignore_ascii_case(SESSION_KIND_PLANNING) {
+        return;
+    }
     let Some(parent_id) = child
         .parent_session_id
         .as_deref()
@@ -1652,16 +1658,20 @@ pub async fn resolve_captain_child_meta(
     db: &Db,
     child_session_id: &str,
 ) -> Option<CaptainChildPermissionMeta> {
-    let row: Option<(Option<String>, String, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT parent_session_id, title, project_id, worktree_branch FROM sessions WHERE id = ? LIMIT 1",
-    )
-    .bind(child_session_id)
-    .fetch_optional(db)
-    .await
-    .ok()
-    .flatten();
+    let row: Option<(Option<String>, String, Option<String>, Option<String>, String)> =
+        sqlx::query_as(
+            "SELECT parent_session_id, title, project_id, worktree_branch, session_kind FROM sessions WHERE id = ? LIMIT 1",
+        )
+        .bind(child_session_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
 
-    let (parent_opt, child_title, project_id, worktree_branch) = row?;
+    let (parent_opt, child_title, project_id, worktree_branch, session_kind) = row?;
+    if session_kind.eq_ignore_ascii_case(SESSION_KIND_PLANNING) {
+        return None;
+    }
     let captain_session_id = parent_opt
         .as_deref()
         .map(str::trim)
@@ -1977,9 +1987,10 @@ pub(crate) async fn derive_workstreams_for_sessions(
         let mut nested_active_workstream_count = 0usize;
         if is_project_captain {
             let nested_rows: Vec<(String, Option<chrono::DateTime<Utc>>)> = sqlx::query_as(
-                "SELECT id, workstream_dismissed_at FROM sessions WHERE parent_session_id = ?",
+                "SELECT id, workstream_dismissed_at FROM sessions WHERE parent_session_id = ? AND LOWER(session_kind) != ?",
             )
             .bind(&child.id)
+            .bind(SESSION_KIND_PLANNING)
             .fetch_all(db)
             .await
             .unwrap_or_default();
@@ -2133,15 +2144,33 @@ pub(crate) async fn derive_workstreams_for_sessions(
     Ok(out)
 }
 
+pub async fn list_captain_plans(
+    db: &Db,
+    captain_session_id: &str,
+) -> Result<Vec<Session>, String> {
+    sqlx::query_as::<_, Session>(
+        "SELECT * FROM sessions
+         WHERE parent_session_id = ?
+           AND LOWER(session_kind) = ?
+         ORDER BY updated_at DESC, created_at DESC",
+    )
+    .bind(captain_session_id)
+    .bind(SESSION_KIND_PLANNING)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
 pub async fn list_captain_workstreams(
     db: &Db,
     acp_manager: &AcpSessionManager,
     captain_session_id: &str,
 ) -> Result<Vec<CaptainWorkstreamSummary>, String> {
     let mut children: Vec<Session> = sqlx::query_as(
-        "SELECT * FROM sessions WHERE parent_session_id = ? ORDER BY updated_at DESC",
+        "SELECT * FROM sessions WHERE parent_session_id = ? AND LOWER(session_kind) != ? ORDER BY updated_at DESC",
     )
     .bind(captain_session_id)
+    .bind(SESSION_KIND_PLANNING)
     .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
@@ -2208,10 +2237,12 @@ pub async fn list_all_workstreams(
                 "SELECT s.* FROM sessions s
                  INNER JOIN sessions p ON p.id = s.parent_session_id
                  WHERE LOWER(p.session_kind) = ?
+                   AND LOWER(s.session_kind) != ?
                    AND s.project_id = ?
                  ORDER BY s.updated_at DESC, s.created_at DESC",
             )
             .bind(SESSION_KIND_CAPTAIN)
+            .bind(SESSION_KIND_PLANNING)
             .bind(pid)
             .fetch_all(db)
             .await
@@ -2222,11 +2253,13 @@ pub async fn list_all_workstreams(
                 "SELECT s.* FROM sessions s
                  INNER JOIN sessions p ON p.id = s.parent_session_id
                  WHERE LOWER(p.session_kind) = ?
+                   AND LOWER(s.session_kind) != ?
                    AND s.project_id = ?
                    AND s.workstream_dismissed_at IS NULL
                  ORDER BY s.updated_at DESC, s.created_at DESC",
             )
             .bind(SESSION_KIND_CAPTAIN)
+            .bind(SESSION_KIND_PLANNING)
             .bind(pid)
             .fetch_all(db)
             .await
@@ -2237,9 +2270,11 @@ pub async fn list_all_workstreams(
                 "SELECT s.* FROM sessions s
                  INNER JOIN sessions p ON p.id = s.parent_session_id
                  WHERE LOWER(p.session_kind) = ?
+                   AND LOWER(s.session_kind) != ?
                  ORDER BY s.updated_at DESC, s.created_at DESC",
             )
             .bind(SESSION_KIND_CAPTAIN)
+            .bind(SESSION_KIND_PLANNING)
             .fetch_all(db)
             .await
             .map_err(|e| e.to_string())?
@@ -2249,10 +2284,12 @@ pub async fn list_all_workstreams(
                 "SELECT s.* FROM sessions s
                  INNER JOIN sessions p ON p.id = s.parent_session_id
                  WHERE LOWER(p.session_kind) = ?
+                   AND LOWER(s.session_kind) != ?
                    AND s.workstream_dismissed_at IS NULL
                  ORDER BY s.updated_at DESC, s.created_at DESC",
             )
             .bind(SESSION_KIND_CAPTAIN)
+            .bind(SESSION_KIND_PLANNING)
             .fetch_all(db)
             .await
             .map_err(|e| e.to_string())?
@@ -3729,9 +3766,10 @@ pub async fn build_captain_live_workspace_state(
     let project_names: HashMap<String, String> = projects.iter().cloned().collect();
 
     let children: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT id, title, project_id, worktree_branch FROM sessions WHERE parent_session_id = ? ORDER BY updated_at DESC LIMIT 12",
+        "SELECT id, title, project_id, worktree_branch FROM sessions WHERE parent_session_id = ? AND LOWER(session_kind) != ? ORDER BY updated_at DESC LIMIT 12",
     )
     .bind(&session.id)
+    .bind(SESSION_KIND_PLANNING)
     .fetch_all(db)
     .await
     .unwrap_or_default();
@@ -3923,9 +3961,11 @@ pub async fn build_captain_live_workspace_state(
                 "SELECT COUNT(DISTINCT q.session_id)
                  FROM pending_session_questions q
                  INNER JOIN sessions s ON s.id = q.session_id
-                 WHERE s.parent_session_id = ?",
+                 WHERE s.parent_session_id = ?
+                   AND LOWER(s.session_kind) != ?",
             )
             .bind(&pc_id)
+            .bind(SESSION_KIND_PLANNING)
             .fetch_one(db)
             .await
             .unwrap_or(0);
@@ -4295,12 +4335,14 @@ pub async fn reparent_active_captain_workstreams(
     .execute(db)
     .await;
 
-    let child_ids: Vec<String> =
-        sqlx::query_scalar::<_, String>("SELECT id FROM sessions WHERE parent_session_id = ?")
-            .bind(from_captain_id)
-            .fetch_all(db)
-            .await
-            .map_err(|e| e.to_string())?;
+    let child_ids: Vec<String> = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM sessions WHERE parent_session_id = ? AND LOWER(session_kind) != ?",
+    )
+    .bind(from_captain_id)
+    .bind(SESSION_KIND_PLANNING)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
 
     if child_ids.is_empty() {
         return Ok(Vec::new());

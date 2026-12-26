@@ -330,6 +330,7 @@ pub async fn create_session(
     remote_sync_mode: Option<String>,
     save_project_mapping: Option<bool>,
     session_kind: Option<String>,
+    parent_session_id: Option<String>,
 ) -> Result<Session, String> {
     let worker_opts = if worker_node_id.is_some()
         || remote_working_dir.is_some()
@@ -345,13 +346,14 @@ pub async fn create_session(
     } else {
         None
     };
-    service::create_session_with_worker_and_kind(
+    service::create_session_with_worker_kind_and_parent(
         &db,
         project_id,
         title,
         agent_connection_id,
         worker_opts,
         session_kind,
+        parent_session_id,
     )
     .await
 }
@@ -652,6 +654,14 @@ pub async fn list_captain_workstreams(
     session_id: String,
 ) -> Result<Vec<helix_core::captain::CaptainWorkstreamSummary>, String> {
     service::list_captain_workstreams(&db, &acp_manager, session_id).await
+}
+
+#[tauri::command]
+pub async fn list_captain_plans(
+    db: State<'_, Db>,
+    session_id: String,
+) -> Result<Vec<Session>, String> {
+    service::list_captain_plans(&db, session_id).await
 }
 
 #[tauri::command]

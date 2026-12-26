@@ -1211,6 +1211,7 @@ export default function ProjectSidebar({
     const seenChildIds = new Set<string>();
     const map: Record<string, Session[]> = {};
     for (const s of all) {
+      if (s.session_kind === "planning") continue;
       if (s.parent_session_id && idSet.has(s.parent_session_id) && !seenChildIds.has(s.id)) {
         seenChildIds.add(s.id);
         (map[s.parent_session_id] ??= []).push(s);
@@ -1219,6 +1220,7 @@ export default function ProjectSidebar({
     return map;
   }, [standaloneSessions, projects, sessionsByProject]);
 
+  const isPlanningSession = (s: Session) => s.session_kind === "planning";
   const isNestedChild = (s: Session) => Boolean(s.parent_session_id);
   const isCaptainSession = (s: Session) => s.session_kind === "captain";
   const projectById = useMemo(
@@ -1229,7 +1231,7 @@ export default function ProjectSidebar({
   const visibleStandalone = useMemo(() => {
     const now = Date.now();
     return standaloneSessions.filter(
-      (s) => !isNestedChild(s) && !isSessionSnoozed(s, now),
+      (s) => !isPlanningSession(s) && !isNestedChild(s) && !isSessionSnoozed(s, now),
     );
   }, [standaloneSessions, snoozeTick]);
 
@@ -1237,13 +1239,13 @@ export default function ProjectSidebar({
     const now = Date.now();
     const list: Array<{ session: Session; project?: Project }> = [];
     for (const s of standaloneSessions) {
-      if (!isNestedChild(s) && isSessionSnoozed(s, now)) {
+      if (!isPlanningSession(s) && !isNestedChild(s) && isSessionSnoozed(s, now)) {
         list.push({ session: s });
       }
     }
     for (const project of projects) {
       for (const s of sessionsByProject[project.id] ?? []) {
-        if (!isNestedChild(s) && isSessionSnoozed(s, now)) {
+        if (!isPlanningSession(s) && !isNestedChild(s) && isSessionSnoozed(s, now)) {
           list.push({ session: s, project });
         }
       }
@@ -1267,6 +1269,7 @@ export default function ProjectSidebar({
         }
       }
       map[project.id] = projectSessions.filter((s) => {
+        if (isPlanningSession(s)) return false;
         if (isNestedChild(s)) return false;
         if (isSessionSnoozed(s, now)) return false;
         if (
@@ -1528,6 +1531,7 @@ export default function ProjectSidebar({
       ...projects.flatMap((p) => sessionsByProject[p.id] ?? []),
     ];
     return all.filter((s) => {
+      if (isPlanningSession(s)) return false;
       if (isNestedChild(s)) return false;
       const act = sessionActivity[s.id];
       return Boolean(act?.hasPendingPermission || act?.isLoading);

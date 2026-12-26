@@ -43,6 +43,9 @@ vi.mock("../../backend", async (importOriginal) => {
 const listMessagesMock = vi.fn();
 const getCaptainLiveStateMock = vi.fn();
 const listCaptainWorkstreamsMock = vi.fn();
+const listCaptainPlansMock = vi.fn();
+const createMessageMock = vi.fn();
+const sendPromptMock = vi.fn();
 const dismissCaptainWorkstreamMock = vi.fn();
 const restoreCaptainWorkstreamMock = vi.fn();
 const clearCompletedCaptainWorkstreamsMock = vi.fn();
@@ -66,6 +69,9 @@ vi.mock("../../api", async (importOriginal) => {
     getCaptainLiveState: (...args: unknown[]) => getCaptainLiveStateMock(...args),
     listCaptainWorkstreams: (...args: unknown[]) =>
       listCaptainWorkstreamsMock(...args),
+    listCaptainPlans: (...args: unknown[]) => listCaptainPlansMock(...args),
+    createMessage: (...args: unknown[]) => createMessageMock(...args),
+    sendPrompt: (...args: unknown[]) => sendPromptMock(...args),
     dismissCaptainWorkstream: (...args: unknown[]) =>
       dismissCaptainWorkstreamMock(...args),
     restoreCaptainWorkstream: (...args: unknown[]) =>
@@ -150,6 +156,15 @@ describe("SessionView Captain Mode integration", () => {
     getSessionStatsMock.mockResolvedValue(null);
     getSessionGitBranchMock.mockResolvedValue(null);
     listNotificationsMock.mockResolvedValue([]);
+    listCaptainPlansMock.mockResolvedValue([]);
+    createMessageMock.mockResolvedValue({
+      id: "m-created",
+      session_id: "cap-1",
+      role: "user",
+      content: "",
+      created_at: "2026-12-26T00:00:00Z",
+    });
+    sendPromptMock.mockResolvedValue(undefined);
     dismissNotificationMock.mockResolvedValue({});
     listDismissedInboxActionItemsMock.mockResolvedValue([]);
 
@@ -1385,5 +1400,198 @@ describe("SessionView Captain Mode integration", () => {
       );
     });
     expect(screen.queryByTestId("captain-message-acknowledged-badge")).toBeNull();
+  });
+
+  it("renders Plan button with draft count badge in Captain header (Simple & Advanced) and toggles CaptainPlanDrawer", async () => {
+    const planDrafts: Session[] = [
+      {
+        id: "plan-1",
+        project_id: "proj-1",
+        parent_session_id: "cap-1",
+        title: "Grill Me: Auth migration",
+        agent_connection_id: null,
+        acp_session_id: null,
+        session_kind: "planning",
+        created_at: "2026-12-26T10:00:00Z",
+        updated_at: "2026-12-26T10:05:00Z",
+      },
+      {
+        id: "plan-2",
+        project_id: "proj-1",
+        parent_session_id: "cap-1",
+        title: "Spec: Billing webhook",
+        agent_connection_id: null,
+        acp_session_id: null,
+        session_kind: "planning",
+        created_at: "2026-12-26T09:00:00Z",
+        updated_at: "2026-12-26T09:05:00Z",
+      },
+    ];
+    listCaptainPlansMock.mockResolvedValue(planDrafts);
+
+    render(
+      <SessionView
+        session={captainSession}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const planToggle = await screen.findByTestId("captain-plan-toggle");
+    const workstreamsToggle = screen.getByTestId("captain-workstreams-toggle");
+    expect(workstreamsToggle).toBeInTheDocument();
+    expect(planToggle.parentElement).toBe(workstreamsToggle.parentElement);
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-plan-count-badge")).toHaveTextContent("2");
+    });
+    expect(planToggle).toHaveTextContent("Plans");
+
+    // Open Plan Drawer
+    fireEvent.click(planToggle);
+    expect(await screen.findByTestId("captain-plan-drawer")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("captain-plan-draft-tab-plan-1"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("captain-plan-draft-tab-plan-2"),
+    ).toBeInTheDocument();
+
+    // Embedded planning chat should NOT show the Teamwork Subtask / Child Session banner
+    expect(
+      screen.queryByTestId("teamwork-child-session-banner"),
+    ).not.toBeInTheDocument();
+
+    // Close via Escape
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("captain-plan-drawer")).not.toBeInTheDocument();
+    });
+  });
+
+  it("renders singular Plan button without count badge when 0 drafts exist in Advanced Mode and toggles drawer", async () => {
+    listCaptainPlansMock.mockResolvedValue([]);
+
+    render(
+      <SessionView
+        session={captainSession}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const planToggle = await screen.findByTestId("captain-plan-toggle");
+    const workstreamsToggle = screen.getByTestId("captain-workstreams-toggle");
+    expect(planToggle.parentElement).toBe(workstreamsToggle.parentElement);
+    await waitFor(() => {
+      expect(listCaptainPlansMock).toHaveBeenCalledWith("cap-1");
+    });
+    expect(planToggle).toHaveTextContent("Plan");
+    expect(
+      screen.queryByTestId("captain-plan-count-badge"),
+    ).not.toBeInTheDocument();
+
+    // Toggle open -> shows starter view since 0 drafts exist
+    fireEvent.click(planToggle);
+    expect(await screen.findByTestId("captain-plan-drawer")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("captain-plan-starter-view"),
+    ).toBeInTheDocument();
+
+    // Toggle closed via close button
+    fireEvent.click(screen.getByTestId("captain-plan-close-btn"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("captain-plan-drawer")).not.toBeInTheDocument();
+    });
+  });
+
+  it("supports Insert into Composer and Send to Captain handoff flows from CaptainPlanDrawer", async () => {
+    const planDraft: Session = {
+      id: "plan-handoff-1",
+      project_id: "proj-1",
+      parent_session_id: "cap-1",
+      title: "Spec: Cache layer",
+      agent_connection_id: "agent-1",
+      acp_session_id: null,
+      session_kind: "planning",
+      created_at: "2026-12-26T10:00:00Z",
+      updated_at: "2026-12-26T10:05:00Z",
+    };
+    listCaptainPlansMock.mockResolvedValue([planDraft]);
+    listMessagesMock.mockImplementation((sid: string) => {
+      if (sid === "plan-handoff-1") {
+        return Promise.resolve([
+          {
+            id: "pm-u1",
+            session_id: "plan-handoff-1",
+            role: "user",
+            content: "Design a Redis cache layer",
+            created_at: "2026-12-26T10:00:00Z",
+          },
+          {
+            id: "pm-a1",
+            session_id: "plan-handoff-1",
+            role: "assistant",
+            content: "1. Add CacheStore trait.\n2. Wire TTL invalidation.",
+            created_at: "2026-12-26T10:01:00Z",
+          },
+        ]);
+      }
+      return Promise.resolve([
+        {
+          id: "m-user-1",
+          session_id: "cap-1",
+          role: "user",
+          content: "Ship feature X",
+          created_at: "2026-12-25T00:01:00Z",
+        },
+      ]);
+    });
+
+    const captainWithAgent: Session = {
+      ...captainSession,
+      agent_connection_id: "agent-1",
+    };
+
+    render(
+      <SessionView
+        session={captainWithAgent}
+        projectName="Helix"
+        settings={DEFAULT_SETTINGS}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    // Open drawer and click Insert into Composer
+    fireEvent.click(await screen.findByTestId("captain-plan-toggle"));
+    await screen.findByTestId("captain-plan-handoff-bar");
+    fireEvent.click(screen.getByTestId("captain-plan-insert-composer-btn"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("captain-plan-drawer")).not.toBeInTheDocument();
+    });
+    const composer = screen.getByPlaceholderText(
+      /Message Captain|Ask anything|Type a message/i,
+    ) as HTMLTextAreaElement;
+    expect(composer.value).toContain("## Plan Handoff: Spec: Cache layer");
+    expect(composer.value).toContain("**Target Project:** Helix");
+    expect(composer.value).toContain("1. Add CacheStore trait.");
+
+    // Re-open drawer and click Send to Captain
+    fireEvent.click(screen.getByTestId("captain-plan-toggle"));
+    await screen.findByTestId("captain-plan-handoff-bar");
+    fireEvent.click(screen.getByTestId("captain-plan-send-captain-btn"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("captain-plan-drawer")).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(sendPromptMock).toHaveBeenCalledWith(
+        "cap-1",
+        expect.stringContaining("## Plan Handoff: Spec: Cache layer"),
+        undefined,
+      );
+    });
   });
 });
