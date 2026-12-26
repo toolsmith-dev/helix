@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import SimpleModeBar, { formatCompactRelativeTime } from "./SimpleModeBar";
+import SimpleModeBar, {
+  SimpleModeBottomNav,
+  formatCompactRelativeTime,
+} from "./SimpleModeBar";
 import type { Project, Session } from "../types";
 
 const projects: Project[] = [
@@ -332,7 +335,7 @@ describe("SimpleModeBar", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("uses a two-row non-overlapping responsive layout on mobile and a single-row 3-column grid on desktop", () => {
+  it("uses a single compact top row on mobile (< lg) and a 3-column grid on desktop (lg+)", () => {
     const { rerender } = render(
       <SimpleModeBar
         captainSessions={captainSessions}
@@ -350,54 +353,37 @@ describe("SimpleModeBar", () => {
     );
 
     const bar = screen.getByTestId("simple-mode-bar");
+    expect(bar.className).toContain("h-9");
+    expect(bar.className).toContain("lg:h-10");
     expect(bar.className).toContain("grid-cols-[minmax(0,1fr)_auto]");
     expect(bar.className).toContain(
       "lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]",
     );
-    expect(bar.className).toContain("lg:h-10");
 
-    // Row 1 left: Captain switcher shrinks/truncates cleanly instead of overflowing
+    // Left: Captain switcher shrinks/truncates cleanly instead of overflowing
     const captainBtn = screen.getByTestId("simple-captain-switcher");
     expect(captainBtn.className).toContain("min-w-0");
     expect(captainBtn.className).toContain("max-w-full");
-    expect(captainBtn.className).toContain("h-8");
-    expect(captainBtn.className).toContain("lg:h-7");
+    expect(captainBtn.className).toContain("h-7");
 
-    // Row 1 right: Needs Attention pill stays single-line and moves to col 3 on desktop
+    // Right: Needs Attention pill is hidden on < lg (bottom nav shows Inbox badge) and visible on lg+
     const needsAttentionBtn = screen.getByTestId("simple-needs-attention-btn");
+    expect(needsAttentionBtn.className).toContain("hidden");
+    expect(needsAttentionBtn.className).toContain("lg:inline-flex");
     expect(needsAttentionBtn.className).toContain("whitespace-nowrap");
     expect(needsAttentionBtn.className).toContain("shrink-0");
-    expect(needsAttentionBtn.className).toContain("h-8");
-    expect(needsAttentionBtn.parentElement?.className).toContain("col-start-2");
-    expect(needsAttentionBtn.parentElement?.className).toContain("row-start-1");
     expect(needsAttentionBtn.parentElement?.className).toContain(
       "lg:col-start-3",
     );
 
-    // Row 2: horizontally scrollable nav strip on mobile, centered col 2 on desktop
+    // Top segmented nav is hidden on < lg (moved to SimpleModeBottomNav) and centered on lg+
     const navScroll = screen.getByTestId("simple-view-switcher-scroll");
-    expect(navScroll.className).toContain("col-span-2");
-    expect(navScroll.className).toContain("row-start-2");
-    expect(navScroll.className).toContain("overflow-x-auto");
-    expect(navScroll.className).toContain("no-scrollbar");
+    expect(navScroll.className).toContain("hidden");
+    expect(navScroll.className).toContain("lg:flex");
     expect(navScroll.className).toContain("lg:col-start-2");
     expect(navScroll.className).toContain("lg:row-start-1");
 
-    for (const testId of [
-      "simple-view-chat",
-      "simple-view-mission-control",
-      "simple-view-inbox",
-      "simple-view-prs",
-      "simple-view-issues",
-    ]) {
-      const btn = screen.getByTestId(testId);
-      expect(btn.className).toContain("h-8");
-      expect(btn.className).toContain("lg:h-6");
-      expect(btn.className).toContain("shrink-0");
-      expect(btn.className).toContain("whitespace-nowrap");
-    }
-
-    // Without nav tabs, collapses cleanly to a single h-10 row
+    // Without nav tabs, collapses cleanly and keeps Needs Attention visible
     rerender(
       <SimpleModeBar
         captainSessions={captainSessions}
@@ -410,10 +396,60 @@ describe("SimpleModeBar", () => {
         onToggleInbox={vi.fn()}
       />,
     );
-    expect(screen.getByTestId("simple-mode-bar").className).toContain("h-10");
+    expect(screen.getByTestId("simple-mode-bar").className).toContain("h-9");
+    expect(
+      screen.getByTestId("simple-needs-attention-btn").className,
+    ).toContain("inline-flex");
     expect(
       screen.queryByTestId("simple-view-switcher-scroll"),
     ).not.toBeInTheDocument();
+  });
+
+  it("renders SimpleModeBottomNav for mobile (< lg) with 5 touch-friendly tabs, badges, and unread indicator", async () => {
+    const user = userEvent.setup();
+    const onSelectView = vi.fn();
+
+    render(
+      <SimpleModeBottomNav
+        activeView="mission_control"
+        showingInbox={false}
+        inboxBadgeCount={6}
+        prBadgeCount={3}
+        unreadCaptainKind="milestone"
+        onSelectView={onSelectView}
+      />,
+    );
+
+    const nav = screen.getByTestId("simple-mode-bottom-nav");
+    expect(nav.className).toContain("lg:hidden");
+    expect(nav.className).toContain("shrink-0");
+
+    const boardTab = screen.getByTestId("simple-bottom-mission-control");
+    expect(boardTab).toHaveTextContent("Board");
+    expect(boardTab).toHaveAttribute("aria-current", "page");
+    expect(boardTab.className).toContain("min-h-[40px]");
+
+    expect(screen.getByTestId("simple-bottom-inbox-badge")).toHaveTextContent(
+      "6",
+    );
+    expect(screen.getByTestId("simple-bottom-prs-badge")).toHaveTextContent(
+      "3",
+    );
+    expect(
+      screen.getByTestId("simple-bottom-chat-unread-dot"),
+    ).toHaveAttribute("data-unread-kind", "milestone");
+
+    await user.click(screen.getByTestId("simple-bottom-chat"));
+    await user.click(screen.getByTestId("simple-bottom-inbox"));
+    await user.click(screen.getByTestId("simple-bottom-prs"));
+    await user.click(screen.getByTestId("simple-bottom-issues"));
+
+    expect(onSelectView.mock.calls.map(([v]) => v)).toEqual([
+      "chat",
+      "inbox",
+      "prs",
+      "issues",
+    ]);
   });
 
   it("clamps Captain switcher popover within mobile viewport bounds and avoids nested title tooltips", async () => {

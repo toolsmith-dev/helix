@@ -1856,4 +1856,69 @@ describe("SessionView Captain Mode integration", () => {
     expect(screen.queryByTestId("inline-question-card")).not.toBeInTheDocument();
     expect(screen.queryByText("ask_question")).not.toBeInTheDocument();
   });
+
+  it("keeps Captain header non-overlapping on mobile with truncation, compact pills, and overflow menu actions", async () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(max-width: 767px)",
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      const onClose = vi.fn();
+      const onDetachWindow = vi.fn();
+      render(
+        <SessionView
+          session={captainSession}
+          projectName="Helix"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+          onOpenSession={vi.fn()}
+          onClose={onClose}
+          onDetachWindow={onDetachWindow}
+        />,
+      );
+
+      const badge = await screen.findByTestId("session-captain-badge");
+      const header = badge.closest('[data-pane-header="true"]');
+      expect(header?.className).toContain("flex-nowrap");
+      expect(header?.className).toContain("overflow-hidden");
+      expect(header?.className).toContain("h-10");
+      expect(badge.className).toContain("min-w-0");
+      expect(badge.className).toContain("overflow-hidden");
+
+      // Secondary inline buttons hide on < md to prevent overlap & duplicate close buttons
+      expect(
+        screen.getByTestId("captain-internal-log-toggle").className,
+      ).toContain("hidden");
+      expect(
+        screen.getByRole("button", { name: "Pop out to window" }).className,
+      ).toContain("hidden");
+      expect(
+        screen.getByRole("button", { name: "Close session" }).className,
+      ).toContain("hidden");
+
+      // Overflow menu exposes mobile-tucked actions cleanly
+      fireEvent.click(screen.getByRole("button", { name: "More tile actions" }));
+      expect(
+        screen.getByRole("menuitem", { name: "Rename chat" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("menuitem", { name: "Internal Log" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("menuitem", { name: "Pop out to window" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("menuitem", { name: "Close chat" }),
+      ).toBeInTheDocument();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
 });

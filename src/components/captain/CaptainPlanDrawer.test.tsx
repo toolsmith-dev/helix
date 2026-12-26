@@ -496,6 +496,10 @@ describe("CaptainPlanDrawer component", () => {
 
     const handoffBar = await screen.findByTestId("captain-plan-handoff-bar");
     expect(handoffBar).toBeInTheDocument();
+    // Helper copy hides on < sm mobile so Insert & Send buttons never crush/truncate
+    const helperText = screen.getByText("Ready to hand off to Captain");
+    expect(helperText.parentElement?.className).toContain("hidden");
+    expect(helperText.parentElement?.className).toContain("sm:block");
 
     fireEvent.click(screen.getByTestId("captain-plan-insert-composer-btn"));
     expect(onInsertIntoComposer).toHaveBeenCalledTimes(1);

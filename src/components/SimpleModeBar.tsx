@@ -218,10 +218,10 @@ export default function SimpleModeBar({
     <div
       data-testid="simple-mode-bar"
       className={cn(
-        "relative z-20 px-2.5 sm:px-3 border-b border-border/60 bg-background/85 backdrop-blur-sm grid items-center gap-x-2 shrink-0",
+        "relative z-20 px-2 sm:px-3 border-b border-border/60 bg-background/85 backdrop-blur-sm grid items-center gap-x-2 shrink-0",
         hasNav
-          ? "grid-cols-[minmax(0,1fr)_auto] gap-y-1.5 py-1.5 lg:py-0 lg:h-10 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:gap-y-0"
-          : "grid-cols-[minmax(0,1fr)_auto] h-10",
+          ? "grid-cols-[minmax(0,1fr)_auto] h-9 lg:h-10 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"
+          : "grid-cols-[minmax(0,1fr)_auto] h-9 lg:h-10",
       )}
     >
       <div className="col-start-1 row-start-1 flex items-center gap-2 min-w-0 max-w-full justify-self-start">
@@ -237,7 +237,7 @@ export default function SimpleModeBar({
                 return !v;
               });
             }}
-            className="inline-flex items-center gap-1.5 h-8 lg:h-7 px-2.5 rounded-lg border border-border/70 bg-muted/40 hover:bg-accent text-xs font-medium text-foreground transition-colors cursor-pointer max-w-full lg:max-w-[260px] min-w-0"
+            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-border/70 bg-muted/40 hover:bg-accent text-xs font-medium text-foreground transition-colors cursor-pointer max-w-full lg:max-w-[260px] min-w-0"
           >
             <Compass className="h-3.5 w-3.5 text-primary shrink-0" />
             <span className="truncate">{triggerLabel}</span>
@@ -407,7 +407,7 @@ export default function SimpleModeBar({
       {hasNav && (
         <div
           data-testid="simple-view-switcher-scroll"
-          className="col-span-2 row-start-2 flex w-full min-w-0 overflow-x-auto no-scrollbar lg:col-span-1 lg:col-start-2 lg:row-start-1 lg:w-auto lg:overflow-visible lg:justify-self-center"
+          className="hidden lg:flex lg:col-span-1 lg:col-start-2 lg:row-start-1 lg:w-auto lg:overflow-visible lg:justify-self-center"
         >
           <nav
             aria-label="Workspace views"
@@ -493,7 +493,8 @@ export default function SimpleModeBar({
                 : "Open Inbox"
             }
             className={cn(
-              "inline-flex items-center gap-1.5 h-8 lg:h-7 px-2.5 rounded-full border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0",
+              hasNav ? "hidden lg:inline-flex" : "inline-flex",
+              "items-center gap-1.5 h-7 px-2.5 rounded-full border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0",
               showingInbox
                 ? "border-primary/40 bg-primary/15 text-primary"
                 : inboxBadgeCount > 0
@@ -515,5 +516,169 @@ export default function SimpleModeBar({
         )}
       </div>
     </div>
+  );
+}
+
+export interface SimpleModeBottomNavProps {
+  activeView: SimpleModeActiveView;
+  showingInbox: boolean;
+  inboxBadgeCount: number;
+  prBadgeCount?: number;
+  unreadCaptainKind?: CaptainUnreadKind | null;
+  showMissionControl?: boolean;
+  showInbox?: boolean;
+  showPullRequests?: boolean;
+  showIssues?: boolean;
+  onSelectView: (view: SimpleModeNavView) => void;
+}
+
+export function SimpleModeBottomNav({
+  activeView,
+  showingInbox,
+  inboxBadgeCount,
+  prBadgeCount = 0,
+  unreadCaptainKind = null,
+  showMissionControl = true,
+  showInbox = true,
+  showPullRequests = true,
+  showIssues = true,
+  onSelectView,
+}: SimpleModeBottomNavProps) {
+  const isOnChatView = !showingInbox && activeView === "chat";
+
+  const navItems: Array<{
+    id: SimpleModeNavView;
+    label: string;
+    testId: string;
+    icon: typeof MessageSquare;
+    badge?: number;
+  }> = [
+    {
+      id: "chat",
+      label: "Chat",
+      testId: "simple-bottom-chat",
+      icon: MessageSquare,
+    },
+    ...(showMissionControl
+      ? [
+          {
+            id: "mission_control" as const,
+            label: "Board",
+            testId: "simple-bottom-mission-control",
+            icon: LayoutGrid,
+          },
+        ]
+      : []),
+    ...(showInbox
+      ? [
+          {
+            id: "inbox" as const,
+            label: "Inbox",
+            testId: "simple-bottom-inbox",
+            icon: Bell,
+            badge: inboxBadgeCount > 0 ? inboxBadgeCount : undefined,
+          },
+        ]
+      : []),
+    ...(showPullRequests
+      ? [
+          {
+            id: "prs" as const,
+            label: "PRs",
+            testId: "simple-bottom-prs",
+            icon: GitPullRequest,
+            badge: prBadgeCount > 0 ? prBadgeCount : undefined,
+          },
+        ]
+      : []),
+    ...(showIssues
+      ? [
+          {
+            id: "issues" as const,
+            label: "Issues",
+            testId: "simple-bottom-issues",
+            icon: CircleDot,
+          },
+        ]
+      : []),
+  ];
+
+  if (navItems.length <= 1) {
+    return null;
+  }
+
+  return (
+    <nav
+      aria-label="Mobile workspace views"
+      data-testid="simple-mode-bottom-nav"
+      className="lg:hidden shrink-0 border-t border-border/70 bg-card/95 backdrop-blur-sm px-1 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] z-30 select-none"
+    >
+      <div
+        className="grid items-center gap-0.5"
+        style={{
+          gridTemplateColumns: `repeat(${navItems.length}, minmax(0, 1fr))`,
+        }}
+      >
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const isActive =
+            item.id === "inbox"
+              ? showingInbox || activeView === "inbox"
+              : !showingInbox && activeView === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              data-testid={item.testId}
+              aria-current={isActive ? "page" : undefined}
+              onClick={() => onSelectView(item.id)}
+              className={cn(
+                "relative flex flex-col items-center justify-center gap-0.5 min-h-[40px] py-1 px-1 rounded-lg transition-colors cursor-pointer min-w-0",
+                isActive
+                  ? "text-primary bg-primary/10 font-semibold"
+                  : "text-muted-foreground hover:text-foreground hover:bg-accent/50 font-medium",
+              )}
+            >
+              <span className="relative inline-flex items-center justify-center">
+                <Icon className="h-4 w-4 shrink-0" />
+                {item.id === "chat" && !isOnChatView && unreadCaptainKind && (
+                  <span
+                    data-testid="simple-bottom-chat-unread-dot"
+                    data-unread-kind={unreadCaptainKind}
+                    aria-label={
+                      unreadCaptainKind === "milestone"
+                        ? "Unread Captain milestone"
+                        : "Unread Captain update"
+                    }
+                    className={cn(
+                      "absolute -top-0.5 -right-1 h-2 w-2 rounded-full ring-2 ring-card",
+                      unreadCaptainKind === "milestone"
+                        ? "bg-emerald-500"
+                        : "bg-primary",
+                    )}
+                  />
+                )}
+                {item.badge !== undefined && (
+                  <span
+                    data-testid={`${item.testId}-badge`}
+                    className={cn(
+                      "absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full text-[9.5px] leading-4 font-semibold tabular-nums text-center",
+                      item.id === "inbox"
+                        ? "bg-amber-500 text-amber-950"
+                        : "bg-primary text-primary-foreground",
+                    )}
+                  >
+                    {item.badge > 99 ? "99+" : item.badge}
+                  </span>
+                )}
+              </span>
+              <span className="text-[10px] leading-tight truncate max-w-full">
+                {item.label}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </nav>
   );
 }

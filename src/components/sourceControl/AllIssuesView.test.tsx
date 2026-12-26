@@ -309,4 +309,29 @@ describe("AllIssuesView", () => {
     expect(detailContent.className).toContain("min-h-0");
     expect(detailContent.className).toContain("overflow-y-auto");
   });
+
+  it("compresses mobile (< md) header chrome with single-row scrollable queue tabs and collapsible filter controls", async () => {
+    render(<AllIssuesView projects={PROJECTS} />);
+
+    await screen.findByText("Fix Stripe webhook retry");
+
+    const queueTablist = screen.getByRole("tablist", {
+      name: "Issue triage queues",
+    });
+    expect(queueTablist.className).toContain("flex-nowrap");
+    expect(queueTablist.className).toContain("overflow-x-auto");
+    expect(queueTablist.className).toContain("md:flex-wrap");
+
+    const toggleBtn = screen.getByTestId("issues-mobile-filters-toggle");
+    const primaryFilterRow = screen.getByTestId("issues-primary-filter-row");
+    expect(toggleBtn.className).toContain("md:hidden");
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    expect(primaryFilterRow.className).toContain("hidden");
+    expect(primaryFilterRow.className).toContain("md:flex");
+
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    expect(primaryFilterRow.className).toContain("flex");
+    expect(primaryFilterRow.className).not.toContain("hidden");
+  });
 });

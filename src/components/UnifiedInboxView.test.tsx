@@ -1318,4 +1318,26 @@ describe("UnifiedInboxView", () => {
       openSpy.mockRestore();
     }
   });
+
+  it("collapses the filter toolbar behind the mobile toggle on < md while keeping desktop md:block intact", async () => {
+    const user = userEvent.setup();
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const toggleBtn = await screen.findByTestId("inbox-mobile-filter-toggle");
+    const filterToolbar = screen.getByTestId("inbox-filter-toolbar");
+    expect(toggleBtn.className).toContain("md:hidden");
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    expect(filterToolbar.className).toContain("hidden");
+    expect(filterToolbar.className).toContain("md:block");
+
+    await user.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    expect(filterToolbar.className).toContain("block");
+    expect(filterToolbar.className).not.toContain("hidden");
+  });
 });

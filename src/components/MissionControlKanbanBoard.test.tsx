@@ -989,4 +989,43 @@ describe("MissionControlKanbanBoard PR external URL opening", () => {
       screen.getByTestId("mc-kanban-restore-ws-dismissed-open"),
     ).toBeInTheDocument();
   });
+
+  it("renders a mobile (< md) column switcher that switches the active column while preserving desktop md:flex 4-column grid", async () => {
+    const user = userEvent.setup();
+    render(
+      <MissionControlKanbanBoard
+        workstreams={sampleWorkstreams}
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+        onOpenProject={vi.fn()}
+        onDismissWorkstream={vi.fn()}
+        onRestoreWorkstream={vi.fn()}
+      />,
+    );
+
+    const mobileTabs = screen.getByTestId("mc-kanban-mobile-tabs");
+    expect(mobileTabs.className).toContain("md:hidden");
+
+    const inProgressTab = screen.getByTestId("mc-kanban-mobile-tab-in_progress");
+    const readyTab = screen.getByTestId("mc-kanban-mobile-tab-ready");
+    const landedTab = screen.getByTestId("mc-kanban-mobile-tab-landed");
+
+    // Defaults to In Progress when it has active items
+    expect(inProgressTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("mc-kanban-col-in_progress").className).toContain("flex");
+    expect(screen.getByTestId("mc-kanban-col-ready").className).toContain("hidden");
+    expect(screen.getByTestId("mc-kanban-col-ready").className).toContain("md:flex");
+
+    // Switching mobile tab shows Ready column and hides In Progress on < md
+    await user.click(readyTab);
+    expect(readyTab).toHaveAttribute("aria-selected", "true");
+    expect(inProgressTab).toHaveAttribute("aria-selected", "false");
+    expect(screen.getByTestId("mc-kanban-col-ready").className).not.toContain("hidden");
+    expect(screen.getByTestId("mc-kanban-col-in_progress").className).toContain("hidden");
+
+    // Switching to Done column works too
+    await user.click(landedTab);
+    expect(landedTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("mc-kanban-col-landed").className).not.toContain("hidden");
+  });
 });

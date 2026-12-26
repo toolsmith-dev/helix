@@ -189,6 +189,7 @@ export default function AllIssuesView({
   const [sortMode, setSortMode] = useState<IssueFilterSortMode>(
     DEFAULT_ISSUE_FILTER_STATE.sortMode,
   );
+  const [mobileToolbarOpen, setMobileToolbarOpen] = useState(false);
   const [groupMode, setGroupMode] = useState<IssueFilterGroupMode>(
     DEFAULT_ISSUE_FILTER_STATE.groupMode,
   );
@@ -818,64 +819,85 @@ export default function AllIssuesView({
   return (
     <div className="h-full flex flex-col min-h-0 bg-background">
       {/* Top Header */}
-      <div className="px-3 sm:px-5 py-2.5 sm:py-3 border-b border-border bg-card/40 shrink-0 space-y-2.5">
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="flex items-center gap-2 min-w-0">
+      <div className="px-2.5 md:px-5 py-2 md:py-3 border-b border-border bg-card/40 shrink-0 space-y-1.5 md:space-y-2.5">
+        <div className="flex items-center justify-between gap-1.5 md:gap-3 flex-nowrap md:flex-wrap">
+          <div className="flex items-center gap-1.5 md:gap-2 min-w-0">
             <CircleDot className="h-4 w-4 text-primary shrink-0" />
             <h1 className="text-sm font-semibold text-foreground truncate">
-              Issues &amp; Work Items
+              Issues<span className="hidden md:inline"> &amp; Work Items</span>
             </h1>
             {configuredCount > 0 && (
-              <Badge variant="secondary" className="text-[10px] font-normal">
+              <Badge variant="secondary" className="text-[10px] font-normal shrink-0">
                 {configuredCount} project{configuredCount === 1 ? "" : "s"}
               </Badge>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <IssueFilterPresetsMenu
-              mode="inbox"
-              presets={presets}
-              activePresetId={activePresetId}
-              currentFilters={currentFilterState}
-              projectNameById={projectNameById}
-              onApplyPreset={(preset) => {
-                const sanitized = sanitizeIssueFilterState(
-                  preset.filters,
-                  projects.map((p) => p.id),
-                );
-                applyFilterState(sanitized);
-                setActivePresetId(preset.id);
-              }}
-              onCreatePreset={async (name, filters) => {
-                const created = await createIssueFilterPreset(name, filters);
-                setPresets((prev) =>
-                  [...prev, created].sort((a, b) =>
-                    a.name.localeCompare(b.name),
-                  ),
-                );
-                setActivePresetId(created.id);
-                return created;
-              }}
-              onUpdatePreset={async (id, name, filters) => {
-                const updated = await updateIssueFilterPreset(
-                  id,
-                  name,
-                  filters,
-                );
-                setPresets((prev) =>
-                  prev
-                    .map((p) => (p.id === id ? updated : p))
-                    .sort((a, b) => a.name.localeCompare(b.name)),
-                );
-                return updated;
-              }}
-              onDeletePreset={async (id) => {
-                await deleteIssueFilterPreset(id);
-                setPresets((prev) => prev.filter((p) => p.id !== id));
-                setActivePresetId((cur) => (cur === id ? null : cur));
-              }}
-            />
+          <div className="flex items-center gap-1 md:gap-1.5 shrink-0">
+            <div className="hidden md:block">
+              <IssueFilterPresetsMenu
+                mode="inbox"
+                presets={presets}
+                activePresetId={activePresetId}
+                currentFilters={currentFilterState}
+                projectNameById={projectNameById}
+                onApplyPreset={(preset) => {
+                  const sanitized = sanitizeIssueFilterState(
+                    preset.filters,
+                    projects.map((p) => p.id),
+                  );
+                  applyFilterState(sanitized);
+                  setActivePresetId(preset.id);
+                }}
+                onCreatePreset={async (name, filters) => {
+                  const created = await createIssueFilterPreset(name, filters);
+                  setPresets((prev) =>
+                    [...prev, created].sort((a, b) =>
+                      a.name.localeCompare(b.name),
+                    ),
+                  );
+                  setActivePresetId(created.id);
+                  return created;
+                }}
+                onUpdatePreset={async (id, name, filters) => {
+                  const updated = await updateIssueFilterPreset(
+                    id,
+                    name,
+                    filters,
+                  );
+                  setPresets((prev) =>
+                    prev
+                      .map((p) => (p.id === id ? updated : p))
+                      .sort((a, b) => a.name.localeCompare(b.name)),
+                  );
+                  return updated;
+                }}
+                onDeletePreset={async (id) => {
+                  await deleteIssueFilterPreset(id);
+                  setPresets((prev) => prev.filter((p) => p.id !== id));
+                  setActivePresetId((cur) => (cur === id ? null : cur));
+                }}
+              />
+            </div>
+
+            <Button
+              type="button"
+              variant={mobileToolbarOpen || filtersActive ? "secondary" : "outline"}
+              size="sm"
+              data-testid="issues-mobile-filters-toggle"
+              aria-label="Toggle issue filters"
+              aria-expanded={mobileToolbarOpen}
+              onClick={() => setMobileToolbarOpen((v) => !v)}
+              className="md:hidden h-7 px-2 relative"
+            >
+              <Filter className="h-3.5 w-3.5" />
+              {filtersActive && (
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-primary"
+                />
+              )}
+            </Button>
 
             <Button
               type="button"
@@ -885,7 +907,7 @@ export default function AllIssuesView({
               disabled={loading}
               aria-label="Refresh issues"
               title="Refresh issues (r)"
-              className="h-8 px-2.5"
+              className="h-7 md:h-8 px-2 md:px-2.5"
             >
               <RefreshCw
                 className={cn("h-3.5 w-3.5", loading && "animate-spin")}
@@ -897,10 +919,11 @@ export default function AllIssuesView({
                 type="button"
                 size="sm"
                 onClick={() => setShowCreateModal(true)}
-                className="h-8 px-2.5 text-xs"
+                aria-label="New Issue"
+                className="h-7 md:h-8 px-2 md:px-2.5 text-xs"
               >
-                <Plus className="h-3.5 w-3.5 mr-1" />
-                New Issue
+                <Plus className="h-3.5 w-3.5 md:mr-1" />
+                <span className="hidden md:inline">New Issue</span>
               </Button>
             )}
           </div>
@@ -910,7 +933,7 @@ export default function AllIssuesView({
         <div
           role="tablist"
           aria-label="Issue triage queues"
-          className="flex items-center gap-1.5 flex-wrap"
+          className="flex items-center gap-1 md:gap-1.5 flex-nowrap overflow-x-auto no-scrollbar md:flex-wrap"
         >
           {ISSUE_SMART_QUEUES.map((q) => {
             const active = queue === q.id;
@@ -924,7 +947,7 @@ export default function AllIssuesView({
                 title={q.description}
                 onClick={() => handleSelectQueue(q.id)}
                 className={cn(
-                  "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap",
+                  "inline-flex items-center gap-1.5 h-7 px-2 md:px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0",
                   active
                     ? "bg-primary/15 text-primary border border-primary/35"
                     : "text-muted-foreground hover:text-foreground hover:bg-muted/70 border border-transparent",
@@ -949,7 +972,13 @@ export default function AllIssuesView({
         </div>
 
         {/* Filter & View Controls Bar */}
-        <div className="flex items-center gap-2 flex-wrap">
+        <div
+          data-testid="issues-primary-filter-row"
+          className={cn(
+            mobileToolbarOpen ? "flex" : "hidden md:flex",
+            "items-center gap-2 flex-wrap",
+          )}
+        >
           <div className="relative flex-1 min-w-[160px] max-w-xs">
             <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
             <Input
@@ -1096,7 +1125,12 @@ export default function AllIssuesView({
 
         {/* Multi-facet Secondary Filter Row */}
         {showMoreFilters && (
-          <div className="flex items-center gap-2 flex-wrap pt-1 border-t border-border/50">
+          <div
+            className={cn(
+              mobileToolbarOpen ? "flex" : "hidden md:flex",
+              "items-center gap-2 flex-wrap pt-1 border-t border-border/50",
+            )}
+          >
             <div className="w-32">
               <SearchableConfigSelect
                 ariaLabel="Filter by state"

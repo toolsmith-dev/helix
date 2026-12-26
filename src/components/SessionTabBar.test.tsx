@@ -383,8 +383,12 @@ describe("SessionTabBar", () => {
     const closeBtn = screen.getByRole("button", {
       name: `Close tab ${quickChatSession.title}`,
     });
-    expect(closeBtn.className).toContain("h-7");
-    expect(closeBtn.className).toContain("w-7");
+    expect(closeBtn.className).toContain("h-6");
+    expect(closeBtn.className).toContain("w-6");
+
+    const header = screen.getByTestId("session-tab-strip").closest("header");
+    expect(header?.className).toContain("h-8");
+    expect(header?.className).toContain("md:h-9");
     expect(closeBtn.className).toContain("opacity-70");
     expect(closeBtn.className).toContain("md:opacity-0");
   });

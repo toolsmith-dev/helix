@@ -208,7 +208,9 @@ import FirstRunWizardModal, {
 import UsageReportModal from "./components/UsageReportModal";
 import TitleBar, { type LayoutMode } from "./components/TitleBar";
 import SimpleModeBar, {
+  SimpleModeBottomNav,
   type CaptainUnreadKind,
+  type SimpleModeNavView,
 } from "./components/SimpleModeBar";
 import { usePwaInstallPrompt } from "./pwa";
 import { checkForAppUpdate, type UpdateInfo } from "./updater";
@@ -5757,7 +5759,7 @@ function App() {
         <main className="flex-1 min-h-0 overflow-hidden relative">
           {isSimpleMode && simpleShowInbox ? (
             <div className="h-full flex flex-col min-h-0">
-              <div className="px-3 py-2 border-b border-border/60 bg-muted/20 flex items-center justify-between gap-2 shrink-0">
+              <div className="hidden lg:flex px-3 py-2 border-b border-border/60 bg-muted/20 items-center justify-between gap-2 shrink-0">
                 <button
                   type="button"
                   data-testid="simple-inbox-back"
@@ -6766,6 +6768,87 @@ function App() {
             </div>
           )}
         </main>
+        {isSimpleMode && (() => {
+          const simpleCaptainIds = new Set(
+            [...allSessions, ...openSessions]
+              .filter((s) => s.session_kind === "captain")
+              .map((s) => s.id),
+          );
+          const unreadEntries = Object.entries(unreadCaptainSessions).filter(
+            ([id]) => simpleCaptainIds.has(id),
+          );
+          const unreadKind: CaptainUnreadKind | null = unreadEntries.some(
+            ([, kind]) => kind === "milestone",
+          )
+            ? "milestone"
+            : unreadEntries.length > 0
+              ? "update"
+              : null;
+          const activeSimpleView: SimpleModeNavView = simpleShowInbox
+            ? "inbox"
+            : focusedPrTabId
+              ? "prs"
+              : focusedIssueTabId
+                ? "issues"
+                : showMissionControl || isMissionControlActive
+                  ? "mission_control"
+                  : "chat";
+          return (
+            <SimpleModeBottomNav
+              activeView={activeSimpleView}
+              showingInbox={simpleShowInbox}
+              inboxBadgeCount={inboxBadgeCount}
+              prBadgeCount={prReviewBadgeCount}
+              unreadCaptainKind={unreadKind}
+              showMissionControl={settings.showSidebarMissionControl}
+              showInbox={settings.showSidebarInbox}
+              showPullRequests={settings.showSidebarPullRequests}
+              showIssues={settings.showSidebarIssues}
+              onSelectView={(view) => {
+                setSimpleOverlayStack([]);
+                if (view === "inbox") {
+                  setSimpleShowInbox(true);
+                  return;
+                }
+                setSimpleShowInbox(false);
+                if (view === "mission_control") {
+                  openMissionControl();
+                  return;
+                }
+                if (view === "prs") {
+                  openPullRequestInboxTab();
+                  return;
+                }
+                if (view === "issues") {
+                  openIssuesInboxTab();
+                  return;
+                }
+                setShowMissionControl(false);
+                setShowInbox(false);
+                setFocusedProjectTabId(null);
+                setFocusedPrTabId(null);
+                setFocusedIssueTabId(null);
+                const currentFocused = openSessions.find(
+                  (s) => s.id === focusedSessionId,
+                );
+                if (currentFocused?.session_kind === "captain") {
+                  return;
+                }
+                const existingCaptain =
+                  allSessions.find(
+                    (s) => s.session_kind === "captain" && !s.project_id,
+                  ) ??
+                  allSessions.find((s) => s.session_kind === "captain") ??
+                  null;
+                if (existingCaptain) {
+                  openSession(existingCaptain, "focus");
+                } else {
+                  void handleCreateCaptainSession(null);
+                }
+              }}
+            />
+          );
+        })()}
       </div>
       </div>
 

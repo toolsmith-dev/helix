@@ -220,7 +220,7 @@ export default function CaptainWakeupsPill({
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
         className={cn(
-          "inline-flex items-center gap-1.5 h-7 px-2 rounded-md border text-xs font-medium transition-colors cursor-pointer shrink-0",
+          "inline-flex items-center gap-1 sm:gap-1.5 h-7 px-1.5 sm:px-2 rounded-md border text-xs font-medium transition-colors cursor-pointer shrink-0",
           open
             ? "border-primary/45 bg-primary/15 text-primary"
             : "border-border/80 bg-muted/40 hover:bg-accent text-foreground/85 hover:text-foreground",
@@ -236,11 +236,15 @@ export default function CaptainWakeupsPill({
         <span className="hidden sm:inline">
           {count === 1 ? "Wakeup" : "Wakeups"}
         </span>
-        {count > 1 && (
+        {count > 1 ? (
           <span
             data-testid="captain-wakeups-count"
             className="tabular-nums text-[11px] px-1 rounded bg-background/70"
           >
+            {count}
+          </span>
+        ) : (
+          <span className="sm:hidden tabular-nums text-[11px] px-1 rounded bg-background/70">
             {count}
           </span>
         )}
@@ -255,7 +259,7 @@ export default function CaptainWakeupsPill({
         )}
         <span
           data-testid="captain-wakeups-countdown"
-          className="text-[11px] text-muted-foreground tabular-nums"
+          className="hidden sm:inline text-[11px] text-muted-foreground tabular-nums"
         >
           {nextCountdown}
         </span>
@@ -266,7 +270,7 @@ export default function CaptainWakeupsPill({
           role="dialog"
           aria-label="Scheduled Captain wakeups"
           data-testid="captain-wakeups-popover"
-          className="absolute right-0 top-full mt-1.5 z-50 w-[22rem] max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-popover text-popover-foreground shadow-lg overflow-hidden"
+          className="absolute right-0 top-full mt-1.5 z-50 w-[22rem] max-w-[calc(100vw-1rem)] rounded-lg border border-border bg-popover text-popover-foreground shadow-lg overflow-hidden"
         >
           <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border/70 bg-muted/30">
             <div className="min-w-0">

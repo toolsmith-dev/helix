@@ -298,6 +298,8 @@ export default function MissionControlKanbanBoard({
     useState<string>("__all__");
   const [landedTimeframe, setLandedTimeframe] =
     useState<LandedTimeframe>("all");
+  const [selectedMobileColumn, setSelectedMobileColumn] =
+    useState<KanbanColumnId | null>(null);
 
   const projectById = useMemo(
     () => new Map(projects.map((p) => [p.id, p])),
@@ -845,26 +847,82 @@ export default function MissionControlKanbanBoard({
     },
   ];
 
+  const effectiveMobileColumn = useMemo<KanbanColumnId>(() => {
+    if (selectedMobileColumn) return selectedMobileColumn;
+    const countOf = (id: KanbanColumnId) =>
+      columns[id].length + standaloneTasksByCol[id].length;
+    if (countOf("in_progress") > 0) return "in_progress";
+    if (countOf("ready") > 0) return "ready";
+    if (countOf("queued") > 0) return "queued";
+    if (countOf("landed") > 0) return "landed";
+    return "in_progress";
+  }, [selectedMobileColumn, columns, standaloneTasksByCol]);
+
   return (
     <section
       data-testid="mc-kanban-board"
       aria-label="Workstreams Kanban Board"
-      className="space-y-3"
+      className="space-y-2.5 md:space-y-3"
     >
-      {/* Responsive container: stacked vertically on narrow screens, horizontal scroll / 4 columns on md+ */}
-      <div className="md:overflow-x-auto pb-2 -mx-1 px-1">
+      {/* Mobile (< md) compact column switcher */}
+      <div
+        role="tablist"
+        aria-label="Kanban columns"
+        data-testid="mc-kanban-mobile-tabs"
+        className="flex md:hidden items-center gap-1 overflow-x-auto no-scrollbar pb-0.5"
+      >
+        {columnDefs.map((col) => {
+          const totalCount =
+            columns[col.id].length + standaloneTasksByCol[col.id].length;
+          const active = effectiveMobileColumn === col.id;
+          return (
+            <button
+              key={col.id}
+              type="button"
+              role="tab"
+              data-testid={`mc-kanban-mobile-tab-${col.id}`}
+              aria-selected={active}
+              onClick={() => setSelectedMobileColumn(col.id)}
+              className={cn(
+                "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer",
+                active
+                  ? "border-primary/45 bg-primary/12 text-foreground shadow-2xs"
+                  : "border-border/70 bg-muted/35 text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 rounded-full shrink-0",
+                  col.accentDotClass,
+                )}
+              />
+              <span>{col.title}</span>
+              <span className="px-1 py-0 rounded-full bg-background/80 border border-border/60 text-[10px] font-semibold tabular-nums text-muted-foreground">
+                {totalCount}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Responsive container: single active column on < md, 4 columns on md+ */}
+      <div className="md:overflow-x-auto pb-2 md:-mx-1 md:px-1">
         <div className="flex flex-col gap-3 md:grid md:grid-cols-4 md:min-w-[1040px] items-start">
           {columnDefs.map((col) => {
             const wsItems = columns[col.id];
             const taskItems = standaloneTasksByCol[col.id];
             const totalCount = wsItems.length + taskItems.length;
             const ColIcon = col.Icon;
+            const isMobileActive = effectiveMobileColumn === col.id;
 
             return (
               <div
                 key={col.id}
                 data-testid={`mc-kanban-col-${col.id}`}
-                className="w-full rounded-xl border border-border/75 bg-muted/25 flex flex-col min-h-[240px]"
+                className={cn(
+                  "w-full rounded-xl border border-border/75 bg-muted/25 flex-col min-h-[160px] md:min-h-[240px]",
+                  isMobileActive ? "flex" : "hidden md:flex",
+                )}
               >
                 {/* Column Header */}
                 <div className="px-3 py-2.5 border-b border-border/60 space-y-2">

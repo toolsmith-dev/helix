@@ -378,7 +378,7 @@ export default function CaptainWorkstreamsDrawer({
           isDismissed && "opacity-75 hover:opacity-100 bg-background/50",
         )}
       >
-        <div className="flex items-start justify-between gap-2">
+        <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <button
               type="button"
@@ -617,22 +617,22 @@ export default function CaptainWorkstreamsDrawer({
       data-testid="captain-workstreams-drawer"
       className="border-b border-border bg-card/70 backdrop-blur-sm"
     >
-      <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-border/60">
-        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 sm:px-4 py-2 border-b border-border/60">
+        <div className="flex items-center gap-x-2 gap-y-1 min-w-0 flex-wrap">
           <GitFork className="h-3.5 w-3.5 text-primary shrink-0" />
-          <h3 className="text-xs font-semibold text-foreground">
+          <h3 className="text-xs font-semibold text-foreground shrink-0">
             Active Workstreams
           </h3>
           <span
             data-testid="captain-workstreams-active-count"
-            className="text-[11px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground tabular-nums"
+            className="text-[11px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground tabular-nums shrink-0"
           >
             {activeWorkstreams.length}
           </span>
           {headerStateSegments.length > 0 && (
             <span
               data-testid="captain-workstreams-header-counts"
-              className="inline-flex items-center gap-1.5 text-[11px] tabular-nums"
+              className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums"
             >
               {headerStateSegments.map((seg, idx) => (
                 <Fragment key={seg.key}>
@@ -649,21 +649,21 @@ export default function CaptainWorkstreamsDrawer({
           {queuedCount > 0 && (
             <span
               data-testid="captain-workstreams-queued-count"
-              className="text-[11px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium tabular-nums"
+              className="text-[11px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium tabular-nums shrink-0"
             >
               {queuedCount} queued
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1 shrink-0 ml-auto">
           {clearableCompletedCount > 0 && onClearCompleted && (
             <button
               type="button"
               onClick={onClearCompleted}
               disabled={loading}
               data-testid="captain-workstreams-clear-completed"
-              className="px-2 py-1 rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-50"
+              className="px-2 py-1 rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               Clear completed
             </button>
