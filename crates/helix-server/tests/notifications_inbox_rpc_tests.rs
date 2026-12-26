@@ -461,3 +461,151 @@ async fn rpc_edge_cases_snooze_validation_bulk_actions_inline_answer_reply_and_c
 
     server.abort();
 }
+
+#[tokio::test]
+async fn rpc_dismiss_restore_and_clear_inbox_action_items_sync() {
+    let db = init_memory_db().await.unwrap();
+    let token = "test-dismiss-rpc-token";
+    seed_preauthorized_device_with_scopes(
+        &db,
+        "test-dev",
+        "Test Device",
+        token,
+        helix_core::auth::SCOPE_RPC_FULL,
+    )
+    .await
+    .unwrap();
+
+    let proj = service::create_project(
+        &db,
+        "Dismiss Sync Project".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let sess = service::create_session(
+        &db,
+        Some(proj.id.clone()),
+        "Sync Session".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let question_msg = service::create_message(
+        &db,
+        sess.id.clone(),
+        "tool".to_string(),
+        json!({
+            "name": "ask_question",
+            "status": "in_progress",
+            "args": { "questions": [{ "question": "Ship release?" }] }
+        })
+        .to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let item_id = format!("question:{}:{}", sess.id, question_msg.id);
+
+    let acp = Arc::new(AcpSessionManager::default());
+    let state = ServerState::with_shared(db, Arc::clone(&acp));
+    let mut rx = state.events_tx.subscribe();
+    let router = build_router(state, None);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    // Baseline inbox sees the pending question
+    let initial = rpc_call(&client, &base, token, "get_inbox_summary", json!({})).await;
+    assert_eq!(initial["actionNeededCount"], 1);
+    assert_eq!(initial["totalBadgeCount"], 1);
+    assert_eq!(initial["dismissedActionItemIds"], json!([]));
+
+    // Dismiss via HTTP RPC
+    let dismissed_ids = rpc_call(
+        &client,
+        &base,
+        token,
+        "dismiss_inbox_action_item",
+        json!({ "itemId": item_id }),
+    )
+    .await;
+    assert_eq!(dismissed_ids, json!([item_id]));
+
+    // Verify inbox:updated broadcast reached event_hub
+    let mut saw_inbox_updated = false;
+    while let Ok(raw) = rx.try_recv() {
+        let val: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+        if val.get("event").and_then(Value::as_str) == Some("inbox:updated") {
+            saw_inbox_updated = true;
+        }
+    }
+    assert!(saw_inbox_updated, "expected inbox:updated broadcast");
+
+    // Verify list_dismissed_inbox_action_items and get_inbox_summary
+    let listed = rpc_call(
+        &client,
+        &base,
+        token,
+        "list_dismissed_inbox_action_items",
+        json!({}),
+    )
+    .await;
+    assert_eq!(listed, json!([item_id]));
+
+    let after_dismiss = rpc_call(&client, &base, token, "get_inbox_summary", json!({})).await;
+    assert_eq!(after_dismiss["actionNeededCount"], 0);
+    assert_eq!(after_dismiss["totalBadgeCount"], 0);
+    assert_eq!(after_dismiss["dismissedActionItemIds"], json!([item_id]));
+
+    // Restore via HTTP RPC
+    let after_restore_ids = rpc_call(
+        &client,
+        &base,
+        token,
+        "restore_inbox_action_item",
+        json!({ "itemId": item_id }),
+    )
+    .await;
+    assert_eq!(after_restore_ids, json!([]));
+
+    let after_restore = rpc_call(&client, &base, token, "get_inbox_summary", json!({})).await;
+    assert_eq!(after_restore["actionNeededCount"], 1);
+    assert_eq!(after_restore["totalBadgeCount"], 1);
+
+    // Dismiss again and clear
+    rpc_call(
+        &client,
+        &base,
+        token,
+        "dismiss_inbox_action_item",
+        json!({ "itemId": item_id }),
+    )
+    .await;
+    let cleared = rpc_call(
+        &client,
+        &base,
+        token,
+        "clear_dismissed_inbox_action_items",
+        json!({}),
+    )
+    .await;
+    assert_eq!(cleared, json!(1));
+
+    let after_clear = rpc_call(&client, &base, token, "get_inbox_summary", json!({})).await;
+    assert_eq!(after_clear["actionNeededCount"], 1);
+    assert_eq!(after_clear["dismissedActionItemIds"], json!([]));
+
+    server.abort();
+}

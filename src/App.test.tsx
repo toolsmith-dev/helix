@@ -282,6 +282,10 @@ vi.mock("./api", () => ({
     snoozedSessions: [],
   }),
   listActionNeededItems: vi.fn().mockResolvedValue([]),
+  listDismissedInboxActionItems: vi.fn().mockResolvedValue([]),
+  dismissInboxActionItem: vi.fn().mockResolvedValue([]),
+  restoreInboxActionItem: vi.fn().mockResolvedValue([]),
+  clearDismissedInboxActionItems: vi.fn().mockResolvedValue(0),
   listNotifications: vi.fn().mockResolvedValue([]),
   resolvePermissionAction: vi.fn().mockResolvedValue(undefined),
   answerSessionQuestion: vi.fn().mockResolvedValue({
@@ -4485,6 +4489,115 @@ describe("App", () => {
     fireEvent.keyDown(window, { key: "A", ctrlKey: true, shiftKey: true });
     expect(api.getSession).not.toHaveBeenCalled();
     expect(screen.queryByTestId("unified-inbox-view")).not.toBeInTheDocument();
+
+    localStorage.removeItem(DISMISSED_ACTION_ITEMS_KEY);
+  });
+
+  it("syncs sidebar Inbox badges and local dismissed IDs in real time when inbox:updated reflects cross-device dismissal and restore", async () => {
+    const {
+      DISMISSED_ACTION_ITEMS_KEY,
+      loadDismissedActionItemIds,
+    } = await import("./components/ActionNeededCard");
+    localStorage.removeItem(DISMISSED_ACTION_ITEMS_KEY);
+
+    let inboxHandler: (() => void) | null = null;
+    vi.mocked(api.onInboxUpdated).mockImplementation(async (cb) => {
+      inboxHandler = () =>
+        cb({
+          reason: "action_item_dismissed",
+          projectId: null,
+          sessionId: null,
+        });
+      return () => {};
+    });
+
+    const standaloneItem = {
+      id: "perm:req-cross-device",
+      kind: "pending_permission" as const,
+      projectId: null,
+      projectName: null,
+      projectAccentColor: null,
+      sessionId: "s-quick",
+      sessionTitle: "Quick Chat",
+      title: "run_command",
+      subtitle: "Tool permission requested",
+      createdAt: "2026-01-03T12:00:00Z",
+      payload: {
+        requestId: "req-cross-device",
+        sessionId: "s-quick",
+        toolName: "run_command",
+      },
+    };
+
+    vi.mocked(api.listProjects).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([]);
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      actionNeededCount: 1,
+      unreadNotificationsCount: 0,
+      totalBadgeCount: 1,
+      snoozedSessionsCount: 0,
+      actionNeeded: [standaloneItem],
+      snoozedSessions: [],
+      dismissedActionItemIds: [],
+    });
+
+    render(<App />);
+
+    const nav = await screen.findByTestId("sidebar-workspace-nav");
+    await waitFor(() => {
+      expect(
+        within(nav).getByRole("button", { name: /Inbox/i }),
+      ).toHaveTextContent("1");
+    });
+
+    // Another device dismisses the item -> backend emits inbox:updated with authoritative filtered summary
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      actionNeededCount: 0,
+      unreadNotificationsCount: 0,
+      totalBadgeCount: 0,
+      snoozedSessionsCount: 0,
+      actionNeeded: [],
+      snoozedSessions: [],
+      dismissedActionItemIds: ["perm:req-cross-device"],
+    });
+    await act(async () => {
+      inboxHandler?.();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    await waitFor(() => {
+      expect(
+        within(nav).getByRole("button", { name: /Inbox/i }),
+      ).not.toHaveTextContent("1");
+      expect(
+        within(nav).getByRole("button", { name: /Mission Control/i }),
+      ).not.toHaveTextContent("1");
+    });
+    expect(Array.from(loadDismissedActionItemIds())).toEqual([
+      "perm:req-cross-device",
+    ]);
+
+    // Restoring on another device -> inbox:updated brings the badge back and clears localStorage
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      actionNeededCount: 1,
+      unreadNotificationsCount: 0,
+      totalBadgeCount: 1,
+      snoozedSessionsCount: 0,
+      actionNeeded: [standaloneItem],
+      snoozedSessions: [],
+      dismissedActionItemIds: [],
+    });
+    await act(async () => {
+      inboxHandler?.();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    await waitFor(() => {
+      expect(
+        within(nav).getByRole("button", { name: /Inbox/i }),
+      ).toHaveTextContent("1");
+    });
+    expect(Array.from(loadDismissedActionItemIds())).toEqual([]);
 
     localStorage.removeItem(DISMISSED_ACTION_ITEMS_KEY);
   });

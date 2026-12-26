@@ -51,6 +51,7 @@ import {
   getQueuedTaskDiff,
   listActionNeededItems,
   listAllQueuedTasks,
+  listDismissedInboxActionItems,
   listAllWorkstreams,
   onGlobalTaskQueueStateUpdated,
   onInboxUpdated,
@@ -84,11 +85,12 @@ import { cn } from "../lib/utils";
 import ActionNeededCard, {
   buildActionNeededFallbackFromActivity,
   deriveProjectHealthState,
+  dismissActionItemAndSync,
   loadDismissedActionItemIds,
   pruneDismissedActionItemIds,
   reconcileProjectActivitySummary,
-  saveDismissedActionItemIds,
   subscribeDismissedActionItemIds,
+  syncDismissedActionItemIds,
 } from "./ActionNeededCard";
 import { formatRelativeTime, projectMonogram } from "./ProjectSidebar";
 import MissionControlKanbanBoard from "./MissionControlKanbanBoard";
@@ -153,6 +155,19 @@ function safeListAllWorkstreams(opts?: {
     // Graceful fallback when tests partially mock ../api without listAllWorkstreams
   }
   return Promise.resolve([]);
+}
+
+function safeListDismissedInboxActionItems(): Promise<string[] | null> {
+  try {
+    if (typeof listDismissedInboxActionItems === "function") {
+      return Promise.resolve(listDismissedInboxActionItems())
+        .then((res) => (Array.isArray(res) ? res : null))
+        .catch(() => null);
+    }
+  } catch {
+    // Graceful fallback when tests partially mock ../api without listDismissedInboxActionItems
+  }
+  return Promise.resolve(null);
 }
 
 function buildFallbackSummary(project: Project): ProjectActivitySummary {
@@ -334,12 +349,8 @@ export default function MissionControlView({
   }, [openOverflowProjectId]);
 
   const handleDismissActionItem = useCallback((item: ActionNeededItem) => {
-    setDismissedActionIds((prev) => {
-      const next = new Set(prev);
-      next.add(item.id);
-      saveDismissedActionItemIds(next);
-      return next;
-    });
+    const next = dismissActionItemAndSync(item.id);
+    setDismissedActionIds(next);
   }, []);
   const [diffByTaskId, setDiffByTaskId] = useState<
     Record<string, TaskDiffDetail>
@@ -446,8 +457,14 @@ export default function MissionControlView({
     setLoading(true);
     setError(null);
     try {
-      const [rollupRes, tasksRes, globalRes, actionRes, workstreamsRes] =
-        await Promise.allSettled([
+      const [
+        rollupRes,
+        tasksRes,
+        globalRes,
+        actionRes,
+        workstreamsRes,
+        dismissedRes,
+      ] = await Promise.allSettled([
           typeof getProjectActivityRollup === "function"
             ? getProjectActivityRollup()
             : Promise.resolve([] as ProjectActivitySummary[]),
@@ -461,6 +478,7 @@ export default function MissionControlView({
             ? listActionNeededItems()
             : Promise.resolve(null),
           safeListAllWorkstreams({ includeDismissed: true }),
+          safeListDismissedInboxActionItems(),
         ]);
       if (!isMountedRef.current || seq !== loadSeqRef.current) return;
 
@@ -510,10 +528,21 @@ export default function MissionControlView({
         );
       }
 
+      const syncedDismissedFromBackend =
+        dismissedRes.status === "fulfilled" &&
+        Array.isArray(dismissedRes.value);
+      if (syncedDismissedFromBackend) {
+        syncDismissedActionItemIds(dismissedRes.value as string[]);
+      }
+
       if (actionRes.status === "fulfilled") {
         if (Array.isArray(actionRes.value)) {
           setActionNeededFromApi(actionRes.value);
-          pruneDismissedActionItemIds(actionRes.value.map((item) => item.id));
+          if (!syncedDismissedFromBackend) {
+            pruneDismissedActionItemIds(
+              actionRes.value.map((item) => item.id),
+            );
+          }
           onActionNeededChangeRef.current?.(actionRes.value);
         }
       } else {
@@ -578,12 +607,21 @@ export default function MissionControlView({
         if (!active) return;
         const seq = ++actionRefreshSeq;
         if (typeof listActionNeededItems === "function") {
-          void listActionNeededItems()
-            .then((items) => {
+          void Promise.all([
+            listActionNeededItems(),
+            safeListDismissedInboxActionItems(),
+          ])
+            .then(([items, dismissedIds]) => {
               if (!active || seq !== actionRefreshSeq) return;
+              const syncedFromBackend = Array.isArray(dismissedIds);
+              if (syncedFromBackend) {
+                syncDismissedActionItemIds(dismissedIds);
+              }
               if (Array.isArray(items)) {
                 setActionNeededFromApi(items);
-                pruneDismissedActionItemIds(items.map((item) => item.id));
+                if (!syncedFromBackend) {
+                  pruneDismissedActionItemIds(items.map((item) => item.id));
+                }
                 onActionNeededChangeRef.current?.(items);
               }
             })

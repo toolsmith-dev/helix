@@ -159,9 +159,9 @@ import MissionControlView, {
 import UnifiedInboxView from "./components/UnifiedInboxView";
 import {
   loadDismissedActionItemIds,
-  pruneDismissedActionItemIds,
   reconcileProjectActivitySummary,
   subscribeDismissedActionItemIds,
+  syncDismissedActionItemIdsFromSummary,
 } from "./components/ActionNeededCard";
 import ProjectSidebar, {
   isTeamworkStatusWorking,
@@ -4163,9 +4163,7 @@ function App() {
       .then((next) => {
         if (seq !== inboxSummarySeqRef.current || !next) return;
         setInboxSummary(next);
-        pruneDismissedActionItemIds(
-          (next.actionNeeded ?? []).map((item) => item.id),
-        );
+        syncDismissedActionItemIdsFromSummary(next);
       })
       .catch(() => {});
   }, [needsWebPairing]);
@@ -4335,9 +4333,7 @@ function App() {
         .then((next) => {
           if (active && seq === inboxSummarySeqRef.current && next) {
             setInboxSummary(next);
-            pruneDismissedActionItemIds(
-              (next.actionNeeded ?? []).map((item) => item.id),
-            );
+            syncDismissedActionItemIdsFromSummary(next);
           }
         })
         .catch(() => {});

@@ -24,6 +24,7 @@ import {
   answerSessionQuestion,
   approveQueuedTask,
   cancelQueuedTask,
+  dismissInboxActionItem,
   dismissNotification,
   replyToNotification,
   resolvePermissionAction,
@@ -35,6 +36,7 @@ import {
 import type {
   ActionNeededItem,
   AgentNotificationActionPayload,
+  InboxSummary,
   PendingPermissionActionPayload,
   PendingQuestionActionPayload,
   PermissionDecision,
@@ -123,6 +125,95 @@ export function pruneDismissedActionItemIds(
   if (changed) {
     saveDismissedActionItemIds(next);
   }
+  return next;
+}
+
+const pendingDismissActionItemIds = new Set<string>();
+
+function areStringSetsEqual(a: Set<string>, b: Set<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const id of a) {
+    if (!b.has(id)) return false;
+  }
+  return true;
+}
+
+/**
+ * Sync local dismissed action-item IDs from the authoritative backend list
+ * (SQLite) while preserving any in-flight optimistic dismissals.
+ */
+export function syncDismissedActionItemIds(
+  backendIds: Iterable<string>,
+): Set<string> {
+  const next = new Set<string>();
+  for (const id of backendIds) {
+    if (typeof id === "string" && id.trim().length > 0) {
+      next.add(id);
+    }
+  }
+  for (const pendingId of pendingDismissActionItemIds) {
+    next.add(pendingId);
+  }
+  const current = loadDismissedActionItemIds();
+  if (!areStringSetsEqual(current, next)) {
+    saveDismissedActionItemIds(next);
+  }
+  return next;
+}
+
+/**
+ * Hydrate dismissed action-item IDs from an authoritative `InboxSummary`
+ * payload when `dismissedActionItemIds` is provided by the backend, falling
+ * back to `pruneDismissedActionItemIds` for older/mocked responses.
+ */
+export function syncDismissedActionItemIdsFromSummary(
+  summary: Pick<InboxSummary, "actionNeeded" | "dismissedActionItemIds">,
+): Set<string> {
+  if (Array.isArray(summary.dismissedActionItemIds)) {
+    return syncDismissedActionItemIds(summary.dismissedActionItemIds);
+  }
+  return pruneDismissedActionItemIds(
+    (summary.actionNeeded ?? []).map((item) => item.id),
+  );
+}
+
+/**
+ * Optimistically dismiss an action item locally and persist the dismissal to
+ * the Helix backend so SQLite stores it and broadcasts `inbox:updated` to all
+ * connected devices. Falls back gracefully to localStorage when offline or in
+ * mocked unit tests.
+ */
+export function dismissActionItemAndSync(itemId: string): Set<string> {
+  const current = loadDismissedActionItemIds();
+  const next = new Set(current);
+  next.add(itemId);
+  pendingDismissActionItemIds.add(itemId);
+  saveDismissedActionItemIds(next);
+
+  let rpcPromise: Promise<string[]> | null = null;
+  try {
+    if (typeof dismissInboxActionItem === "function") {
+      rpcPromise = Promise.resolve(dismissInboxActionItem(itemId));
+    }
+  } catch {
+    // Graceful fallback when tests partially mock ../api without dismissInboxActionItem
+  }
+
+  if (rpcPromise) {
+    void rpcPromise
+      .then((persistedIds) => {
+        pendingDismissActionItemIds.delete(itemId);
+        if (Array.isArray(persistedIds)) {
+          syncDismissedActionItemIds(persistedIds);
+        }
+      })
+      .catch(() => {
+        pendingDismissActionItemIds.delete(itemId);
+      });
+  } else {
+    pendingDismissActionItemIds.delete(itemId);
+  }
+
   return next;
 }
 

@@ -270,6 +270,7 @@ export interface InboxSummary {
   snoozedSessionsCount: number;
   actionNeeded: ActionNeededItem[];
   snoozedSessions: SnoozedSessionRef[];
+  dismissedActionItemIds?: string[];
 }
 
 export type PermissionDecision =

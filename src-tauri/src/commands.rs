@@ -5269,6 +5269,48 @@ pub async fn list_action_needed_items(
 }
 
 #[tauri::command]
+pub async fn list_dismissed_inbox_action_items(
+    db: State<'_, Db>,
+) -> Result<Vec<String>, String> {
+    helix_core::activity::list_dismissed_inbox_action_items(&db).await
+}
+
+#[tauri::command]
+pub async fn dismiss_inbox_action_item(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    item_id: String,
+) -> Result<Vec<String>, String> {
+    let sink = sink_for(&app);
+    helix_core::activity::dismiss_inbox_action_item(&db, Some(&acp_manager), Some(&sink), &item_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn restore_inbox_action_item(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    item_id: String,
+) -> Result<Vec<String>, String> {
+    let sink = sink_for(&app);
+    helix_core::activity::restore_inbox_action_item(&db, Some(&acp_manager), Some(&sink), &item_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn clear_dismissed_inbox_action_items(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<u64, String> {
+    let sink = sink_for(&app);
+    helix_core::activity::clear_dismissed_inbox_action_items(&db, Some(&acp_manager), Some(&sink))
+        .await
+}
+
+#[tauri::command]
 pub async fn resolve_permission_action(
     app: AppHandle,
     db: State<'_, Db>,

@@ -1,0 +1,440 @@
+use std::sync::Arc;
+
+use chrono::Utc;
+use helix_core::activity::{
+    clear_dismissed_inbox_action_items, dismiss_inbox_action_item, get_inbox_summary,
+    get_project_activity_summary, list_action_needed_items, list_dismissed_inbox_action_items,
+    restore_inbox_action_item, ActionNeededKind, ProjectHealthState,
+    EVENT_PROJECT_ACTIVITY_UPDATED,
+};
+use helix_core::app_control::workspace::{handle_get_inbox, handle_manage_inbox, WorkspaceContext};
+use helix_core::app_control::AppControlManager;
+use helix_core::db::init_memory_db;
+use helix_core::events::{EventHub, EventSink};
+use helix_core::notifications::{
+    create_notification, CreateNotificationInput, EVENT_INBOX_UPDATED,
+};
+use helix_core::service::{self, AcpSessionManager, PendingPermission};
+use helix_core::task_queue::{create_queued_task, CreateQueuedTaskInput, TASK_STATUS_NEEDS_REVIEW};
+use serde_json::{json, Map, Value};
+use sqlx::query;
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+fn parse_hub_event(raw: &str) -> (String, Value) {
+    let val: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
+    let event = val
+        .get("event")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let payload = val.get("payload").cloned().unwrap_or(Value::Null);
+    (event, payload)
+}
+
+async fn make_project(db: &helix_core::db::Db, name: &str) -> helix_core::models::Project {
+    service::create_project(
+        db,
+        name.to_string(),
+        String::new(),
+        String::new(),
+        ".".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap()
+}
+
+fn json_map(val: Value) -> Map<String, Value> {
+    match val {
+        Value::Object(map) => map,
+        _ => panic!("expected JSON object"),
+    }
+}
+
+#[tokio::test]
+async fn dismiss_action_item_persists_filters_inbox_and_emits_events() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+    let hub = Arc::new(EventHub::with_default_capacity());
+    let mut rx = hub.subscribe();
+    let sink: Arc<dyn EventSink> = hub.clone();
+
+    let proj = make_project(&db, "Sync Inbox Project").await;
+    let sess = service::create_session(&db, Some(proj.id.clone()), "Captain Chat".to_string(), None)
+        .await
+        .unwrap();
+
+    // 1. Pending permission
+    let perm_req_id = format!("req-{}", Uuid::new_v4());
+    let (tx, _rx_perm) = oneshot::channel();
+    acp.pending_permissions.lock().await.insert(
+        perm_req_id.clone(),
+        PendingPermission {
+            session_id: sess.id.clone(),
+            project_id: Some(proj.id.clone()),
+            tool_name: "run_shell".to_string(),
+            event_payload: json!({
+                "requestId": perm_req_id,
+                "sessionId": sess.id,
+                "title": "Allow run_shell",
+                "options": [
+                    { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                    { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+                ]
+            }),
+            created_at: Utc::now(),
+            tx,
+        },
+    );
+    let perm_item_id = format!("perm:{}", perm_req_id);
+
+    // 2. Pending question (ask_question tool message)
+    let question_content = json!({
+        "name": "ask_question",
+        "status": "in_progress",
+        "args": {
+            "questions": [
+                { "question": "Deploy to staging?" }
+            ]
+        }
+    })
+    .to_string();
+    let question_msg = service::create_message(
+        &db,
+        sess.id.clone(),
+        "tool".to_string(),
+        question_content,
+        None,
+    )
+    .await
+    .unwrap();
+    let question_item_id = format!("question:{}:{}", sess.id, question_msg.id);
+
+    // 3. Task needing review
+    let qt_input: CreateQueuedTaskInput = serde_json::from_value(json!({
+        "projectId": proj.id,
+        "title": "Verify PR diff",
+        "prompt": "Review changes"
+    }))
+    .unwrap();
+    let task = create_queued_task(&db, None, qt_input).await.unwrap();
+    query("UPDATE queued_tasks SET status = ? WHERE id = ?")
+        .bind(TASK_STATUS_NEEDS_REVIEW)
+        .bind(&task.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let task_item_id = format!("task_review:{}", task.id);
+
+    // 4. Action-needed notification + 1 unread info notification
+    let action_notif = create_notification(
+        &db,
+        None,
+        CreateNotificationInput {
+            project_id: Some(proj.id.clone()),
+            session_id: Some(sess.id.clone()),
+            kind: Some("notify_user".to_string()),
+            urgency: Some("action_needed".to_string()),
+            title: "Need review sign-off".to_string(),
+            body: Some("Ready to ship".to_string()),
+            action_payload_json: None,
+        },
+    )
+    .await
+    .unwrap();
+    let notif_item_id = format!("notif:{}", action_notif.id);
+
+    let _info_notif = create_notification(
+        &db,
+        None,
+        CreateNotificationInput {
+            project_id: Some(proj.id.clone()),
+            session_id: Some(sess.id.clone()),
+            kind: Some("completion".to_string()),
+            urgency: Some("info".to_string()),
+            title: "Background build finished".to_string(),
+            body: Some("Green".to_string()),
+            action_payload_json: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Baseline check
+    let baseline = get_inbox_summary(&db, &acp).await.unwrap();
+    assert_eq!(baseline.action_needed_count, 4);
+    assert_eq!(baseline.action_needed.len(), 4);
+    assert_eq!(baseline.total_badge_count, 5); // 4 action items + 1 unread info notification
+    assert!(baseline.dismissed_action_item_ids.is_empty());
+
+    let proj_baseline = get_project_activity_summary(&db, &acp, &proj.id)
+        .await
+        .unwrap();
+    assert_eq!(proj_baseline.needs_attention_count, 4);
+    assert_eq!(proj_baseline.health_state, ProjectHealthState::NeedsYou);
+
+    // Drain any prior events
+    while rx.try_recv().is_ok() {}
+
+    // Empty item_id rejected
+    assert!(
+        dismiss_inbox_action_item(&db, Some(&acp), Some(&sink), "   ")
+            .await
+            .is_err()
+    );
+    assert!(
+        restore_inbox_action_item(&db, Some(&acp), Some(&sink), "")
+            .await
+            .is_err()
+    );
+
+    // Dismiss the pending question
+    let dismissed = dismiss_inbox_action_item(&db, Some(&acp), Some(&sink), &question_item_id)
+        .await
+        .unwrap();
+    assert_eq!(dismissed, vec![question_item_id.clone()]);
+    assert_eq!(
+        list_dismissed_inbox_action_items(&db).await.unwrap(),
+        vec![question_item_id.clone()]
+    );
+
+    // Verify inbox:updated and project:activity_updated events emitted
+    let mut emitted_inbox_reasons = Vec::new();
+    let mut saw_project_activity_event = false;
+    while let Ok(raw) = rx.try_recv() {
+        let (event, payload) = parse_hub_event(&raw);
+        if event == EVENT_INBOX_UPDATED {
+            if let Some(reason) = payload.get("reason").and_then(Value::as_str) {
+                emitted_inbox_reasons.push(reason.to_string());
+            }
+        } else if event == EVENT_PROJECT_ACTIVITY_UPDATED {
+            saw_project_activity_event = true;
+        }
+    }
+    assert!(emitted_inbox_reasons.contains(&"action_item_dismissed".to_string()));
+    assert!(saw_project_activity_event);
+
+    // Verify get_inbox_summary + list_action_needed_items exclude dismissed item
+    let after_one = get_inbox_summary(&db, &acp).await.unwrap();
+    assert_eq!(after_one.action_needed_count, 3);
+    assert_eq!(after_one.total_badge_count, 4);
+    assert_eq!(after_one.dismissed_action_item_ids, vec![question_item_id.clone()]);
+    assert!(!after_one
+        .action_needed
+        .iter()
+        .any(|i| i.id == question_item_id));
+
+    let list_filtered = list_action_needed_items(&db, &acp, Some(&proj.id))
+        .await
+        .unwrap();
+    assert_eq!(list_filtered.len(), 3);
+    assert!(!list_filtered.iter().any(|i| i.id == question_item_id));
+
+    // Idempotent re-dismissal succeeds without duplicating
+    let dismissed_again =
+        dismiss_inbox_action_item(&db, Some(&acp), Some(&sink), &question_item_id)
+            .await
+            .unwrap();
+    assert_eq!(dismissed_again, vec![question_item_id.clone()]);
+
+    // Dismiss the remaining 3 action items
+    dismiss_inbox_action_item(&db, Some(&acp), Some(&sink), &perm_item_id)
+        .await
+        .unwrap();
+    dismiss_inbox_action_item(&db, Some(&acp), Some(&sink), &task_item_id)
+        .await
+        .unwrap();
+    dismiss_inbox_action_item(&db, Some(&acp), Some(&sink), &notif_item_id)
+        .await
+        .unwrap();
+
+    let after_all = get_inbox_summary(&db, &acp).await.unwrap();
+    assert_eq!(after_all.action_needed_count, 0);
+    assert!(after_all.action_needed.is_empty());
+    assert_eq!(after_all.total_badge_count, 1); // only unread info notification remains
+    assert_eq!(after_all.dismissed_action_item_ids.len(), 4);
+
+    let proj_after_all = get_project_activity_summary(&db, &acp, &proj.id)
+        .await
+        .unwrap();
+    assert_eq!(proj_after_all.needs_attention_count, 0);
+    assert_eq!(proj_after_all.pending_permissions_count, 0);
+    assert_eq!(proj_after_all.needs_review_tasks_count, 0);
+    assert_eq!(proj_after_all.pending_questions_count, 0);
+    assert_eq!(proj_after_all.action_notifications_count, 0);
+    assert_eq!(proj_after_all.health_state, ProjectHealthState::Idle);
+
+    // Drain events before restore
+    while rx.try_recv().is_ok() {}
+
+    // Restore the pending question
+    let after_restore_ids =
+        restore_inbox_action_item(&db, Some(&acp), Some(&sink), &question_item_id)
+            .await
+            .unwrap();
+    assert_eq!(after_restore_ids.len(), 3);
+    assert!(!after_restore_ids.contains(&question_item_id));
+
+    let mut restore_reasons = Vec::new();
+    while let Ok(raw) = rx.try_recv() {
+        let (event, payload) = parse_hub_event(&raw);
+        if event == EVENT_INBOX_UPDATED {
+            if let Some(reason) = payload.get("reason").and_then(Value::as_str) {
+                restore_reasons.push(reason.to_string());
+            }
+        }
+    }
+    assert!(restore_reasons.contains(&"action_item_restored".to_string()));
+
+    let after_restore = get_inbox_summary(&db, &acp).await.unwrap();
+    assert_eq!(after_restore.action_needed_count, 1);
+    assert_eq!(after_restore.total_badge_count, 2);
+    assert_eq!(after_restore.action_needed[0].id, question_item_id);
+    assert_eq!(
+        after_restore.action_needed[0].kind,
+        ActionNeededKind::PendingQuestion
+    );
+
+    // Clear all remaining dismissals
+    while rx.try_recv().is_ok() {}
+    let cleared = clear_dismissed_inbox_action_items(&db, Some(&acp), Some(&sink))
+        .await
+        .unwrap();
+    assert_eq!(cleared, 3);
+
+    let mut clear_reasons = Vec::new();
+    while let Ok(raw) = rx.try_recv() {
+        let (event, payload) = parse_hub_event(&raw);
+        if event == EVENT_INBOX_UPDATED {
+            if let Some(reason) = payload.get("reason").and_then(Value::as_str) {
+                clear_reasons.push(reason.to_string());
+            }
+        }
+    }
+    assert!(clear_reasons.contains(&"action_items_dismissals_cleared".to_string()));
+
+    let restored_all = get_inbox_summary(&db, &acp).await.unwrap();
+    assert_eq!(restored_all.action_needed_count, 4);
+    assert_eq!(restored_all.total_badge_count, 5);
+    assert!(restored_all.dismissed_action_item_ids.is_empty());
+}
+
+#[tokio::test]
+async fn app_control_inbox_tools_reflect_and_manage_dismissed_action_items() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+    let app_control = AppControlManager::default();
+    let hub = Arc::new(EventHub::with_default_capacity());
+    let sink: Arc<dyn EventSink> = hub.clone();
+
+    let proj = make_project(&db, "Captain Inbox Project").await;
+    let sess = service::create_session(&db, Some(proj.id.clone()), "Worker".to_string(), None)
+        .await
+        .unwrap();
+
+    let question_content = json!({
+        "name": "ask_question",
+        "status": "in_progress",
+        "args": { "questions": [{ "question": "Proceed with refactor?" }] }
+    })
+    .to_string();
+    let question_msg = service::create_message(
+        &db,
+        sess.id.clone(),
+        "tool".to_string(),
+        question_content,
+        None,
+    )
+    .await
+    .unwrap();
+    let item_id = format!("question:{}:{}", sess.id, question_msg.id);
+
+    let ctx = WorkspaceContext {
+        db: &db,
+        acp_manager: Arc::clone(&acp),
+        app_control: &app_control,
+        sink: Some(&sink),
+        calling_session_id: Some(&sess.id),
+    };
+
+    // app_get_inbox sees the question initially
+    let initial = handle_get_inbox(&ctx, &json_map(json!({}))).await.unwrap();
+    assert_eq!(initial["summary"]["actionNeededCount"], 1);
+    assert_eq!(initial["actionNeededItems"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        initial["summary"]["dismissedActionItemIds"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // Dismiss via app_manage_inbox
+    let dismiss_res = handle_manage_inbox(
+        &ctx,
+        &json_map(json!({
+            "action": "dismiss_action_item",
+            "itemId": item_id,
+        })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(dismiss_res["ok"], true);
+    assert_eq!(dismiss_res["dismissedActionItemIds"], json!([item_id]));
+
+    // app_get_inbox now excludes the dismissed item and reports dismissedActionItemIds
+    let after_dismiss = handle_get_inbox(&ctx, &json_map(json!({}))).await.unwrap();
+    assert_eq!(after_dismiss["summary"]["actionNeededCount"], 0);
+    assert_eq!(after_dismiss["summary"]["totalBadgeCount"], 0);
+    assert!(after_dismiss["actionNeededItems"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        after_dismiss["summary"]["dismissedActionItemIds"],
+        json!([item_id])
+    );
+
+    // Restore via app_manage_inbox
+    let restore_res = handle_manage_inbox(
+        &ctx,
+        &json_map(json!({
+            "action": "restore_action_item",
+            "itemId": item_id,
+        })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(restore_res["ok"], true);
+    assert_eq!(restore_res["dismissedActionItemIds"], json!([]));
+
+    let after_restore = handle_get_inbox(&ctx, &json_map(json!({}))).await.unwrap();
+    assert_eq!(after_restore["summary"]["actionNeededCount"], 1);
+
+    // Dismiss again, then clear via app_manage_inbox
+    handle_manage_inbox(
+        &ctx,
+        &json_map(json!({
+            "action": "dismiss_action_item",
+            "itemId": item_id,
+        })),
+    )
+    .await
+    .unwrap();
+    let clear_res = handle_manage_inbox(
+        &ctx,
+        &json_map(json!({
+            "action": "clear_dismissed_action_items",
+        })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(clear_res["ok"], true);
+    assert_eq!(clear_res["clearedCount"], 1);
+
+    let after_clear = handle_get_inbox(&ctx, &json_map(json!({}))).await.unwrap();
+    assert_eq!(after_clear["summary"]["actionNeededCount"], 1);
+}

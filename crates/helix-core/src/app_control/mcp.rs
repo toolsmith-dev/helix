@@ -916,18 +916,29 @@ pub fn app_control_extended_tool_definitions() -> Value {
         },
         {
             "name": "app_manage_inbox",
-            "description": "Triage Inbox items: snooze/unsnooze a session, mark notifications read, or dismiss notifications.",
+            "description": "Triage Inbox items: snooze/unsnooze a session, mark notifications read, dismiss notifications, or dismiss/restore/clear Needs Attention action items.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["snooze", "unsnooze", "mark_notification_read", "mark_all_notifications_read", "dismiss_notification", "dismiss_all_notifications"]
+                        "enum": [
+                            "snooze",
+                            "unsnooze",
+                            "mark_notification_read",
+                            "mark_all_notifications_read",
+                            "dismiss_notification",
+                            "dismiss_all_notifications",
+                            "dismiss_action_item",
+                            "restore_action_item",
+                            "clear_dismissed_action_items"
+                        ]
                     },
                     "sessionId": { "type": "string", "description": "Session ID for snooze / unsnooze." },
                     "snoozeMinutes": { "type": "integer", "minimum": 1, "maximum": 43200, "description": "Minutes from now to snooze the session (default 60)." },
                     "snoozeUntil": { "type": "string", "description": "Optional RFC3339 timestamp to snooze until (overrides snoozeMinutes)." },
                     "notificationId": { "type": "string", "description": "Notification ID for mark_notification_read / dismiss_notification." },
+                    "itemId": { "type": "string", "description": "Action item ID (e.g. 'question:<sessionId>:<messageId>', 'teamwork:<taskId>', 'task_review:<taskId>', 'perm:<requestId>', 'notif:<notificationId>') for dismiss_action_item / restore_action_item." },
                     "projectId": { "type": "string", "description": "Optional project filter for mark_all_notifications_read / dismiss_all_notifications." }
                 },
                 "required": ["action"]
@@ -2819,6 +2830,7 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "snoozeMinutes",
                     "snoozeUntil",
                     "notificationId",
+                    "itemId",
                     "projectId",
                 ],
             )?;
@@ -2834,12 +2846,16 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "mark_all_notifications_read",
                     "dismiss_notification",
                     "dismiss_all_notifications",
+                    "dismiss_action_item",
+                    "restore_action_item",
+                    "clear_dismissed_action_items",
                 ],
             )?;
             let _ = opt_non_empty_str(obj, "sessionId")?;
             let _ = opt_int_in_range(obj, "snoozeMinutes", 1, 43200)?;
             let _ = opt_non_empty_str(obj, "snoozeUntil")?;
             let _ = opt_non_empty_str(obj, "notificationId")?;
+            let _ = opt_non_empty_str(obj, "itemId")?;
             let _ = opt_non_empty_str(obj, "projectId")?;
             Ok(Value::Object(obj.clone()))
         }

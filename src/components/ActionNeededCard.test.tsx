@@ -7,12 +7,15 @@ import ActionNeededCard, {
   buildActionNeededFallbackFromActivity,
   canQuickApproveActionNeededItem,
   deriveProjectHealthState,
+  dismissActionItemAndSync,
   loadDismissedActionItemIds,
   pruneDismissedActionItemIds,
   quickApproveActionNeededItem,
   reconcileProjectActivitySummary,
   saveDismissedActionItemIds,
   subscribeDismissedActionItemIds,
+  syncDismissedActionItemIds,
+  syncDismissedActionItemIdsFromSummary,
 } from "./ActionNeededCard";
 import * as api from "../api";
 import type {
@@ -26,6 +29,7 @@ vi.mock("../api", () => ({
   respondPermission: vi.fn(),
   answerSessionQuestion: vi.fn(),
   replyToNotification: vi.fn(),
+  dismissInboxActionItem: vi.fn(),
   dismissNotification: vi.fn(),
   approveQueuedTask: vi.fn(),
   cancelQueuedTask: vi.fn(),
@@ -77,6 +81,58 @@ describe("ActionNeededCard helpers & component", () => {
     // Pruning again with no removals does not emit redundant events
     pruneDismissedActionItemIds(["item-209", "item-new"]);
     expect(onChange).toHaveBeenCalledTimes(3);
+
+    unsub();
+  });
+
+  it("optimistically dismisses via dismissActionItemAndSync, persists to backend, preserves in-flight IDs, and hydrates from InboxSummary", async () => {
+    let resolveRpc!: (ids: string[]) => void;
+    vi.mocked(api.dismissInboxActionItem).mockReturnValueOnce(
+      new Promise<string[]>((resolve) => {
+        resolveRpc = resolve;
+      }),
+    );
+
+    const onChange = vi.fn();
+    const unsub = subscribeDismissedActionItemIds(onChange);
+
+    // Optimistically updates localStorage & subscribers immediately while calling backend RPC
+    const optimistic = dismissActionItemAndSync("perm:req-1");
+    expect(optimistic.has("perm:req-1")).toBe(true);
+    expect(loadDismissedActionItemIds().has("perm:req-1")).toBe(true);
+    expect(api.dismissInboxActionItem).toHaveBeenCalledWith("perm:req-1");
+    expect(onChange).toHaveBeenCalledTimes(1);
+
+    // A stale backend sync arriving while the RPC is still in-flight preserves the pending ID
+    syncDismissedActionItemIds(["teamwork:old"]);
+    expect(Array.from(loadDismissedActionItemIds()).sort()).toEqual([
+      "perm:req-1",
+      "teamwork:old",
+    ]);
+
+    // Resolving the RPC reconciles with the authoritative backend list
+    await act(async () => {
+      resolveRpc(["perm:req-1"]);
+      await Promise.resolve();
+    });
+    expect(Array.from(loadDismissedActionItemIds())).toEqual(["perm:req-1"]);
+
+    // Hydrating from InboxSummary with authoritative dismissedActionItemIds replaces local state (e.g. restore on another device)
+    syncDismissedActionItemIdsFromSummary({
+      actionNeeded: [],
+      dismissedActionItemIds: [],
+    });
+    expect(Array.from(loadDismissedActionItemIds())).toEqual([]);
+
+    // Offline / rejected RPC keeps optimistic localStorage dismissal intact
+    vi.mocked(api.dismissInboxActionItem).mockRejectedValueOnce(
+      new Error("offline"),
+    );
+    dismissActionItemAndSync("q:s-offline");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(loadDismissedActionItemIds().has("q:s-offline")).toBe(true);
 
     unsub();
   });

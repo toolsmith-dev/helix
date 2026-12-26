@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import UnifiedInboxView from "./UnifiedInboxView";
 import {
   DISMISSED_ACTION_ITEMS_KEY,
+  loadDismissedActionItemIds,
   saveDismissedActionItemIds,
 } from "./ActionNeededCard";
 import * as api from "../api";
@@ -29,6 +30,7 @@ vi.mock("../api", () => ({
   cancelQueuedTask: vi.fn(),
   markNotificationRead: vi.fn(),
   markAllNotificationsRead: vi.fn(),
+  dismissInboxActionItem: vi.fn().mockResolvedValue([]),
   dismissNotification: vi.fn(),
   dismissAllNotifications: vi.fn(),
   snoozeSession: vi.fn(),
@@ -1053,5 +1055,78 @@ describe("UnifiedInboxView", () => {
     await user.click(notifTab);
     const unreadBtn = screen.getByRole("button", { name: "Unread only" });
     expect(unreadBtn.parentElement?.className).toContain("flex-wrap");
+  });
+
+  it("persists action-item dismissals to backend RPC and syncs cross-device dismissals/restores on inbox:updated", async () => {
+    const user = userEvent.setup();
+    let inboxHandler: (() => void) | null = null;
+    vi.mocked(api.onInboxUpdated).mockImplementation(async (cb) => {
+      inboxHandler = () =>
+        cb({
+          reason: "action_item_dismissed",
+          projectId: null,
+          sessionId: null,
+        });
+      return () => {};
+    });
+    vi.mocked(api.dismissInboxActionItem).mockResolvedValue(["perm:req-1"]);
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const permCard = await screen.findByTestId("action-needed-card-perm:req-1");
+    await user.click(
+      within(permCard).getByRole("button", { name: /^Dismiss /i }),
+    );
+
+    // Optimistically hidden immediately AND persisted to SQLite via backend RPC
+    expect(
+      screen.queryByTestId("action-needed-card-perm:req-1"),
+    ).not.toBeInTheDocument();
+    expect(api.dismissInboxActionItem).toHaveBeenCalledWith("perm:req-1");
+
+    // Cross-device dismissal arrives via inbox:updated with authoritative dismissedActionItemIds
+    vi.mocked(api.getInboxSummary).mockResolvedValueOnce({
+      ...sampleSummary,
+      actionNeededCount: 3,
+      totalBadgeCount: 4,
+      actionNeeded: sampleActionItems.filter(
+        (i) => i.id !== "perm:req-1" && i.id !== "q:s2",
+      ),
+      dismissedActionItemIds: ["perm:req-1", "q:s2"],
+    });
+    await act(async () => {
+      inboxHandler?.();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("action-needed-card-q:s2"),
+      ).not.toBeInTheDocument();
+    });
+    expect(Array.from(loadDismissedActionItemIds()).sort()).toEqual([
+      "perm:req-1",
+      "q:s2",
+    ]);
+
+    // Cross-device restore arrives via inbox:updated -> item reappears and localStorage clears
+    vi.mocked(api.getInboxSummary).mockResolvedValueOnce({
+      ...sampleSummary,
+      dismissedActionItemIds: [],
+    });
+    await act(async () => {
+      inboxHandler?.();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    expect(
+      await screen.findByTestId("action-needed-card-perm:req-1"),
+    ).toBeInTheDocument();
+    expect(Array.from(loadDismissedActionItemIds())).toEqual([]);
   });
 });

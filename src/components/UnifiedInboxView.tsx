@@ -48,13 +48,13 @@ import { cn } from "../lib/utils";
 import ActionNeededCard, {
   canQuickApproveActionNeededItem,
   countPendingQuestions,
+  dismissActionItemAndSync,
   loadDismissedActionItemIds,
   parseCaptainMilestoneActionPayload,
-  pruneDismissedActionItemIds,
   quickApproveActionNeededItem,
   runPermissionResolution,
-  saveDismissedActionItemIds,
   subscribeDismissedActionItemIds,
+  syncDismissedActionItemIdsFromSummary,
 } from "./ActionNeededCard";
 import { formatRelativeTime } from "./ProjectSidebar";
 import OriginPlatformBadge, { getOriginPlatform } from "./OriginPlatformBadge";
@@ -181,13 +181,15 @@ export default function UnifiedInboxView({
     }
   }, [projects, projectFilter]);
 
+  useEffect(() => {
+    if (initialSummary && Array.isArray(initialSummary.dismissedActionItemIds)) {
+      setDismissedActionIds(syncDismissedActionItemIdsFromSummary(initialSummary));
+    }
+  }, [initialSummary]);
+
   const handleDismissActionItem = useCallback((item: ActionNeededItem) => {
-    setDismissedActionIds((prev) => {
-      const next = new Set(prev);
-      next.add(item.id);
-      saveDismissedActionItemIds(next);
-      return next;
-    });
+    const next = dismissActionItemAndSync(item.id);
+    setDismissedActionIds(next);
   }, []);
 
   const onInboxSummaryChangeRef = useRef(onInboxSummaryChange);
@@ -233,9 +235,7 @@ export default function UnifiedInboxView({
       ]);
       if (!isMountedRef.current || seq !== loadSeqRef.current) return;
       setSummary(nextSummary);
-      pruneDismissedActionItemIds(
-        (nextSummary.actionNeeded ?? []).map((item) => item.id),
-      );
+      syncDismissedActionItemIdsFromSummary(nextSummary);
       onInboxSummaryChangeRef.current?.(nextSummary);
       setNotifications(Array.isArray(nextNotifications) ? nextNotifications : []);
       setNotificationsLoaded(true);

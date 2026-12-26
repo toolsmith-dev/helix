@@ -5,6 +5,7 @@ import MissionControlView from "./MissionControlView";
 import { projectMonogram } from "./ProjectSidebar";
 import {
   DISMISSED_ACTION_ITEMS_KEY,
+  loadDismissedActionItemIds,
   saveDismissedActionItemIds,
 } from "./ActionNeededCard";
 import * as api from "../api";
@@ -29,6 +30,8 @@ vi.mock("../api", () => ({
   respondPermission: vi.fn(),
   resolvePermissionAction: vi.fn(),
   listActionNeededItems: vi.fn(),
+  listDismissedInboxActionItems: vi.fn(),
+  dismissInboxActionItem: vi.fn(),
   answerSessionQuestion: vi.fn(),
   replyToNotification: vi.fn(),
   dismissNotification: vi.fn(),
@@ -1554,5 +1557,89 @@ describe("MissionControlView", () => {
       name: /^Approve$/i,
     });
     expect(approveBtn.parentElement?.className).toContain("flex-wrap");
+  });
+
+  it("persists Needs You dismissals via dismissInboxActionItem and hydrates backend dismissed IDs on inbox:updated", async () => {
+    const user = userEvent.setup();
+    let inboxHandler: (() => void) | null = null;
+    vi.mocked(api.onInboxUpdated).mockImplementation(async (cb) => {
+      inboxHandler = () =>
+        cb({
+          reason: "action_item_dismissed",
+          projectId: null,
+          sessionId: null,
+        });
+      return () => {};
+    });
+    vi.mocked(api.listDismissedInboxActionItems).mockResolvedValue([]);
+    vi.mocked(api.dismissInboxActionItem).mockResolvedValue(["perm:req-1"]);
+    vi.mocked(api.listActionNeededItems).mockResolvedValue([
+      {
+        id: "perm:req-1",
+        kind: "pending_permission",
+        projectId: "p-attn",
+        projectName: "Payments",
+        projectAccentColor: null,
+        sessionId: "s-pay-1",
+        sessionTitle: "Fix Stripe webhook",
+        title: "run_command",
+        subtitle: "Tool permission requested",
+        createdAt: "2026-01-03T12:00:00Z",
+        payload: {
+          requestId: "req-1",
+          sessionId: "s-pay-1",
+          toolName: "run_command",
+        },
+      },
+    ]);
+
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    const card = await screen.findByTestId("mc-needs-you-perm-req-1");
+    await user.click(within(card).getByRole("button", { name: /^Dismiss /i }));
+
+    // Optimistically hidden and persisted to backend
+    expect(
+      screen.queryByTestId("mc-needs-you-strip"),
+    ).not.toBeInTheDocument();
+    expect(api.dismissInboxActionItem).toHaveBeenCalledWith("perm:req-1");
+
+    // On inbox:updated with backend restore, listDismissedInboxActionItems clears localStorage and item reappears
+    vi.mocked(api.listDismissedInboxActionItems).mockResolvedValueOnce([]);
+    vi.mocked(api.listActionNeededItems).mockResolvedValueOnce([
+      {
+        id: "perm:req-1",
+        kind: "pending_permission",
+        projectId: "p-attn",
+        projectName: "Payments",
+        projectAccentColor: null,
+        sessionId: "s-pay-1",
+        sessionTitle: "Fix Stripe webhook",
+        title: "run_command",
+        subtitle: "Tool permission requested",
+        createdAt: "2026-01-03T12:00:00Z",
+        payload: {
+          requestId: "req-1",
+          sessionId: "s-pay-1",
+          toolName: "run_command",
+        },
+      },
+    ]);
+    await act(async () => {
+      inboxHandler?.();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    expect(
+      await screen.findByTestId("mc-needs-you-perm-req-1"),
+    ).toBeInTheDocument();
+    expect(Array.from(loadDismissedActionItemIds())).toEqual([]);
   });
 });

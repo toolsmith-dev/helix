@@ -91,6 +91,8 @@ pub struct InboxSummary {
     pub snoozed_sessions_count: usize,
     pub action_needed: Vec<ActionNeededItem>,
     pub snoozed_sessions: Vec<SnoozedSessionBrief>,
+    #[serde(default)]
+    pub dismissed_action_item_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -972,6 +974,15 @@ pub async fn get_inbox_summary(
         }
     }
 
+    let dismissed_action_item_ids = list_dismissed_inbox_action_items(db).await?;
+    if !dismissed_action_item_ids.is_empty() {
+        let dismissed_set: HashSet<&str> = dismissed_action_item_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
+        items.retain(|item| !dismissed_set.contains(item.id.as_str()));
+    }
+
     items.sort_by(|a, b| {
         a.kind
             .sort_priority()
@@ -991,7 +1002,94 @@ pub async fn get_inbox_summary(
         snoozed_sessions_count,
         action_needed: items,
         snoozed_sessions,
+        dismissed_action_item_ids,
     })
+}
+
+pub async fn list_dismissed_inbox_action_items(db: &Db) -> Result<Vec<String>, String> {
+    query_scalar::<_, String>(
+        "SELECT item_id FROM dismissed_inbox_action_items ORDER BY dismissed_at ASC, item_id ASC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub async fn dismiss_inbox_action_item(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+    sink: Option<&Arc<dyn EventSink>>,
+    item_id: &str,
+) -> Result<Vec<String>, String> {
+    let trimmed = item_id.trim();
+    if trimmed.is_empty() {
+        return Err("Action item ID cannot be empty".to_string());
+    }
+
+    query(
+        "INSERT INTO dismissed_inbox_action_items (item_id, dismissed_at)
+         VALUES (?, CURRENT_TIMESTAMP)
+         ON CONFLICT(item_id) DO UPDATE SET dismissed_at = CURRENT_TIMESTAMP",
+    )
+    .bind(trimmed)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    emit_inbox_updated(sink, "action_item_dismissed", None, None);
+    if let Some(acp) = acp_manager {
+        emit_all_projects_activity_updated(db, acp, sink).await;
+    }
+
+    list_dismissed_inbox_action_items(db).await
+}
+
+pub async fn restore_inbox_action_item(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+    sink: Option<&Arc<dyn EventSink>>,
+    item_id: &str,
+) -> Result<Vec<String>, String> {
+    let trimmed = item_id.trim();
+    if trimmed.is_empty() {
+        return Err("Action item ID cannot be empty".to_string());
+    }
+
+    let res = query("DELETE FROM dismissed_inbox_action_items WHERE item_id = ?")
+        .bind(trimmed)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if res.rows_affected() > 0 {
+        emit_inbox_updated(sink, "action_item_restored", None, None);
+        if let Some(acp) = acp_manager {
+            emit_all_projects_activity_updated(db, acp, sink).await;
+        }
+    }
+
+    list_dismissed_inbox_action_items(db).await
+}
+
+pub async fn clear_dismissed_inbox_action_items(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+    sink: Option<&Arc<dyn EventSink>>,
+) -> Result<u64, String> {
+    let res = query("DELETE FROM dismissed_inbox_action_items")
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let cleared = res.rows_affected();
+    if cleared > 0 {
+        emit_inbox_updated(sink, "action_items_dismissals_cleared", None, None);
+        if let Some(acp) = acp_manager {
+            emit_all_projects_activity_updated(db, acp, sink).await;
+        }
+    }
+
+    Ok(cleared)
 }
 
 pub async fn list_action_needed_items(
@@ -1325,6 +1423,11 @@ async fn compute_rollup_for_projects(
         .iter()
         .map(|s| s.session_id.clone())
         .collect();
+    let dismissed_action_item_ids: HashSet<&str> = inbox
+        .dismissed_action_item_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
 
     for item in &inbox.action_needed {
         if let Some(ref pid) = item.project_id {
@@ -1416,7 +1519,9 @@ async fn compute_rollup_for_projects(
                     .teamwork_run_id
                     .as_deref()
                     .is_some_and(|rid| non_terminal_teamwork_run_ids.contains(rid));
-                if !is_snoozed && !has_active_teamwork_run {
+                let is_dismissed = dismissed_action_item_ids
+                    .contains(format!("task_review:{}", task.id).as_str());
+                if !is_snoozed && !has_active_teamwork_run && !is_dismissed {
                     needs_review_tasks_by_proj
                         .entry(task.project_id.clone())
                         .or_default()
@@ -1604,6 +1709,9 @@ async fn compute_rollup_for_projects(
     let mut perm_session_ids: HashSet<String> = HashSet::new();
 
     for mut perm in pending_perms_snapshot {
+        if dismissed_action_item_ids.contains(format!("perm:{}", perm.request_id).as_str()) {
+            continue;
+        }
         if !perm.session_id.is_empty() {
             perm_session_ids.insert(perm.session_id.clone());
         }

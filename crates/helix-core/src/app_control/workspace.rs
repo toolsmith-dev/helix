@@ -5073,6 +5073,55 @@ pub async fn handle_manage_inbox(
             .map_err(AppControlError::action_failed)?;
             Ok(json!({ "ok": true, "dismissedCount": count }))
         }
+        "dismiss_action_item" => {
+            let item_id = opt_str(args, "itemId").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'itemId' for dismiss_action_item.")
+            })?;
+            let dismissed = crate::activity::dismiss_inbox_action_item(
+                ctx.db,
+                Some(&ctx.acp_manager),
+                ctx.sink,
+                item_id,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            Ok(json!({
+                "ok": true,
+                "itemId": item_id,
+                "dismissedActionItemIds": dismissed,
+            }))
+        }
+        "restore_action_item" => {
+            let item_id = opt_str(args, "itemId").ok_or_else(|| {
+                AppControlError::invalid_params("Missing required 'itemId' for restore_action_item.")
+            })?;
+            let dismissed = crate::activity::restore_inbox_action_item(
+                ctx.db,
+                Some(&ctx.acp_manager),
+                ctx.sink,
+                item_id,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            Ok(json!({
+                "ok": true,
+                "itemId": item_id,
+                "dismissedActionItemIds": dismissed,
+            }))
+        }
+        "clear_dismissed_action_items" => {
+            let cleared = crate::activity::clear_dismissed_inbox_action_items(
+                ctx.db,
+                Some(&ctx.acp_manager),
+                ctx.sink,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            Ok(json!({
+                "ok": true,
+                "clearedCount": cleared,
+            }))
+        }
         other => Err(AppControlError::invalid_params(format!(
             "Unsupported inbox action '{}'.",
             other

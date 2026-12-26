@@ -1475,6 +1475,26 @@ describe("api Tauri invoke wrappers", () => {
       projectId: "p1",
     });
 
+    await api.listDismissedInboxActionItems();
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "list_dismissed_inbox_action_items",
+    );
+
+    await api.dismissInboxActionItem("perm:req-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("dismiss_inbox_action_item", {
+      itemId: "perm:req-1",
+    });
+
+    await api.restoreInboxActionItem("perm:req-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("restore_inbox_action_item", {
+      itemId: "perm:req-1",
+    });
+
+    await api.clearDismissedInboxActionItems();
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "clear_dismissed_inbox_action_items",
+    );
+
     await api.resolvePermissionAction("req-1", "allow_session");
     expect(mockedInvoke).toHaveBeenCalledWith("resolve_permission_action", {
       requestId: "req-1",

@@ -4397,6 +4397,41 @@ async fn dispatch_command_extended(
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_dismissed_inbox_action_items" => {
+            let res = helix_core::activity::list_dismissed_inbox_action_items(db).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "dismiss_inbox_action_item" => {
+            let item_id = str_arg(args, "itemId")?;
+            let res = helix_core::activity::dismiss_inbox_action_item(
+                db,
+                Some(acp),
+                Some(&state.event_sink),
+                &item_id,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "restore_inbox_action_item" => {
+            let item_id = str_arg(args, "itemId")?;
+            let res = helix_core::activity::restore_inbox_action_item(
+                db,
+                Some(acp),
+                Some(&state.event_sink),
+                &item_id,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "clear_dismissed_inbox_action_items" => {
+            let res = helix_core::activity::clear_dismissed_inbox_action_items(
+                db,
+                Some(acp),
+                Some(&state.event_sink),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "resolve_permission_action" => {
             let request_id = str_arg(args, "requestId")?;
             let decision = str_arg(args, "decision")?;

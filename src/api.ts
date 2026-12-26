@@ -3007,6 +3007,18 @@ export const listActionNeededItems = (
     projectId ? { projectId } : {},
   );
 
+export const listDismissedInboxActionItems = (): Promise<string[]> =>
+  invoke("list_dismissed_inbox_action_items");
+
+export const dismissInboxActionItem = (itemId: string): Promise<string[]> =>
+  invoke("dismiss_inbox_action_item", { itemId });
+
+export const restoreInboxActionItem = (itemId: string): Promise<string[]> =>
+  invoke("restore_inbox_action_item", { itemId });
+
+export const clearDismissedInboxActionItems = (): Promise<number> =>
+  invoke("clear_dismissed_inbox_action_items");
+
 export const resolvePermissionAction = (
   requestId: string,
   decision: PermissionDecision,
