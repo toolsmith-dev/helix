@@ -2,7 +2,12 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import PermissionRequestCard from "../PermissionRequestCard";
 import ProjectSidebar from "../ProjectSidebar";
-import type { PermissionRequestEvent, Project, Session } from "../../types";
+import type {
+  CaptainWakeup,
+  PermissionRequestEvent,
+  Project,
+  Session,
+} from "../../types";
 
 const invokeMock = vi.fn();
 
@@ -116,6 +121,38 @@ describe("Captain Mode API camelCase contracts", () => {
     expect(invokeMock).toHaveBeenCalledWith("list_captain_wakeups", {
       sessionId: "cap-1",
     });
+
+    const conditionalPayload: CaptainWakeup[] = [
+      {
+        id: "wk-cond-1",
+        sessionId: "cap-1",
+        dedupeKey: "pr-106-ci",
+        reason: "Wake when PR #106 CI is green",
+        fireAt: "2026-12-26T08:05:00.000Z",
+        intervalSeconds: 60,
+        maxFires: 1,
+        fireCount: 0,
+        status: "pending",
+        createdAt: "2026-12-26T08:00:00.000Z",
+        updatedAt: "2026-12-26T08:04:00.000Z",
+        lastFiredAt: null,
+        checkCommand: "gh pr checks 106 --watch=false",
+        checkCwd: "C:\\dev\\helix-acp",
+        wakeOn: "exit_0",
+        lastCheckOutputHash: null,
+        checkCount: 4,
+        maxChecks: 60,
+        checkTimeoutSeconds: 15,
+      },
+    ];
+    invokeMock.mockResolvedValueOnce(conditionalPayload);
+    const wakeups = await listCaptainWakeups("cap-1");
+    expect(wakeups).toEqual(conditionalPayload);
+    expect(wakeups[0].checkCommand).toBe("gh pr checks 106 --watch=false");
+    expect(wakeups[0].wakeOn).toBe("exit_0");
+    expect(wakeups[0].checkCount).toBe(4);
+    expect(wakeups[0].maxChecks).toBe(60);
+    expect(wakeups[0].checkTimeoutSeconds).toBe(15);
 
     await cancelCaptainWakeup("cap-1", "wk-42");
     expect(invokeMock).toHaveBeenCalledWith("cancel_captain_wakeup", {

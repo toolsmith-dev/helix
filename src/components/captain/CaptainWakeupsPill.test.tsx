@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import CaptainWakeupsPill, {
+  formatCheckProgress,
   formatIntervalCompact,
   formatRelativeCountdown,
+  formatWakeOnLabel,
+  isConditionalWakeup,
 } from "./CaptainWakeupsPill";
 import type { CaptainWakeup } from "../../types";
 
@@ -195,5 +198,100 @@ describe("CaptainWakeupsPill", () => {
     expect(formatIntervalCompact(120)).toBe("2m");
     expect(formatIntervalCompact(90)).toBe("1m 30s");
     expect(formatIntervalCompact(3600)).toBe("1h");
+  });
+
+  it("renders conditional pre-check badge, wakeOn trigger, command preview, and zero native title attributes", () => {
+    const conditionalExit0 = makeWakeup({
+      id: "wk-cond-1",
+      reason: "Wake when PR #59 CI turns green",
+      fireAt: new Date(fixedNowMs + 45 * 1000).toISOString(),
+      intervalSeconds: 60,
+      checkCommand: "gh pr checks 59 --watch=false",
+      checkCwd: "C:\\dev\\helix-acp",
+      wakeOn: "exit_0",
+      checkCount: 4,
+      maxChecks: 60,
+      checkTimeoutSeconds: 15,
+    });
+    const conditionalOutputChanged = makeWakeup({
+      id: "wk-cond-2",
+      reason: "Wake when staging build version changes",
+      fireAt: new Date(fixedNowMs + 5 * 60 * 1000).toISOString(),
+      intervalSeconds: 120,
+      checkCommand: "curl -sf https://staging.helix.internal/version",
+      wakeOn: "output_changed",
+      lastCheckOutputHash: "abc123",
+      checkCount: 12,
+      maxChecks: 30,
+      checkTimeoutSeconds: 10,
+    });
+    const standardWakeup = makeWakeup({
+      id: "wk-std",
+      reason: "Plain timer wakeup",
+      fireAt: new Date(fixedNowMs + 10 * 60 * 1000).toISOString(),
+    });
+
+    const { container } = render(
+      <CaptainWakeupsPill
+        wakeups={[standardWakeup, conditionalOutputChanged, conditionalExit0]}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    // Pill shows compact check progress for soonest conditional wakeup
+    expect(
+      screen.getByTestId("captain-wakeups-conditional-badge").textContent,
+    ).toContain("4/60");
+
+    fireEvent.click(screen.getByTestId("captain-wakeups-pill"));
+    const popover = screen.getByTestId("captain-wakeups-popover");
+    expect(popover.textContent).toContain("Local pre-checks run at 0 tokens");
+
+    // Conditional exit_0 item
+    expect(
+      screen.getByTestId("captain-wakeup-checks-wk-cond-1").textContent,
+    ).toContain("Pre-check 4/60");
+    expect(
+      screen.getByTestId("captain-wakeup-wakeon-wk-cond-1").textContent,
+    ).toContain("Wake on exit 0");
+    expect(
+      screen.getByTestId("captain-wakeup-command-wk-cond-1").textContent,
+    ).toBe("$ gh pr checks 59 --watch=false");
+
+    // Conditional output_changed item
+    expect(
+      screen.getByTestId("captain-wakeup-checks-wk-cond-2").textContent,
+    ).toContain("Pre-check 12/30");
+    expect(
+      screen.getByTestId("captain-wakeup-wakeon-wk-cond-2").textContent,
+    ).toContain("Wake on output changed");
+    expect(
+      screen.getByTestId("captain-wakeup-command-wk-cond-2").textContent,
+    ).toBe("$ curl -sf https://staging.helix.internal/version");
+
+    // Standard wakeup does not render conditional badges
+    expect(screen.queryByTestId("captain-wakeup-condition-wk-std")).toBeNull();
+
+    // Zero doubled tooltips: no element in the pill or popover carries a native title attribute
+    expect(container.querySelectorAll("[title]")).toHaveLength(0);
+  });
+
+  it("formats conditional wakeup helpers accurately", () => {
+    expect(isConditionalWakeup(makeWakeup())).toBe(false);
+    expect(isConditionalWakeup(makeWakeup({ checkCommand: "   " }))).toBe(false);
+    expect(
+      isConditionalWakeup(makeWakeup({ checkCommand: "gh pr view 1" })),
+    ).toBe(true);
+
+    expect(formatWakeOnLabel("exit_0")).toBe("exit 0");
+    expect(formatWakeOnLabel("exit_nonzero")).toBe("exit ≠ 0");
+    expect(formatWakeOnLabel("output_changed")).toBe("output changed");
+    expect(formatWakeOnLabel(null)).toBe("exit 0");
+
+    expect(formatCheckProgress(4, 60)).toBe("4/60");
+    expect(formatCheckProgress(0, 60)).toBe("0/60");
+    expect(formatCheckProgress(1, null)).toBe("1 check");
+    expect(formatCheckProgress(3, undefined)).toBe("3 checks");
+    expect(formatCheckProgress(undefined, 20)).toBe("0/20");
   });
 });

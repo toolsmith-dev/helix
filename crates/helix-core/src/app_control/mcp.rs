@@ -1296,7 +1296,7 @@ pub fn captain_tool_definitions() -> Value {
         },
         {
             "name": "captain_schedule_wakeup",
-            "description": "Schedule a Helix-native non-blocking wakeup timer for this Captain session. Persists to SQLite and returns immediately so you can end your turn right away while the user chat remains idle and responsive. When due, Helix wakes you via a `[Captain Event Batch]` message. Always use this instead of blocking ACP `schedule` timers or shell sleep when waiting on external events (PR CI, auto-merge, deployments, follow-up checks).",
+            "description": "Schedule a Helix-native non-blocking wakeup timer for this Captain session. Persists to SQLite and returns immediately so you can end your turn right away while the user chat remains idle and responsive. Optionally specify `checkCommand` + `wakeOn` so Helix polls an external condition locally at 0 LLM token cost and only wakes you via `[Captain Event Batch]` when the condition matches or `maxChecks` is exhausted. Always use this instead of blocking ACP `schedule` timers or shell sleep when waiting on external events (PR CI, auto-merge, deployments, follow-up checks).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1304,7 +1304,7 @@ pub fn captain_tool_definitions() -> Value {
                         "type": "integer",
                         "minimum": 5,
                         "maximum": 86400,
-                        "description": "Seconds from now before the first wakeup fires (5 to 86400)."
+                        "description": "Seconds from now before the first wakeup or pre-check runs (5 to 86400)."
                     },
                     "reason": {
                         "type": "string",
@@ -1318,13 +1318,38 @@ pub fn captain_tool_definitions() -> Value {
                         "type": "integer",
                         "minimum": 5,
                         "maximum": 86400,
-                        "description": "Optional recurring interval in seconds (5 to 86400). Reschedules after each fire until cancelled or maxFires is reached."
+                        "description": "Optional recurring interval in seconds (5 to 86400). Used as the silent poll cadence when checkCommand is set, or to reschedule recurring unconditional wakeups."
                     },
                     "maxFires": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 100,
                         "description": "Optional maximum number of times a recurring wakeup may fire (1 to 100)."
+                    },
+                    "checkCommand": {
+                        "type": "string",
+                        "description": "Optional local shell command to evaluate before waking ACP (max 2000 chars). Evaluates at 0 LLM token cost and only wakes you when wakeOn matches or maxChecks is exhausted."
+                    },
+                    "checkCwd": {
+                        "type": "string",
+                        "description": "Optional working directory for checkCommand (defaults to the project working directory)."
+                    },
+                    "wakeOn": {
+                        "type": "string",
+                        "enum": ["exit_0", "exit_nonzero", "output_changed"],
+                        "description": "Condition that wakes you when checkCommand is set: 'exit_0' (default, exit code 0), 'exit_nonzero' (non-zero exit or timeout), or 'output_changed' (stdout/stderr hash differs from baseline check)."
+                    },
+                    "maxChecks": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1000,
+                        "description": "Optional cap on silent pre-checks before waking you with an exhausted notice (1 to 1000, default 60 when checkCommand is set)."
+                    },
+                    "checkTimeoutSeconds": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 30,
+                        "description": "Optional per-check command timeout in seconds (1 to 30, default 15)."
                     }
                 },
                 "required": ["delaySeconds", "reason"]
@@ -3288,6 +3313,11 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "dedupeKey",
                     "intervalSeconds",
                     "maxFires",
+                    "checkCommand",
+                    "checkCwd",
+                    "wakeOn",
+                    "maxChecks",
+                    "checkTimeoutSeconds",
                 ],
             )?;
             let _ = opt_int_in_range(
@@ -3320,6 +3350,60 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                 crate::captain_wakeups::MAX_WAKEUP_INTERVAL_SECONDS,
             )?;
             let _ = opt_int_in_range(obj, "maxFires", 1, crate::captain_wakeups::MAX_WAKEUP_FIRES)?;
+            let check_command = opt_non_empty_str(obj, "checkCommand")?;
+            if let Some(ref cmd) = check_command {
+                if cmd.chars().count() > crate::captain_wakeups::MAX_WAKEUP_CHECK_COMMAND_CHARS {
+                    return Err(AppControlError::invalid_params(format!(
+                        "'checkCommand' exceeds maximum length of {} characters.",
+                        crate::captain_wakeups::MAX_WAKEUP_CHECK_COMMAND_CHARS
+                    )));
+                }
+            }
+            let check_cwd = opt_non_empty_str(obj, "checkCwd")?;
+            if let Some(ref cwd) = check_cwd {
+                if cwd.chars().count() > crate::captain_wakeups::MAX_WAKEUP_CHECK_CWD_CHARS {
+                    return Err(AppControlError::invalid_params(format!(
+                        "'checkCwd' exceeds maximum length of {} characters.",
+                        crate::captain_wakeups::MAX_WAKEUP_CHECK_CWD_CHARS
+                    )));
+                }
+            }
+            let wake_on = opt_non_empty_str(obj, "wakeOn")?;
+            if let Some(ref mode) = wake_on {
+                if !matches!(
+                    mode.as_str(),
+                    crate::models::CAPTAIN_WAKEUP_WAKE_ON_EXIT_0
+                        | crate::models::CAPTAIN_WAKEUP_WAKE_ON_EXIT_NONZERO
+                        | crate::models::CAPTAIN_WAKEUP_WAKE_ON_OUTPUT_CHANGED
+                ) {
+                    return Err(AppControlError::invalid_params(format!(
+                        "Invalid 'wakeOn' '{}'. Expected 'exit_0', 'exit_nonzero', or 'output_changed'.",
+                        mode
+                    )));
+                }
+            }
+            let max_checks = opt_int_in_range(
+                obj,
+                "maxChecks",
+                crate::captain_wakeups::MIN_WAKEUP_MAX_CHECKS,
+                crate::captain_wakeups::MAX_WAKEUP_MAX_CHECKS,
+            )?;
+            let check_timeout_seconds = opt_int_in_range(
+                obj,
+                "checkTimeoutSeconds",
+                crate::captain_wakeups::MIN_WAKEUP_CHECK_TIMEOUT_SECONDS,
+                crate::captain_wakeups::MAX_WAKEUP_CHECK_TIMEOUT_SECONDS,
+            )?;
+            if check_command.is_none()
+                && (check_cwd.is_some()
+                    || wake_on.is_some()
+                    || max_checks.is_some()
+                    || check_timeout_seconds.is_some())
+            {
+                return Err(AppControlError::invalid_params(
+                    "'checkCwd', 'wakeOn', 'maxChecks', and 'checkTimeoutSeconds' require 'checkCommand'.",
+                ));
+            }
             Ok(Value::Object(obj.clone()))
         }
         "captain_list_wakeups" => {

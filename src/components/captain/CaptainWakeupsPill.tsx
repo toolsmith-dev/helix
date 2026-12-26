@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, Repeat, Timer, X } from "lucide-react";
+import { Loader2, Repeat, Terminal, Timer, X } from "lucide-react";
 import type { CaptainWakeup } from "../../types";
 import { cn } from "../../lib/utils";
 
@@ -7,6 +7,40 @@ interface CaptainWakeupsPillProps {
   wakeups: CaptainWakeup[];
   onCancel: (wakeupId: string) => Promise<void> | void;
   className?: string;
+}
+
+export function isConditionalWakeup(wakeup: CaptainWakeup): boolean {
+  return (
+    typeof wakeup.checkCommand === "string" &&
+    wakeup.checkCommand.trim().length > 0
+  );
+}
+
+export function formatWakeOnLabel(wakeOn?: string | null): string {
+  switch ((wakeOn ?? "exit_0").trim().toLowerCase()) {
+    case "exit_0":
+      return "exit 0";
+    case "exit_nonzero":
+      return "exit ≠ 0";
+    case "output_changed":
+      return "output changed";
+    default:
+      return (wakeOn ?? "exit_0").trim();
+  }
+}
+
+export function formatCheckProgress(
+  checkCount?: number,
+  maxChecks?: number | null,
+): string {
+  const count =
+    typeof checkCount === "number" && Number.isFinite(checkCount) && checkCount >= 0
+      ? checkCount
+      : 0;
+  if (typeof maxChecks === "number" && maxChecks > 0) {
+    return `${count}/${maxChecks}`;
+  }
+  return `${count} ${count === 1 ? "check" : "checks"}`;
 }
 
 export function formatRelativeCountdown(
@@ -124,6 +158,11 @@ export default function CaptainWakeupsPill({
   const nextWakeup = sortedWakeups[0];
   const nextCountdown = formatRelativeCountdown(nextWakeup.fireAt, nowMs);
   const count = sortedWakeups.length;
+  const conditionalCount = sortedWakeups.filter(isConditionalWakeup).length;
+  const nextIsConditional = isConditionalWakeup(nextWakeup);
+  const nextCheckProgress = nextIsConditional
+    ? formatCheckProgress(nextWakeup.checkCount, nextWakeup.maxChecks)
+    : null;
 
   const handleCancelClick = async (wakeupId: string) => {
     setCancellingIds((prev) => {
@@ -153,8 +192,12 @@ export default function CaptainWakeupsPill({
         data-testid="captain-wakeups-pill"
         aria-label={
           count === 1
-            ? `1 scheduled Captain wakeup (${nextCountdown})`
-            : `${count} scheduled Captain wakeups (next ${nextCountdown})`
+            ? nextIsConditional
+              ? `1 conditional Captain wakeup (${nextCountdown}, ${nextCheckProgress} checks)`
+              : `1 scheduled Captain wakeup (${nextCountdown})`
+            : conditionalCount > 0
+              ? `${count} scheduled Captain wakeups (${conditionalCount} conditional, next ${nextCountdown})`
+              : `${count} scheduled Captain wakeups (next ${nextCountdown})`
         }
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -184,6 +227,15 @@ export default function CaptainWakeupsPill({
             {count}
           </span>
         )}
+        {nextIsConditional && nextCheckProgress && (
+          <span
+            data-testid="captain-wakeups-conditional-badge"
+            className="hidden md:inline-flex items-center gap-0.5 tabular-nums text-[10.5px] px-1 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25"
+          >
+            <Terminal className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+            <span>{nextCheckProgress}</span>
+          </span>
+        )}
         <span
           data-testid="captain-wakeups-countdown"
           className="text-[11px] text-muted-foreground tabular-nums"
@@ -197,7 +249,7 @@ export default function CaptainWakeupsPill({
           role="dialog"
           aria-label="Scheduled Captain wakeups"
           data-testid="captain-wakeups-popover"
-          className="absolute right-0 top-full mt-1.5 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-popover text-popover-foreground shadow-lg overflow-hidden"
+          className="absolute right-0 top-full mt-1.5 z-50 w-[22rem] max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-popover text-popover-foreground shadow-lg overflow-hidden"
         >
           <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border/70 bg-muted/30">
             <div className="min-w-0">
@@ -209,7 +261,9 @@ export default function CaptainWakeupsPill({
                 </span>
               </div>
               <p className="text-[11px] text-muted-foreground mt-0.5">
-                Non-blocking timers · Captain stays idle until due
+                {conditionalCount > 0
+                  ? "Non-blocking timers · Local pre-checks run at 0 tokens"
+                  : "Non-blocking timers · Captain stays idle until due"}
               </p>
             </div>
             <button
@@ -222,7 +276,7 @@ export default function CaptainWakeupsPill({
             </button>
           </div>
 
-          <ul className="divide-y divide-border/60 max-h-72 overflow-y-auto">
+          <ul className="divide-y divide-border/60 max-h-80 overflow-y-auto">
             {sortedWakeups.map((wakeup) => {
               const isCancelling = cancellingIds.has(wakeup.id);
               const relative = formatRelativeCountdown(wakeup.fireAt, nowMs);
@@ -230,13 +284,20 @@ export default function CaptainWakeupsPill({
               const hasRecurrence =
                 typeof wakeup.intervalSeconds === "number" &&
                 wakeup.intervalSeconds > 0;
+              const conditional = isConditionalWakeup(wakeup);
+              const checkProgress = conditional
+                ? formatCheckProgress(wakeup.checkCount, wakeup.maxChecks)
+                : null;
+              const wakeOnLabel = conditional
+                ? formatWakeOnLabel(wakeup.wakeOn)
+                : null;
               return (
                 <li
                   key={wakeup.id}
                   data-testid={`captain-wakeup-item-${wakeup.id}`}
                   className="px-3 py-2.5 flex items-start justify-between gap-2.5 text-xs hover:bg-muted/25 transition-colors"
                 >
-                  <div className="min-w-0 flex-1 space-y-1">
+                  <div className="min-w-0 flex-1 space-y-1.5">
                     <p className="text-foreground leading-snug break-words">
                       {wakeup.reason}
                     </p>
@@ -270,6 +331,39 @@ export default function CaptainWakeupsPill({
                         </span>
                       )}
                     </div>
+                    {conditional && (
+                      <div
+                        data-testid={`captain-wakeup-condition-${wakeup.id}`}
+                        className="space-y-1 pt-0.5"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                          <span
+                            data-testid={`captain-wakeup-checks-${wakeup.id}`}
+                            className="inline-flex items-center gap-1 px-1.5 py-0 rounded bg-emerald-500/12 text-emerald-800 dark:text-emerald-300 border border-emerald-500/25 font-medium tabular-nums"
+                          >
+                            <Terminal
+                              className="h-2.5 w-2.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>Pre-check {checkProgress}</span>
+                          </span>
+                          {wakeOnLabel && (
+                            <span
+                              data-testid={`captain-wakeup-wakeon-${wakeup.id}`}
+                              className="inline-flex items-center px-1.5 py-0 rounded bg-muted text-foreground/80 border border-border/70"
+                            >
+                              Wake on {wakeOnLabel}
+                            </span>
+                          )}
+                        </div>
+                        <code
+                          data-testid={`captain-wakeup-command-${wakeup.id}`}
+                          className="block font-mono text-[10.5px] leading-snug text-foreground/85 bg-muted/60 dark:bg-muted/40 border border-border/60 rounded px-1.5 py-1 truncate"
+                        >
+                          $ {wakeup.checkCommand!.trim()}
+                        </code>
+                      </div>
+                    )}
                   </div>
                   <button
                     type="button"

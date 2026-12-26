@@ -548,6 +548,8 @@ export interface CaptainRolloverResult {
 
 export type CaptainWakeupStatus = "pending" | "fired" | "cancelled";
 
+export type CaptainWakeupWakeOn = "exit_0" | "exit_nonzero" | "output_changed";
+
 export interface CaptainWakeup {
   id: string;
   sessionId: string;
@@ -561,6 +563,13 @@ export interface CaptainWakeup {
   createdAt: string;
   updatedAt: string;
   lastFiredAt?: string | null;
+  checkCommand?: string | null;
+  checkCwd?: string | null;
+  wakeOn?: CaptainWakeupWakeOn | string | null;
+  lastCheckOutputHash?: string | null;
+  checkCount?: number;
+  maxChecks?: number | null;
+  checkTimeoutSeconds?: number | null;
 }
 
 export interface CaptainWakeupsUpdatedEvent {

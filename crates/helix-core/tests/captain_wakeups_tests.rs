@@ -23,15 +23,19 @@ use helix_core::captain::{
 use helix_core::captain_wakeups::{
     cancel_captain_wakeup_by_id, claim_due_captain_wakeups, get_captain_wakeup,
     list_pending_captain_wakeups, process_due_captain_wakeups_tick, schedule_captain_wakeup_at,
-    MAX_WAKEUP_DEDUPE_KEY_CHARS, MAX_WAKEUP_DELAY_SECONDS, MAX_WAKEUP_FIRES,
-    MAX_WAKEUP_INTERVAL_SECONDS, MAX_WAKEUP_REASON_CHARS, MIN_WAKEUP_DELAY_SECONDS,
-    MIN_WAKEUP_INTERVAL_SECONDS,
+    schedule_captain_wakeup_at_with_check, ConditionalWakeupOptions,
+    DEFAULT_WAKEUP_CHECK_TIMEOUT_SECONDS, DEFAULT_WAKEUP_MAX_CHECKS, MAX_CHECK_OUTPUT_BYTES,
+    MAX_WAKEUP_CHECK_COMMAND_CHARS, MAX_WAKEUP_CHECK_CWD_CHARS,
+    MAX_WAKEUP_CHECK_TIMEOUT_SECONDS, MAX_WAKEUP_DEDUPE_KEY_CHARS, MAX_WAKEUP_DELAY_SECONDS,
+    MAX_WAKEUP_FIRES, MAX_WAKEUP_INTERVAL_SECONDS, MAX_WAKEUP_MAX_CHECKS, MAX_WAKEUP_REASON_CHARS,
+    MIN_WAKEUP_DELAY_SECONDS, MIN_WAKEUP_INTERVAL_SECONDS,
 };
 use helix_core::db::init_memory_db;
 use helix_core::events::EventSink;
 use helix_core::models::{
     CAPTAIN_WAKEUP_STATUS_CANCELLED, CAPTAIN_WAKEUP_STATUS_FIRED, CAPTAIN_WAKEUP_STATUS_PENDING,
-    SESSION_KIND_CAPTAIN,
+    CAPTAIN_WAKEUP_WAKE_ON_EXIT_0, CAPTAIN_WAKEUP_WAKE_ON_EXIT_NONZERO,
+    CAPTAIN_WAKEUP_WAKE_ON_OUTPUT_CHANGED, SESSION_KIND_CAPTAIN,
 };
 use helix_core::service::{self, AcpSessionManager, CachedAcpSession};
 
@@ -1128,4 +1132,1251 @@ async fn deleting_session_cascades_and_cleans_up_pending_wakeups() {
         .await
         .unwrap()
         .is_empty());
+}
+
+fn cmd_exit_with_output(code: i32, stdout_msg: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        format!("Write-Output '{}'; exit {}", stdout_msg, code)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        format!("printf '%s\\n' '{}'; exit {}", stdout_msg, code)
+    }
+}
+
+fn cmd_read_file(path: &std::path::Path) -> String {
+    let p = path.to_string_lossy();
+    #[cfg(target_os = "windows")]
+    {
+        format!("Get-Content -Raw '{}'", p.replace('\'', "''"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        format!("cat '{}'", p.replace('\'', "'\\''"))
+    }
+}
+
+fn cmd_sleep_seconds(secs: u64) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        format!("Start-Sleep -Seconds {}", secs)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        format!("sleep {}", secs)
+    }
+}
+
+#[tokio::test]
+async fn conditional_exit_0_and_exit_nonzero_silent_reschedule_and_match_delivery() {
+    let db = init_memory_db().await.expect("init db");
+    let acp = Arc::new(AcpSessionManager::default());
+    acp.captain_manager.set_wakeup_debounce_ms(40);
+    let (sink, _events) = RecordingSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink;
+
+    let agent = service::create_agent_connection(
+        &db,
+        "Conditional Captain Agent".to_string(),
+        "stdio".to_string(),
+        r#"{"command":"echo"}"#.to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Conditional Captain".to_string(),
+        Some(agent.id.clone()),
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+    let transport = MockWakeupTransport::new();
+    acp.sessions.lock().await.insert(
+        captain.id.clone(),
+        make_cached_session(Arc::clone(&transport) as Arc<dyn Transport>, &agent.id, "/tmp"),
+    );
+
+    let t0 = Utc::now();
+
+    // 1. Unmatched exit_0 -> silently reschedules with ZERO ACP calls
+    let w_unmatched = schedule_captain_wakeup_at_with_check(
+        &db,
+        &captain.id,
+        t0,
+        t0 + ChronoDuration::seconds(10),
+        "Wait for PR #106 merge".to_string(),
+        Some("pr-106-unmatched".to_string()),
+        Some(30),
+        None,
+        ConditionalWakeupOptions {
+            check_command: Some(cmd_exit_with_output(1, "still-open")),
+            check_cwd: None,
+            wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_0.to_string()),
+            max_checks: Some(5),
+            check_timeout_seconds: Some(10),
+        },
+    )
+    .await
+    .unwrap();
+
+    let tick1 = process_due_captain_wakeups_tick(
+        &db,
+        &acp,
+        Some(&sink_dyn),
+        t0 + ChronoDuration::seconds(10),
+    )
+    .await
+    .unwrap();
+    assert!(tick1.is_empty(), "unmatched exit_0 must not fire wakeup");
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        transport.prompts_received.lock().unwrap().len(),
+        0,
+        "unmatched pre-check must deliver ZERO ACP prompts"
+    );
+
+    let persisted = get_captain_wakeup(&db, &w_unmatched.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(persisted.status, CAPTAIN_WAKEUP_STATUS_PENDING);
+    assert_eq!(persisted.check_count, 1);
+    assert_eq!(persisted.fire_count, 0);
+    assert_eq!(persisted.fire_at, t0 + ChronoDuration::seconds(40));
+
+    // Cancel unmatched so it doesn't interfere with next checks
+    cancel_captain_wakeup_by_id(&db, &w_unmatched.id).await.unwrap();
+
+    // 2. Matched exit_0 -> fires ONCE and includes stdout + exitCode=0 in [Captain Event Batch]
+    let w_matched_0 = schedule_captain_wakeup_at_with_check(
+        &db,
+        &captain.id,
+        t0,
+        t0 + ChronoDuration::seconds(10),
+        "PR #106 merged".to_string(),
+        Some("pr-106-merged".to_string()),
+        Some(30),
+        None,
+        ConditionalWakeupOptions {
+            check_command: Some(cmd_exit_with_output(0, "PR_MERGED_OK")),
+            check_cwd: None,
+            wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_0.to_string()),
+            max_checks: Some(10),
+            check_timeout_seconds: Some(10),
+        },
+    )
+    .await
+    .unwrap();
+
+    let tick2 = process_due_captain_wakeups_tick(
+        &db,
+        &acp,
+        Some(&sink_dyn),
+        t0 + ChronoDuration::seconds(10),
+    )
+    .await
+    .unwrap();
+    assert_eq!(tick2.len(), 1);
+    assert_eq!(tick2[0].wakeup.id, w_matched_0.id);
+    assert_eq!(tick2[0].wakeup.status, CAPTAIN_WAKEUP_STATUS_FIRED);
+    assert!(!tick2[0].rescheduled);
+    let pre = tick2[0].pre_check.as_ref().expect("pre_check result");
+    assert_eq!(pre.status, "matched");
+    assert_eq!(pre.exit_code, Some(0));
+    assert_eq!(pre.check_count, 1);
+    assert!(pre.stdout.contains("PR_MERGED_OK"));
+
+    for _ in 0..80 {
+        if !transport.prompts_received.lock().unwrap().is_empty()
+            && !acp.captain_manager.is_in_turn(&captain.id)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    {
+        let prompts = transport.prompts_received.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].contains("[Workspace Update] Captain Event Batch"));
+        assert!(prompts[0].contains("preCheck=matched"));
+        assert!(prompts[0].contains("wakeOn=exit_0"));
+        assert!(prompts[0].contains("checks=1/10"));
+        assert!(prompts[0].contains("exitCode=0"));
+        assert!(prompts[0].contains("PR_MERGED_OK"));
+    }
+
+    // 3. exit_nonzero: exit 0 stays silent, exit 2 fires once with exitCode=2
+    let w_nz_silent = schedule_captain_wakeup_at_with_check(
+        &db,
+        &captain.id,
+        t0,
+        t0 + ChronoDuration::seconds(15),
+        "Alert on health check failure".to_string(),
+        Some("health-silent".to_string()),
+        Some(20),
+        None,
+        ConditionalWakeupOptions {
+            check_command: Some(cmd_exit_with_output(0, "healthy")),
+            check_cwd: None,
+            wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_NONZERO.to_string()),
+            max_checks: Some(5),
+            check_timeout_seconds: Some(10),
+        },
+    )
+    .await
+    .unwrap();
+    let tick3 = process_due_captain_wakeups_tick(
+        &db,
+        &acp,
+        Some(&sink_dyn),
+        t0 + ChronoDuration::seconds(15),
+    )
+    .await
+    .unwrap();
+    assert!(tick3.is_empty());
+    assert_eq!(
+        get_captain_wakeup(&db, &w_nz_silent.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .check_count,
+        1
+    );
+    cancel_captain_wakeup_by_id(&db, &w_nz_silent.id).await.unwrap();
+
+    let w_nz_fail = schedule_captain_wakeup_at_with_check(
+        &db,
+        &captain.id,
+        t0,
+        t0 + ChronoDuration::seconds(20),
+        "Alert on deploy failure".to_string(),
+        Some("deploy-fail".to_string()),
+        Some(20),
+        None,
+        ConditionalWakeupOptions {
+            check_command: Some(cmd_exit_with_output(2, "DEPLOY_BROKEN")),
+            check_cwd: None,
+            wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_NONZERO.to_string()),
+            max_checks: Some(5),
+            check_timeout_seconds: Some(10),
+        },
+    )
+    .await
+    .unwrap();
+    let tick4 = process_due_captain_wakeups_tick(
+        &db,
+        &acp,
+        Some(&sink_dyn),
+        t0 + ChronoDuration::seconds(20),
+    )
+    .await
+    .unwrap();
+    assert_eq!(tick4.len(), 1);
+    assert_eq!(tick4[0].wakeup.id, w_nz_fail.id);
+    assert_eq!(tick4[0].wakeup.status, CAPTAIN_WAKEUP_STATUS_FIRED);
+    assert_eq!(tick4[0].pre_check.as_ref().unwrap().exit_code, Some(2));
+
+    for _ in 0..80 {
+        if transport.prompts_received.lock().unwrap().len() >= 2
+            && !acp.captain_manager.is_in_turn(&captain.id)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    {
+        let prompts = transport.prompts_received.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert!(prompts[1].contains("preCheck=matched"));
+        assert!(prompts[1].contains("wakeOn=exit_nonzero"));
+        assert!(prompts[1].contains("exitCode=2"));
+        assert!(prompts[1].contains("DEPLOY_BROKEN"));
+    }
+}
+
+#[tokio::test]
+async fn conditional_output_changed_records_baseline_then_fires_on_change() {
+    let db = init_memory_db().await.expect("init db");
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "OutputChanged Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+
+    let tmp_path = std::env::temp_dir().join(format!(
+        "helix-wakeup-output-changed-{}.txt",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::write(&tmp_path, "state=pending").expect("write baseline");
+
+    let t0 = Utc::now();
+    let w = schedule_captain_wakeup_at_with_check(
+        &db,
+        &captain.id,
+        t0,
+        t0 + ChronoDuration::seconds(10),
+        "Watch deploy status file".to_string(),
+        Some("watch-status".to_string()),
+        Some(15),
+        None,
+        ConditionalWakeupOptions {
+            check_command: Some(cmd_read_file(&tmp_path)),
+            check_cwd: None,
+            wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_OUTPUT_CHANGED.to_string()),
+            max_checks: Some(10),
+            check_timeout_seconds: Some(10),
+        },
+    )
+    .await
+    .unwrap();
+
+    // Check 1 (baseline): records last_check_output_hash and stays silent
+    let c1 = claim_due_captain_wakeups(&db, t0 + ChronoDuration::seconds(10))
+        .await
+        .unwrap();
+    assert!(c1.is_empty(), "baseline check must remain silent");
+    let row1 = get_captain_wakeup(&db, &w.id).await.unwrap().unwrap();
+    assert_eq!(row1.check_count, 1);
+    assert_eq!(row1.status, CAPTAIN_WAKEUP_STATUS_PENDING);
+    assert!(row1.last_check_output_hash.is_some());
+    let baseline_hash = row1.last_check_output_hash.clone().unwrap();
+
+    // Check 2 (unchanged): hash matches baseline -> stays silent
+    let c2 = claim_due_captain_wakeups(&db, t0 + ChronoDuration::seconds(25))
+        .await
+        .unwrap();
+    assert!(c2.is_empty(), "unchanged output must remain silent");
+    let row2 = get_captain_wakeup(&db, &w.id).await.unwrap().unwrap();
+    assert_eq!(row2.check_count, 2);
+    assert_eq!(row2.last_check_output_hash.as_deref(), Some(baseline_hash.as_str()));
+
+    // Mutate file -> Check 3 detects change and fires once
+    std::fs::write(&tmp_path, "state=deployed_v2").expect("write updated");
+    let c3 = claim_due_captain_wakeups(&db, t0 + ChronoDuration::seconds(40))
+        .await
+        .unwrap();
+    let _ = std::fs::remove_file(&tmp_path);
+
+    assert_eq!(c3.len(), 1);
+    assert_eq!(c3[0].wakeup.id, w.id);
+    assert_eq!(c3[0].wakeup.status, CAPTAIN_WAKEUP_STATUS_FIRED);
+    assert_eq!(c3[0].wakeup.check_count, 3);
+    let pre = c3[0].pre_check.as_ref().expect("pre_check");
+    assert_eq!(pre.status, "matched");
+    assert_eq!(pre.wake_on, CAPTAIN_WAKEUP_WAKE_ON_OUTPUT_CHANGED);
+    assert_ne!(pre.output_hash, baseline_hash);
+    assert!(pre.stdout.contains("state=deployed_v2"));
+}
+
+#[tokio::test]
+async fn conditional_max_checks_exhausted_wakes_captain_cleanly() {
+    let db = init_memory_db().await.expect("init db");
+    let acp = Arc::new(AcpSessionManager::default());
+    acp.captain_manager.set_wakeup_debounce_ms(40);
+    let agent = service::create_agent_connection(
+        &db,
+        "Exhaust Captain Agent".to_string(),
+        "stdio".to_string(),
+        r#"{"command":"echo"}"#.to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Exhaust Captain".to_string(),
+        Some(agent.id.clone()),
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+    let transport = MockWakeupTransport::new();
+    acp.sessions.lock().await.insert(
+        captain.id.clone(),
+        make_cached_session(Arc::clone(&transport) as Arc<dyn Transport>, &agent.id, "/tmp"),
+    );
+
+    // Omit intervalSeconds -> should infer delaySeconds (10s) for silent reschedule
+    let t0 = Utc::now();
+    let w = schedule_captain_wakeup_at_with_check(
+        &db,
+        &captain.id,
+        t0,
+        t0 + ChronoDuration::seconds(10),
+        "Wait for flaky CI".to_string(),
+        Some("flaky-ci".to_string()),
+        None,
+        None,
+        ConditionalWakeupOptions {
+            check_command: Some(cmd_exit_with_output(1, "ci-still-running")),
+            check_cwd: None,
+            wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_0.to_string()),
+            max_checks: Some(2),
+            check_timeout_seconds: Some(10),
+        },
+    )
+    .await
+    .unwrap();
+
+    // Check 1 at t0 + 10s -> silent reschedule to t0 + 20s
+    let tick1 = process_due_captain_wakeups_tick(&db, &acp, None, t0 + ChronoDuration::seconds(10))
+        .await
+        .unwrap();
+    assert!(tick1.is_empty());
+    let row1 = get_captain_wakeup(&db, &w.id).await.unwrap().unwrap();
+    assert_eq!(row1.check_count, 1);
+    assert_eq!(row1.fire_at, t0 + ChronoDuration::seconds(20));
+    assert_eq!(transport.prompts_received.lock().unwrap().len(), 0);
+
+    // Check 2 at t0 + 20s -> maxChecks (2) reached -> exhausted wakeup delivered
+    let tick2 = process_due_captain_wakeups_tick(&db, &acp, None, t0 + ChronoDuration::seconds(20))
+        .await
+        .unwrap();
+    assert_eq!(tick2.len(), 1);
+    assert_eq!(tick2[0].wakeup.status, CAPTAIN_WAKEUP_STATUS_FIRED);
+    assert!(!tick2[0].rescheduled);
+    let pre = tick2[0].pre_check.as_ref().expect("pre_check");
+    assert_eq!(pre.status, "exhausted");
+    assert_eq!(pre.check_count, 2);
+    assert_eq!(pre.max_checks, 2);
+
+    for _ in 0..80 {
+        if !transport.prompts_received.lock().unwrap().is_empty()
+            && !acp.captain_manager.is_in_turn(&captain.id)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let prompts = transport.prompts_received.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("preCheck=exhausted"));
+    assert!(prompts[0].contains("checks=2/2"));
+    assert!(prompts[0].contains("exitCode=1"));
+    assert!(prompts[0].contains("ci-still-running"));
+}
+
+#[tokio::test]
+async fn conditional_timeout_enforced_and_does_not_hang_scheduler() {
+    let db = init_memory_db().await.expect("init db");
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Timeout Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+
+    let t0 = Utc::now();
+    let _w = schedule_captain_wakeup_at_with_check(
+        &db,
+        &captain.id,
+        t0,
+        t0 + ChronoDuration::seconds(10),
+        "Bounded timeout test".to_string(),
+        Some("timeout-test".to_string()),
+        None,
+        None,
+        ConditionalWakeupOptions {
+            check_command: Some(cmd_sleep_seconds(15)),
+            check_cwd: None,
+            wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_0.to_string()),
+            max_checks: Some(1),
+            check_timeout_seconds: Some(1),
+        },
+    )
+    .await
+    .unwrap();
+
+    let started = std::time::Instant::now();
+    let claimed = claim_due_captain_wakeups(&db, t0 + ChronoDuration::seconds(10))
+        .await
+        .unwrap();
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed < Duration::from_secs(6),
+        "1s pre-check timeout must bound execution well below 15s sleep, took {:?}",
+        elapsed
+    );
+    assert_eq!(claimed.len(), 1);
+    let pre = claimed[0].pre_check.as_ref().expect("pre_check");
+    assert!(pre.timed_out, "pre_check must record timed_out=true");
+    assert_eq!(pre.status, "exhausted");
+    assert!(pre
+        .spawn_error
+        .as_deref()
+        .unwrap_or("")
+        .contains("timed out"));
+}
+
+#[tokio::test]
+async fn conditional_mcp_validation_workspace_state_and_prompt_guidance() {
+    let db = init_memory_db().await.expect("init db");
+    let manager = Arc::new(AppControlManager::default());
+    let srv = AppControlMcpServer::start(db.clone(), manager, None)
+        .await
+        .expect("start mcp");
+
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Conditional MCP Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+
+    // Validation rejects out-of-bounds or invalid conditional params
+    assert!(validate_tool_params(
+        "captain_schedule_wakeup",
+        &json!({
+            "delaySeconds": 30,
+            "reason": "Too long cmd",
+            "checkCommand": "x".repeat(MAX_WAKEUP_CHECK_COMMAND_CHARS + 1)
+        })
+    )
+    .is_err());
+    assert!(validate_tool_params(
+        "captain_schedule_wakeup",
+        &json!({
+            "delaySeconds": 30,
+            "reason": "Bad wakeOn",
+            "checkCommand": "echo hi",
+            "wakeOn": "invalid_mode"
+        })
+    )
+    .is_err());
+    assert!(validate_tool_params(
+        "captain_schedule_wakeup",
+        &json!({
+            "delaySeconds": 30,
+            "reason": "wakeOn without checkCommand",
+            "wakeOn": "exit_0"
+        })
+    )
+    .is_err());
+    assert!(validate_tool_params(
+        "captain_schedule_wakeup",
+        &json!({
+            "delaySeconds": 30,
+            "reason": "maxChecks too high",
+            "checkCommand": "echo hi",
+            "maxChecks": MAX_WAKEUP_MAX_CHECKS + 1
+        })
+    )
+    .is_err());
+    assert!(validate_tool_params(
+        "captain_schedule_wakeup",
+        &json!({
+            "delaySeconds": 30,
+            "reason": "timeout too high",
+            "checkCommand": "echo hi",
+            "checkTimeoutSeconds": MAX_WAKEUP_CHECK_TIMEOUT_SECONDS + 1
+        })
+    )
+    .is_err());
+
+    // Schedule via MCP with checkCommand -> applies sensible defaults and returns new fields
+    let sched = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 201,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_schedule_wakeup",
+                "arguments": {
+                    "delaySeconds": 30,
+                    "intervalSeconds": 30,
+                    "reason": "Wait for PR #106 merge",
+                    "dedupeKey": "pr-106",
+                    "checkCommand": "gh pr view 106 --json state"
+                }
+            }
+        }),
+    )
+    .await;
+    let sched_data = parse_tool_data(&sched);
+    assert_eq!(sched_data["checkCommand"], json!("gh pr view 106 --json state"));
+    assert_eq!(sched_data["wakeOn"], json!(CAPTAIN_WAKEUP_WAKE_ON_EXIT_0));
+    assert_eq!(sched_data["checkCount"], json!(0));
+    assert_eq!(sched_data["maxChecks"], json!(DEFAULT_WAKEUP_MAX_CHECKS));
+    assert_eq!(
+        sched_data["checkTimeoutSeconds"],
+        json!(DEFAULT_WAKEUP_CHECK_TIMEOUT_SECONDS)
+    );
+
+    // captain_list_wakeups returns the conditional fields in camelCase
+    let list = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 202,
+            "method": "tools/call",
+            "params": { "name": "captain_list_wakeups", "arguments": {} }
+        }),
+    )
+    .await;
+    let list_data = parse_tool_data(&list);
+    assert_eq!(list_data["count"], json!(1));
+    let item = &list_data["wakeups"][0];
+    assert_eq!(item["checkCommand"], json!("gh pr view 106 --json state"));
+    assert_eq!(item["wakeOn"], json!("exit_0"));
+    assert_eq!(item["checkCount"], json!(0));
+    assert_eq!(item["maxChecks"], json!(DEFAULT_WAKEUP_MAX_CHECKS));
+    assert_eq!(
+        item["checkTimeoutSeconds"],
+        json!(DEFAULT_WAKEUP_CHECK_TIMEOUT_SECONDS)
+    );
+
+    // <workspace_state> renders conditional status + checkCount/maxChecks
+    let state = build_captain_live_workspace_state(&db, &captain, None).await;
+    assert!(
+        state.contains("conditional(wakeOn=exit_0, checks=0/60, cmd=\"gh pr view 106 --json state\")"),
+        "workspace_state must render conditional wakeup details, got:\n{}",
+        state
+    );
+
+    // Captain system prompt recommends checkCommand + wakeOn for zero-token polling
+    let prompt = build_captain_system_prompt(&captain, None);
+    assert!(prompt.contains("checkCommand"));
+    assert!(prompt.contains("wakeOn"));
+    assert!(prompt.contains("gh pr view"));
+}
+
+fn cmd_read_relative_marker_large_stdout_and_stderr(marker_filename: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        format!(
+            "$m = (Get-Content -Raw '{}').Trim(); Write-Output ($m + ':' + ('A' * 3000)); [Console]::Error.WriteLine('STDERR_DIAGNOSTIC_LINE'); exit 0",
+            marker_filename.replace('\'', "''")
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        format!(
+            "m=$(cat '{}'); pad=$(awk 'BEGIN{{for(i=0;i<3000;i++)printf \"A\"}}'); printf '%s:%s\\n' \"$m\" \"$pad\"; printf 'STDERR_DIAGNOSTIC_LINE\\n' >&2; exit 0",
+            marker_filename.replace('\'', "'\\''")
+        )
+    }
+}
+
+#[tokio::test]
+async fn conditional_captures_stderr_truncates_large_output_and_respects_check_cwd() {
+    let db = init_memory_db().await.expect("init db");
+    let acp = Arc::new(AcpSessionManager::default());
+    acp.captain_manager.set_wakeup_debounce_ms(40);
+    let (sink, _events) = RecordingSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink;
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-wakeup-cwd-test-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&tmp_dir).expect("create tmp dir");
+    std::fs::write(tmp_dir.join("marker.txt"), "CWD_MARKER_OK").expect("write marker");
+
+    let agent = service::create_agent_connection(
+        &db,
+        "Cwd Captain Agent".to_string(),
+        "stdio".to_string(),
+        r#"{"command":"echo"}"#.to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Cwd Captain".to_string(),
+        Some(agent.id.clone()),
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+    let transport = MockWakeupTransport::new();
+    acp.sessions.lock().await.insert(
+        captain.id.clone(),
+        make_cached_session(Arc::clone(&transport) as Arc<dyn Transport>, &agent.id, "/tmp"),
+    );
+
+    let t0 = Utc::now();
+    let w = schedule_captain_wakeup_at_with_check(
+        &db,
+        &captain.id,
+        t0,
+        t0 + ChronoDuration::seconds(10),
+        "Verify checkCwd, stderr, and output truncation".to_string(),
+        Some("cwd-trunc".to_string()),
+        Some(30),
+        None,
+        ConditionalWakeupOptions {
+            check_command: Some(cmd_read_relative_marker_large_stdout_and_stderr("marker.txt")),
+            check_cwd: Some(tmp_dir.to_string_lossy().to_string()),
+            wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_0.to_string()),
+            max_checks: Some(5),
+            check_timeout_seconds: Some(10),
+        },
+    )
+    .await
+    .unwrap();
+
+    let claimed = process_due_captain_wakeups_tick(
+        &db,
+        &acp,
+        Some(&sink_dyn),
+        t0 + ChronoDuration::seconds(10),
+    )
+    .await
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].wakeup.id, w.id);
+    let pre = claimed[0].pre_check.as_ref().expect("pre_check");
+    assert_eq!(pre.status, "matched");
+    assert_eq!(pre.exit_code, Some(0));
+    assert!(
+        pre.stdout.contains("CWD_MARKER_OK"),
+        "check_cwd must be used for relative file access, got stdout: {}",
+        pre.stdout
+    );
+    assert!(
+        pre.stdout.contains("… (truncated)"),
+        "stdout exceeding 2 KB must be truncated, got len={}",
+        pre.stdout.len()
+    );
+    assert!(
+        pre.stdout.len() + pre.stderr.len() <= MAX_CHECK_OUTPUT_BYTES + 64,
+        "combined stdout+stderr must stay bounded near MAX_CHECK_OUTPUT_BYTES, got {}",
+        pre.stdout.len() + pre.stderr.len()
+    );
+    assert!(
+        pre.stderr.contains("STDERR_DIAGNOSTIC_LINE"),
+        "stderr must be captured, got: {:?}",
+        pre.stderr
+    );
+
+    for _ in 0..80 {
+        if !transport.prompts_received.lock().unwrap().is_empty()
+            && !acp.captain_manager.is_in_turn(&captain.id)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let prompts = transport.prompts_received.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("Pre-check stdout:"));
+    assert!(prompts[0].contains("CWD_MARKER_OK"));
+    assert!(prompts[0].contains("Pre-check stderr:"));
+    assert!(prompts[0].contains("STDERR_DIAGNOSTIC_LINE"));
+}
+
+#[tokio::test]
+async fn conditional_output_changed_end_to_end_zero_acp_until_flip() {
+    let db = init_memory_db().await.expect("init db");
+    let acp = Arc::new(AcpSessionManager::default());
+    acp.captain_manager.set_wakeup_debounce_ms(40);
+    let (sink, events) = RecordingSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink;
+
+    let agent = service::create_agent_connection(
+        &db,
+        "OutputChanged E2E Agent".to_string(),
+        "stdio".to_string(),
+        r#"{"command":"echo"}"#.to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "OutputChanged E2E Captain".to_string(),
+        Some(agent.id.clone()),
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+    let transport = MockWakeupTransport::new();
+    acp.sessions.lock().await.insert(
+        captain.id.clone(),
+        make_cached_session(Arc::clone(&transport) as Arc<dyn Transport>, &agent.id, "/tmp"),
+    );
+
+    let tmp_path = std::env::temp_dir().join(format!(
+        "helix-wakeup-e2e-changed-{}.txt",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::write(&tmp_path, "build=queued").expect("write initial");
+
+    let t0 = Utc::now();
+    let w = schedule_captain_wakeup_at_with_check(
+        &db,
+        &captain.id,
+        t0,
+        t0 + ChronoDuration::seconds(10),
+        "Watch build status".to_string(),
+        Some("build-status".to_string()),
+        Some(15),
+        None,
+        ConditionalWakeupOptions {
+            check_command: Some(cmd_read_file(&tmp_path)),
+            check_cwd: None,
+            wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_OUTPUT_CHANGED.to_string()),
+            max_checks: Some(10),
+            check_timeout_seconds: Some(10),
+        },
+    )
+    .await
+    .unwrap();
+
+    // Tick 1 (baseline): silent, 0 ACP prompts, UI event emitted
+    let t1 = process_due_captain_wakeups_tick(
+        &db,
+        &acp,
+        Some(&sink_dyn),
+        t0 + ChronoDuration::seconds(10),
+    )
+    .await
+    .unwrap();
+    assert!(t1.is_empty());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(transport.prompts_received.lock().unwrap().len(), 0);
+    assert!(events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(name, p)| name == "captain-wakeups-updated" && p["sessionId"] == json!(captain.id)));
+
+    // Tick 2 (unchanged): still silent, 0 ACP prompts
+    let t2 = process_due_captain_wakeups_tick(
+        &db,
+        &acp,
+        Some(&sink_dyn),
+        t0 + ChronoDuration::seconds(25),
+    )
+    .await
+    .unwrap();
+    assert!(t2.is_empty());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(transport.prompts_received.lock().unwrap().len(), 0);
+    assert_eq!(
+        get_captain_wakeup(&db, &w.id).await.unwrap().unwrap().check_count,
+        2
+    );
+
+    // Tick 3 (changed): fires once and wakes Captain via [Captain Event Batch]
+    std::fs::write(&tmp_path, "build=passed_v42").expect("write changed");
+    let t3 = process_due_captain_wakeups_tick(
+        &db,
+        &acp,
+        Some(&sink_dyn),
+        t0 + ChronoDuration::seconds(40),
+    )
+    .await
+    .unwrap();
+    let _ = std::fs::remove_file(&tmp_path);
+
+    assert_eq!(t3.len(), 1);
+    assert_eq!(t3[0].wakeup.status, CAPTAIN_WAKEUP_STATUS_FIRED);
+
+    for _ in 0..80 {
+        if !transport.prompts_received.lock().unwrap().is_empty()
+            && !acp.captain_manager.is_in_turn(&captain.id)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let prompts = transport.prompts_received.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("preCheck=matched"));
+    assert!(prompts[0].contains("wakeOn=output_changed"));
+    assert!(prompts[0].contains("checks=3/10"));
+    assert!(prompts[0].contains("build=passed_v42"));
+}
+
+#[tokio::test]
+async fn conditional_timeout_reschedules_for_exit_0_and_matches_for_exit_nonzero() {
+    let db = init_memory_db().await.expect("init db");
+    let acp = Arc::new(AcpSessionManager::default());
+    acp.captain_manager.set_wakeup_debounce_ms(40);
+
+    let agent = service::create_agent_connection(
+        &db,
+        "Timeout Mode Agent".to_string(),
+        "stdio".to_string(),
+        r#"{"command":"echo"}"#.to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Timeout Mode Captain".to_string(),
+        Some(agent.id.clone()),
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+    let transport = MockWakeupTransport::new();
+    acp.sessions.lock().await.insert(
+        captain.id.clone(),
+        make_cached_session(Arc::clone(&transport) as Arc<dyn Transport>, &agent.id, "/tmp"),
+    );
+
+    let t0 = Utc::now();
+
+    // Case A: exit_0 + maxChecks=3 -> timeout silently reschedules with ZERO ACP calls
+    let w_resched = schedule_captain_wakeup_at_with_check(
+        &db,
+        &captain.id,
+        t0,
+        t0 + ChronoDuration::seconds(10),
+        "Timeout silent reschedule".to_string(),
+        Some("timeout-resched".to_string()),
+        Some(20),
+        None,
+        ConditionalWakeupOptions {
+            check_command: Some(cmd_sleep_seconds(15)),
+            check_cwd: None,
+            wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_0.to_string()),
+            max_checks: Some(3),
+            check_timeout_seconds: Some(1),
+        },
+    )
+    .await
+    .unwrap();
+
+    let started_a = std::time::Instant::now();
+    let tick_a = process_due_captain_wakeups_tick(&db, &acp, None, t0 + ChronoDuration::seconds(10))
+        .await
+        .unwrap();
+    assert!(
+        started_a.elapsed() < Duration::from_secs(6),
+        "timeout must bound exit_0 check"
+    );
+    assert!(tick_a.is_empty(), "timed-out exit_0 with remaining checks must reschedule silently");
+    let row_a = get_captain_wakeup(&db, &w_resched.id).await.unwrap().unwrap();
+    assert_eq!(row_a.status, CAPTAIN_WAKEUP_STATUS_PENDING);
+    assert_eq!(row_a.check_count, 1);
+    assert_eq!(row_a.fire_at, t0 + ChronoDuration::seconds(30));
+    assert_eq!(transport.prompts_received.lock().unwrap().len(), 0);
+    cancel_captain_wakeup_by_id(&db, &w_resched.id).await.unwrap();
+
+    // Case B: exit_nonzero -> timeout matches immediately and wakes Captain with exit=timeout
+    let w_match = schedule_captain_wakeup_at_with_check(
+        &db,
+        &captain.id,
+        t0,
+        t0 + ChronoDuration::seconds(15),
+        "Alert when endpoint hangs".to_string(),
+        Some("timeout-nonzero".to_string()),
+        Some(20),
+        None,
+        ConditionalWakeupOptions {
+            check_command: Some(cmd_sleep_seconds(15)),
+            check_cwd: None,
+            wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_NONZERO.to_string()),
+            max_checks: Some(3),
+            check_timeout_seconds: Some(1),
+        },
+    )
+    .await
+    .unwrap();
+
+    let started_b = std::time::Instant::now();
+    let tick_b = process_due_captain_wakeups_tick(&db, &acp, None, t0 + ChronoDuration::seconds(15))
+        .await
+        .unwrap();
+    assert!(
+        started_b.elapsed() < Duration::from_secs(6),
+        "timeout must bound exit_nonzero check"
+    );
+    assert_eq!(tick_b.len(), 1);
+    assert_eq!(tick_b[0].wakeup.id, w_match.id);
+    let pre = tick_b[0].pre_check.as_ref().expect("pre_check");
+    assert_eq!(pre.status, "matched");
+    assert!(pre.timed_out);
+
+    for _ in 0..80 {
+        if !transport.prompts_received.lock().unwrap().is_empty()
+            && !acp.captain_manager.is_in_turn(&captain.id)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let prompts = transport.prompts_received.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("preCheck=matched"));
+    assert!(prompts[0].contains("wakeOn=exit_nonzero"));
+    assert!(prompts[0].contains("exit=timeout"));
+    assert!(prompts[0].contains("timed out after 1s"));
+}
+
+#[tokio::test]
+async fn conditional_recurring_wakeup_reschedules_until_max_fires_reached() {
+    let db = init_memory_db().await.expect("init db");
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Recurring Conditional Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+
+    let t0 = Utc::now();
+    let w = schedule_captain_wakeup_at_with_check(
+        &db,
+        &captain.id,
+        t0,
+        t0 + ChronoDuration::seconds(10),
+        "Recurring health signal".to_string(),
+        Some("recur-cond".to_string()),
+        Some(20),
+        Some(2),
+        ConditionalWakeupOptions {
+            check_command: Some(cmd_exit_with_output(0, "SIGNAL_OK")),
+            check_cwd: None,
+            wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_0.to_string()),
+            max_checks: Some(10),
+            check_timeout_seconds: Some(10),
+        },
+    )
+    .await
+    .unwrap();
+
+    // Fire 1 -> matched & rescheduled because max_fires=2 and check_count < max_checks
+    let c1 = claim_due_captain_wakeups(&db, t0 + ChronoDuration::seconds(10))
+        .await
+        .unwrap();
+    assert_eq!(c1.len(), 1);
+    assert_eq!(c1[0].wakeup.id, w.id);
+    assert_eq!(c1[0].wakeup.fire_count, 1);
+    assert_eq!(c1[0].wakeup.check_count, 1);
+    assert!(c1[0].rescheduled);
+    assert_eq!(c1[0].wakeup.status, CAPTAIN_WAKEUP_STATUS_PENDING);
+    assert_eq!(c1[0].wakeup.fire_at, t0 + ChronoDuration::seconds(30));
+
+    // Fire 2 -> reaches max_fires=2, marked fired and NOT rescheduled
+    let c2 = claim_due_captain_wakeups(&db, t0 + ChronoDuration::seconds(30))
+        .await
+        .unwrap();
+    assert_eq!(c2.len(), 1);
+    assert_eq!(c2[0].wakeup.fire_count, 2);
+    assert_eq!(c2[0].wakeup.check_count, 2);
+    assert!(!c2[0].rescheduled);
+    assert_eq!(c2[0].wakeup.status, CAPTAIN_WAKEUP_STATUS_FIRED);
+
+    // Subsequent ticks do not fire again
+    let c3 = claim_due_captain_wakeups(&db, t0 + ChronoDuration::seconds(60))
+        .await
+        .unwrap();
+    assert!(c3.is_empty());
+}
+
+#[tokio::test]
+async fn conditional_mcp_round_trip_all_fields_and_invalid_param_errors() {
+    let db = init_memory_db().await.expect("init db");
+    let manager = Arc::new(AppControlManager::default());
+    let srv = AppControlMcpServer::start(db.clone(), manager, None)
+        .await
+        .expect("start mcp");
+
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "MCP Conditional RoundTrip Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+
+    // Direct validator lower/upper bounds & dependency checks
+    assert!(validate_tool_params(
+        "captain_schedule_wakeup",
+        &json!({
+            "delaySeconds": 30,
+            "reason": "maxChecks zero",
+            "checkCommand": "echo ok",
+            "maxChecks": 0
+        })
+    )
+    .is_err());
+    assert!(validate_tool_params(
+        "captain_schedule_wakeup",
+        &json!({
+            "delaySeconds": 30,
+            "reason": "timeout zero",
+            "checkCommand": "echo ok",
+            "checkTimeoutSeconds": 0
+        })
+    )
+    .is_err());
+    assert!(validate_tool_params(
+        "captain_schedule_wakeup",
+        &json!({
+            "delaySeconds": 30,
+            "reason": "checkCwd too long",
+            "checkCommand": "echo ok",
+            "checkCwd": "d".repeat(MAX_WAKEUP_CHECK_CWD_CHARS + 1)
+        })
+    )
+    .is_err());
+    assert!(validate_tool_params(
+        "captain_schedule_wakeup",
+        &json!({
+            "delaySeconds": 30,
+            "reason": "checkCwd without checkCommand",
+            "checkCwd": "/tmp"
+        })
+    )
+    .is_err());
+
+    // End-to-end MCP tools/call rejects invalid wakeOn with INVALID_PARAMS
+    let bad_wake_on = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 301,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_schedule_wakeup",
+                "arguments": {
+                    "delaySeconds": 30,
+                    "reason": "Invalid wakeOn",
+                    "checkCommand": "echo hi",
+                    "wakeOn": "always"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(bad_wake_on["result"]["isError"], json!(true));
+    assert_eq!(
+        parse_tool_text(&bad_wake_on)["error"]["code"],
+        json!("INVALID_PARAMS")
+    );
+
+    // End-to-end MCP tools/call rejects maxChecks=0 with INVALID_PARAMS
+    let bad_max_checks = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 302,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_schedule_wakeup",
+                "arguments": {
+                    "delaySeconds": 30,
+                    "reason": "Zero maxChecks",
+                    "checkCommand": "echo hi",
+                    "maxChecks": 0
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(bad_max_checks["result"]["isError"], json!(true));
+    assert_eq!(
+        parse_tool_text(&bad_max_checks)["error"]["code"],
+        json!("INVALID_PARAMS")
+    );
+
+    // End-to-end round-trip with ALL explicit conditional fields
+    let sched = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 303,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_schedule_wakeup",
+                "arguments": {
+                    "delaySeconds": 45,
+                    "intervalSeconds": 20,
+                    "reason": "Watch release tag",
+                    "dedupeKey": "release-tag",
+                    "checkCommand": "git tag --list",
+                    "checkCwd": "/tmp/repo",
+                    "wakeOn": "output_changed",
+                    "maxChecks": 12,
+                    "checkTimeoutSeconds": 8
+                }
+            }
+        }),
+    )
+    .await;
+    let sched_data = parse_tool_data(&sched);
+    assert_eq!(sched_data["checkCommand"], json!("git tag --list"));
+    assert_eq!(sched_data["checkCwd"], json!("/tmp/repo"));
+    assert_eq!(
+        sched_data["wakeOn"],
+        json!(CAPTAIN_WAKEUP_WAKE_ON_OUTPUT_CHANGED)
+    );
+    assert_eq!(sched_data["checkCount"], json!(0));
+    assert_eq!(sched_data["maxChecks"], json!(12));
+    assert_eq!(sched_data["checkTimeoutSeconds"], json!(8));
+
+    let list = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 304,
+            "method": "tools/call",
+            "params": { "name": "captain_list_wakeups", "arguments": {} }
+        }),
+    )
+    .await;
+    let list_data = parse_tool_data(&list);
+    assert_eq!(list_data["count"], json!(1));
+    let item = &list_data["wakeups"][0];
+    assert_eq!(item["checkCommand"], json!("git tag --list"));
+    assert_eq!(item["checkCwd"], json!("/tmp/repo"));
+    assert_eq!(item["wakeOn"], json!("output_changed"));
+    assert_eq!(item["checkCount"], json!(0));
+    assert_eq!(item["maxChecks"], json!(12));
+    assert_eq!(item["checkTimeoutSeconds"], json!(8));
 }

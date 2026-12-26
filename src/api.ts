@@ -33,6 +33,7 @@ import type {
   CaptainLiveState,
   CaptainRolloverResult,
   CaptainWakeup,
+  CaptainWakeupWakeOn,
   CaptainWorkstream,
   CaptainWorkstreamState,
   CaptainWorkstreamStatus,
@@ -530,7 +531,7 @@ export const clearCompletedCaptainWorkstreams = (
 ): Promise<string[]> =>
   invoke("clear_completed_captain_workstreams", { sessionId });
 
-export type { CaptainWakeup };
+export type { CaptainWakeup, CaptainWakeupWakeOn };
 
 export const listCaptainWakeups = (
   sessionId: string,

@@ -104,6 +104,10 @@ pub const CAPTAIN_WAKEUP_STATUS_PENDING: &str = "pending";
 pub const CAPTAIN_WAKEUP_STATUS_FIRED: &str = "fired";
 pub const CAPTAIN_WAKEUP_STATUS_CANCELLED: &str = "cancelled";
 
+pub const CAPTAIN_WAKEUP_WAKE_ON_EXIT_0: &str = "exit_0";
+pub const CAPTAIN_WAKEUP_WAKE_ON_EXIT_NONZERO: &str = "exit_nonzero";
+pub const CAPTAIN_WAKEUP_WAKE_ON_OUTPUT_CHANGED: &str = "output_changed";
+
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptainDelegation {
@@ -133,6 +137,13 @@ pub struct CaptainWakeup {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub last_fired_at: Option<DateTime<Utc>>,
+    pub check_command: Option<String>,
+    pub check_cwd: Option<String>,
+    pub wake_on: Option<String>,
+    pub last_check_output_hash: Option<String>,
+    pub check_count: i64,
+    pub max_checks: Option<i64>,
+    pub check_timeout_seconds: Option<i64>,
 }
 
 pub fn normalize_workstream_status(value: Option<&str>) -> Result<Option<String>, String> {

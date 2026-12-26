@@ -1335,7 +1335,7 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
 - When child workstreams finish, fail, or ask a question — or when a scheduled wakeup fires — the system wakes you with a `[Captain Event Batch]` message.\n\
 - **Never park or block a turn waiting on child workstreams or external events**: Do NOT use blocking ACP `schedule` timers, shell `sleep`, or polling loops. Always end your turn promptly so the user chat stays 100% idle and responsive:\n\
   - For child sessions or Teamwork runs, simply finish your turn after delegating — Helix automatically wakes you via `[Captain Event Batch]` when child workstreams produce events.\n\
-  - For external events (PR CI checks, auto-merge completion, deployments, or timed follow-up checks), **always use `captain_schedule_wakeup(delaySeconds, reason, dedupeKey?, intervalSeconds?, maxFires?)`** (manage armed timers with `captain_list_wakeups` and `captain_cancel_wakeup`; active timers also appear under `Pending wakeups:` in `<workspace_state>`). Immediately end your turn after calling `captain_schedule_wakeup` so the user chat stays 100% idle and responsive.\n\
+  - For external events (PR CI checks, auto-merge completion, deployments, or timed follow-up checks), **always use `captain_schedule_wakeup(delaySeconds, reason, dedupeKey?, intervalSeconds?, maxFires?, checkCommand?, checkCwd?, wakeOn?, maxChecks?, checkTimeoutSeconds?)`** (manage armed timers with `captain_list_wakeups` and `captain_cancel_wakeup`; active timers also appear under `Pending wakeups:` in `<workspace_state>`). When polling external state (e.g., PR CI/merge via `gh pr view`, deploy endpoints, or files), **prefer setting `checkCommand` + `wakeOn` (`exit_0` | `exit_nonzero` | `output_changed`) + `intervalSeconds` + `maxChecks`** so Helix evaluates the check locally at **0 LLM token cost** and only wakes you once the condition flips or `maxChecks` is exhausted. Immediately end your turn after calling `captain_schedule_wakeup` so the user chat stays 100% idle and responsive.\n\
 - **User messages take priority**: Direct messages from the user always preempt autonomous background monitoring and wakeups.\n\
 - On an autonomous wakeup:\n\
   1. Inspect the affected child session(s) using `app_get_session_status` if needed.\n\
@@ -4023,6 +4023,24 @@ pub async fn build_captain_live_workspace_state(
                 } else {
                     parts.push(format!("every={}s (fires={})", interval, w.fire_count));
                 }
+            }
+            if let Some(ref check_cmd) = w.check_command {
+                let wake_on = w
+                    .wake_on
+                    .as_deref()
+                    .unwrap_or(crate::models::CAPTAIN_WAKEUP_WAKE_ON_EXIT_0);
+                let max_checks = w
+                    .max_checks
+                    .unwrap_or(crate::captain_wakeups::DEFAULT_WAKEUP_MAX_CHECKS);
+                let cmd_preview: String = check_cmd
+                    .replace(['\r', '\n'], " ")
+                    .chars()
+                    .take(80)
+                    .collect();
+                parts.push(format!(
+                    "conditional(wakeOn={}, checks={}/{}, cmd=\"{}\")",
+                    wake_on, w.check_count, max_checks, cmd_preview
+                ));
             }
             let reason_compact = w.reason.replace(['\r', '\n'], " ");
             out.push_str(&format!("- {} — {}\n", parts.join(", "), reason_compact));
