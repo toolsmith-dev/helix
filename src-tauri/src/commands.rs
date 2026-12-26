@@ -318,6 +318,22 @@ pub async fn set_agent_skills_catalog_injection_enabled(
     service::set_agent_skills_catalog_injection_enabled(&db, enabled).await
 }
 
+#[tauri::command]
+pub async fn import_git_skills(
+    git_url: String,
+) -> Result<Vec<helix_core::skills::AgentSkill>, String> {
+    helix_core::skills::import_git_skills(&git_url).await?;
+
+    let home = helix_core::skills::resolve_home_dir()
+        .ok_or_else(|| "Unable to resolve user home directory".to_string())?;
+    let skills = helix_core::skills::discover_skills(None, Some(&home))
+        .into_iter()
+        .filter(|s| s.scope == helix_core::skills::SkillScope::Global)
+        .collect();
+
+    Ok(skills)
+}
+
 // Sessions
 #[tauri::command]
 pub async fn create_session(

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within, cleanup } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import AgentSkillsPanel, {
@@ -12,6 +12,7 @@ vi.mock("../api", () => ({
   getAgentSkill: vi.fn(),
   saveAgentSkill: vi.fn(),
   deleteAgentSkill: vi.fn(),
+  importGitSkills: vi.fn(),
   setAgentSkillEnabled: vi.fn(),
   getAgentSkillsCatalogInjectionEnabled: vi.fn(),
   setAgentSkillsCatalogInjectionEnabled: vi.fn(),
@@ -326,5 +327,109 @@ describe("AgentSkillsPanel", () => {
       );
     });
     expect(toggle).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("renders Import from Git button only in global mode", async () => {
+    vi.mocked(api.listAgentSkills).mockResolvedValue([]);
+
+    render(<AgentSkillsPanel mode="global" />);
+    expect(
+      screen.getByRole("button", { name: /Import from Git/i }),
+    ).toBeInTheDocument();
+    cleanup();
+
+    render(<AgentSkillsPanel mode="project" projectId="p1" workingDir="/repo" />);
+    expect(
+      screen.queryByRole("button", { name: /Import from Git/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("imports skills from a git repo and dispatches changed event", async () => {
+    const user = userEvent.setup();
+    const changedSpy = vi.fn();
+    window.addEventListener(AGENT_SKILLS_CHANGED_EVENT, changedSpy);
+
+    const importedSkills: AgentSkill[] = [
+      {
+        skillKey: "global:agents:code-review",
+        name: "code-review",
+        description: "Review code",
+        scope: "global",
+        source: "agents",
+        isWritable: true,
+        enabled: true,
+        shadowedBy: null,
+        filePath: "",
+        baseDir: "",
+        paths: [],
+        resources: { scripts: [], references: [], assets: [] },
+        warnings: [],
+        metadata: {},
+        disableModelInvocation: false,
+      },
+      {
+        skillKey: "global:agents:release-notes",
+        name: "release-notes",
+        description: "Generate release notes",
+        scope: "global",
+        source: "agents",
+        isWritable: true,
+        enabled: true,
+        shadowedBy: null,
+        filePath: "",
+        baseDir: "",
+        paths: [],
+        resources: { scripts: [], references: [], assets: [] },
+        warnings: [],
+        metadata: {},
+        disableModelInvocation: false,
+      },
+    ];
+
+    vi.mocked(api.listAgentSkills).mockResolvedValue(importedSkills);
+    vi.mocked(api.importGitSkills).mockResolvedValue(importedSkills);
+
+    render(<AgentSkillsPanel mode="global" />);
+
+    const input = screen.getByLabelText(/git repository url/i);
+    await user.clear(input);
+    await user.type(input, "https://github.com/obra/superpowers");
+    await user.click(screen.getByRole("button", { name: /^Import$/ }));
+
+    await waitFor(() => {
+      expect(api.importGitSkills).toHaveBeenCalledWith(
+        "https://github.com/obra/superpowers",
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByText("/code-review")).toBeInTheDocument();
+    });
+    expect(screen.getByText("/release-notes")).toBeInTheDocument();
+    expect(changedSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/error/i)).not.toBeInTheDocument();
+
+    window.removeEventListener(AGENT_SKILLS_CHANGED_EVENT, changedSpy);
+  });
+
+  it("shows import error when git import fails", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listAgentSkills).mockResolvedValue([]);
+    vi.mocked(api.importGitSkills).mockRejectedValue(
+      new Error("No valid SKILL.md skill packages found"),
+    );
+
+    render(<AgentSkillsPanel mode="global" />);
+
+    const input = screen.getByLabelText(/git repository url/i);
+    await user.clear(input);
+    await user.type(input, "https://github.com/obra/superpowers");
+    await user.click(screen.getByRole("button", { name: /^Import$/ }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/No valid SKILL.md skill packages found/i)).toBeInTheDocument();
+    });
+    expect(api.importGitSkills).toHaveBeenCalledWith(
+      "https://github.com/obra/superpowers",
+    );
   });
 });

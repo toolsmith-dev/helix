@@ -2129,6 +2129,11 @@ async fn dispatch_command_core(
             let res = service::list_agent_skills(db, opt_str_arg(args, "projectId")).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "import_git_skills" => {
+            let git_url = str_arg(args, "gitUrl")?;
+            let res = helix_core::skills::import_git_skills(&git_url).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "get_agent_skill" => {
             let res = service::get_agent_skill(
                 db,

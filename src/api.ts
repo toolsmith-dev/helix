@@ -390,6 +390,10 @@ export const setAgentSkillsCatalogInjectionEnabled = (
 ): Promise<void> =>
   invoke("set_agent_skills_catalog_injection_enabled", { enabled });
 
+export const importGitSkills = (
+  gitUrl: string,
+): Promise<AgentSkill[]> => invoke("import_git_skills", { gitUrl });
+
 // Sessions
 export const createSession = (
   projectId: string | null,

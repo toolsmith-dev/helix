@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   Eye,
   FileCode2,
   FolderOpen,
@@ -19,6 +20,7 @@ import {
   deleteAgentSkill,
   getAgentSkill,
   getAgentSkillsCatalogInjectionEnabled,
+  importGitSkills,
   listAgentSkills,
   saveAgentSkill,
   setAgentSkillEnabled,
@@ -111,6 +113,27 @@ export default function AgentSkillsPanel({
   const canCreateInMode = mode === "global" || hasWorkingDir;
 
   const [skills, setSkills] = useState<AgentSkill[]>([]);
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importUrl, setImportUrl] = useState("");
+  const importUrlRef = useRef<HTMLInputElement | null>(null);
+
+  const handleImportGitSkills = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setImportError(null);
+    setImporting(true);
+    try {
+      await importGitSkills(importUrl.trim());
+      await load();
+      notifyAgentSkillsChanged();
+      setImportUrl("");
+      setImportError(null);
+    } catch (err) {
+      setImportError(String(err));
+    } finally {
+      setImporting(false);
+    }
+  };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [togglingKey, setTogglingKey] = useState<string | null>(null);
@@ -427,8 +450,69 @@ export default function AgentSkillsPanel({
             <Plus className="h-3.5 w-3.5" />
             Add Skill
           </Button>
+          {mode === "global" && (
+            <Button
+              type="button"
+              size="sm"
+              aria-label="Import from Git"
+              onClick={() => {
+                setImportError(null);
+                importUrlRef.current?.focus();
+              }}
+              disabled={importing}
+            >
+              <Download className={cn("h-3.5 w-3.5", importing && "animate-spin")} />
+              Import from Git
+            </Button>
+          )}
         </div>
       </div>
+
+      {mode === "global" && (
+        <div className="rounded-lg border border-border/70 bg-background/60 p-3 flex items-start justify-between gap-3">
+          <div className="space-y-0.5 min-w-0">
+            <div className="text-xs font-medium text-foreground">
+              Import skills from a Git repository
+            </div>
+            <p className="text-[11px] text-muted-foreground leading-relaxed">
+              Clone a public Git repo containing <code className="font-mono text-[10px] bg-muted px-1 py-0.5 rounded">SKILL.md</code>
+              packages (e.g.{" "}
+              <a
+                href="https://github.com/obra/superpowers"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline underline-offset-2 hover:text-violet-500"
+              >
+                https://github.com/obra/superpowers
+              </a>
+              ), and save each skill to global agent skills so any agent can
+              activate it with <code className="font-mono text-[10px] bg-muted px-1 py-0.5 rounded">$skill-name</code>.
+            </p>
+          </div>
+          <form onSubmit={handleImportGitSkills} className="flex items-center gap-1.5 shrink-0">
+            <Input
+              id="import-git-url"
+              type="url"
+              value={importUrl}
+              placeholder="https://github.com/obra/superpowers"
+              disabled={importing}
+              aria-label="Git repository URL"
+              onChange={(e) => setImportUrl(e.target.value)}
+              ref={importUrlRef}
+              className="w-64 text-xs h-8"
+            />
+            <Button type="submit" size="sm" disabled={importing || !importUrl.trim()}>
+              {importing ? "Importing..." : "Import"}
+            </Button>
+          </form>
+        </div>
+      )}
+
+      {mode === "global" && importError && (
+        <div className="p-2.5 text-xs rounded-md bg-destructive/15 text-destructive border border-destructive/30" role="alert">
+          {importError}
+        </div>
+      )}
 
       {mode === "global" && (
         <div className="rounded-lg border border-border/70 bg-background/60 p-3 flex items-start justify-between gap-3">
