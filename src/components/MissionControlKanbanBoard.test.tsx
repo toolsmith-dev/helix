@@ -5,6 +5,7 @@ import MissionControlView from "./MissionControlView";
 import MissionControlKanbanBoard, {
   classifyWorkstreamColumn,
   formatPrLabel,
+  formatPrTooltip,
   isWorkstreamMergedPr,
   matchesLandedTimeframe,
 } from "./MissionControlKanbanBoard";
@@ -851,5 +852,41 @@ describe("MissionControlKanbanBoard PR external URL opening", () => {
     expect(onOpenSession).not.toHaveBeenCalled();
     expect(onOpenProject).not.toHaveBeenCalled();
     expect(onOpenTaskQueue).not.toHaveBeenCalled();
+  });
+
+  it("renders crisp single tooltips on workstream card action buttons", () => {
+    expect(
+      formatPrTooltip("https://github.com/toolsmith-dev/helix/pull/183"),
+    ).toBe("Open Pull Request #183 in browser");
+    expect(formatPrTooltip("https://example.com/review")).toBe(
+      "Open Pull Request in browser",
+    );
+
+    render(
+      <MissionControlKanbanBoard
+        workstreams={sampleWorkstreams}
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+        onOpenProject={vi.fn()}
+        onDismissWorkstream={vi.fn()}
+        onRestoreWorkstream={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("mc-kanban-pr-ws-ready-pr")).toHaveAttribute(
+      "title",
+      "Open Pull Request #183 in browser",
+    );
+    expect(screen.getByTestId("mc-kanban-open-ws-ready-pr")).toHaveAttribute(
+      "title",
+      "Open workstream session",
+    );
+    expect(screen.getByTestId("mc-kanban-dismiss-ws-ready-pr")).toHaveAttribute(
+      "title",
+      "Dismiss from active workstreams (keeps full chat history)",
+    );
+    expect(
+      screen.getByTestId("mc-kanban-restore-ws-landed-3d-dismissed"),
+    ).toHaveAttribute("title", "Restore back to active workstreams");
   });
 });

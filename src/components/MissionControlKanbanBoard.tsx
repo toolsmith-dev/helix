@@ -131,6 +131,13 @@ export function formatPrLabel(prUrl: string): string {
   return match ? `PR #${match[1]}` : "Open PR";
 }
 
+export function formatPrTooltip(prUrl: string): string {
+  const match = prUrl.match(/\/(?:pull|merge_requests)\/(\d+)/i);
+  return match
+    ? `Open Pull Request #${match[1]} in browser`
+    : "Open Pull Request in browser";
+}
+
 function safeTimestampMs(iso: string | null | undefined): number {
   if (!iso) return 0;
   const ms = Date.parse(iso);
@@ -581,6 +588,7 @@ export default function MissionControlKanbanBoard({
                 href={ws.prUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                title={formatPrTooltip(ws.prUrl)}
                 data-testid={`mc-kanban-pr-${ws.sessionId}`}
                 onClick={(e) => {
                   e.preventDefault();
@@ -597,6 +605,7 @@ export default function MissionControlKanbanBoard({
 
             <button
               type="button"
+              title="Open workstream session"
               data-testid={`mc-kanban-open-${ws.sessionId}`}
               onClick={() => onOpenSession(ws.sessionId, ws.projectId)}
               className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-border/70 bg-muted/40 hover:bg-accent text-[10px] font-medium text-foreground transition-colors cursor-pointer"
@@ -608,6 +617,7 @@ export default function MissionControlKanbanBoard({
             {isDismissed ? (
               <button
                 type="button"
+                title="Restore back to active workstreams"
                 data-testid={`mc-kanban-restore-${ws.sessionId}`}
                 aria-label={`Restore ${ws.title}`}
                 disabled={isBusy}
@@ -624,6 +634,7 @@ export default function MissionControlKanbanBoard({
             ) : (
               <button
                 type="button"
+                title="Dismiss from active workstreams (keeps full chat history)"
                 data-testid={`mc-kanban-dismiss-${ws.sessionId}`}
                 aria-label={`Dismiss ${ws.title}`}
                 disabled={isBusy}
@@ -743,6 +754,7 @@ export default function MissionControlKanbanBoard({
                 href={task.prUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                title={formatPrTooltip(task.prUrl)}
                 data-testid={`mc-kanban-task-pr-${task.id}`}
                 onClick={(e) => {
                   e.preventDefault();
@@ -759,6 +771,7 @@ export default function MissionControlKanbanBoard({
             {task.sessionId ? (
               <button
                 type="button"
+                title="Open task session"
                 onClick={() => onOpenSession(task.sessionId!, task.projectId)}
                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-border/70 bg-muted/40 hover:bg-accent text-[10px] font-medium text-foreground transition-colors cursor-pointer"
               >
@@ -768,6 +781,7 @@ export default function MissionControlKanbanBoard({
             ) : onOpenTaskQueue ? (
               <button
                 type="button"
+                title="Open task queue"
                 onClick={onOpenTaskQueue}
                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-border/70 bg-muted/40 hover:bg-accent text-[10px] font-medium text-foreground transition-colors cursor-pointer"
               >
