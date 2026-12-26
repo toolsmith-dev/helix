@@ -1299,4 +1299,91 @@ describe("SessionView Captain Mode integration", () => {
       expect(screen.getAllByTestId("captain-message-acknowledged-badge")).toHaveLength(3);
     });
   });
+
+  it("triggers notification refresh on live-arriving Milestone with new notificationId without flashing Acknowledged while fetching", async () => {
+    listMessagesMock.mockResolvedValue([]);
+    let resolveLiveRefresh: ((notifs: Notification[]) => void) | null = null;
+    let callCount = 0;
+    listNotificationsMock.mockImplementation(() => {
+      callCount += 1;
+      if (callCount === 1) {
+        // Initial load completes cleanly with empty notifications (captainNotificationsLoaded = true)
+        return Promise.resolve([]);
+      }
+      // Subsequent live-arrival refresh stays pending until we resolve it
+      return new Promise<Notification[]>((resolve) => {
+        resolveLiveRefresh = resolve;
+      });
+    });
+
+    render(
+      <SessionView
+        session={captainSession}
+        settings={DEFAULT_SETTINGS}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(listNotificationsMock).toHaveBeenCalledTimes(1);
+    });
+
+    // Live-arriving Captain Milestone with a brand-new notificationId
+    act(() => {
+      const ev: CaptainMessageEvent = {
+        sessionId: "cap-1",
+        message: {
+          id: "m-live-milestone",
+          session_id: "cap-1",
+          role: "assistant",
+          content: "PR #131 checks are green!",
+          visibility: "visible",
+          metadata_json: JSON.stringify({
+            captainMessageKind: "milestone",
+            title: "PR #131 Green",
+            notificationId: "notif-live-131",
+          }),
+          created_at: "2026-12-25T00:15:00Z",
+        },
+      };
+      emitEvent("captain-message", ev);
+    });
+
+    // Card renders immediately, triggers refresh, and MUST NOT flash "Acknowledged" while fetching
+    await waitFor(() => {
+      expect(screen.getByText("PR #131 Green")).toBeTruthy();
+      expect(listNotificationsMock).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByTestId("captain-message-acknowledged-badge")).toBeNull();
+    expect(screen.queryByTestId("captain-message-acknowledge-btn")).toBeNull();
+
+    // Once refresh resolves with the active notification, the Acknowledge button appears
+    await act(async () => {
+      resolveLiveRefresh?.([
+        {
+          id: "notif-live-131",
+          projectId: "proj-1",
+          sessionId: "cap-1",
+          kind: "captain_milestone",
+          urgency: "action_needed",
+          title: "PR #131 Green",
+          body: "PR #131 checks are green!",
+          actionPayloadJson: JSON.stringify({
+            captainSessionId: "cap-1",
+            messageId: "m-live-milestone",
+          }),
+          readAt: null,
+          dismissedAt: null,
+          createdAt: "2026-12-25T00:15:00Z",
+        },
+      ]);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-message-acknowledge-btn")).toHaveTextContent(
+        "Acknowledge",
+      );
+    });
+    expect(screen.queryByTestId("captain-message-acknowledged-badge")).toBeNull();
+  });
 });

@@ -156,18 +156,23 @@ describe("CaptainMessageCard", () => {
       "title",
       "Acknowledge and clear linked Inbox notification",
     );
+    // Unpressed Acknowledge button uses interactive button styling (rounded-md) and NO checkmark icon
+    expect(ackBtn.className).toContain("rounded-md");
+    expect(ackBtn.className).not.toContain("rounded-full");
+    expect(ackBtn.querySelector("svg")).toBeNull();
 
     fireEvent.click(ackBtn);
     expect(onAck).toHaveBeenCalledWith("notif-m1");
     expect(ackBtn).toHaveTextContent("Acknowledging…");
     expect(ackBtn).toBeDisabled();
+    expect(ackBtn.querySelector("svg")).not.toBeNull();
 
     resolveAck();
     await waitFor(() => {
       expect(ackBtn).not.toBeDisabled();
     });
 
-    // Once acknowledged, renders muted non-clickable badge
+    // Once acknowledged, renders muted non-clickable confirmation label WITH green checkmark icon
     rerender(
       <CaptainMessageCard
         message={milestoneMsg}
@@ -180,8 +185,10 @@ describe("CaptainMessageCard", () => {
     const ackBadge = screen.getByTestId("captain-message-acknowledged-badge");
     expect(ackBadge).toHaveTextContent("Acknowledged");
     expect(ackBadge.tagName).toBe("SPAN");
+    expect(ackBadge.className).toContain("select-none");
+    expect(ackBadge.querySelector("svg")).not.toBeNull();
 
-    // Alert cards also support inline Acknowledge
+    // Alert cards also support inline Acknowledge without checkmark icon
     const alertMsg: Message = {
       id: "msg-a1",
       session_id: "cap-1",
@@ -206,6 +213,9 @@ describe("CaptainMessageCard", () => {
       />,
     );
     const alertAckBtn = screen.getByTestId("captain-message-acknowledge-btn");
+    expect(alertAckBtn).toHaveTextContent("Acknowledge");
+    expect(alertAckBtn.querySelector("svg")).toBeNull();
+    expect(alertAckBtn.className).toContain("bg-amber-500");
     fireEvent.click(alertAckBtn);
     expect(onAckAlert).toHaveBeenCalledWith("notif-a1");
   });

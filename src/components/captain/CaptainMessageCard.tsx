@@ -268,25 +268,23 @@ export default function CaptainMessageCard({
                   onClick={handleAcknowledge}
                   title="Acknowledge and clear linked Inbox notification"
                   className={cn(
-                    "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium border transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait",
+                    "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium border shadow-sm transition-all cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 disabled:opacity-60 disabled:cursor-wait",
                     kind === "alert"
-                      ? "border-amber-500/40 bg-amber-500/10 text-amber-800 hover:bg-amber-500/20 dark:border-amber-400/35 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25"
-                      : "border-emerald-500/40 bg-emerald-500/10 text-emerald-800 hover:bg-emerald-500/20 dark:border-emerald-400/35 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/25",
+                      ? "border-amber-600/80 bg-amber-500 text-amber-950 hover:bg-amber-400 active:bg-amber-600 focus-visible:ring-amber-500/50 dark:border-amber-400/70 dark:bg-amber-500 dark:text-amber-950 dark:hover:bg-amber-400 dark:active:bg-amber-600"
+                      : "border-emerald-700/80 bg-emerald-600 text-white hover:bg-emerald-700 active:bg-emerald-800 focus-visible:ring-emerald-500/50 dark:border-emerald-400/60 dark:bg-emerald-600 dark:text-white dark:hover:bg-emerald-500 dark:active:bg-emerald-700",
                   )}
                 >
-                  {isAcknowledging ? (
+                  {isAcknowledging && (
                     <Loader2 className="h-3 w-3 animate-spin shrink-0" />
-                  ) : (
-                    <Check className="h-3 w-3 shrink-0" />
                   )}
                   <span>{isAcknowledging ? "Acknowledging…" : "Acknowledge"}</span>
                 </button>
               ) : (
                 <span
                   data-testid="captain-message-acknowledged-badge"
-                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-muted-foreground bg-muted/60 dark:bg-muted/40 border border-border/50 select-none"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-xs font-medium text-muted-foreground/85 select-none"
                 >
-                  <Check className="h-3 w-3 shrink-0 text-emerald-600/80 dark:text-emerald-400/80" />
+                  <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <span>Acknowledged</span>
                 </span>
               )}

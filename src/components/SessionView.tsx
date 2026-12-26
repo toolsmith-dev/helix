@@ -1198,34 +1198,80 @@ export default function SessionView({
   const [dismissedActionItemIds, setDismissedActionItemIds] = useState<Set<string>>(
     () => new Set(),
   );
+  const [checkedCaptainNotificationIds, setCheckedCaptainNotificationIds] = useState<
+    Set<string>
+  >(() => new Set());
+  const captainNotifSessionIdRef = useRef(session.id);
+  captainNotifSessionIdRef.current = session.id;
+  const knownMessageNotifIdsRef = useRef<Set<string>>(new Set());
+  const requestedCaptainNotifIdsRef = useRef<Set<string>>(new Set());
 
-  const refreshCaptainNotifications = useCallback(async () => {
-    if (!isCaptainSession) return;
-    try {
-      const [notifs, dismissed] = await Promise.all([
-        typeof listNotifications === "function"
-          ? listNotifications({
-              sessionId: session.id,
-              includeDismissed: true,
-              includeSnoozed: true,
-              limit: 200,
-            })
-          : Promise.resolve([]),
-        typeof listDismissedInboxActionItems === "function"
-          ? listDismissedInboxActionItems().catch(() => [])
-          : Promise.resolve([]),
-      ]);
-      if (Array.isArray(notifs)) {
-        setCaptainNotifications(notifs);
+  const refreshCaptainNotifications = useCallback(
+    async (extraNotificationIds?: string[]) => {
+      if (!isCaptainSession) return;
+      const targetSessionId = session.id;
+      const snapshotIds = new Set<string>(knownMessageNotifIdsRef.current);
+      if (extraNotificationIds) {
+        for (const id of extraNotificationIds) {
+          if (id) {
+            snapshotIds.add(id);
+            knownMessageNotifIdsRef.current.add(id);
+          }
+        }
       }
-      if (Array.isArray(dismissed)) {
-        setDismissedActionItemIds(new Set(dismissed));
+      for (const id of snapshotIds) {
+        requestedCaptainNotifIdsRef.current.add(id);
       }
-      setCaptainNotificationsLoaded(true);
-    } catch {
-      // Ignore transient failures
-    }
-  }, [isCaptainSession, session.id]);
+      try {
+        const [notifs, dismissed] = await Promise.all([
+          typeof listNotifications === "function"
+            ? listNotifications({
+                sessionId: targetSessionId,
+                includeDismissed: true,
+                includeSnoozed: true,
+                limit: 200,
+              })
+            : Promise.resolve([]),
+          typeof listDismissedInboxActionItems === "function"
+            ? listDismissedInboxActionItems().catch(() => [])
+            : Promise.resolve([]),
+        ]);
+        if (captainNotifSessionIdRef.current !== targetSessionId) return;
+        if (Array.isArray(notifs)) {
+          setCaptainNotifications(notifs);
+        }
+        if (Array.isArray(dismissed)) {
+          setDismissedActionItemIds(new Set(dismissed));
+        }
+        if (snapshotIds.size > 0) {
+          setCheckedCaptainNotificationIds((prev) => {
+            let changed = false;
+            for (const id of snapshotIds) {
+              if (!prev.has(id)) {
+                changed = true;
+                break;
+              }
+            }
+            if (!changed) return prev;
+            const next = new Set(prev);
+            for (const id of snapshotIds) {
+              next.add(id);
+            }
+            return next;
+          });
+        }
+        setCaptainNotificationsLoaded(true);
+      } catch {
+        // Allow retry for IDs whose refresh failed
+        if (captainNotifSessionIdRef.current === targetSessionId) {
+          for (const id of snapshotIds) {
+            requestedCaptainNotifIdsRef.current.delete(id);
+          }
+        }
+      }
+    },
+    [isCaptainSession, session.id],
+  );
 
   const captainNotificationLookup = useMemo(() => {
     const byId = new Map<string, Notification>();
@@ -1245,6 +1291,38 @@ export default function SessionView({
     }
     return { byId, byMessageId };
   }, [captainNotifications]);
+
+  useEffect(() => {
+    if (!isCaptainSession) return;
+    const unrequestedMissingIds: string[] = [];
+    for (const msg of messages) {
+      const meta = parseCaptainMessageMetadata(msg.metadata_json);
+      if (
+        (meta?.captainMessageKind === "milestone" ||
+          meta?.captainMessageKind === "alert") &&
+        meta.notificationId
+      ) {
+        const notifId = meta.notificationId;
+        knownMessageNotifIdsRef.current.add(notifId);
+        if (
+          !captainNotificationLookup.byId.has(notifId) &&
+          !checkedCaptainNotificationIds.has(notifId) &&
+          !requestedCaptainNotifIdsRef.current.has(notifId)
+        ) {
+          unrequestedMissingIds.push(notifId);
+        }
+      }
+    }
+    if (unrequestedMissingIds.length > 0) {
+      void refreshCaptainNotifications(unrequestedMissingIds);
+    }
+  }, [
+    isCaptainSession,
+    messages,
+    captainNotificationLookup,
+    checkedCaptainNotificationIds,
+    refreshCaptainNotifications,
+  ]);
 
   const resolveCaptainCardNotification = useCallback(
     (
@@ -1272,14 +1350,22 @@ export default function SessionView({
         };
       }
       if (meta?.notificationId) {
-        if (!captainNotificationsLoaded) {
+        if (
+          !captainNotificationsLoaded ||
+          !checkedCaptainNotificationIds.has(meta.notificationId)
+        ) {
           return { notificationId: meta.notificationId, status: null };
         }
         return { notificationId: meta.notificationId, status: "acknowledged" };
       }
       return { notificationId: null, status: null };
     },
-    [captainNotificationLookup, captainNotificationsLoaded, dismissedActionItemIds],
+    [
+      captainNotificationLookup,
+      captainNotificationsLoaded,
+      checkedCaptainNotificationIds,
+      dismissedActionItemIds,
+    ],
   );
 
   const handleAcknowledgeCaptainNotification = useCallback(
@@ -1312,6 +1398,9 @@ export default function SessionView({
     setCaptainNotifications([]);
     setCaptainNotificationsLoaded(false);
     setDismissedActionItemIds(new Set());
+    setCheckedCaptainNotificationIds(new Set());
+    knownMessageNotifIdsRef.current = new Set();
+    requestedCaptainNotifIdsRef.current = new Set();
     setCaptainMemoryGroups(
       isCaptainSession && initialSavedMemories && initialSavedMemories.length > 0
         ? [
@@ -1367,7 +1456,9 @@ export default function SessionView({
       });
       const meta = parseCaptainMessageMetadata(incoming.metadata_json);
       if (meta?.captainMessageKind === "milestone" || meta?.captainMessageKind === "alert") {
-        void refreshCaptainNotifications();
+        void refreshCaptainNotifications(
+          meta.notificationId ? [meta.notificationId] : undefined,
+        );
       }
     }).then((fn) => {
       if (!active) fn();
