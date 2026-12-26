@@ -687,7 +687,9 @@ impl HermesGatewayTransport {
                 return Ok((sid, model));
             }
         }
-        Err(TransportError::NoResponse)
+        Err(TransportError::NoResponseDetails(
+            "Hermes Gateway connection closed before session attach response".to_string(),
+        ))
     }
 
     async fn fetch_config_options(
@@ -1417,7 +1419,9 @@ impl Transport for HermesGatewayTransport {
                         }
                     }
                     if !attach_ok {
-                        return Err(TransportError::NoResponse);
+                        return Err(TransportError::NoResponseDetails(
+                            "Hermes Gateway connection closed while attaching session".to_string(),
+                        ));
                     }
                 }
 
@@ -1601,7 +1605,9 @@ impl Transport for HermesGatewayTransport {
                         _ => {}
                     }
                 }
-                Err(TransportError::NoResponse)
+                Err(TransportError::NoResponseDetails(
+                    "Hermes Gateway connection closed before prompt turn completed".to_string(),
+                ))
             }
             other => Ok(acp_error(
                 &acp_id,
