@@ -213,15 +213,40 @@ npm test
 # Frontend TypeScript check & production build
 npm run build
 
-# Rust workspace tests (helix-core, helix-server, src-tauri)
+# Rust workspace tests (helix-core, helix-server, helix-cli, src-tauri)
 cargo test --workspace
 ```
+
+### Fast Local Rust Builds & Tests (Recommended)
+The workspace root `Cargo.toml` already disables debuginfo for third-party dependencies (`[profile.dev.package."*"] debug = 0`) and consolidates crate integration tests into single `tests/integration/main.rs` binaries to minimize link time and disk usage. For even faster builds across multiple git worktrees:
+
+- **Share compiled crates across git worktrees with [`sccache`](https://github.com/mozilla/sccache)**:
+  ```bash
+  cargo install sccache --locked
+  ```
+  Then configure `~/.cargo/config.toml`:
+  ```toml
+  [build]
+  rustc-wrapper = "sccache"
+  ```
+- **Run tests faster with [`cargo-nextest`](https://nexte.st/)**:
+  ```bash
+  cargo install cargo-nextest --locked
+  cargo nextest run --workspace --retries 2
+  ```
+- **Optional fast linkers (`mold` / `lld`)**:
+  - **Linux**: install `mold` (`sudo apt install -y mold`) and add to `~/.cargo/config.toml`:
+    ```toml
+    [target.x86_64-unknown-linux-gnu]
+    rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+    ```
+  - **Windows / macOS**: install `lld` (LLVM `lld-link` on Windows via `winget install LLVM.LLVM` or `llvm` via Homebrew on macOS) and set `linker = "lld-link"` (Windows) or `rustflags = ["-C", "link-arg=-fuse-ld=lld"]`.
 
 ---
 
 ## CI & Releases
 
-- **CI (`.github/workflows/ci.yml`)**: Runs frontend tests/build and `cargo test --workspace` on pull requests and `main`.
+- **CI (`.github/workflows/ci.yml`)**: Runs path-filtered frontend tests/build and `cargo nextest run --workspace` (with `CARGO_PROFILE_TEST_DEBUG=0`, `mold` on Linux, and flake retries) on pull requests and `main`.
 - **Release Builds (`.github/workflows/build.yml`)**: Triggered on `v*` tags (or manual `workflow_dispatch`), building macOS, Linux, and Windows desktop installers, standalone `helix-server` archives, and updater artifacts on GitHub Releases.
 - **Docs & Website (`.github/workflows/pages.yml`)**: Builds and deploys [`website/`](website/) to GitHub Pages.
 

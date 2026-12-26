@@ -1076,7 +1076,7 @@ async fn pending_session_questions_migration_backfill_rebuilds_cleanly() {
     .unwrap();
 
     // Re-execute the 20261224000000 migration SQL to verify backfill rebuilds cleanly
-    let migration_sql = include_str!("../migrations/20261224000000_harden_pending_session_questions.sql");
+    let migration_sql = include_str!("../../migrations/20261224000000_harden_pending_session_questions.sql");
     sqlx::raw_sql(migration_sql).execute(&db).await.unwrap();
 
     let rows: Vec<(String, String)> = sqlx::query_as(

@@ -1,0 +1,12 @@
+mod acp_client_tests;
+mod acp_protocol_tests;
+mod commands_helpers_tests;
+mod cross_platform_bundle_tests;
+mod db_migrations_tests;
+mod desktop_tray_tests;
+mod embedded_server_tests;
+mod ipc_webview_filter_tests;
+mod migration_tests;
+mod native_browser_tests;
+mod workspace_media_protocol_tests;
+mod workspace_window_tests;

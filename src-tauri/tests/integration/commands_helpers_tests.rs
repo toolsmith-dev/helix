@@ -1004,7 +1004,7 @@ fn tauri_commands_use_arc_managed_acp_session_manager_state() {
     assert_command_signature_with_app(helix_acp_harness_lib::commands::delete_session);
     assert_command_signature(helix_acp_harness_lib::commands::delete_message);
 
-    let commands_src = include_str!("../src/commands.rs");
+    let commands_src = include_str!("../../src/commands.rs");
     assert!(
         !commands_src.contains("State<'_, AcpSessionManager>"),
         "All Tauri commands must extract State<'_, Arc<AcpSessionManager>> to match lib.rs managed state"

@@ -5,6 +5,9 @@ resolver = "2"
 [profile.dev]
 debug = "line-tables-only"
 
+[profile.dev.package."*"]
+debug = 0
+
 [profile.release]
 lto = "thin"
 opt-level = 3
