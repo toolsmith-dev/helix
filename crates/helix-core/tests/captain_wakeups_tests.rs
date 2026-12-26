@@ -801,13 +801,21 @@ async fn due_wakeup_delivers_captain_event_batch_to_idle_and_queues_during_busy_
     assert_eq!(due[0].wakeup.status, CAPTAIN_WAKEUP_STATUS_FIRED);
     assert!(!due[0].rescheduled);
 
-    // Wait for debounce + wakeup turn (poll up to 2s to avoid CI timing flakes)
-    for _ in 0..40 {
-        if !transport.prompts_received.lock().unwrap().is_empty() {
+    // Wait for debounce + wakeup turn to complete (poll up to 5s to avoid CI timing flakes).
+    // Note: `prompts_received` is populated at the start of `send_prompt`, before `end_turn` runs;
+    // wait until `is_in_turn` is false so Part 1's `end_turn` cannot race with Part 2's `begin_turn`.
+    for _ in 0..100 {
+        if !transport.prompts_received.lock().unwrap().is_empty()
+            && !acp.captain_manager.is_in_turn(&captain.id)
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    assert!(
+        !acp.captain_manager.is_in_turn(&captain.id),
+        "Part 1 wakeup turn must finish before Part 2 begins"
+    );
 
     {
         let prompts = transport.prompts_received.lock().unwrap();
