@@ -183,6 +183,9 @@ test('prerendered landing page HTML includes orbital ACP agents, interactive sec
   // Interactive sections & anchor IDs expected by Navbar & Footer
   for (const anchorId of [
     'id="hero"',
+    'id="captains"',
+    'id="modes-and-board"',
+    'id="connectors"',
     'id="agents"',
     'id="teamwork-relay"',
     'id="promo-cinema"',
@@ -193,6 +196,30 @@ test('prerendered landing page HTML includes orbital ACP agents, interactive sec
   ]) {
     assert.ok(html.includes(anchorId), `Missing expected section anchor: ${anchorId}`);
   }
+
+  // Flagship pillars: Workspace & Project Captains, Simple & Advanced Mode + Mission Control, Telegram Connectors
+  assert.ok(html.includes('Workspace &amp; Project Captains'), 'Captains pillar heading missing');
+  assert.ok(html.includes('Zero-Token Conditional Wakeups'), 'Zero-token wakeups highlight missing');
+  assert.ok(html.includes('Mission Control'), 'Mission Control Board section missing');
+  assert.ok(html.includes('Simple Mode'), 'Simple Mode toggle missing');
+  assert.ok(html.includes('Advanced Mode'), 'Advanced Mode toggle missing');
+  assert.ok(html.includes('Telegram &amp; Messaging Connectors'), 'Telegram connectors pillar missing');
+  assert.ok(
+    html.includes('/helix/docs/captains-and-simple-mode/'),
+    'Canonical link to captains-and-simple-mode missing'
+  );
+  assert.ok(
+    html.includes('/helix/docs/mission-control-board/'),
+    'Canonical link to mission-control-board missing'
+  );
+  assert.ok(
+    html.includes('/helix/docs/messaging-connectors-telegram/'),
+    'Canonical link to messaging-connectors-telegram missing'
+  );
+  assert.ok(
+    html.includes('/helix/docs/resources-and-worktrees/'),
+    'Canonical link to resources-and-worktrees missing'
+  );
 
   // Key interactive features
   assert.ok(html.includes('Context preserved'), 'Live /model hot-swap preview missing');

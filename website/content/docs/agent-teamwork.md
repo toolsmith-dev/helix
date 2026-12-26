@@ -8,9 +8,10 @@
 
 ## Enabling Agent Teamwork
 
-You can start a Teamwork run in two ways:
+You can start a Teamwork run in three ways:
 1. Click the **Enable agent teamwork** (`Users`) toggle in the chat composer to activate the **Teamwork** pill.
 2. Type `/team [goal]` in the composer to enable Teamwork and open the role roster.
+3. Delegate complex multi-step work to a **Workspace or Project Captain**, which can spawn Teamwork-backed workstreams automatically and surface live progress (e.g., `Teamwork 2/4`) in the **Active Workstreams** drawer and [Mission Control Board](mission-control-board). See [Captains, Simple & Advanced Mode, and Unified Inbox](captains-and-simple-mode).
 
 ---
 
@@ -78,7 +79,7 @@ Helix exposes a built-in Teamwork MCP server to participating agents with tools 
 - `teamwork_report_task_result`: Mark a task `completed`, `needs_rework` (targeting a specific task with feedback), or `failed`.
 - `teamwork_retry_task`, `teamwork_skip_task`, `teamwork_cancel_run`, `teamwork_update_run_config`, and `teamwork_get_worker_messages`.
 
-When git worktrees are enabled for tasks, each worker operates in its own isolated worktree branch so parallel edits never collide, and you can merge completed worktrees from the **Board** or review diffs in the **Changes** panel.
+When git worktrees are enabled for tasks, each worker operates in its own isolated worktree branch so parallel edits never collide, and you can merge completed worktrees from the **Board** or review diffs in the **Changes** panel. Clean, merged worktrees can also be removed automatically in the background — see [Resource Management, Worktree Storage & Settings Search](resources-and-worktrees).
 
 ### Demo Video
 - **Multi-Model Agent Teamwork**: `media/demo-agent-teamwork.mp4` (Poster: `media/demo-agent-teamwork-poster.png`)

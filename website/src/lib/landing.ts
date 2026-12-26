@@ -2,9 +2,9 @@ import landingRaw from '../../content/landing.md?raw';
 
 export const REPO_URL = 'https://github.com/toolsmith-dev/helix';
 export const RELEASES_URL = 'https://github.com/toolsmith-dev/helix/releases/latest';
-export const SITE_TITLE = 'Helix: One Unified Workspace for Every Coding Agent';
+export const SITE_TITLE = 'Helix: Autonomous Captains & Unified Workspace for Coding Agents';
 export const SITE_DESCRIPTION =
-  'Connect Claude Code, Codex, Antigravity, Devin Cloud, Hermes, Gemini CLI, Jcode, and any ACP coding agent in one local-first workspace. Orchestrate multi-model Agent Teamwork and reconnect from anywhere.';
+  'Orchestrate Claude Code, Codex, Antigravity, Devin Cloud, Hermes, Gemini CLI, and any ACP agent through Workspace & Project Captains, Mission Control Kanban, Simple & Advanced Mode, and Telegram connectors.';
 
 export type WhyHelixIconKey = 'terminal' | 'cpu' | 'wifi-off';
 
@@ -54,10 +54,10 @@ export interface CapabilityRow {
 }
 
 export const HERO_DATA = {
-  eyebrow: 'Local-First Desktop & Headless ACP Harness',
+  eyebrow: 'Captains · Simple & Advanced Mode · Mission Control · Telegram',
   headline: 'One workspace for every AI coding agent.',
   subheadline:
-    'Connect Claude Code, Codex, Antigravity, Devin Cloud, Hermes, Gemini CLI, Jcode, and any ACP agent in one local-first workspace. Orchestrate multi-model Agent Teamwork and reconnect from any browser or phone.',
+    'Orchestrate Claude Code, Codex, Antigravity, Devin Cloud, Hermes, Gemini CLI, and any ACP agent through autonomous Workspace & Project Captains, a live Mission Control Kanban board, Simple or Advanced Mode, and Telegram.',
   primaryCta: { label: 'Get Started', slug: 'getting-started' },
   secondaryCta: { label: 'Watch Demos', href: '#demos' },
   tertiaryCta: { label: 'Star on GitHub', href: REPO_URL },
@@ -191,15 +191,27 @@ export const SOLUTION_PILLARS: PillarItem[] = [
 
 export const CAPABILITIES: CapabilityRow[] = [
   {
-    capability: 'Projects, Skills & Macros',
+    capability: 'Workspace & Project Captains',
     description:
-      'Per-project working_dir, custom instructions, $ ACP Agent Skills, global !macros, /link & /pr commands, and Quick Chats.',
+      'Single-thread autonomous orchestration with Workspace -> Project Captain delegation, zero-token conditional wakeups persisted in SQLite, inline Milestone Acknowledge, and cross-device Unified Inbox.',
     icon: 'folder-kanban',
   },
   {
-    capability: 'Git Worktrees, GitLab & AI PRs',
+    capability: 'Simple & Advanced Mode + Kanban',
     description:
-      'Global & per-project default git worktrees, Changes diff review, GitHub / Azure DevOps / GitLab (including self-hosted) PRs & Issues, plus AI commit and PR draft generation.',
+      'Distraction-free Simple Mode on desktop & mobile (clean 2-row nav), one-click switch to Advanced Mode with dedicated CAPTAINS sidebar, and live 4-column Mission Control (Queued -> In Progress -> Ready -> Done).',
+    icon: 'monitor',
+  },
+  {
+    capability: 'Telegram & Messaging Connectors',
+    description:
+      'Long-polling Telegram Bot API with zero public webhooks, /pair access control, 3 execution modes (Captain, Direct, Task Queue), 4 permission policies, and 20 native slash commands.',
+    icon: 'plug',
+  },
+  {
+    capability: 'Resource Guards & Worktree Cleanup',
+    description:
+      'Live CPU/RAM telemetry, local concurrency cap (1-12, default 3), RAM/CPU pressure queueing, automatic post-merge git worktree cleanup, low-disk alerts, and instant Settings Search.',
     icon: 'git-branch',
   },
   {
@@ -217,7 +229,7 @@ export const CAPABILITIES: CapabilityRow[] = [
   {
     capability: 'Interactive PTY Terminal & Rich Chat',
     description:
-      'Multi-tab xterm.js PTY terminal with shell switcher, 256 KB reconnect scrollback, and mobile touch keybar, alongside lazy-loaded Mermaid diagrams and KaTeX math.',
+      'Multi-tab xterm.js PTY terminal with shell switcher, 256 KB reconnect scrollback, and mobile touch keybar, alongside Mermaid diagrams, KaTeX math, and Markdown quote popovers.',
     icon: 'code-2',
   },
   {
@@ -230,18 +242,6 @@ export const CAPABILITIES: CapabilityRow[] = [
     capability: 'MCP Servers, OAuth 2.1 & Secrets',
     description:
       'Global, project, and session MCP servers (stdio / http) with OAuth 2.1 (PKCE S256, dynamic registration, local Helix OAuth proxy) plus encrypted Secrets vault.',
-    icon: 'plug',
-  },
-  {
-    capability: 'Remote Workers & Multi-OS Fleet',
-    description:
-      'Dispatch builds & tests to SSH tunnels, Remote Helix servers, or Docker/Podman containers with zero-config git bundle sync.',
-    icon: 'monitor',
-  },
-  {
-    capability: 'Cross-Session Memory',
-    description:
-      'Local SQLite (built-in) or Hindsight (shared across Remote Workers) with MCP, auto-recall, and Memory Explorer.',
     icon: 'database',
   },
   {
@@ -253,13 +253,13 @@ export const CAPABILITIES: CapabilityRow[] = [
   {
     capability: 'Local Voice & Glassmorphic Themes',
     description:
-      'Offline Parakeet v3 voice dictation, Tron Grid default theme, synced background image uploads (up to 20 MB), glassmorphic surface controls, and AI Theme Designer.',
+      'Offline Parakeet v3 voice dictation, Tron Grid default theme, synced background image uploads (up to 20 MB), Custom Theme JSON export, and AI Theme Designer.',
     icon: 'palette',
   },
   {
-    capability: 'Pop-Out Windows, Stats & Auto-Update',
+    capability: 'Remote Workers, Stats & Auto-Update',
     description:
-      'Pop-out detached chat windows, TPS/TTFT/context Usage Reports with provider quotas, DB storage auto-retention, and GitHub Releases auto-updater.',
+      'Dispatch builds & tests to SSH, Remote Helix, or Docker/Podman nodes, inspect TPS/TTFT Usage Reports with provider quotas, and stay current via GitHub Releases auto-updater.',
     icon: 'activity',
   },
 ];
@@ -349,6 +349,34 @@ export const QUICKSTART_DESKTOP_STEPS = [
 ];
 
 export const FAQS: FaqItem[] = [
+  {
+    question: 'How do Workspace Captains, Project Captains, and zero-token wakeups work?',
+    answer:
+      'A Workspace Captain spans all your registered repositories and delegates repo-scoped work downward to dedicated Project Captains via `captain_delegate_to_project`. Captains spawn parallel workstreams in isolated git worktrees, run multi-agent Teamwork, and post inline Milestone and Alert cards you can acknowledge directly in chat (synced via SQLite with the Unified Inbox). For waiting on CI or PRs, Helix-native conditional wakeups (`captain_schedule_wakeup`) run a local `checkCommand` on schedule at 0 LLM token cost and only wake the model when `wakeOn` matches `exit_0`, `exit_nonzero`, or `output_changed`, surviving restarts in SQLite.',
+    docSlug: 'captains-and-simple-mode',
+    docLabel: 'Captains & Simple Mode guide',
+  },
+  {
+    question: 'What is the difference between Simple Mode, Advanced Mode, and Mission Control?',
+    answer:
+      'Simple Mode gives you a distraction-free single-thread Captain workspace on desktop and mobile (with a clean 2-row mobile nav bar for Chat, Mission Control, Inbox, PRs, and Issues). Click the Simple | Advanced segmented pill in the TitleBar anytime to unlock Advanced Mode with the dedicated collapsible CAPTAINS sidebar, expandable workstreams, inline `+` scope picker, multi-project file browser, tiled panes, and PTY terminal. Mission Control provides a live 4-column Kanban board (Queued -> In Progress -> Ready -> Done) plus List view, 24h / 7d / All delivery filters, and git worktree branch badges.',
+    docSlug: 'mission-control-board',
+    docLabel: 'Mission Control Board guide',
+  },
+  {
+    question: 'How do I chat with Helix and my Captains from Telegram?',
+    answer:
+      'Configure a Telegram bot under Settings -> Connectors. Helix uses long-polling against the Telegram Bot API so no public webhook or port forwarding is required. Generate a pairing code, send `/pair <code>` from Telegram, and choose Captain mode (default, workspace or project-scoped), Direct Session, or Task Queue, alongside 4 permission policies (Interactive, Safe, Allow All, Deny All) and 20 native slash commands including `/status`, `/tasks`, `/mode`, `/model`, `/agent`, `/project`, and `/cancel`.',
+    docSlug: 'messaging-connectors-telegram',
+    docLabel: 'Telegram & Messaging Connectors guide',
+  },
+  {
+    question: 'How does Helix manage local CPU/RAM load and merged git worktree disk space?',
+    answer:
+      'Helix injects live local CPU and RAM telemetry into Captain workspace state, enforces a configurable local concurrency cap (`maxConcurrentLocalWorkstreams`, 1-12, default 3) and RAM/CPU pressure guards (default 85% RAM / 90% CPU) that queue excess local workstreams cleanly with manual Force Start, and automatically cleans up clean merged git worktrees (`autoCleanupMergedWorktrees`, default on) while preserving full session history. You can also monitor free disk space and run manual cleanup under Settings -> Worktrees.',
+    docSlug: 'resources-and-worktrees',
+    docLabel: 'Resource Management & Worktrees guide',
+  },
   {
     question: 'Which AI coding agents work with Helix?',
     answer:

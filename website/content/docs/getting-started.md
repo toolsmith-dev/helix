@@ -71,16 +71,17 @@ See [Remote Access, Headless Server & Mobile PWA](remote-headless-pwa) for servi
 
 ---
 
-## Your First Workspace: Projects vs. Quick Chats
+## Your First Workspace: Captains, Simple & Advanced Mode, Projects & Quick Chats
 
-Helix organizes sessions in two ways from the left sidebar:
+On first launch, Helix opens a skippable **3-step First-Run Wizard** to detect installed ACP agents, pick **Simple Mode** or **Advanced Mode**, and optionally add your first repository (reopenable anytime from **Settings → Chat → Captain Mode → First-run setup wizard**).
 
-1. **Projects**: Ideal for repositories and recurring work. Each project defines:
-   - **Working Directory (`working_dir`)**: Passed as `cwd` to ACP `session/new` and `StdioTransport::spawn` (falling back to the agent's `working_dir` or app directory if unset).
-   - **Instructions**: Project-wide system instructions injected into sessions.
-   - **Skills**: Reusable prompt/instruction snippets scoped to the project.
-   - **Default Agent & Config Options**: Default ACP agent connection, model, and permission policy.
-2. **Quick Chats**: Standalone sessions not tied to a project, great for one-off questions or quick experiments. Configure their default approval policy under **Settings → Chat → Quick Chats → Quick chat tool permissions**.
+- **Workspace & Project Captains + Simple / Advanced Mode**: Start in **Simple Mode** for a calm single-thread Captain workspace (with quick navigation to **Chat | Mission Control | Inbox | PRs | Issues**), or switch to **Advanced Mode** anytime via the **Simple | Advanced** toggle in the title bar for the dedicated collapsible **CAPTAINS** sidebar, multi-project tree, and tiled layouts. See [Captains, Simple & Advanced Mode, and Unified Inbox](captains-and-simple-mode) and [Mission Control Board](mission-control-board).
+- **Projects**: Ideal for repositories and recurring work. Each project defines:
+  - **Working Directory (`working_dir`)**: Passed as `cwd` to ACP `session/new` and `StdioTransport::spawn` (falling back to the agent's `working_dir` or app directory if unset).
+  - **Instructions**: Project-wide system instructions injected into sessions.
+  - **Skills**: Reusable prompt/instruction snippets scoped to the project.
+  - **Default Agent & Config Options**: Default ACP agent connection, model, and permission policy.
+- **Quick Chats**: Standalone sessions not tied to a project, great for one-off questions or quick experiments. Configure their default approval policy under **Settings → Chat → Quick Chats → Quick chat tool permissions**.
 
 ### Sidebar Navigation, Search, Tags & History Import
 - Toggle between **Grouped** and **Recent** views.
@@ -116,13 +117,14 @@ Type `/` in the composer to open the slash command picker:
 | `/team [goal]` | Enable **Agent Teamwork** (Auto Team or custom roster) |
 | `/link` / `/pr` | Link GitHub, Azure DevOps, or GitLab issues and pull/merge requests to the session |
 | `/rename [title]` | Rename the current session |
-| `/new` | Start a new session |
+| `/new` / `/clear` | Start a new session (`/clear` is aliased to `/new`) |
 | `/copy` | Copy the last assistant reply |
 
 Agent-advertised ACP commands also appear automatically in the `/` menu.
 
 ### Quotes, Session Forking, Side Questions, Tiled Layouts & Pop-Out Windows
-- **Quote to Composer (`Ctrl+L`)**: Highlight any text in a reply to quote it into your next prompt.
+- **Quote to Composer (`Ctrl+L`)**: Highlight any text in a reply to quote it into your next prompt (quoted text popovers, quote pill badges, and interactive question cards all render full Markdown).
+- **Prompt History (`ArrowUp` / `ArrowDown`)**: Cycle through previously sent composer prompts directly from the input box.
 - **Fork from here (Session Forking)**: Click **Fork from here** on any assistant turn to branch the conversation into a new session without altering the original thread (inheriting conversation tags). Helix uses native ACP `session/fork` when advertised by the agent and automatically falls back to a local history copy otherwise.
 - **Side Question (`Ctrl+E` or `/btw`)**: Ask a quick follow-up in a separate session without interrupting the main thread.
 - **Tiled Layouts & Pop-Out Windows**: Switch between **Single**, **Split** (2 panes), and **Grid** (up to 4 panes) with draggable splitters, or pop any chat session out into its own native window and dock it back anytime.
@@ -142,17 +144,20 @@ Agent-advertised ACP commands also appear automatically in the `/` menu.
 
 ## Keyboard Shortcuts, Themes & Desktop Features
 
-Open **Settings** (`Ctrl+,`) to customize:
-- **Appearance & Themes**: Switch between built-in themes (**Tron Grid** default, and more), build **Custom User Themes** in the Custom Theme Editor, or describe a look in the **AI Theme Designer** (with live preview without auto-saving).
+Open **Settings** (`Ctrl+,`) — with alphabetically sorted categories and instant **Settings Search** — to customize:
+- **Appearance & Themes**: Switch between built-in themes (**Tron Grid** default, and more), build **Custom User Themes** (with JSON export) in the Custom Theme Editor, or describe a look in the **AI Theme Designer** (with live preview without auto-saving).
   - **Background Images**: Upload a custom wallpaper (`PNG`, `JPEG`, `WebP`, `GIF`, or `BMP`, up to **20 MB**) stored as a backend attachment asset so it syncs across desktop, web, and mobile. Toggle it on/off, **Replace**, or **Remove**, and adjust **Image opacity** (5% to 100%), **Image blur** (0 to 24px), **Fit** (`Cover`, `Contain`, `Stretch`), and **Position** (`Center`, `Top`, `Bottom`, `Left`, `Right`).
   - **Glassmorphism**: Toggle frosted translucent panels over wallpapers or workspaces and tune **Panel opacity** (10% to 100%), **Modal & popover opacity** (30% to 100%), **Backdrop blur** (0 to 32px), **Border opacity** (5% to 100%), and **Ambient workspace glow** (0% to 100%).
 - **Chat**: Configure **Preferred shell**, **Use Git worktree by default for new chats**, **Quick chat tool permissions**, and **Start with Windows** (on Windows desktop).
+- **Resource Management & Worktrees**: Configure local workstream concurrency caps, CPU/RAM pressure guards, automatic post-merge git worktree cleanup, and low disk space warnings. See [Resource Management, Worktree Storage & Settings Search](resources-and-worktrees).
+- **Telegram & Messaging Connectors**: Chat with Helix and your Captains directly from Telegram under **Settings → Connectors**. See [Telegram & Messaging Connectors](messaging-connectors-telegram).
 - **Storage**: Manage SQLite database size with preventive caps and **Auto-Retention** policies under **Settings → Storage**.
 - **Desktop Tray & Updates**: Closing the desktop window minimizes to the system tray (double-click or right-click **Open Helix** / **Quit**). Check for updates under **Settings → About**.
 
 | Shortcut | Action |
 |---|---|
-| `Ctrl+K` | Open command palette / search |
+| `Ctrl+K` | Open command palette / search (including **New Project**) |
+| `Ctrl+Shift+M` / `Ctrl+Shift+I` | Open **Mission Control** / **Unified Inbox** (customizable in **Settings → Shortcuts**) |
 | `Ctrl+,` | Open Settings |
 | `Ctrl+L` | Quote highlighted text into composer |
 | `Ctrl+E` | Open Side Question (`/btw`) |

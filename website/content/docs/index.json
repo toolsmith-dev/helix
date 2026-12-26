@@ -6,7 +6,7 @@
     {
       "slug": "getting-started",
       "title": "Getting Started & Installation",
-      "description": "Install Helix, use Projects, Quick Chats, slash commands, interactive PTY Terminal, Mermaid & KaTeX markdown, session forking, FTS5 search, tags, history importers, and glassmorphic themes.",
+      "description": "Install Helix, complete the 3-step First-Run Wizard, switch between Simple & Advanced Mode, use Projects, Quick Chats, slash commands, interactive PTY Terminal, Mermaid & KaTeX markdown, session forking, FTS5 search, tags, history importers, and glassmorphic themes.",
       "category": "Core",
       "order": 1,
       "readingTime": "8 min read",
@@ -17,24 +17,31 @@
       ]
     },
     {
-      "slug": "acp-agents",
-      "title": "Configuring ACP Agents & Transports",
-      "description": "Connect Antigravity, Claude Code, Codex, Devin Cloud, Hermes, Jcode, OpenCode, OMP, Gemini CLI, and custom ACP agents over stdio, HTTP, WebSocket, Hermes Gateway, or Devin Cloud.",
-      "category": "Agents",
+      "slug": "captains-and-simple-mode",
+      "title": "Captains, Simple & Advanced Mode, and Unified Inbox",
+      "description": "Orchestrate autonomous parallel workstreams from one thread with Workspace & Project Captains, zero-token conditional wakeups, inline Milestone Acknowledge, Simple & Advanced Mode switching, and cross-device Unified Inbox.",
+      "category": "Orchestration",
       "order": 2,
-      "readingTime": "5 min read",
-      "file": "website/content/docs/acp-agents.md",
-      "media": [
-        "media/shot-acp-agents-settings.png",
-        "media/demo-unified-harness.mp4"
-      ]
+      "readingTime": "7 min read",
+      "file": "website/content/docs/captains-and-simple-mode.md",
+      "media": []
+    },
+    {
+      "slug": "mission-control-board",
+      "title": "Mission Control Board",
+      "description": "Track every Captain workstream, Teamwork run, and queued task across Board and List views with Queued, In Progress, Ready, and Done columns, PR links, worktree branch badges, and delivery history filters.",
+      "category": "Orchestration",
+      "order": 3,
+      "readingTime": "4 min read",
+      "file": "website/content/docs/mission-control-board.md",
+      "media": []
     },
     {
       "slug": "agent-teamwork",
       "title": "Agent Teamwork Setup & Workflows",
       "description": "Orchestrate multi-model Auto Team or custom Planner, Implementer, Tester, and Reviewer roles with a visual Execution Graph (DAG), remote workers, git worktrees, and crash-resilient Resume.",
       "category": "Orchestration",
-      "order": 3,
+      "order": 4,
       "readingTime": "6 min read",
       "file": "website/content/docs/agent-teamwork.md",
       "media": [
@@ -44,11 +51,34 @@
       ]
     },
     {
+      "slug": "acp-agents",
+      "title": "Configuring ACP Agents & Transports",
+      "description": "Connect Antigravity, Claude Code, Codex, Devin Cloud, Hermes, Jcode, OpenCode, OMP, Gemini CLI, and custom ACP agents over stdio, HTTP, WebSocket, Hermes Gateway, or Devin Cloud.",
+      "category": "Agents",
+      "order": 5,
+      "readingTime": "5 min read",
+      "file": "website/content/docs/acp-agents.md",
+      "media": [
+        "media/shot-acp-agents-settings.png",
+        "media/demo-unified-harness.mp4"
+      ]
+    },
+    {
+      "slug": "messaging-connectors-telegram",
+      "title": "Telegram & Messaging Connectors",
+      "description": "Chat with Helix and your Workspace or Project Captains from Telegram using long-polling Bot API, one-time pairing codes, interactive tool approvals, and 20 registered slash commands.",
+      "category": "Remote & Mobile",
+      "order": 6,
+      "readingTime": "6 min read",
+      "file": "website/content/docs/messaging-connectors-telegram.md",
+      "media": []
+    },
+    {
       "slug": "remote-headless-pwa",
       "title": "Remote Access, Headless Server & Mobile PWA",
       "description": "Run embedded Remote Access or standalone helix-server, pair devices with QR codes, hydrate live chats and PTY terminals on reconnect, run background automations, and install the Mobile PWA.",
       "category": "Remote & Mobile",
-      "order": 4,
+      "order": 7,
       "readingTime": "6 min read",
       "file": "website/content/docs/remote-headless-pwa.md",
       "media": [
@@ -62,7 +92,7 @@
       "title": "Remote Workers & Multi-Machine Execution",
       "description": "Configure SSH, Remote Helix, and Docker/Podman worker nodes, zero-config git bundle sync, and invoke remote workers via Main Chat, Delegate, or Agent Teamwork.",
       "category": "Remote & Mobile",
-      "order": 5,
+      "order": 8,
       "readingTime": "6 min read",
       "file": "website/content/docs/remote-workers.md",
       "media": [
@@ -74,7 +104,7 @@
       "title": "Workspace, Memory, MCP Servers, Browser & Permissions",
       "description": "Configure default git worktrees, GitHub/ADO/GitLab source control with AI commit & PR drafts, Local SQLite or Hindsight memory, MCP OAuth 2.1 proxy, CDP Browser, permissions, and Secrets.",
       "category": "Configuration",
-      "order": 6,
+      "order": 9,
       "readingTime": "9 min read",
       "file": "website/content/docs/workspace-memory-mcp-browser.md",
       "media": [
@@ -84,11 +114,21 @@
       ]
     },
     {
+      "slug": "resources-and-worktrees",
+      "title": "Resource Management, Worktree Storage & Settings Search",
+      "description": "Configure live CPU/RAM pressure guards, local workstream concurrency caps, automatic post-merge git worktree cleanup, low disk space warnings, and instant alphabetical Settings search.",
+      "category": "Configuration",
+      "order": 10,
+      "readingTime": "5 min read",
+      "file": "website/content/docs/resources-and-worktrees.md",
+      "media": []
+    },
+    {
       "slug": "automations-and-task-queue",
       "title": "Scheduled Automations & Unattended Task Queue",
       "description": "Set up cron schedules with IANA timezones, template variables, and Teamwork presets, plus run unattended worktree-isolated backlog tasks from manual entries or GitHub, Azure DevOps, and GitLab issues.",
       "category": "Automation",
-      "order": 7,
+      "order": 11,
       "readingTime": "6 min read",
       "file": "website/content/docs/automations-and-task-queue.md",
       "media": []
@@ -98,7 +138,7 @@
       "title": "Headless CLI (helix-cli) & Provider Quotas",
       "description": "Run ACP agents non-interactively in scripts and CI/CD with helix-cli, structured JSON schemas, and exit codes, and monitor rate limits across Claude, Codex, Gemini, and Antigravity.",
       "category": "CLI & Operations",
-      "order": 8,
+      "order": 12,
       "readingTime": "6 min read",
       "file": "website/content/docs/helix-cli-and-quotas.md",
       "media": []

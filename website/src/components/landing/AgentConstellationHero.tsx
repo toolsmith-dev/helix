@@ -325,13 +325,15 @@ export function AgentConstellationHero({
 
         <div className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col justify-between px-4 pt-6 pb-8 sm:px-6 sm:pt-8 lg:px-8 lg:pt-5 lg:pb-4">
           {/* Top Compact Hero Header */}
-          <div className="relative z-30 mx-auto max-w-3xl text-center">
-            <div className="mb-3 inline-flex max-w-full items-center gap-2 rounded-full border border-cyan-400/25 bg-cyan-500/[0.07] px-3 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-cyan-200 shadow-[0_0_24px_rgba(0,217,255,0.12)] sm:px-3.5 sm:text-[11px] sm:tracking-[0.14em]">
+          <div className="relative z-30 mx-auto w-full min-w-0 max-w-3xl text-center">
+            <div className="mb-3 inline-flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-2xl border border-cyan-400/25 bg-cyan-500/[0.07] px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.1em] text-cyan-200 shadow-[0_0_24px_rgba(0,217,255,0.12)] sm:flex-nowrap sm:rounded-full sm:px-3.5 sm:py-1 sm:text-[11px] sm:tracking-[0.14em]">
               <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-cyan-400 opacity-75" />
                 <span className="relative inline-flex h-2 w-2 rounded-full bg-cyan-300" />
               </span>
-              <span className="truncate">ACP · 14 Built-in Presets · 5 Transports</span>
+              <span className="leading-snug">
+                Captains · Simple &amp; Advanced Mode · Mission Control · Telegram
+              </span>
             </div>
 
             <h1 className="font-display text-[2.15rem] font-extrabold leading-[1.06] tracking-[-0.04em] text-white sm:text-5xl lg:text-[3.55rem]">
@@ -342,9 +344,9 @@ export function AgentConstellationHero({
             </h1>
 
             <p className="mx-auto mt-2.5 max-w-2xl text-sm leading-relaxed text-zinc-400 sm:text-[15px]">
-              Connect Claude Code, Codex, Antigravity, Gemini CLI, Devin Cloud, Hermes, OpenCode,
-              and any custom ACP agent in one local-first workspace. Mix models in Agent Teamwork
-              and reconnect from any phone or browser.
+              Orchestrate Claude Code, Codex, Antigravity, Gemini CLI, Devin Cloud, Hermes, and any
+              ACP agent through autonomous Workspace &amp; Project Captains, a live Mission Control
+              board, Simple or Advanced Mode, and Telegram.
             </p>
 
             {/* Action Row */}

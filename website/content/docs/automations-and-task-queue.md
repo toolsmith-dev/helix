@@ -60,7 +60,7 @@ You can also assign an optional **Remote Worker Target** node so scheduled jobs 
 
 ## Unattended Task Queue
 
-Each project includes a **Task Queue** tab (**Project → Task Queue**) designed for queuing coding tasks, bug fixes, and issue implementations that Helix executes autonomously in isolated git worktrees.
+Each project includes a **Task Queue** tab (**Project → Task Queue**) designed for queuing coding tasks, bug fixes, and issue implementations that Helix executes autonomously in isolated git worktrees. You can also view cross-project queued tasks alongside live Captain workstreams on the [Mission Control Board](mission-control-board).
 
 ### 4-Column Workflow Board
 

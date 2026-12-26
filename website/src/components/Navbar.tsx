@@ -93,16 +93,28 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
         {/* Desktop nav */}
         <nav className="hidden md:flex items-center gap-1" aria-label="Primary navigation">
           <a
+            href={`${withBase('')}#captains`}
+            className="rounded-lg px-3 py-1.5 text-sm font-medium text-zinc-400 transition-colors duration-150 hover:bg-white/[0.04] hover:text-zinc-100"
+          >
+            Captains
+          </a>
+          <a
+            href={`${withBase('')}#modes-and-board`}
+            className="rounded-lg px-3 py-1.5 text-sm font-medium text-zinc-400 transition-colors duration-150 hover:bg-white/[0.04] hover:text-zinc-100"
+          >
+            Board
+          </a>
+          <a
+            href={`${withBase('')}#connectors`}
+            className="rounded-lg px-3 py-1.5 text-sm font-medium text-zinc-400 transition-colors duration-150 hover:bg-white/[0.04] hover:text-zinc-100"
+          >
+            Telegram
+          </a>
+          <a
             href={`${withBase('')}#demos`}
             className="rounded-lg px-3 py-1.5 text-sm font-medium text-zinc-400 transition-colors duration-150 hover:bg-white/[0.04] hover:text-zinc-100"
           >
             Demos
-          </a>
-          <a
-            href={`${withBase('')}#capabilities`}
-            className="rounded-lg px-3 py-1.5 text-sm font-medium text-zinc-400 transition-colors duration-150 hover:bg-white/[0.04] hover:text-zinc-100"
-          >
-            Capabilities
           </a>
           <a
             href={withBase('docs/getting-started/')}
@@ -167,6 +179,27 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
           aria-label="Mobile navigation"
           className="md:hidden border-t border-white/[0.07] bg-surface-950/95 backdrop-blur-xl px-4 py-4 space-y-1.5"
         >
+          <a
+            href={`${withBase('')}#captains`}
+            onClick={() => setMobileOpen(false)}
+            className="block rounded-lg px-3 py-2 text-sm font-medium text-zinc-300 transition-colors hover:bg-white/[0.05] hover:text-white"
+          >
+            Captains
+          </a>
+          <a
+            href={`${withBase('')}#modes-and-board`}
+            onClick={() => setMobileOpen(false)}
+            className="block rounded-lg px-3 py-2 text-sm font-medium text-zinc-300 transition-colors hover:bg-white/[0.05] hover:text-white"
+          >
+            Modes &amp; Mission Control
+          </a>
+          <a
+            href={`${withBase('')}#connectors`}
+            onClick={() => setMobileOpen(false)}
+            className="block rounded-lg px-3 py-2 text-sm font-medium text-zinc-300 transition-colors hover:bg-white/[0.05] hover:text-white"
+          >
+            Telegram Connectors
+          </a>
           <a
             href={`${withBase('')}#demos`}
             onClick={() => setMobileOpen(false)}

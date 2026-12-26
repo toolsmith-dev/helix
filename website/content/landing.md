@@ -10,12 +10,32 @@
 
 ## Hero Section
 
-- **Eyebrow**: Local-First Desktop & Headless ACP Harness
+- **Eyebrow**: Captains · Simple & Advanced Mode · Mission Control · Telegram
 - **Headline**: One workspace for every AI coding agent.
-- **Subheadline**: Connect Claude Code, Codex, Antigravity, Devin Cloud, Hermes, Gemini CLI, Jcode, and any ACP agent in one local-first workspace. Orchestrate multi-model Agent Teamwork and reconnect from any browser or phone.
+- **Subheadline**: Orchestrate Claude Code, Codex, Antigravity, Devin Cloud, Hermes, Gemini CLI, and any ACP agent through autonomous Workspace & Project Captains, a live Mission Control Kanban board, Simple or Advanced Mode, and Telegram.
 - **Primary CTA**: Get Started (`docs/getting-started`)
 - **Secondary CTA**: Watch Demos (`#demos`)
 - **Tertiary Link**: Star on GitHub (`https://github.com/toolsmith-dev/helix`)
+
+---
+
+## Flagship Pillars
+
+### 01 / Workspace & Project Captains (`docs/captains-and-simple-mode`)
+- **Single-Thread Autonomy**: Talk in one clean Captain chat; Captain spawns parallel workstreams in isolated git worktrees, runs multi-agent Teamwork, opens PRs, and only pings you for milestones or decisions.
+- **Workspace -> Project Chain of Command**: Workspace Captains span all repos and delegate repo-scoped work downward via `captain_delegate_to_project` to dedicated Project Captains.
+- **Helix-Native Zero-Token Conditional Wakeups**: Local pre-checks (`checkCommand` + `wakeOn`: `exit_0`, `exit_nonzero`, `output_changed`) poll CI and PRs at 0 LLM token cost and persist in SQLite across restarts.
+- **Inline Milestone Acknowledge & Unified Inbox**: Acknowledge Milestone and Alert cards directly inside Captain chat, synced via SQLite with the cross-device Unified Inbox with full Markdown rendering.
+
+### 02 / Simple & Advanced Mode + Mission Control Board (`docs/mission-control-board`)
+- **Simple Mode**: Distraction-free single-thread Captain workspace on desktop and mobile with a clean 2-row mobile nav bar (Chat, Mission Control, Inbox, PRs, Issues) and compact Captain thread switcher.
+- **Advanced Mode**: One-click `Simple | Advanced` segmented pill toggle in the TitleBar unlocking the dedicated collapsible `CAPTAINS` sidebar with expandable workstreams, inline `+` scope picker, multi-project file browser, and PTY terminal/git tools.
+- **Mission Control Kanban Board**: Live 4-column board (`Queued -> In Progress -> Ready -> Done`) plus List view, 24h / 7d / All delivery history filters, Project filter, git worktree branch badges, and clickable PR links.
+
+### 03 / Telegram & Messaging Connectors (`docs/messaging-connectors-telegram`)
+- **Chat with Captains Anywhere**: Connect a Telegram bot under **Settings -> Connectors** using long-polling (no public webhook required) and pair via `/pair <code>`.
+- **3 Execution Modes & 4 Permission Policies**: Route to Captain (default), Direct Session, or Task Queue, with Interactive (first response in Telegram or UI wins), Safe, Allow All, or Deny All policies.
+- **20 Registered Slash Commands**: Control sessions live with `/status`, `/tasks`, `/mode`, `/model`, `/agent`, `/project`, `/cancel`, `/pair`, and more.
 
 ### Hero Media
 - **Video**: `media/helix-promo.mp4`

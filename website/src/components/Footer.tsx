@@ -36,8 +36,9 @@ export function Footer({ onNavigate }: FooterProps) {
               </span>
             </div>
             <p className="max-w-md text-sm leading-relaxed text-zinc-400">
-              Local-first desktop and headless server workspace for orchestrating coding agents,
-              multi-model Agent Teamwork, and disconnect-resilient Mobile PWA sessions.
+              Local-first desktop and headless server workspace for Workspace &amp; Project
+              Captains, Mission Control Kanban, Simple &amp; Advanced Mode, multi-model Agent
+              Teamwork, and Telegram connectors.
             </p>
             <div className="pt-1">
               <a
@@ -76,6 +77,30 @@ export function Footer({ onNavigate }: FooterProps) {
               Resources
             </h3>
             <ul className="space-y-2.5">
+              <li>
+                <a
+                  href={`${withBase('')}#captains`}
+                  className="text-sm text-zinc-400 transition-colors duration-150 hover:text-zinc-100"
+                >
+                  Workspace &amp; Project Captains
+                </a>
+              </li>
+              <li>
+                <a
+                  href={`${withBase('')}#modes-and-board`}
+                  className="text-sm text-zinc-400 transition-colors duration-150 hover:text-zinc-100"
+                >
+                  Modes &amp; Mission Control
+                </a>
+              </li>
+              <li>
+                <a
+                  href={`${withBase('')}#connectors`}
+                  className="text-sm text-zinc-400 transition-colors duration-150 hover:text-zinc-100"
+                >
+                  Telegram Connectors
+                </a>
+              </li>
               <li>
                 <a
                   href={`${withBase('')}#demos`}

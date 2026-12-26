@@ -38,13 +38,13 @@ function escapeHtml(str) {
 for (const { routePath, outFile } of routes) {
   const { html, head, title, description } = render(routePath);
   let pageHtml = template
-    .replace(/<title>[\s\S]*?<\/title>/, `<title>${escapeHtml(title)}</title>`)
+    .replace(/<title>[\s\S]*?<\/title>/, () => `<title>${escapeHtml(title)}</title>`)
     .replace(
       /<meta\s+name="description"\s+content="[^"]*"\s*\/>/,
-      `<meta name="description" content="${escapeHtml(description)}" />`
+      () => `<meta name="description" content="${escapeHtml(description)}" />`
     )
-    .replace('<!--app-head-->', head)
-    .replace('<!--app-html-->', html);
+    .replace('<!--app-head-->', () => head)
+    .replace('<!--app-html-->', () => html);
 
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
   fs.writeFileSync(outFile, pageHtml, 'utf-8');
@@ -54,8 +54,8 @@ for (const { routePath, outFile } of routes) {
 // Create 404.html for GitHub Pages fallback
 const fallbackRender = render('/');
 const fallbackHtml = template
-  .replace('<!--app-head-->', fallbackRender.head)
-  .replace('<!--app-html-->', fallbackRender.html);
+  .replace('<!--app-head-->', () => fallbackRender.head)
+  .replace('<!--app-html-->', () => fallbackRender.html);
 fs.writeFileSync(path.join(distDir, '404.html'), fallbackHtml, 'utf-8');
 
 // Disable Jekyll processing on GitHub Pages
