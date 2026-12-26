@@ -35,6 +35,7 @@ pub struct PendingPermission {
 pub const DEFAULT_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2 * 60);
 pub const NO_RESUME_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 pub const DEFAULT_SESSION_LOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+pub const DEFAULT_CANCEL_GRACE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 pub const IDLE_REAPER_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 pub const MAX_SESSION_CONSOLE_ENTRIES: usize = 500;
 pub const MAX_SESSION_ACP_LOGS: usize = 200;
@@ -163,6 +164,8 @@ pub struct AcpSessionManager {
     pub idle_timeout: std::time::Duration,
     pub no_resume_idle_timeout: std::time::Duration,
     pub session_load_timeout: std::time::Duration,
+    pub cancel_grace_timeout: std::time::Duration,
+    pub force_cancelled_turns: Arc<StdMutex<HashSet<String>>>,
     pub session_allow_all: Arc<TokioMutex<HashSet<String>>>,
     pub session_allowed_tools: Arc<TokioMutex<HashMap<String, HashSet<String>>>>,
     pub active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
@@ -233,6 +236,8 @@ impl Default for AcpSessionManager {
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             no_resume_idle_timeout: NO_RESUME_IDLE_TIMEOUT,
             session_load_timeout: DEFAULT_SESSION_LOAD_TIMEOUT,
+            cancel_grace_timeout: DEFAULT_CANCEL_GRACE_TIMEOUT,
+            force_cancelled_turns: Arc::new(StdMutex::new(HashSet::new())),
             session_allow_all: Arc::new(TokioMutex::new(HashSet::new())),
             session_allowed_tools: Arc::new(TokioMutex::new(HashMap::new())),
             active_turns: Arc::new(StdMutex::new(HashMap::new())),
@@ -314,6 +319,11 @@ impl AcpSessionManager {
 
     pub fn with_session_load_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.session_load_timeout = timeout;
+        self
+    }
+
+    pub fn with_cancel_grace_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.cancel_grace_timeout = timeout;
         self
     }
 
@@ -6842,6 +6852,12 @@ fn spawn_pending_message_drain_loop(
                         None,
                     );
                 }
+                acp_manager.captain_manager.flush_deferred_wakeups_if_any(
+                    db.clone(),
+                    Arc::downgrade(&acp_manager),
+                    sink.clone(),
+                    &session_id,
+                );
             }
             current = next_msg;
         }
@@ -6863,8 +6879,21 @@ fn handle_post_turn_pending_queue(
 
     if let Some(msg) = next_msg {
         spawn_pending_message_drain_loop(sink, db, acp_manager, session_id, msg);
-    } else if changed {
-        emit_pending_messages_updated(sink.as_ref(), &session_id, next_state, false, None);
+    } else {
+        if changed {
+            emit_pending_messages_updated(sink.as_ref(), &session_id, next_state, false, None);
+        }
+        if !acp_manager
+            .pending_messages
+            .has_pending_unpaused_or_priority(&session_id)
+        {
+            acp_manager.captain_manager.flush_deferred_wakeups_if_any(
+                db,
+                Arc::downgrade(&acp_manager),
+                sink,
+                &session_id,
+            );
+        }
     }
 }
 
@@ -7010,7 +7039,9 @@ pub async fn send_pending_message_now(
     if let Err(err) =
         cancel_prompt_for_session(sink.clone(), Some(db), acp_manager, session_id.clone()).await
     {
-        let (_cleared, cleared_state) = acp_manager.pending_messages.set_priority(&session_id, None);
+        let (_cleared, cleared_state) = acp_manager
+            .pending_messages
+            .clear_priority_if_matches(&session_id, &message_id);
         emit_pending_messages_updated(sink.as_ref(), &session_id, cleared_state, false, None);
         return Err(err);
     }
@@ -7039,7 +7070,153 @@ pub async fn send_pending_message_now(
         }
     }
 
+    if acp_manager
+        .pending_messages
+        .has_priority_id(&session_id, &message_id)
+    {
+        spawn_send_now_cancel_watchdog(
+            sink,
+            db.clone(),
+            Arc::clone(acp_manager),
+            session_id.clone(),
+            message_id,
+        );
+    }
+
     Ok(acp_manager.pending_messages.get(&session_id))
+}
+
+fn spawn_send_now_cancel_watchdog(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    session_id: String,
+    message_id: String,
+) {
+    tokio::spawn(async move {
+        let grace = acp_manager.cancel_grace_timeout;
+        let poll_interval = (grace / 4)
+            .clamp(
+                std::time::Duration::from_millis(10),
+                std::time::Duration::from_millis(50),
+            );
+
+        let try_claim_and_dispatch = |acp: &Arc<AcpSessionManager>| -> bool {
+            let (claimed, next_state) = acp
+                .pending_messages
+                .try_claim_dispatch_by_id(&session_id, &message_id);
+            if let Some(msg) = claimed {
+                emit_pending_messages_updated(
+                    sink.as_ref(),
+                    &session_id,
+                    next_state,
+                    false,
+                    None,
+                );
+                spawn_pending_message_drain_loop(
+                    sink.clone(),
+                    db.clone(),
+                    Arc::clone(acp),
+                    session_id.clone(),
+                    msg,
+                );
+                true
+            } else {
+                false
+            }
+        };
+
+        // Phase 1: wait up to `grace` for graceful `session/cancel` unwinding.
+        let grace_deadline = tokio::time::Instant::now() + grace;
+        loop {
+            if !acp_manager
+                .pending_messages
+                .has_priority_id(&session_id, &message_id)
+            {
+                return;
+            }
+            if !is_session_busy(&acp_manager, &session_id).await {
+                let _ = try_claim_and_dispatch(&acp_manager);
+                return;
+            }
+            if tokio::time::Instant::now() >= grace_deadline {
+                break;
+            }
+            tokio::time::sleep(poll_interval).await;
+        }
+
+        // Phase 2: turn is still stuck after `grace`; force-close the cached ACP transport.
+        if !acp_manager
+            .pending_messages
+            .has_priority_id(&session_id, &message_id)
+        {
+            return;
+        }
+        if !is_session_busy(&acp_manager, &session_id).await {
+            let _ = try_claim_and_dispatch(&acp_manager);
+            return;
+        }
+
+        if let Ok(mut set) = acp_manager.force_cancelled_turns.lock() {
+            set.insert(session_id.clone());
+        }
+        emit_console(
+            sink.as_ref(),
+            Some(&acp_manager.session_console_logs),
+            &session_id,
+            "info",
+            None,
+            "Force-cancelling unresponsive turn to deliver queued message",
+        );
+        let _ = acp_manager
+            .clear_pending_permissions_for_sessions(std::slice::from_ref(&session_id))
+            .await;
+        let stale = {
+            let mut map = acp_manager.sessions.lock().await;
+            map.remove(&session_id)
+        };
+        if let Some(entry) = stale {
+            let _ = entry.client.close().await;
+        }
+
+        // Phase 3: bounded wait for the force-cancelled turn to unwind and dispatch `message_id`.
+        let recovery_deadline = tokio::time::Instant::now() + grace;
+        loop {
+            if !acp_manager
+                .pending_messages
+                .has_priority_id(&session_id, &message_id)
+            {
+                return;
+            }
+            if !is_session_busy(&acp_manager, &session_id).await {
+                let _ = try_claim_and_dispatch(&acp_manager);
+                return;
+            }
+            if tokio::time::Instant::now() >= recovery_deadline {
+                break;
+            }
+            tokio::time::sleep(poll_interval).await;
+        }
+
+        // Phase 4: safety net so `priority_id` can never remain permanently wedged.
+        if let Ok(mut set) = acp_manager.force_cancelled_turns.lock() {
+            set.remove(&session_id);
+        }
+        let (cleared, cleared_state) = acp_manager
+            .pending_messages
+            .clear_priority_if_matches(&session_id, &message_id);
+        if cleared {
+            emit_console(
+                sink.as_ref(),
+                Some(&acp_manager.session_console_logs),
+                &session_id,
+                "stderr",
+                None,
+                "Timed out waiting for active turn to stop; cleared queued message priority",
+            );
+            emit_pending_messages_updated(sink.as_ref(), &session_id, cleared_state, false, None);
+        }
+    });
 }
 
 pub async fn send_prompt(
@@ -7088,18 +7265,27 @@ pub async fn send_captain_turn(
     attachments: Option<Vec<PromptAttachment>>,
     turn_kind: crate::captain::CaptainTurnKind,
 ) -> Result<(), String> {
-    send_prompt_with_captain_policy(
-        sink,
+    let outcome = send_prompt_with_captain_policy(
+        sink.clone(),
         db,
         acp_manager,
-        session_id,
+        session_id.clone(),
         content,
         attachments,
         true,
         turn_kind,
     )
-    .await
-    .map(|_| ())
+    .await;
+
+    handle_post_turn_pending_queue(
+        sink,
+        db.clone(),
+        Arc::clone(acp_manager),
+        session_id,
+        &outcome,
+    );
+
+    outcome.map(|_| ())
 }
 
 async fn finalize_captain_status(
@@ -7150,12 +7336,17 @@ async fn finalize_captain_status(
         )
         .await;
     }
-    acp_manager.captain_manager.flush_deferred_wakeups_if_any(
-        db.clone(),
-        Arc::downgrade(acp_manager),
-        sink.cloned(),
-        session_id,
-    );
+    if !acp_manager
+        .pending_messages
+        .has_pending_unpaused_or_priority(session_id)
+    {
+        acp_manager.captain_manager.flush_deferred_wakeups_if_any(
+            db.clone(),
+            Arc::downgrade(acp_manager),
+            sink.cloned(),
+            session_id,
+        );
+    }
 }
 
 async fn send_prompt_with_captain_policy(
@@ -7292,18 +7483,27 @@ pub async fn send_local_prompt(
     content: String,
     attachments: Option<Vec<PromptAttachment>>,
 ) -> Result<(), String> {
-    send_prompt_with_captain_policy(
-        sink,
+    let outcome = send_prompt_with_captain_policy(
+        sink.clone(),
         db,
         acp_manager,
-        session_id,
+        session_id.clone(),
         content,
         attachments,
         false,
         crate::captain::CaptainTurnKind::UserInitiated,
     )
-    .await
-    .map(|_| ())
+    .await;
+
+    handle_post_turn_pending_queue(
+        sink,
+        db.clone(),
+        Arc::clone(acp_manager),
+        session_id,
+        &outcome,
+    );
+
+    outcome.map(|_| ())
 }
 
 async fn send_prompt_inner(
@@ -7324,6 +7524,9 @@ async fn send_prompt_inner(
             .clone()
     };
     let _prompt_guard = prompt_lock.lock().await;
+    if let Ok(mut set) = acp_manager.force_cancelled_turns.lock() {
+        set.remove(&session_id);
+    }
 
     let session = fetch_session(db, &session_id).await?;
     if session.workstream_dismissed_at.is_some() {
@@ -9201,20 +9404,41 @@ async fn send_prompt_inner(
             res
         }
         Err(e) => {
+            let force_cancelled = acp_manager
+                .force_cancelled_turns
+                .lock()
+                .map(|mut set| set.remove(&session_id))
+                .unwrap_or(false);
             let err_msg = e.to_string();
-            emit_console(
-                sink.as_ref(),
-                Some(&acp_manager.session_console_logs),
-                &session_id,
-                "stderr",
-                None,
-                format!("Error: {}", err_msg),
-            );
+            if force_cancelled {
+                emit_console(
+                    sink.as_ref(),
+                    Some(&acp_manager.session_console_logs),
+                    &session_id,
+                    "info",
+                    None,
+                    "Turn force-cancelled after unresponsive cancel",
+                );
+            } else {
+                emit_console(
+                    sink.as_ref(),
+                    Some(&acp_manager.session_console_logs),
+                    &session_id,
+                    "stderr",
+                    None,
+                    format!("Error: {}", err_msg),
+                );
+            }
+            let terminal_status = if force_cancelled {
+                "cancelled"
+            } else {
+                "failed"
+            };
             let mut recorded_calls = turn_tool_calls
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_default();
-            finalize_turn_tool_calls(&mut recorded_calls, "failed");
+            finalize_turn_tool_calls(&mut recorded_calls, terminal_status);
             persist_turn_tool_calls_with_visibility(db, &session_id, &recorded_calls, turn_visibility)
                 .await;
             let recorded_plan = turn_plan
@@ -9227,8 +9451,11 @@ async fn send_prompt_inner(
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_default();
-            let finalized_subagents =
-                finalize_turn_subagents(&mut recorded_subagents, "failed", Some(&err_msg));
+            let finalized_subagents = finalize_turn_subagents(
+                &mut recorded_subagents,
+                terminal_status,
+                if force_cancelled { None } else { Some(&err_msg) },
+            );
             if !is_captain {
                 for subagent in finalized_subagents {
                     emit_event(
@@ -9259,6 +9486,38 @@ async fn send_prompt_inner(
                 turn_visibility,
             )
             .await;
+            if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
+                let _ = stale.client.close().await;
+            }
+            let _ = query("UPDATE sessions SET acp_session_id = NULL WHERE id = ?")
+                .bind(&session_id)
+                .execute(db)
+                .await;
+            drop(active_turn_guard);
+            if force_cancelled {
+                let final_content = assistant_content
+                    .lock()
+                    .map(|s| s.clone())
+                    .unwrap_or_default();
+                emit_event(
+                    sink.as_ref(),
+                    "prompt-update",
+                    PromptUpdateEvent {
+                        session_id: session_id.clone(),
+                        update: PromptUpdate::Stop {
+                            stop_reason: "cancelled".to_string(),
+                            steps: None,
+                            llm_ms: None,
+                            tool_ms: None,
+                            ttft_ms: None,
+                        },
+                    },
+                );
+                return Ok(TurnCompletion {
+                    cancelled: true,
+                    final_content,
+                });
+            }
             let _ = create_message_with_visibility(
                 db,
                 &session_id,
@@ -9269,14 +9528,6 @@ async fn send_prompt_inner(
                 None,
             )
             .await;
-            if let Some(stale) = acp_manager.sessions.lock().await.remove(&session_id) {
-                let _ = stale.client.close().await;
-            }
-            let _ = query("UPDATE sessions SET acp_session_id = NULL WHERE id = ?")
-                .bind(&session_id)
-                .execute(db)
-                .await;
-            drop(active_turn_guard);
             emit_event(
                 sink.as_ref(),
                 "prompt-update",

@@ -99,6 +99,11 @@ vi.mock("../api", () => ({
   restoreWorktreeCheckpoint: vi.fn(),
   runWorktreeSetupHooks: vi.fn(),
   setWorktreeRepoTrust: vi.fn(),
+  clearCompletedCaptainWorkstreams: vi.fn().mockResolvedValue(0),
+  dismissCaptainWorkstream: vi.fn().mockResolvedValue(undefined),
+  getCaptainLiveState: vi.fn().mockResolvedValue(null),
+  listCaptainWorkstreams: vi.fn().mockResolvedValue([]),
+  restoreCaptainWorkstream: vi.fn().mockResolvedValue(undefined),
   getProject: vi.fn(),
   getProjectGitBranches: vi.fn().mockResolvedValue({
     currentBranch: null,
@@ -5862,6 +5867,471 @@ describe("SessionView", () => {
         "Paused queued item",
         undefined,
       );
+    });
+
+    it("recovers from stuck Sending... via backend-queue watchdog timeout when active turn remains busy", async () => {
+      vi.useFakeTimers();
+      try {
+        const queuedItem = {
+          id: "stuck-1",
+          text: "Preempt busy turn",
+          persistedUserContent: "Preempt busy turn",
+          promptText: "Preempt busy turn",
+          attachments: [],
+          quotedSnippets: [],
+          browserComments: [],
+          diffComments: [],
+          createdAt: 1700000000100,
+        };
+        vi.mocked(api.getSessionLiveState).mockResolvedValue({
+          sessionId: "s1",
+          startedAtMs: 1700000000000,
+          isRunning: true,
+          streamingText: "Still running...",
+          streamingThought: "",
+          toolCalls: [],
+          plan: [],
+          subagents: [],
+          pendingPermissions: [],
+        });
+        vi.mocked(api.getPendingMessages).mockResolvedValue({
+          items: [queuedItem],
+          paused: false,
+          priorityId: null,
+        });
+        vi.mocked(api.sendPendingMessageNow).mockResolvedValue({
+          items: [queuedItem],
+          paused: false,
+          priorityId: "stuck-1",
+        });
+
+        render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+        await act(async () => {
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        const pendingBar = screen.getByTestId("pending-messages-bar");
+        const sendNowBtn = within(pendingBar).getByTestId(
+          "pending-send-now-btn",
+        );
+        expect(sendNowBtn).toHaveTextContent("Send now");
+        expect(sendNowBtn).not.toBeDisabled();
+
+        // Backend keeps reporting priorityId: "stuck-1" while turn stays busy
+        vi.mocked(api.getPendingMessages).mockResolvedValue({
+          items: [queuedItem],
+          paused: false,
+          priorityId: "stuck-1",
+        });
+
+        await act(async () => {
+          fireEvent.click(sendNowBtn);
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        expect(api.sendPendingMessageNow).toHaveBeenCalledWith("s1", "stuck-1");
+        expect(
+          within(pendingBar).getByTestId("pending-send-now-btn"),
+        ).toHaveTextContent("Sending…");
+        expect(
+          within(pendingBar).getByTestId("pending-send-now-btn"),
+        ).toBeDisabled();
+
+        // Advance past the 15s backend-queue watchdog without receiving pending-messages-updated
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(15_000);
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        const recoveredBtn = within(pendingBar).getByTestId(
+          "pending-send-now-btn",
+        );
+        expect(recoveredBtn).toHaveTextContent("Send now");
+        expect(recoveredBtn).not.toBeDisabled();
+        expect(
+          within(pendingBar).getByTestId("pending-cancel-error"),
+        ).toHaveTextContent(
+          "Timed out waiting for the active turn to stop. Click Send now to retry.",
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("retries backend Send now when watchdog finds the turn already finished after a missed event", async () => {
+      vi.useFakeTimers();
+      try {
+        const queuedItem = {
+          id: "missed-1",
+          text: "Dispatch after missed stop",
+          persistedUserContent: "Dispatch after missed stop",
+          promptText: "Dispatch after missed stop",
+          attachments: [],
+          quotedSnippets: [],
+          browserComments: [],
+          diffComments: [],
+          createdAt: 1700000000101,
+        };
+        vi.mocked(api.getSessionLiveState).mockResolvedValue({
+          sessionId: "s1",
+          startedAtMs: 1700000000000,
+          isRunning: true,
+          streamingText: "Working...",
+          streamingThought: "",
+          toolCalls: [],
+          plan: [],
+          subagents: [],
+          pendingPermissions: [],
+        });
+        vi.mocked(api.getPendingMessages).mockResolvedValue({
+          items: [queuedItem],
+          paused: false,
+          priorityId: null,
+        });
+        vi.mocked(api.sendPendingMessageNow)
+          .mockResolvedValueOnce({
+            items: [queuedItem],
+            paused: false,
+            priorityId: "missed-1",
+          })
+          .mockResolvedValueOnce({
+            items: [],
+            paused: false,
+            priorityId: null,
+          });
+
+        render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+        await act(async () => {
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        const pendingBar = screen.getByTestId("pending-messages-bar");
+        await act(async () => {
+          fireEvent.click(
+            within(pendingBar).getByTestId("pending-send-now-btn"),
+          );
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        expect(
+          within(pendingBar).getByTestId("pending-send-now-btn"),
+        ).toHaveTextContent("Sending…");
+
+        // Turn finishes on backend, but pending-messages-updated event was missed
+        vi.mocked(api.getPendingMessages).mockResolvedValue({
+          items: [queuedItem],
+          paused: false,
+          priorityId: "missed-1",
+        });
+        vi.mocked(api.getSessionLiveState).mockResolvedValue({
+          sessionId: "s1",
+          startedAtMs: 0,
+          isRunning: false,
+          streamingText: "",
+          streamingThought: "",
+          toolCalls: [],
+          plan: [],
+          subagents: [],
+          pendingPermissions: [],
+        });
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(15_000);
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        expect(api.sendPendingMessageNow).toHaveBeenCalledTimes(2);
+        expect(api.sendPendingMessageNow).toHaveBeenNthCalledWith(
+          2,
+          "s1",
+          "missed-1",
+        );
+        expect(
+          screen.queryByTestId("pending-messages-bar"),
+        ).not.toBeInTheDocument();
+        expect(
+          screen.queryByTestId("pending-cancel-error"),
+        ).not.toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("preempts a busy Captain session via Send now, clears Sending... on dispatch, and cancels the watchdog", async () => {
+      vi.useFakeTimers();
+      try {
+        let pendingUpdatedCb:
+          | ((event: { payload: Record<string, unknown> }) => void)
+          | undefined;
+        vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+          if (eventName === "pending-messages-updated") {
+            pendingUpdatedCb = cb as unknown as typeof pendingUpdatedCb;
+          }
+          return () => {};
+        });
+
+        const captainSession: Session = {
+          ...baseSession,
+          id: "captain-1",
+          title: "Captain",
+          session_kind: "captain",
+        };
+        const queuedItem = {
+          id: "cap-msg-1",
+          text: "Direct user preemption message",
+          persistedUserContent: "Direct user preemption message",
+          promptText: "Direct user preemption message",
+          attachments: [],
+          quotedSnippets: [],
+          browserComments: [],
+          diffComments: [],
+          createdAt: 1700000000102,
+        };
+
+        vi.mocked(api.getSessionLiveState).mockResolvedValue({
+          sessionId: "captain-1",
+          startedAtMs: 1700000000000,
+          isRunning: true,
+          streamingText: "Autonomous Captain check-in...",
+          streamingThought: "",
+          toolCalls: [],
+          plan: [],
+          subagents: [],
+          pendingPermissions: [],
+        });
+        vi.mocked(api.getPendingMessages).mockResolvedValue({
+          items: [queuedItem],
+          paused: false,
+          priorityId: null,
+        });
+        vi.mocked(api.sendPendingMessageNow).mockResolvedValue({
+          items: [queuedItem],
+          paused: false,
+          priorityId: "cap-msg-1",
+        });
+
+        render(<SessionView session={captainSession} onBack={vi.fn()} />);
+
+        await act(async () => {
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        const pendingBar = screen.getByTestId("pending-messages-bar");
+        await act(async () => {
+          fireEvent.click(
+            within(pendingBar).getByTestId("pending-send-now-btn"),
+          );
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        expect(api.sendPendingMessageNow).toHaveBeenCalledWith(
+          "captain-1",
+          "cap-msg-1",
+        );
+        expect(
+          within(pendingBar).getByTestId("pending-send-now-btn"),
+        ).toHaveTextContent("Sending…");
+
+        const listCallsBeforeDispatch = vi.mocked(api.listMessagesForSession)
+          .mock.calls.length;
+
+        // Backend cancels/force-cancels the Captain turn and dispatches the user message
+        await act(async () => {
+          pendingUpdatedCb?.({
+            payload: {
+              sessionId: "captain-1",
+              items: [],
+              paused: false,
+              priorityId: null,
+              dispatched: true,
+              dispatchedMessageId: "cap-msg-1",
+            },
+          });
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        expect(
+          screen.queryByTestId("pending-messages-bar"),
+        ).not.toBeInTheDocument();
+        expect(
+          vi.mocked(api.listMessagesForSession).mock.calls.length,
+        ).toBeGreaterThan(listCallsBeforeDispatch);
+
+        // Watchdog should have been cancelled — advancing timers must not trigger timeout errors or retries
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(20_000);
+          await Promise.resolve();
+        });
+
+        expect(api.sendPendingMessageNow).toHaveBeenCalledTimes(1);
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("cancels the watchdog and clears Sending... when backend emits priorityId: null safety-net update", async () => {
+      vi.useFakeTimers();
+      try {
+        let pendingUpdatedCb:
+          | ((event: { payload: Record<string, unknown> }) => void)
+          | undefined;
+        vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+          if (eventName === "pending-messages-updated") {
+            pendingUpdatedCb = cb as unknown as typeof pendingUpdatedCb;
+          }
+          return () => {};
+        });
+
+        const queuedItem = {
+          id: "safety-1",
+          text: "Safety net queued message",
+          persistedUserContent: "Safety net queued message",
+          promptText: "Safety net queued message",
+          attachments: [],
+          quotedSnippets: [],
+          browserComments: [],
+          diffComments: [],
+          createdAt: 1700000000103,
+        };
+
+        vi.mocked(api.getSessionLiveState).mockResolvedValue({
+          sessionId: "s1",
+          startedAtMs: 1700000000000,
+          isRunning: true,
+          streamingText: "Working...",
+          streamingThought: "",
+          toolCalls: [],
+          plan: [],
+          subagents: [],
+          pendingPermissions: [],
+        });
+        vi.mocked(api.getPendingMessages).mockResolvedValue({
+          items: [queuedItem],
+          paused: false,
+          priorityId: null,
+        });
+        vi.mocked(api.sendPendingMessageNow).mockResolvedValue({
+          items: [queuedItem],
+          paused: false,
+          priorityId: "safety-1",
+        });
+
+        render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+        await act(async () => {
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        const pendingBar = screen.getByTestId("pending-messages-bar");
+        await act(async () => {
+          fireEvent.click(
+            within(pendingBar).getByTestId("pending-send-now-btn"),
+          );
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(
+          within(pendingBar).getByTestId("pending-send-now-btn"),
+        ).toHaveTextContent("Sending…");
+
+        // Backend safety net clears priorityId without dispatching
+        await act(async () => {
+          pendingUpdatedCb?.({
+            payload: {
+              sessionId: "s1",
+              items: [queuedItem],
+              paused: false,
+              priorityId: null,
+              dispatched: false,
+            },
+          });
+          await Promise.resolve();
+        });
+
+        const btn = within(pendingBar).getByTestId("pending-send-now-btn");
+        expect(btn).toHaveTextContent("Send now");
+        expect(btn).not.toBeDisabled();
+
+        // Watchdog should have been cleared — advancing timers must not show a timeout error
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(20_000);
+          await Promise.resolve();
+        });
+
+        expect(
+          within(pendingBar).queryByTestId("pending-cancel-error"),
+        ).not.toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("clears Sending... on sendPendingMessageNow rejection even if refreshed queue still reports stale priorityId", async () => {
+      const user = userEvent.setup();
+      const queuedItem = {
+        id: "err-1",
+        text: "Rejected send now message",
+        persistedUserContent: "Rejected send now message",
+        promptText: "Rejected send now message",
+        attachments: [],
+        quotedSnippets: [],
+        browserComments: [],
+        diffComments: [],
+        createdAt: 1700000000104,
+      };
+      vi.mocked(api.getSessionLiveState).mockResolvedValue({
+        sessionId: "s1",
+        startedAtMs: 1700000000000,
+        isRunning: true,
+        streamingText: "Working...",
+        streamingThought: "",
+        toolCalls: [],
+        plan: [],
+        subagents: [],
+        pendingPermissions: [],
+      });
+      vi.mocked(api.getPendingMessages).mockResolvedValueOnce({
+        items: [queuedItem],
+        paused: false,
+        priorityId: null,
+      });
+      vi.mocked(api.sendPendingMessageNow).mockRejectedValueOnce(
+        new Error("Cancel transport closed"),
+      );
+      vi.mocked(api.getPendingMessages).mockResolvedValueOnce({
+        items: [queuedItem],
+        paused: false,
+        priorityId: "err-1",
+      });
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const pendingBar = await screen.findByTestId("pending-messages-bar");
+      await user.click(within(pendingBar).getByTestId("pending-send-now-btn"));
+
+      expect(
+        await within(pendingBar).findByTestId("pending-cancel-error"),
+      ).toHaveTextContent("Cancel transport closed");
+      const btn = within(pendingBar).getByTestId("pending-send-now-btn");
+      expect(btn).toHaveTextContent("Send now");
+      expect(btn).not.toBeDisabled();
     });
   });
 

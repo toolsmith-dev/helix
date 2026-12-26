@@ -179,6 +179,59 @@ impl PendingMessageStore {
             .unwrap_or(false)
     }
 
+    pub fn has_priority_id(&self, session_id: &str, message_id: &str) -> bool {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.queues.get(session_id).map(|q| {
+                    q.priority_id.as_deref() == Some(message_id)
+                        && q.items.iter().any(|item| item.id == message_id)
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn has_pending_unpaused_or_priority(&self, session_id: &str) -> bool {
+        self.inner
+            .lock()
+            .map(|g| {
+                if g.dispatching.contains(session_id) {
+                    return true;
+                }
+                g.queues
+                    .get(session_id)
+                    .map(|q| {
+                        let has_priority = q
+                            .priority_id
+                            .as_deref()
+                            .map(|pid| q.items.iter().any(|item| item.id == pid))
+                            .unwrap_or(false);
+                        has_priority || (!q.paused && !q.items.is_empty())
+                    })
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn clear_priority_if_matches(
+        &self,
+        session_id: &str,
+        message_id: &str,
+    ) -> (bool, PendingQueueState) {
+        let mut guard = self.inner.lock().expect("pending_messages mutex poisoned");
+        let Some(entry) = guard.queues.get_mut(session_id) else {
+            return (false, PendingQueueState::default());
+        };
+        if entry.priority_id.as_deref() != Some(message_id) {
+            return (false, entry.clone());
+        }
+        entry.priority_id = None;
+        let snapshot = entry.clone();
+        Self::cleanup_if_empty(&mut guard.queues, session_id);
+        (true, snapshot)
+    }
+
     pub fn enqueue(
         &self,
         session_id: &str,

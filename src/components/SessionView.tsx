@@ -2026,7 +2026,17 @@ export default function SessionView({
   const [pendingCancelError, setPendingCancelError] = useState<string | null>(
     null,
   );
+  const SEND_NOW_WATCHDOG_MS = 15_000;
   const sendNowWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearSendNowWatchdog = () => {
+    if (sendNowWatchdogRef.current) {
+      clearTimeout(sendNowWatchdogRef.current);
+      sendNowWatchdogRef.current = null;
+    }
+  };
+  const armBackendSendNowWatchdogRef = useRef<
+    (targetSessionId: string, messageId: string) => void
+  >(() => {});
 
   const effectiveWorkerNodeId =
     session.worker_node_id ?? selectedWorkerNodeId ?? null;
@@ -2924,6 +2934,12 @@ export default function SessionView({
         if (isPendingQueueStateResponse(pendingState)) {
           backendPendingQueueActiveRef.current = true;
           replacePendingQueueState(session.id, pendingState);
+          const hydratedPriorityId = getPendingQueueState(session.id).priorityId;
+          if (hydratedPriorityId) {
+            armBackendSendNowWatchdogRef.current(session.id, hydratedPriorityId);
+          } else {
+            clearSendNowWatchdog();
+          }
         }
       } catch {
         // Keep local fallback queue when backend RPC is unavailable
@@ -3406,13 +3422,19 @@ export default function SessionView({
         paused: payload.paused,
         priorityId: payload.priorityId,
       });
+      const resolvedPriority =
+        Boolean(payload.dispatched) ||
+        payload.priorityId === null ||
+        !Array.isArray(payload.items) ||
+        !payload.items.some((item) => item.id === payload.priorityId);
+      if (resolvedPriority) {
+        clearSendNowWatchdog();
+      } else if (!sendNowWatchdogRef.current && payload.priorityId) {
+        armBackendSendNowWatchdogRef.current(session.id, payload.priorityId);
+      }
       if (payload.dispatched) {
         setError(null);
         setPendingCancelError(null);
-        if (sendNowWatchdogRef.current) {
-          clearTimeout(sendNowWatchdogRef.current);
-          sendNowWatchdogRef.current = null;
-        }
         void loadMessages();
       }
     }).then((fn) => {
@@ -5342,6 +5364,7 @@ export default function SessionView({
     if (isConnectingAgent) return;
     const next = dequeueNextPendingMessage(session.id, { allowAutoDrain });
     if (!next) return;
+    clearSendNowWatchdog();
     void send({
       text: next.text,
       persistedUserContent: next.persistedUserContent ?? undefined,
@@ -5391,6 +5414,9 @@ export default function SessionView({
       if (isPendingQueueStateResponse(nextState)) {
         backendPendingQueueActiveRef.current = true;
         replacePendingQueueState(removeSessionId, nextState);
+        if (getPendingQueueState(removeSessionId).priorityId === null) {
+          clearSendNowWatchdog();
+        }
         return;
       }
     } catch {
@@ -5399,11 +5425,113 @@ export default function SessionView({
       }
     }
     removePendingMessage(removeSessionId, id);
+    if (getPendingQueueState(removeSessionId).priorityId === null) {
+      clearSendNowWatchdog();
+    }
+  };
+
+  armBackendSendNowWatchdogRef.current = (
+    targetSessionId: string,
+    messageId: string,
+  ) => {
+    clearSendNowWatchdog();
+    sendNowWatchdogRef.current = setTimeout(() => {
+      sendNowWatchdogRef.current = null;
+      if (!mountedRef.current || sessionIdRef.current !== targetSessionId) {
+        return;
+      }
+      if (getPendingQueueState(targetSessionId).priorityId !== messageId) {
+        return;
+      }
+      void Promise.all([
+        Promise.resolve(getPendingMessages?.(targetSessionId)).catch(
+          () => null,
+        ),
+        Promise.resolve(getSessionLiveState?.(targetSessionId)).catch(
+          () => null,
+        ),
+      ]).then(async ([refreshed, live]) => {
+        if (!mountedRef.current || sessionIdRef.current !== targetSessionId) {
+          return;
+        }
+        if (isPendingQueueStateResponse(refreshed)) {
+          replacePendingQueueState(targetSessionId, refreshed);
+          if (getPendingQueueState(targetSessionId).priorityId !== messageId) {
+            if (!refreshed.items.some((item) => item.id === messageId)) {
+              setError(null);
+              setPendingCancelError(null);
+              void loadMessages();
+            }
+            return;
+          }
+        }
+        if (getPendingQueueState(targetSessionId).priorityId !== messageId) {
+          return;
+        }
+
+        const timeoutMsg =
+          "Timed out waiting for the active turn to stop. Click Send now to retry.";
+
+        if (!live?.isRunning) {
+          if (!isLocalSendInFlightRef.current) {
+            isLoadingRef.current = false;
+            setIsLoading(false);
+            setPendingPermissions([]);
+          }
+          try {
+            const retried = await apiSendPendingMessageNow?.(
+              targetSessionId,
+              messageId,
+            );
+            if (
+              !mountedRef.current ||
+              sessionIdRef.current !== targetSessionId
+            ) {
+              return;
+            }
+            if (isPendingQueueStateResponse(retried)) {
+              replacePendingQueueState(targetSessionId, retried);
+              if (
+                getPendingQueueState(targetSessionId).priorityId !== messageId
+              ) {
+                setError(null);
+                setPendingCancelError(null);
+                if (!retried.items.some((item) => item.id === messageId)) {
+                  void loadMessages();
+                }
+                return;
+              }
+            }
+          } catch (e) {
+            if (
+              !mountedRef.current ||
+              sessionIdRef.current !== targetSessionId
+            ) {
+              return;
+            }
+            setPendingPriorityMessage(targetSessionId, null);
+            const errMsg = e instanceof Error ? e.message : String(e);
+            setPendingCancelError(errMsg);
+            setError(errMsg);
+            return;
+          }
+          setPendingPriorityMessage(targetSessionId, null);
+          setPendingCancelError(timeoutMsg);
+          setError(timeoutMsg);
+          return;
+        }
+
+        setPendingPriorityMessage(targetSessionId, null);
+        setPendingCancelError(timeoutMsg);
+        setError(timeoutMsg);
+      });
+    }, SEND_NOW_WATCHDOG_MS);
   };
 
   const handleSendNow = async (id: string) => {
     if (isConnectingAgent) return;
     const sendNowSessionId = session.id;
+    clearSendNowWatchdog();
     setError(null);
     setPendingCancelError(null);
     try {
@@ -5411,9 +5539,13 @@ export default function SessionView({
       if (isPendingQueueStateResponse(nextState)) {
         backendPendingQueueActiveRef.current = true;
         replacePendingQueueState(sendNowSessionId, nextState);
+        if (getPendingQueueState(sendNowSessionId).priorityId === id) {
+          armBackendSendNowWatchdogRef.current(sendNowSessionId, id);
+        }
         return;
       }
     } catch (e) {
+      clearSendNowWatchdog();
       if (backendPendingQueueActiveRef.current) {
         const errMsg = e instanceof Error ? e.message : String(e);
         setPendingCancelError(errMsg);
@@ -5425,7 +5557,13 @@ export default function SessionView({
             sessionIdRef.current === sendNowSessionId &&
             isPendingQueueStateResponse(refreshed)
           ) {
-            replacePendingQueueState(sendNowSessionId, refreshed);
+            replacePendingQueueState(sendNowSessionId, {
+              ...refreshed,
+              priorityId:
+                refreshed.priorityId === id ? null : refreshed.priorityId,
+            });
+          } else {
+            setPendingPriorityMessage(sendNowSessionId, null);
           }
         } catch {
           setPendingPriorityMessage(sendNowSessionId, null);
@@ -5453,10 +5591,7 @@ export default function SessionView({
     }
 
     if (!setPendingPriorityMessage(sendNowSessionId, id)) return;
-    if (sendNowWatchdogRef.current) {
-      clearTimeout(sendNowWatchdogRef.current);
-      sendNowWatchdogRef.current = null;
-    }
+    clearSendNowWatchdog();
     try {
       await cancelPrompt(sendNowSessionId);
     } catch (e) {
@@ -5531,20 +5666,25 @@ export default function SessionView({
             return;
           }
           if (getPendingQueueState(sendNowSessionId).priorityId !== id) return;
-          if (!live?.isRunning) {
+          const timeoutMsg =
+            "Timed out waiting for the active turn to stop. Click Send now to retry.";
+          if (!live?.isRunning && !isLocalSendInFlightRef.current) {
             isLoadingRef.current = false;
             setIsLoading(false);
             setPendingPermissions([]);
             drainPendingRef.current({ allowAutoDrain: false });
+            if (getPendingQueueState(sendNowSessionId).priorityId === id) {
+              setPendingPriorityMessage(sendNowSessionId, null);
+              setPendingCancelError(timeoutMsg);
+              setError(timeoutMsg);
+            }
           } else {
             setPendingPriorityMessage(sendNowSessionId, null);
-            const timeoutMsg =
-              "Timed out waiting for the active turn to stop. Click Send now to retry.";
             setPendingCancelError(timeoutMsg);
             setError(timeoutMsg);
           }
         });
-    }, 15_000);
+    }, SEND_NOW_WATCHDOG_MS);
   };
 
   const handleStop = async () => {

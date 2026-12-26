@@ -702,9 +702,14 @@ impl CaptainManager {
                 return;
             };
 
-            // If Captain is currently executing a turn, defer flush until `finalize_captain_status`
-            // finishes and calls `flush_deferred_wakeups_if_any`.
-            if acp.captain_manager.is_in_turn(&captain_session_id) {
+            // If Captain is currently executing a turn or has a queued/priority user message,
+            // defer flush until `finalize_captain_status` finishes and calls
+            // `flush_deferred_wakeups_if_any`.
+            if acp.captain_manager.is_in_turn(&captain_session_id)
+                || acp
+                    .pending_messages
+                    .has_pending_unpaused_or_priority(&captain_session_id)
+            {
                 let mut map = acp
                     .captain_manager
                     .pending_wakeups
@@ -1322,6 +1327,8 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
 - **Stuck-child escalation**: If a child session gets stuck or fails, nudge/steer it once with a concrete hint; if it remains stuck or hits a genuine ambiguity, escalate cleanly to the user via `captain_ask_user` instead of spinning.\n\n\
 ### 3. AUTONOMOUS WAKEUPS & SILENCE DISCIPLINE\n\
 - When child workstreams finish, fail, or ask a question, the system wakes you with a `[Captain Event Batch]` message.\n\
+- **Never park or block a turn waiting on child workstreams**: Do NOT use ACP `schedule` timers, sleep loops, or polling waits to wait for child sessions or Teamwork runs to finish. Always finish your turn promptly after delegating or reporting — Helix automatically wakes you via `[Captain Event Batch]` when child workstreams produce events.\n\
+- **User messages take priority**: Direct messages from the user always preempt autonomous background monitoring and wakeups.\n\
 - On an autonomous wakeup:\n\
   1. Inspect the affected child session(s) using `app_get_session_status` if needed.\n\
   2. If a child has a routine follow-up or minor error you can fix, steer it with `app_send_prompt` / `app_answer_question`.\n\
