@@ -4273,9 +4273,6 @@ function App() {
         setFocusedPrTabId(openPrTabs[openPrTabs.length - 1].id);
       } else if (openIssueTabs.length > 0) {
         setFocusedIssueTabId(openIssueTabs[openIssueTabs.length - 1].id);
-      } else if (remainingMc) {
-        setOpenMissionControlTab(true);
-        setShowMissionControl(true);
       }
     }
   }, [
