@@ -1034,6 +1034,28 @@ describe("UnifiedInboxView", () => {
     expect(
       within(notifRow).getByRole("button", { name: /Jump to Captain/i }),
     ).toBeInTheDocument();
+
+    // Icon-only Notification actions expose crisp tooltips & accessible labels
+    const markReadBtn = within(notifRow).getByRole("button", {
+      name: /Mark .* as read/i,
+    });
+    const dismissNotifBtn = within(notifRow).getByRole("button", {
+      name: /^Dismiss /i,
+    });
+    expect(markReadBtn).toHaveAttribute("title", "Mark as read");
+    expect(dismissNotifBtn).toHaveAttribute("title", "Dismiss notification");
+
+    // Action Needed icon buttons also expose crisp Snooze and Dismiss tooltips
+    await user.click(screen.getByRole("tab", { name: /Action Needed/i }));
+    const actionCard = await screen.findByTestId(
+      "action-needed-card-notif:cap-ms-1",
+    );
+    expect(
+      within(actionCard).getByRole("button", { name: /^Snooze /i }),
+    ).toHaveAttribute("title", "Snooze session");
+    expect(
+      within(actionCard).getByRole("button", { name: /^Dismiss /i }),
+    ).toHaveAttribute("title", "Dismiss");
   });
 
   it("uses mobile-safe wrapping header tabs and notification toolbar controls", async () => {

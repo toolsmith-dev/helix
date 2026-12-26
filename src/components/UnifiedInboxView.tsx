@@ -886,6 +886,7 @@ export default function UnifiedInboxView({
           <button
             type="button"
             aria-label="Dismiss error"
+            title="Dismiss error"
             onClick={() => setError(null)}
             className="p-0.5 rounded hover:bg-destructive/20 cursor-pointer"
           >
@@ -1245,6 +1246,7 @@ export default function UnifiedInboxView({
                           variant="ghost"
                           disabled={isBusy}
                           aria-label={`Mark ${stripMarkdownToPlainText(notif.title)} as read`}
+                          title="Mark as read"
                           onClick={() => void handleMarkRead(notif.id)}
                         >
                           <Check className="h-3.5 w-3.5" />
@@ -1256,6 +1258,7 @@ export default function UnifiedInboxView({
                         variant="ghost"
                         disabled={isBusy}
                         aria-label={`Dismiss ${stripMarkdownToPlainText(notif.title)}`}
+                        title="Dismiss notification"
                         onClick={() => void handleDismissNotif(notif.id)}
                       >
                         <X className="h-3.5 w-3.5 text-muted-foreground" />
