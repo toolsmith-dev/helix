@@ -4222,6 +4222,14 @@ function App() {
         !focusedProjectTabId &&
         openSessions.length === 0);
     setOpenMissionControlTab(false);
+    void savePersistedWorkspace(activeBackendId, {
+      openSessionIds: openSessions.map((s) => s.id),
+      focusedSessionId,
+      layoutMode,
+      openMissionControlTab: false,
+      openInboxTab,
+      focusedWorkspaceTab: null,
+    });
     setShowMissionControl(false);
     if (wasActive) {
       if (openInboxTab) {
