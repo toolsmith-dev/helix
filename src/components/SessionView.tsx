@@ -6155,11 +6155,20 @@ export default function SessionView({
   };
 
   const focusComposerInput = useCallback((cursorPos?: number) => {
-    const applyFocus = () => {
+    let userTypedSinceFocus = false;
+    const initialEl = composerInputRef.current;
+    const onUserInput = () => {
+      userTypedSinceFocus = true;
+    };
+    initialEl?.addEventListener("input", onUserInput, { once: true });
+
+    const applyFocus = (isDeferred: boolean) => {
       const el = composerInputRef.current;
       if (!el) return;
-      el.focus();
-      if (typeof cursorPos === "number") {
+      if (document.activeElement !== el) {
+        el.focus();
+      }
+      if (typeof cursorPos === "number" && !(isDeferred && userTypedSinceFocus)) {
         try {
           el.setSelectionRange(cursorPos, cursorPos);
         } catch {
@@ -6167,12 +6176,15 @@ export default function SessionView({
         }
       }
     };
-    applyFocus();
-    window.requestAnimationFrame(applyFocus);
+    applyFocus(false);
+    window.requestAnimationFrame(() => {
+      applyFocus(true);
+      initialEl?.removeEventListener("input", onUserInput);
+    });
     window.setTimeout(() => {
       const el = composerInputRef.current;
       if (el && document.activeElement !== el) {
-        applyFocus();
+        applyFocus(true);
       }
     }, 0);
   }, []);

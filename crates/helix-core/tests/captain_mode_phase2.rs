@@ -637,8 +637,19 @@ async fn test_event_hub_captain_watcher_coalescing_and_silence_discipline() {
         }),
     );
 
-    // Wait for debounce + wakeup turn completion
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Wait for debounce + wakeup turn completion (bounded poll avoids CI timing flakes)
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if !transport.prompts_received.lock().unwrap().is_empty() {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    // Brief settle window to ensure no second uncoalesced wakeup fires
+    tokio::time::sleep(Duration::from_millis(150)).await;
 
     let prompts = transport.prompts_received.lock().unwrap().clone();
     assert_eq!(

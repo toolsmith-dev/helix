@@ -450,7 +450,11 @@ async fn remote_native_teamwork_dispatches_on_peer_streams_dag_and_survives_loca
             json!({ "runId": started_run.id }),
         )
         .await;
-        if local_snap.run.status == "awaiting_approval" && local_snap.tasks.len() == 2 {
+        if local_snap.run.status == "awaiting_approval"
+            && local_snap.tasks.len() == 2
+            && saw_run_event
+            && saw_task_event
+        {
             assert_eq!(local_snap.tasks[0].task_key, "T1");
             assert_eq!(local_snap.tasks[1].task_key, "T2");
             assert!(local_snap.tasks[0].use_worktree);
