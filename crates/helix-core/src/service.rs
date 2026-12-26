@@ -34,6 +34,7 @@ pub struct PendingPermission {
 
 pub const DEFAULT_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2 * 60);
 pub const NO_RESUME_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+pub const DEFAULT_MAX_IDLE_ACP_SESSIONS: usize = 6;
 pub const DEFAULT_SESSION_LOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
 pub const DEFAULT_CANCEL_GRACE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 pub const IDLE_REAPER_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
@@ -163,6 +164,7 @@ pub struct AcpSessionManager {
     pub session_config_overrides: TokioMutex<HashMap<String, HashMap<String, String>>>,
     pub idle_timeout: std::time::Duration,
     pub no_resume_idle_timeout: std::time::Duration,
+    pub max_idle_sessions: usize,
     pub session_load_timeout: std::time::Duration,
     pub cancel_grace_timeout: std::time::Duration,
     pub force_cancelled_turns: Arc<StdMutex<HashSet<String>>>,
@@ -235,6 +237,7 @@ impl Default for AcpSessionManager {
             session_config_overrides: TokioMutex::new(HashMap::new()),
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             no_resume_idle_timeout: NO_RESUME_IDLE_TIMEOUT,
+            max_idle_sessions: DEFAULT_MAX_IDLE_ACP_SESSIONS,
             session_load_timeout: DEFAULT_SESSION_LOAD_TIMEOUT,
             cancel_grace_timeout: DEFAULT_CANCEL_GRACE_TIMEOUT,
             force_cancelled_turns: Arc::new(StdMutex::new(HashSet::new())),
@@ -317,6 +320,11 @@ impl AcpSessionManager {
         self
     }
 
+    pub fn with_max_idle_sessions(mut self, max_idle_sessions: usize) -> Self {
+        self.max_idle_sessions = max_idle_sessions;
+        self
+    }
+
     pub fn with_session_load_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.session_load_timeout = timeout;
         self
@@ -332,7 +340,7 @@ impl AcpSessionManager {
     }
 
     pub fn push_acp_log(&self, entry: AcpLogEvent) {
-        record_acp_log(&self.session_acp_logs, entry);
+        record_acp_log(&self.session_acp_logs, normalize_acp_log_entry(entry));
     }
 
     pub fn get_console_entries(&self, session_id: &str) -> Vec<AcpConsoleEvent> {
@@ -460,6 +468,43 @@ impl AcpSessionManager {
             .clone()
     }
 
+    /// Close and remove a single cached ACP session (if present), along with its
+    /// browser pool entry and memory version tracking. Returns `true` if a cached
+    /// ACP client was closed.
+    pub async fn close_session_acp(&self, session_id: &str) -> bool {
+        self.clear_session_memory_versions(session_id);
+        self.browser_pool.close_session(session_id).await;
+        if let Some(cached) = self.sessions.lock().await.remove(session_id) {
+            let _ = cached.client.close().await;
+            return true;
+        }
+        false
+    }
+
+    /// Close and disconnect all cached ACP sessions (typically called on app or
+    /// server shutdown so zero orphaned agent processes survive exit).
+    pub async fn close_all(&self) -> usize {
+        let drained: Vec<(String, CachedAcpSession)> = {
+            let mut map = self.sessions.lock().await;
+            map.drain().collect()
+        };
+        let count = drained.len();
+        if count == 0 {
+            return 0;
+        }
+        let close_futs = drained.into_iter().map(|(session_id, cached)| async move {
+            self.clear_session_memory_versions(&session_id);
+            self.browser_pool.close_session(&session_id).await;
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                cached.client.close(),
+            )
+            .await;
+        });
+        futures::future::join_all(close_futs).await;
+        count
+    }
+
     pub async fn evict_idle_sessions(&self) -> usize {
         self.evict_idle_sessions_at(std::time::Instant::now()).await
     }
@@ -523,6 +568,7 @@ impl AcpSessionManager {
         let evicted: Vec<(String, CachedAcpSession)> = {
             let mut map = self.sessions.lock().await;
             let mut to_evict = Vec::new();
+            let mut remaining_idle: Vec<(String, std::time::Instant)> = Vec::new();
             for (session_id, cached) in map.iter() {
                 if protected_sessions.contains(session_id) {
                     continue;
@@ -537,6 +583,7 @@ impl AcpSessionManager {
                         continue;
                     }
                 }
+                let last_activity = cached.last_activity_instant();
                 let timeout = if cached.can_resume()
                     && !self.captain_manager.is_tracked_session(session_id)
                 {
@@ -544,8 +591,20 @@ impl AcpSessionManager {
                 } else {
                     self.no_resume_idle_timeout
                 };
-                if now.saturating_duration_since(cached.last_activity_instant()) >= timeout {
+                if now.saturating_duration_since(last_activity) >= timeout {
                     to_evict.push(session_id.clone());
+                } else {
+                    remaining_idle.push((session_id.clone(), last_activity));
+                }
+            }
+            // Enforce the idle LRU eviction cap on remaining unprotected idle sessions
+            // (oldest idle first). Actively running / protected sessions are never
+            // included in `remaining_idle` and are never evicted.
+            if remaining_idle.len() > self.max_idle_sessions {
+                remaining_idle.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+                let excess = remaining_idle.len() - self.max_idle_sessions;
+                for (sid, _) in remaining_idle.into_iter().take(excess) {
+                    to_evict.push(sid);
                 }
             }
             to_evict
@@ -557,6 +616,7 @@ impl AcpSessionManager {
         let count = evicted.len();
         for (session_id, cached) in evicted {
             self.clear_session_memory_versions(&session_id);
+            self.browser_pool.close_session(&session_id).await;
             eprintln!(
                 "[acp] evicting idle session {} (agent {}, resumable={})",
                 session_id,
@@ -1897,6 +1957,7 @@ pub async fn delete_session_with_events(
         acp_manager.clear_session_memory_versions(child_id);
         acp_manager.pending_messages.clear_session(child_id);
         acp_manager.pty_manager.close_for_session(child_id);
+        acp_manager.browser_pool.close_session(child_id).await;
     }
 
     if !child_ids.is_empty() {
@@ -1911,6 +1972,7 @@ pub async fn delete_session_with_events(
         let _ = cached.client.close().await;
     }
     acp_manager.pty_manager.close_for_session(&id);
+    acp_manager.browser_pool.close_session(&id).await;
     acp_manager.session_allow_all.lock().await.remove(&id);
     acp_manager.session_allowed_tools.lock().await.remove(&id);
     acp_manager.session_prompt_locks.lock().await.remove(&id);
@@ -3714,6 +3776,30 @@ fn record_console_entry(
     }
 }
 
+pub const MAX_ACP_LOG_RAW_BYTES: usize = 16 * 1024;
+
+pub fn truncate_acp_log_raw(raw: &str, max_bytes: usize) -> String {
+    if raw.len() <= max_bytes {
+        return raw.to_string();
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !raw.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let omitted = raw.len().saturating_sub(cut);
+    let mut out = String::with_capacity(cut + 32);
+    out.push_str(&raw[..cut]);
+    out.push_str(&format!("…[truncated {} bytes]", omitted));
+    out
+}
+
+fn normalize_acp_log_entry(mut entry: AcpLogEvent) -> AcpLogEvent {
+    if entry.raw.len() > MAX_ACP_LOG_RAW_BYTES {
+        entry.raw = truncate_acp_log_raw(&entry.raw, MAX_ACP_LOG_RAW_BYTES);
+    }
+    entry
+}
+
 fn record_acp_log(
     store: &StdMutex<HashMap<String, VecDeque<AcpLogEvent>>>,
     entry: AcpLogEvent,
@@ -3736,11 +3822,12 @@ fn emit_event<T: serde::Serialize>(sink: Option<&Arc<dyn EventSink>>, event: &st
     }
 }
 
-pub(crate) fn emit_acp_log(
+pub fn emit_acp_log(
     sink: Option<&Arc<dyn EventSink>>,
     acp_logs: Option<&StdMutex<HashMap<String, VecDeque<AcpLogEvent>>>>,
     entry: AcpLogEvent,
 ) {
+    let entry = normalize_acp_log_entry(entry);
     if let Some(store) = acp_logs {
         record_acp_log(store, entry.clone());
     }
@@ -4443,7 +4530,10 @@ async fn ensure_acp_session(
         )
         .await?,
     );
-    let init_res = client.initialize().await.map_err(|e| e.to_string())?;
+    let init_res = match initialize_acp_client_with_cleanup(&client).await {
+        Ok(r) => r,
+        Err(e) => return Err(e),
+    };
     let supports_mcp_http = init_res.supports_mcp_http();
     acp_manager
         .probed_mcp_http
@@ -4735,121 +4825,22 @@ async fn ensure_acp_session(
         }
     }
 
-    let mut context_sent = false;
-    let new_res = if let Some(existing_id) = session
-        .acp_session_id
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        if init_res.supports_session_resume() || init_res.supports_session_load() {
-            let load_timeout = acp_manager.session_load_timeout;
-            let resumed = if init_res.supports_session_resume() {
-                tokio::time::timeout(
-                    load_timeout,
-                    client.session_resume_with_mcp(
-                        existing_id.to_string(),
-                        cwd.clone(),
-                        mcp_servers.clone(),
-                    ),
-                )
-                .await
-            } else {
-                tokio::time::timeout(
-                    load_timeout,
-                    client.session_load_with_mcp(
-                        existing_id.to_string(),
-                        cwd.clone(),
-                        mcp_servers.clone(),
-                    ),
-                )
-                .await
-            };
-            match resumed {
-                Ok(Ok(r)) => {
-                    context_sent = true;
-                    emit_console(
-                        sink,
-                        Some(&acp_manager.session_console_logs),
-                        session_id,
-                        "info",
-                        Some(agent.name.clone()),
-                        format!("Resumed ACP session ({})", existing_id),
-                    );
-                    r
-                }
-                Ok(Err(err)) => {
-                    emit_console(
-                        sink,
-                        Some(&acp_manager.session_console_logs),
-                        session_id,
-                        "info",
-                        Some(agent.name.clone()),
-                        format!(
-                            "Could not resume previous ACP session ({}); starting new session",
-                            err
-                        ),
-                    );
-                    tokio::time::timeout(
-                        load_timeout,
-                        client.session_new_with_mcp(cwd.clone(), mcp_servers.clone()),
-                    )
-                    .await
-                    .map_err(|_| {
-                        format!(
-                            "Timed out starting new ACP session after {}s",
-                            load_timeout.as_secs()
-                        )
-                    })?
-                    .map_err(|e| e.to_string())?
-                }
-                Err(_) => {
-                    let msg = format!(
-                        "Timed out resuming previous ACP session ({}) after {}s; closing hung agent process",
-                        existing_id,
-                        load_timeout.as_secs()
-                    );
-                    emit_console(
-                        sink,
-                        Some(&acp_manager.session_console_logs),
-                        session_id,
-                        "error",
-                        Some(agent.name.clone()),
-                        msg.clone(),
-                    );
-                    drop(client);
-                    return Err(msg);
-                }
-            }
-        } else {
-            let load_timeout = acp_manager.session_load_timeout;
-            tokio::time::timeout(
-                load_timeout,
-                client.session_new_with_mcp(cwd.clone(), mcp_servers.clone()),
-            )
-            .await
-            .map_err(|_| {
-                format!(
-                    "Timed out starting new ACP session after {}s",
-                    load_timeout.as_secs()
-                )
-            })?
-            .map_err(|e| e.to_string())?
-        }
-    } else {
-        let load_timeout = acp_manager.session_load_timeout;
-        tokio::time::timeout(
-            load_timeout,
-            client.session_new_with_mcp(cwd.clone(), mcp_servers),
-        )
-        .await
-        .map_err(|_| {
-            format!(
-                "Timed out starting new ACP session after {}s",
-                load_timeout.as_secs()
-            )
-        })?
-        .map_err(|e| e.to_string())?
-    };
+    let (new_res, context_sent) = open_acp_session_with_cleanup(
+        &client,
+        &init_res,
+        session
+            .acp_session_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty()),
+        &cwd,
+        mcp_servers,
+        acp_manager.session_load_timeout,
+        sink,
+        Some(&acp_manager.session_console_logs),
+        session_id,
+        &agent.name,
+    )
+    .await?;
 
     let acp_session_id = new_res.session_id.clone();
     if agent.transport == "devin-cloud" {
@@ -4966,12 +4957,15 @@ async fn ensure_acp_session(
         );
     }
 
-    query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
+    if let Err(e) = query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
         .bind(&acp_session_id)
         .bind(session_id)
         .execute(db)
         .await
-        .map_err(|e| e.to_string())?;
+    {
+        let _ = client.close().await;
+        return Err(e.to_string());
+    }
 
     if agent.transport == "devin-cloud" {
         if let Some(bg_rx) = client.subscribe_background_frames() {
@@ -5018,7 +5012,174 @@ async fn ensure_acp_session(
         let _ = prev.client.close().await;
     }
 
+    // Enforce the idle LRU eviction cap immediately when a new ACP process is cached
+    // (the newly inserted `session_id` is protected by `_connect_guard`).
+    acp_manager.evict_idle_sessions().await;
+
     Ok(cached)
+}
+
+/// Initialize an ACP client, explicitly calling `client.close().await` if initialization fails
+/// so the spawned child process is never leaked.
+pub async fn initialize_acp_client_with_cleanup(
+    client: &AcpClient,
+) -> Result<crate::acp::protocol::InitializeResult, String> {
+    match client.initialize().await {
+        Ok(res) => Ok(res),
+        Err(err) => {
+            let _ = client.close().await;
+            Err(err.to_string())
+        }
+    }
+}
+
+/// Open (resume/load or create) an ACP session on an initialized client, explicitly calling
+/// `client.close().await` on any timeout or protocol error so hung/failed child processes
+/// are always reaped cleanly.
+#[allow(clippy::too_many_arguments)]
+pub async fn open_acp_session_with_cleanup(
+    client: &AcpClient,
+    init_res: &crate::acp::protocol::InitializeResult,
+    existing_acp_session_id: Option<&str>,
+    cwd: &str,
+    mcp_servers: Vec<Value>,
+    load_timeout: std::time::Duration,
+    sink: Option<&Arc<dyn EventSink>>,
+    console_logs: Option<&StdMutex<HashMap<String, VecDeque<AcpConsoleEvent>>>>,
+    session_id: &str,
+    agent_name: &str,
+) -> Result<(crate::acp::protocol::SessionNewResult, bool), String> {
+    let mut context_sent = false;
+    let new_res = if let Some(existing_id) = existing_acp_session_id {
+        if init_res.supports_session_resume() || init_res.supports_session_load() {
+            let resumed = if init_res.supports_session_resume() {
+                tokio::time::timeout(
+                    load_timeout,
+                    client.session_resume_with_mcp(
+                        existing_id.to_string(),
+                        cwd.to_string(),
+                        mcp_servers.clone(),
+                    ),
+                )
+                .await
+            } else {
+                tokio::time::timeout(
+                    load_timeout,
+                    client.session_load_with_mcp(
+                        existing_id.to_string(),
+                        cwd.to_string(),
+                        mcp_servers.clone(),
+                    ),
+                )
+                .await
+            };
+            match resumed {
+                Ok(Ok(r)) => {
+                    context_sent = true;
+                    emit_console(
+                        sink,
+                        console_logs,
+                        session_id,
+                        "info",
+                        Some(agent_name.to_string()),
+                        format!("Resumed ACP session ({})", existing_id),
+                    );
+                    r
+                }
+                Ok(Err(err)) => {
+                    emit_console(
+                        sink,
+                        console_logs,
+                        session_id,
+                        "info",
+                        Some(agent_name.to_string()),
+                        format!(
+                            "Could not resume previous ACP session ({}); starting new session",
+                            err
+                        ),
+                    );
+                    match tokio::time::timeout(
+                        load_timeout,
+                        client.session_new_with_mcp(cwd.to_string(), mcp_servers),
+                    )
+                    .await
+                    {
+                        Ok(Ok(r)) => r,
+                        Ok(Err(e)) => {
+                            let _ = client.close().await;
+                            return Err(e.to_string());
+                        }
+                        Err(_) => {
+                            let _ = client.close().await;
+                            return Err(format!(
+                                "Timed out starting new ACP session after {}s",
+                                load_timeout.as_secs()
+                            ));
+                        }
+                    }
+                }
+                Err(_) => {
+                    let msg = format!(
+                        "Timed out resuming previous ACP session ({}) after {}s; closing hung agent process",
+                        existing_id,
+                        load_timeout.as_secs()
+                    );
+                    emit_console(
+                        sink,
+                        console_logs,
+                        session_id,
+                        "error",
+                        Some(agent_name.to_string()),
+                        msg.clone(),
+                    );
+                    let _ = client.close().await;
+                    return Err(msg);
+                }
+            }
+        } else {
+            match tokio::time::timeout(
+                load_timeout,
+                client.session_new_with_mcp(cwd.to_string(), mcp_servers),
+            )
+            .await
+            {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => {
+                    let _ = client.close().await;
+                    return Err(e.to_string());
+                }
+                Err(_) => {
+                    let _ = client.close().await;
+                    return Err(format!(
+                        "Timed out starting new ACP session after {}s",
+                        load_timeout.as_secs()
+                    ));
+                }
+            }
+        }
+    } else {
+        match tokio::time::timeout(
+            load_timeout,
+            client.session_new_with_mcp(cwd.to_string(), mcp_servers),
+        )
+        .await
+        {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
+                let _ = client.close().await;
+                return Err(e.to_string());
+            }
+            Err(_) => {
+                let _ = client.close().await;
+                return Err(format!(
+                    "Timed out starting new ACP session after {}s",
+                    load_timeout.as_secs()
+                ));
+            }
+        }
+    };
+
+    Ok((new_res, context_sent))
 }
 
 fn apply_config_option_values(
@@ -6170,6 +6331,90 @@ pub fn apply_subagent_prompt(
     let entry = find_or_insert_subagent(subagents, session_id, parent_session_id);
     entry.prompt = Some(prompt);
     entry.clone()
+}
+
+pub const SUBAGENT_TEXT_DELTA_EMIT_INTERVAL: std::time::Duration =
+    std::time::Duration::from_millis(250);
+pub const MAX_SUBAGENT_LIVE_OUTPUT_BYTES: usize = 32 * 1024;
+
+pub struct SubagentDeltaThrottle {
+    min_interval: std::time::Duration,
+    max_live_output_bytes: usize,
+    last_emitted: HashMap<String, std::time::Instant>,
+}
+
+impl Default for SubagentDeltaThrottle {
+    fn default() -> Self {
+        Self::new(
+            SUBAGENT_TEXT_DELTA_EMIT_INTERVAL,
+            MAX_SUBAGENT_LIVE_OUTPUT_BYTES,
+        )
+    }
+}
+
+impl SubagentDeltaThrottle {
+    pub fn new(min_interval: std::time::Duration, max_live_output_bytes: usize) -> Self {
+        Self {
+            min_interval,
+            max_live_output_bytes,
+            last_emitted: HashMap::new(),
+        }
+    }
+
+    pub fn mark_flushed(&mut self, session_id: &str, now: std::time::Instant) {
+        self.last_emitted.insert(session_id.to_string(), now);
+    }
+
+    /// Appends `delta` to the subagent's output in-place, returning a bounded snapshot
+    /// for live IPC emission only when the per-subagent throttle interval has elapsed.
+    /// Avoids O(N^2) cloning and JSON serialization on every streamed token.
+    pub fn append_and_maybe_snapshot(
+        &mut self,
+        subagents: &mut Vec<PersistedSubagent>,
+        session_id: &str,
+        delta: &str,
+        now: std::time::Instant,
+    ) -> Option<PersistedSubagent> {
+        let entry = find_or_insert_subagent(subagents, session_id, None);
+        let buf = entry.output.get_or_insert_with(String::new);
+        buf.push_str(delta);
+
+        if let Some(last) = self.last_emitted.get(session_id) {
+            if now.saturating_duration_since(*last) < self.min_interval {
+                return None;
+            }
+        }
+
+        self.last_emitted.insert(session_id.to_string(), now);
+        let mut snapshot = PersistedSubagent {
+            session_id: entry.session_id.clone(),
+            parent_session_id: entry.parent_session_id.clone(),
+            title: entry.title.clone(),
+            description: entry.description.clone(),
+            cwd: entry.cwd.clone(),
+            status: entry.status.clone(),
+            stop_reason: entry.stop_reason.clone(),
+            error: entry.error.clone(),
+            prompt: entry.prompt.clone(),
+            output: None,
+        };
+        if let Some(full_output) = entry.output.as_deref() {
+            if full_output.len() > self.max_live_output_bytes {
+                let mut start = full_output.len() - self.max_live_output_bytes;
+                while start < full_output.len() && !full_output.is_char_boundary(start) {
+                    start += 1;
+                }
+                let omitted = start;
+                let mut tail = String::with_capacity(full_output.len() - start + 36);
+                tail.push_str(&format!("…[omitted {} earlier bytes]\n", omitted));
+                tail.push_str(&full_output[start..]);
+                snapshot.output = Some(tail);
+            } else {
+                snapshot.output = Some(full_output.to_string());
+            }
+        }
+        Some(snapshot)
+    }
 }
 
 pub fn append_subagent_output(
@@ -8382,6 +8627,7 @@ async fn send_prompt_inner(
     let turn_plan_cb = turn_plan.clone();
     let turn_subagents = Arc::new(StdMutex::new(Vec::<PersistedSubagent>::new()));
     let turn_subagents_cb = turn_subagents.clone();
+    let subagent_delta_throttle_cb = Arc::new(StdMutex::new(SubagentDeltaThrottle::default()));
     let turn_compactions = Arc::new(StdMutex::new(Vec::<PersistedCompaction>::new()));
     let turn_compactions_cb = turn_compactions.clone();
     let turn_compacted = Arc::new(AtomicBool::new(false));
@@ -9131,6 +9377,9 @@ async fn send_prompt_inner(
                                     state,
                                     output,
                                 );
+                                if let Ok(mut throttle) = subagent_delta_throttle_cb.lock() {
+                                    throttle.mark_flushed(&session_id, std::time::Instant::now());
+                                }
                                 emit_event(
                                     sink_cb.as_ref(),
                                     "prompt-update",
@@ -9172,9 +9421,20 @@ async fn send_prompt_inner(
                         }
                         SessionUpdate::TextDelta { delta } => {
                             if !delta.is_empty() {
-                                if let Ok(mut list) = turn_subagents_cb.lock() {
-                                    let subagent =
-                                        append_subagent_output(&mut list, child_sid, &delta);
+                                let maybe_snapshot = if let (Ok(mut list), Ok(mut throttle)) = (
+                                    turn_subagents_cb.lock(),
+                                    subagent_delta_throttle_cb.lock(),
+                                ) {
+                                    throttle.append_and_maybe_snapshot(
+                                        &mut list,
+                                        child_sid,
+                                        &delta,
+                                        std::time::Instant::now(),
+                                    )
+                                } else {
+                                    None
+                                };
+                                if let Some(subagent) = maybe_snapshot {
                                     emit_event(
                                         sink_cb.as_ref(),
                                         "prompt-update",
@@ -20885,6 +21145,7 @@ pub async fn disconnect_session_acp(
     if let Some(cached) = acp_manager.sessions.lock().await.remove(&session_id) {
         let _ = cached.client.close().await;
     }
+    acp_manager.browser_pool.close_session(&session_id).await;
     acp_manager.clear_session_logs(&session_id);
     acp_manager.clear_session_memory_versions(&session_id);
     Ok(())

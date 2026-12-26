@@ -10,6 +10,7 @@ import {
   LogIn,
   MousePointerClick,
   RotateCw,
+  X,
 } from "lucide-react";
 import {
   browserBack,
@@ -22,6 +23,7 @@ import {
   browserScreenshot,
   browserScroll,
   browserSendKey,
+  nativeBrowserClose,
   nativeBrowserGetUrl,
   nativeBrowserHide,
   nativeBrowserNav,
@@ -38,11 +40,71 @@ import type {
 import type { BrowserElementComment } from "../utils/browserComments";
 import { Button } from "./ui/button";
 
-const nativeSessionCache = new Map<string, { open: boolean; url: string }>();
+interface NativeSessionCacheEntry {
+  open: boolean;
+  url: string;
+  reopenOnVisible?: boolean;
+}
+
+export const NATIVE_BROWSER_HIDDEN_IDLE_MS = 3 * 60 * 1000;
+
+const nativeSessionCache = new Map<string, NativeSessionCacheEntry>();
 const pendingBrowserAutoOpen = new Set<string>();
 const mountedVisibleBrowserSessions = new Set<string>();
+const hiddenIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const reopeningNativeSessions = new Set<string>();
+const explicitlyClosedNativeSessions = new Set<string>();
+const idleClosedListeners = new Set<(sessionId: string) => void>();
 const BROWSER_TRANSFER_STORAGE_PREFIX = "helix_reopen_browser_after_transfer:";
 const BROWSER_TRANSFER_TTL_MS = 30_000;
+
+function cancelHiddenIdleTimer(sessionId: string) {
+  const existing = hiddenIdleTimers.get(sessionId);
+  if (existing !== undefined) {
+    clearTimeout(existing);
+    hiddenIdleTimers.delete(sessionId);
+  }
+}
+
+function scheduleHiddenIdleClose(
+  sessionId: string,
+  idleMs = NATIVE_BROWSER_HIDDEN_IDLE_MS,
+) {
+  if (!sessionId || !isTauriEnv()) return;
+  cancelHiddenIdleTimer(sessionId);
+  const cached = nativeSessionCache.get(sessionId);
+  if (!cached?.open) return;
+  const timer = setTimeout(() => {
+    hiddenIdleTimers.delete(sessionId);
+    if (mountedVisibleBrowserSessions.has(sessionId)) return;
+    const latest = nativeSessionCache.get(sessionId);
+    if (!latest?.open) return;
+    nativeSessionCache.set(sessionId, {
+      open: false,
+      url: latest.url,
+      reopenOnVisible: Boolean(latest.url),
+    });
+    for (const listener of idleClosedListeners) {
+      listener(sessionId);
+    }
+    if (typeof nativeBrowserClose === "function") {
+      void nativeBrowserClose(sessionId).catch(() => {});
+    }
+  }, idleMs);
+  hiddenIdleTimers.set(sessionId, timer);
+}
+
+export function closeNativeBrowserForSession(sessionId: string) {
+  if (!sessionId) return;
+  clearNativeBrowserCacheForSession(sessionId);
+  explicitlyClosedNativeSessions.add(sessionId);
+  for (const listener of idleClosedListeners) {
+    listener(sessionId);
+  }
+  if (typeof nativeBrowserClose === "function") {
+    void nativeBrowserClose(sessionId).catch(() => {});
+  }
+}
 
 export const NATIVE_BROWSER_SYNC_EVENT = "helix:native-browser-sync";
 
@@ -121,6 +183,8 @@ export function isNativeBrowserPanelVisibleForSession(
 }
 
 export function clearNativeBrowserCacheForSession(sessionId: string) {
+  cancelHiddenIdleTimer(sessionId);
+  reopeningNativeSessions.delete(sessionId);
   nativeSessionCache.delete(sessionId);
   pendingBrowserAutoOpen.delete(sessionId);
   mountedVisibleBrowserSessions.delete(sessionId);
@@ -128,6 +192,13 @@ export function clearNativeBrowserCacheForSession(sessionId: string) {
 }
 
 export function clearNativeBrowserCacheForTest() {
+  for (const timer of hiddenIdleTimers.values()) {
+    clearTimeout(timer);
+  }
+  hiddenIdleTimers.clear();
+  reopeningNativeSessions.clear();
+  explicitlyClosedNativeSessions.clear();
+  idleClosedListeners.clear();
   nativeSessionCache.clear();
   pendingBrowserAutoOpen.clear();
   mountedVisibleBrowserSessions.clear();
@@ -245,6 +316,8 @@ interface BrowserPanelProps {
   sessionId?: string;
   state: BrowserState;
   isVisible?: boolean;
+  hiddenIdleMs?: number;
+  onClose?: () => void;
   onStateChange: (next: BrowserState) => void;
   onAttachScreenshot?: (attachment: PromptAttachment) => void;
   onInspectElement?: (comment: BrowserElementComment) => void;
@@ -254,6 +327,8 @@ export default function BrowserPanel({
   sessionId,
   state,
   isVisible = true,
+  hiddenIdleMs = NATIVE_BROWSER_HIDDEN_IDLE_MS,
+  onClose,
   onStateChange,
   onAttachScreenshot,
   onInspectElement,
@@ -377,8 +452,12 @@ export default function BrowserPanel({
 
   useEffect(() => {
     if (!useNativeWebview || !sessionId) return;
+    const cached = nativeSessionCache.get(sessionId);
+    if (cached?.reopenOnVisible || explicitlyClosedNativeSessions.has(sessionId)) {
+      return;
+    }
     if (state.isOpen && !state.screenshotBase64 && !isNativeOpen) {
-      const url = state.url || nativeSessionCache.get(sessionId)?.url || "";
+      const url = state.url || cached?.url || "";
       nativeSessionCache.set(sessionId, { open: true, url });
       setNativeOpenMap((prev) => ({ ...prev, [sessionId]: true }));
       if (url) setUrlInput(url);
@@ -417,6 +496,7 @@ export default function BrowserPanel({
         if (cancelled) return;
         const payload = event.payload;
         if (payload?.sessionId === sessionId) {
+          explicitlyClosedNativeSessions.delete(sessionId);
           setNativeOpenMap((prev) => ({ ...prev, [sessionId]: true }));
           const nextUrl =
             payload.url && payload.url !== "about:blank"
@@ -443,12 +523,77 @@ export default function BrowserPanel({
   }, [useNativeWebview, sessionId]);
 
   useEffect(() => {
+    if (!useNativeWebview || !sessionId) return;
+    const handleIdleClosed = (closedSessionId: string) => {
+      if (closedSessionId !== sessionId) return;
+      lastSentBoundsRef.current = null;
+      setNativeOpenMap((prev) =>
+        prev[sessionId] ? { ...prev, [sessionId]: false } : prev,
+      );
+    };
+    idleClosedListeners.add(handleIdleClosed);
+    return () => {
+      idleClosedListeners.delete(handleIdleClosed);
+    };
+  }, [useNativeWebview, sessionId]);
+
+  useEffect(() => {
     if (!useNativeWebview || !sessionId || !isVisible) return;
     mountedVisibleBrowserSessions.add(sessionId);
+    cancelHiddenIdleTimer(sessionId);
     return () => {
       mountedVisibleBrowserSessions.delete(sessionId);
     };
   }, [useNativeWebview, sessionId, isVisible]);
+
+  useEffect(() => {
+    if (!useNativeWebview || !sessionId) return;
+    if (isVisible) {
+      cancelHiddenIdleTimer(sessionId);
+      const cached = nativeSessionCache.get(sessionId);
+      if (cached?.reopenOnVisible && !reopeningNativeSessions.has(sessionId)) {
+        const savedUrl = normalizeBrowserUrlInput(cached.url || state.url || "");
+        if (!savedUrl) {
+          nativeSessionCache.set(sessionId, { open: false, url: cached.url });
+          return;
+        }
+        reopeningNativeSessions.add(sessionId);
+        let cancelled = false;
+        const rect = nativeContainerRef.current?.getBoundingClientRect();
+        const bounds =
+          rect && rect.width >= 2 && rect.height >= 2
+            ? {
+                x: rect.left,
+                y: rect.top,
+                width: rect.width,
+                height: rect.height,
+              }
+            : { x: 0, y: 120, width: 420, height: 500 };
+        void nativeBrowserOpen(sessionId, savedUrl, bounds)
+          .then(() => {
+            reopeningNativeSessions.delete(sessionId);
+            nativeSessionCache.set(sessionId, { open: true, url: savedUrl });
+            if (cancelled) return;
+            setUrlInput(savedUrl);
+            setNativeOpenMap((prev) => ({ ...prev, [sessionId]: true }));
+          })
+          .catch((err) => {
+            reopeningNativeSessions.delete(sessionId);
+            if (nativeSessionCache.get(sessionId)?.reopenOnVisible) {
+              nativeSessionCache.set(sessionId, { open: false, url: savedUrl });
+            }
+            if (!cancelled) setError(String(err));
+          });
+        return () => {
+          cancelled = true;
+        };
+      }
+      return;
+    }
+    if (isNativeOpen || nativeSessionCache.get(sessionId)?.open) {
+      scheduleHiddenIdleClose(sessionId, hiddenIdleMs);
+    }
+  }, [useNativeWebview, sessionId, isVisible, isNativeOpen, hiddenIdleMs]);
 
   useEffect(() => {
     if (!useNativeWebview || !sessionId || !isNativeOpen) {
@@ -595,9 +740,12 @@ export default function BrowserPanel({
     if (!useNativeWebview || !sessionId || !isNativeOpen) return;
     return () => {
       lastSentBoundsRef.current = null;
-      void nativeBrowserHide(sessionId);
+      if (nativeSessionCache.get(sessionId)?.open) {
+        void nativeBrowserHide(sessionId);
+        scheduleHiddenIdleClose(sessionId, hiddenIdleMs);
+      }
     };
-  }, [useNativeWebview, sessionId, isNativeOpen]);
+  }, [useNativeWebview, sessionId, isNativeOpen, hiddenIdleMs]);
 
   const runAction = async (fn: () => Promise<BrowserState>) => {
     setIsBusy(true);
@@ -631,6 +779,7 @@ export default function BrowserPanel({
           : { x: 0, y: 120, width: 420, height: 500 };
       void nativeBrowserOpen(sessionId, target, bounds)
         .then(() => {
+          explicitlyClosedNativeSessions.delete(sessionId);
           nativeSessionCache.set(sessionId, { open: true, url: target });
           setUrlInput(target);
           setNativeOpenMap((prev) => ({ ...prev, [sessionId]: true }));
@@ -860,6 +1009,28 @@ export default function BrowserPanel({
           >
             <ExternalLink className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </Button>
+
+          {onClose && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Close browser"
+              title="Close browser"
+              onClick={() => {
+                if (useNativeWebview && sessionId) {
+                  closeNativeBrowserForSession(sessionId);
+                  setNativeOpenMap((prev) =>
+                    prev[sessionId] ? { ...prev, [sessionId]: false } : prev,
+                  );
+                }
+                onClose();
+              }}
+              className="h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-foreground/80 hover:text-foreground"
+            >
+              <X className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+            </Button>
+          )}
         </div>
 
         {!useNativeWebview && (

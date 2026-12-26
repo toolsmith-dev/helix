@@ -1397,6 +1397,14 @@ impl BrowserManagerPool {
         }
     }
 
+    pub async fn has_session(&self, session_id: &str) -> bool {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return false;
+        }
+        self.sessions.lock().await.contains_key(sid)
+    }
+
     pub async fn close_session(&self, session_id: &str) {
         let sid = session_id.trim();
         if sid.is_empty() {

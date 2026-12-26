@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import BrowserPanel, {
+  NATIVE_BROWSER_HIDDEN_IDLE_MS,
   clearNativeBrowserCacheForSession,
   clearNativeBrowserCacheForTest,
+  closeNativeBrowserForSession,
   formatDisplayUrl,
   isOccludedByDomOverlay,
   normalizeBrowserUrlInput,
@@ -670,5 +672,214 @@ describe("BrowserPanel", () => {
 
     // Clearing a single session cache leaves other sessions intact
     clearNativeBrowserCacheForSession("chat-nonexistent");
+  });
+
+  it("calls nativeBrowserClose on explicit close button click and closeNativeBrowserForSession", async () => {
+    const user = userEvent.setup();
+    vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+    vi.mocked(api.nativeBrowserGetUrl).mockResolvedValue("https://helix.dev/docs");
+    const onClose = vi.fn();
+
+    const { unmount } = render(
+      <BrowserPanel
+        sessionId="chat-explicit-close"
+        isVisible={true}
+        state={{
+          ...initialState,
+          url: "https://helix.dev/docs",
+          isOpen: true,
+          screenshotBase64: null,
+        }}
+        onClose={onClose}
+        onStateChange={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(api.nativeBrowserGetUrl).toHaveBeenCalledWith("chat-explicit-close");
+    });
+
+    await user.click(screen.getByRole("button", { name: "Close browser" }));
+    expect(api.nativeBrowserClose).toHaveBeenCalledWith("chat-explicit-close");
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Unmounting after explicit close should not redundantly hide the already-closed webview
+    vi.mocked(api.nativeBrowserHide).mockClear();
+    unmount();
+    expect(api.nativeBrowserHide).not.toHaveBeenCalled();
+
+    // Direct tab/session close helper also invokes nativeBrowserClose
+    vi.mocked(api.nativeBrowserClose).mockClear();
+    closeNativeBrowserForSession("chat-tab-close");
+    expect(api.nativeBrowserClose).toHaveBeenCalledWith("chat-tab-close");
+  });
+
+  it("closes hidden native WebView after 3 minutes idle and transparently recreates at saved URL when reopened", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+      vi.mocked(api.nativeBrowserGetUrl).mockResolvedValue("https://helix.dev/app");
+
+      const { rerender } = render(
+        <BrowserPanel
+          sessionId="chat-idle"
+          isVisible={true}
+          state={{
+            ...initialState,
+            url: "https://helix.dev/app",
+            isOpen: true,
+            screenshotBase64: null,
+          }}
+          onStateChange={vi.fn()}
+        />,
+      );
+
+      // Flush initial nativeBrowserGetUrl promise
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Collapse panel -> hidden, starts 3-minute idle timer
+      rerender(
+        <BrowserPanel
+          sessionId="chat-idle"
+          isVisible={false}
+          state={{
+            ...initialState,
+            url: "https://helix.dev/app",
+            isOpen: true,
+            screenshotBase64: null,
+          }}
+          onStateChange={vi.fn()}
+        />,
+      );
+
+      // Just before 3 minutes, still alive (not closed)
+      act(() => {
+        vi.advanceTimersByTime(NATIVE_BROWSER_HIDDEN_IDLE_MS - 1000);
+      });
+      expect(api.nativeBrowserClose).not.toHaveBeenCalled();
+
+      // Past 3 minutes, nativeBrowserClose is invoked
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(api.nativeBrowserClose).toHaveBeenCalledWith("chat-idle");
+
+      // Reopening panel transparently recreates the native WebView at the saved URL
+      vi.mocked(api.nativeBrowserOpen).mockClear();
+      rerender(
+        <BrowserPanel
+          sessionId="chat-idle"
+          isVisible={true}
+          state={{
+            ...initialState,
+            url: "https://helix.dev/app",
+            isOpen: true,
+            screenshotBase64: null,
+          }}
+          onStateChange={vi.fn()}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(api.nativeBrowserOpen).toHaveBeenCalledWith(
+        "chat-idle",
+        "https://helix.dev/app",
+        expect.objectContaining({
+          width: expect.any(Number),
+          height: expect.any(Number),
+        }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes unmounted native WebView after idle timeout, cancels timer if reopened in time, and recreates on remount", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+      vi.mocked(api.nativeBrowserGetUrl).mockResolvedValue("https://docs.helix.dev");
+
+      const first = render(
+        <BrowserPanel
+          sessionId="chat-unmount-idle"
+          isVisible={true}
+          state={{
+            ...initialState,
+            url: "https://docs.helix.dev",
+            isOpen: true,
+            screenshotBase64: null,
+          }}
+          onStateChange={vi.fn()}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Unmount (e.g., switched side-panel tab)
+      first.unmount();
+      expect(api.nativeBrowserHide).toHaveBeenCalledWith("chat-unmount-idle");
+
+      // Re-mount before idle timeout -> cancels timer
+      act(() => {
+        vi.advanceTimersByTime(NATIVE_BROWSER_HIDDEN_IDLE_MS / 2);
+      });
+      const second = render(
+        <BrowserPanel
+          sessionId="chat-unmount-idle"
+          isVisible={true}
+          state={{
+            ...initialState,
+            url: "https://docs.helix.dev",
+            isOpen: true,
+            screenshotBase64: null,
+          }}
+          onStateChange={vi.fn()}
+        />,
+      );
+      act(() => {
+        vi.advanceTimersByTime(NATIVE_BROWSER_HIDDEN_IDLE_MS);
+      });
+      expect(api.nativeBrowserClose).not.toHaveBeenCalled();
+
+      // Unmount again and let full idle timeout elapse -> closes webview
+      second.unmount();
+      act(() => {
+        vi.advanceTimersByTime(NATIVE_BROWSER_HIDDEN_IDLE_MS);
+      });
+      expect(api.nativeBrowserClose).toHaveBeenCalledWith("chat-unmount-idle");
+
+      // Remount after idle close -> transparently recreates at saved URL
+      vi.mocked(api.nativeBrowserGetUrl).mockResolvedValue(null);
+      vi.mocked(api.nativeBrowserOpen).mockClear();
+      render(
+        <BrowserPanel
+          sessionId="chat-unmount-idle"
+          isVisible={true}
+          state={{
+            ...initialState,
+            url: "",
+            isOpen: false,
+            screenshotBase64: null,
+          }}
+          onStateChange={vi.fn()}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(api.nativeBrowserOpen).toHaveBeenCalledWith(
+        "chat-unmount-idle",
+        "https://docs.helix.dev",
+        expect.any(Object),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

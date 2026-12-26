@@ -47,6 +47,10 @@ export function isFileToolCall(
   return Boolean(title && title.startsWith("File "));
 }
 
+export const MAX_WORKER_STREAM_SESSIONS = 24;
+export const MAX_COMPLETED_CONSOLE_ENTRIES = 25;
+export const MAX_COMPLETED_CONSOLE_TEXT_CHARS = 4096;
+
 const EMPTY_SNAPSHOT: WorkerLiveSnapshot = {
   streamingText: "",
   streamingThought: "",
@@ -56,6 +60,7 @@ const EMPTY_SNAPSHOT: WorkerLiveSnapshot = {
 };
 
 const sessionStates = new Map<string, WorkerLiveSnapshot>();
+const completedSessions = new Set<string>();
 const subscribers = new Set<() => void>();
 let unlistenPrompt: (() => void) | null = null;
 let unlistenConsole: (() => void) | null = null;
@@ -68,6 +73,54 @@ function notifySubscribers() {
   }
 }
 
+function compactCompletedConsoleEntries(
+  entries: AcpConsoleEntry[],
+): AcpConsoleEntry[] {
+  if (entries.length === 0) return entries;
+  const tail =
+    entries.length > MAX_COMPLETED_CONSOLE_ENTRIES
+      ? entries.slice(-MAX_COMPLETED_CONSOLE_ENTRIES)
+      : entries;
+  let changed = tail !== entries;
+  const compacted = tail.map((entry) => {
+    if (entry.text.length > MAX_COMPLETED_CONSOLE_TEXT_CHARS) {
+      changed = true;
+      return {
+        ...entry,
+        text: `${entry.text.slice(0, MAX_COMPLETED_CONSOLE_TEXT_CHARS)}…[truncated]`,
+      };
+    }
+    return entry;
+  });
+  return changed ? compacted : entries;
+}
+
+function evictOverflowSessions() {
+  while (sessionStates.size > MAX_WORKER_STREAM_SESSIONS) {
+    let victim: string | undefined;
+    for (const sid of sessionStates.keys()) {
+      if (completedSessions.has(sid)) {
+        victim = sid;
+        break;
+      }
+    }
+    if (victim === undefined) {
+      victim = sessionStates.keys().next().value;
+    }
+    if (victim === undefined) break;
+    sessionStates.delete(victim);
+    completedSessions.delete(victim);
+  }
+}
+
+function setSessionState(sessionId: string, next: WorkerLiveSnapshot) {
+  if (sessionStates.has(sessionId)) {
+    sessionStates.delete(sessionId);
+  }
+  sessionStates.set(sessionId, next);
+  evictOverflowSessions();
+}
+
 function getOrCreate(sessionId: string): WorkerLiveSnapshot {
   let state = sessionStates.get(sessionId);
   if (!state) {
@@ -78,7 +131,7 @@ function getOrCreate(sessionId: string): WorkerLiveSnapshot {
       consoleEntries: [],
       doneVersion: 0,
     };
-    sessionStates.set(sessionId, state);
+    setSessionState(sessionId, state);
   }
   return state;
 }
@@ -95,18 +148,21 @@ function ensureListeners() {
       const prev = getOrCreate(p.session_id);
 
       if (p.type === "delta" && p.delta) {
-        sessionStates.set(p.session_id, {
+        completedSessions.delete(p.session_id);
+        setSessionState(p.session_id, {
           ...prev,
           streamingText: prev.streamingText + p.delta,
         });
         notifySubscribers();
       } else if (p.type === "thoughtDelta" && p.delta) {
-        sessionStates.set(p.session_id, {
+        completedSessions.delete(p.session_id);
+        setSessionState(p.session_id, {
           ...prev,
           streamingThought: prev.streamingThought + p.delta,
         });
         notifySubscribers();
       } else if (p.type === "toolCall" && p.toolCallId) {
+        completedSessions.delete(p.session_id);
         const callId = p.toolCallId;
         const idx = prev.liveToolCalls.findIndex(
           (t) => t.toolCallId === callId,
@@ -144,17 +200,19 @@ function ensureListeners() {
           idx >= 0
             ? prev.liveToolCalls.map((t, i) => (i === idx ? merged : t))
             : [...prev.liveToolCalls, merged];
-        sessionStates.set(p.session_id, {
+        setSessionState(p.session_id, {
           ...prev,
           liveToolCalls: nextCalls,
         });
         notifySubscribers();
       } else if (p.type === "done") {
-        sessionStates.set(p.session_id, {
+        completedSessions.add(p.session_id);
+        setSessionState(p.session_id, {
           ...prev,
           streamingText: "",
           streamingThought: "",
           liveToolCalls: [],
+          consoleEntries: compactCompletedConsoleEntries(prev.consoleEntries),
           doneVersion: prev.doneVersion + 1,
         });
         notifySubscribers();
@@ -175,9 +233,12 @@ function ensureListeners() {
       const c = event.payload;
       if (!c || !c.sessionId) return;
       const prev = getOrCreate(c.sessionId);
-      sessionStates.set(c.sessionId, {
+      const maxEntries = completedSessions.has(c.sessionId)
+        ? MAX_COMPLETED_CONSOLE_ENTRIES
+        : 200;
+      setSessionState(c.sessionId, {
         ...prev,
-        consoleEntries: appendConsoleEntry(prev.consoleEntries, c, 200),
+        consoleEntries: appendConsoleEntry(prev.consoleEntries, c, maxEntries),
       });
       notifySubscribers();
     }),
@@ -213,20 +274,57 @@ export function clearWorkerLiveStreaming(sessionId?: string | null): void {
   if (!sessionId) return;
   const prev = sessionStates.get(sessionId);
   if (!prev) return;
+  completedSessions.add(sessionId);
+  const compactedConsole = compactCompletedConsoleEntries(prev.consoleEntries);
   if (
     !prev.streamingText &&
     !prev.streamingThought &&
-    prev.liveToolCalls.length === 0
+    prev.liveToolCalls.length === 0 &&
+    compactedConsole === prev.consoleEntries
   ) {
     return;
   }
-  sessionStates.set(sessionId, {
+  setSessionState(sessionId, {
     ...prev,
     streamingText: "",
     streamingThought: "",
     liveToolCalls: [],
+    consoleEntries: compactedConsole,
   });
   notifySubscribers();
+}
+
+export function pruneWorkerStreamSession(sessionId?: string | null): void {
+  if (!sessionId) return;
+  const existed = sessionStates.delete(sessionId);
+  completedSessions.delete(sessionId);
+  if (existed) {
+    notifySubscribers();
+  }
+}
+
+export function pruneWorkerStreamSessions(
+  retainSessionIds: Iterable<string>,
+  options?: { completedOnly?: boolean },
+): number {
+  const retain = new Set(retainSessionIds);
+  const completedOnly = options?.completedOnly ?? false;
+  let removed = 0;
+  for (const sid of Array.from(sessionStates.keys())) {
+    if (retain.has(sid)) continue;
+    if (completedOnly && !completedSessions.has(sid)) continue;
+    sessionStates.delete(sid);
+    completedSessions.delete(sid);
+    removed += 1;
+  }
+  if (removed > 0) {
+    notifySubscribers();
+  }
+  return removed;
+}
+
+export function getWorkerStreamSessionCount(): number {
+  return sessionStates.size;
 }
 
 export function subscribeWorkerStreamStore(listener: () => void): () => void {
@@ -243,5 +341,6 @@ export function subscribeWorkerStreamStore(listener: () => void): () => void {
 export function resetWorkerStreamStoreForTest(): void {
   detachListeners();
   sessionStates.clear();
+  completedSessions.clear();
   subscribers.clear();
 }

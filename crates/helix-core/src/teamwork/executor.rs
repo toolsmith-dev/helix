@@ -409,6 +409,10 @@ impl WorkerExecutor for LocalWorkerExecutor {
             }
         }
 
+        // Close the worker's ACP process and browser pool now that its final
+        // output and task outcome have been persisted to SQLite.
+        acp_manager.close_session_acp(&child_session.id).await;
+
         WorkerExecOutcome {
             task_id: task.id,
             status: final_status,
@@ -430,7 +434,7 @@ impl WorkerExecutor for LocalWorkerExecutor {
                 .await
                 .remove(&wsid);
             let _ = service::cancel_prompt(None, acp_manager, wsid.clone()).await;
-            acp_manager.browser_pool.close_session(&wsid).await;
+            acp_manager.close_session_acp(&wsid).await;
         }
         Ok(())
     }

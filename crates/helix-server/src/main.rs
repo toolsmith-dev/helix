@@ -447,11 +447,36 @@ async fn main() {
     let restart_flag = restart_requested.clone();
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
-            let _ = restart_rx.await;
-            restart_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            #[cfg(unix)]
+            let terminate = async {
+                match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                    Ok(mut sig) => {
+                        sig.recv().await;
+                    }
+                    Err(_) => std::future::pending::<()>().await,
+                }
+            };
+            #[cfg(not(unix))]
+            let terminate = std::future::pending::<()>();
+
+            tokio::select! {
+                _ = restart_rx => {
+                    restart_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate => {}
+            }
         })
         .await
         .expect("server error");
+
+    let closed_acp = acp_manager.close_all().await;
+    if closed_acp > 0 {
+        println!(
+            "[helix-server] Closed {} cached ACP session(s) on shutdown.",
+            closed_acp
+        );
+    }
 
     if restart_requested.load(std::sync::atomic::Ordering::SeqCst) {
         let managed = std::env::var("HELIX_MANAGED_SERVICE").unwrap_or_default();

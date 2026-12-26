@@ -4,10 +4,11 @@ use std::time::Duration;
 
 use helix_core::browser::NativeBrowserDriver;
 use serde_json::Value;
-use tauri::{Emitter, LogicalPosition, LogicalSize, Manager};
+use tauri::{LogicalPosition, LogicalSize, Manager};
 
 use crate::commands::{
-    native_browser_webview_label, parse_native_browser_url, session_window_label, sink_for,
+    emit_to_helix_ui_webviews, native_browser_webview_label, parse_native_browser_url,
+    session_window_label, sink_for,
 };
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
@@ -132,6 +133,17 @@ pub fn spawn_child_webview(
     Ok(webview)
 }
 
+/// Closes any native child browser WebView (`helix-browser-<session_id>`)
+/// associated with `session_id`, returning `true` if one was found and closed.
+pub fn close_native_browser_webview(app: &tauri::AppHandle, session_id: &str) -> bool {
+    let label = native_browser_webview_label(session_id);
+    if let Some(webview) = app.get_webview(&label) {
+        let _ = webview.close();
+        return true;
+    }
+    false
+}
+
 pub struct TauriNativeBrowserDriver {
     app: tauri::AppHandle,
 }
@@ -151,7 +163,8 @@ impl TauriNativeBrowserDriver {
         let target = parsed.as_str().to_string();
 
         let label = native_browser_webview_label(session_id);
-        let _ = app.emit(
+        emit_to_helix_ui_webviews(
+            app,
             "native-browser-agent-open",
             serde_json::json!({
                 "sessionId": session_id,
@@ -338,10 +351,7 @@ impl NativeBrowserDriver for TauriNativeBrowserDriver {
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> {
         let app = self.app.clone();
         Box::pin(async move {
-            let label = native_browser_webview_label(&session_id);
-            if let Some(webview) = app.get_webview(&label) {
-                let _ = webview.close();
-            }
+            close_native_browser_webview(&app, &session_id);
             Ok(())
         })
     }
