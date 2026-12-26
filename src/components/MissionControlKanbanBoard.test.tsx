@@ -889,4 +889,73 @@ describe("MissionControlKanbanBoard PR external URL opening", () => {
       screen.getByTestId("mc-kanban-restore-ws-landed-3d-dismissed"),
     ).toHaveAttribute("title", "Restore back to active workstreams");
   });
+
+  it("hides Restore on already-merged cards while keeping it on manually dismissed non-merged cards", () => {
+    const mergedAndDismissed = makeWorkstream({
+      sessionId: "ws-merged-dismissed",
+      title: "Landed PR with auto-dismiss",
+      state: "merged",
+      workstreamStatus: "merged",
+      prState: "merged",
+      prUrl: "https://github.com/toolsmith-dev/helix/pull/222",
+      dismissedAt: hoursAgo(2),
+      updatedAt: hoursAgo(2),
+    });
+    const mergedOnlyStatus = makeWorkstream({
+      sessionId: "ws-merged-status",
+      title: "Merged status workstream",
+      state: "idle",
+      workstreamStatus: "merged",
+      prUrl: "https://github.com/toolsmith-dev/helix/pull/223",
+      dismissedAt: hoursAgo(1),
+      updatedAt: hoursAgo(1),
+    });
+    const dismissedOpen = makeWorkstream({
+      sessionId: "ws-dismissed-open",
+      title: "Manually dismissed open workstream",
+      state: "ready",
+      workstreamStatus: "ready",
+      prState: "open",
+      prUrl: "https://github.com/toolsmith-dev/helix/pull/224",
+      dismissedAt: hoursAgo(1),
+      updatedAt: hoursAgo(1),
+    });
+
+    render(
+      <MissionControlKanbanBoard
+        workstreams={[mergedAndDismissed, mergedOnlyStatus, dismissedOpen]}
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+        onOpenProject={vi.fn()}
+        onDismissWorkstream={vi.fn()}
+        onRestoreWorkstream={vi.fn()}
+      />,
+    );
+
+    // Merged cards show PR + Open, but never Restore or Dismiss
+    expect(
+      screen.getByTestId("mc-kanban-pr-ws-merged-dismissed"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("mc-kanban-open-ws-merged-dismissed"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("mc-kanban-restore-ws-merged-dismissed"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("mc-kanban-dismiss-ws-merged-dismissed"),
+    ).not.toBeInTheDocument();
+
+    expect(
+      screen.queryByTestId("mc-kanban-restore-ws-merged-status"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("mc-kanban-dismiss-ws-merged-status"),
+    ).not.toBeInTheDocument();
+
+    // Manually dismissed non-merged card still shows Restore
+    expect(
+      screen.getByTestId("mc-kanban-restore-ws-dismissed-open"),
+    ).toBeInTheDocument();
+  });
 });

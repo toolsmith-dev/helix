@@ -438,6 +438,11 @@ export default function MissionControlKanbanBoard({
       ? stripMarkdown(ws.lastMessagePreview)
       : "";
     const isDismissed = Boolean(ws.dismissedAt);
+    const isMerged =
+      isWorkstreamMergedPr(ws) ||
+      ws.prState?.trim().toLowerCase() === "merged" ||
+      ws.workstreamStatus?.trim().toLowerCase() === "merged" ||
+      resolveWorkstreamState(ws) === "merged";
     const isBusy = Boolean(busyIds[`ws:${ws.sessionId}`]);
     const hasTeamworkProgress =
       typeof ws.teamworkTotalTasks === "number" && ws.teamworkTotalTasks > 0;
@@ -614,7 +619,7 @@ export default function MissionControlKanbanBoard({
               <ArrowUpRight className="h-2.5 w-2.5 shrink-0" />
             </button>
 
-            {isDismissed ? (
+            {isMerged ? null : isDismissed ? (
               <button
                 type="button"
                 title="Restore back to active workstreams"
