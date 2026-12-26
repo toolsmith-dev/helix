@@ -1008,3 +1008,81 @@ async fn test_captain_system_prompt_enforces_fast_non_blocking_turns() {
     assert!(ws_prompt.contains("Workspace-Wide Captain"));
     assert!(proj_prompt.contains("Project-Scoped Captain"));
 }
+
+#[tokio::test]
+async fn test_captain_system_prompt_teamwork_heuristic_and_project_delegation() {
+    let db = init_memory_db().await.expect("init memory db");
+
+    let project = service::create_project(
+        &db,
+        "Nebula".to_string(),
+        "desc".to_string(),
+        "".to_string(),
+        "/tmp/nebula".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let ws_captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Workspace Captain".to_string(),
+        None,
+        None,
+        Some("captain".to_string()),
+    )
+    .await
+    .unwrap();
+
+    let proj_captain = service::create_session_with_worker_and_kind(
+        &db,
+        Some(project.id.clone()),
+        "Captain · Nebula".to_string(),
+        None,
+        None,
+        Some("captain".to_string()),
+    )
+    .await
+    .unwrap();
+
+    let ws_prompt = helix_core::captain::build_captain_system_prompt(&ws_captain, None);
+    let proj_prompt = helix_core::captain::build_captain_system_prompt(&proj_captain, Some(&project));
+
+    // 1. Both Workspace & Project Captains get the sharper Single Session vs. Teamwork heuristic.
+    for (label, prompt) in [
+        ("Workspace Captain", &ws_prompt),
+        ("Project Captain", &proj_prompt),
+    ] {
+        assert!(
+            prompt.contains("Use a single `app_create_session` for focused, single-scope tasks"),
+            "{label} prompt should specify single-session scope heuristic"
+        );
+        assert!(
+            prompt.contains("quick bug fixes, 1–3 file tweaks, chores, or targeted research"),
+            "{label} prompt should give focused single-session task examples"
+        );
+        assert!(
+            prompt.contains("app_start_teamwork(goal, projectId/projectName?, autoTeam?: true, autoRunPlan?: true")
+                && prompt.contains("complex, multi-layer, or multi-stage work")
+                && prompt.contains("backend + frontend features, broad refactors, UX/perf audits"),
+            "{label} prompt should specify Teamwork scope heuristic and examples"
+        );
+    }
+
+    // 2. Workspace Captain clarifies Project Captain delegation vs. direct child sessions / Teamwork.
+    assert!(
+        ws_prompt.contains("coordinating multiple independent projects in parallel or handing off to an existing Project Captain"),
+        "Workspace Captain prompt should clarify when to use captain_delegate_to_project"
+    );
+    assert!(
+        ws_prompt.contains("For interactive single-project work, spawn child sessions (`app_create_session`) or Teamwork (`app_start_teamwork`) directly without an extra hop."),
+        "Workspace Captain prompt should clarify direct child session / Teamwork spawning without an extra hop"
+    );
+    assert!(
+        !proj_prompt.contains("For interactive single-project work, spawn child sessions"),
+        "Project Captain prompt should keep its project-scoped block without Workspace Captain delegation guidance"
+    );
+}
