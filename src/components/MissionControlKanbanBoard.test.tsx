@@ -615,7 +615,7 @@ describe("MissionControlKanbanBoard component", () => {
   });
 });
 
-describe("MissionControlView List | Board toggle & persistence", () => {
+describe("MissionControlView Board | List toggle & persistence", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
@@ -646,7 +646,7 @@ describe("MissionControlView List | Board toggle & persistence", () => {
     });
   });
 
-  it("toggles between List and Board, persists selection in localStorage, and invokes Dismiss/Restore APIs", async () => {
+  it("defaults to Board, toggles between Board and List, persists selection in localStorage, and invokes Dismiss/Restore APIs", async () => {
     const user = userEvent.setup();
     const { unmount } = render(
       <MissionControlView
@@ -657,17 +657,22 @@ describe("MissionControlView List | Board toggle & persistence", () => {
       />,
     );
 
-    // Defaults to List mode
-    const listBtn = screen.getByTestId("mc-layout-toggle-list");
-    const boardBtn = screen.getByTestId("mc-layout-toggle-board");
-    expect(listBtn).toHaveAttribute("aria-pressed", "true");
-    expect(boardBtn).toHaveAttribute("aria-pressed", "false");
-    expect(screen.queryByTestId("mc-kanban-board")).not.toBeInTheDocument();
+    // Defaults to Board mode with Board ordered before List
+    const toggleGroup = screen.getByTestId("mc-layout-toggle");
+    const toggleButtons = within(toggleGroup).getAllByRole("button");
+    expect(toggleButtons[0]).toHaveAttribute(
+      "data-testid",
+      "mc-layout-toggle-board",
+    );
+    expect(toggleButtons[1]).toHaveAttribute(
+      "data-testid",
+      "mc-layout-toggle-list",
+    );
 
-    // Switch to Board mode
-    await user.click(boardBtn);
+    const boardBtn = screen.getByTestId("mc-layout-toggle-board");
+    const listBtn = screen.getByTestId("mc-layout-toggle-list");
     expect(boardBtn).toHaveAttribute("aria-pressed", "true");
-    expect(localStorage.getItem("helix_mc_layout_mode")).toBe("board");
+    expect(listBtn).toHaveAttribute("aria-pressed", "false");
 
     await waitFor(() => {
       expect(screen.getByTestId("mc-kanban-board")).toBeInTheDocument();
@@ -701,8 +706,34 @@ describe("MissionControlView List | Board toggle & persistence", () => {
       );
     });
 
-    // Unmount and remount — should restore Board mode from localStorage
+    // Switch to List mode and verify persistence
+    await user.click(listBtn);
+    expect(listBtn).toHaveAttribute("aria-pressed", "true");
+    expect(boardBtn).toHaveAttribute("aria-pressed", "false");
+    expect(localStorage.getItem("helix_mc_layout_mode")).toBe("list");
+    expect(screen.queryByTestId("mc-kanban-board")).not.toBeInTheDocument();
+
+    // Unmount and remount — should restore List mode from localStorage
     unmount();
+    const remounted = render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("mc-layout-toggle-list")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.queryByTestId("mc-kanban-board")).not.toBeInTheDocument();
+
+    // Switch back to Board mode and verify persistence across remount
+    await user.click(screen.getByTestId("mc-layout-toggle-board"));
+    expect(localStorage.getItem("helix_mc_layout_mode")).toBe("board");
+    remounted.unmount();
+
     render(
       <MissionControlView
         projects={sampleProjects}

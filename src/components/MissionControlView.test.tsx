@@ -320,6 +320,7 @@ describe("MissionControlView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.removeItem("helix_mc_view_mode");
+    localStorage.setItem("helix_mc_layout_mode", "list");
     localStorage.removeItem(DISMISSED_ACTION_ITEMS_KEY);
     vi.mocked(api.getProjectActivityRollup).mockResolvedValue(sampleRollup);
     vi.mocked(api.listAllQueuedTasks).mockResolvedValue(sampleTasks);
@@ -1641,5 +1642,49 @@ describe("MissionControlView", () => {
       await screen.findByTestId("mc-needs-you-perm-req-1"),
     ).toBeInTheDocument();
     expect(Array.from(loadDismissedActionItemIds())).toEqual([]);
+  });
+
+  it("defaults to Board view when no saved localStorage preference exists and respects saved List preference", async () => {
+    const user = userEvent.setup();
+    localStorage.removeItem("helix_mc_layout_mode");
+
+    const { unmount } = render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    const toggleGroup = screen.getByTestId("mc-layout-toggle");
+    const buttons = within(toggleGroup).getAllByRole("button");
+    expect(buttons[0]).toHaveAttribute("data-testid", "mc-layout-toggle-board");
+    expect(buttons[1]).toHaveAttribute("data-testid", "mc-layout-toggle-list");
+    expect(buttons[0]).toHaveAttribute("aria-pressed", "true");
+    expect(buttons[1]).toHaveAttribute("aria-pressed", "false");
+    expect(await screen.findByTestId("mc-kanban-board")).toBeInTheDocument();
+
+    // Switching to List persists preference in localStorage
+    await user.click(buttons[1]);
+    expect(localStorage.getItem("helix_mc_layout_mode")).toBe("list");
+    expect(screen.queryByTestId("mc-kanban-board")).not.toBeInTheDocument();
+    expect(screen.getByTestId("mc-section-needs-attention")).toBeInTheDocument();
+
+    // Remount respects persisted "list" preference
+    unmount();
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("mc-layout-toggle-list")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.queryByTestId("mc-kanban-board")).not.toBeInTheDocument();
   });
 });

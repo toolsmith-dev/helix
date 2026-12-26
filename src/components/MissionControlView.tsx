@@ -290,10 +290,11 @@ export default function MissionControlView({
 }: MissionControlViewProps) {
   const [activeTab, setActiveTab] = useState<MissionControlTab>(initialTab);
   const [layoutMode, setLayoutMode] = useState<MissionControlLayoutMode>(() => {
-    if (typeof window === "undefined") return "list";
-    return localStorage.getItem(LAYOUT_MODE_STORAGE_KEY) === "board"
-      ? "board"
-      : "list";
+    if (initialTab === "task_queue") return "list";
+    if (typeof window === "undefined") return "board";
+    return localStorage.getItem(LAYOUT_MODE_STORAGE_KEY) === "list"
+      ? "list"
+      : "board";
   });
   const [viewMode, setViewMode] = useState<MissionControlViewMode>(() => {
     if (typeof window === "undefined") return "cards";
@@ -2444,21 +2445,6 @@ export default function MissionControlView({
           >
             <button
               type="button"
-              data-testid="mc-layout-toggle-list"
-              aria-pressed={layoutMode === "list"}
-              onClick={() => setLayoutMode("list")}
-              className={cn(
-                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
-                layoutMode === "list"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <List className="h-3.5 w-3.5" />
-              <span>List</span>
-            </button>
-            <button
-              type="button"
               data-testid="mc-layout-toggle-board"
               aria-pressed={layoutMode === "board"}
               onClick={() => setLayoutMode("board")}
@@ -2471,6 +2457,21 @@ export default function MissionControlView({
             >
               <Columns3 className="h-3.5 w-3.5" />
               <span>Board</span>
+            </button>
+            <button
+              type="button"
+              data-testid="mc-layout-toggle-list"
+              aria-pressed={layoutMode === "list"}
+              onClick={() => setLayoutMode("list")}
+              className={cn(
+                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
+                layoutMode === "list"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <List className="h-3.5 w-3.5" />
+              <span>List</span>
             </button>
           </div>
 
@@ -2637,6 +2638,7 @@ export default function MissionControlView({
                     testId={cardTestId}
                     onOpenSession={onOpenSession}
                     onOpenTaskReview={(_taskId, pid) => {
+                      setLayoutMode("list");
                       setActiveTab("task_queue");
                       setTaskStatusFilter("needs_review");
                       if (pid) setTaskProjectFilter(pid);
@@ -2651,7 +2653,8 @@ export default function MissionControlView({
           </section>
         )}
 
-        {layoutMode === "board" ? (
+        {layoutMode === "board" &&
+        (projects.length > 0 || workstreams.length > 0 || allTasks.length > 0) ? (
           <MissionControlKanbanBoard
             workstreams={workstreams}
             queuedTasks={allTasks}
