@@ -130,18 +130,24 @@ export default function CaptainWakeupsPill({
     });
   }, [wakeups]);
 
+  const nextTargetMs =
+    sortedWakeups.length > 0 ? Date.parse(sortedWakeups[0].fireAt) : Number.NaN;
+  const showsSeconds =
+    open ||
+    (Number.isFinite(nextTargetMs) && nextTargetMs - nowMs < 5 * 60 * 1000);
+
   useEffect(() => {
     if (sortedWakeups.length === 0) {
       setOpen(false);
       return;
     }
     setNowMs(Date.now());
-    const intervalMs = open ? 1000 : 15000;
+    const intervalMs = showsSeconds ? 1000 : 15000;
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [sortedWakeups.length, open]);
+  }, [sortedWakeups.length, showsSeconds]);
 
   useEffect(() => {
     if (!open) return;
