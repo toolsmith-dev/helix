@@ -72,3 +72,14 @@ export function stripMarkdown(input: string): string {
   // Normalize whitespace and newlines into single spaces
   return text.replace(/\s+/g, " ").trim();
 }
+
+/**
+ * Strip Markdown formatting into clean plain text suitable for hover tooltips
+ * (`title` / `data-tooltip`), aria-labels, and single-line summaries.
+ */
+export function stripMarkdownToPlainText(
+  input: string | null | undefined,
+): string {
+  if (!input) return "";
+  return stripMarkdown(input);
+}

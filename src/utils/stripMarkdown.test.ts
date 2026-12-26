@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { stripMarkdown } from "./stripMarkdown";
+import { stripMarkdown, stripMarkdownToPlainText } from "./stripMarkdown";
 
 describe("stripMarkdown", () => {
   it("strips headings, bold, italic, and inline code from a realistic workstream preview", () => {
@@ -46,5 +46,21 @@ describe("stripMarkdown", () => {
     expect(stripMarkdown("")).toBe("");
     expect(stripMarkdown("---")).toBe("");
     expect(stripMarkdown("   \n\n   ")).toBe("");
+  });
+});
+
+describe("stripMarkdownToPlainText", () => {
+  it("strips bold, inline code, links, and bullets for hover tooltips", () => {
+    const input =
+      "Shipped **PR [#109](https://github.com/toolsmith-dev/helix/pull/109)** in `ActionNeededCard.tsx`";
+    expect(stripMarkdownToPlainText(input)).toBe(
+      "Shipped PR #109 in ActionNeededCard.tsx",
+    );
+  });
+
+  it("handles null, undefined, and empty inputs safely", () => {
+    expect(stripMarkdownToPlainText(null)).toBe("");
+    expect(stripMarkdownToPlainText(undefined)).toBe("");
+    expect(stripMarkdownToPlainText("")).toBe("");
   });
 });

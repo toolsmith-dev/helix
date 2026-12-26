@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import UnifiedInboxView from "./UnifiedInboxView";
+import AppTooltipLayer from "./AppTooltipLayer";
 import {
   DISMISSED_ACTION_ITEMS_KEY,
   loadDismissedActionItemIds,
@@ -43,6 +44,7 @@ vi.mock("../api", () => ({
 
 vi.mock("../backend", () => ({
   backendListen: vi.fn().mockResolvedValue(() => {}),
+  isLocalBackend: vi.fn(() => false),
 }));
 
 const sampleProjects: Project[] = [
@@ -1128,5 +1130,170 @@ describe("UnifiedInboxView", () => {
       await screen.findByTestId("action-needed-card-perm:req-1"),
     ).toBeInTheDocument();
     expect(Array.from(loadDismissedActionItemIds())).toEqual([]);
+  });
+
+  it("renders Markdown as real HTML in both Action Needed and Notifications cards with stripped plain-text tooltips", async () => {
+    const user = userEvent.setup();
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+
+    try {
+      vi.mocked(api.getInboxSummary).mockResolvedValue({
+        actionNeededCount: 1,
+        unreadNotificationsCount: 1,
+        totalBadgeCount: 2,
+        snoozedSessionsCount: 0,
+        actionNeeded: [
+          {
+            id: "notif:md-action-1",
+            kind: "agent_notification",
+            projectId: "p1",
+            projectName: "Payments",
+            projectAccentColor: null,
+            sessionId: "s-cap-md",
+            sessionTitle: "Captain",
+            title: "Ready: **Webhook Retry** (`retry.ts`)",
+            subtitle: null,
+            createdAt: "2026-12-26T09:00:00Z",
+            payload: {
+              notificationId: "md-action-1",
+              kind: "captain_milestone",
+              urgency: "action_needed",
+              title: "Ready: **Webhook Retry** (`retry.ts`)",
+              body: [
+                "All **CI checks** passed on `retry.ts`:",
+                "- Opened [PR #109](https://github.com/toolsmith-dev/helix/pull/109)",
+                "- Added unit tests",
+              ].join("\n"),
+              actionPayloadJson: JSON.stringify({
+                captainSessionId: "s-cap-md",
+              }),
+            },
+          },
+        ],
+        snoozedSessions: [],
+      });
+
+      vi.mocked(api.listNotifications).mockResolvedValue([
+        {
+          id: "notif-md-1",
+          projectId: "p1",
+          sessionId: "s-cap-md",
+          kind: "captain_milestone",
+          urgency: "info",
+          title:
+            "Deployed **v0.1.109** (`helix-server`) — see [#111](https://github.com/toolsmith-dev/helix/issues/111)",
+          body: [
+            "Summary for **Release** `v0.1.109`:",
+            "- Fixed [Issue #111](https://github.com/toolsmith-dev/helix/issues/111)",
+            "- Zero regressions in `npm test`",
+          ].join("\n"),
+          actionPayloadJson: JSON.stringify({
+            captainSessionId: "s-cap-md",
+            suggestedActions: [
+              {
+                label: "Verify prod",
+                prompt: "Check **prod** logs for `helix-server`",
+              },
+            ],
+          }),
+          readAt: null,
+          dismissedAt: null,
+          createdAt: "2026-12-26T09:05:00Z",
+        },
+      ]);
+
+      render(
+        <div>
+          <AppTooltipLayer />
+          <UnifiedInboxView
+            projects={sampleProjects}
+            onOpenSession={vi.fn()}
+          />
+        </div>,
+      );
+
+      // Action Needed card renders Markdown HTML + stripped tooltip
+      const actionCard = await screen.findByTestId(
+        "action-needed-card-notif:md-action-1",
+      );
+      expect(within(actionCard).getByText("Webhook Retry").tagName).toBe(
+        "STRONG",
+      );
+      expect(within(actionCard).getByText("CI checks").tagName).toBe("STRONG");
+      expect(within(actionCard).getAllByText("retry.ts")[0].tagName).toBe(
+        "CODE",
+      );
+      const actionLink = within(actionCard).getByRole("link", {
+        name: "PR #109",
+      });
+      expect(actionLink).toHaveAttribute(
+        "href",
+        "https://github.com/toolsmith-dev/helix/pull/109",
+      );
+      expect(actionLink).toHaveAttribute("target", "_blank");
+      expect(actionLink).toHaveAttribute("rel", "noopener noreferrer");
+      expect(actionCard.querySelectorAll("ul li")).toHaveLength(2);
+
+      const actionTitleRoot = actionCard.querySelector(
+        '[data-markdown-root="true"][title]',
+      );
+      expect(actionTitleRoot?.getAttribute("title")).toBe(
+        "Ready: Webhook Retry (retry.ts)",
+      );
+
+      // Switch to Notifications tab
+      await user.click(screen.getByRole("tab", { name: /Notifications/i }));
+      const notifCard = await screen.findByTestId(
+        "inbox-notification-notif-md-1",
+      );
+
+      // Notification title & body render Markdown HTML
+      expect(
+        within(notifCard)
+          .getAllByText("v0.1.109")
+          .map((el) => el.tagName),
+      ).toEqual(["STRONG", "CODE"]);
+      expect(within(notifCard).getByText("helix-server").tagName).toBe("CODE");
+      expect(within(notifCard).getByText("Release").tagName).toBe("STRONG");
+      expect(within(notifCard).getByText("npm test").tagName).toBe("CODE");
+      expect(notifCard.querySelectorAll("ul li")).toHaveLength(2);
+
+      const notifBodyLink = within(notifCard).getByRole("link", {
+        name: "Issue #111",
+      });
+      expect(notifBodyLink).toHaveAttribute(
+        "href",
+        "https://github.com/toolsmith-dev/helix/issues/111",
+      );
+      expect(notifBodyLink).toHaveAttribute("target", "_blank");
+      expect(notifBodyLink).toHaveAttribute("rel", "noopener noreferrer");
+
+      // Clicking notification link opens URL cleanly
+      await user.click(notifBodyLink);
+      expect(openSpy).toHaveBeenCalledWith(
+        "https://github.com/toolsmith-dev/helix/issues/111",
+        "_blank",
+        "noreferrer",
+      );
+
+      // Notification title tooltip and suggested action tooltip contain stripped plain text
+      const notifTitleRoot = notifCard.querySelector(
+        '[data-markdown-root="true"][title]',
+      );
+      expect(notifTitleRoot?.getAttribute("title")).toBe(
+        "Deployed v0.1.109 (helix-server) — see #111",
+      );
+      expect(notifTitleRoot?.getAttribute("title")).not.toContain("**");
+      expect(notifTitleRoot?.getAttribute("title")).not.toContain("](");
+
+      const verifyBtn = within(notifCard).getByRole("button", {
+        name: "Verify prod",
+      });
+      expect(verifyBtn.getAttribute("title")).toBe(
+        "Check prod logs for helix-server",
+      );
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 });

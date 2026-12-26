@@ -707,8 +707,8 @@ let notifications = [
     sessionId: "cap-ws-active",
     kind: "captain_milestone",
     urgency: "action_needed",
-    title: "PR #59 review ready to merge",
-    body: "Review PR #59 passed all unit checks on `fix/pr-59-review`. Want me to merge it or open a follow-up PR for contrast polish?",
+    title: "**PR #59** review ready to merge (`fix/pr-59-review`)",
+    body: "Review **[PR #59](https://github.com/toolsmith-dev/helix/pull/59)** passed all unit checks on `fix/pr-59-review`:\n- Verified **Dark & Light** contrast polish\n- Zero regressions in `npm test`",
     actionPayloadJson: JSON.stringify({
       captainSessionId: "cap-ws-active",
       messageId: "m2",
@@ -731,8 +731,8 @@ let notifications = [
     sessionId: "cap-ws-active",
     kind: "captain_milestone",
     urgency: "info",
-    title: "Telemetry exporter merged into main",
-    body: "PR #104 (`feat/otel-export`) passed CI and was merged cleanly.",
+    title: "**Telemetry exporter** merged into `main`",
+    body: "Shipped **[PR #104](https://github.com/toolsmith-dev/helix/pull/104)** (`feat/otel-export`):\n- All CI checks green\n- Cleaned up merged worktree automatically",
     actionPayloadJson: JSON.stringify({
       captainSessionId: "cap-ws-active",
       messageId: "w4-m1",

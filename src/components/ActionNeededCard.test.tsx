@@ -884,4 +884,130 @@ describe("ActionNeededCard helpers & component", () => {
       screen.getByRole("button", { name: "Dismiss Run shell command" }),
     ).toBeInTheDocument();
   });
+
+  it("renders Markdown cleanly in Captain milestone & notification ActionNeededCard title/body with stripped plain-text tooltips and link stopPropagation", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+
+    try {
+      const milestoneItem: ActionNeededItem = {
+        id: "notif:cap-md-111",
+        kind: "agent_notification",
+        projectId: "p1",
+        projectName: "Helix",
+        projectAccentColor: null,
+        sessionId: "cap-sess-111",
+        sessionTitle: "Captain",
+        title:
+          "Shipped **Inbox Markdown** in `ActionNeededCard.tsx` ([PR #109](https://github.com/toolsmith-dev/helix/pull/109))",
+        subtitle: null,
+        createdAt: "2026-12-26T10:00:00Z",
+        payload: {
+          notificationId: "cap-md-111",
+          kind: "captain_milestone",
+          urgency: "action_needed",
+          title:
+            "Shipped **Inbox Markdown** in `ActionNeededCard.tsx` ([PR #109](https://github.com/toolsmith-dev/helix/pull/109))",
+          body: [
+            "Completed **milestone** updates for `UnifiedInboxView.tsx`:",
+            "- Verified [#109](https://github.com/toolsmith-dev/helix/pull/109) checks",
+            "- Stripped raw Markdown from hover tooltips",
+          ].join("\n"),
+          actionPayloadJson: JSON.stringify({
+            captainSessionId: "cap-sess-111",
+            suggestedActions: [
+              {
+                label: "Merge PR",
+                prompt: "Merge **[PR #109](https://github.com/toolsmith-dev/helix/pull/109)** now",
+              },
+            ],
+          }),
+        },
+      };
+
+      const { container } = render(
+        <div>
+          <AppTooltipLayer />
+          <ActionNeededCard
+            item={milestoneItem}
+            onSelect={onSelect}
+            onOpenSession={vi.fn()}
+          />
+        </div>,
+      );
+
+      // Header renders inline Markdown as real HTML
+      expect(screen.getByText("Inbox Markdown").tagName).toBe("STRONG");
+      expect(screen.getByText("ActionNeededCard.tsx").tagName).toBe("CODE");
+      const headerLink = screen.getByRole("link", { name: "PR #109" });
+      expect(headerLink).toHaveAttribute(
+        "href",
+        "https://github.com/toolsmith-dev/helix/pull/109",
+      );
+      expect(headerLink).toHaveAttribute("target", "_blank");
+      expect(headerLink).toHaveAttribute("rel", "noopener noreferrer");
+
+      // Header tooltip has stripped plain text (no raw **, `, or [label](url))
+      const headerRoot = container.querySelector(
+        '[data-markdown-root="true"][title]',
+      );
+      expect(headerRoot?.getAttribute("title")).toBe(
+        "Shipped Inbox Markdown in ActionNeededCard.tsx (PR #109)",
+      );
+      expect(headerRoot?.getAttribute("title")).not.toContain("**");
+      expect(headerRoot?.getAttribute("title")).not.toContain("`");
+      expect(headerRoot?.getAttribute("title")).not.toContain("](");
+
+      // Body renders bold, inline code, links, and bullet list as real HTML
+      expect(screen.getByText("milestone").tagName).toBe("STRONG");
+      expect(screen.getByText("UnifiedInboxView.tsx").tagName).toBe("CODE");
+      const bodyLink = screen.getByRole("link", { name: "#109" });
+      expect(bodyLink).toHaveAttribute(
+        "href",
+        "https://github.com/toolsmith-dev/helix/pull/109",
+      );
+      expect(bodyLink).toHaveAttribute("target", "_blank");
+      expect(bodyLink).toHaveAttribute("rel", "noopener noreferrer");
+      expect(container.querySelectorAll("ul li")).toHaveLength(2);
+
+      // Suggested action tooltip also strips Markdown
+      const suggestedBtn = screen.getByRole("button", { name: "Merge PR" });
+      expect(suggestedBtn.getAttribute("title")).toBe("Merge PR #109 now");
+
+      // Clicking a link inside the card opens URL and does NOT trigger card selection
+      await user.click(bodyLink);
+      expect(openSpy).toHaveBeenCalledWith(
+        "https://github.com/toolsmith-dev/helix/pull/109",
+        "_blank",
+        "noreferrer",
+      );
+      expect(onSelect).not.toHaveBeenCalled();
+
+      // Hovering a link inside the titled header suppresses ancestor native title
+      // so AppTooltipLayer never produces doubled tooltips
+      vi.useFakeTimers();
+      try {
+        fireEvent.mouseOver(headerLink);
+        act(() => {
+          vi.advanceTimersByTime(160);
+        });
+        expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+        expect(screen.getByRole("tooltip")).toHaveTextContent(
+          "https://github.com/toolsmith-dev/helix/pull/109",
+        );
+        expect(headerRoot).not.toHaveAttribute("title");
+        fireEvent.mouseOut(headerLink);
+        expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+        expect(headerRoot).toHaveAttribute(
+          "title",
+          "Shipped Inbox Markdown in ActionNeededCard.tsx (PR #109)",
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
 });

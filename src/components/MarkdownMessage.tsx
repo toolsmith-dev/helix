@@ -691,13 +691,16 @@ function createMarkdownComponents(
   ),
   a: ({ href, children }) => {
     const fileTarget = href ? parseFileUrlTarget(href) : null;
-    const isWeb =
-      Boolean(href?.startsWith("http://")) ||
-      Boolean(href?.startsWith("https://")) ||
-      Boolean(href?.startsWith("mailto:"));
+    const isExternalHttp =
+      !fileTarget &&
+      (Boolean(href?.startsWith("http://")) ||
+        Boolean(href?.startsWith("https://")));
+    const isWeb = isExternalHttp || Boolean(href?.startsWith("mailto:"));
     return (
       <a
         href={href || "#"}
+        target={isExternalHttp ? "_blank" : undefined}
+        rel={isExternalHttp ? "noopener noreferrer" : undefined}
         title={
           fileTarget
             ? fileTarget.range

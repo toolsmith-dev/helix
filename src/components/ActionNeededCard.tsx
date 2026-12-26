@@ -48,7 +48,7 @@ import type {
   TeamworkBlockedActionPayload,
 } from "../types";
 import { cn } from "../lib/utils";
-import { stripMarkdown } from "../utils/stripMarkdown";
+import { stripMarkdownToPlainText } from "../utils/stripMarkdown";
 import MarkdownMessage from "./MarkdownMessage";
 import { computeSnoozePresetIso, formatRelativeTime } from "./ProjectSidebar";
 import OriginPlatformBadge, { getOriginPlatform } from "./OriginPlatformBadge";
@@ -1059,29 +1059,17 @@ export default function ActionNeededCard({
             <Icon
               className={cn("h-3.5 w-3.5 shrink-0 mt-0.5", kindMeta.iconClass)}
             />
-            {questionPayload ? (
-              <MarkdownMessage
-                content={displayTitle}
-                variant="inline"
-                stopLinkPropagation
-                sessionId={questionPayload.sessionId}
-                title={stripMarkdown(displayTitle)}
-                className={cn(
-                  "text-xs font-semibold text-foreground leading-snug break-words",
-                  compact ? "truncate" : "line-clamp-2",
-                )}
-              />
-            ) : (
-              <span
-                title={displayTitle}
-                className={cn(
-                  "text-xs font-semibold text-foreground leading-snug break-words",
-                  compact ? "truncate" : "line-clamp-2",
-                )}
-              >
-                {displayTitle}
-              </span>
-            )}
+            <MarkdownMessage
+              content={displayTitle}
+              variant="inline"
+              stopLinkPropagation
+              sessionId={questionPayload?.sessionId ?? snoozeSessionId ?? undefined}
+              title={stripMarkdownToPlainText(displayTitle)}
+              className={cn(
+                "text-xs font-semibold text-foreground leading-snug break-words",
+                compact ? "truncate" : "line-clamp-2",
+              )}
+            />
           </div>
           <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground flex-wrap">
             <span
@@ -1337,7 +1325,7 @@ export default function ActionNeededCard({
                 size="xs"
                 variant="ghost"
                 disabled={isBusy}
-                aria-label={`Snooze ${item.title}`}
+                aria-label={`Snooze ${stripMarkdownToPlainText(item.title)}`}
                 aria-expanded={snoozeOpen}
                 title={snoozeOpen ? undefined : "Snooze session"}
                 onClick={(e) => {
@@ -1454,7 +1442,7 @@ export default function ActionNeededCard({
               size="xs"
               variant="ghost"
               disabled={isBusy}
-              aria-label={`Dismiss ${notifPayload?.title ?? item.title}`}
+              aria-label={`Dismiss ${stripMarkdownToPlainText(notifPayload?.title ?? item.title)}`}
               title={notifPayload || reviewPayload ? "Dismiss" : "Archive / Dismiss"}
               onClick={(e) => {
                 e.stopPropagation();
@@ -1488,25 +1476,46 @@ export default function ActionNeededCard({
           teamworkPayload.resultSummary) && (
           <div className="flex items-start gap-1.5 text-[11px] text-rose-400/90 bg-rose-500/8 border border-rose-500/20 rounded px-2 py-1.5">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-            <span className="line-clamp-2">
-              {teamworkPayload.worktreeMergeError ||
+            <MarkdownMessage
+              content={
+                teamworkPayload.worktreeMergeError ||
                 teamworkPayload.reworkFeedback ||
                 teamworkPayload.runError ||
-                teamworkPayload.resultSummary}
-            </span>
+                teamworkPayload.resultSummary ||
+                ""
+              }
+              variant="compact"
+              preserveLineBreaks
+              stopLinkPropagation
+              sessionId={snoozeSessionId ?? undefined}
+              className="text-[11px] text-rose-400/90 line-clamp-3"
+            />
           </div>
         )}
 
       {reviewPayload?.summary && !compact && (
-        <p className="text-xs text-muted-foreground line-clamp-2">
-          {reviewPayload.summary}
-        </p>
+        <MarkdownMessage
+          content={reviewPayload.summary}
+          variant="compact"
+          preserveLineBreaks
+          stopLinkPropagation
+          sessionId={snoozeSessionId ?? undefined}
+          className="text-xs text-muted-foreground line-clamp-3"
+        />
       )}
 
       {notifPayload?.body && (
-        <p className="text-xs text-muted-foreground whitespace-pre-wrap line-clamp-3">
-          {notifPayload.body}
-        </p>
+        <MarkdownMessage
+          content={notifPayload.body}
+          variant="compact"
+          preserveLineBreaks
+          stopLinkPropagation
+          sessionId={snoozeSessionId ?? undefined}
+          className={cn(
+            "text-xs text-muted-foreground",
+            compact ? "line-clamp-3" : "line-clamp-6",
+          )}
+        />
       )}
 
       {/* Pending Question Inline Answer */}
@@ -1574,7 +1583,7 @@ export default function ActionNeededCard({
                         role="button"
                         tabIndex={isBusy ? -1 : 0}
                         aria-disabled={isBusy || undefined}
-                        title={stripMarkdown(opt.title ?? opt.label)}
+                        title={stripMarkdownToPlainText(opt.title ?? opt.label)}
                         onClick={(e) => {
                           if (isBusy) return;
                           if (
@@ -1636,7 +1645,7 @@ export default function ActionNeededCard({
                   value={inlineInput}
                   onChange={(e) => setInlineInput(e.target.value)}
                   placeholder="Type your answer..."
-                  aria-label={`Answer question for ${item.sessionTitle ?? stripMarkdown(item.title)}`}
+                  aria-label={`Answer question for ${item.sessionTitle ?? stripMarkdownToPlainText(item.title)}`}
                   className="h-7 text-xs flex-1"
                 />
                 <Button
@@ -1674,7 +1683,7 @@ export default function ActionNeededCard({
                   key={`${action.label}:${idx}`}
                   type="button"
                   disabled={isBusy}
-                  title={action.prompt}
+                  title={stripMarkdownToPlainText(action.prompt)}
                   onClick={() => {
                     void runAction(actionKey, async () => {
                       await replyToNotification(
@@ -1719,7 +1728,7 @@ export default function ActionNeededCard({
                 ? "Reply to Captain..."
                 : "Quick reply to agent..."
             }
-            aria-label={`Reply to ${notifPayload.title}`}
+            aria-label={`Reply to ${stripMarkdownToPlainText(notifPayload.title)}`}
             className="h-7 text-xs flex-1"
           />
           <Button

@@ -45,6 +45,8 @@ import type {
   TeamworkBlockedActionPayload,
 } from "../types";
 import { cn } from "../lib/utils";
+import { stripMarkdownToPlainText } from "../utils/stripMarkdown";
+import MarkdownMessage from "./MarkdownMessage";
 import ActionNeededCard, {
   canQuickApproveActionNeededItem,
   countPendingQuestions,
@@ -1178,9 +1180,14 @@ export default function UnifiedInboxView({
                         ) : (
                           <Bell className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                         )}
-                        <span className="text-xs font-semibold text-foreground">
-                          {notif.title}
-                        </span>
+                        <MarkdownMessage
+                          content={notif.title}
+                          variant="inline"
+                          stopLinkPropagation
+                          sessionId={targetSessionId ?? undefined}
+                          title={stripMarkdownToPlainText(notif.title)}
+                          className="text-xs font-semibold text-foreground leading-snug line-clamp-2"
+                        />
                         <span
                           className={cn(
                             "px-1.5 py-0 rounded-full border text-[10px] font-medium",
@@ -1237,7 +1244,7 @@ export default function UnifiedInboxView({
                           size="xs"
                           variant="ghost"
                           disabled={isBusy}
-                          aria-label={`Mark ${notif.title} as read`}
+                          aria-label={`Mark ${stripMarkdownToPlainText(notif.title)} as read`}
                           onClick={() => void handleMarkRead(notif.id)}
                         >
                           <Check className="h-3.5 w-3.5" />
@@ -1248,7 +1255,7 @@ export default function UnifiedInboxView({
                         size="xs"
                         variant="ghost"
                         disabled={isBusy}
-                        aria-label={`Dismiss ${notif.title}`}
+                        aria-label={`Dismiss ${stripMarkdownToPlainText(notif.title)}`}
                         onClick={() => void handleDismissNotif(notif.id)}
                       >
                         <X className="h-3.5 w-3.5 text-muted-foreground" />
@@ -1257,9 +1264,14 @@ export default function UnifiedInboxView({
                   </div>
 
                   {notif.body && (
-                    <p className="text-xs text-muted-foreground whitespace-pre-wrap">
-                      {notif.body}
-                    </p>
+                    <MarkdownMessage
+                      content={notif.body}
+                      variant="compact"
+                      preserveLineBreaks
+                      stopLinkPropagation
+                      sessionId={targetSessionId ?? undefined}
+                      className="text-xs text-muted-foreground line-clamp-6"
+                    />
                   )}
 
                   {isMilestone &&
@@ -1274,7 +1286,7 @@ export default function UnifiedInboxView({
                             key={`${action.label}:${idx}`}
                             type="button"
                             disabled={isBusy}
-                            title={action.prompt}
+                            title={stripMarkdownToPlainText(action.prompt)}
                             onClick={async () => {
                               setBusyNotifIds((prev) => ({
                                 ...prev,
@@ -1328,7 +1340,7 @@ export default function UnifiedInboxView({
                             ? "Reply to Captain..."
                             : "Quick reply to session..."
                         }
-                        aria-label={`Reply to notification ${notif.title}`}
+                        aria-label={`Reply to notification ${stripMarkdownToPlainText(notif.title)}`}
                         className="h-7 text-xs flex-1"
                       />
                       <Button

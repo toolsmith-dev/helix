@@ -38,6 +38,7 @@ function restoreTitle(el: HTMLElement | null) {
 export default function AppTooltipLayer() {
   const [tooltip, setTooltip] = useState<TooltipState | null>(null);
   const activeElRef = useRef<HTMLElement | null>(null);
+  const suppressedAncestorsRef = useRef<HTMLElement[]>([]);
   const timerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -48,16 +49,24 @@ export default function AppTooltipLayer() {
       }
     };
 
+    const restoreAllTitles = () => {
+      restoreTitle(activeElRef.current);
+      for (const ancestor of suppressedAncestorsRef.current) {
+        restoreTitle(ancestor);
+      }
+      suppressedAncestorsRef.current = [];
+    };
+
     const hideTooltip = () => {
       clearTimer();
-      restoreTitle(activeElRef.current);
+      restoreAllTitles();
       activeElRef.current = null;
       setTooltip(null);
     };
 
     const showForHost = (host: HTMLElement, immediate: boolean) => {
       if (activeElRef.current && activeElRef.current !== host) {
-        restoreTitle(activeElRef.current);
+        restoreAllTitles();
       }
       clearTimer();
 
@@ -73,6 +82,24 @@ export default function AppTooltipLayer() {
         host.setAttribute("data-helix-title", rawTitle);
         host.removeAttribute("title");
       }
+
+      // Suppress native browser tooltips on ancestors while this host is active
+      // so nested titled elements (e.g., an <a> inside a titled card header)
+      // never display a native browser tooltip alongside AppTooltipLayer.
+      const suppressed: HTMLElement[] = [];
+      let parent = host.parentElement;
+      while (parent) {
+        if (parent.hasAttribute("title")) {
+          const parentTitle = parent.getAttribute("title");
+          if (parentTitle !== null) {
+            parent.setAttribute("data-helix-title", parentTitle);
+            parent.removeAttribute("title");
+            suppressed.push(parent);
+          }
+        }
+        parent = parent.parentElement;
+      }
+      suppressedAncestorsRef.current = suppressed;
       activeElRef.current = host;
 
       const present = () => {
