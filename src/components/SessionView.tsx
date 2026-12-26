@@ -254,6 +254,13 @@ import {
   stripRenderedQuestionsFromContent,
 } from "./QuestionChoiceCard";
 import { extractSubagentRuns, SubagentPanel } from "./SubagentPanel";
+import {
+  CAPTAIN_COMPLETED_SUBAGENT_TTL_MS,
+  CAPTAIN_SUBAGENT_PRUNE_INTERVAL_MS,
+  extractPersistedSubagentTimestamps,
+  isTerminalCaptainSubagentStatus,
+  pruneExpiredCaptainSubagents,
+} from "../utils/captainSubagentCleanup";
 import { isTeamworkStatusWorking } from "./ProjectSidebar";
 import {
   ToolCallGroup,
@@ -2160,6 +2167,11 @@ export default function SessionView({
   >([]);
   const [toolCalls, setToolCalls] = useState<ToolCallState[]>([]);
   const [liveSubagents, setLiveSubagents] = useState<AcpSubagentState[]>([]);
+  const captainSubagentCompletedAtRef = useRef<Map<string, number>>(new Map());
+  const [captainSubagentNowMs, setCaptainSubagentNowMs] = useState<number>(() =>
+    Date.now(),
+  );
+  const prevCaptainSubagentLoadingRef = useRef<boolean>(false);
   const [remoteWorkerRuns, setRemoteWorkerRuns] = useState<
     RemoteDelegationSnapshot[]
   >([]);
@@ -7455,16 +7467,149 @@ export default function SessionView({
     };
   }, [session.id]);
 
-  const subagentRuns = extractSubagentRuns(
+  const rawSubagentRuns = extractSubagentRuns(
     messages,
     toolCalls,
     liveSubagents,
     swarmMembers,
     isLoading,
   );
+  const persistedSubagentTimestamps = useMemo(
+    () =>
+      isCaptainSession
+        ? extractPersistedSubagentTimestamps(messages)
+        : new Map<string, number>(),
+    [isCaptainSession, messages],
+  );
+  const hasTerminalCaptainSubagents =
+    isCaptainSession &&
+    (rawSubagentRuns.some((r) => isTerminalCaptainSubagentStatus(r.status)) ||
+      liveSubagents.some((s) => isTerminalCaptainSubagentStatus(s.status)));
+
+  useEffect(() => {
+    captainSubagentCompletedAtRef.current.clear();
+    if (isCaptainSession) {
+      setCaptainSubagentNowMs(Date.now());
+    }
+  }, [session.id, isCaptainSession]);
+
+  useEffect(() => {
+    if (!isCaptainSession) return;
+    const now = Date.now();
+    const map = captainSubagentCompletedAtRef.current;
+    for (const run of rawSubagentRuns) {
+      const key = run.conversationId || run.toolCallId;
+      if (isTerminalCaptainSubagentStatus(run.status)) {
+        const persistedTs =
+          (run.conversationId
+            ? persistedSubagentTimestamps.get(run.conversationId)
+            : undefined) ?? persistedSubagentTimestamps.get(run.toolCallId);
+        if (persistedTs !== undefined) {
+          map.set(key, persistedTs);
+          map.set(run.toolCallId, persistedTs);
+        } else if (!map.has(key)) {
+          map.set(key, now);
+          map.set(run.toolCallId, now);
+        }
+      } else {
+        map.delete(key);
+        map.delete(run.toolCallId);
+      }
+    }
+    for (const sub of liveSubagents) {
+      if (isTerminalCaptainSubagentStatus(sub.status)) {
+        if (!map.has(sub.sessionId)) {
+          map.set(sub.sessionId, now);
+        }
+      } else {
+        map.delete(sub.sessionId);
+      }
+    }
+  }, [isCaptainSession, rawSubagentRuns, liveSubagents, persistedSubagentTimestamps]);
+
+  useEffect(() => {
+    if (!isCaptainSession) {
+      prevCaptainSubagentLoadingRef.current = isLoading;
+      return;
+    }
+    const wasLoading = prevCaptainSubagentLoadingRef.current;
+    prevCaptainSubagentLoadingRef.current = isLoading;
+    if (wasLoading && !isLoading) {
+      const now = Date.now();
+      setCaptainSubagentNowMs(now);
+      setLiveSubagents((prev) => {
+        if (prev.length === 0) return prev;
+        const keptIds = new Set(
+          pruneExpiredCaptainSubagents(
+            prev.map((sub) => ({
+              sessionId: sub.sessionId,
+              status: sub.status,
+              completedAtMs: captainSubagentCompletedAtRef.current.get(
+                sub.sessionId,
+              ),
+            })),
+            now,
+            CAPTAIN_COMPLETED_SUBAGENT_TTL_MS,
+          ).map((s) => s.sessionId),
+        );
+        return keptIds.size === prev.length
+          ? prev
+          : prev.filter((sub) => keptIds.has(sub.sessionId));
+      });
+    }
+  }, [isCaptainSession, isLoading]);
+
+  useEffect(() => {
+    if (!hasTerminalCaptainSubagents) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setCaptainSubagentNowMs(now);
+      setLiveSubagents((prev) => {
+        if (prev.length === 0) return prev;
+        const keptIds = new Set(
+          pruneExpiredCaptainSubagents(
+            prev.map((sub) => ({
+              sessionId: sub.sessionId,
+              status: sub.status,
+              completedAtMs: captainSubagentCompletedAtRef.current.get(
+                sub.sessionId,
+              ),
+            })),
+            now,
+            CAPTAIN_COMPLETED_SUBAGENT_TTL_MS,
+          ).map((s) => s.sessionId),
+        );
+        return keptIds.size === prev.length
+          ? prev
+          : prev.filter((sub) => keptIds.has(sub.sessionId));
+      });
+    }, CAPTAIN_SUBAGENT_PRUNE_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [hasTerminalCaptainSubagents]);
+
+  const subagentRuns = isCaptainSession
+    ? pruneExpiredCaptainSubagents(
+        rawSubagentRuns.map((run) => {
+          const key = run.conversationId || run.toolCallId;
+          const completedAtMs =
+            (run.conversationId
+              ? persistedSubagentTimestamps.get(run.conversationId)
+              : undefined) ??
+            persistedSubagentTimestamps.get(run.toolCallId) ??
+            captainSubagentCompletedAtRef.current.get(key) ??
+            captainSubagentCompletedAtRef.current.get(run.toolCallId);
+          return completedAtMs !== undefined
+            ? { ...run, completedAtMs }
+            : run;
+        }),
+        captainSubagentNowMs,
+        CAPTAIN_COMPLETED_SUBAGENT_TTL_MS,
+      )
+    : rawSubagentRuns;
   const runningSubagentCount = subagentRuns.filter((r) =>
     ["running", "pending", "in_progress"].includes(r.status.toLowerCase()),
   ).length;
+  const showComposerSubagentChip = !isCaptainSession && subagentRuns.length > 0;
 
   const toggleToolCallItem = (itemKey: string) => {
     setExpandedToolCalls((prev) => ({
@@ -10297,9 +10442,9 @@ export default function SessionView({
             )}
           </div>
         )}
-        {!isReadOnlyChildSession && (subagentRuns.length > 0 || remoteWorkerRuns.length > 0) && (
+        {!isReadOnlyChildSession && (showComposerSubagentChip || remoteWorkerRuns.length > 0) && (
           <div className="mb-2 flex flex-wrap items-center gap-2">
-            {subagentRuns.length > 0 && (
+            {showComposerSubagentChip && (
               <div className="relative flex items-center">
                 <button
                   type="button"

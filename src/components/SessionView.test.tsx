@@ -20,7 +20,7 @@ import {
   getPendingQueueState,
 } from "../utils/pendingMessages";
 import { encodeChatBadgesForMessage } from "../utils/chatMessageBadges";
-import type { Session, SessionConfigOption } from "../types";
+import type { Message, Session, SessionConfigOption } from "../types";
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(),
@@ -10350,6 +10350,148 @@ describe("SessionView", () => {
       } finally {
         openSpy.mockRestore();
       }
+    });
+  });
+
+  describe("Captain subagent composer chip and TTL cleanup", () => {
+    it("hides the 'N subagents' composer chip in Captain sessions while rendering it in standard sessions", async () => {
+      const nowIso = new Date().toISOString();
+      const subagentMessages: Message[] = [
+        {
+          id: "m-sub-1",
+          session_id: "s1",
+          role: "subagent",
+          content: JSON.stringify({
+            sessionId: "sub-recent-1",
+            title: "Image Generator",
+            status: "completed",
+          }),
+          created_at: nowIso,
+        },
+        {
+          id: "m-sub-2",
+          session_id: "s1",
+          role: "subagent",
+          content: JSON.stringify({
+            sessionId: "sub-running-1",
+            title: "Research Worker",
+            status: "running",
+          }),
+          created_at: nowIso,
+        },
+      ];
+
+      vi.mocked(api.listMessagesForSession).mockResolvedValue(subagentMessages);
+
+      // Standard non-Captain session: composer chip MUST be visible
+      const { unmount } = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: /2 subagents/i }),
+        ).toBeInTheDocument();
+      });
+      unmount();
+
+      // Captain session: composer chip MUST be hidden
+      const captainSession: Session = {
+        ...baseSession,
+        id: "captain-sub-1",
+        title: "Captain",
+        session_kind: "captain",
+      };
+      vi.mocked(api.listMessagesForSession).mockResolvedValue(
+        subagentMessages.map((m) => ({ ...m, session_id: captainSession.id })),
+      );
+
+      render(<SessionView session={captainSession} onBack={vi.fn()} />);
+      await screen.findByTestId("session-captain-badge");
+      await waitFor(() => {
+        expect(api.listMessagesForSession).toHaveBeenCalledWith(
+          captainSession.id,
+        );
+      });
+      expect(
+        screen.queryByRole("button", { name: /\d+\s+subagent/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("prunes expired completed subagents in Captain sessions but retains them in standard sessions", async () => {
+      const expiredIso = new Date(Date.now() - 45 * 60 * 1000).toISOString();
+      const recentIso = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+
+      const mixedSubagentMessages: Message[] = [
+        {
+          id: "m-sub-old",
+          session_id: "s-old",
+          role: "subagent",
+          content: JSON.stringify({
+            sessionId: "sub-old-1",
+            title: "Stale Worker",
+            status: "completed",
+          }),
+          created_at: expiredIso,
+        },
+        {
+          id: "m-sub-recent",
+          session_id: "s-old",
+          role: "subagent",
+          content: JSON.stringify({
+            sessionId: "sub-recent-2",
+            title: "Fresh Worker",
+            status: "completed",
+          }),
+          created_at: recentIso,
+        },
+      ];
+
+      // Standard session keeps both old and recent completed subagents (2 subagents)
+      vi.mocked(api.listMessagesForSession).mockResolvedValue(
+        mixedSubagentMessages.map((m) => ({ ...m, session_id: baseSession.id })),
+      );
+      const { unmount } = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: /2 subagents/i }),
+        ).toBeInTheDocument();
+      });
+      unmount();
+
+      // Captain session prunes the 45-minute-old completed subagent, keeping only Fresh Worker
+      const captainSession: Session = {
+        ...baseSession,
+        id: "captain-prune-1",
+        title: "Captain",
+        session_kind: "captain",
+      };
+      vi.mocked(api.listMessagesForSession).mockResolvedValue(
+        mixedSubagentMessages.map((m) => ({
+          ...m,
+          session_id: captainSession.id,
+        })),
+      );
+
+      render(<SessionView session={captainSession} onBack={vi.fn()} />);
+      await screen.findByTestId("session-captain-badge");
+      await waitFor(() => {
+        expect(api.listMessagesForSession).toHaveBeenCalledWith(
+          captainSession.id,
+        );
+      });
+
+      // Open the inspector/tools drawer to verify only the non-expired subagent remains
+      const toolsToggle = screen.getByRole("button", {
+        name: "Toggle side panel",
+      });
+      fireEvent.click(toolsToggle);
+
+      await waitFor(() => {
+        expect(screen.getByText("Fresh Worker")).toBeInTheDocument();
+      });
+      expect(screen.queryByText("Stale Worker")).not.toBeInTheDocument();
     });
   });
 });
