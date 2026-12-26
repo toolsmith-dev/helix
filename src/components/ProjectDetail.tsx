@@ -63,6 +63,7 @@ import IssuesPanel from "./sourceControl/IssuesPanel";
 import DevinProjectConfigCard from "./DevinProjectConfigCard";
 import AgentSkillsPanel from "./AgentSkillsPanel";
 import TaskQueueBoard from "./TaskQueueBoard";
+import type { CaptainPlanPrefill } from "../utils/plannerHandoff";
 
 function parseMcpServerIds(raw?: string | null): string[] {
   if (!raw) return [];
@@ -118,6 +119,7 @@ interface ProjectDetailProps {
   ) => void;
   onOpenSourceControlSettings?: () => void;
   onStartTeamwork?: (projectId: string, initialPrompt?: string) => void;
+  onSendToPlanner?: (prefill: CaptainPlanPrefill) => void | Promise<void>;
   onOpenWorkerSync?: (project: Project) => void;
   isCreatingSession?: boolean;
 }
@@ -171,6 +173,7 @@ export default function ProjectDetail({
   onOpenIssueTab,
   onOpenSourceControlSettings,
   onStartTeamwork,
+  onSendToPlanner,
   onOpenWorkerSync,
   isCreatingSession: externalIsCreatingSession = false,
 }: ProjectDetailProps) {
@@ -1207,6 +1210,7 @@ export default function ProjectDetail({
             sourceControl={sourceControl}
             onOpenSession={onSessionSelected}
             onOpenPullRequestTab={onOpenPullRequestTab}
+            onSendToPlanner={onSendToPlanner}
           />
         )}
 
@@ -1219,6 +1223,7 @@ export default function ProjectDetail({
             onOpenSettings={onOpenSourceControlSettings}
             onSessionCreated={(sid) => onSessionSelected(sid)}
             onTaskQueued={() => setActiveTab("tasks")}
+            onSendToPlanner={onSendToPlanner}
             onOpenIssueTab={
               onOpenIssueTab
                 ? (issue) => onOpenIssueTab(issue, sourceControl?.issueScope)

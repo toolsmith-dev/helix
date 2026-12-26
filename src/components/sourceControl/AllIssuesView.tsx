@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleDot,
+  Compass,
   Filter,
   FilterX,
   List,
@@ -49,6 +50,10 @@ import {
 } from "../../api";
 import { isLocalBackend } from "../../backend";
 import { setSessionDraft } from "../../utils/sessionDrafts";
+import {
+  buildIssuePlanPrefill,
+  type CaptainPlanPrefill,
+} from "../../utils/plannerHandoff";
 import { formatRelativeTime } from "../ProjectSidebar";
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Badge } from "../ui/badge";
@@ -112,6 +117,7 @@ export interface AllIssuesViewProps {
   onOpenSettings?: () => void;
   onSessionCreated?: (sessionId: string) => void;
   onSendToCaptain?: (projectId: string, prompt: string) => void | Promise<void>;
+  onSendToPlanner?: (prefill: CaptainPlanPrefill) => void | Promise<void>;
   onTaskQueued?: (projectId: string, taskId: string) => void;
 }
 
@@ -139,6 +145,7 @@ export default function AllIssuesView({
   onOpenSettings,
   onSessionCreated,
   onSendToCaptain,
+  onSendToPlanner,
   onTaskQueued,
 }: AllIssuesViewProps) {
   const [items, setItems] = useState<CrossProjectIssueItem[]>([]);
@@ -716,6 +723,18 @@ export default function AllIssuesView({
       displayKey: item.issue.displayKey,
       title: item.issue.title,
     });
+  };
+
+  const handleRowSendToPlanner = (item: CrossProjectIssueItem) => {
+    if (!onSendToPlanner) return;
+    void onSendToPlanner(
+      buildIssuePlanPrefill({
+        projectId: item.projectId,
+        issue: item.issue,
+        repository: item.issueScope || item.repoPath || undefined,
+        projectName: item.projectName,
+      }),
+    );
   };
 
   // Keyboard shortcuts: j/k, Enter, o, /, r, Esc
@@ -1475,6 +1494,24 @@ export default function AllIssuesView({
                                 className="flex items-center gap-1 shrink-0 opacity-80 group-hover:opacity-100"
                                 onClick={(e) => e.stopPropagation()}
                               >
+                                {onSendToPlanner && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    disabled={isBusy}
+                                    data-testid={`issue-send-to-planner-${item.projectId}-${item.issue.key}`}
+                                    aria-label="Send to Planner"
+                                    title="Send to Planner"
+                                    onClick={() => handleRowSendToPlanner(item)}
+                                    className="h-6 px-1.5 text-[11px]"
+                                  >
+                                    <Compass className="h-3 w-3 shrink-0" />
+                                    <span className="hidden sm:inline ml-1">
+                                      Plan
+                                    </span>
+                                  </Button>
+                                )}
                                 <Button
                                   type="button"
                                   variant="ghost"
@@ -1597,6 +1634,7 @@ export default function AllIssuesView({
               }
               onOpenProject={onOpenProject}
               onOpenSettings={onOpenSettings}
+              onSendToPlanner={onSendToPlanner}
               onSessionCreated={onSessionCreated}
               onTaskQueued={(taskId) =>
                 onTaskQueued?.(previewItem.projectId, taskId)

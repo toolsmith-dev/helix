@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowUpRight,
+  Compass,
   ExternalLink,
   GitPullRequest,
   ListTodo,
@@ -28,6 +29,10 @@ import {
 } from "../../api";
 import { isLocalBackend } from "../../backend";
 import { setSessionDraft } from "../../utils/sessionDrafts";
+import {
+  buildIssuePlanPrefill,
+  type CaptainPlanPrefill,
+} from "../../utils/plannerHandoff";
 import { formatRelativeTime } from "../ProjectSidebar";
 import MarkdownMessage from "../MarkdownMessage";
 import SearchableConfigSelect from "../SearchableConfigSelect";
@@ -59,6 +64,7 @@ export interface IssueDetailViewProps {
   onOpenProject?: (projectId: string) => void;
   onOpenSettings?: () => void;
   onSessionCreated?: (sessionId: string) => void;
+  onSendToPlanner?: (prefill: CaptainPlanPrefill) => void | Promise<void>;
   onTaskQueued?: (taskId: string) => void;
   onOpenLinkedPr?: (pr: IssueLinkedPullRequest, summary: IssueSummary) => void;
   onIssueUpdated?: (detail: IssueDetail) => void;
@@ -76,6 +82,7 @@ export default function IssueDetailView({
   onOpenProject,
   onOpenSettings,
   onSessionCreated,
+  onSendToPlanner,
   onTaskQueued,
   onOpenLinkedPr,
   onIssueUpdated,
@@ -219,6 +226,18 @@ export default function IssueDetailView({
     });
   };
 
+  const handleSendToPlanner = () => {
+    if (!detail || !onSendToPlanner) return;
+    void onSendToPlanner(
+      buildIssuePlanPrefill({
+        projectId,
+        issue: detail,
+        repository: issueScope || undefined,
+        projectName,
+      }),
+    );
+  };
+
   const summary = detail?.summary;
 
   return (
@@ -299,6 +318,21 @@ export default function IssueDetailView({
 
           {summary && (
             <>
+              {onSendToPlanner && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="issue-detail-send-to-planner-btn"
+                  aria-label="Send to Planner"
+                  title="Send to Planner"
+                  onClick={handleSendToPlanner}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  <Compass className="h-3.5 w-3.5 mr-1 shrink-0" />
+                  Send to Planner
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"

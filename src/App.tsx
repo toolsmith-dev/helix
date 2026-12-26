@@ -196,6 +196,7 @@ import {
   notifyNativeBrowserLayoutChanged,
 } from "./components/BrowserPanel";
 import { appendSessionDraft, clearSessionDraft } from "./utils/sessionDrafts";
+import type { CaptainPlanPrefill } from "./utils/plannerHandoff";
 import { stripMarkdown } from "./utils/stripMarkdown";
 import { clearSessionScrollState } from "./utils/sessionScrollState";
 import { clearSessionSidePanelState } from "./utils/sessionSidePanelState";
@@ -447,6 +448,10 @@ function App() {
   const [unreadCaptainSessions, setUnreadCaptainSessions] = useState<
     Record<string, CaptainUnreadKind>
   >({});
+  const [pendingPlanPrefill, setPendingPlanPrefill] = useState<{
+    sessionId: string;
+    prefill: CaptainPlanPrefill;
+  } | null>(null);
   const [isMobile, setIsMobile] = useState<boolean>(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
       return false;
@@ -2858,6 +2863,51 @@ function App() {
     if (created) {
       appendSessionDraft(created.id, prompt);
     }
+  };
+
+  const handleSendToPlanner = async (prefill: CaptainPlanPrefill) => {
+    setSimpleOverlayStack([]);
+    setSimpleShowInbox(false);
+    setShowMissionControl(false);
+    setShowInbox(false);
+    setFocusedProjectTabId(null);
+    setFocusedPrTabId(null);
+    setFocusedIssueTabId(null);
+
+    const targetProjectId = prefill.projectId ?? null;
+    const matchingProjectCaptain = targetProjectId
+      ? allSessions.find(
+          (s) =>
+            s.session_kind === "captain" && s.project_id === targetProjectId,
+        ) ?? null
+      : null;
+    const workspaceCaptain =
+      allSessions.find((s) => s.session_kind === "captain" && !s.project_id) ??
+      null;
+    const activeCaptain =
+      openSessions.find(
+        (s) => s.id === focusedSessionId && s.session_kind === "captain",
+      ) ?? null;
+
+    let targetCaptain =
+      matchingProjectCaptain ??
+      workspaceCaptain ??
+      (isSimpleMode
+        ? activeCaptain ??
+          allSessions.find((s) => s.session_kind === "captain") ??
+          null
+        : null);
+
+    if (!targetCaptain) {
+      targetCaptain = await handleCreateCaptainSession(null);
+    }
+    if (!targetCaptain) return;
+
+    setPendingPlanPrefill({
+      sessionId: targetCaptain.id,
+      prefill,
+    });
+    openSession(targetCaptain, "focus");
   };
 
   const handleChangeUiMode = (nextMode: UiMode) => {
@@ -5838,6 +5888,7 @@ function App() {
                 onSendToCaptain={
                   isSimpleMode ? handleSendToCaptainInSimpleMode : undefined
                 }
+                onSendToPlanner={handleSendToPlanner}
                 onOpenPullRequest={(pid, pname, pr, provider) =>
                   openPullRequestDetailTab({
                     projectId: pid,
@@ -5887,6 +5938,7 @@ function App() {
                 issueKey={focusedIssueTab.issueKey}
                 onOpenProject={(pid) => openProjectTab(pid)}
                 onOpenSettings={() => openSettings("source_control")}
+                onSendToPlanner={handleSendToPlanner}
                 onSessionCreated={async (sid) => {
                   const pid = focusedIssueTab.projectId!;
                   await refreshProjectSessions(pid);
@@ -6044,6 +6096,7 @@ function App() {
               onStartTeamwork={(pid, initialPrompt) =>
                 void handleStartProjectTeamwork(pid, initialPrompt)
               }
+              onSendToPlanner={handleSendToPlanner}
               isCreatingSession={isCreatingSession}
             />
           ) : visibleSessions.length > 0 ? (() => {
@@ -6295,6 +6348,16 @@ function App() {
                         : null
                     }
                     initialTeamwork={Boolean(btwDrafts[sess.id]?.initialTeamwork)}
+                    planPrefill={
+                      pendingPlanPrefill?.sessionId === sess.id
+                        ? pendingPlanPrefill.prefill
+                        : null
+                    }
+                    onConsumePlanPrefill={() =>
+                      setPendingPlanPrefill((prev) =>
+                        prev && prev.sessionId === sess.id ? null : prev,
+                      )
+                    }
                     onConsumeInitialDraft={() =>
                       setBtwDrafts((prev) => {
                         if (!prev[sess.id]) return prev;
@@ -6759,6 +6822,7 @@ function App() {
                         onStartTeamwork={(pid, initialPrompt) =>
                           void handleStartProjectTeamwork(pid, initialPrompt)
                         }
+                        onSendToPlanner={handleSendToPlanner}
                         isCreatingSession={isCreatingSession}
                       />
                     );

@@ -226,6 +226,7 @@ import CaptainWorkstreamsDrawer, {
   resolveWorkstreamState,
 } from "./captain/CaptainWorkstreamsDrawer";
 import CaptainPlanDrawer from "./captain/CaptainPlanDrawer";
+import type { CaptainPlanPrefill } from "../utils/plannerHandoff";
 import CaptainInternalLogPanel from "./captain/CaptainInternalLogPanel";
 import PendingMessagesBar from "./PendingMessagesBar";
 import MarkdownMessage from "./MarkdownMessage";
@@ -581,6 +582,8 @@ interface SessionViewProps {
   isPlanningDrawer?: boolean;
   initialAutoSendPrompt?: { token: string; text: string } | null;
   onConsumeInitialAutoSendPrompt?: () => void;
+  planPrefill?: CaptainPlanPrefill | null;
+  onConsumePlanPrefill?: () => void;
   onMessagesChange?: (messages: Message[]) => void;
   hideParentBackButton?: boolean;
   isFocused?: boolean;
@@ -881,6 +884,8 @@ export default function SessionView({
   isPlanningDrawer = false,
   initialAutoSendPrompt = null,
   onConsumeInitialAutoSendPrompt,
+  planPrefill = null,
+  onConsumePlanPrefill,
   onMessagesChange,
   hideParentBackButton = false,
   isFocused = true,
@@ -956,6 +961,10 @@ export default function SessionView({
     setShowCaptainPlanDrawer(false);
     setCaptainPlans([]);
   }, [session.id]);
+  useEffect(() => {
+    if (!isCaptainSession || isPlanningDrawer || !planPrefill) return;
+    setShowCaptainPlanDrawer(true);
+  }, [isCaptainSession, isPlanningDrawer, planPrefill, session.id]);
   useEffect(() => {
     onMessagesChange?.(messages);
   }, [messages, onMessagesChange]);
@@ -8699,6 +8708,8 @@ export default function SessionView({
             });
           }}
           onClose={() => setShowCaptainPlanDrawer(false)}
+          prefill={planPrefill}
+          onPrefillConsumed={onConsumePlanPrefill}
           renderPlanningSession={({
             session: planSession,
             projectName: planProjectName,

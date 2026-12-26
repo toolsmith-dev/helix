@@ -412,4 +412,33 @@ describe("TaskQueueBoard", () => {
       await screen.findByText(/Worktree directory no longer exists/i),
     ).toBeInTheDocument();
   });
+
+  it("renders Send to Planner action on queued task cards and emits structured prefill", async () => {
+    const onSendToPlanner = vi.fn();
+    render(
+      <TaskQueueBoard
+        project={SAMPLE_PROJECT}
+        sourceControl={null}
+        onSendToPlanner={onSendToPlanner}
+      />,
+    );
+
+    const planBtn = await screen.findByTestId("task-send-to-planner-t-queued");
+    expect(planBtn).toHaveAttribute("aria-label", "Send to Planner");
+    // Only shown on queued cards, not needs_review/done cards
+    expect(
+      screen.queryByTestId("task-send-to-planner-t-review"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(planBtn);
+
+    expect(onSendToPlanner).toHaveBeenCalledTimes(1);
+    const payload = onSendToPlanner.mock.calls[0][0];
+    expect(payload.projectId).toBe("proj-1");
+    expect(payload.starterMode).toBe("spec");
+    expect(payload.topic).toContain("Add health check");
+    expect(payload.topic).toContain("Priority: High");
+    expect(payload.topic).toContain("Status: queued");
+    expect(payload.topic).toContain("Add /healthz endpoint");
+  });
 });

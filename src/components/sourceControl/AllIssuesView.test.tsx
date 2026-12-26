@@ -334,4 +334,23 @@ describe("AllIssuesView", () => {
     expect(primaryFilterRow.className).toContain("flex");
     expect(primaryFilterRow.className).not.toContain("hidden");
   });
+
+  it("calls onSendToPlanner with structured prefill payload from issue row action", async () => {
+    const onSendToPlanner = vi.fn();
+    render(
+      <AllIssuesView projects={PROJECTS} onSendToPlanner={onSendToPlanner} />,
+    );
+
+    const planBtn = await screen.findByTestId("issue-send-to-planner-p-1-101");
+    expect(planBtn).toHaveAttribute("aria-label", "Send to Planner");
+    fireEvent.click(planBtn);
+
+    expect(onSendToPlanner).toHaveBeenCalledTimes(1);
+    const payload = onSendToPlanner.mock.calls[0][0];
+    expect(payload.projectId).toBe("p-1");
+    expect(payload.starterMode).toBe("spec");
+    expect(payload.requestId).toBeTruthy();
+    expect(payload.topic).toContain("#101: Fix Stripe webhook retry");
+    expect(payload.topic).toContain("acme/payments");
+  });
 });
