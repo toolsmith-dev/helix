@@ -1,0 +1,299 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Loader2, Repeat, Timer, X } from "lucide-react";
+import type { CaptainWakeup } from "../../types";
+import { cn } from "../../lib/utils";
+
+interface CaptainWakeupsPillProps {
+  wakeups: CaptainWakeup[];
+  onCancel: (wakeupId: string) => Promise<void> | void;
+  className?: string;
+}
+
+export function formatRelativeCountdown(
+  fireAtIso: string,
+  nowMs: number,
+): string {
+  const targetMs = Date.parse(fireAtIso);
+  if (Number.isNaN(targetMs)) return "scheduled";
+  const diffSec = Math.round((targetMs - nowMs) / 1000);
+  if (diffSec <= 0) return "due now";
+  if (diffSec < 60) return `in ${diffSec}s`;
+  const mins = Math.floor(diffSec / 60);
+  const remSec = diffSec % 60;
+  if (mins < 60) {
+    return remSec > 0 && mins < 5 ? `in ${mins}m ${remSec}s` : `in ${mins}m`;
+  }
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hours < 24) {
+    return remMins > 0 ? `in ${hours}h ${remMins}m` : `in ${hours}h`;
+  }
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `in ${days}d ${remHours}h` : `in ${days}d`;
+}
+
+export function formatIntervalCompact(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds % 3600 === 0) return `${seconds / 3600}h`;
+  if (seconds % 60 === 0) return `${seconds / 60}m`;
+  const mins = Math.floor(seconds / 60);
+  const remSec = seconds % 60;
+  return `${mins}m ${remSec}s`;
+}
+
+function formatLocalFireTime(fireAtIso: string): string {
+  const parsed = new Date(fireAtIso);
+  if (Number.isNaN(parsed.getTime())) return fireAtIso;
+  try {
+    return parsed.toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  } catch {
+    return parsed.toISOString();
+  }
+}
+
+export default function CaptainWakeupsPill({
+  wakeups,
+  onCancel,
+  className,
+}: CaptainWakeupsPillProps) {
+  const [open, setOpen] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [cancellingIds, setCancellingIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const sortedWakeups = useMemo(() => {
+    return [...wakeups].sort((a, b) => {
+      const aMs = Date.parse(a.fireAt);
+      const bMs = Date.parse(b.fireAt);
+      if (Number.isNaN(aMs) && Number.isNaN(bMs)) return a.id.localeCompare(b.id);
+      if (Number.isNaN(aMs)) return 1;
+      if (Number.isNaN(bMs)) return -1;
+      return aMs - bMs;
+    });
+  }, [wakeups]);
+
+  useEffect(() => {
+    if (sortedWakeups.length === 0) {
+      setOpen(false);
+      return;
+    }
+    setNowMs(Date.now());
+    const intervalMs = open ? 1000 : 15000;
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [sortedWakeups.length, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (
+        containerRef.current &&
+        target &&
+        !containerRef.current.contains(target)
+      ) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
+
+  if (sortedWakeups.length === 0) {
+    return null;
+  }
+
+  const nextWakeup = sortedWakeups[0];
+  const nextCountdown = formatRelativeCountdown(nextWakeup.fireAt, nowMs);
+  const count = sortedWakeups.length;
+
+  const handleCancelClick = async (wakeupId: string) => {
+    setCancellingIds((prev) => {
+      const next = new Set(prev);
+      next.add(wakeupId);
+      return next;
+    });
+    try {
+      await onCancel(wakeupId);
+    } finally {
+      setCancellingIds((prev) => {
+        if (!prev.has(wakeupId)) return prev;
+        const next = new Set(prev);
+        next.delete(wakeupId);
+        return next;
+      });
+    }
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      className={cn("relative inline-flex items-center shrink-0", className)}
+    >
+      <button
+        type="button"
+        data-testid="captain-wakeups-pill"
+        aria-label={
+          count === 1
+            ? `1 scheduled Captain wakeup (${nextCountdown})`
+            : `${count} scheduled Captain wakeups (next ${nextCountdown})`
+        }
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+        className={cn(
+          "inline-flex items-center gap-1.5 h-7 px-2 rounded-md border text-xs font-medium transition-colors cursor-pointer shrink-0",
+          open
+            ? "border-primary/45 bg-primary/15 text-primary"
+            : "border-border/80 bg-muted/40 hover:bg-accent text-foreground/85 hover:text-foreground",
+        )}
+      >
+        <Timer
+          className={cn(
+            "h-3.5 w-3.5 shrink-0",
+            open ? "text-primary" : "text-sky-600 dark:text-sky-400",
+          )}
+          aria-hidden="true"
+        />
+        <span className="hidden sm:inline">
+          {count === 1 ? "Wakeup" : "Wakeups"}
+        </span>
+        {count > 1 && (
+          <span
+            data-testid="captain-wakeups-count"
+            className="tabular-nums text-[11px] px-1 rounded bg-background/70"
+          >
+            {count}
+          </span>
+        )}
+        <span
+          data-testid="captain-wakeups-countdown"
+          className="text-[11px] text-muted-foreground tabular-nums"
+        >
+          {nextCountdown}
+        </span>
+      </button>
+
+      {open && (
+        <div
+          role="dialog"
+          aria-label="Scheduled Captain wakeups"
+          data-testid="captain-wakeups-popover"
+          className="absolute right-0 top-full mt-1.5 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-popover text-popover-foreground shadow-lg overflow-hidden"
+        >
+          <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border/70 bg-muted/30">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                <Timer className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                <span>Scheduled wakeups</span>
+                <span className="tabular-nums text-[10.5px] font-medium px-1.5 py-0 rounded-full bg-muted text-muted-foreground">
+                  {count}
+                </span>
+              </div>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                Non-blocking timers · Captain stays idle until due
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              aria-label="Close scheduled wakeups"
+              className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer shrink-0"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <ul className="divide-y divide-border/60 max-h-72 overflow-y-auto">
+            {sortedWakeups.map((wakeup) => {
+              const isCancelling = cancellingIds.has(wakeup.id);
+              const relative = formatRelativeCountdown(wakeup.fireAt, nowMs);
+              const localTime = formatLocalFireTime(wakeup.fireAt);
+              const hasRecurrence =
+                typeof wakeup.intervalSeconds === "number" &&
+                wakeup.intervalSeconds > 0;
+              return (
+                <li
+                  key={wakeup.id}
+                  data-testid={`captain-wakeup-item-${wakeup.id}`}
+                  className="px-3 py-2.5 flex items-start justify-between gap-2.5 text-xs hover:bg-muted/25 transition-colors"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <p className="text-foreground leading-snug break-words">
+                      {wakeup.reason}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+                      <span className="font-medium text-sky-700 dark:text-sky-300 tabular-nums">
+                        {relative}
+                      </span>
+                      <span aria-hidden="true" className="opacity-50">
+                        ·
+                      </span>
+                      <span className="tabular-nums">{localTime}</span>
+                      {hasRecurrence && (
+                        <span
+                          data-testid={`captain-wakeup-recurrence-${wakeup.id}`}
+                          className="inline-flex items-center gap-1 px-1.5 py-0 rounded bg-muted text-muted-foreground text-[10.5px] tabular-nums"
+                        >
+                          <Repeat className="h-2.5 w-2.5 shrink-0" />
+                          <span>
+                            Every {formatIntervalCompact(wakeup.intervalSeconds!)}
+                            {typeof wakeup.maxFires === "number"
+                              ? ` (${wakeup.fireCount}/${wakeup.maxFires})`
+                              : wakeup.fireCount > 0
+                                ? ` (${wakeup.fireCount} fired)`
+                                : ""}
+                          </span>
+                        </span>
+                      )}
+                      {wakeup.dedupeKey && (
+                        <span className="font-mono text-[10px] px-1 py-0 rounded bg-muted/70 text-muted-foreground truncate max-w-[140px]">
+                          {wakeup.dedupeKey}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isCancelling}
+                    data-testid={`captain-wakeup-cancel-${wakeup.id}`}
+                    aria-label={`Cancel wakeup: ${wakeup.reason}`}
+                    onClick={() => void handleCancelClick(wakeup.id)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border/80 bg-background/80 text-[11px] font-medium text-muted-foreground hover:text-destructive hover:border-destructive/40 hover:bg-destructive/10 transition-colors disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    {isCancelling ? (
+                      <>
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <span>Cancelling…</span>
+                      </>
+                    ) : (
+                      <span>Cancel</span>
+                    )}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}

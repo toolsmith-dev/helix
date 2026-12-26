@@ -2488,6 +2488,37 @@ async fn dispatch_command_core(
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_captain_wakeups" => {
+            let session_id = str_arg(args, "sessionId")?;
+            let res =
+                helix_core::captain_wakeups::list_pending_captain_wakeups(db, &session_id).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "cancel_captain_wakeup" => {
+            let wakeup_id = opt_str_arg(args, "wakeupId")
+                .or_else(|| opt_str_arg(args, "id"))
+                .ok_or_else(|| "Missing required argument 'wakeupId'".to_string())?;
+            let session_id = opt_str_arg(args, "sessionId");
+            let res = if let Some(sid) = session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                helix_core::captain_wakeups::cancel_captain_wakeup(db, sid, Some(&wakeup_id), None)
+                    .await?
+                    .into_iter()
+                    .next()
+            } else {
+                helix_core::captain_wakeups::cancel_captain_wakeup_by_id(db, &wakeup_id).await?
+            };
+            if let Some(ref item) = res {
+                helix_core::captain_wakeups::emit_captain_wakeups_updated(
+                    Some(&state.event_sink),
+                    &item.session_id,
+                );
+            }
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "get_host_resource_snapshot" => {
             let res = service::get_host_resource_snapshot(db, acp).await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

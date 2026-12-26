@@ -328,6 +328,11 @@ pub fn run() {
                     acp_manager.clone(),
                     Some(shared_event_sink.clone()),
                 );
+                helix_core::captain_wakeups::spawn_captain_wakeup_scheduler(
+                    pool.clone(),
+                    acp_manager.clone(),
+                    Some(shared_event_sink.clone()),
+                );
                 acp_manager
                     .captain_manager
                     .start_event_watcher(
@@ -519,6 +524,8 @@ pub fn run() {
             commands::restore_captain_workstream,
             commands::clear_completed_captain_workstreams,
             commands::set_captain_workstream_status,
+            commands::list_captain_wakeups,
+            commands::cancel_captain_wakeup,
             commands::get_host_resource_snapshot,
             commands::list_queued_workstreams,
             commands::force_start_queued_workstream,

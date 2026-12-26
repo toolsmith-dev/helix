@@ -100,6 +100,10 @@ pub const CAPTAIN_DELEGATION_STATUS_COMPLETED: &str = "completed";
 pub const CAPTAIN_DELEGATION_STATUS_FAILED: &str = "failed";
 pub const CAPTAIN_DELEGATION_STATUS_SUPERSEDED: &str = "superseded";
 
+pub const CAPTAIN_WAKEUP_STATUS_PENDING: &str = "pending";
+pub const CAPTAIN_WAKEUP_STATUS_FIRED: &str = "fired";
+pub const CAPTAIN_WAKEUP_STATUS_CANCELLED: &str = "cancelled";
+
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptainDelegation {
@@ -112,6 +116,23 @@ pub struct CaptainDelegation {
     pub status: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptainWakeup {
+    pub id: String,
+    pub session_id: String,
+    pub dedupe_key: Option<String>,
+    pub reason: String,
+    pub fire_at: DateTime<Utc>,
+    pub interval_seconds: Option<i64>,
+    pub max_fires: Option<i64>,
+    pub fire_count: i64,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub last_fired_at: Option<DateTime<Utc>>,
 }
 
 pub fn normalize_workstream_status(value: Option<&str>) -> Result<Option<String>, String> {

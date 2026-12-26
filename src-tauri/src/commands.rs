@@ -710,6 +710,40 @@ pub async fn set_captain_workstream_status(
 }
 
 #[tauri::command]
+pub async fn list_captain_wakeups(
+    db: State<'_, Db>,
+    session_id: String,
+) -> Result<Vec<helix_core::models::CaptainWakeup>, String> {
+    helix_core::captain_wakeups::list_pending_captain_wakeups(&db, &session_id).await
+}
+
+#[tauri::command]
+pub async fn cancel_captain_wakeup(
+    app: AppHandle,
+    db: State<'_, Db>,
+    session_id: Option<String>,
+    wakeup_id: String,
+) -> Result<Option<helix_core::models::CaptainWakeup>, String> {
+    let sink = sink_for(&app);
+    let cancelled = if let Some(sid) = session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        helix_core::captain_wakeups::cancel_captain_wakeup(&db, sid, Some(&wakeup_id), None)
+            .await?
+            .into_iter()
+            .next()
+    } else {
+        helix_core::captain_wakeups::cancel_captain_wakeup_by_id(&db, &wakeup_id).await?
+    };
+    if let Some(ref item) = cancelled {
+        helix_core::captain_wakeups::emit_captain_wakeups_updated(Some(&sink), &item.session_id);
+    }
+    Ok(cancelled)
+}
+
+#[tauri::command]
 pub async fn get_host_resource_snapshot(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,

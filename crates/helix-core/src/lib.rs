@@ -6,6 +6,7 @@ pub mod auth;
 pub mod automations;
 pub mod browser;
 pub mod captain;
+pub mod captain_wakeups;
 pub mod connectors;
 pub mod db;
 pub mod events;

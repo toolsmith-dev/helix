@@ -1293,6 +1293,67 @@ pub fn captain_tool_definitions() -> Value {
                     }
                 }
             }
+        },
+        {
+            "name": "captain_schedule_wakeup",
+            "description": "Schedule a Helix-native non-blocking wakeup timer for this Captain session. Persists to SQLite and returns immediately so you can end your turn right away while the user chat remains idle and responsive. When due, Helix wakes you via a `[Captain Event Batch]` message. Always use this instead of blocking ACP `schedule` timers or shell sleep when waiting on external events (PR CI, auto-merge, deployments, follow-up checks).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "delaySeconds": {
+                        "type": "integer",
+                        "minimum": 5,
+                        "maximum": 86400,
+                        "description": "Seconds from now before the first wakeup fires (5 to 86400)."
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "What to check or do when the wakeup fires (max 2000 chars)."
+                    },
+                    "dedupeKey": {
+                        "type": "string",
+                        "description": "Optional deduplication key (max 128 chars). Replaces any existing pending wakeup with the same dedupeKey for this Captain session."
+                    },
+                    "intervalSeconds": {
+                        "type": "integer",
+                        "minimum": 5,
+                        "maximum": 86400,
+                        "description": "Optional recurring interval in seconds (5 to 86400). Reschedules after each fire until cancelled or maxFires is reached."
+                    },
+                    "maxFires": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "description": "Optional maximum number of times a recurring wakeup may fire (1 to 100)."
+                    }
+                },
+                "required": ["delaySeconds", "reason"]
+            }
+        },
+        {
+            "name": "captain_list_wakeups",
+            "description": "List all active pending scheduled wakeups for the current Captain session, ordered soonest-first.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        },
+        {
+            "name": "captain_cancel_wakeup",
+            "description": "Cancel pending scheduled wakeup(s) for the current Captain session by wakeupId or dedupeKey.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wakeupId": {
+                        "type": "string",
+                        "description": "ID of the pending wakeup to cancel (provide either wakeupId or dedupeKey)."
+                    },
+                    "dedupeKey": {
+                        "type": "string",
+                        "description": "Deduplication key of pending wakeup(s) to cancel (provide either wakeupId or dedupeKey)."
+                    }
+                }
+            }
         }
     ])
 }
@@ -1499,22 +1560,41 @@ async fn call_tool(
             )
         })?;
         let validated = validate_tool_params(name, args)?;
-        let acp = workspace::upgrade_acp_manager(acp_manager)?;
         let obj = as_object(&validated)?;
         return match name {
-            "captain_post_message" => {
-                crate::captain::handle_captain_post_message_with_arc(db, &acp, sink, sid, obj).await
+            "captain_schedule_wakeup" => {
+                crate::captain_wakeups::handle_captain_schedule_wakeup(db, sink, sid, obj).await
             }
-            "captain_ask_user" => {
-                crate::captain::handle_captain_ask_user_with_arc(db, &acp, sink, sid, obj).await
+            "captain_list_wakeups" => {
+                crate::captain_wakeups::handle_captain_list_wakeups(db, sid).await
             }
-            "captain_delegate_to_project" => {
-                crate::captain::handle_captain_delegate_to_project(db, &acp, sink, sid, obj).await
+            "captain_cancel_wakeup" => {
+                crate::captain_wakeups::handle_captain_cancel_wakeup(db, sink, sid, obj).await
             }
-            "captain_manage_workstream" => {
-                crate::captain::handle_captain_manage_workstream(db, &acp, sink, sid, obj).await
+            _ => {
+                let acp = workspace::upgrade_acp_manager(acp_manager)?;
+                match name {
+                    "captain_post_message" => {
+                        crate::captain::handle_captain_post_message_with_arc(
+                            db, &acp, sink, sid, obj,
+                        )
+                        .await
+                    }
+                    "captain_ask_user" => {
+                        crate::captain::handle_captain_ask_user_with_arc(db, &acp, sink, sid, obj)
+                            .await
+                    }
+                    "captain_delegate_to_project" => {
+                        crate::captain::handle_captain_delegate_to_project(db, &acp, sink, sid, obj)
+                            .await
+                    }
+                    "captain_manage_workstream" => {
+                        crate::captain::handle_captain_manage_workstream(db, &acp, sink, sid, obj)
+                            .await
+                    }
+                    _ => Err(AppControlError::unknown_tool(name)),
+                }
             }
-            _ => Err(AppControlError::unknown_tool(name)),
         };
     }
 
@@ -3196,6 +3276,64 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                         "'focus' exceeds maximum length of 1000 characters.",
                     ));
                 }
+            }
+            Ok(Value::Object(obj.clone()))
+        }
+        "captain_schedule_wakeup" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "delaySeconds",
+                    "reason",
+                    "dedupeKey",
+                    "intervalSeconds",
+                    "maxFires",
+                ],
+            )?;
+            let _ = opt_int_in_range(
+                obj,
+                "delaySeconds",
+                crate::captain_wakeups::MIN_WAKEUP_DELAY_SECONDS,
+                crate::captain_wakeups::MAX_WAKEUP_DELAY_SECONDS,
+            )?
+            .ok_or_else(|| AppControlError::invalid_params("Missing required 'delaySeconds'."))?;
+            let reason = opt_non_empty_str(obj, "reason")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'reason'."))?;
+            if reason.chars().count() > crate::captain_wakeups::MAX_WAKEUP_REASON_CHARS {
+                return Err(AppControlError::invalid_params(format!(
+                    "'reason' exceeds maximum length of {} characters.",
+                    crate::captain_wakeups::MAX_WAKEUP_REASON_CHARS
+                )));
+            }
+            if let Some(dk) = opt_non_empty_str(obj, "dedupeKey")? {
+                if dk.chars().count() > crate::captain_wakeups::MAX_WAKEUP_DEDUPE_KEY_CHARS {
+                    return Err(AppControlError::invalid_params(format!(
+                        "'dedupeKey' exceeds maximum length of {} characters.",
+                        crate::captain_wakeups::MAX_WAKEUP_DEDUPE_KEY_CHARS
+                    )));
+                }
+            }
+            let _ = opt_int_in_range(
+                obj,
+                "intervalSeconds",
+                crate::captain_wakeups::MIN_WAKEUP_INTERVAL_SECONDS,
+                crate::captain_wakeups::MAX_WAKEUP_INTERVAL_SECONDS,
+            )?;
+            let _ = opt_int_in_range(obj, "maxFires", 1, crate::captain_wakeups::MAX_WAKEUP_FIRES)?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "captain_list_wakeups" => {
+            reject_unknown_keys(obj, &[])?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "captain_cancel_wakeup" => {
+            reject_unknown_keys(obj, &["wakeupId", "dedupeKey"])?;
+            let wid = opt_non_empty_str(obj, "wakeupId")?;
+            let dk = opt_non_empty_str(obj, "dedupeKey")?;
+            if wid.is_none() && dk.is_none() {
+                return Err(AppControlError::invalid_params(
+                    "Provide either 'wakeupId' or 'dedupeKey'.",
+                ));
             }
             Ok(Value::Object(obj.clone()))
         }

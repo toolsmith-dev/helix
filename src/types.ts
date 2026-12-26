@@ -545,6 +545,28 @@ export interface CaptainRolloverResult {
   savedMemories: CaptainMemorySavedEvent[];
 }
 
+export type CaptainWakeupStatus = "pending" | "fired" | "cancelled";
+
+export interface CaptainWakeup {
+  id: string;
+  sessionId: string;
+  dedupeKey?: string | null;
+  reason: string;
+  fireAt: string;
+  intervalSeconds?: number | null;
+  maxFires?: number | null;
+  fireCount: number;
+  status: CaptainWakeupStatus | string;
+  createdAt: string;
+  updatedAt: string;
+  lastFiredAt?: string | null;
+}
+
+export interface CaptainWakeupsUpdatedEvent {
+  sessionId: string;
+  timestamp: string;
+}
+
 export interface Session {
   id: string;
   project_id: string | null;

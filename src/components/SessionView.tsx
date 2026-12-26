@@ -194,6 +194,8 @@ import type {
   CaptainMemorySavedEvent,
   CaptainMessageEvent,
   CaptainStatusEvent,
+  CaptainWakeup,
+  CaptainWakeupsUpdatedEvent,
   CaptainWorkstreamSummary,
   Project,
   ProjectGitBranches,
@@ -212,6 +214,7 @@ import NewChatContextBar from "./NewChatContextBar";
 import PermissionRequestCard from "./PermissionRequestCard";
 import CaptainMessageCard from "./captain/CaptainMessageCard";
 import CaptainStatusBar from "./captain/CaptainStatusBar";
+import CaptainWakeupsPill from "./captain/CaptainWakeupsPill";
 import CaptainWorkstreamsDrawer, {
   resolveWorkstreamState,
 } from "./captain/CaptainWorkstreamsDrawer";
@@ -419,6 +422,8 @@ import {
   listAgentAcpSessions,
   clearCompletedCaptainWorkstreams,
   dismissCaptainWorkstream,
+  listCaptainWakeups,
+  cancelCaptainWakeup,
   listCaptainWorkstreams,
   restoreCaptainWorkstream,
   forceStartQueuedWorkstream,
@@ -911,6 +916,7 @@ export default function SessionView({
   const [captainWorkstreams, setCaptainWorkstreams] = useState<
     CaptainWorkstreamSummary[]
   >([]);
+  const [captainWakeups, setCaptainWakeups] = useState<CaptainWakeup[]>([]);
   const [captainWorkstreamsLoading, setCaptainWorkstreamsLoading] =
     useState(false);
   const [showCaptainWorkstreams, setShowCaptainWorkstreams] = useState(
@@ -973,6 +979,30 @@ export default function SessionView({
       }
     }
   }, [isCaptainSession, session.id]);
+  const refreshCaptainWakeups = useCallback(async () => {
+    if (!isCaptainSession) return;
+    try {
+      const list = await listCaptainWakeups(session.id);
+      if (mountedRef.current && sessionIdRef.current === session.id) {
+        setCaptainWakeups(Array.isArray(list) ? list : []);
+      }
+    } catch {
+      // ignore transient errors
+    }
+  }, [isCaptainSession, session.id]);
+  const handleCancelCaptainWakeup = useCallback(
+    async (wakeupId: string) => {
+      setCaptainWakeups((prev) => prev.filter((w) => w.id !== wakeupId));
+      try {
+        await cancelCaptainWakeup(session.id, wakeupId);
+      } catch {
+        // refresh will reconcile
+      } finally {
+        void refreshCaptainWakeups();
+      }
+    },
+    [session.id, refreshCaptainWakeups],
+  );
   const refreshCaptainInternalLog = useCallback(async () => {
     if (!isCaptainSession) return;
     setCaptainInternalLogLoading(true);
@@ -1152,6 +1182,7 @@ export default function SessionView({
   useEffect(() => {
     setCaptainLiveState(null);
     setCaptainWorkstreams([]);
+    setCaptainWakeups([]);
     setCaptainLiveTraces([]);
     setCaptainInternalMessages([]);
     setCaptainMemoryGroups(
@@ -1185,6 +1216,7 @@ export default function SessionView({
         })
         .catch(() => {});
       void refreshCaptainWorkstreams();
+      void refreshCaptainWakeups();
     };
 
     hydrateCaptainState();
@@ -1279,6 +1311,14 @@ export default function SessionView({
       else unlisteners.push(fn);
     });
 
+    listen<CaptainWakeupsUpdatedEvent>("captain-wakeups-updated", (event) => {
+      if (!active || event.payload.sessionId !== session.id) return;
+      void refreshCaptainWakeups();
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    });
+
     return () => {
       active = false;
       for (const unlisten of unlisteners) {
@@ -1289,7 +1329,7 @@ export default function SessionView({
         }
       }
     };
-  }, [isCaptainSession, session.id, refreshCaptainWorkstreams]);
+  }, [isCaptainSession, session.id, refreshCaptainWorkstreams, refreshCaptainWakeups]);
 
   useEffect(() => {
     if (!isCaptainSession || !initialSavedMemories || initialSavedMemories.length === 0) {
@@ -7475,6 +7515,10 @@ export default function SessionView({
         <div className="flex items-center gap-1 shrink-0">
           {isCaptainSession && (
             <>
+              <CaptainWakeupsPill
+                wakeups={captainWakeups}
+                onCancel={handleCancelCaptainWakeup}
+              />
               <button
                 type="button"
                 data-testid="captain-workstreams-toggle"

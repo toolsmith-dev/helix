@@ -370,6 +370,11 @@ async fn main() {
         acp_manager.clone(),
         Some(state.event_sink.clone()),
     );
+    helix_core::captain_wakeups::spawn_captain_wakeup_scheduler(
+        db.clone(),
+        acp_manager.clone(),
+        Some(state.event_sink.clone()),
+    );
     acp_manager
         .captain_manager
         .start_event_watcher(

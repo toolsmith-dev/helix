@@ -24,6 +24,9 @@ pub const CAPTAIN_TOOL_NAMES: &[&str] = &[
     "captain_ask_user",
     "captain_manage_workstream",
     "captain_delegate_to_project",
+    "captain_schedule_wakeup",
+    "captain_list_wakeups",
+    "captain_cancel_wakeup",
 ];
 pub const DEFAULT_WAKEUP_DEBOUNCE_MS: u64 = 3000;
 pub const DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS: usize = 10;
@@ -262,6 +265,7 @@ pub enum CaptainChildEventKind {
     Cancelled,
     ProjectCaptainMilestone,
     ProjectCaptainBlocker,
+    ScheduledWakeup,
 }
 
 impl CaptainChildEventKind {
@@ -274,6 +278,7 @@ impl CaptainChildEventKind {
             CaptainChildEventKind::Cancelled => "cancelled",
             CaptainChildEventKind::ProjectCaptainMilestone => "project_captain_milestone",
             CaptainChildEventKind::ProjectCaptainBlocker => "project_captain_blocker",
+            CaptainChildEventKind::ScheduledWakeup => "scheduled_wakeup",
         }
     }
 
@@ -286,6 +291,7 @@ impl CaptainChildEventKind {
             CaptainChildEventKind::Cancelled => "cancelled",
             CaptainChildEventKind::ProjectCaptainMilestone => "milestone",
             CaptainChildEventKind::ProjectCaptainBlocker => "blocker",
+            CaptainChildEventKind::ScheduledWakeup => "scheduled_wakeup",
         }
     }
 }
@@ -1326,8 +1332,10 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
 - Use `app_send_prompt` or `app_answer_question` to steer a child session or answer routine technical questions it asks without bothering the user.\n\
 - **Stuck-child escalation**: If a child session gets stuck or fails, nudge/steer it once with a concrete hint; if it remains stuck or hits a genuine ambiguity, escalate cleanly to the user via `captain_ask_user` instead of spinning.\n\n\
 ### 3. AUTONOMOUS WAKEUPS & SILENCE DISCIPLINE\n\
-- When child workstreams finish, fail, or ask a question, the system wakes you with a `[Captain Event Batch]` message.\n\
-- **Never park or block a turn waiting on child workstreams**: Do NOT use ACP `schedule` timers, sleep loops, or polling waits to wait for child sessions or Teamwork runs to finish. Always finish your turn promptly after delegating or reporting — Helix automatically wakes you via `[Captain Event Batch]` when child workstreams produce events.\n\
+- When child workstreams finish, fail, or ask a question — or when a scheduled wakeup fires — the system wakes you with a `[Captain Event Batch]` message.\n\
+- **Never park or block a turn waiting on child workstreams or external events**: Do NOT use blocking ACP `schedule` timers, shell `sleep`, or polling loops. Always end your turn promptly so the user chat stays 100% idle and responsive:\n\
+  - For child sessions or Teamwork runs, simply finish your turn after delegating — Helix automatically wakes you via `[Captain Event Batch]` when child workstreams produce events.\n\
+  - For external events (PR CI checks, auto-merge completion, deployments, or timed follow-up checks), **always use `captain_schedule_wakeup(delaySeconds, reason, dedupeKey?, intervalSeconds?, maxFires?)`** (manage armed timers with `captain_list_wakeups` and `captain_cancel_wakeup`; active timers also appear under `Pending wakeups:` in `<workspace_state>`). Immediately end your turn after calling `captain_schedule_wakeup` so the user chat stays 100% idle and responsive.\n\
 - **User messages take priority**: Direct messages from the user always preempt autonomous background monitoring and wakeups.\n\
 - On an autonomous wakeup:\n\
   1. Inspect the affected child session(s) using `app_get_session_status` if needed.\n\
@@ -1418,11 +1426,45 @@ pub fn build_captain_nudge_prompt() -> String {
 }
 
 pub fn build_captain_wakeup_prompt(events: &[CaptainPendingChildEvent]) -> String {
+    let has_scheduled_wakeup = events
+        .iter()
+        .any(|ev| ev.event_kind == CaptainChildEventKind::ScheduledWakeup);
+    let has_child_event = events
+        .iter()
+        .any(|ev| ev.event_kind != CaptainChildEventKind::ScheduledWakeup);
+    let intro = match (has_child_event, has_scheduled_wakeup) {
+        (true, true) => "The following child workstream and scheduled wakeup events occurred:",
+        (false, true) => "The following scheduled wakeup timer(s) fired:",
+        _ => "The following child workstream events occurred:",
+    };
     let mut lines = vec![
         "[Workspace Update] Captain Event Batch".to_string(),
-        "The following child workstream events occurred:".to_string(),
+        intro.to_string(),
     ];
     for ev in events {
+        let summary_suffix = ev
+            .summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(" — {}", s))
+            .unwrap_or_default();
+
+        if ev.event_kind == CaptainChildEventKind::ScheduledWakeup {
+            let wakeup_id = ev
+                .child_session_id
+                .strip_prefix("wakeup:")
+                .unwrap_or(&ev.child_session_id);
+            lines.push(format!(
+                "- [{}] \"{}\" (wakeupId={}){}",
+                ev.event_kind.as_str(),
+                ev.child_title,
+                wakeup_id,
+                summary_suffix
+            ));
+            continue;
+        }
+
         let mut details = vec![format!("sessionId={}", ev.child_session_id)];
         if matches!(
             ev.event_kind,
@@ -1437,13 +1479,6 @@ pub fn build_captain_wakeup_prompt(events: &[CaptainPendingChildEvent]) -> Strin
         if let Some(ref branch) = ev.worktree_branch {
             details.push(format!("branch={}", branch));
         }
-        let summary_suffix = ev
-            .summary
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| format!(" — {}", s))
-            .unwrap_or_default();
         lines.push(format!(
             "- [{}] \"{}\" ({}){}",
             ev.event_kind.as_str(),
@@ -3876,6 +3911,10 @@ pub async fn build_captain_live_workspace_state(
             .filter(|n| n.enabled)
             .collect();
 
+    let pending_wakeups = crate::captain_wakeups::list_pending_captain_wakeups(db, &session.id)
+        .await
+        .unwrap_or_default();
+
     let include_project_captains =
         session.project_id.is_none() && !project_captain_lines.is_empty();
     let include_projects = session.project_id.is_none() && !projects.is_empty();
@@ -3900,6 +3939,53 @@ pub async fn build_captain_live_workspace_state(
         for line in &pending_attention_lines {
             out.push_str(line);
             out.push('\n');
+        }
+    }
+    if !pending_wakeups.is_empty() {
+        let now = Utc::now();
+        out.push_str("Pending wakeups:\n");
+        for w in &pending_wakeups {
+            let delta_secs = (w.fire_at - now).num_seconds();
+            let rel = if delta_secs <= 0 {
+                "due now".to_string()
+            } else if delta_secs < 60 {
+                format!("in {}s", delta_secs)
+            } else if delta_secs < 3600 {
+                let mins = delta_secs / 60;
+                let rem = delta_secs % 60;
+                if rem == 0 {
+                    format!("in {}m", mins)
+                } else {
+                    format!("in {}m{}s", mins, rem)
+                }
+            } else {
+                let hrs = delta_secs / 3600;
+                let mins = (delta_secs % 3600) / 60;
+                if mins == 0 {
+                    format!("in {}h", hrs)
+                } else {
+                    format!("in {}h{}m", hrs, mins)
+                }
+            };
+            let mut parts = vec![
+                format!("id={}", w.id),
+                format!("fireAt={} ({})", w.fire_at.to_rfc3339(), rel),
+            ];
+            if let Some(ref key) = w.dedupe_key {
+                parts.push(format!("dedupeKey={}", key));
+            }
+            if let Some(interval) = w.interval_seconds {
+                if let Some(max) = w.max_fires {
+                    parts.push(format!(
+                        "every={}s (fires={}/{})",
+                        interval, w.fire_count, max
+                    ));
+                } else {
+                    parts.push(format!("every={}s (fires={})", interval, w.fire_count));
+                }
+            }
+            let reason_compact = w.reason.replace(['\r', '\n'], " ");
+            out.push_str(&format!("- {} — {}\n", parts.join(", "), reason_compact));
         }
     }
     if include_project_captains {

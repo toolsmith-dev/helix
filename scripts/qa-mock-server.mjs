@@ -352,6 +352,39 @@ const messagesBySession = {
   ],
 };
 
+const wakeupsByCaptain = {
+  "cap-ws-active": [
+    {
+      id: "wakeup-pr-ci",
+      sessionId: "cap-ws-active",
+      dedupeKey: "pr-59-ci",
+      reason: "Check PR #59 CI status and auto-merge state",
+      fireAt: new Date(nowMs + 3 * 60 * 1000).toISOString(),
+      intervalSeconds: null,
+      maxFires: null,
+      fireCount: 0,
+      status: "pending",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      lastFiredAt: null,
+    },
+    {
+      id: "wakeup-deploy-health",
+      sessionId: "cap-ws-active",
+      dedupeKey: "staging-health",
+      reason: "Verify staging deployment health after auth migration",
+      fireAt: new Date(nowMs + 12 * 60 * 1000).toISOString(),
+      intervalSeconds: 300,
+      maxFires: 5,
+      fireCount: 1,
+      status: "pending",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      lastFiredAt: nowIso,
+    },
+  ],
+};
+
 const workstreamsByCaptain = {
   "cap-ws-active": [
     {
@@ -1033,6 +1066,33 @@ function handleRpc(cmd, args) {
       return { authenticated: true, needsAuth: false };
     case "list_captain_workstreams":
       return workstreamsByCaptain[args?.sessionId] ?? [];
+    case "list_captain_wakeups":
+      return (wakeupsByCaptain[args?.sessionId] ?? []).filter(
+        (w) => w.status === "pending",
+      );
+    case "cancel_captain_wakeup": {
+      const targetId = args?.wakeupId ?? args?.id;
+      const targetSessionId = args?.sessionId;
+      let cancelled = null;
+      for (const [sid, list] of Object.entries(wakeupsByCaptain)) {
+        if (targetSessionId && sid !== targetSessionId) continue;
+        const idx = list.findIndex((w) => w.id === targetId);
+        if (idx !== -1) {
+          const [removed] = list.splice(idx, 1);
+          cancelled = {
+            ...removed,
+            status: "cancelled",
+            updatedAt: new Date().toISOString(),
+          };
+          broadcastWsEvent("captain-wakeups-updated", {
+            sessionId: sid,
+            timestamp: new Date().toISOString(),
+          });
+          break;
+        }
+      }
+      return cancelled;
+    }
     case "list_all_workstreams": {
       const includeDismissed = args?.includeDismissed ?? true;
       const projectId = args?.projectId ?? null;

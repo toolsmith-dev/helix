@@ -32,6 +32,7 @@ import type {
   BulkAgentSpec,
   CaptainLiveState,
   CaptainRolloverResult,
+  CaptainWakeup,
   CaptainWorkstream,
   CaptainWorkstreamState,
   CaptainWorkstreamStatus,
@@ -526,6 +527,19 @@ export const clearCompletedCaptainWorkstreams = (
   sessionId: string,
 ): Promise<string[]> =>
   invoke("clear_completed_captain_workstreams", { sessionId });
+
+export type { CaptainWakeup };
+
+export const listCaptainWakeups = (
+  sessionId: string,
+): Promise<CaptainWakeup[]> =>
+  invoke("list_captain_wakeups", { sessionId });
+
+export const cancelCaptainWakeup = (
+  sessionId: string,
+  wakeupId: string,
+): Promise<CaptainWakeup | null> =>
+  invoke("cancel_captain_wakeup", { sessionId, wakeupId });
 
 export const setCaptainWorkstreamStatus = (
   sessionId: string,
