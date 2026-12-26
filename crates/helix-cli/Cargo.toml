@@ -1,6 +1,6 @@
 [package]
 name = "helix-cli"
-version = "0.1.111"
+version = "0.1.112"
 description = "Headless CLI for invoking Helix ACP agents in scripts and CI/CD pipelines"
 edition = "2024"
 
