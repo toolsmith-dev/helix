@@ -1594,4 +1594,266 @@ describe("SessionView Captain Mode integration", () => {
       );
     });
   });
+
+  it("keeps captain_ask_user question card visible and clickable when user sends a follow-up message with an attachment before answering", async () => {
+    const questionCmd = JSON.stringify({
+      questions: [
+        {
+          header: "Deployment Target",
+          question: "Where should we deploy the **preview** build?",
+          multiSelect: false,
+          options: ["(Recommended) Staging", "Production"],
+        },
+      ],
+    });
+
+    const visibleMessages: Message[] = [
+      {
+        id: "m-u1",
+        session_id: "cap-1",
+        role: "user",
+        content: "Prepare the release.",
+        visibility: "visible",
+        created_at: "2026-12-26T10:00:00Z",
+      },
+      {
+        id: "m-q1",
+        session_id: "cap-1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-cap-q1",
+          name: "ask_question",
+          title: "ask_question",
+          status: "in_progress",
+          kind: "other",
+          command: questionCmd,
+          rawInput: JSON.parse(questionCmd),
+        }),
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "question",
+        }),
+        created_at: "2026-12-26T10:00:01Z",
+      },
+      {
+        id: "m-u2-img",
+        session_id: "cap-1",
+        role: "user",
+        content: "Here is a screenshot of the current UI first.",
+        attachments: JSON.stringify([
+          {
+            id: "att-1",
+            name: "ui-bug.png",
+            mimeType: "image/png",
+            size: 2048,
+          },
+        ]),
+        visibility: "visible",
+        created_at: "2026-12-26T10:00:02Z",
+      },
+    ];
+
+    listMessagesMock.mockImplementation(async () => visibleMessages);
+
+    const captainWithAgent: Session = {
+      ...captainSession,
+      agent_connection_id: "agent-1",
+    };
+
+    render(
+      <SessionView
+        session={captainWithAgent}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, showToolCalls: true }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    // Inline question card must stay visible with header, Markdown question text, and clickable options
+    const inlineCard = await screen.findByTestId("inline-question-card");
+    expect(inlineCard).toHaveTextContent("Deployment Target");
+    expect(inlineCard).toHaveTextContent("Where should we deploy the preview build?");
+    expect(inlineCard).toHaveTextContent("Staging");
+    expect(inlineCard).toHaveTextContent("Production");
+    expect(inlineCard).toHaveTextContent("Unanswered");
+
+    // Must NOT collapse to a bare ask_question tool pill
+    expect(screen.queryByText("ask_question")).not.toBeInTheDocument();
+
+    // User's follow-up message with attachment is still rendered cleanly
+    expect(
+      screen.getByText("Here is a screenshot of the current UI first."),
+    ).toBeInTheDocument();
+
+    // Clicking an option dispatches a clean reply referencing the question header + selected option
+    fireEvent.click(screen.getByRole("button", { name: /Staging/i }));
+
+    await waitFor(() => {
+      expect(sendPromptMock).toHaveBeenCalledWith(
+        "cap-1",
+        "Deployment Target: Staging",
+        undefined,
+      );
+    });
+
+    // Card visually marks itself answered so it stops nagging
+    await waitFor(() => {
+      expect(screen.queryByTestId("inline-question-card")).not.toBeInTheDocument();
+      const answeredCard = screen.getByTestId("answered-question-card");
+      expect(answeredCard).toHaveTextContent("Deployment Target");
+      expect(answeredCard).toHaveTextContent("Answered");
+      expect(answeredCard).toHaveTextContent("Staging");
+    });
+  });
+
+  it("keeps captain_ask_user question card visible and clickable when user sends an unrelated plain-text message before answering", async () => {
+    const questionCmd = JSON.stringify({
+      questions: [
+        {
+          header: "Merge Strategy",
+          question: "How should we merge PR #138?",
+          multiSelect: false,
+          options: ["(Recommended) Squash merge", "Rebase and merge"],
+        },
+      ],
+    });
+
+    const visibleMessages: Message[] = [
+      {
+        id: "m-q2",
+        session_id: "cap-1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-cap-q2",
+          name: "ask_question",
+          title: "ask_question",
+          status: "in_progress",
+          kind: "other",
+          command: questionCmd,
+          rawInput: JSON.parse(questionCmd),
+        }),
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "question",
+        }),
+        created_at: "2026-12-26T10:00:01Z",
+      },
+      {
+        id: "m-u2-unrelated",
+        session_id: "cap-1",
+        role: "user",
+        content: "Wait, before that, can you check why CI failed on main?",
+        visibility: "visible",
+        created_at: "2026-12-26T10:00:02Z",
+      },
+    ];
+
+    listMessagesMock.mockImplementation(async () => visibleMessages);
+
+    const captainWithAgent: Session = {
+      ...captainSession,
+      agent_connection_id: "agent-1",
+    };
+
+    render(
+      <SessionView
+        session={captainWithAgent}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, showToolCalls: true }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const inlineCard = await screen.findByTestId("inline-question-card");
+    expect(inlineCard).toHaveTextContent("Merge Strategy");
+    expect(inlineCard).toHaveTextContent("How should we merge PR #138?");
+    expect(screen.queryByText("ask_question")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Wait, before that, can you check why CI failed on main?"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Rebase and merge/i }));
+
+    await waitFor(() => {
+      expect(sendPromptMock).toHaveBeenCalledWith(
+        "cap-1",
+        "Merge Strategy: Rebase and merge",
+        undefined,
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("inline-question-card")).not.toBeInTheDocument();
+      const answeredCard = screen.getByTestId("answered-question-card");
+      expect(answeredCard).toHaveTextContent("Merge Strategy");
+      expect(answeredCard).toHaveTextContent("Rebase and merge");
+      expect(answeredCard).toHaveTextContent("Answered");
+    });
+  });
+
+  it("renders clean AnsweredQuestionCard without duplicating inline card when user answers captain_ask_user directly", async () => {
+    const questionCmd = JSON.stringify({
+      questions: [
+        {
+          header: "Release Channel",
+          question: "Which release channel should we publish to?",
+          multiSelect: false,
+          options: ["(Recommended) Beta", "Stable"],
+        },
+      ],
+    });
+
+    const visibleMessages: Message[] = [
+      {
+        id: "m-q3",
+        session_id: "cap-1",
+        role: "tool",
+        content: JSON.stringify({
+          toolCallId: "tc-cap-q3",
+          name: "ask_question",
+          title: "ask_question",
+          status: "in_progress",
+          kind: "other",
+          command: questionCmd,
+          rawInput: JSON.parse(questionCmd),
+        }),
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "question",
+        }),
+        created_at: "2026-12-26T10:00:01Z",
+      },
+      {
+        id: "m-u3-ans",
+        session_id: "cap-1",
+        role: "user",
+        content: "(Recommended) Beta",
+        visibility: "visible",
+        created_at: "2026-12-26T10:00:02Z",
+      },
+    ];
+
+    listMessagesMock.mockImplementation(async () => visibleMessages);
+
+    render(
+      <SessionView
+        session={captainSession}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, showToolCalls: true }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const answeredCard = await screen.findByTestId("answered-question-card");
+    expect(answeredCard).toHaveTextContent("Release Channel");
+    expect(answeredCard).toHaveTextContent(
+      "Which release channel should we publish to?",
+    );
+    expect(answeredCard).toHaveTextContent("Beta");
+    expect(answeredCard).toHaveTextContent("Answered");
+
+    // Must not duplicate as an inline card or bare tool pill
+    expect(screen.queryByTestId("inline-question-card")).not.toBeInTheDocument();
+    expect(screen.queryByText("ask_question")).not.toBeInTheDocument();
+  });
 });

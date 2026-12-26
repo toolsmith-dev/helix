@@ -248,10 +248,15 @@ import {
 } from "./teamwork/workerStreamStore";
 import {
   AnsweredQuestionCard,
-  extractAnsweredQuestionsForUserMessage,
+  extractAnsweredQuestionMatchForUserMessage,
+  extractInlineAskQuestionsForToolMessage,
   extractPendingQuestions,
   extractQuestionsForAssistantMessage,
+  findLaterAnswerForQuestions,
+  findPendingQuestionToolIndex,
+  InlineQuestionCard,
   normalizePersistedAskQuestionToolCall,
+  type ParsedQuestion,
   QuestionChoiceCard,
   stripRenderedQuestionsFromContent,
 } from "./QuestionChoiceCard";
@@ -2317,6 +2322,12 @@ export default function SessionView({
   const [expandedToolCallGroups, setExpandedToolCallGroups] = useState<
     Record<string, boolean>
   >({});
+  const [answeredInlineQuestions, setAnsweredInlineQuestions] = useState<
+    Record<string, string>
+  >({});
+  useEffect(() => {
+    setAnsweredInlineQuestions({});
+  }, [session.id]);
   const [streamingThought, setStreamingThought] = useState("");
   const [showThought, setShowThought] = useState(false);
   const [liveActivityPhase, setLiveActivityPhase] =
@@ -7566,6 +7577,7 @@ export default function SessionView({
   }, [session.acp_session_id, session.id, isLoading, hasChildWorkHint, hasRunningSwarmMembers]);
 
   const pendingQuestions = !isLoading ? extractPendingQuestions(messages) : [];
+  const pendingQuestionToolIndex = findPendingQuestionToolIndex(messages);
   let lastUserMessageIndex = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role === "user") {
@@ -9278,8 +9290,67 @@ export default function SessionView({
               });
             }
           };
+          const answeredQuestionsByUserIdx = new Map<number, ParsedQuestion[]>();
+          const answeredQuestionToolIndices = new Set<number>();
+          const answeredUserIndices = new Set<number>();
+          for (
+            let visibleOffset = 0;
+            visibleOffset < visibleMessages.length;
+            visibleOffset++
+          ) {
+            const msg = visibleMessages[visibleOffset];
+            if (msg.role !== "user") continue;
+            const idx = visibleStartIdx + visibleOffset;
+            const msgAttachments = parseMessageAttachments(msg.attachments);
+            if (msgAttachments.length > 0) continue;
+            const { comments: msgComments, cleanContent: afterBrowserComments } =
+              parseBrowserCommentsFromMessage(msg.content);
+            if (msgComments.length > 0) continue;
+            const { comments: msgDiffComments, cleanContent: afterComments } =
+              parseDiffCommentsFromMessage(afterBrowserComments);
+            if (msgDiffComments.length > 0) continue;
+            const parsedBadges = parseChatBadgesFromMessage(afterComments);
+            const legacySkill = parsedBadges.badges
+              ? { skill: null, cleanContent: parsedBadges.cleanContent }
+              : parseLegacySkillSlashMessage(afterComments, agentSkills);
+            const msgBadges: ChatMessageBadges | null =
+              parsedBadges.badges ??
+              (legacySkill.skill ? { skill: legacySkill.skill } : null);
+            const cleanContent = parsedBadges.badges
+              ? parsedBadges.cleanContent
+              : legacySkill.cleanContent;
+            const hasBadges = Boolean(
+              msgBadges?.command ||
+                msgBadges?.skill ||
+                (msgBadges?.macros?.length ?? 0) > 0 ||
+                (msgBadges?.quotes?.length ?? 0) > 0,
+            );
+            if (!cleanContent || hasBadges) continue;
+            const match = extractAnsweredQuestionMatchForUserMessage(
+              messages,
+              idx,
+              {
+                requireExplicitMatch: isCaptainSession,
+                answerContent: cleanContent,
+              },
+            );
+            if (match && match.questions.length > 0) {
+              answeredQuestionsByUserIdx.set(idx, match.questions);
+              answeredUserIndices.add(idx);
+              if (match.toolIndex !== null) {
+                answeredQuestionToolIndices.add(match.toolIndex);
+              }
+            }
+          }
+
           const visibleEntries: Array<
             | { kind: "message"; msg: Message; idx: number }
+            | {
+                kind: "inlineQuestion";
+                msg: Message;
+                idx: number;
+                questions: ParsedQuestion[];
+              }
             | {
                 kind: "toolGroup";
                 groupKey: string;
@@ -9320,8 +9391,45 @@ export default function SessionView({
               continue;
             }
             if (msg.role === "tool") {
+              const parsedTc = parsePersistedToolCall(msg.content);
+              const captainMeta = parseCaptainMessageMetadata(msg.metadata_json);
+              const isCaptainQuestionMsg =
+                captainMeta?.captainMessageKind === "question";
+              const inlineQuestions = parsedTc
+                ? extractInlineAskQuestionsForToolMessage(
+                    messages,
+                    idx,
+                    parsedTc,
+                    { allowEmptyOptions: isCaptainQuestionMsg },
+                  )
+                : [];
+              if (inlineQuestions.length > 0) {
+                const isPendingAtBottom = idx === pendingQuestionToolIndex;
+                const isRenderedAsAnsweredBelow =
+                  answeredQuestionToolIndices.has(idx);
+                if (isPendingAtBottom || isRenderedAsAnsweredBelow) {
+                  if (isCaptainSession || isCaptainQuestionMsg) {
+                    if (
+                      idx === teamworkCardInsertIndex &&
+                      teamworkMissionCardNode
+                    ) {
+                      flushPendingTools();
+                      visibleEntries.push({ kind: "message", msg, idx });
+                    }
+                    continue;
+                  }
+                } else {
+                  flushPendingTools();
+                  visibleEntries.push({
+                    kind: "inlineQuestion",
+                    msg,
+                    idx,
+                    questions: inlineQuestions,
+                  });
+                  continue;
+                }
+              }
               if (activeSettings.showToolCalls) {
-                const parsedTc = parsePersistedToolCall(msg.content);
                 if (parsedTc) {
                   const normalizedTc = normalizePersistedAskQuestionToolCall(
                     messages,
@@ -9366,6 +9474,60 @@ export default function SessionView({
                 </div>
               )}
               {visibleEntries.map((entry) => {
+                if (entry.kind === "inlineQuestion") {
+                  const laterAnswer =
+                    answeredInlineQuestions[entry.msg.id] ??
+                    findLaterAnswerForQuestions(
+                      messages,
+                      entry.idx,
+                      entry.questions,
+                      answeredUserIndices,
+                    );
+                  const cardNode = (
+                    <div
+                      key={`inline-question-${entry.msg.id}`}
+                      data-message-id={entry.msg.id}
+                      className="flex min-w-0 justify-start"
+                    >
+                      {laterAnswer ? (
+                        <AnsweredQuestionCard
+                          questions={entry.questions}
+                          answerContent={laterAnswer}
+                          sessionId={session.id}
+                          onOpenFile={openWorkspaceFile}
+                          knownFiles={teamworkArtifacts}
+                        />
+                      ) : (
+                        <InlineQuestionCard
+                          questions={entry.questions}
+                          disabled={isLoading}
+                          onSubmit={(answer) => {
+                            setAnsweredInlineQuestions((prev) => ({
+                              ...prev,
+                              [entry.msg.id]: answer,
+                            }));
+                            void send(answer);
+                          }}
+                          sessionId={session.id}
+                          onOpenFile={openWorkspaceFile}
+                          knownFiles={teamworkArtifacts}
+                        />
+                      )}
+                    </div>
+                  );
+                  if (
+                    entry.idx === teamworkCardInsertIndex &&
+                    teamworkMissionCardNode
+                  ) {
+                    return (
+                      <Fragment key={`inline-question-${entry.msg.id}`}>
+                        {teamworkMissionCardNode}
+                        {cardNode}
+                      </Fragment>
+                    );
+                  }
+                  return cardNode;
+                }
                 if (entry.kind === "toolGroup") {
                   const groupNode = (
                     <ToolCallGroup
@@ -9636,13 +9798,7 @@ export default function SessionView({
                     !hasBadges &&
                     msgAttachments.length === 0;
                   const answeredQuestions =
-                    cleanContent &&
-                    !hasBadges &&
-                    msgAttachments.length === 0 &&
-                    msgComments.length === 0 &&
-                    msgDiffComments.length === 0
-                      ? extractAnsweredQuestionsForUserMessage(messages, idx)
-                      : [];
+                    answeredQuestionsByUserIdx.get(idx) ?? [];
                   if (answeredQuestions.length > 0) {
                     return (
                       <div className="w-full flex flex-col items-end gap-1">
@@ -10464,6 +10620,7 @@ export default function SessionView({
           <QuestionChoiceCard
             questions={pendingQuestions}
             disabled={isLoading}
+            prefixCustomAnswer={isCaptainSession}
             onSubmit={(answer) => void send(answer)}
             sessionId={session.id}
             onOpenFile={openWorkspaceFile}

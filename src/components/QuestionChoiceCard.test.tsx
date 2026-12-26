@@ -3,9 +3,13 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   AnsweredQuestionCard,
+  doesUserReplyAnswerQuestions,
+  extractAnsweredQuestionMatchForUserMessage,
   extractAnsweredQuestionsForUserMessage,
   extractPendingQuestions,
   extractQuestionsForAssistantMessage,
+  formatInlineQuestionAnswer,
+  InlineQuestionCard,
   matchAnsweredQuestions,
   normalizePersistedAskQuestionToolCall,
   QuestionChoiceCard,
@@ -650,5 +654,103 @@ describe("stripRenderedQuestionsFromContent", () => {
     } finally {
       openSpy.mockRestore();
     }
+  });
+
+  it("renders InlineQuestionCard with 1-click option reply and custom answer support", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+
+    render(
+      <InlineQuestionCard
+        questions={[
+          {
+            header: "Deploy Target",
+            question: "Where should we **deploy**?",
+            options: ["(Recommended) Staging", "Production"],
+            isMultiSelect: false,
+          },
+        ]}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    expect(screen.getByText("Deploy Target")).toBeInTheDocument();
+    expect(screen.getByText("Unanswered")).toBeInTheDocument();
+    expect(screen.getByText("deploy").tagName).toBe("STRONG");
+
+    await user.click(screen.getByRole("button", { name: /Staging/i }));
+    expect(onSubmit).toHaveBeenCalledWith("Deploy Target: Staging");
+
+    // Custom answer flow
+    await user.click(screen.getByRole("button", { name: /Custom answer/i }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Custom answer for Where should we deploy?" }),
+      "Canary cluster",
+    );
+    await user.click(screen.getByRole("button", { name: "Send answer" }));
+    expect(onSubmit).toHaveBeenLastCalledWith("Deploy Target: Canary cluster");
+  });
+
+  it("distinguishes explicit answers from unrelated follow-up messages in requireExplicitMatch mode", () => {
+    const questions = [
+      {
+        header: "Deploy Target",
+        question: "Where should we deploy?",
+        options: ["(Recommended) Staging", "Production"],
+        isMultiSelect: false,
+      },
+    ];
+
+    expect(doesUserReplyAnswerQuestions(questions, "Staging")).toBe(true);
+    expect(
+      doesUserReplyAnswerQuestions(questions, "Deploy Target: Production"),
+    ).toBe(true);
+    expect(
+      doesUserReplyAnswerQuestions(questions, "Deploy Target: Custom cluster"),
+    ).toBe(true);
+    expect(
+      doesUserReplyAnswerQuestions(questions, "Hey, also check the CI logs"),
+    ).toBe(false);
+
+    expect(formatInlineQuestionAnswer(questions, ["(Recommended) Staging"])).toBe(
+      "Deploy Target: Staging",
+    );
+
+    const toolMsg = mkMsg(
+      "t1",
+      "tool",
+      JSON.stringify({
+        toolCallId: "tc-1",
+        name: "ask_question",
+        title: "ask_question",
+        status: "in_progress",
+        command: JSON.stringify({
+          questions: [
+            {
+              header: "Deploy Target",
+              question: "Where should we deploy?",
+              options: ["(Recommended) Staging", "Production"],
+              multiSelect: false,
+            },
+          ],
+        }),
+      }),
+    );
+
+    expect(
+      extractAnsweredQuestionMatchForUserMessage(
+        [toolMsg, mkMsg("u1", "user", "Hey, also check the CI logs")],
+        1,
+        { requireExplicitMatch: true },
+      ),
+    ).toBeNull();
+
+    const matched = extractAnsweredQuestionMatchForUserMessage(
+      [toolMsg, mkMsg("u1", "user", "Deploy Target: Staging")],
+      1,
+      { requireExplicitMatch: true },
+    );
+    expect(matched?.toolIndex).toBe(0);
+    expect(matched?.questions[0].header).toBe("Deploy Target");
   });
 });

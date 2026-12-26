@@ -17,6 +17,7 @@ import MarkdownMessage, { type FileOpenRange } from "./MarkdownMessage";
 import { Button } from "./ui/button";
 
 export interface ParsedQuestion {
+  header?: string;
   question: string;
   options: string[];
   isMultiSelect: boolean;
@@ -45,25 +46,47 @@ function normalizeOption(opt: unknown): string | null {
   return null;
 }
 
-function parseQuestionsFromToolCommand(raw: string): ParsedQuestion[] {
+function parseQuestionsFromRawObject(
+  parsed: unknown,
+  allowEmptyOptions = false,
+): ParsedQuestion[] {
+  if (!parsed || typeof parsed !== "object") return [];
+  const list = Array.isArray((parsed as { questions?: unknown }).questions)
+    ? ((parsed as { questions: unknown[] }).questions)
+    : null;
+  if (!list) return [];
+  const results: ParsedQuestion[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const header =
+      typeof obj.header === "string" && obj.header.trim()
+        ? obj.header.trim()
+        : undefined;
+    const q = typeof obj.question === "string" ? obj.question.trim() : "";
+    const rawOpts = Array.isArray(obj.options) ? obj.options : [];
+    const options = rawOpts
+      .map(normalizeOption)
+      .filter((v): v is string => v !== null);
+    if (!q || (!allowEmptyOptions && options.length === 0)) continue;
+    const isMultiSelect = Boolean(obj.is_multi_select ?? obj.multiSelect);
+    results.push({
+      ...(header ? { header } : {}),
+      question: q,
+      options,
+      isMultiSelect,
+    });
+  }
+  return results;
+}
+
+function parseQuestionsFromToolCommand(
+  raw: string,
+  allowEmptyOptions = false,
+): ParsedQuestion[] {
   try {
     const parsed = JSON.parse(raw);
-    const list = Array.isArray(parsed?.questions) ? parsed.questions : null;
-    if (!list) return [];
-    const results: ParsedQuestion[] = [];
-    for (const item of list) {
-      if (!item || typeof item !== "object") continue;
-      const obj = item as Record<string, unknown>;
-      const q = typeof obj.question === "string" ? obj.question.trim() : "";
-      const rawOpts = Array.isArray(obj.options) ? obj.options : [];
-      const options = rawOpts
-        .map(normalizeOption)
-        .filter((v): v is string => v !== null);
-      if (!q || options.length === 0) continue;
-      const isMultiSelect = Boolean(obj.is_multi_select ?? obj.multiSelect);
-      results.push({ question: q, options, isMultiSelect });
-    }
-    return results;
+    return parseQuestionsFromRawObject(parsed, allowEmptyOptions);
   } catch {
     return [];
   }
@@ -144,21 +167,28 @@ function isActiveToolStatus(status?: string): boolean {
   return lower === "pending" || lower === "in_progress" || lower === "running";
 }
 
-function parseAskQuestionToolPayload(tc: {
-  toolCallId?: string;
-  name?: string;
-  title?: string;
-  status?: string;
-  command?: string;
-  output?: string;
-}): AskQuestionToolInfo | null {
+function parseAskQuestionToolPayload(
+  tc: {
+    toolCallId?: string;
+    name?: string;
+    title?: string;
+    status?: string;
+    command?: string;
+    rawInput?: unknown;
+    output?: string;
+  },
+  allowEmptyOptions = false,
+): AskQuestionToolInfo | null {
   if (!isAskQuestionToolCall(tc)) {
     return null;
   }
-  const questions =
+  let questions =
     typeof tc.command === "string"
-      ? parseQuestionsFromToolCommand(tc.command)
+      ? parseQuestionsFromToolCommand(tc.command, allowEmptyOptions)
       : [];
+  if (questions.length === 0 && tc.rawInput !== undefined) {
+    questions = parseQuestionsFromRawObject(tc.rawInput, allowEmptyOptions);
+  }
   return {
     toolCallId: typeof tc.toolCallId === "string" ? tc.toolCallId : undefined,
     status: typeof tc.status === "string" ? tc.status : undefined,
@@ -207,16 +237,46 @@ export function normalizePersistedAskQuestionToolCall(
   return { ...tc, status: "awaiting_answer" };
 }
 
+export interface AnsweredQuestionMatch {
+  toolIndex: number | null;
+  questions: ParsedQuestion[];
+}
+
+export interface ExtractAnsweredQuestionsOptions {
+  /**
+   * When true (e.g. Captain sessions), only treat the user message as answering
+   * the preceding question if its text matches one of the options or explicitly
+   * references the question header/prompt. Unrelated follow-up messages are
+   * left as normal chat bubbles so the question remains visible & answerable.
+   */
+  requireExplicitMatch?: boolean;
+  answerContent?: string;
+}
+
+function hasCaptainQuestionMetadata(msg: Message): boolean {
+  if (!msg.metadata_json) return false;
+  try {
+    const parsed = JSON.parse(msg.metadata_json) as {
+      captainMessageKind?: unknown;
+    };
+    return parsed?.captainMessageKind === "question";
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Extracts the `ParsedQuestion[]` from the turn immediately preceding a user
- * message so answered questions can be rendered in `AnsweredQuestionCard`.
+ * Extracts the `ParsedQuestion[]` (and source tool message index, if any) from
+ * the turn immediately preceding a user message so answered questions can be
+ * rendered in `AnsweredQuestionCard`.
  */
-export function extractAnsweredQuestionsForUserMessage(
+export function extractAnsweredQuestionMatchForUserMessage(
   messages: Message[],
   userIndex: number,
-): ParsedQuestion[] {
+  options?: ExtractAnsweredQuestionsOptions,
+): AnsweredQuestionMatch | null {
   if (userIndex <= 0 || messages[userIndex]?.role !== "user") {
-    return [];
+    return null;
   }
 
   let prevUserIdx = -1;
@@ -241,11 +301,13 @@ export function extractAnsweredQuestionsForUserMessage(
   }
 
   const prevTurn = messages.slice(prevUserIdx + 1, userIndex);
+  const answerText = (options?.answerContent ?? messages[userIndex].content).trim();
 
   for (let i = prevTurn.length - 1; i >= 0; i--) {
     const msg = prevTurn[i];
     if (msg.role !== "tool") continue;
-    const info = parseAskQuestionToolMessage(msg.content);
+    const isCaptainQ = hasCaptainQuestionMetadata(msg);
+    const info = parseAskQuestionToolMessage(msg.content, isCaptainQ);
     if (info && info.questions.length > 0) {
       const isCompletionOfPriorTurn = Boolean(
         info.toolCallId && priorToolCallIds.has(info.toolCallId),
@@ -263,7 +325,16 @@ export function extractAnsweredQuestionsForUserMessage(
         });
 
       if (!isCompletionOfPriorTurn && !hasFollowUpAssistantReply) {
-        return info.questions;
+        if (
+          options?.requireExplicitMatch &&
+          !doesUserReplyAnswerQuestions(info.questions, answerText)
+        ) {
+          return null;
+        }
+        return {
+          toolIndex: prevUserIdx + 1 + i,
+          questions: info.questions,
+        };
       }
     }
     break;
@@ -273,15 +344,41 @@ export function extractAnsweredQuestionsForUserMessage(
     const msg = prevTurn[i];
     if (msg.role === "assistant" && msg.content.trim()) {
       const parsed = parseMarkdownBracketChoices(msg.content);
-      if (parsed.length > 0) return parsed;
+      if (parsed.length > 0) {
+        if (
+          options?.requireExplicitMatch &&
+          !doesUserReplyAnswerQuestions(parsed, answerText)
+        ) {
+          return null;
+        }
+        return { toolIndex: null, questions: parsed };
+      }
       break;
     }
   }
 
-  return [];
+  return null;
 }
 
-function parseAskQuestionToolMessage(content: string): AskQuestionToolInfo | null {
+/**
+ * Extracts the `ParsedQuestion[]` from the turn immediately preceding a user
+ * message so answered questions can be rendered in `AnsweredQuestionCard`.
+ */
+export function extractAnsweredQuestionsForUserMessage(
+  messages: Message[],
+  userIndex: number,
+  options?: ExtractAnsweredQuestionsOptions,
+): ParsedQuestion[] {
+  return (
+    extractAnsweredQuestionMatchForUserMessage(messages, userIndex, options)
+      ?.questions ?? []
+  );
+}
+
+function parseAskQuestionToolMessage(
+  content: string,
+  allowEmptyOptions = false,
+): AskQuestionToolInfo | null {
   try {
     const tc = JSON.parse(content) as {
       toolCallId?: string;
@@ -289,12 +386,143 @@ function parseAskQuestionToolMessage(content: string): AskQuestionToolInfo | nul
       title?: string;
       status?: string;
       command?: string;
+      rawInput?: unknown;
       output?: string;
     };
-    return parseAskQuestionToolPayload(tc);
+    return parseAskQuestionToolPayload(tc, allowEmptyOptions);
   } catch {
     return null;
   }
+}
+
+/**
+ * Returns the index in `messages` of the `role === "tool"` ask_question message
+ * that is currently pending at the bottom of the timeline, or `null` if none.
+ */
+export function findPendingQuestionToolIndex(messages: Message[]): number | null {
+  let lastUserIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+
+  const priorToolCallIds = new Set<string>();
+  for (let i = 0; i <= lastUserIdx; i++) {
+    if (messages[i].role !== "tool") continue;
+    try {
+      const parsed = JSON.parse(messages[i].content) as { toolCallId?: unknown };
+      if (typeof parsed?.toolCallId === "string" && parsed.toolCallId) {
+        priorToolCallIds.add(parsed.toolCallId);
+      }
+    } catch {
+      // ignore invalid tool JSON
+    }
+  }
+
+  const tail = messages.slice(lastUserIdx + 1);
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const msg = tail[i];
+    if (msg.role !== "tool") continue;
+    const isCaptainQ = hasCaptainQuestionMetadata(msg);
+    const info = parseAskQuestionToolMessage(msg.content, isCaptainQ);
+    if (info) {
+      const statusLower = (info.status ?? "").toLowerCase();
+      const isCompletionOfPriorTurn = Boolean(
+        info.toolCallId && priorToolCallIds.has(info.toolCallId),
+      );
+      const hasCompletedOutput =
+        statusLower === "completed" && Boolean(info.output?.trim());
+      const hasFollowUpAssistantReply =
+        statusLower === "completed" &&
+        tail.slice(i + 1).some((later) => {
+          if (later.role !== "assistant" || !later.content.trim()) return false;
+          const stripped = stripRenderedQuestionsFromContent(
+            later.content,
+            info.questions,
+          );
+          return stripped.trim().length > 0;
+        });
+
+      if (
+        hasRecordedQuestionAnswer(info.output) ||
+        isCompletionOfPriorTurn ||
+        hasCompletedOutput ||
+        hasFollowUpAssistantReply
+      ) {
+        break;
+      }
+      if (info.questions.length > 0) {
+        return lastUserIdx + 1 + i;
+      }
+    }
+    break;
+  }
+
+  return null;
+}
+
+/**
+ * Extracts `ParsedQuestion[]` for a persisted `ask_question` / `captain_ask_user`
+ * tool message so it can be rendered as an inline question card instead of
+ * collapsing to a bare `ask_question [other] [completed]` tool pill.
+ *
+ * Returns `[]` if the tool call is a completion duplicate of a prior turn's
+ * `toolCallId` or already contains a recorded answer in `tc.output`.
+ */
+export function extractInlineAskQuestionsForToolMessage(
+  messages: Message[],
+  toolIndex: number,
+  tc: ToolCallState,
+  options?: { allowEmptyOptions?: boolean },
+): ParsedQuestion[] {
+  const info = parseAskQuestionToolPayload(tc, Boolean(options?.allowEmptyOptions));
+  if (!info || info.questions.length === 0) {
+    return [];
+  }
+  if (hasRecordedQuestionAnswer(info.output)) {
+    return [];
+  }
+  if (info.toolCallId) {
+    for (let i = 0; i < toolIndex; i++) {
+      if (messages[i].role !== "tool") continue;
+      try {
+        const parsed = JSON.parse(messages[i].content) as { toolCallId?: unknown };
+        if (parsed?.toolCallId === info.toolCallId) {
+          return [];
+        }
+      } catch {
+        // ignore invalid tool JSON
+      }
+    }
+  }
+  return info.questions;
+}
+
+/**
+ * Scans user messages after `toolIndex` for a later explicit answer to an
+ * inline unanswered question (e.g. after the user sent an unrelated message or
+ * image attachment first, and later clicked an option on the inline card).
+ */
+export function findLaterAnswerForQuestions(
+  messages: Message[],
+  toolIndex: number,
+  questions: ParsedQuestion[],
+  excludeUserIndices?: Set<number>,
+): string | null {
+  if (questions.length === 0) return null;
+  for (let i = toolIndex + 1; i < messages.length; i++) {
+    const msg = messages[i];
+    if (msg.role !== "user") continue;
+    if (excludeUserIndices?.has(i)) continue;
+    const text = msg.content.trim();
+    if (!text) continue;
+    if (doesUserReplyAnswerQuestions(questions, text)) {
+      return text;
+    }
+  }
+  return null;
 }
 
 export function extractPendingQuestions(messages: Message[]): ParsedQuestion[] {
@@ -328,7 +556,10 @@ export function extractPendingQuestions(messages: Message[]): ParsedQuestion[] {
     if (msg.role !== "tool") continue;
     // Only the latest tool call in the turn can still be awaiting a user answer;
     // if subsequent tool calls ran after ask_question, the question was already answered.
-    const info = parseAskQuestionToolMessage(msg.content);
+    const info = parseAskQuestionToolMessage(
+      msg.content,
+      hasCaptainQuestionMetadata(msg),
+    );
     if (info) {
       const statusLower = (info.status ?? "").toLowerCase();
       const isCompletionOfPriorTurn = Boolean(
@@ -525,6 +756,12 @@ interface QuestionChoiceCardProps {
   questions: ParsedQuestion[];
   disabled?: boolean;
   onSubmit: (answer: string) => void;
+  /**
+   * When true (e.g. Captain sessions), custom free-text answers to a single
+   * question are prefixed with the question header/prompt so they remain
+   * unambiguously linked to the question in the timeline.
+   */
+  prefixCustomAnswer?: boolean;
   sessionId?: string;
   onOpenFile?: (path: string, range?: FileOpenRange) => void;
   knownFiles?: Array<{ name: string; path: string }>;
@@ -534,6 +771,7 @@ export function QuestionChoiceCard({
   questions,
   disabled = false,
   onSubmit,
+  prefixCustomAnswer = false,
   sessionId,
   onOpenFile,
   knownFiles,
@@ -543,7 +781,11 @@ export function QuestionChoiceCard({
   );
 
   const getAnswer = (idx: number): QuestionAnswerState =>
-    answers[idx] ?? { selected: [], customEnabled: false, customText: "" };
+    answers[idx] ?? {
+      selected: [],
+      customEnabled: (questions[idx]?.options.length ?? 0) === 0,
+      customText: "",
+    };
 
   const toggleOption = (qIdx: number, opt: string, isMulti: boolean) => {
     setAnswers((prev) => {
@@ -607,7 +849,17 @@ export function QuestionChoiceCard({
   const handleSubmit = () => {
     if (!allAnswered || disabled) return;
     if (questions.length === 1) {
-      onSubmit(resolveAnswerText(0));
+      const a = getAnswer(0);
+      const isCustomOnly =
+        a.selected.length === 0 &&
+        a.customEnabled &&
+        a.customText.trim().length > 0;
+      const raw = resolveAnswerText(0);
+      onSubmit(
+        prefixCustomAnswer && isCustomOnly
+          ? formatInlineQuestionAnswer(questions, [raw])
+          : raw,
+      );
       return;
     }
     const formatted = questions
@@ -622,6 +874,11 @@ export function QuestionChoiceCard({
         const state = getAnswer(qIdx);
         return (
           <div key={`${q.question}-${qIdx}`} className="space-y-2">
+            {q.header && (
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-primary/90">
+                <span>{q.header}</span>
+              </div>
+            )}
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-start gap-1.5 min-w-0 flex-1 font-medium text-sm text-foreground">
                 <span className="inline-flex items-center h-[1.375em] shrink-0">
@@ -637,9 +894,11 @@ export function QuestionChoiceCard({
                   className="flex-1 min-w-0 text-sm text-foreground"
                 />
               </div>
-              <span className="text-[11px] text-muted-foreground shrink-0 mt-0.5">
-                {q.isMultiSelect ? "Select multiple" : "Select one"}
-              </span>
+              {q.options.length > 0 && (
+                <span className="text-[11px] text-muted-foreground shrink-0 mt-0.5">
+                  {q.isMultiSelect ? "Select multiple" : "Select one"}
+                </span>
+              )}
             </div>
 
             <div className="space-y-1.5">
@@ -812,11 +1071,102 @@ function normalizeOptionForMatch(value: string): string {
   return normalizeText(value.replace(/\(recommended\)/gi, ""));
 }
 
+function stripQuestionPrefix(question: ParsedQuestion, rawAnswer: string): {
+  stripped: string;
+  matchedPrefix: boolean;
+} {
+  const trimmed = rawAnswer.trim();
+  if (!trimmed) return { stripped: "", matchedPrefix: false };
+  const prefixes: string[] = [];
+  if (question.header?.trim()) {
+    prefixes.push(question.header.trim());
+  }
+  const plainQ = stripMarkdown(question.question).trim();
+  if (plainQ) prefixes.push(plainQ);
+  if (question.question.trim() && question.question.trim() !== plainQ) {
+    prefixes.push(question.question.trim());
+  }
+  for (const prefix of prefixes) {
+    const re = new RegExp(
+      `^(?:\\[?Re:\\s*)?${escapeRegExp(prefix)}\\]?\\s*(?::|—|–|-)\\s*`,
+      "i",
+    );
+    if (re.test(trimmed)) {
+      return {
+        stripped: trimmed.replace(re, "").trim(),
+        matchedPrefix: true,
+      };
+    }
+  }
+  return { stripped: trimmed, matchedPrefix: false };
+}
+
+/**
+ * Formats a clean reply string when the user answers a historical/inline
+ * `captain_ask_user` question card (referencing the question header or prompt
+ * + the selected option or custom reply).
+ */
+export function formatInlineQuestionAnswer(
+  questions: ParsedQuestion[],
+  answers: string[],
+): string {
+  if (questions.length === 1) {
+    const q = questions[0];
+    const raw = (answers[0] ?? "").trim();
+    const clean = raw.replace(/\(recommended\)/gi, "").trim() || raw;
+    const label =
+      q.header?.trim() || stripMarkdown(q.question).trim() || q.question.trim();
+    return label ? `${label}: ${clean}` : clean;
+  }
+  return questions
+    .map((q, idx) => {
+      const raw = (answers[idx] ?? "").trim();
+      const clean = raw.replace(/\(recommended\)/gi, "").trim() || raw;
+      const label =
+        q.header?.trim() || stripMarkdown(q.question).trim() || q.question.trim();
+      return `${idx + 1}. ${label}: ${clean}`;
+    })
+    .join("\n");
+}
+
+/**
+ * Returns true if `rawReply` clearly answers `questions` — either by matching
+ * at least one option or by explicitly referencing the question header/prompt.
+ */
+export function doesUserReplyAnswerQuestions(
+  questions: ParsedQuestion[],
+  rawReply: string,
+): boolean {
+  const trimmed = rawReply.trim();
+  if (!trimmed || questions.length === 0) return false;
+
+  const matched = matchAnsweredQuestions(questions, trimmed);
+  if (matched.some((m) => m.selectedOptions.length > 0)) {
+    return true;
+  }
+
+  for (const q of questions) {
+    const { stripped, matchedPrefix } = stripQuestionPrefix(q, trimmed);
+    if (matchedPrefix && stripped.length > 0) {
+      return true;
+    }
+  }
+
+  if (questions.length > 1) {
+    const numberedLine = /^\s*1\.\s+(.+?):/m;
+    if (numberedLine.test(trimmed)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function matchSingleQuestionAnswer(
   question: ParsedQuestion,
   rawAnswer: string,
 ): MatchedQuestionAnswer {
-  const trimmed = rawAnswer.trim();
+  const { stripped: trimmed } = stripQuestionPrefix(question, rawAnswer);
   if (!trimmed) {
     return { question, selectedOptions: [], customAnswer: null, rawAnswer: trimmed };
   }
@@ -971,6 +1321,11 @@ export function AnsweredQuestionCard({
 
         return (
           <div key={`${q.question}-${qIdx}`} className="space-y-2">
+            {q.header && (
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-primary/90">
+                <span>{q.header}</span>
+              </div>
+            )}
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-start gap-1.5 min-w-0 flex-1 font-medium text-sm text-foreground">
                 <span className="inline-flex items-center h-[1.375em] shrink-0">
@@ -1086,6 +1441,323 @@ export function AnsweredQuestionCard({
               </>
             )}
           </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface InlineQuestionCardProps {
+  questions: ParsedQuestion[];
+  disabled?: boolean;
+  onSubmit: (answer: string) => void;
+  sessionId?: string;
+  onOpenFile?: (path: string, range?: FileOpenRange) => void;
+  knownFiles?: Array<{ name: string; path: string }>;
+}
+
+/**
+ * Inline interactive question card rendered directly in the chat timeline for
+ * historical/unanswered `captain_ask_user` / `ask_question` messages (e.g. when
+ * the user sent an unrelated message or an image attachment before answering).
+ *
+ * - Single-question single-select: clicking an option dispatches the answer
+ *   immediately (1-click reply) referencing the question header + option label.
+ * - Multi-select or multi-question: allows toggling options and submitting.
+ * - Always provides a Custom answer input for free-text replies.
+ */
+export function InlineQuestionCard({
+  questions,
+  disabled = false,
+  onSubmit,
+  sessionId,
+  onOpenFile,
+  knownFiles,
+}: InlineQuestionCardProps) {
+  const isSingleQuickSelect =
+    questions.length === 1 &&
+    !questions[0].isMultiSelect &&
+    questions[0].options.length > 0;
+
+  const [answers, setAnswers] = useState<Record<number, QuestionAnswerState>>(
+    {},
+  );
+
+  const getAnswer = (idx: number): QuestionAnswerState =>
+    answers[idx] ?? {
+      selected: [],
+      customEnabled: (questions[idx]?.options.length ?? 0) === 0,
+      customText: "",
+    };
+
+  const toggleOption = (qIdx: number, opt: string, isMulti: boolean) => {
+    if (disabled) return;
+    if (isSingleQuickSelect) {
+      onSubmit(formatInlineQuestionAnswer(questions, [opt]));
+      return;
+    }
+    setAnswers((prev) => {
+      const cur = prev[qIdx] ?? {
+        selected: [],
+        customEnabled: false,
+        customText: "",
+      };
+      if (!isMulti) {
+        return {
+          ...prev,
+          [qIdx]: { ...cur, selected: [opt], customEnabled: false },
+        };
+      }
+      const exists = cur.selected.includes(opt);
+      return {
+        ...prev,
+        [qIdx]: {
+          ...cur,
+          selected: exists
+            ? cur.selected.filter((x) => x !== opt)
+            : [...cur.selected, opt],
+        },
+      };
+    });
+  };
+
+  const toggleCustom = (qIdx: number, isMulti: boolean) => {
+    setAnswers((prev) => {
+      const cur = prev[qIdx] ?? {
+        selected: [],
+        customEnabled: false,
+        customText: "",
+      };
+      if (!isMulti) {
+        return {
+          ...prev,
+          [qIdx]: { ...cur, selected: [], customEnabled: !cur.customEnabled },
+        };
+      }
+      return {
+        ...prev,
+        [qIdx]: { ...cur, customEnabled: !cur.customEnabled },
+      };
+    });
+  };
+
+  const resolveAnswerText = (qIdx: number): string => {
+    const a = getAnswer(qIdx);
+    const parts = [...a.selected];
+    if (a.customEnabled && a.customText.trim()) {
+      parts.push(a.customText.trim());
+    }
+    return parts.join(", ");
+  };
+
+  const allAnswered =
+    questions.length > 0 &&
+    questions.every((_, idx) => resolveAnswerText(idx).trim().length > 0);
+
+  const handleSubmit = () => {
+    if (!allAnswered || disabled) return;
+    const perQuestion = questions.map((_, idx) => resolveAnswerText(idx));
+    onSubmit(formatInlineQuestionAnswer(questions, perQuestion));
+  };
+
+  const showSubmitFooter =
+    !isSingleQuickSelect || getAnswer(0).customEnabled;
+
+  return (
+    <div
+      data-testid="inline-question-card"
+      className="w-full rounded-xl border border-amber-500/35 bg-card/90 p-3.5 space-y-3 shadow-sm text-xs"
+    >
+      {questions.map((q, qIdx) => {
+        const state = getAnswer(qIdx);
+        return (
+          <div key={`${q.question}-${qIdx}`} className="space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-1 min-w-0 flex-1">
+                {q.header && (
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-primary/90">
+                    <span>{q.header}</span>
+                  </div>
+                )}
+                <div className="flex items-start gap-1.5 min-w-0 font-medium text-sm text-foreground">
+                  <span className="inline-flex items-center h-[1.375em] shrink-0">
+                    <HelpCircle className="h-4 w-4 text-amber-500 shrink-0" />
+                  </span>
+                  <MarkdownMessage
+                    content={q.question}
+                    variant="compact"
+                    preserveLineBreaks
+                    sessionId={sessionId}
+                    onOpenFile={onOpenFile}
+                    knownFiles={knownFiles}
+                    className="flex-1 min-w-0 text-sm text-foreground"
+                  />
+                </div>
+              </div>
+              {qIdx === 0 && (
+                <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border border-amber-500/35 bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium shrink-0">
+                  Unanswered
+                </span>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              {q.options.map((opt) => {
+                const isSelected = state.selected.includes(opt);
+                const isRecommended = opt.includes("(Recommended)");
+                const cleanLabel = opt.replace("(Recommended)", "").trim();
+
+                return (
+                  <div
+                    key={opt}
+                    role="button"
+                    tabIndex={disabled ? -1 : 0}
+                    aria-disabled={disabled || undefined}
+                    aria-pressed={isSingleQuickSelect ? undefined : isSelected}
+                    onClick={(e) => {
+                      if (disabled) return;
+                      if (
+                        e.target instanceof HTMLElement &&
+                        e.target.closest("a, button")
+                      ) {
+                        return;
+                      }
+                      toggleOption(qIdx, opt, q.isMultiSelect);
+                    }}
+                    onKeyDown={(e) => {
+                      if (disabled) return;
+                      if (
+                        e.target instanceof HTMLElement &&
+                        e.target.closest("a, button")
+                      ) {
+                        return;
+                      }
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        toggleOption(qIdx, opt, q.isMultiSelect);
+                      }
+                    }}
+                    className={cn(
+                      "w-full flex items-start justify-between gap-2 px-3 py-2 rounded-lg border text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                      disabled ? "opacity-50 pointer-events-none" : "cursor-pointer",
+                      isSelected
+                        ? "border-primary bg-primary/10 text-foreground"
+                        : "border-border/70 bg-background/60 hover:border-primary/50 hover:bg-accent/50 text-foreground/90",
+                    )}
+                  >
+                    <span className="flex items-start gap-2 min-w-0 flex-1">
+                      <span className="inline-flex items-center h-[1.375em] shrink-0">
+                        {q.isMultiSelect ? (
+                          isSelected ? (
+                            <CheckSquare className="h-4 w-4 text-primary shrink-0" />
+                          ) : (
+                            <Square className="h-4 w-4 text-muted-foreground shrink-0" />
+                          )
+                        ) : isSelected ? (
+                          <Dot className="h-4 w-4 text-primary shrink-0 scale-150" />
+                        ) : (
+                          <Circle className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        )}
+                      </span>
+                      <MarkdownMessage
+                        content={cleanLabel || opt}
+                        variant="inline"
+                        stopLinkPropagation
+                        sessionId={sessionId}
+                        onOpenFile={onOpenFile}
+                        knownFiles={knownFiles}
+                        className="min-w-0 leading-snug"
+                      />
+                    </span>
+                    {isRecommended && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/15 text-primary font-medium shrink-0">
+                        Recommended
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+
+              <div
+                className={cn(
+                  "rounded-lg border transition-colors",
+                  state.customEnabled
+                    ? "border-primary bg-primary/10"
+                    : "border-border/70 bg-background/60",
+                )}
+              >
+                {q.options.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    aria-pressed={state.customEnabled}
+                    onClick={() => toggleCustom(qIdx, q.isMultiSelect)}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-accent/40 rounded-lg cursor-pointer"
+                  >
+                    {q.isMultiSelect ? (
+                      state.customEnabled ? (
+                        <CheckSquare className="h-4 w-4 text-primary shrink-0" />
+                      ) : (
+                        <Square className="h-4 w-4 text-muted-foreground shrink-0" />
+                      )
+                    ) : state.customEnabled ? (
+                      <Dot className="h-4 w-4 text-primary shrink-0 scale-150" />
+                    ) : (
+                      <Circle className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                    )}
+                    <span className="font-medium">Custom answer</span>
+                  </button>
+                )}
+
+                {state.customEnabled && (
+                  <div className={q.options.length > 0 ? "px-3 pb-2.5" : "p-2.5"}>
+                    <input
+                      type="text"
+                      aria-label={`Custom answer for ${stripMarkdown(q.question) || q.question}`}
+                      placeholder="Type your reply..."
+                      value={state.customText}
+                      disabled={disabled}
+                      onChange={(e) =>
+                        setAnswers((prev) => ({
+                          ...prev,
+                          [qIdx]: {
+                            ...getAnswer(qIdx),
+                            customEnabled: true,
+                            customText: e.target.value,
+                          },
+                        }))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && allAnswered) {
+                          e.preventDefault();
+                          handleSubmit();
+                        }
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded border border-border bg-background text-xs focus:outline-none focus:ring-1 focus:ring-ring"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })}
+
+      {showSubmitFooter && (
+        <div className="flex justify-end pt-1">
+          <Button
+            type="button"
+            size="xs"
+            disabled={!allAnswered || disabled}
+            onClick={handleSubmit}
+          >
+            {allAnswered ? (
+              <Check className="h-3.5 w-3.5" />
+            ) : (
+              <Send className="h-3.5 w-3.5" />
+            )}
+            Send answer
+          </Button>
         </div>
       )}
     </div>
