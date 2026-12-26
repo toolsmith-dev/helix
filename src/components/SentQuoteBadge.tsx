@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Quote, X } from "lucide-react";
 import { cn } from "../lib/utils";
 import { formatQuoteBadgePreview } from "../utils/chatMessageBadges";
+import MarkdownMessage from "./MarkdownMessage";
 
 export interface SentQuoteBadgeProps {
   text: string;
@@ -220,9 +221,15 @@ export default function SentQuoteBadge({ text, className }: SentQuoteBadgeProps)
             </div>
             <div
               data-testid="sent-quote-popover-body"
-              className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs leading-relaxed text-foreground/90 select-text"
+              className="max-h-60 overflow-y-auto break-words [overflow-wrap:anywhere] text-xs leading-relaxed text-foreground/90 select-text"
             >
-              {text}
+              <MarkdownMessage
+                content={text}
+                variant="compact"
+                preserveLineBreaks
+                stopLinkPropagation
+                className="text-xs leading-relaxed text-foreground/90"
+              />
             </div>
           </div>,
           document.body,

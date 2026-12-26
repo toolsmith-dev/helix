@@ -798,7 +798,12 @@ describe("SessionView Captain Mode integration", () => {
 
     // Click pins the second quote badge preview
     fireEvent.click(badges[1]);
-    expect(screen.getByText("Workstream beta deployed staging", { selector: "[data-testid='sent-quote-popover-body']" })).toBeInTheDocument();
+    const popoverBodies = screen.getAllByTestId("sent-quote-popover-body");
+    expect(
+      popoverBodies.some((el) =>
+        el.textContent?.includes("Workstream beta deployed staging"),
+      ),
+    ).toBe(true);
   });
 
   it("counts active (non-dismissed) workstreams only in the Workstreams toggle and wires dismiss, restore, and clear completed", async () => {

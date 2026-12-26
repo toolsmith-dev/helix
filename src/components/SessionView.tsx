@@ -375,6 +375,7 @@ import {
   resolveMacroBadgesForDisplay,
   type ChatMessageBadges,
 } from "../utils/chatMessageBadges";
+import { stripMarkdownToPlainText } from "../utils/stripMarkdown";
 import SentQuoteBadge from "./SentQuoteBadge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -11015,7 +11016,7 @@ export default function SessionView({
               {quotedSnippets.map((snippet, idx) => (
                 <div
                   key={`${snippet.slice(0, 24)}-${idx}`}
-                  title={snippet}
+                  title={stripMarkdownToPlainText(snippet) || snippet}
                   className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-primary/25 bg-primary/10 text-primary text-xs max-w-[260px]"
                 >
                   <Quote className="h-3 w-3 shrink-0 opacity-80" />

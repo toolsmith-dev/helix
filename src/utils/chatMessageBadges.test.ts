@@ -234,12 +234,23 @@ describe("chatMessageBadges utilities", () => {
     });
   });
 
-  it("formats concise single-line previews with formatQuoteBadgePreview", () => {
+  it("formats concise single-line previews with formatQuoteBadgePreview and strips raw Markdown syntax", () => {
     expect(formatQuoteBadgePreview("Hello   world")).toBe("Hello world");
     expect(formatQuoteBadgePreview("\n  \n  First   real   line \nSecond line")).toBe(
       "First real line",
     );
     expect(formatQuoteBadgePreview("   \n\t  ")).toBe("");
+    expect(
+      formatQuoteBadgePreview(
+        "### **Heading** with `inlineCode` and [Helix docs](https://example.com)\nSecond line",
+      ),
+    ).toBe("Heading with inlineCode and Helix docs");
+    expect(formatQuoteBadgePreview("- *Bullet* item\n- Second item")).toBe(
+      "Bullet item",
+    );
+    expect(formatQuoteBadgePreview("```ts\nconst answer = 42;\n```")).toBe(
+      "const answer = 42;",
+    );
   });
 
   it("omits badge metadata when all quotes are whitespace-only and coexists with command/skill/macro badges", () => {

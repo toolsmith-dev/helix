@@ -50,7 +50,10 @@ describe("SentQuoteBadge", () => {
     fireEvent.mouseEnter(badge);
     const popover = screen.getByTestId("sent-quote-popover");
     const body = screen.getByTestId("sent-quote-popover-body");
-    expect(body.textContent).toBe(fullQuote);
+    expect(body).toHaveTextContent("Line one");
+    expect(body).toHaveTextContent("Line two");
+    expect(body).toHaveTextContent("Line three");
+    expect(body.querySelectorAll("br").length).toBe(2);
     expect(body.className).toContain("overflow-y-auto");
     expect(body.className).toContain("max-h-60");
 
@@ -140,8 +143,8 @@ describe("SentQuoteBadge", () => {
     const hoverPopover = screen.getByTestId("sent-quote-popover");
     expect(hoverPopover.style.transform).toBe("");
     const body = screen.getByTestId("sent-quote-popover-body");
-    expect(body.textContent).toBe(longQuote);
-    expect(body.className).toContain("whitespace-pre-wrap");
+    expect(body).toHaveTextContent("Line 1 of long quote");
+    expect(body).toHaveTextContent("Line 25 of long quote");
     expect(body.className).toContain("overflow-y-auto");
 
     // Scrolling inside the popover body keeps it open
@@ -177,5 +180,82 @@ describe("SentQuoteBadge", () => {
     await user.click(screen.getByRole("button", { name: "Close quote preview" }));
     expect(screen.queryByTestId("sent-quote-popover")).toBeNull();
     expect(badge).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("strips raw Markdown syntax in the compact chip preview and renders Markdown cleanly inside the expanded popover", async () => {
+    const user = userEvent.setup();
+    const markdownQuote = [
+      "### **Release** notes with `npm test` and [Helix Docs](https://helix.example.com/docs)",
+      "",
+      "Includes *italic emphasis*:",
+      "- First **bold** bullet",
+      "- Second `code` bullet",
+      "",
+      "```ts",
+      "const ok = true;",
+      "```",
+    ].join("\n");
+
+    render(
+      <>
+        <AppTooltipLayer />
+        <SentQuoteBadge text={markdownQuote} />
+      </>,
+    );
+
+    const badge = screen.getByTestId("sent-quote-badge");
+    // Compact chip preview & aria-label must strip raw Markdown syntax
+    expect(badge).toHaveTextContent(
+      "Release notes with npm test and Helix Docs",
+    );
+    expect(badge.textContent).not.toContain("###");
+    expect(badge.textContent).not.toContain("**");
+    expect(badge.textContent).not.toContain("`");
+    expect(badge.textContent).not.toContain("[Helix Docs]");
+    expect(badge).not.toHaveAttribute("title");
+    expect(badge).toHaveAttribute(
+      "aria-label",
+      "View quoted text: Release notes with npm test and Helix Docs",
+    );
+
+    // Click to open/pin the popover and verify rendered Markdown elements
+    await user.click(badge);
+    const body = screen.getByTestId("sent-quote-popover-body");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    // Bold & italic
+    const strongElements = Array.from(body.querySelectorAll("strong"));
+    expect(strongElements.some((el) => el.textContent === "Release")).toBe(true);
+    expect(strongElements.some((el) => el.textContent === "bold")).toBe(true);
+    const emEl = body.querySelector("em");
+    expect(emEl?.textContent).toBe("italic emphasis");
+
+    // Inline code & code block
+    const codeElements = Array.from(body.querySelectorAll("code"));
+    expect(codeElements.some((el) => el.textContent === "npm test")).toBe(true);
+    expect(codeElements.some((el) => el.textContent === "code")).toBe(true);
+    const preEl = body.querySelector("pre");
+    expect(preEl).not.toBeNull();
+    expect(preEl?.textContent).toContain("const ok = true;");
+
+    // Clickable external link with safe target/rel
+    const link = body.querySelector("a[href='https://helix.example.com/docs']");
+    expect(link).not.toBeNull();
+    expect(link?.textContent).toBe("Helix Docs");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+
+    // Compact bullet list
+    const list = body.querySelector("ul");
+    expect(list).not.toBeNull();
+    const items = Array.from(list?.querySelectorAll("li") ?? []);
+    expect(items).toHaveLength(2);
+    expect(items[0].textContent).toBe("First bold bullet");
+    expect(items[1].textContent).toBe("Second code bullet");
+
+    // No raw Markdown markers leaked into rendered text
+    expect(body.textContent).not.toContain("###");
+    expect(body.textContent).not.toContain("**");
+    expect(body.textContent).not.toContain("```");
   });
 });

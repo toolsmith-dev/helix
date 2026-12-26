@@ -1,4 +1,5 @@
 import type { AgentSkill, ChatMacro } from "../types";
+import { stripMarkdownToPlainText } from "./stripMarkdown";
 
 export interface SentMacroBadge {
   trigger: string;
@@ -230,12 +231,13 @@ export function resolveMacroBadgesForDisplay(
 
 /**
  * Format a compact single-line preview label for a quote badge pill
- * (first non-empty line with internal whitespace collapsed).
+ * (first non-empty line with Markdown syntax stripped and whitespace collapsed).
  */
 export function formatQuoteBadgePreview(text: string): string {
   const firstNonEmptyLine = text
     .split(/\r?\n/)
-    .map((line) => line.replace(/\s+/g, " ").trim())
+    .map((line) => stripMarkdownToPlainText(line))
     .find((line) => line.length > 0);
-  return firstNonEmptyLine ?? "";
+  if (firstNonEmptyLine) return firstNonEmptyLine;
+  return stripMarkdownToPlainText(text);
 }
