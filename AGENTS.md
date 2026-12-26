@@ -11,7 +11,7 @@
   - Backend / ACP / database / command changes must include Rust tests.
   - Frontend / API / component changes must include React / TypeScript tests.
 - **Rust test placement**:
-  - Always place Rust tests in separate files under `tests/` (`crates/helix-core/tests/`, `crates/helix-server/tests/`, `src-tauri/tests/`).
+  - Always place Rust tests in separate files under `tests/integration/` (`crates/helix-core/tests/integration/`, `crates/helix-server/tests/integration/`, `src-tauri/tests/integration/`) and register each new module (`mod <name>;`) in that crate's `tests/integration/main.rs` (keeping 1 integration test binary per crate for fast linking).
   - Do **not** add `#[cfg(test)] mod tests` blocks inside main Rust source files.
 - **Visual QA for UI changes**:
   - Whenever performing QA on frontend/UI changes, **always capture and visually inspect screenshots** (both dark and light themes where relevant) alongside running `npm test` and `npm run build` to verify layout, spacing, contrast, overflow, modal layering, and visual polish.
@@ -19,7 +19,8 @@
   - Targeted frontend test (fast iteration — prefer during development): `npx vitest run <path/to/file.test.tsx>`
   - Full frontend test suite (~90s across 137+ jsdom files — run once before finishing): `npm test`
   - Frontend typecheck + build: `npm run build`
-  - Rust workspace tests: `cargo test --workspace`
+  - Rust workspace tests: `cargo nextest run --workspace` (preferred if `cargo-nextest` is installed) or `cargo test --workspace`
+  - Fast local Rust builds across git worktrees: configure `rustc-wrapper = "sccache"` in `~/.cargo/config.toml` (shares compiled dependencies across worktrees), and optionally use `mold` (Linux) or `lld` (`lld-link` on Windows) for faster linking; `Cargo.toml` already sets `[profile.dev.package."*"] debug = 0`.
 
 ## Running Locally & Visual QA
 - **Fast seeded UI preview (no Rust backend required)**:
