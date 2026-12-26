@@ -70,6 +70,7 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
 import { cn } from "../lib/utils";
+import { openExternalUrl } from "../utils/openExternalUrl";
 
 interface TaskQueueBoardProps {
   project: Project;
@@ -808,8 +809,13 @@ export default function TaskQueueBoard({
                   <a
                     href={task.prUrl}
                     target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-md border border-border px-2 h-6 text-[11px] text-primary hover:bg-muted/60"
+                    rel="noopener noreferrer"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      openExternalUrl(task.prUrl!);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-border px-2 h-6 text-[11px] text-primary hover:bg-muted/60 cursor-pointer"
                   >
                     <GitPullRequest className="h-3 w-3" />
                     View PR

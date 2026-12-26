@@ -25,6 +25,7 @@ import type {
 } from "../types";
 import { cn } from "../lib/utils";
 import { stripMarkdown } from "../utils/stripMarkdown";
+import { openExternalUrl } from "../utils/openExternalUrl";
 import { resolveWorkstreamState } from "./captain/CaptainWorkstreamsDrawer";
 import { formatRelativeTime } from "./ProjectSidebar";
 import SearchableConfigSelect from "./SearchableConfigSelect";
@@ -581,8 +582,12 @@ export default function MissionControlKanbanBoard({
                 target="_blank"
                 rel="noopener noreferrer"
                 data-testid={`mc-kanban-pr-${ws.sessionId}`}
-                onClick={(e) => e.stopPropagation()}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-border/80 bg-background/80 hover:bg-accent text-[10px] font-medium text-foreground transition-colors"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  openExternalUrl(ws.prUrl!);
+                }}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-border/80 bg-background/80 hover:bg-accent text-[10px] font-medium text-foreground transition-colors cursor-pointer"
               >
                 <GitPullRequest className="h-2.5 w-2.5 text-primary shrink-0" />
                 <span>{formatPrLabel(ws.prUrl)}</span>
@@ -738,8 +743,13 @@ export default function MissionControlKanbanBoard({
                 href={task.prUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                onClick={(e) => e.stopPropagation()}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-border/80 bg-background/80 hover:bg-accent text-[10px] font-medium text-foreground transition-colors"
+                data-testid={`mc-kanban-task-pr-${task.id}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  openExternalUrl(task.prUrl!);
+                }}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-border/80 bg-background/80 hover:bg-accent text-[10px] font-medium text-foreground transition-colors cursor-pointer"
               >
                 <GitPullRequest className="h-2.5 w-2.5 text-primary shrink-0" />
                 <span>{formatPrLabel(task.prUrl)}</span>
