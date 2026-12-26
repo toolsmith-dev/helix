@@ -3760,8 +3760,7 @@ function App() {
       remainingProjectIds.length === 0 &&
       remainingPrTabs.length === 0 &&
       remainingIssueTabs.length === 0 &&
-      !remainingInbox &&
-      !remainingMc;
+      !remainingInbox;
 
 
     let preferredFocusAfterClose: string | null = null;
@@ -3848,7 +3847,7 @@ function App() {
         );
       } else if (remainingInbox) {
         setShowInbox(true);
-      } else {
+      } else if (remainingMc) {
         setOpenMissionControlTab(true);
         setShowMissionControl(true);
       }
@@ -4262,7 +4261,7 @@ function App() {
         setFocusedPrTabId(openPrTabs[openPrTabs.length - 1].id);
       } else if (openIssueTabs.length > 0) {
         setFocusedIssueTabId(openIssueTabs[openIssueTabs.length - 1].id);
-      } else {
+      } else if (remainingMc) {
         setOpenMissionControlTab(true);
         setShowMissionControl(true);
       }
