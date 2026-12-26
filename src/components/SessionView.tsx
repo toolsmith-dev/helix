@@ -7584,7 +7584,9 @@ export default function SessionView({
               openRequestToken={workerPillOpenToken}
             />
           )}
-          {showFullControls && (() => {
+          {(showFullControls ||
+            !isCaptainSession ||
+            Boolean(activeTeamworkRun || teamworkEnabled)) && (() => {
             const isWorktreeSession = Boolean(
               session.worktree_path || session.worktree_branch,
             );
@@ -7604,9 +7606,9 @@ export default function SessionView({
                 data-branch-kind={isWorktreeSession ? "worktree" : "repo"}
                 title={tooltip}
                 className={cn(
-                  "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-mono max-w-[96px] sm:max-w-[140px] truncate",
+                  "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-mono max-w-[96px] sm:max-w-[140px] md:max-w-[180px] truncate shrink-0",
                   isWorktreeSession
-                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
+                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
                     : "border-border bg-muted/50 text-muted-foreground",
                 )}
               >

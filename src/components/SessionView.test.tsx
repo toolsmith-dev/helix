@@ -9780,6 +9780,150 @@ describe("SessionView", () => {
         screen.getByTestId("session-git-branch-badge"),
       ).toHaveTextContent("feat/session-two");
     });
+
+    it("shows the worktree branch badge in Simple Mode for a Teamwork session without expanding controls and avoids doubled tooltips (#92)", async () => {
+      const teamworkSession: Session = {
+        ...baseSession,
+        id: "s-tw-simple-wt",
+        title: "Teamwork: Implement issue #92",
+        worktree_path: "C:/dev/helix-acp/.helix-worktrees/feat-issue-92-simple-mode-teamwork-branch-badge",
+        worktree_branch: "feat/issue-92-simple-mode-teamwork-branch-badge",
+      };
+      vi.mocked(api.getSessionGitBranch).mockResolvedValueOnce(
+        "feat/issue-92-simple-mode-teamwork-branch-badge",
+      );
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([
+        {
+          id: "run-92",
+          session_id: teamworkSession.id,
+          goal_prompt: "Show git branch badge in Simple Mode Teamwork header",
+          status: "running",
+          config_json: "{}",
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ]);
+      vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValueOnce({
+        run: {
+          id: "run-92",
+          session_id: teamworkSession.id,
+          goal_prompt: "Show git branch badge in Simple Mode Teamwork header",
+          status: "running",
+          config_json: "{}",
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+        tasks: [],
+        notes: [],
+      });
+
+      render(
+        <SessionView
+          session={teamworkSession}
+          projectName="helix-acp"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+          onBack={vi.fn()}
+        />,
+      );
+
+      const badge = await screen.findByTestId("session-git-branch-badge");
+      expect(badge).toHaveTextContent(
+        "feat/issue-92-simple-mode-teamwork-branch-badge",
+      );
+      expect(badge).toHaveAttribute("data-branch-kind", "worktree");
+      expect(badge).toHaveAttribute(
+        "title",
+        "Worktree: C:/dev/helix-acp/.helix-worktrees/feat-issue-92-simple-mode-teamwork-branch-badge (feat/issue-92-simple-mode-teamwork-branch-badge)",
+      );
+      expect(badge.className).toContain("text-emerald-700");
+      expect(badge.className).toContain("dark:text-emerald-400");
+      expect(badge.className).toContain("truncate");
+      // Single title on the outer badge only so AppTooltipLayer never produces doubled tooltips
+      expect(badge.querySelectorAll("[title]")).toHaveLength(0);
+      expect(
+        screen.getByTestId("simple-expand-controls-toggle"),
+      ).toHaveAttribute("aria-expanded", "false");
+    });
+
+    it("shows the repo branch badge in Simple Mode for a non-worktree Teamwork session (#92)", async () => {
+      const teamworkRepoSession: Session = {
+        ...baseSession,
+        id: "s-tw-simple-repo",
+        title: "Teamwork: Repo branch",
+      };
+      vi.mocked(api.getSessionGitBranch).mockResolvedValue("main");
+
+      render(
+        <SessionView
+          session={teamworkRepoSession}
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+          onBack={vi.fn()}
+        />,
+      );
+
+      const badge = await screen.findByTestId("session-git-branch-badge");
+      expect(badge).toHaveTextContent("main");
+      expect(badge).toHaveAttribute("data-branch-kind", "repo");
+      expect(badge).toHaveAttribute("title", "Branch: main");
+      expect(badge.className).not.toContain("emerald");
+      expect(badge.querySelectorAll("[title]")).toHaveLength(0);
+    });
+
+    it("omits the git branch badge gracefully in Simple Mode when a session has no branch or worktree (#92)", async () => {
+      const noGitSession: Session = {
+        ...baseSession,
+        id: "s-tw-simple-nogit",
+        title: "Teamwork: No git repo",
+      };
+      vi.mocked(api.getSessionGitBranch).mockResolvedValue(null);
+
+      render(
+        <SessionView
+          session={noGitSession}
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+          onBack={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(api.getSessionGitBranch).toHaveBeenCalledWith(noGitSession.id);
+      });
+      expect(
+        screen.queryByTestId("session-git-branch-badge"),
+      ).not.toBeInTheDocument();
+    });
+
+    it("shows the worktree branch badge in Simple Mode for a Teamwork child/worker session alongside the child banner (#92)", async () => {
+      const workerSession: Session = {
+        ...baseSession,
+        id: "s-tw-worker-simple",
+        title: "Worker: T2 Frontend",
+        parent_session_id: "s-tw-parent",
+        worktree_path: "C:/dev/helix-acp/.helix-worktrees/feat-worker-branch",
+        worktree_branch: "feat/worker-branch",
+      };
+      vi.mocked(api.getSessionGitBranch).mockResolvedValue("feat/worker-branch");
+
+      render(
+        <SessionView
+          session={workerSession}
+          projectName="helix-acp"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+          onBack={vi.fn()}
+        />,
+      );
+
+      const badge = await screen.findByTestId("session-git-branch-badge");
+      expect(badge).toHaveTextContent("feat/worker-branch");
+      expect(badge).toHaveAttribute("data-branch-kind", "worktree");
+      expect(badge).toHaveAttribute(
+        "title",
+        "Worktree: C:/dev/helix-acp/.helix-worktrees/feat-worker-branch (feat/worker-branch)",
+      );
+      expect(
+        screen.getByTestId("teamwork-child-session-banner"),
+      ).toBeInTheDocument();
+    });
   });
 
   describe("composer prompt history", () => {

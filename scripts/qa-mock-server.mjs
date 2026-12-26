@@ -182,6 +182,7 @@ let sessions = [
     acp_session_id: "acp-ws-1",
     session_kind: "chat",
     parent_session_id: "cap-ws-active",
+    worktree_path: "C:\\dev\\helix-acp\\.worktrees\\pr-59",
     worktree_branch: "fix/pr-59-review",
     created_at: nowIso,
     updated_at: nowIso,
@@ -194,6 +195,7 @@ let sessions = [
     acp_session_id: "acp-ws-2",
     session_kind: "chat",
     parent_session_id: "cap-ws-active",
+    worktree_path: "C:\\dev\\helix-acp\\.worktrees\\contrast",
     worktree_branch: "feat/contrast-polish",
     created_at: nowIso,
     updated_at: nowIso,
@@ -1278,6 +1280,88 @@ function handleRpc(cmd, args) {
     case "list_permission_rules":
     case "list_tasks":
     case "list_project_tasks":
+      return [];
+    case "list_teamwork_runs_for_session": {
+      if (args?.sessionId === "ws-2") {
+        return [
+          {
+            id: "tw-run-qa-1",
+            session_id: "ws-2",
+            preset_id: "fullstack-team",
+            goal_prompt: "Fix dark mode contrast tokens across headers and badges",
+            status: "running",
+            config_json: "{}",
+            started_at: twoHoursAgoIso,
+            created_at: twoHoursAgoIso,
+            updated_at: nowIso,
+          },
+        ];
+      }
+      return [];
+    }
+    case "get_teamwork_run_snapshot": {
+      if (args?.runId === "tw-run-qa-1") {
+        return {
+          run: {
+            id: "tw-run-qa-1",
+            session_id: "ws-2",
+            preset_id: "fullstack-team",
+            goal_prompt: "Fix dark mode contrast tokens across headers and badges",
+            status: "running",
+            config_json: "{}",
+            started_at: twoHoursAgoIso,
+            created_at: twoHoursAgoIso,
+            updated_at: nowIso,
+          },
+          tasks: [
+            {
+              id: "tw-task-1",
+              run_id: "tw-run-qa-1",
+              task_key: "T1",
+              title: "Audit theme contrast tokens",
+              description: "Verify WCAG AA contrast in Dark and Light themes.",
+              acceptance_criteria: "All header badges meet WCAG AA contrast ratios.",
+              assigned_role: "frontend_auditor",
+              status: "completed",
+              depends_on_json: "[]",
+              use_worktree: true,
+              worktree_branch: "feat/contrast-polish",
+              worktree_merged: false,
+              retry_count: 0,
+              max_retries: 1,
+              position: 0,
+              started_at: twoHoursAgoIso,
+              completed_at: nowIso,
+              created_at: twoHoursAgoIso,
+              updated_at: nowIso,
+            },
+            {
+              id: "tw-task-2",
+              run_id: "tw-run-qa-1",
+              task_key: "T2",
+              title: "Update header badge contrast",
+              description: "Apply accessible emerald tokens in Light and Dark themes.",
+              acceptance_criteria: "Header branch badge renders cleanly in Dark and Light themes.",
+              assigned_role: "frontend_engineer",
+              status: "in_progress",
+              depends_on_json: "[\"T1\"]",
+              use_worktree: true,
+              worktree_branch: "feat/contrast-polish",
+              worktree_merged: false,
+              retry_count: 0,
+              max_retries: 1,
+              position: 1,
+              started_at: twoHoursAgoIso,
+              completed_at: null,
+              created_at: twoHoursAgoIso,
+              updated_at: nowIso,
+            },
+          ],
+          notes: [],
+        };
+      }
+      return null;
+    }
     case "list_teamwork_runs":
     case "list_session_worktrees":
     case "get_pending_messages":
