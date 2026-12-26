@@ -78,6 +78,7 @@ import {
 } from "../settings";
 import RemotePathPickerModal from "./RemotePathPickerModal";
 import TagManagerModal, { TAG_COLOR_SWATCHES } from "./TagManagerModal";
+import CaptainScopePicker from "./captain/CaptainScopePicker";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { OverlayScrollArea } from "./OverlayScrollArea";
@@ -132,6 +133,7 @@ export type ProjectSortMode = "activity" | "updated" | "manual" | "name";
 const DEFAULT_SECTION_CAP = 5;
 const QUICK_CHATS_DEFAULT_CAP = 3;
 const EXPANDED_PROJECTS_STORAGE_KEY = "helix_sidebar_expanded_projects";
+const CAPTAINS_EXPANDED_STORAGE_KEY = "helix_sidebar_captains_expanded";
 const QUICK_CHATS_EXPANDED_STORAGE_KEY = "helix_sidebar_quick_chats_expanded";
 const PROJECT_SORT_STORAGE_KEY = "helix_sidebar_project_sort";
 const SESSION_DRAG_MIME = "application/x-helix-session-id";
@@ -490,6 +492,16 @@ export default function ProjectSidebar({
   const [expandedChildGroups, setExpandedChildGroups] = useState<
     Record<string, boolean>
   >({});
+  const [captainsExpanded, setCaptainsExpanded] = useState<boolean>(() => {
+    if (typeof window === "undefined") return true;
+    return localStorage.getItem(CAPTAINS_EXPANDED_STORAGE_KEY) !== "false";
+  });
+  const [captainScopePopover, setCaptainScopePopover] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
+  const captainScopePopoverRef = useRef<HTMLDivElement | null>(null);
+  const captainScopeTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [quickChatsExpanded, setQuickChatsExpanded] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
     return localStorage.getItem(QUICK_CHATS_EXPANDED_STORAGE_KEY) === "true";
@@ -728,6 +740,77 @@ export default function ProjectSidebar({
       JSON.stringify(expandedIds),
     );
   }, [expandedProjects]);
+
+  useEffect(() => {
+    localStorage.setItem(
+      CAPTAINS_EXPANDED_STORAGE_KEY,
+      String(captainsExpanded),
+    );
+  }, [captainsExpanded]);
+
+  useEffect(() => {
+    if (!captainScopePopover) return;
+    const handleMouseDown = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (
+        captainScopePopoverRef.current &&
+        !captainScopePopoverRef.current.contains(target) &&
+        !(
+          captainScopeTriggerRef.current &&
+          captainScopeTriggerRef.current.contains(target)
+        )
+      ) {
+        setCaptainScopePopover(null);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setCaptainScopePopover(null);
+      }
+    };
+    const handleScroll = (event: Event) => {
+      if (
+        captainScopePopoverRef.current &&
+        event.target instanceof Node &&
+        captainScopePopoverRef.current.contains(event.target)
+      ) {
+        return;
+      }
+      setCaptainScopePopover(null);
+    };
+    document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("scroll", handleScroll, true);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("scroll", handleScroll, true);
+    };
+  }, [captainScopePopover]);
+
+  const handleNewCaptainTriggerClick = (
+    e: React.MouseEvent<HTMLButtonElement>,
+  ) => {
+    e.stopPropagation();
+    if (!onCreateCaptainSession) return;
+    if (projects.length === 0) {
+      setCaptainScopePopover(null);
+      onCreateCaptainSession(null);
+      return;
+    }
+    if (captainScopePopover) {
+      setCaptainScopePopover(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const menuWidth = 240;
+    const menuHeight = Math.min(320, 96 + projects.length * 36);
+    const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 768;
+    const x = Math.max(8, Math.min(rect.left, vw - menuWidth - 8));
+    const y = Math.max(8, Math.min(rect.bottom + 6, vh - menuHeight - 8));
+    setCaptainScopePopover({ x, y });
+  };
 
   useEffect(() => {
     localStorage.setItem(
@@ -1137,6 +1220,11 @@ export default function ProjectSidebar({
   }, [standaloneSessions, projects, sessionsByProject]);
 
   const isNestedChild = (s: Session) => Boolean(s.parent_session_id);
+  const isCaptainSession = (s: Session) => s.session_kind === "captain";
+  const projectById = useMemo(
+    () => new Map(projects.map((p) => [p.id, p])),
+    [projects],
+  );
 
   const visibleStandalone = useMemo(() => {
     const now = Date.now();
@@ -1217,16 +1305,56 @@ export default function ProjectSidebar({
     };
   }, [visibleStandalone, projects, visibleProjectSessions, sessionActivity]);
 
+  const visibleCaptainEntries = useMemo(() => {
+    const entries: Array<{ session: Session; project?: Project }> = [];
+    for (const s of visibleStandalone) {
+      if (isCaptainSession(s)) {
+        entries.push({ session: s });
+      }
+    }
+    for (const project of projects) {
+      for (const s of visibleProjectSessions[project.id] ?? []) {
+        if (isCaptainSession(s)) {
+          entries.push({ session: s, project });
+        }
+      }
+    }
+    return entries.sort((a, b) => {
+      const ta = Date.parse(a.session.updated_at) || 0;
+      const tb = Date.parse(b.session.updated_at) || 0;
+      return tb - ta;
+    });
+  }, [visibleStandalone, projects, visibleProjectSessions]);
+
+  const filteredCaptainEntries = useMemo(
+    () =>
+      visibleCaptainEntries.filter(({ session }) => matchesSession(session)),
+    [
+      visibleCaptainEntries,
+      statusFilter,
+      selectedTagId,
+      sessionTagIds,
+      sessionActivity,
+    ],
+  );
+
   const filteredStandalone = useMemo(
     () => visibleStandalone.filter((s) => matchesSession(s)),
     [visibleStandalone, statusFilter, selectedTagId, sessionTagIds, sessionActivity],
+  );
+
+  const filteredQuickChats = useMemo(
+    () => filteredStandalone.filter((s) => !isCaptainSession(s)),
+    [filteredStandalone],
   );
 
   const filteredProjects = useMemo(() => {
     return projects
       .map((project) => {
         const allSessions = visibleProjectSessions[project.id] ?? [];
-        const matchedSessions = allSessions.filter((s) => matchesSession(s));
+        const matchedSessions = allSessions.filter(
+          (s) => !isCaptainSession(s) && matchesSession(s),
+        );
 
         if (isFiltering && matchedSessions.length === 0) {
           return null;
@@ -1408,7 +1536,8 @@ export default function ProjectSidebar({
 
   const allFilteredEntries = useMemo(() => {
     const entries: Array<{ session: Session; project?: Project }> = [
-      ...filteredStandalone.map((session) => ({ session })),
+      ...filteredCaptainEntries,
+      ...filteredQuickChats.map((session) => ({ session })),
       ...filteredProjects.flatMap(({ project, sessions }) =>
         sessions.map((session) => ({ session, project })),
       ),
@@ -1418,7 +1547,7 @@ export default function ProjectSidebar({
       const tb = Date.parse(b.session.updated_at) || 0;
       return tb - ta;
     });
-  }, [filteredStandalone, filteredProjects]);
+  }, [filteredCaptainEntries, filteredQuickChats, filteredProjects]);
 
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
 
@@ -1438,15 +1567,18 @@ export default function ProjectSidebar({
   );
 
   const hasAnyExpanded =
+    (captainsExpanded && filteredCaptainEntries.length > 0) ||
     quickChatsExpanded ||
     filteredProjects.some(({ project }) => Boolean(expandedProjects[project.id]));
 
   const handleToggleCollapseAll = () => {
     if (hasAnyExpanded) {
+      setCaptainsExpanded(false);
       setQuickChatsExpanded(false);
       setExpandedProjects({});
       setExpandedChildGroups({});
     } else {
+      setCaptainsExpanded(true);
       setQuickChatsExpanded(true);
       setExpandedProjects(
         Object.fromEntries(projects.map((p) => [p.id, true])),
@@ -1457,7 +1589,11 @@ export default function ProjectSidebar({
   const renderSessionRow = (
     session: Session,
     project?: Project,
-    options?: { showScopeBadge?: boolean; keyPrefix?: string },
+    options?: {
+      showScopeBadge?: boolean;
+      keyPrefix?: string;
+      hideCaptainBadge?: boolean;
+    },
   ) => {
     const isOpen = openSessionIds.includes(session.id);
     const isFocused = focusedSessionId === session.id;
@@ -1643,7 +1779,7 @@ export default function ProjectSidebar({
                     />
                   )}
                   <span className="truncate">{displayTitle}</span>
-                  {session.session_kind === "captain" && (
+                  {session.session_kind === "captain" && !options?.hideCaptainBadge && (
                     <span
                       data-testid={`sidebar-captain-badge-${session.id}`}
                       className="px-1.5 py-0 rounded-full bg-primary/15 text-primary text-[9.5px] font-semibold uppercase tracking-wide shrink-0"
@@ -1800,6 +1936,15 @@ export default function ProjectSidebar({
                           "h-3.5 w-3.5 rounded border inline-flex items-center justify-center text-[8px] font-bold shrink-0",
                           scopeBadge.colorClass,
                         )}
+                        style={
+                          project.accent_color
+                            ? {
+                                borderColor: project.accent_color,
+                                backgroundColor: `${project.accent_color}22`,
+                                color: project.accent_color,
+                              }
+                            : undefined
+                        }
                       >
                         {scopeBadge.initials}
                       </span>
@@ -1952,7 +2097,12 @@ export default function ProjectSidebar({
         </button>
         {childOpen && (
           <div className="ml-3 pl-2.5 border-l border-violet-500/25 space-y-0.5">
-            {children.map((child) => renderSessionRow(child, project))}
+            {children.map((child) => {
+              const childProject =
+                project ??
+                (child.project_id ? projectById.get(child.project_id) : undefined);
+              return renderSessionRow(child, childProject);
+            })}
           </div>
         )}
       </div>
@@ -2927,12 +3077,118 @@ export default function ProjectSidebar({
             </div>
           )
         ) : isFiltering &&
-          filteredStandalone.length === 0 &&
+          filteredCaptainEntries.length === 0 &&
+          filteredQuickChats.length === 0 &&
           filteredProjects.length === 0 ? (
           renderEmptyFilterState()
         ) : (
           <>
-            {(!isFiltering || filteredStandalone.length > 0) && (
+            {(!isFiltering || filteredCaptainEntries.length > 0) && (
+              <div
+                data-testid="sidebar-captains-section"
+                className="space-y-1 pb-2 border-b border-border/50"
+              >
+                <div className="flex items-center gap-1 px-1.5 py-0.5">
+                  <button
+                    type="button"
+                    aria-label="Toggle Captains"
+                    aria-expanded={isFiltering || captainsExpanded}
+                    onClick={() => setCaptainsExpanded((v) => !v)}
+                    className="flex-1 min-w-0 flex items-center gap-1.5 rounded-md py-0.5 text-left hover:bg-accent/50 transition-colors cursor-pointer"
+                  >
+                    {isFiltering || captainsExpanded ? (
+                      <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                    )}
+                    <Compass
+                      className="h-3 w-3 text-primary shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Captains
+                    </span>
+                    {filteredCaptainEntries.length > 0 && (
+                      <span
+                        data-testid="sidebar-captains-count"
+                        className="text-[10px] text-muted-foreground/75 tabular-nums"
+                      >
+                        {filteredCaptainEntries.length}
+                      </span>
+                    )}
+                  </button>
+                  {onCreateCaptainSession && (
+                    <button
+                      ref={captainScopeTriggerRef}
+                      type="button"
+                      data-testid="sidebar-captains-new-btn"
+                      aria-label="New Captain"
+                      title="New Captain"
+                      aria-haspopup={projects.length > 0 ? "menu" : undefined}
+                      aria-expanded={
+                        projects.length > 0
+                          ? Boolean(captainScopePopover)
+                          : undefined
+                      }
+                      disabled={isCreatingSession}
+                      onClick={handleNewCaptainTriggerClick}
+                      className={cn(
+                        "p-0.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer shrink-0 disabled:opacity-40 disabled:pointer-events-none",
+                        captainScopePopover && "bg-accent text-foreground",
+                      )}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+                {(isFiltering || captainsExpanded) &&
+                  (filteredCaptainEntries.length === 0 ? (
+                    <div
+                      data-testid="sidebar-captains-empty"
+                      className="px-2.5 py-1"
+                    >
+                      {onCreateCaptainSession ? (
+                        <button
+                          type="button"
+                          data-testid="sidebar-captains-empty-start-btn"
+                          disabled={isCreatingSession}
+                          onClick={handleNewCaptainTriggerClick}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-60 disabled:pointer-events-none"
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>Start a Captain</span>
+                        </button>
+                      ) : (
+                        <p className="text-[11px] text-muted-foreground">
+                          No Captains yet.
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="pl-2 space-y-1">
+                      {filteredCaptainEntries.map(({ session, project }) => {
+                        const children = childrenByParentId[session.id] ?? [];
+                        return (
+                          <div key={session.id} className="space-y-0.5">
+                            {renderSessionRow(session, project, {
+                              showScopeBadge: true,
+                              hideCaptainBadge: true,
+                            })}
+                            {children.length > 0 &&
+                              renderChildRunsDisclosure(
+                                session,
+                                children,
+                                project,
+                              )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))}
+              </div>
+            )}
+
+            {(!isFiltering || filteredQuickChats.length > 0) && (
               <div
                 data-testid="drop-zone-quick-chats"
                 onDragOver={(e) => {
@@ -2989,15 +3245,15 @@ export default function ProjectSidebar({
                       Move here
                     </span>
                   ) : (
-                    filteredStandalone.length > 0 && (
+                    filteredQuickChats.length > 0 && (
                       <span className="ml-auto text-[10px] text-muted-foreground/75 tabular-nums">
-                        {filteredStandalone.length}
+                        {filteredQuickChats.length}
                       </span>
                     )
                   )}
                 </button>
                 {(isFiltering || quickChatsExpanded) &&
-                  (filteredStandalone.length === 0 ? (
+                  (filteredQuickChats.length === 0 ? (
                     <div className="px-2 py-1.5 space-y-1">
                       <p className="text-[11px] text-muted-foreground">
                         One-off chats not tied to a project.
@@ -3015,8 +3271,8 @@ export default function ProjectSidebar({
                   ) : (
                     <div className="pl-3 space-y-1">
                       {(isFiltering || showAllBySection["quick"]
-                        ? filteredStandalone
-                        : filteredStandalone.slice(0, QUICK_CHATS_DEFAULT_CAP)
+                        ? filteredQuickChats
+                        : filteredQuickChats.slice(0, QUICK_CHATS_DEFAULT_CAP)
                       ).map((s) => {
                         const children = childrenByParentId[s.id] ?? [];
                         return (
@@ -3029,7 +3285,7 @@ export default function ProjectSidebar({
                         );
                       })}
                       {!isFiltering &&
-                        filteredStandalone.length > QUICK_CHATS_DEFAULT_CAP && (
+                        filteredQuickChats.length > QUICK_CHATS_DEFAULT_CAP && (
                           <button
                             type="button"
                             onClick={() =>
@@ -3042,7 +3298,7 @@ export default function ProjectSidebar({
                           >
                             {showAllBySection["quick"]
                               ? "Show less"
-                              : `Show ${filteredStandalone.length - QUICK_CHATS_DEFAULT_CAP} more`}
+                              : `Show ${filteredQuickChats.length - QUICK_CHATS_DEFAULT_CAP} more`}
                           </button>
                         )}
                     </div>
@@ -4245,6 +4501,32 @@ export default function ProjectSidebar({
                 </div>
               </form>
             </div>
+          </div>,
+          document.body,
+        )}
+      {captainScopePopover &&
+        onCreateCaptainSession &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={captainScopePopoverRef}
+            role="menu"
+            aria-label="New Captain scope"
+            style={{
+              left: `${captainScopePopover.x}px`,
+              top: `${captainScopePopover.y}px`,
+            }}
+            className="fixed z-50 w-60 max-w-[calc(100vw-1rem)] rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 text-xs"
+          >
+            <CaptainScopePicker
+              projects={projects}
+              isCreatingSession={isCreatingSession}
+              testIdPrefix="sidebar-new-captain"
+              onSelectScope={(projectId) => {
+                setCaptainScopePopover(null);
+                onCreateCaptainSession(projectId);
+              }}
+            />
           </div>,
           document.body,
         )}

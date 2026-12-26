@@ -93,7 +93,7 @@ describe("SimpleModeBar", () => {
     await user.click(screen.getByText("helix-acp Captain"));
     expect(onSelectCaptainSession).toHaveBeenCalledWith(captainSessions[1]);
 
-    // + New opens inline scope picker (Workspace + projects)
+    // + New opens inline scope picker (Workspace + projects with monograms + Back)
     await user.click(screen.getByTestId("simple-captain-switcher"));
     await user.click(screen.getByTestId("simple-new-captain-btn"));
     expect(
@@ -103,13 +103,28 @@ describe("SimpleModeBar", () => {
       "Workspace",
     );
     expect(screen.getByTestId("simple-new-captain-project-proj-1")).toHaveTextContent(
+      "HA",
+    );
+    expect(screen.getByTestId("simple-new-captain-project-proj-1")).toHaveTextContent(
       "helix-acp",
+    );
+    expect(screen.getByTestId("simple-new-captain-project-proj-2")).toHaveTextContent(
+      "HE",
     );
     expect(screen.getByTestId("simple-new-captain-project-proj-2")).toHaveTextContent(
       "Health",
     );
 
+    // Back returns to the Captain list without creating a new Captain
+    await user.click(screen.getByTestId("simple-new-captain-back"));
+    expect(
+      screen.queryByTestId("simple-new-captain-scope-picker"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("helix-acp Captain")).toBeInTheDocument();
+    expect(onNewCaptainSession).not.toHaveBeenCalled();
+
     // Selecting a project calls onNewCaptainSession with that projectId
+    await user.click(screen.getByTestId("simple-new-captain-btn"));
     await user.click(screen.getByTestId("simple-new-captain-project-proj-2"));
     expect(onNewCaptainSession).toHaveBeenCalledWith("proj-2");
 

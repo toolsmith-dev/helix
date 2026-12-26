@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import PermissionRequestCard from "../PermissionRequestCard";
 import ProjectSidebar from "../ProjectSidebar";
@@ -193,7 +193,7 @@ describe("ProjectSidebar Captain entry points & badging", () => {
     updated_at: "2026-12-25T00:01:00Z",
   };
 
-  it("triggers workspace-wide and project-scoped Captain creation and badges Captain sessions", () => {
+  it("triggers workspace-wide and project-scoped Captain creation and renders Captains in the CAPTAINS section", () => {
     const onCreateCaptainSession = vi.fn();
 
     render(
@@ -231,9 +231,14 @@ describe("ProjectSidebar Captain entry points & badging", () => {
     );
     expect(onCreateCaptainSession).toHaveBeenCalledWith("proj-1");
 
-    fireEvent.click(screen.getByRole("button", { name: "Toggle Helix App" }));
-
-    expect(screen.getByTestId("sidebar-captain-badge-cap-proj-1")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "1 workstream" })).toBeTruthy();
+    const captainsSection = screen.getByTestId("sidebar-captains-section");
+    expect(within(captainsSection).getByText("Captain · Helix App")).toBeTruthy();
+    expect(within(captainsSection).getByText("Helix App")).toBeTruthy();
+    expect(
+      within(captainsSection).queryByTestId("sidebar-captain-badge-cap-proj-1"),
+    ).toBeNull();
+    expect(
+      within(captainsSection).getByRole("button", { name: "1 workstream" }),
+    ).toBeTruthy();
   });
 });

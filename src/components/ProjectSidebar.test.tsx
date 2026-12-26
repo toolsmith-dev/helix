@@ -53,6 +53,7 @@ describe("ProjectSidebar", () => {
     localStorage.removeItem("helix_sidebar_view");
     localStorage.removeItem("helix_pinned_sessions");
     localStorage.removeItem("helix_sidebar_expanded_projects");
+    localStorage.removeItem("helix_sidebar_captains_expanded");
     localStorage.removeItem("helix_sidebar_quick_chats_expanded");
     let mockPinned: string[] = [];
     vi.mocked(api.getPinnedSessions).mockImplementation(async () => [...mockPinned]);
@@ -2228,5 +2229,430 @@ describe("ProjectSidebar", () => {
     expect(
       screen.queryByTestId("project-health-counters-p-pause"),
     ).not.toBeInTheDocument();
+  });
+
+  it("renders CAPTAINS section below PINNED and above QUICK CHATS, excludes Captains from Quick Chats and Projects, omits redundant CAPTAIN pill, and expands workstreams", async () => {
+    const user = userEvent.setup();
+    const onCreateCaptainSession = vi.fn();
+    const onOpenSession = vi.fn();
+
+    const workspaceCaptain: Session = {
+      id: "cap-ws",
+      project_id: null,
+      title: "Workspace Captain",
+      session_kind: "captain",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-02T10:00:00Z",
+      updated_at: "2026-01-03T12:00:00Z",
+    };
+    const projectCaptain: Session = {
+      id: "cap-p1",
+      project_id: "p1",
+      title: "Alpha Captain",
+      session_kind: "captain",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-02T09:00:00Z",
+      updated_at: "2026-01-03T11:00:00Z",
+    };
+    const workstream1: Session = {
+      id: "ws-1",
+      project_id: "p1",
+      parent_session_id: "cap-ws",
+      title: "Fix sidebar layout",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-03T10:00:00Z",
+      updated_at: "2026-01-03T10:30:00Z",
+    };
+    const workstream2: Session = {
+      id: "ws-2",
+      project_id: "p1",
+      parent_session_id: "cap-ws",
+      title: "Add scope picker tests",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-03T10:05:00Z",
+      updated_at: "2026-01-03T10:35:00Z",
+    };
+    const regularQuickChat: Session = {
+      id: "qc-1",
+      project_id: null,
+      title: "Quick Note",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T10:00:00Z",
+      updated_at: "2026-01-02T10:00:00Z",
+    };
+
+    render(
+      <ProjectSidebar
+        projects={sampleProjects}
+        sessionsByProject={{
+          p1: [...sampleSessions.p1, projectCaptain, workstream1, workstream2],
+        }}
+        standaloneSessions={[workspaceCaptain, regularQuickChat]}
+        selectedProjectId={null}
+        openSessionIds={[]}
+        focusedSessionId={null}
+        pinnedSessionIds={["cap-p1"]}
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onCreateCaptainSession={onCreateCaptainSession}
+        onDeleteSession={vi.fn()}
+        onOpenSession={onOpenSession}
+        onRenameSession={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    const pinnedBtn = screen.getByRole("button", { name: "Toggle Pinned" });
+    const captainsSection = screen.getByTestId("sidebar-captains-section");
+    const quickChatsZone = screen.getByTestId("drop-zone-quick-chats");
+    const projectZone = screen.getByTestId("drop-zone-project-p1");
+
+    // Order: PINNED -> CAPTAINS -> QUICK CHATS -> PROJECTS
+    expect(
+      pinnedBtn.compareDocumentPosition(captainsSection) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      captainsSection.compareDocumentPosition(quickChatsZone) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      quickChatsZone.compareDocumentPosition(projectZone) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Count badge shows both Workspace + Project Captains
+    expect(screen.getByTestId("sidebar-captains-count")).toHaveTextContent("2");
+    expect(within(captainsSection).getByText("Workspace Captain")).toBeInTheDocument();
+    expect(within(captainsSection).getByText("Alpha Captain")).toBeInTheDocument();
+    // Project Captain shows subtle project indicator inside CAPTAINS
+    expect(within(captainsSection).getByTitle("Project: Alpha")).toHaveTextContent(
+      "Alpha",
+    );
+
+    // Redundant CAPTAIN pill is omitted inside CAPTAINS, but kept in PINNED for pinned Captain
+    expect(
+      within(captainsSection).queryByTestId("sidebar-captain-badge-cap-ws"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(captainsSection).queryByTestId("sidebar-captain-badge-cap-p1"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("sidebar-captain-badge-cap-p1"),
+    ).toBeInTheDocument();
+
+    // Expandable workstreams tree expands, opens child sessions, and collapses under CAPTAINS
+    const workstreamsBtn = within(captainsSection).getByRole("button", {
+      name: "2 workstreams",
+    });
+    expect(workstreamsBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Fix sidebar layout")).not.toBeInTheDocument();
+    await user.click(workstreamsBtn);
+    expect(workstreamsBtn).toHaveAttribute("aria-expanded", "true");
+    expect(within(captainsSection).getByText("Fix sidebar layout")).toBeInTheDocument();
+    expect(
+      within(captainsSection).getByText("Add scope picker tests"),
+    ).toBeInTheDocument();
+
+    await user.click(within(captainsSection).getByText("Fix sidebar layout"));
+    expect(onOpenSession).toHaveBeenCalledWith(workstream1, "focus");
+
+    await user.click(workstreamsBtn);
+    expect(workstreamsBtn).toHaveAttribute("aria-expanded", "false");
+    expect(
+      within(captainsSection).queryByText("Fix sidebar layout"),
+    ).not.toBeInTheDocument();
+
+    // Quick Chats excludes Workspace Captain and only shows regular Quick Chat
+    await user.click(screen.getByRole("button", { name: "Toggle Quick Chats" }));
+    expect(within(quickChatsZone).getByText("Quick Note")).toBeInTheDocument();
+    expect(
+      within(quickChatsZone).queryByText("Workspace Captain"),
+    ).not.toBeInTheDocument();
+
+    // Projects excludes Project Captain so it is not awkwardly duplicated
+    await user.click(screen.getByRole("button", { name: "Toggle Alpha" }));
+    expect(within(projectZone).getByText("Chat Alpha")).toBeInTheDocument();
+    expect(
+      within(projectZone).queryByText("Alpha Captain"),
+    ).not.toBeInTheDocument();
+
+    // Collapsing and re-expanding CAPTAINS updates aria-expanded and persists state
+    const toggleCaptainsBtn = screen.getByRole("button", {
+      name: "Toggle Captains",
+    });
+    expect(toggleCaptainsBtn).toHaveAttribute("aria-expanded", "true");
+    await user.click(toggleCaptainsBtn);
+    expect(toggleCaptainsBtn).toHaveAttribute("aria-expanded", "false");
+    expect(
+      within(captainsSection).queryByText("Workspace Captain"),
+    ).not.toBeInTheDocument();
+    expect(localStorage.getItem("helix_sidebar_captains_expanded")).toBe("false");
+
+    await user.click(toggleCaptainsBtn);
+    expect(toggleCaptainsBtn).toHaveAttribute("aria-expanded", "true");
+    expect(
+      within(captainsSection).getByText("Workspace Captain"),
+    ).toBeInTheDocument();
+    expect(localStorage.getItem("helix_sidebar_captains_expanded")).toBe("true");
+  });
+
+  it("opens the shared CaptainScopePicker from CAPTAINS + button, supports dismiss interactions, and renders empty state when no Captains exist", async () => {
+    const user = userEvent.setup();
+    const onCreateCaptainSession = vi.fn();
+
+    const multiProjects: Project[] = [
+      ...sampleProjects,
+      {
+        id: "p2",
+        name: "Helix Core",
+        description: "Second project",
+        instructions: "",
+        working_dir: "C:\\helix-core",
+        default_agent_connection_id: null,
+        default_config_options: "{}",
+        permission_policy: "ask",
+        accent_color: "#6366f1",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    const { rerender } = render(
+      <ProjectSidebar
+        projects={multiProjects}
+        sessionsByProject={sampleSessions}
+        standaloneSessions={[]}
+        selectedProjectId={null}
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onCreateCaptainSession={onCreateCaptainSession}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    // Quiet empty state when no Captains exist (no count badge)
+    expect(screen.queryByTestId("sidebar-captains-count")).not.toBeInTheDocument();
+    expect(screen.getByTestId("sidebar-captains-empty")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("sidebar-captains-empty-start-btn"),
+    ).toHaveTextContent("Start a Captain");
+
+    // Clicking inline + opens the scope picker with Workspace + Projects + monograms
+    const newCaptainBtn = screen.getByTestId("sidebar-captains-new-btn");
+    expect(newCaptainBtn).toHaveAttribute("aria-expanded", "false");
+    await user.click(newCaptainBtn);
+    expect(newCaptainBtn).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByRole("menu", { name: "New Captain scope" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("sidebar-new-captain-scope-picker"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("sidebar-new-captain-workspace")).toHaveTextContent(
+      "Workspace",
+    );
+    expect(screen.getByTestId("sidebar-new-captain-project-p1")).toHaveTextContent(
+      "Alpha",
+    );
+    expect(screen.getByTestId("sidebar-new-captain-project-p2")).toHaveTextContent(
+      "HC",
+    );
+    expect(screen.getByTestId("sidebar-new-captain-project-p2")).toHaveTextContent(
+      "Helix Core",
+    );
+
+    // Escape closes popover without creating a Captain
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByTestId("sidebar-new-captain-scope-picker"),
+    ).not.toBeInTheDocument();
+    expect(onCreateCaptainSession).not.toHaveBeenCalled();
+
+    // Clicking + twice toggles the scope picker closed
+    await user.click(newCaptainBtn);
+    expect(
+      screen.getByTestId("sidebar-new-captain-scope-picker"),
+    ).toBeInTheDocument();
+    await user.click(newCaptainBtn);
+    expect(
+      screen.queryByTestId("sidebar-new-captain-scope-picker"),
+    ).not.toBeInTheDocument();
+
+    // Clicking outside closes the scope picker
+    await user.click(newCaptainBtn);
+    expect(
+      screen.getByTestId("sidebar-new-captain-scope-picker"),
+    ).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(
+      screen.queryByTestId("sidebar-new-captain-scope-picker"),
+    ).not.toBeInTheDocument();
+
+    // Selecting a project calls onCreateCaptainSession(projectId)
+    await user.click(newCaptainBtn);
+    await user.click(screen.getByTestId("sidebar-new-captain-project-p2"));
+    expect(onCreateCaptainSession).toHaveBeenCalledWith("p2");
+    expect(
+      screen.queryByTestId("sidebar-new-captain-scope-picker"),
+    ).not.toBeInTheDocument();
+
+    // Selecting Workspace from the empty-state trigger calls onCreateCaptainSession(null)
+    await user.click(screen.getByTestId("sidebar-captains-empty-start-btn"));
+    await user.click(screen.getByTestId("sidebar-new-captain-workspace"));
+    expect(onCreateCaptainSession).toHaveBeenCalledWith(null);
+
+    // With no projects, clicking + creates a Workspace Captain directly without opening picker
+    onCreateCaptainSession.mockClear();
+    rerender(
+      <ProjectSidebar
+        projects={[]}
+        sessionsByProject={{}}
+        standaloneSessions={[]}
+        selectedProjectId={null}
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onCreateCaptainSession={onCreateCaptainSession}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByTestId("sidebar-captains-new-btn"));
+    expect(onCreateCaptainSession).toHaveBeenCalledWith(null);
+    expect(
+      screen.queryByTestId("sidebar-new-captain-scope-picker"),
+    ).not.toBeInTheDocument();
+
+    // Without onCreateCaptainSession, + button is omitted and empty state stays quiet
+    rerender(
+      <ProjectSidebar
+        projects={[]}
+        sessionsByProject={{}}
+        standaloneSessions={[]}
+        selectedProjectId={null}
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+    expect(
+      screen.queryByTestId("sidebar-captains-new-btn"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("sidebar-captains-empty")).toHaveTextContent(
+      "No Captains yet.",
+    );
+  });
+
+  it("restores collapsed CAPTAINS state from localStorage and auto-reveals matching Captains while filtering", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("helix_sidebar_captains_expanded", "false");
+
+    const runningCaptain: Session = {
+      id: "cap-run",
+      project_id: null,
+      title: "Active Workspace Captain",
+      session_kind: "captain",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-02T10:00:00Z",
+      updated_at: "2026-01-03T12:00:00Z",
+    };
+    const idleCaptain: Session = {
+      id: "cap-idle",
+      project_id: "p1",
+      title: "Idle Alpha Captain",
+      session_kind: "captain",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-02T09:00:00Z",
+      updated_at: "2026-01-03T10:00:00Z",
+    };
+
+    render(
+      <ProjectSidebar
+        projects={sampleProjects}
+        sessionsByProject={{ p1: [idleCaptain] }}
+        standaloneSessions={[runningCaptain]}
+        selectedProjectId={null}
+        openSessionIds={[]}
+        focusedSessionId={null}
+        sessionActivity={{
+          "cap-run": { isLoading: true, hasPendingPermission: false },
+          "cap-idle": { isLoading: false, hasPendingPermission: false },
+        }}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onCreateCaptainSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+      />,
+    );
+
+    const toggleCaptainsBtn = screen.getByRole("button", {
+      name: "Toggle Captains",
+    });
+    expect(toggleCaptainsBtn).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByText("Active Workspace Captain"),
+    ).not.toBeInTheDocument();
+
+    // Filtering by Working reveals only the running Captain even when collapsed
+    await user.click(screen.getByRole("button", { name: "Filter by status" }));
+    await user.click(
+      screen.getByRole("menuitemradio", { name: /Working/i }),
+    );
+    expect(screen.getByText("Active Workspace Captain")).toBeInTheDocument();
+    expect(screen.queryByText("Idle Alpha Captain")).not.toBeInTheDocument();
+    expect(screen.getByTestId("sidebar-captains-count")).toHaveTextContent("1");
   });
 });
