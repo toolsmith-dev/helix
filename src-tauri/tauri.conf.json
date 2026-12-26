@@ -19,7 +19,8 @@
         "minHeight": 600,
         "decorations": false,
         "visible": false,
-        "dragDropEnabled": false
+        "dragDropEnabled": false,
+        "additionalBrowserArgs": "--disk-cache-size=67108864 --media-cache-size=33554432"
       }
     ],
     "security": {

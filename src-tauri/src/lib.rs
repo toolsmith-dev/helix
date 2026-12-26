@@ -909,17 +909,31 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
-            #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen {
-                has_visible_windows,
-                ..
-            } = event
-            {
-                if !has_visible_windows {
-                    show_main_window(app);
+            match event {
+                tauri::RunEvent::Exit => {
+                    if let Some(acp_manager) = app.try_state::<Arc<commands::AcpSessionManager>>() {
+                        let acp_manager = acp_manager.inner().clone();
+                        tauri::async_runtime::block_on(async move {
+                            let closed = acp_manager.close_all().await;
+                            if closed > 0 {
+                                eprintln!(
+                                    "[helix] Closed {} cached ACP session(s) on app exit",
+                                    closed
+                                );
+                            }
+                        });
+                    }
                 }
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen {
+                    has_visible_windows,
+                    ..
+                } => {
+                    if !has_visible_windows {
+                        show_main_window(app);
+                    }
+                }
+                _ => {}
             }
-            #[cfg(not(target_os = "macos"))]
-            let _ = (app, event);
         });
 }

@@ -199,6 +199,7 @@ import { appendSessionDraft, clearSessionDraft } from "./utils/sessionDrafts";
 import { stripMarkdown } from "./utils/stripMarkdown";
 import { clearSessionScrollState } from "./utils/sessionScrollState";
 import { clearSessionSidePanelState } from "./utils/sessionSidePanelState";
+import { pruneWorkerStreamSession } from "./components/teamwork/workerStreamStore";
 import { playSoundAlert, type SoundAlertEvent } from "./utils/soundAlerts";
 import { showSessionNotification } from "./utils/desktopNotifications";
 import SettingsModal, { type SettingsTab } from "./components/SettingsModal";
@@ -1374,6 +1375,7 @@ function App() {
     });
     for (const id of doomed) {
       cleanupSessionNativeBrowser(id);
+      pruneWorkerStreamSession(id);
       void deleteSession(id).catch(() => {});
     }
   };
@@ -3530,6 +3532,7 @@ function App() {
       clearSessionScrollState(id);
       clearSessionCompletion(id);
       cleanupSessionNativeBrowser(id);
+      pruneWorkerStreamSession(id);
     }
     setSessionActivity((prev) => {
       let changed = false;
@@ -6007,6 +6010,7 @@ function App() {
                 clearSessionScrollState(id);
                 clearSessionCompletion(id);
                 cleanupSessionNativeBrowser(id);
+                pruneWorkerStreamSession(id);
                 setOpenSessions((prev) => prev.filter((s) => s.id !== id));
                 if (focusedSessionId === id) {
                   setFocusedSessionId(null);
@@ -6737,6 +6741,7 @@ function App() {
                           clearSessionScrollState(id);
                           clearSessionCompletion(id);
                           cleanupSessionNativeBrowser(id);
+                          pruneWorkerStreamSession(id);
                           setOpenSessions((prev) =>
                             prev.filter((s) => s.id !== id),
                           );

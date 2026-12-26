@@ -141,12 +141,14 @@ import { formatWorktreeMergeError } from "./teamwork/useWorktreeMergeState";
 import AgentConnectionPanel from "./AgentConnectionPanel";
 import UnifiedModelPicker from "./UnifiedModelPicker";
 import BrowserPanel, {
+  closeNativeBrowserForSession,
   consumePendingBrowserAutoOpen,
   consumePendingBrowserTransferOpen,
   markPendingBrowserAutoOpen,
   markPendingBrowserTransferOpen,
   notifyNativeBrowserLayoutChanged,
 } from "./BrowserPanel";
+import { attachmentDataUrlCache } from "../utils/attachmentDataUrlCache";
 import DelegateModal, { type DelegateTaskOptions } from "./DelegateModal";
 import RemoteWorkersBadge from "./RemoteWorkersBadge";
 import SessionWorkerPill, {
@@ -690,18 +692,7 @@ function formatFileSize(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-const MAX_ATTACHMENT_DATA_URL_CACHE_ENTRIES = 64;
-const attachmentDataUrlCache = new Map<string, string>();
-
 function setCachedAttachmentDataUrl(key: string, value: string): void {
-  if (attachmentDataUrlCache.has(key)) {
-    attachmentDataUrlCache.delete(key);
-  } else if (attachmentDataUrlCache.size >= MAX_ATTACHMENT_DATA_URL_CACHE_ENTRIES) {
-    const oldestKey = attachmentDataUrlCache.keys().next().value;
-    if (oldestKey !== undefined) {
-      attachmentDataUrlCache.delete(oldestKey);
-    }
-  }
   attachmentDataUrlCache.set(key, value);
 }
 
@@ -719,7 +710,6 @@ async function resolveAttachmentSrc(
   if (variant === "thumb") {
     const cached = attachmentDataUrlCache.get(cacheKey);
     if (cached) {
-      setCachedAttachmentDataUrl(cacheKey, cached);
       return cached;
     }
   }
@@ -2796,6 +2786,9 @@ export default function SessionView({
     };
   }, [session.id, showSidePanel, sidePanelTab]);
   const closeSidePanelTab = (tab: SidePanelTabId) => {
+    if (tab === "browser") {
+      closeNativeBrowserForSession(session.id);
+    }
     setOpenSidePanelTabs((prev) => {
       const idx = prev.indexOf(tab);
       const next = prev.filter((t) => t !== tab);
@@ -2864,6 +2857,9 @@ export default function SessionView({
       }
 
       if (closeTab !== undefined) {
+        if (closeTab === "browser") {
+          closeNativeBrowserForSession(session.id);
+        }
         const idx = nextOpenTabs.indexOf(closeTab);
         nextOpenTabs = nextOpenTabs.filter((t) => t !== closeTab);
         if (nextActiveTab === closeTab) {

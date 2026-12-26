@@ -109,3 +109,30 @@ fn main_window_disables_native_drag_drop_for_html5_file_drop() {
         "main window must set dragDropEnabled=false so HTML5 drag-and-drop reaches the chat composer"
     );
 }
+
+#[test]
+fn main_window_configures_bounded_webview2_cache_args() {
+    let conf: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(manifest_dir().join("tauri.conf.json"))
+            .expect("src-tauri/tauri.conf.json must exist"),
+    )
+    .expect("tauri.conf.json must be valid JSON");
+
+    let windows = conf["app"]["windows"]
+        .as_array()
+        .expect("app.windows must be an array");
+    assert!(!windows.is_empty(), "app.windows must not be empty");
+    let args = windows[0]["additionalBrowserArgs"]
+        .as_str()
+        .expect("main window must configure additionalBrowserArgs for WebView2 cache bounds");
+    assert!(
+        args.contains("--disk-cache-size=67108864"),
+        "additionalBrowserArgs must cap WebView2 disk cache size, got: {}",
+        args
+    );
+    assert!(
+        args.contains("--media-cache-size=33554432"),
+        "additionalBrowserArgs must cap WebView2 media cache size, got: {}",
+        args
+    );
+}

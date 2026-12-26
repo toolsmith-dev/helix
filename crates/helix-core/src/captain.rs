@@ -443,15 +443,20 @@ impl CaptainManager {
     }
 
     /// Returns Captain session IDs that should not be evicted by the idle reaper
-    /// because they are in a turn, actively monitoring children, awaiting user input,
-    /// or holding queued child wakeup events.
+    /// because they are in a turn, actively monitoring children, or holding
+    /// queued child wakeup events.
+    ///
+    /// Captains in `CaptainState::Idle` or `CaptainState::AwaitingUser` (with no
+    /// active turn, no active children, and no pending wakeups) are eligible for
+    /// idle eviction and transparently resume via SQLite + `session/resume` on the
+    /// next user reply.
     pub fn protected_session_ids(&self) -> HashSet<String> {
         let mut protected = HashSet::new();
         if let Ok(map) = self.sessions.lock() {
             for (sid, rt) in map.iter() {
                 if rt.active_turn_id.is_some()
                     || rt.active_child_count > 0
-                    || !matches!(rt.state, CaptainState::Idle)
+                    || !matches!(rt.state, CaptainState::Idle | CaptainState::AwaitingUser)
                 {
                     protected.insert(sid.clone());
                 }

@@ -145,11 +145,168 @@ fn unsupported_client_method_error(id: Value) -> String {
 // stdio transport
 // ---------------------------------------------------------------------------
 
+#[cfg(windows)]
+mod win_job {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use std::os::windows::io::RawHandle;
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *mut c_void, lp_name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            h_job: *mut c_void,
+            job_object_information_class: u32,
+            lp_job_object_information: *const c_void,
+            cb_job_object_information_length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(h_job: *mut c_void, h_process: *mut c_void) -> i32;
+        fn TerminateJobObject(h_job: *mut c_void, u_exit_code: u32) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    /// RAII wrapper around a Windows Job Object configured with
+    /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Dropping or terminating this handle
+    /// asks the Windows kernel to terminate the assigned process and all of its
+    /// descendant processes (e.g., grandchild `node.exe` stdio MCP servers).
+    pub struct WindowsJobObject {
+        handle: *mut c_void,
+    }
+
+    // SAFETY: Windows kernel HANDLEs are process-wide and safe to send/share across threads
+    // when access is synchronized (e.g., via Mutex or owned exclusively on Drop).
+    unsafe impl Send for WindowsJobObject {}
+    unsafe impl Sync for WindowsJobObject {}
+
+    impl WindowsJobObject {
+        pub fn attach_to_process(process_handle: RawHandle) -> Option<Self> {
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+                if job.is_null() {
+                    return None;
+                }
+                let mut info = JobObjectExtendedLimitInformation::default();
+                info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let ok_info = SetInformationJobObject(
+                    job,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                    &info as *const _ as *const c_void,
+                    size_of::<JobObjectExtendedLimitInformation>() as u32,
+                );
+                if ok_info == 0 {
+                    CloseHandle(job);
+                    return None;
+                }
+                let ok_assign = AssignProcessToJobObject(job, process_handle as *mut c_void);
+                if ok_assign == 0 {
+                    CloseHandle(job);
+                    return None;
+                }
+                Some(Self { handle: job })
+            }
+        }
+
+        pub fn terminate(&self) {
+            if !self.handle.is_null() {
+                unsafe {
+                    let _ = TerminateJobObject(self.handle, 1);
+                }
+            }
+        }
+    }
+
+    impl Drop for WindowsJobObject {
+        fn drop(&mut self) {
+            if !self.handle.is_null() {
+                unsafe {
+                    let _ = CloseHandle(self.handle);
+                }
+                self.handle = std::ptr::null_mut();
+            }
+        }
+    }
+}
+
 pub struct StdioTransport {
     child: Arc<Mutex<Child>>,
     stdin: Arc<Mutex<ChildStdin>>,
     stdout_rx: Arc<Mutex<mpsc::UnboundedReceiver<std::io::Result<String>>>>,
     stderr_lines: Arc<Mutex<Vec<String>>>,
+    #[cfg(windows)]
+    job: Arc<Mutex<Option<win_job::WindowsJobObject>>>,
+    #[cfg(windows)]
+    child_pid: Option<u32>,
+    #[cfg(windows)]
+    closed: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(windows)]
+impl Drop for StdioTransport {
+    fn drop(&mut self) {
+        if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let mut had_job = false;
+        if let Ok(mut guard) = self.job.try_lock() {
+            if let Some(job) = guard.take() {
+                job.terminate();
+                drop(job);
+                had_job = true;
+            }
+        }
+        if !had_job {
+            if let Some(pid) = self.child_pid {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x08000000;
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/T", "/F"])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn();
+            }
+        }
+    }
 }
 
 pub fn resolve_command_in_dirs(
@@ -382,6 +539,7 @@ impl StdioTransport {
         let mut cmd = Command::new(resolved_command);
         cmd.args(args)
             .envs(env)
+            .kill_on_drop(true)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -403,6 +561,13 @@ impl StdioTransport {
         }
 
         let mut child = cmd.spawn()?;
+
+        #[cfg(windows)]
+        let child_pid = child.id();
+        #[cfg(windows)]
+        let job = child
+            .raw_handle()
+            .and_then(win_job::WindowsJobObject::attach_to_process);
 
         let stdin = child.stdin.take().ok_or(TransportError::Closed)?;
         let stdout = child.stdout.take().ok_or(TransportError::Closed)?;
@@ -439,6 +604,12 @@ impl StdioTransport {
             stdin: Arc::new(Mutex::new(stdin)),
             stdout_rx: Arc::new(Mutex::new(stdout_rx)),
             stderr_lines,
+            #[cfg(windows)]
+            job: Arc::new(Mutex::new(job)),
+            #[cfg(windows)]
+            child_pid,
+            #[cfg(windows)]
+            closed: std::sync::atomic::AtomicBool::new(false),
         })
     }
 }
@@ -553,6 +724,14 @@ impl Transport for StdioTransport {
     }
 
     async fn close(&self) -> Result<()> {
+        #[cfg(windows)]
+        {
+            self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(job) = self.job.lock().await.take() {
+                job.terminate();
+                drop(job);
+            }
+        }
         let mut child = self.child.lock().await;
         #[cfg(windows)]
         if let Some(pid) = child.id() {

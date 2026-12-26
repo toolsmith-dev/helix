@@ -17,11 +17,53 @@ pub use helix_core::service::{
     shorten_session_title, AcpSessionManager,
 };
 
+pub const NATIVE_BROWSER_WEBVIEW_PREFIX: &str = "helix-browser-";
+
+/// Returns `true` when `label` identifies a Helix UI webview that should receive
+/// backend Tauri IPC events. External native browser child webviews
+/// (`helix-browser-*`, including `helix-browser-popout`) are excluded so
+/// high-frequency events are never serialized/broadcast to external pages.
+pub fn is_helix_ui_webview_label(label: &str) -> bool {
+    !label.starts_with(NATIVE_BROWSER_WEBVIEW_PREFIX)
+}
+
+/// Filters webview labels to only Helix UI webviews that should receive IPC events.
+pub fn target_helix_ui_webview_labels<'a, I>(labels: I) -> Vec<&'a str>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    labels
+        .into_iter()
+        .filter(|label| is_helix_ui_webview_label(label))
+        .collect()
+}
+
+/// Emits a Tauri event only to Helix UI webviews, skipping `helix-browser-*`
+/// child/popout webviews.
+pub fn emit_to_helix_ui_webviews(app: &AppHandle, event: &str, payload: Value) {
+    let targets: Vec<_> = app
+        .webviews()
+        .into_iter()
+        .filter(|(label, _)| is_helix_ui_webview_label(label))
+        .map(|(_, webview)| webview)
+        .collect();
+    let len = targets.len();
+    let mut payload = Some(payload);
+    for (idx, webview) in targets.into_iter().enumerate() {
+        let item = if idx + 1 == len {
+            payload.take().unwrap_or(Value::Null)
+        } else {
+            payload.as_ref().cloned().unwrap_or(Value::Null)
+        };
+        let _ = webview.emit(event, item);
+    }
+}
+
 pub struct TauriEventSink(pub AppHandle);
 
 impl EventSink for TauriEventSink {
     fn emit(&self, event: &str, payload: Value) {
-        let _ = self.0.emit(event, payload);
+        emit_to_helix_ui_webviews(&self.0, event, payload);
     }
 }
 
@@ -433,8 +475,18 @@ pub async fn delete_session(
         .await
         .ok()
         .and_then(|s| s.project_id);
+    let child_ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM sessions WHERE parent_session_id = ?")
+            .bind(&id)
+            .fetch_all(&*db)
+            .await
+            .unwrap_or_default();
     let sink = sink_for(&app);
     service::delete_session_with_events(&db, &acp_manager, Some(&sink), id.clone()).await?;
+    crate::native_browser::close_native_browser_webview(&app, &id);
+    for child_id in &child_ids {
+        crate::native_browser::close_native_browser_webview(&app, child_id);
+    }
     helix_core::notifications::emit_inbox_updated(
         Some(&sink),
         "session_deleted",
@@ -1567,7 +1619,8 @@ pub async fn start_local_oauth_loopback(
                 let _ = stream_ref.write_all(resp.as_bytes()).await;
                 let _ = stream_ref.flush().await;
 
-                let _ = app.emit(
+                emit_to_helix_ui_webviews(
+                    &app,
                     "local-oauth-loopback-callback",
                     serde_json::json!({
                         "listenerId": lid,
@@ -2607,12 +2660,7 @@ pub async fn native_browser_close(
     app: tauri::AppHandle,
     session_id: String,
 ) -> Result<(), String> {
-    use tauri::Manager;
-
-    let label = native_browser_webview_label(&session_id);
-    if let Some(webview) = app.get_webview(&label) {
-        let _ = webview.close();
-    }
+    crate::native_browser::close_native_browser_webview(&app, &session_id);
     Ok(())
 }
 

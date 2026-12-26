@@ -21,6 +21,8 @@ const DEFAULT_OUTPUT_BYTE_LIMIT: usize = 256 * 1024;
 const DEFAULT_PTY_SCROLLBACK_BYTES: usize = 256 * 1024;
 const DEFAULT_PTY_COLS: u16 = 80;
 const DEFAULT_PTY_ROWS: u16 = 24;
+pub const PTY_OUTPUT_BATCH_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
+pub const PTY_OUTPUT_BATCH_MAX_BYTES: usize = 32 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -715,6 +717,74 @@ pub fn decode_utf8_streaming(pending: &mut Vec<u8>, chunk: &[u8]) -> String {
     out
 }
 
+/// Coalesce bursty PTY text chunks over a short time window or up to `max_bytes`
+/// before invoking `on_batch`, ensuring interactive output flushes within `window`
+/// and any buffered data flushes immediately when the sender disconnects.
+pub fn run_pty_output_coalescer<F>(
+    rx: std::sync::mpsc::Receiver<String>,
+    window: std::time::Duration,
+    max_bytes: usize,
+    mut on_batch: F,
+) where
+    F: FnMut(String),
+{
+    let max_bytes = max_bytes.max(1);
+    let mut batch = String::new();
+    let mut batch_deadline: Option<std::time::Instant> = None;
+
+    loop {
+        if let Some(deadline) = batch_deadline {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                if !batch.is_empty() {
+                    on_batch(std::mem::take(&mut batch));
+                }
+                batch_deadline = None;
+                continue;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            match rx.recv_timeout(remaining) {
+                Ok(chunk) => {
+                    if !chunk.is_empty() {
+                        batch.push_str(&chunk);
+                        if batch.len() >= max_bytes {
+                            on_batch(std::mem::take(&mut batch));
+                            batch_deadline = None;
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if !batch.is_empty() {
+                        on_batch(std::mem::take(&mut batch));
+                    }
+                    batch_deadline = None;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    if !batch.is_empty() {
+                        on_batch(std::mem::take(&mut batch));
+                    }
+                    break;
+                }
+            }
+        } else {
+            match rx.recv() {
+                Ok(chunk) => {
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    batch.push_str(&chunk);
+                    if batch.len() >= max_bytes || window.is_zero() {
+                        on_batch(std::mem::take(&mut batch));
+                    } else {
+                        batch_deadline = Some(std::time::Instant::now() + window);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+}
+
 struct PtyScrollbackState {
     buffer: OutputBuffer,
     seq: u64,
@@ -881,15 +951,48 @@ impl PtySessionManager {
             map.insert(id.clone(), managed);
         }
 
-        // Output reader thread: reads raw PTY bytes, decodes UTF-8 safely across chunk boundaries,
-        // appends to scrollback ring buffer, and emits "pty-output" events.
+        // Output reader + coalescer threads: reads raw PTY bytes, decodes UTF-8 safely across
+        // chunk boundaries, coalesces bursts over PTY_OUTPUT_BATCH_WINDOW / PTY_OUTPUT_BATCH_MAX_BYTES,
+        // appends to scrollback ring buffer, and emits batched "pty-output" events.
         {
+            let (chunk_tx, chunk_rx) = std::sync::mpsc::channel::<String>();
+            let pty_id_short = &id[..8.min(id.len())];
             let pty_id = id.clone();
             let session_id = options.session_id.clone();
             let scrollback = scrollback_arc.clone();
             let sink = event_sink.clone();
+
             std::thread::Builder::new()
-                .name(format!("helix-pty-read-{}", &pty_id[..8.min(pty_id.len())]))
+                .name(format!("helix-pty-batch-{}", pty_id_short))
+                .spawn(move || {
+                    run_pty_output_coalescer(
+                        chunk_rx,
+                        PTY_OUTPUT_BATCH_WINDOW,
+                        PTY_OUTPUT_BATCH_MAX_BYTES,
+                        |batch| {
+                            let seq = if let Ok(mut guard) = scrollback.lock() {
+                                guard.append(&batch)
+                            } else {
+                                0
+                            };
+                            if let Some(ref s) = sink {
+                                s.emit(
+                                    "pty-output",
+                                    json!({
+                                        "ptyId": pty_id,
+                                        "sessionId": session_id,
+                                        "data": batch,
+                                        "seq": seq,
+                                    }),
+                                );
+                            }
+                        },
+                    );
+                })
+                .map_err(|e| format!("Failed to spawn PTY coalescer thread: {}", e))?;
+
+            std::thread::Builder::new()
+                .name(format!("helix-pty-read-{}", pty_id_short))
                 .spawn(move || {
                     let mut buf = [0u8; 4096];
                     let mut pending_utf8 = Vec::new();
@@ -901,21 +1004,8 @@ impl PtySessionManager {
                                 if text.is_empty() {
                                     continue;
                                 }
-                                let seq = if let Ok(mut guard) = scrollback.lock() {
-                                    guard.append(&text)
-                                } else {
-                                    0
-                                };
-                                if let Some(ref s) = sink {
-                                    s.emit(
-                                        "pty-output",
-                                        json!({
-                                            "ptyId": pty_id,
-                                            "sessionId": session_id,
-                                            "data": text,
-                                            "seq": seq,
-                                        }),
-                                    );
+                                if chunk_tx.send(text).is_err() {
+                                    break;
                                 }
                             }
                             Err(_) => break,
@@ -924,22 +1014,7 @@ impl PtySessionManager {
                     if !pending_utf8.is_empty() {
                         let tail = String::from_utf8_lossy(&pending_utf8).to_string();
                         if !tail.is_empty() {
-                            let seq = if let Ok(mut guard) = scrollback.lock() {
-                                guard.append(&tail)
-                            } else {
-                                0
-                            };
-                            if let Some(ref s) = sink {
-                                s.emit(
-                                    "pty-output",
-                                    json!({
-                                        "ptyId": pty_id,
-                                        "sessionId": session_id,
-                                        "data": tail,
-                                        "seq": seq,
-                                    }),
-                                );
-                            }
+                            let _ = chunk_tx.send(tail);
                         }
                     }
                 })
