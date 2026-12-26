@@ -1560,6 +1560,17 @@ export default function SessionView({
         recentTraces: prev?.recentTraces ?? [],
         updatedAt: event.payload.updatedAt,
       }));
+      if (event.payload.activeTurnKind) {
+        if (!isLoadingRef.current) {
+          isLoadingRef.current = true;
+          setIsLoading(true);
+        }
+      } else if (!isLocalSendInFlightRef.current && isLoadingRef.current) {
+        isLoadingRef.current = false;
+        setIsLoading(false);
+        isStoppingRef.current = false;
+        setIsStopping(false);
+      }
     }).then((fn) => {
       if (!active) fn();
       else unlisteners.push(fn);
@@ -1734,6 +1745,14 @@ export default function SessionView({
     return { messageCount, estimatedTokens };
   }, [messages]);
   const [isLoading, setIsLoading] = useState(initialIsLoading);
+  const [isStopping, setIsStopping] = useState(false);
+  const isStoppingRef = useRef(false);
+  useEffect(() => {
+    if (!isLoading) {
+      isStoppingRef.current = false;
+      setIsStopping(false);
+    }
+  }, [isLoading, session.id]);
   const [captainPhraseSeed, setCaptainPhraseSeed] = useState<number>(() =>
     Math.floor(Math.random() * 100),
   );
@@ -6068,7 +6087,10 @@ export default function SessionView({
   };
 
   const handleStop = async () => {
+    if (isStoppingRef.current) return;
     const stopSessionId = session.id;
+    isStoppingRef.current = true;
+    setIsStopping(true);
     setPendingCancelError(null);
     if (sendNowWatchdogRef.current) {
       clearTimeout(sendNowWatchdogRef.current);
@@ -6103,10 +6125,16 @@ export default function SessionView({
         ) {
           isLoadingRef.current = false;
           setIsLoading(false);
+          isStoppingRef.current = false;
+          setIsStopping(false);
           setPendingPermissions([]);
         }
       }
     } catch (e) {
+      if (mountedRef.current && sessionIdRef.current === stopSessionId) {
+        isStoppingRef.current = false;
+        setIsStopping(false);
+      }
       const errMsg = e instanceof Error ? e.message : String(e);
       setError(errMsg);
       try {
@@ -12060,14 +12088,19 @@ export default function SessionView({
                   size="icon"
                   variant="destructive"
                   className="h-8 w-8 rounded-full shrink-0"
-                  aria-label="Stop generation"
-                  title="Stop generation"
+                  aria-label={isStopping ? "Stopping generation" : "Stop generation"}
+                  title={isStopping ? "Stopping…" : "Stop generation"}
+                  disabled={isStopping}
                   onClick={(e) => {
                     e.stopPropagation();
                     handleStop();
                   }}
                 >
-                  <Square className="h-3.5 w-3.5 fill-current" />
+                  {isStopping ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                  )}
                 </Button>
               ) : (
                 <Button
@@ -12521,11 +12554,16 @@ export default function SessionView({
                   size="icon"
                   variant="destructive"
                   className="h-8 w-8 rounded-full shrink-0"
-                  aria-label="Stop generation"
-                  title="Stop generation"
+                  aria-label={isStopping ? "Stopping generation" : "Stop generation"}
+                  title={isStopping ? "Stopping…" : "Stop generation"}
+                  disabled={isStopping}
                   onClick={handleStop}
                 >
-                  <Square className="h-3.5 w-3.5 fill-current" />
+                  {isStopping ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                  )}
                 </Button>
               </div>
             ) : (

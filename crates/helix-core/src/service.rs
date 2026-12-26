@@ -151,7 +151,7 @@ impl Drop for ActiveTurnGuard {
 }
 
 pub struct AcpSessionManager {
-    pub sessions: TokioMutex<HashMap<String, CachedAcpSession>>,
+    pub sessions: Arc<TokioMutex<HashMap<String, CachedAcpSession>>>,
     pub session_connect_locks: TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>,
     pub session_prompt_locks: TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>,
     pub agent_probe_locks: TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>,
@@ -168,6 +168,7 @@ pub struct AcpSessionManager {
     pub session_load_timeout: std::time::Duration,
     pub cancel_grace_timeout: std::time::Duration,
     pub force_cancelled_turns: Arc<StdMutex<HashSet<String>>>,
+    pub pre_prompt_cancels: Arc<StdMutex<HashSet<String>>>,
     pub session_allow_all: Arc<TokioMutex<HashSet<String>>>,
     pub session_allowed_tools: Arc<TokioMutex<HashMap<String, HashSet<String>>>>,
     pub active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
@@ -225,7 +226,7 @@ pub struct AcpSessionManager {
 impl Default for AcpSessionManager {
     fn default() -> Self {
         Self {
-            sessions: TokioMutex::new(HashMap::new()),
+            sessions: Arc::new(TokioMutex::new(HashMap::new())),
             session_connect_locks: TokioMutex::new(HashMap::new()),
             session_prompt_locks: TokioMutex::new(HashMap::new()),
             agent_probe_locks: TokioMutex::new(HashMap::new()),
@@ -242,6 +243,7 @@ impl Default for AcpSessionManager {
             session_load_timeout: DEFAULT_SESSION_LOAD_TIMEOUT,
             cancel_grace_timeout: DEFAULT_CANCEL_GRACE_TIMEOUT,
             force_cancelled_turns: Arc::new(StdMutex::new(HashSet::new())),
+            pre_prompt_cancels: Arc::new(StdMutex::new(HashSet::new())),
             session_allow_all: Arc::new(TokioMutex::new(HashSet::new())),
             session_allowed_tools: Arc::new(TokioMutex::new(HashMap::new())),
             active_turns: Arc::new(StdMutex::new(HashMap::new())),
@@ -6119,6 +6121,10 @@ pub async fn cancel_prompt_for_session(
         }
     }
 
+    // Clear any buffered Captain autonomous wakeup events so a pending debounce timer or
+    // post-turn flush cannot immediately restart Captain after the user clicks Stop.
+    acp_manager.captain_manager.clear_pending_wakeups(&session_id);
+
     let cleared_perms = acp_manager
         .clear_pending_permissions_for_sessions(&[session_id.clone()])
         .await;
@@ -6193,6 +6199,23 @@ pub async fn cancel_prompt_for_session(
         return Ok(());
     }
 
+    let target_turn_ptr: Option<usize> = acp_manager
+        .active_turns
+        .lock()
+        .ok()
+        .and_then(|m| {
+            m.get(&session_id)
+                .map(|e| Arc::as_ptr(&e.streaming_text) as usize)
+        });
+
+    let prompt_lock_held = {
+        let lock = {
+            let locks = acp_manager.session_prompt_locks.lock().await;
+            locks.get(&session_id).cloned()
+        };
+        lock.map(|l| l.try_lock().is_err()).unwrap_or(false)
+    };
+
     let cached = {
         let map = acp_manager.sessions.lock().await;
         map.get(&session_id).cloned()
@@ -6206,11 +6229,45 @@ pub async fn cancel_prompt_for_session(
             None,
             "Cancelling current turn",
         );
+        if target_turn_ptr.is_none() && prompt_lock_held {
+            if let Ok(mut set) = acp_manager.pre_prompt_cancels.lock() {
+                set.insert(session_id.clone());
+            }
+        }
         entry
             .client
             .cancel(entry.acp_session_id)
             .await
             .map_err(|e| e.to_string())?;
+        if let Some(turn_ptr) = target_turn_ptr {
+            spawn_cancel_grace_watchdog(
+                sink.clone(),
+                session_id.clone(),
+                turn_ptr,
+                acp_manager.cancel_grace_timeout,
+                Arc::clone(&acp_manager.active_turns),
+                Arc::clone(&acp_manager.force_cancelled_turns),
+                Arc::clone(&acp_manager.sessions),
+                Arc::clone(&acp_manager.pending_permissions),
+                Arc::clone(&acp_manager.session_console_logs),
+                Arc::clone(&entry.client),
+            );
+        }
+        return Ok(());
+    }
+
+    if prompt_lock_held && target_turn_ptr.is_none() {
+        if let Ok(mut set) = acp_manager.pre_prompt_cancels.lock() {
+            set.insert(session_id.clone());
+        }
+        emit_console(
+            sink.as_ref(),
+            Some(&acp_manager.session_console_logs),
+            &session_id,
+            "info",
+            None,
+            "Cancelling turn before prompt dispatch",
+        );
         return Ok(());
     }
 
@@ -6260,6 +6317,107 @@ pub async fn cancel_prompt_for_session(
     }
 
     Ok(())
+}
+
+/// Watchdog spawned by `cancel_prompt_for_session` when a local ACP turn is active.
+/// Waits up to `grace` (`cancel_grace_timeout`) for the agent to honor `session/cancel`;
+/// if the exact same turn (`target_turn_ptr`) is still running after `grace`, marks it
+/// force-cancelled and closes the stuck transport so `send_prompt_inner` unwinds cleanly
+/// with `stop_reason: "cancelled"`.
+#[allow(clippy::too_many_arguments)]
+fn spawn_cancel_grace_watchdog(
+    sink: Option<Arc<dyn EventSink>>,
+    session_id: String,
+    target_turn_ptr: usize,
+    grace: std::time::Duration,
+    active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
+    force_cancelled_turns: Arc<StdMutex<HashSet<String>>>,
+    sessions: Arc<TokioMutex<HashMap<String, CachedAcpSession>>>,
+    pending_permissions: Arc<TokioMutex<HashMap<String, PendingPermission>>>,
+    console_logs: Arc<StdMutex<HashMap<String, VecDeque<AcpConsoleEvent>>>>,
+    client: Arc<AcpClient>,
+) {
+    tokio::spawn(async move {
+        let poll_interval = (grace / 4).clamp(
+            std::time::Duration::from_millis(10),
+            std::time::Duration::from_millis(50),
+        );
+        let is_same_turn_active = || -> bool {
+            active_turns
+                .lock()
+                .ok()
+                .and_then(|m| {
+                    m.get(&session_id)
+                        .map(|e| (Arc::as_ptr(&e.streaming_text) as usize) == target_turn_ptr)
+                })
+                .unwrap_or(false)
+        };
+
+        let deadline = tokio::time::Instant::now() + grace;
+        loop {
+            if !is_same_turn_active() {
+                return;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(poll_interval).await;
+        }
+
+        if !is_same_turn_active() {
+            return;
+        }
+
+        if let Ok(mut set) = force_cancelled_turns.lock() {
+            set.insert(session_id.clone());
+        }
+        emit_console(
+            sink.as_ref(),
+            Some(&console_logs),
+            &session_id,
+            "info",
+            None,
+            "Force-cancelling unresponsive turn after cancel timeout",
+        );
+
+        // Cancel any pending permission requests that arrived during the grace window.
+        let to_cancel: Vec<PendingPermission> = {
+            let mut map = pending_permissions.lock().await;
+            let keys: Vec<String> = map
+                .iter()
+                .filter(|(_, p)| p.session_id == session_id)
+                .map(|(k, _)| k.clone())
+                .collect();
+            let mut removed = Vec::with_capacity(keys.len());
+            for k in keys {
+                if let Some(p) = map.remove(&k) {
+                    removed.push(p);
+                }
+            }
+            removed
+        };
+        for perm in to_cancel {
+            let _ = perm.tx.send(None);
+        }
+
+        let stale = {
+            let mut map = sessions.lock().await;
+            let matches_client = map
+                .get(&session_id)
+                .map(|cached| Arc::ptr_eq(&cached.client, &client))
+                .unwrap_or(false);
+            if matches_client {
+                map.remove(&session_id)
+            } else {
+                None
+            }
+        };
+        if let Some(entry) = stale {
+            let _ = entry.client.close().await;
+        } else {
+            let _ = client.close().await;
+        }
+    });
 }
 
 pub async fn session_supports_images(
@@ -7702,12 +7860,14 @@ fn spawn_pending_message_drain_loop(
                         None,
                     );
                 }
-                acp_manager.captain_manager.flush_deferred_wakeups_if_any(
-                    db.clone(),
-                    Arc::downgrade(&acp_manager),
-                    sink.clone(),
-                    &session_id,
-                );
+                if turn_succeeded {
+                    acp_manager.captain_manager.flush_deferred_wakeups_if_any(
+                        db.clone(),
+                        Arc::downgrade(&acp_manager),
+                        sink.clone(),
+                        &session_id,
+                    );
+                }
             }
             current = next_msg;
         }
@@ -7733,9 +7893,10 @@ fn handle_post_turn_pending_queue(
         if changed {
             emit_pending_messages_updated(sink.as_ref(), &session_id, next_state, false, None);
         }
-        if !acp_manager
-            .pending_messages
-            .has_pending_unpaused_or_priority(&session_id)
+        if turn_succeeded
+            && !acp_manager
+                .pending_messages
+                .has_pending_unpaused_or_priority(&session_id)
         {
             acp_manager.captain_manager.flush_deferred_wakeups_if_any(
                 db,
@@ -8144,6 +8305,7 @@ async fn finalize_captain_status(
     acp_manager: &Arc<AcpSessionManager>,
     session_id: &str,
     allow_completion_rollup: bool,
+    flush_deferred_wakeups: bool,
 ) {
     let active_children =
         crate::captain::count_active_captain_children(db, acp_manager, session_id).await;
@@ -8186,9 +8348,10 @@ async fn finalize_captain_status(
         )
         .await;
     }
-    if !acp_manager
-        .pending_messages
-        .has_pending_unpaused_or_priority(session_id)
+    if flush_deferred_wakeups
+        && !acp_manager
+            .pending_messages
+            .has_pending_unpaused_or_priority(session_id)
     {
         acp_manager.captain_manager.flush_deferred_wakeups_if_any(
             db.clone(),
@@ -8238,10 +8401,11 @@ async fn send_prompt_with_captain_policy(
         return outcome;
     }
 
-    let completion = match outcome {
+    let mut completion = match outcome {
         Ok(c) => c,
         Err(err) => {
-            finalize_captain_status(sink.as_ref(), db, acp_manager, &session_id, false).await;
+            finalize_captain_status(sink.as_ref(), db, acp_manager, &session_id, false, false)
+                .await;
             return Err(err);
         }
     };
@@ -8266,59 +8430,73 @@ async fn send_prompt_with_captain_policy(
         )
         .await;
 
-        let nudge_text = nudge_res
-            .as_ref()
-            .ok()
-            .map(|c| c.final_content.clone())
-            .unwrap_or_default();
+        let nudge_cancelled = matches!(nudge_res, Ok(TurnCompletion { cancelled: true, .. }));
+        if nudge_cancelled {
+            completion.cancelled = true;
+        } else {
+            let nudge_text = nudge_res
+                .as_ref()
+                .ok()
+                .map(|c| c.final_content.clone())
+                .unwrap_or_default();
 
-        if !acp_manager.captain_manager.comms_tool_called(&session_id) {
-            let fallback_text = if !nudge_text.trim().is_empty() {
-                Some(nudge_text.trim().to_string())
-            } else if !completion.final_content.trim().is_empty() {
-                Some(completion.final_content.trim().to_string())
-            } else {
-                None
-            };
+            if !acp_manager.captain_manager.comms_tool_called(&session_id) {
+                let fallback_text = if !nudge_text.trim().is_empty() {
+                    Some(nudge_text.trim().to_string())
+                } else if !completion.final_content.trim().is_empty() {
+                    Some(completion.final_content.trim().to_string())
+                } else {
+                    None
+                };
 
-            if let Some(text) = fallback_text {
-                let meta = serde_json::json!({
-                    "captainMessageKind": "fallback",
-                    "turnKind": "nudge",
-                })
-                .to_string();
-                if let Ok(msg) = create_message_with_visibility(
-                    db,
-                    &session_id,
-                    "assistant",
-                    &text,
-                    "[]",
-                    crate::models::MESSAGE_VISIBILITY_VISIBLE,
-                    Some(&meta),
-                )
-                .await
-                {
-                    crate::captain::emit_captain_message(sink.as_ref(), &session_id, msg);
-                    crate::captain::emit_captain_trace(
-                        sink.as_ref(),
-                        &acp_manager.captain_manager,
-                        crate::captain::CaptainInternalTraceEvent {
-                            session_id: session_id.clone(),
-                            turn_id: Uuid::new_v4().to_string(),
-                            turn_kind: crate::captain::CaptainTurnKind::AutoNudge,
-                            trace_type: "fallback".to_string(),
-                            summary: "Surfaced fallback text after nudge without comms tool call"
-                                .to_string(),
-                            payload: serde_json::json!({ "length": text.len() }),
-                            timestamp: Utc::now().to_rfc3339(),
-                        },
-                    );
+                if let Some(text) = fallback_text {
+                    let meta = serde_json::json!({
+                        "captainMessageKind": "fallback",
+                        "turnKind": "nudge",
+                    })
+                    .to_string();
+                    if let Ok(msg) = create_message_with_visibility(
+                        db,
+                        &session_id,
+                        "assistant",
+                        &text,
+                        "[]",
+                        crate::models::MESSAGE_VISIBILITY_VISIBLE,
+                        Some(&meta),
+                    )
+                    .await
+                    {
+                        crate::captain::emit_captain_message(sink.as_ref(), &session_id, msg);
+                        crate::captain::emit_captain_trace(
+                            sink.as_ref(),
+                            &acp_manager.captain_manager,
+                            crate::captain::CaptainInternalTraceEvent {
+                                session_id: session_id.clone(),
+                                turn_id: Uuid::new_v4().to_string(),
+                                turn_kind: crate::captain::CaptainTurnKind::AutoNudge,
+                                trace_type: "fallback".to_string(),
+                                summary: "Surfaced fallback text after nudge without comms tool call"
+                                    .to_string(),
+                                payload: serde_json::json!({ "length": text.len() }),
+                                timestamp: Utc::now().to_rfc3339(),
+                            },
+                        );
+                    }
                 }
             }
         }
     }
 
-    finalize_captain_status(sink.as_ref(), db, acp_manager, &session_id, true).await;
+    let allow_followup = !completion.cancelled;
+    finalize_captain_status(
+        sink.as_ref(),
+        db,
+        acp_manager,
+        &session_id,
+        allow_followup,
+        allow_followup,
+    )
+    .await;
     Ok(completion)
 }
 
@@ -8375,6 +8553,9 @@ async fn send_prompt_inner(
     };
     let _prompt_guard = prompt_lock.lock().await;
     if let Ok(mut set) = acp_manager.force_cancelled_turns.lock() {
+        set.remove(&session_id);
+    }
+    if let Ok(mut set) = acp_manager.pre_prompt_cancels.lock() {
         set.remove(&session_id);
     }
 
@@ -8850,6 +9031,32 @@ async fn send_prompt_inner(
     let turn_compactions_cb = turn_compactions.clone();
     let turn_compacted = Arc::new(AtomicBool::new(false));
     let turn_compacted_cb = turn_compacted.clone();
+    if acp_manager
+        .pre_prompt_cancels
+        .lock()
+        .map(|mut set| set.remove(&session_id))
+        .unwrap_or(false)
+    {
+        emit_event(
+            sink.as_ref(),
+            "prompt-update",
+            PromptUpdateEvent {
+                session_id: session_id.clone(),
+                update: PromptUpdate::Stop {
+                    stop_reason: "cancelled".to_string(),
+                    steps: None,
+                    llm_ms: None,
+                    tool_ms: None,
+                    ttft_ms: None,
+                },
+            },
+        );
+        return Ok(TurnCompletion {
+            cancelled: true,
+            final_content: String::new(),
+        });
+    }
+
     let active_turn_entry = ActiveTurnEntry {
         started_at_ms: Utc::now().timestamp_millis(),
         streaming_text: assistant_content.clone(),
