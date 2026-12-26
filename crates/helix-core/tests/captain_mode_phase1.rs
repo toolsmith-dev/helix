@@ -931,3 +931,80 @@ async fn test_captain_two_tier_fallback_and_autonomous_wakeup_silence() {
         "No captain-message should be emitted on silent autonomous wakeup"
     );
 }
+
+#[tokio::test]
+async fn test_captain_system_prompt_enforces_fast_non_blocking_turns() {
+    let db = init_memory_db().await.expect("init memory db");
+
+    let project = service::create_project(
+        &db,
+        "Nebula".to_string(),
+        "desc".to_string(),
+        "".to_string(),
+        "/tmp/nebula".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let ws_captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Workspace Captain".to_string(),
+        None,
+        None,
+        Some("captain".to_string()),
+    )
+    .await
+    .unwrap();
+
+    let proj_captain = service::create_session_with_worker_and_kind(
+        &db,
+        Some(project.id.clone()),
+        "Captain · Nebula".to_string(),
+        None,
+        None,
+        Some("captain".to_string()),
+    )
+    .await
+    .unwrap();
+
+    let ws_prompt = helix_core::captain::build_captain_system_prompt(&ws_captain, None);
+    let proj_prompt = helix_core::captain::build_captain_system_prompt(&proj_captain, Some(&project));
+
+    for (label, prompt) in [
+        ("Workspace Captain", &ws_prompt),
+        ("Project Captain", &proj_prompt),
+    ] {
+        assert!(
+            prompt.contains("Keep Captain turns fast (seconds, not minutes)"),
+            "{label} prompt should enforce fast turns"
+        );
+        assert!(
+            prompt.contains("NEVER run long-running or blocking shell commands directly in the Captain session"),
+            "{label} prompt should prohibit long-running/blocking shell commands"
+        );
+        assert!(
+            prompt.contains("winget") && prompt.contains("brew") && prompt.contains("apt") && prompt.contains("npm install"),
+            "{label} prompt should list package installer examples"
+        );
+        assert!(
+            prompt.contains("Always delegate execution work")
+                && prompt.contains("app_create_session")
+                && prompt.contains("app_start_teamwork")
+                && prompt.contains("captain_post_message"),
+            "{label} prompt should require delegating execution work and ending turn immediately"
+        );
+        assert!(
+            prompt.contains("instantaneous (<2s) read-only/control checks")
+                && prompt.contains("gh pr view")
+                && prompt.contains("git worktree remove"),
+            "{label} prompt should restrict direct commands to instantaneous (<2s) checks"
+        );
+    }
+
+    assert!(ws_prompt.contains("Workspace-Wide Captain"));
+    assert!(proj_prompt.contains("Project-Scoped Captain"));
+}
