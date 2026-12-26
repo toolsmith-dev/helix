@@ -2041,6 +2041,9 @@ function App() {
             } else if (restored.length === 0 && restoredInbox && !restoredMc) {
               setShowInbox(true);
               setShowMissionControl(false);
+            } else {
+              setShowMissionControl(restoredMc);
+              setShowInbox(false);
             }
           }
         }
