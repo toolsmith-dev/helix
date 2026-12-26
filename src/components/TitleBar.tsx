@@ -239,9 +239,10 @@ export default function TitleBar({
   return (
     <div
       data-tauri-drag-region="deep"
-      className="sticky top-0 z-40 w-full min-w-0 h-11 md:h-10 px-1.5 sm:px-2 border-b border-border bg-card/95 helix-glass-surface backdrop-blur-sm flex items-center justify-between gap-1.5 sm:gap-2 md:gap-3 shrink-0 select-none"
+      data-testid="title-bar"
+      className="sticky top-0 z-40 w-full min-w-0 h-11 md:h-10 px-1.5 sm:px-2 border-b border-border bg-card/95 helix-glass-surface backdrop-blur-sm flex items-center justify-between gap-1.5 sm:gap-2 md:grid md:grid-cols-[1fr_auto_1fr] md:gap-3 shrink-0 select-none"
     >
-      <div className="flex items-center gap-1 md:gap-1.5 shrink-0">
+      <div className="flex items-center gap-1 md:gap-1.5 shrink-0 md:justify-self-start">
         <div ref={menuContainerRef} className="relative flex items-center">
           <button
             type="button"
@@ -451,14 +452,14 @@ export default function TitleBar({
         )}
       </div>
 
-      <div className="flex-1 self-stretch flex items-center justify-center min-w-0">
+      <div className="flex-1 self-stretch flex items-center justify-center min-w-0 md:flex-none md:justify-self-center">
         {showWorkspaceControls && onOpenCommandPalette && (
           <button
             type="button"
             aria-label="Command palette"
             title={`Search projects, chats, or commands (${paletteShortcut})`}
             onClick={onOpenCommandPalette}
-            className="w-full max-w-md h-9 md:h-7 px-2 sm:px-2.5 md:px-3 rounded-md border border-border/80 bg-muted/50 hover:bg-muted text-xs text-muted-foreground hover:text-foreground flex items-center justify-center min-[370px]:justify-between gap-1.5 sm:gap-2 transition-colors min-w-0"
+            className="w-full max-w-md md:w-[280px] lg:w-[380px] xl:w-[420px] h-9 md:h-7 px-2 sm:px-2.5 md:px-3 rounded-md border border-border/80 bg-muted/50 hover:bg-muted text-xs text-muted-foreground hover:text-foreground flex items-center justify-center min-[370px]:justify-between gap-1.5 sm:gap-2 transition-colors min-w-0"
           >
             <span className="flex items-center gap-1.5 sm:gap-2 min-w-0 truncate">
               <Search className="h-3.5 w-3.5 shrink-0" />
@@ -476,7 +477,7 @@ export default function TitleBar({
         )}
       </div>
 
-      <div className="flex items-center gap-1 shrink-0">
+      <div className="flex items-center gap-1 shrink-0 md:justify-self-end">
         {!isTauri && canInstallPwa && onInstallPwa && (
           <button
             type="button"

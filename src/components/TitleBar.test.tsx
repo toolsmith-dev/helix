@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import TitleBar from "./TitleBar";
+import AppTooltipLayer from "./AppTooltipLayer";
 
 const snapListeners: Record<string, () => void> = {};
 
@@ -546,5 +547,63 @@ describe("TitleBar", () => {
     );
     expect(updateLabelSpan?.className).toContain("hidden");
     expect(updateLabelSpan?.className).toContain("sm:inline");
+  });
+
+  it("uses a balanced 3-column desktop grid to true-center the Search bar while keeping mobile flex layout", () => {
+    render(
+      <TitleBar
+        uiMode="simple"
+        onChangeUiMode={vi.fn()}
+        onOpenCommandPalette={vi.fn()}
+      />,
+    );
+
+    const root = screen.getByTestId("title-bar");
+    // Mobile flex layout preserved below md
+    expect(root.className).toContain("flex");
+    expect(root.className).toContain("items-center");
+    expect(root.className).toContain("justify-between");
+    // Desktop 3-column grid locks the Search bar to the exact horizontal center
+    expect(root.className).toContain("md:grid");
+    expect(root.className).toContain("md:grid-cols-[1fr_auto_1fr]");
+
+    const columns = Array.from(root.children) as HTMLElement[];
+    expect(columns).toHaveLength(3);
+    expect(columns[0].className).toContain("md:justify-self-start");
+    expect(columns[1].className).toContain("md:justify-self-center");
+    expect(columns[1].className).toContain("md:flex-none");
+    expect(columns[2].className).toContain("md:justify-self-end");
+
+    const paletteBtn = screen.getByRole("button", { name: "Command palette" });
+    expect(columns[1]).toContainElement(paletteBtn);
+    expect(paletteBtn.className).toContain("w-full");
+    expect(paletteBtn.className).toContain("md:w-[280px]");
+    expect(paletteBtn.className).toContain("lg:w-[380px]");
+    expect(paletteBtn.className).toContain("xl:w-[420px]");
+  });
+
+  it("renders a single unified AppTooltipLayer tooltip on the Search bar without doubled native titles", async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <TitleBar onOpenCommandPalette={vi.fn()} />
+        <AppTooltipLayer />
+      </>,
+    );
+
+    const paletteBtn = screen.getByRole("button", { name: "Command palette" });
+    expect(paletteBtn).toHaveAttribute("title");
+
+    await user.hover(paletteBtn);
+
+    await waitFor(() => {
+      const tooltips = screen.getAllByRole("tooltip");
+      expect(tooltips).toHaveLength(1);
+      expect(tooltips[0].textContent).toContain(
+        "Search projects, chats, or commands",
+      );
+    });
+    // Native title is stashed while AppTooltipLayer displays its tooltip
+    expect(paletteBtn).not.toHaveAttribute("title");
   });
 });
