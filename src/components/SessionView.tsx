@@ -168,10 +168,13 @@ import { CHAT_MACROS_CHANGED_EVENT } from "./ChatMacrosSettingsPanel";
 import {
   checkoutProjectGitBranch,
   createPullRequest,
+  dismissNotification,
   fetchRemoteAttachmentBlob,
   forgetMemory,
   getAttachmentData,
   getAttachmentRemoteUrl,
+  listDismissedInboxActionItems,
+  listNotifications,
   listRemoteDelegations,
   getIssue,
   getProjectGitBranches,
@@ -197,6 +200,7 @@ import type {
   CaptainWakeup,
   CaptainWakeupsUpdatedEvent,
   CaptainWorkstreamSummary,
+  Notification,
   Project,
   ProjectGitBranches,
   ProjectSourceControl,
@@ -212,7 +216,9 @@ import WorktreeSetupBanner, {
 import CheckpointRestoreModal from "./CheckpointRestoreModal";
 import NewChatContextBar from "./NewChatContextBar";
 import PermissionRequestCard from "./PermissionRequestCard";
-import CaptainMessageCard from "./captain/CaptainMessageCard";
+import CaptainMessageCard, {
+  parseCaptainMessageMetadata,
+} from "./captain/CaptainMessageCard";
 import CaptainStatusBar from "./captain/CaptainStatusBar";
 import CaptainWakeupsPill from "./captain/CaptainWakeupsPill";
 import CaptainWorkstreamsDrawer, {
@@ -1179,12 +1185,125 @@ export default function SessionView({
     [],
   );
 
+  const [captainNotifications, setCaptainNotifications] = useState<Notification[]>([]);
+  const [captainNotificationsLoaded, setCaptainNotificationsLoaded] = useState(false);
+  const [dismissedActionItemIds, setDismissedActionItemIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+
+  const refreshCaptainNotifications = useCallback(async () => {
+    if (!isCaptainSession) return;
+    try {
+      const [notifs, dismissed] = await Promise.all([
+        typeof listNotifications === "function"
+          ? listNotifications({
+              sessionId: session.id,
+              includeDismissed: true,
+              includeSnoozed: true,
+              limit: 200,
+            })
+          : Promise.resolve([]),
+        typeof listDismissedInboxActionItems === "function"
+          ? listDismissedInboxActionItems().catch(() => [])
+          : Promise.resolve([]),
+      ]);
+      if (Array.isArray(notifs)) {
+        setCaptainNotifications(notifs);
+      }
+      if (Array.isArray(dismissed)) {
+        setDismissedActionItemIds(new Set(dismissed));
+      }
+      setCaptainNotificationsLoaded(true);
+    } catch {
+      // Ignore transient failures
+    }
+  }, [isCaptainSession, session.id]);
+
+  const captainNotificationLookup = useMemo(() => {
+    const byId = new Map<string, Notification>();
+    const byMessageId = new Map<string, Notification>();
+    for (const notif of captainNotifications) {
+      byId.set(notif.id, notif);
+      if (notif.actionPayloadJson) {
+        try {
+          const payload = JSON.parse(notif.actionPayloadJson) as Record<string, unknown>;
+          if (typeof payload.messageId === "string" && payload.messageId.trim()) {
+            byMessageId.set(payload.messageId.trim(), notif);
+          }
+        } catch {
+          // Ignore malformed payload
+        }
+      }
+    }
+    return { byId, byMessageId };
+  }, [captainNotifications]);
+
+  const resolveCaptainCardNotification = useCallback(
+    (
+      msg: Message,
+    ): { notificationId: string | null; status: "active" | "acknowledged" | null } => {
+      const meta = parseCaptainMessageMetadata(msg.metadata_json);
+      const kind = meta?.captainMessageKind;
+      if (kind !== "milestone" && kind !== "alert") {
+        return { notificationId: null, status: null };
+      }
+      const matched =
+        (meta?.notificationId
+          ? captainNotificationLookup.byId.get(meta.notificationId)
+          : undefined) ?? captainNotificationLookup.byMessageId.get(msg.id);
+      if (matched) {
+        const isDismissed = Boolean(matched.dismissedAt);
+        const isActionNeeded = matched.urgency === "action_needed";
+        const isActionDismissed =
+          isActionNeeded && dismissedActionItemIds.has(`notif:${matched.id}`);
+        const isUnread = !matched.readAt;
+        const isActive = !isDismissed && !isActionDismissed && (isActionNeeded || isUnread);
+        return {
+          notificationId: matched.id,
+          status: isActive ? "active" : "acknowledged",
+        };
+      }
+      if (meta?.notificationId) {
+        if (!captainNotificationsLoaded) {
+          return { notificationId: meta.notificationId, status: null };
+        }
+        return { notificationId: meta.notificationId, status: "acknowledged" };
+      }
+      return { notificationId: null, status: null };
+    },
+    [captainNotificationLookup, captainNotificationsLoaded, dismissedActionItemIds],
+  );
+
+  const handleAcknowledgeCaptainNotification = useCallback(
+    async (notificationId: string) => {
+      if (!notificationId) return;
+      const nowIso = new Date().toISOString();
+      setCaptainNotifications((prev) =>
+        prev.map((n) =>
+          n.id === notificationId
+            ? { ...n, readAt: n.readAt ?? nowIso, dismissedAt: n.dismissedAt ?? nowIso }
+            : n,
+        ),
+      );
+      try {
+        await dismissNotification(notificationId);
+      } catch (err) {
+        void refreshCaptainNotifications();
+        throw err;
+      }
+    },
+    [refreshCaptainNotifications],
+  );
+
   useEffect(() => {
     setCaptainLiveState(null);
     setCaptainWorkstreams([]);
     setCaptainWakeups([]);
     setCaptainLiveTraces([]);
     setCaptainInternalMessages([]);
+    setCaptainNotifications([]);
+    setCaptainNotificationsLoaded(false);
+    setDismissedActionItemIds(new Set());
     setCaptainMemoryGroups(
       isCaptainSession && initialSavedMemories && initialSavedMemories.length > 0
         ? [
@@ -1217,6 +1336,7 @@ export default function SessionView({
         .catch(() => {});
       void refreshCaptainWorkstreams();
       void refreshCaptainWakeups();
+      void refreshCaptainNotifications();
     };
 
     hydrateCaptainState();
@@ -1237,6 +1357,44 @@ export default function SessionView({
         if (prev.some((m) => m.id === incoming.id)) return prev;
         return [...prev, incoming];
       });
+      const meta = parseCaptainMessageMetadata(incoming.metadata_json);
+      if (meta?.captainMessageKind === "milestone" || meta?.captainMessageKind === "alert") {
+        void refreshCaptainNotifications();
+      }
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    });
+
+    listen("inbox:updated", () => {
+      if (!active) return;
+      void refreshCaptainNotifications();
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    });
+
+    listen<Notification>("notification:created", (event) => {
+      if (!active) return;
+      if (!event.payload?.sessionId || event.payload.sessionId === session.id) {
+        void refreshCaptainNotifications();
+      }
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    });
+
+    listen<Notification>("notification:updated", (event) => {
+      if (!active) return;
+      const updated = event.payload;
+      if (!updated) return;
+      if (!updated.sessionId || updated.sessionId === session.id) {
+        setCaptainNotifications((prev) => {
+          const exists = prev.some((n) => n.id === updated.id);
+          if (!exists) return [updated, ...prev];
+          return prev.map((n) => (n.id === updated.id ? updated : n));
+        });
+      }
     }).then((fn) => {
       if (!active) fn();
       else unlisteners.push(fn);
@@ -1329,7 +1487,13 @@ export default function SessionView({
         }
       }
     };
-  }, [isCaptainSession, session.id, refreshCaptainWorkstreams, refreshCaptainWakeups]);
+  }, [
+    isCaptainSession,
+    session.id,
+    refreshCaptainWorkstreams,
+    refreshCaptainWakeups,
+    refreshCaptainNotifications,
+  ]);
 
   useEffect(() => {
     if (!isCaptainSession || !initialSavedMemories || initialSavedMemories.length === 0) {
@@ -9611,14 +9775,22 @@ export default function SessionView({
                       </details>
                     </div>
                   ) : isCaptainSession ? (
-                    <CaptainMessageCard
-                      message={{ ...msg, content: displayContent }}
-                      sessionId={session.id}
-                      workstreams={captainWorkstreams}
-                      onOpenSession={onOpenSession}
-                      onOpenFile={openWorkspaceFile}
-                      knownFiles={teamworkArtifacts}
-                    />
+                    (() => {
+                      const notifState = resolveCaptainCardNotification(msg);
+                      return (
+                        <CaptainMessageCard
+                          message={{ ...msg, content: displayContent }}
+                          sessionId={session.id}
+                          workstreams={captainWorkstreams}
+                          onOpenSession={onOpenSession}
+                          onOpenFile={openWorkspaceFile}
+                          knownFiles={teamworkArtifacts}
+                          notificationId={notifState.notificationId}
+                          notificationStatus={notifState.status}
+                          onAcknowledgeNotification={handleAcknowledgeCaptainNotification}
+                        />
+                      );
+                    })()
                   ) : (
                     <MarkdownMessage
                       content={displayContent}

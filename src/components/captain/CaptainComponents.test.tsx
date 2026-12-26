@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import CaptainMessageCard from "./CaptainMessageCard";
 import CaptainStatusBar from "./CaptainStatusBar";
@@ -116,6 +116,125 @@ describe("CaptainMessageCard", () => {
     expect(
       screen.getByText(/Autonomous background updates paused after 10/i),
     ).toBeTruthy();
+  });
+
+  it("renders inline Acknowledge button on active Milestone and Alert cards with loading state and transitions to Acknowledged", async () => {
+    let resolveAck = () => {};
+    const onAck = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveAck = resolve;
+        }),
+    );
+
+    const milestoneMsg: Message = {
+      id: "msg-m1",
+      session_id: "cap-1",
+      role: "assistant",
+      content: "PR #117 checks passed.",
+      visibility: "visible",
+      metadata_json: JSON.stringify({
+        captainMessageKind: "milestone",
+        title: "PR Ready",
+        notificationId: "notif-m1",
+      }),
+      created_at: "2026-12-25T00:07:00Z",
+    };
+
+    const { rerender } = render(
+      <CaptainMessageCard
+        message={milestoneMsg}
+        sessionId="cap-1"
+        notificationStatus="active"
+        onAcknowledgeNotification={onAck}
+      />,
+    );
+
+    const ackBtn = screen.getByTestId("captain-message-acknowledge-btn");
+    expect(ackBtn).toHaveTextContent("Acknowledge");
+    expect(ackBtn).toHaveAttribute(
+      "title",
+      "Acknowledge and clear linked Inbox notification",
+    );
+
+    fireEvent.click(ackBtn);
+    expect(onAck).toHaveBeenCalledWith("notif-m1");
+    expect(ackBtn).toHaveTextContent("Acknowledging…");
+    expect(ackBtn).toBeDisabled();
+
+    resolveAck();
+    await waitFor(() => {
+      expect(ackBtn).not.toBeDisabled();
+    });
+
+    // Once acknowledged, renders muted non-clickable badge
+    rerender(
+      <CaptainMessageCard
+        message={milestoneMsg}
+        sessionId="cap-1"
+        notificationStatus="acknowledged"
+        onAcknowledgeNotification={onAck}
+      />,
+    );
+    expect(screen.queryByTestId("captain-message-acknowledge-btn")).toBeNull();
+    const ackBadge = screen.getByTestId("captain-message-acknowledged-badge");
+    expect(ackBadge).toHaveTextContent("Acknowledged");
+    expect(ackBadge.tagName).toBe("SPAN");
+
+    // Alert cards also support inline Acknowledge
+    const alertMsg: Message = {
+      id: "msg-a1",
+      session_id: "cap-1",
+      role: "assistant",
+      content: "Staging deploy failed.",
+      visibility: "visible",
+      metadata_json: JSON.stringify({
+        captainMessageKind: "alert",
+        title: "Deploy Failed",
+        notificationId: "notif-a1",
+      }),
+      created_at: "2026-12-25T00:08:00Z",
+    };
+
+    const onAckAlert = vi.fn().mockResolvedValue(undefined);
+    rerender(
+      <CaptainMessageCard
+        message={alertMsg}
+        sessionId="cap-1"
+        notificationStatus="active"
+        onAcknowledgeNotification={onAckAlert}
+      />,
+    );
+    const alertAckBtn = screen.getByTestId("captain-message-acknowledge-btn");
+    fireEvent.click(alertAckBtn);
+    expect(onAckAlert).toHaveBeenCalledWith("notif-a1");
+  });
+
+  it("does not render Acknowledge control on routine update cards", () => {
+    const updateMsg: Message = {
+      id: "msg-u1",
+      session_id: "cap-1",
+      role: "assistant",
+      content: "Started background tests.",
+      visibility: "visible",
+      metadata_json: JSON.stringify({
+        captainMessageKind: "update",
+        title: "Progress",
+        notificationId: "notif-u1",
+      }),
+      created_at: "2026-12-25T00:09:00Z",
+    };
+
+    render(
+      <CaptainMessageCard
+        message={updateMsg}
+        sessionId="cap-1"
+        notificationStatus="active"
+        onAcknowledgeNotification={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("captain-message-acknowledge-btn")).toBeNull();
+    expect(screen.queryByTestId("captain-message-acknowledged-badge")).toBeNull();
   });
 });
 

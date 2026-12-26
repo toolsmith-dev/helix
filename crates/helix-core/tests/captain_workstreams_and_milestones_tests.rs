@@ -1632,3 +1632,161 @@ async fn captain_manage_workstream_scoping_authorization_and_fail_fast_batch() {
     assert!(prompt.contains("set_workstream_status"));
     assert!(prompt.contains("restore_workstream"));
 }
+
+#[tokio::test]
+async fn captain_milestone_and_alert_persist_notification_id_and_clear_inbox_on_dismiss() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+    let (sink, events) = RecordingSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink;
+
+    let project = service::create_project(
+        &db,
+        "Helix Ack".to_string(),
+        "".to_string(),
+        "".to_string(),
+        "/tmp/helix-ack".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        Some(project.id.clone()),
+        "Captain Ack".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+
+    // 1. Milestone message persists notificationId in DB metadata_json AND emitted captain-message
+    let milestone_args = json!({
+        "content": "All release checks passed and PR #117 is ready.",
+        "kind": "milestone",
+        "title": "Release Ready",
+        "needsAttention": true
+    });
+    let m_res = handle_captain_post_message(
+        &db,
+        &acp,
+        Some(&sink_dyn),
+        &captain.id,
+        milestone_args.as_object().unwrap(),
+    )
+    .await
+    .unwrap();
+    let m_msg_id = m_res["messageId"].as_str().unwrap().to_string();
+    let m_notif_id = m_res["notificationId"]
+        .as_str()
+        .expect("milestone should return notificationId")
+        .to_string();
+
+    let messages = service::list_messages_for_session(&db, captain.id.clone())
+        .await
+        .unwrap();
+    let saved_milestone = messages.iter().find(|m| m.id == m_msg_id).unwrap();
+    let saved_meta: Value =
+        serde_json::from_str(saved_milestone.metadata_json.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        saved_meta.get("notificationId").and_then(Value::as_str),
+        Some(m_notif_id.as_str()),
+        "persisted milestone metadata_json must include notificationId"
+    );
+
+    {
+        let emitted = events.lock().unwrap();
+        let cap_event = emitted
+            .iter()
+            .rev()
+            .find(|(name, payload)| {
+                name == "captain-message"
+                    && payload["message"]["id"].as_str() == Some(m_msg_id.as_str())
+            })
+            .expect("captain-message event should be emitted for milestone");
+        let emitted_meta: Value = serde_json::from_str(
+            cap_event.1["message"]["metadata_json"]
+                .as_str()
+                .expect("emitted captain-message should have metadata_json"),
+        )
+        .unwrap();
+        assert_eq!(
+            emitted_meta.get("notificationId").and_then(Value::as_str),
+            Some(m_notif_id.as_str()),
+            "emitted captain-message metadata_json must include notificationId"
+        );
+    }
+
+    // 2. Alert message also creates a linked Inbox notification and persists notificationId
+    let alert_args = json!({
+        "content": "Staging deployment failed health check.",
+        "kind": "alert",
+        "title": "Deploy Alert"
+    });
+    let a_res = handle_captain_post_message(
+        &db,
+        &acp,
+        Some(&sink_dyn),
+        &captain.id,
+        alert_args.as_object().unwrap(),
+    )
+    .await
+    .unwrap();
+    let a_msg_id = a_res["messageId"].as_str().unwrap().to_string();
+    let a_notif_id = a_res["notificationId"]
+        .as_str()
+        .expect("alert should return notificationId")
+        .to_string();
+
+    let messages_after = service::list_messages_for_session(&db, captain.id.clone())
+        .await
+        .unwrap();
+    let saved_alert = messages_after.iter().find(|m| m.id == a_msg_id).unwrap();
+    let saved_alert_meta: Value =
+        serde_json::from_str(saved_alert.metadata_json.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        saved_alert_meta.get("notificationId").and_then(Value::as_str),
+        Some(a_notif_id.as_str()),
+        "persisted alert metadata_json must include notificationId"
+    );
+
+    let alert_notif = helix_core::notifications::get_notification(&db, &a_notif_id)
+        .await
+        .unwrap();
+    assert_eq!(alert_notif.urgency, NOTIFICATION_URGENCY_ACTION_NEEDED);
+
+    // Verify both notifications appear in Inbox summary before dismissal
+    let inbox_before = get_inbox_summary(&db, &acp).await.unwrap();
+    assert_eq!(inbox_before.action_needed_count, 2);
+    assert_eq!(inbox_before.total_badge_count, 2);
+
+    // 3. Dismissing both linked notifications clears Inbox badges and emits inbox:updated
+    events.lock().unwrap().clear();
+    helix_core::notifications::dismiss_notification(&db, Some(&acp), Some(&sink_dyn), &m_notif_id)
+        .await
+        .unwrap();
+    helix_core::notifications::dismiss_notification(&db, Some(&acp), Some(&sink_dyn), &a_notif_id)
+        .await
+        .unwrap();
+
+    let inbox_after = get_inbox_summary(&db, &acp).await.unwrap();
+    assert_eq!(inbox_after.action_needed_count, 0);
+    assert_eq!(inbox_after.unread_notifications_count, 0);
+    assert_eq!(inbox_after.total_badge_count, 0);
+
+    {
+        let emitted = events.lock().unwrap();
+        let inbox_events = emitted
+            .iter()
+            .filter(|(name, payload)| {
+                name == "inbox:updated"
+                    && payload.get("reason").and_then(Value::as_str)
+                        == Some("notification_dismissed")
+            })
+            .count();
+        assert_eq!(inbox_events, 2);
+    }
+}

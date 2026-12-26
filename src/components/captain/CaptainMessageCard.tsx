@@ -1,12 +1,14 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
+  Check,
   CheckCircle2,
   Compass,
   FileText,
   GitBranch,
   Info,
+  Loader2,
   PauseCircle,
 } from "lucide-react";
 import type {
@@ -51,12 +53,17 @@ export function parseCaptainMessageMetadata(
       parsed.turnKind === "nudge"
         ? parsed.turnKind
         : undefined;
+    const notificationId =
+      typeof parsed.notificationId === "string" && parsed.notificationId.trim()
+        ? parsed.notificationId.trim()
+        : null;
     return {
       captainMessageKind: kind,
       title,
       relatedSessionIds,
       relatedSessionId,
       turnKind,
+      notificationId,
     };
   } catch {
     return null;
@@ -72,6 +79,9 @@ interface CaptainMessageCardProps {
   onDownloadFile?: (path: string) => void;
   onRevealFile?: (path: string) => void;
   knownFiles?: Array<{ name: string; path: string }>;
+  notificationId?: string | null;
+  notificationStatus?: "active" | "acknowledged" | null;
+  onAcknowledgeNotification?: (notificationId: string) => void | Promise<void>;
 }
 
 const KIND_STYLES: Record<
@@ -152,15 +162,46 @@ export default function CaptainMessageCard({
   onDownloadFile,
   onRevealFile,
   knownFiles,
+  notificationId,
+  notificationStatus,
+  onAcknowledgeNotification,
 }: CaptainMessageCardProps) {
   const metadata = useMemo(
     () => parseCaptainMessageMetadata(message.metadata_json),
     [message.metadata_json],
   );
+  const [isAcknowledging, setIsAcknowledging] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const kind: CaptainMessageKind = metadata?.captainMessageKind ?? "update";
   const style = KIND_STYLES[kind] ?? KIND_STYLES.update;
   const KindIcon = style.Icon;
+  const resolvedNotificationId = notificationId ?? metadata?.notificationId ?? null;
+  const isAcknowledgeableKind = kind === "milestone" || kind === "alert";
+  const showAckControl =
+    isAcknowledgeableKind &&
+    (notificationStatus === "active" || notificationStatus === "acknowledged");
+
+  const handleAcknowledge = async (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (!resolvedNotificationId || !onAcknowledgeNotification || isAcknowledging) {
+      return;
+    }
+    setIsAcknowledging(true);
+    try {
+      await onAcknowledgeNotification(resolvedNotificationId);
+    } finally {
+      if (mountedRef.current) {
+        setIsAcknowledging(false);
+      }
+    }
+  };
 
   const relatedIds = useMemo(() => {
     const ids = new Set<string>();
@@ -199,21 +240,57 @@ export default function CaptainMessageCard({
       )}
     >
       {showHeader && (
-        <div className="flex items-center flex-wrap gap-2">
-          <span
-            className={cn(
-              "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium",
-              style.badgeBg,
-              style.badgeText,
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center flex-wrap gap-2 min-w-0">
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium",
+                style.badgeBg,
+                style.badgeText,
+              )}
+            >
+              <KindIcon className="h-3 w-3 shrink-0" />
+              {style.label}
+            </span>
+            {metadata?.title && (
+              <h4 className="text-sm font-semibold text-foreground leading-snug">
+                {metadata.title}
+              </h4>
             )}
-          >
-            <KindIcon className="h-3 w-3 shrink-0" />
-            {style.label}
-          </span>
-          {metadata?.title && (
-            <h4 className="text-sm font-semibold text-foreground leading-snug">
-              {metadata.title}
-            </h4>
+          </div>
+          {showAckControl && (
+            <div className="shrink-0">
+              {notificationStatus === "active" && resolvedNotificationId ? (
+                <button
+                  type="button"
+                  data-testid="captain-message-acknowledge-btn"
+                  disabled={isAcknowledging || !onAcknowledgeNotification}
+                  onClick={handleAcknowledge}
+                  title="Acknowledge and clear linked Inbox notification"
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium border transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait",
+                    kind === "alert"
+                      ? "border-amber-500/40 bg-amber-500/10 text-amber-800 hover:bg-amber-500/20 dark:border-amber-400/35 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25"
+                      : "border-emerald-500/40 bg-emerald-500/10 text-emerald-800 hover:bg-emerald-500/20 dark:border-emerald-400/35 dark:bg-emerald-500/15 dark:text-emerald-200 dark:hover:bg-emerald-500/25",
+                  )}
+                >
+                  {isAcknowledging ? (
+                    <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                  ) : (
+                    <Check className="h-3 w-3 shrink-0" />
+                  )}
+                  <span>{isAcknowledging ? "Acknowledging…" : "Acknowledge"}</span>
+                </button>
+              ) : (
+                <span
+                  data-testid="captain-message-acknowledged-badge"
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-muted-foreground bg-muted/60 dark:bg-muted/40 border border-border/50 select-none"
+                >
+                  <Check className="h-3 w-3 shrink-0 text-emerald-600/80 dark:text-emerald-400/80" />
+                  <span>Acknowledged</span>
+                </span>
+              )}
+            </div>
           )}
         </div>
       )}

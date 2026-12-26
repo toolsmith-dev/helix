@@ -367,6 +367,7 @@ export interface CaptainMessageMetadata {
   relatedSessionIds?: string[];
   relatedSessionId?: string | null;
   turnKind?: CaptainTurnKind;
+  notificationId?: string | null;
 }
 
 export interface CaptainMessageEvent {

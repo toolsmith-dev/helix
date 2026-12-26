@@ -383,6 +383,36 @@ const messagesBySession = {
         "I've spun up **3 isolated workstreams** across `helix-acp` and `cloud-workers`:\n\n- **Review PR #59** — completed review on `fix/pr-59-review` (ready to approve).\n- **Fix dark mode contrast** — actively updating border tokens and running tests.\n- **Migrate auth middleware** — paused waiting for your approval to run `cargo test --workspace`.\n\nOpen the **Workstreams** drawer above to inspect or jump into any branch.",
       created_at: nowIso,
     },
+    {
+      id: "m3",
+      session_id: "cap-ws-active",
+      role: "assistant",
+      visibility: "visible",
+      content:
+        "Review PR #59 passed all unit checks on `fix/pr-59-review`. Want me to merge it or open a follow-up PR for contrast polish?",
+      metadata_json: JSON.stringify({
+        captainMessageKind: "milestone",
+        title: "PR #59 review ready to merge",
+        relatedSessionIds: ["ws-1"],
+        notificationId: "notif-milestone-1",
+      }),
+      created_at: nowIso,
+    },
+    {
+      id: "m4",
+      session_id: "cap-ws-active",
+      role: "assistant",
+      visibility: "visible",
+      content:
+        "FTS5 upgrade workstream hit a migration conflict on `chore/fts5-upgrade`. Inspect the branch or acknowledge once triaged.",
+      metadata_json: JSON.stringify({
+        captainMessageKind: "alert",
+        title: "FTS5 migration conflict",
+        relatedSessionIds: ["ws-5"],
+        notificationId: "notif-alert-1",
+      }),
+      created_at: nowIso,
+    },
   ],
   "cap-ws-empty": [],
   "cap-proj-empty": [],
@@ -775,6 +805,25 @@ let notifications = [
       workstreamStatus: "merged",
       needsAttention: false,
       suggestedActions: [],
+    }),
+    readAt: null,
+    dismissedAt: null,
+    createdAt: nowIso,
+  },
+  {
+    id: "notif-alert-1",
+    projectId: "proj-1",
+    sessionId: "cap-ws-active",
+    kind: "error",
+    urgency: "action_needed",
+    title: "FTS5 migration conflict",
+    body: "FTS5 upgrade workstream hit a migration conflict on `chore/fts5-upgrade`.",
+    actionPayloadJson: JSON.stringify({
+      captainSessionId: "cap-ws-active",
+      messageId: "m4",
+      captainMessageKind: "alert",
+      relatedSessionIds: ["ws-5"],
+      needsAttention: true,
     }),
     readAt: null,
     dismissedAt: null,
@@ -1414,13 +1463,26 @@ function handleRpc(cmd, args) {
         snoozedSessions: [],
       };
     }
-    case "list_notifications":
-      return notifications.filter((n) => !n.dismissedAt);
+    case "list_notifications": {
+      const filter = args?.filter ?? {};
+      return notifications.filter((n) => {
+        if (!filter.includeDismissed && n.dismissedAt) return false;
+        if (filter.unreadOnly && n.readAt) return false;
+        if (filter.sessionId && n.sessionId !== filter.sessionId) return false;
+        if (filter.projectId && n.projectId !== filter.projectId) return false;
+        return true;
+      });
+    }
     case "dismiss_notification": {
       const id = args?.id ?? args?.notificationId;
       const n = notifications.find((x) => x.id === id);
-      if (n) n.dismissedAt = new Date().toISOString();
-      broadcastWsEvent("inbox:updated", {});
+      if (n) {
+        const now = new Date().toISOString();
+        n.dismissedAt = n.dismissedAt ?? now;
+        n.readAt = n.readAt ?? now;
+      }
+      if (n) broadcastWsEvent("notification:updated", n);
+      broadcastWsEvent("inbox:updated", { reason: "notification_dismissed" });
       broadcastWsEvent("project:activity_updated", {});
       return n ?? null;
     }

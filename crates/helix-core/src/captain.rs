@@ -2821,6 +2821,7 @@ async fn handle_captain_post_message_inner(
     .map_err(AppControlError::invalid_params)?;
 
     let is_milestone = kind.eq_ignore_ascii_case("milestone");
+    let is_alert = kind.eq_ignore_ascii_case("alert");
     let effective_needs_attention = if is_milestone {
         match explicit_needs_attention {
             Some(v) => v,
@@ -2830,6 +2831,8 @@ async fn handle_captain_post_message_inner(
                 !suggested_actions.is_empty(),
             ),
         }
+    } else if is_alert {
+        explicit_needs_attention.unwrap_or(true)
     } else {
         explicit_needs_attention.unwrap_or(false)
     };
@@ -2847,7 +2850,7 @@ async fn handle_captain_post_message_inner(
     if !related_session_ids.is_empty() {
         meta.insert("relatedSessionIds".to_string(), json!(related_session_ids));
     }
-    if is_milestone || explicit_needs_attention.is_some() {
+    if is_milestone || is_alert || explicit_needs_attention.is_some() {
         meta.insert("needsAttention".to_string(), json!(effective_needs_attention));
     }
     if !suggested_actions.is_empty() {
@@ -2859,10 +2862,10 @@ async fn handle_captain_post_message_inner(
     if let Some(tk) = turn_kind {
         meta.insert("turnKind".to_string(), json!(tk));
     }
-    let metadata_json = serde_json::to_string(&Value::Object(meta))
+    let metadata_json = serde_json::to_string(&Value::Object(meta.clone()))
         .map_err(|e| AppControlError::internal(format!("Failed to serialize metadata: {}", e)))?;
 
-    let msg = crate::service::create_message_with_visibility(
+    let mut msg = crate::service::create_message_with_visibility(
         db,
         session_id,
         "assistant",
@@ -2899,9 +2902,9 @@ async fn handle_captain_post_message_inner(
         }
     }
 
-    // Route milestone messages to the Unified Inbox as Notifications
+    // Route milestone and alert messages to the Unified Inbox as Notifications
     let mut notification_id: Option<String> = None;
-    if is_milestone {
+    if is_milestone || is_alert {
         let mut resolved_project_id: Option<String> =
             sqlx::query_scalar::<_, Option<String>>("SELECT project_id FROM sessions WHERE id = ?")
                 .bind(session_id)
@@ -2931,6 +2934,11 @@ async fn handle_captain_post_message_inner(
             }
         }
 
+        let default_title = if is_milestone {
+            "Captain Milestone"
+        } else {
+            "Captain Alert"
+        };
         let notif_title = title
             .map(|t| t.to_string())
             .or_else(|| {
@@ -2941,17 +2949,23 @@ async fn handle_captain_post_message_inner(
                     .map(|l| truncate_preview(l, 120))
             })
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Captain Milestone".to_string());
+            .unwrap_or_else(|| default_title.to_string());
         let notif_body = truncate_preview(content, 500);
         let urgency = if effective_needs_attention {
             crate::notifications::NOTIFICATION_URGENCY_ACTION_NEEDED
         } else {
             crate::notifications::NOTIFICATION_URGENCY_INFO
         };
+        let notif_kind = if is_milestone {
+            crate::notifications::NOTIFICATION_KIND_CAPTAIN_MILESTONE
+        } else {
+            crate::notifications::NOTIFICATION_KIND_ERROR
+        };
 
         let mut action_payload = Map::new();
         action_payload.insert("captainSessionId".to_string(), json!(session_id));
         action_payload.insert("messageId".to_string(), json!(msg.id));
+        action_payload.insert("captainMessageKind".to_string(), json!(kind));
         if !related_session_ids.is_empty() {
             action_payload.insert("relatedSessionIds".to_string(), json!(related_session_ids));
         }
@@ -2970,7 +2984,7 @@ async fn handle_captain_post_message_inner(
             crate::notifications::CreateNotificationInput {
                 project_id: resolved_project_id.clone(),
                 session_id: Some(session_id.to_string()),
-                kind: Some(crate::notifications::NOTIFICATION_KIND_CAPTAIN_MILESTONE.to_string()),
+                kind: Some(notif_kind.to_string()),
                 urgency: Some(urgency.to_string()),
                 title: notif_title,
                 body: Some(notif_body),
@@ -2981,6 +2995,15 @@ async fn handle_captain_post_message_inner(
         {
             if let Some(ref pid) = notif.project_id {
                 affected_projects.insert(pid.clone());
+            }
+            meta.insert("notificationId".to_string(), json!(notif.id));
+            if let Ok(updated_metadata_json) = serde_json::to_string(&Value::Object(meta)) {
+                let _ = sqlx::query("UPDATE messages SET metadata_json = ? WHERE id = ?")
+                    .bind(&updated_metadata_json)
+                    .bind(&msg.id)
+                    .execute(db)
+                    .await;
+                msg.metadata_json = Some(updated_metadata_json);
             }
             notification_id = Some(notif.id);
         }

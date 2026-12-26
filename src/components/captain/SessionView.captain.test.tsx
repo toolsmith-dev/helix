@@ -10,6 +10,7 @@ import type {
   CaptainStatusEvent,
   CaptainWorkstreamSummary,
   Message,
+  Notification,
   PermissionRequestEvent,
   Session,
 } from "../../types";
@@ -49,6 +50,9 @@ const respondPermissionMock = vi.fn();
 const forgetMemoryMock = vi.fn();
 const getSessionStatsMock = vi.fn();
 const getSessionGitBranchMock = vi.fn();
+const listNotificationsMock = vi.fn();
+const dismissNotificationMock = vi.fn();
+const listDismissedInboxActionItemsMock = vi.fn();
 
 vi.mock("../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api")>();
@@ -82,6 +86,10 @@ vi.mock("../../api", async (importOriginal) => {
       pendingPermissions: [],
     }),
     getSessionStats: (...args: unknown[]) => getSessionStatsMock(...args),
+    listNotifications: (...args: unknown[]) => listNotificationsMock(...args),
+    dismissNotification: (...args: unknown[]) => dismissNotificationMock(...args),
+    listDismissedInboxActionItems: (...args: unknown[]) =>
+      listDismissedInboxActionItemsMock(...args),
     listAgentConnections: vi.fn().mockResolvedValue([]),
     listMcpServers: vi.fn().mockResolvedValue([]),
     listTeamworkRunsForSession: vi.fn().mockResolvedValue([]),
@@ -141,6 +149,9 @@ describe("SessionView Captain Mode integration", () => {
     vi.clearAllMocks();
     getSessionStatsMock.mockResolvedValue(null);
     getSessionGitBranchMock.mockResolvedValue(null);
+    listNotificationsMock.mockResolvedValue([]);
+    dismissNotificationMock.mockResolvedValue({});
+    listDismissedInboxActionItemsMock.mockResolvedValue([]);
 
     const visibleMessages: Message[] = [
       {
@@ -1126,6 +1137,161 @@ describe("SessionView Captain Mode integration", () => {
       ).toBe("Teamwork 0/3");
       expect(screen.getByText("Running")).toBeTruthy();
       expect(screen.getByText("Needs approval")).toBeTruthy();
+    });
+  });
+
+  it("renders inline Acknowledge on Milestone & Alert cards, dismisses linked notification on click, and syncs on inbox:updated", async () => {
+    const milestoneWithNotifId: Message = {
+      id: "m-milestone-1",
+      session_id: "cap-1",
+      role: "assistant",
+      content: "Auth refactor finished with 42 passing tests.",
+      visibility: "visible",
+      metadata_json: JSON.stringify({
+        captainMessageKind: "milestone",
+        title: "Auth Refactor Ready",
+        notificationId: "notif-m-1",
+      }),
+      created_at: "2026-12-25T00:05:00Z",
+    };
+    const legacyMilestoneFallback: Message = {
+      id: "m-milestone-legacy",
+      session_id: "cap-1",
+      role: "assistant",
+      content: "Legacy milestone matched via actionPayloadJson.messageId.",
+      visibility: "visible",
+      metadata_json: JSON.stringify({
+        captainMessageKind: "milestone",
+        title: "Legacy Milestone",
+      }),
+      created_at: "2026-12-25T00:06:00Z",
+    };
+    const alertWithNotifId: Message = {
+      id: "m-alert-1",
+      session_id: "cap-1",
+      role: "assistant",
+      content: "Staging health check failed.",
+      visibility: "visible",
+      metadata_json: JSON.stringify({
+        captainMessageKind: "alert",
+        title: "Staging Alert",
+        notificationId: "notif-a-1",
+      }),
+      created_at: "2026-12-25T00:07:00Z",
+    };
+
+    listMessagesMock.mockResolvedValue([
+      milestoneWithNotifId,
+      legacyMilestoneFallback,
+      alertWithNotifId,
+    ]);
+
+    let notificationsState: Notification[] = [
+      {
+        id: "notif-m-1",
+        projectId: "proj-1",
+        sessionId: "cap-1",
+        kind: "captain_milestone",
+        urgency: "action_needed",
+        title: "Auth Refactor Ready",
+        body: "Auth refactor finished with 42 passing tests.",
+        actionPayloadJson: JSON.stringify({
+          captainSessionId: "cap-1",
+          messageId: "m-milestone-1",
+        }),
+        readAt: null,
+        dismissedAt: null,
+        createdAt: "2026-12-25T00:05:00Z",
+      },
+      {
+        id: "notif-m-legacy",
+        projectId: "proj-1",
+        sessionId: "cap-1",
+        kind: "captain_milestone",
+        urgency: "info",
+        title: "Legacy Milestone",
+        body: "Legacy milestone matched via actionPayloadJson.messageId.",
+        actionPayloadJson: JSON.stringify({
+          captainSessionId: "cap-1",
+          messageId: "m-milestone-legacy",
+        }),
+        readAt: null,
+        dismissedAt: null,
+        createdAt: "2026-12-25T00:06:00Z",
+      },
+      {
+        id: "notif-a-1",
+        projectId: "proj-1",
+        sessionId: "cap-1",
+        kind: "error",
+        urgency: "action_needed",
+        title: "Staging Alert",
+        body: "Staging health check failed.",
+        actionPayloadJson: JSON.stringify({
+          captainSessionId: "cap-1",
+          messageId: "m-alert-1",
+        }),
+        readAt: null,
+        dismissedAt: null,
+        createdAt: "2026-12-25T00:07:00Z",
+      },
+    ];
+    listNotificationsMock.mockImplementation(async () => [...notificationsState]);
+    dismissNotificationMock.mockImplementation(async (id: string) => {
+      const now = "2026-12-25T00:10:00Z";
+      notificationsState = notificationsState.map((n) =>
+        n.id === id ? { ...n, readAt: now, dismissedAt: now } : n,
+      );
+      return notificationsState.find((n) => n.id === id);
+    });
+
+    render(
+      <SessionView
+        session={captainSession}
+        settings={DEFAULT_SETTINGS}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    // All three cards should show the inline Acknowledge button initially
+    await waitFor(() => {
+      expect(screen.getAllByTestId("captain-message-acknowledge-btn")).toHaveLength(3);
+    });
+
+    // Click Acknowledge on the first milestone card
+    const ackButtons = screen.getAllByTestId("captain-message-acknowledge-btn");
+    fireEvent.click(ackButtons[0]);
+
+    await waitFor(() => {
+      expect(dismissNotificationMock).toHaveBeenCalledWith("notif-m-1");
+      expect(screen.getAllByTestId("captain-message-acknowledge-btn")).toHaveLength(2);
+      expect(screen.getAllByTestId("captain-message-acknowledged-badge")).toHaveLength(1);
+    });
+
+    // Click Acknowledge on the legacy milestone card (matched via messageId fallback)
+    fireEvent.click(screen.getAllByTestId("captain-message-acknowledge-btn")[0]);
+    await waitFor(() => {
+      expect(dismissNotificationMock).toHaveBeenCalledWith("notif-m-legacy");
+      expect(screen.getAllByTestId("captain-message-acknowledge-btn")).toHaveLength(1);
+      expect(screen.getAllByTestId("captain-message-acknowledged-badge")).toHaveLength(2);
+    });
+
+    // External dismissal of the Alert notification from Inbox -> emits inbox:updated
+    const now = "2026-12-25T00:12:00Z";
+    notificationsState = notificationsState.map((n) =>
+      n.id === "notif-a-1" ? { ...n, readAt: now, dismissedAt: now } : n,
+    );
+    act(() => {
+      emitEvent("inbox:updated", {
+        reason: "notification_dismissed",
+        projectId: "proj-1",
+        sessionId: "cap-1",
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryAllByTestId("captain-message-acknowledge-btn")).toHaveLength(0);
+      expect(screen.getAllByTestId("captain-message-acknowledged-badge")).toHaveLength(3);
     });
   });
 });
