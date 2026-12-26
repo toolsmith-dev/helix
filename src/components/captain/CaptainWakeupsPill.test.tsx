@@ -273,8 +273,9 @@ describe("CaptainWakeupsPill", () => {
     // Standard wakeup does not render conditional badges
     expect(screen.queryByTestId("captain-wakeup-condition-wk-std")).toBeNull();
 
-    // Zero doubled tooltips: no element in the pill or popover carries a native title attribute
+    // Zero doubled tooltips: no element in the pill or portaled popover carries a native title attribute
     expect(container.querySelectorAll("[title]")).toHaveLength(0);
+    expect(popover.querySelectorAll("[title]")).toHaveLength(0);
   });
 
   it("formats conditional wakeup helpers accurately", () => {
@@ -471,5 +472,101 @@ describe("CaptainWakeupsPill", () => {
     expect(screen.getByTestId("captain-wakeups-countdown").textContent).toBe(
       "in 4m 53s",
     );
+  });
+
+  it("renders popover in a document.body portal with fixed positioning clamped to viewport and updates on resize/scroll", () => {
+    const originalInnerWidth = window.innerWidth;
+    const originalInnerHeight = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 1280,
+    });
+    Object.defineProperty(window, "innerHeight", {
+      configurable: true,
+      writable: true,
+      value: 800,
+    });
+
+    try {
+      const wakeup = makeWakeup();
+      const { container } = render(
+        <div
+          data-testid="clipped-header"
+          className="h-10 overflow-hidden"
+        >
+          <CaptainWakeupsPill wakeups={[wakeup]} onCancel={vi.fn()} />
+        </div>,
+      );
+
+      const pill = screen.getByTestId("captain-wakeups-pill");
+      let mockRect = {
+        top: 6,
+        bottom: 34,
+        left: 900,
+        right: 1020,
+        width: 120,
+        height: 28,
+        x: 900,
+        y: 6,
+        toJSON: () => ({}),
+      };
+      vi.spyOn(pill, "getBoundingClientRect").mockImplementation(() => mockRect);
+
+      fireEvent.click(pill);
+
+      const popover = screen.getByTestId("captain-wakeups-popover");
+      // Must be portaled directly into document.body (outside the overflow-hidden header)
+      expect(popover.parentElement).toBe(document.body);
+      expect(container.contains(popover)).toBe(false);
+      expect(popover.style.position).toBe("fixed");
+      expect(popover.style.top).toBe("40px"); // bottom (34) + offset (6)
+      expect(popover.style.width).toBe("352px");
+      expect(popover.style.left).toBe("668px"); // right (1020) - width (352)
+
+      // Clicking inside the portaled popover must NOT close it
+      fireEvent.mouseDown(popover);
+      expect(screen.getByTestId("captain-wakeups-popover")).toBeTruthy();
+
+      // Narrow mobile viewport: clamps width and left within viewport bounds on resize
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: 360,
+      });
+      mockRect = {
+        ...mockRect,
+        left: 220,
+        right: 300,
+      };
+      fireEvent(window, new Event("resize"));
+
+      expect(popover.style.width).toBe("344px"); // 360 - 16 margin
+      expect(popover.style.left).toBe("8px");
+
+      // Scroll updates vertical anchor position
+      mockRect = {
+        ...mockRect,
+        top: 20,
+        bottom: 48,
+      };
+      fireEvent(window, new Event("scroll"));
+      expect(popover.style.top).toBe("54px"); // 48 + 6
+
+      // Outside click and Escape still dismiss the portaled popover
+      fireEvent.mouseDown(document.body);
+      expect(screen.queryByTestId("captain-wakeups-popover")).toBeNull();
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: originalInnerWidth,
+      });
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        writable: true,
+        value: originalInnerHeight,
+      });
+    }
   });
 });

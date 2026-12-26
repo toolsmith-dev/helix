@@ -9,7 +9,9 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import type { UnlistenFn } from "@tauri-apps/api/event";
+import { useAnchoredPopoverPosition } from "../utils/useAnchoredPopoverPosition";
 import { backendListen as listen, isTauriEnv } from "../backend";
 import { AppControlActionError, type SessionControlHandle } from "../appControl";
 import {
@@ -1663,6 +1665,16 @@ export default function SessionView({
   const [isMobileComposerExpanded, setIsMobileComposerExpanded] = useState(false);
   const [showHeaderOverflowMenu, setShowHeaderOverflowMenu] = useState(false);
   const headerOverflowRef = useRef<HTMLDivElement>(null);
+  const headerOverflowPopoverRef = useRef<HTMLDivElement>(null);
+  const headerOverflowPosition = useAnchoredPopoverPosition({
+    open: showHeaderOverflowMenu,
+    anchorRef: headerOverflowRef,
+    popoverRef: headerOverflowPopoverRef,
+    preferredWidth: 192,
+    align: "end",
+    offset: 4,
+    margin: 8,
+  });
   const isInactiveTile = Boolean(compact && !isFocused);
 
   useEffect(() => {
@@ -7811,9 +7823,11 @@ export default function SessionView({
   useEffect(() => {
     if (!showHeaderOverflowMenu) return;
     const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
       if (
-        headerOverflowRef.current &&
-        !headerOverflowRef.current.contains(e.target as Node)
+        target &&
+        !headerOverflowRef.current?.contains(target) &&
+        !headerOverflowPopoverRef.current?.contains(target)
       ) {
         setShowHeaderOverflowMenu(false);
       }
@@ -8278,12 +8292,25 @@ export default function SessionView({
                   <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
                 )}
               </Button>
-              {showHeaderOverflowMenu && (
-                <div
-                  role="menu"
-                  aria-label="Tile actions"
-                  className="absolute right-0 top-full mt-1 w-48 rounded-lg border border-border bg-card text-card-foreground shadow-xl p-1 z-50 text-xs"
-                >
+              {showHeaderOverflowMenu &&
+                createPortal(
+                  <div
+                    ref={headerOverflowPopoverRef}
+                    role="menu"
+                    aria-label="Tile actions"
+                    style={{
+                      position: "fixed",
+                      left: headerOverflowPosition?.left ?? 8,
+                      width: headerOverflowPosition?.width ?? 192,
+                      maxHeight: headerOverflowPosition?.maxHeight,
+                      ...(headerOverflowPosition?.top !== undefined
+                        ? { top: headerOverflowPosition.top }
+                        : headerOverflowPosition?.bottom !== undefined
+                          ? { bottom: headerOverflowPosition.bottom }
+                          : { top: 8 }),
+                    }}
+                    className="z-[90] overflow-y-auto rounded-lg border border-border bg-card text-card-foreground shadow-xl p-1 text-xs"
+                  >
                   <button
                     type="button"
                     role="menuitem"
@@ -8452,7 +8479,8 @@ export default function SessionView({
                       <span>Close chat</span>
                     </button>
                   )}
-                </div>
+                </div>,
+                document.body,
               )}
             </div>
           ) : (
