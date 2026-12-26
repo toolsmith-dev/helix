@@ -18,6 +18,7 @@ import type {
   WorkerNode,
 } from "../types";
 import { cn } from "../lib/utils";
+import { useAnchoredPopoverPosition } from "../utils/useAnchoredPopoverPosition";
 import SearchableConfigSelect, {
   type SelectChoice,
 } from "./SearchableConfigSelect";
@@ -185,6 +186,18 @@ export default function SessionWorkerPill({
   const [handoffError, setHandoffError] = useState<string | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+
+  const popoverPosition = useAnchoredPopoverPosition({
+    open: popoverOpen,
+    anchorRef: triggerRef,
+    popoverRef,
+    preferredWidth: 320,
+    align: "end",
+    offset: 6,
+    margin: 8,
+  });
 
   useEffect(() => {
     if (openRequestToken > 0) {
@@ -195,9 +208,11 @@ export default function SessionWorkerPill({
   useEffect(() => {
     if (!popoverOpen) return;
     const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
       if (
-        containerRef.current &&
-        !containerRef.current.contains(e.target as Node)
+        target &&
+        !containerRef.current?.contains(target) &&
+        !popoverRef.current?.contains(target)
       ) {
         setPopoverOpen(false);
       }
@@ -317,6 +332,7 @@ export default function SessionWorkerPill({
   return (
     <div ref={containerRef} className="relative shrink-0">
       <button
+        ref={triggerRef}
         type="button"
         data-testid="session-worker-pill"
         aria-expanded={popoverOpen}
@@ -352,13 +368,26 @@ export default function SessionWorkerPill({
         <ChevronDown className="h-3 w-3 opacity-70 shrink-0" aria-hidden="true" />
       </button>
 
-      {popoverOpen && (
-        <div
-          role="dialog"
-          aria-label="Remote worker details"
-          data-testid="session-worker-popover"
-          className="absolute right-0 top-full mt-1.5 w-80 max-w-[90vw] rounded-xl border border-border bg-card text-card-foreground shadow-xl z-50 overflow-hidden"
-        >
+      {popoverOpen &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            role="dialog"
+            aria-label="Remote worker details"
+            data-testid="session-worker-popover"
+            style={{
+              position: "fixed",
+              left: popoverPosition?.left ?? 8,
+              width: popoverPosition?.width ?? 320,
+              maxHeight: popoverPosition?.maxHeight,
+              ...(popoverPosition?.top !== undefined
+                ? { top: popoverPosition.top }
+                : popoverPosition?.bottom !== undefined
+                  ? { bottom: popoverPosition.bottom }
+                  : { top: 8 }),
+            }}
+            className="z-[90] flex flex-col rounded-xl border border-border bg-card text-card-foreground shadow-xl overflow-hidden"
+          >
           <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border/70 bg-muted/35">
             <div className="flex items-center gap-2 min-w-0">
               <Server className="h-3.5 w-3.5 text-primary shrink-0" />
@@ -450,7 +479,8 @@ export default function SessionWorkerPill({
               <span>Hand off to another worker</span>
             </Button>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {handoffModalOpen &&

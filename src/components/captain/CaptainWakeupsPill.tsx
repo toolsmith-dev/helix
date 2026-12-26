@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AlertTriangle, Loader2, Repeat, Terminal, Timer, X } from "lucide-react";
 import type { CaptainWakeup } from "../../types";
 import { cn } from "../../lib/utils";
+import { useAnchoredPopoverPosition } from "../../utils/useAnchoredPopoverPosition";
 
 interface CaptainWakeupsPillProps {
   wakeups: CaptainWakeup[];
@@ -118,6 +120,18 @@ export default function CaptainWakeupsPill({
     () => new Set(),
   );
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+
+  const popoverPosition = useAnchoredPopoverPosition({
+    open,
+    anchorRef: triggerRef,
+    popoverRef,
+    preferredWidth: 352,
+    align: "end",
+    offset: 6,
+    margin: 8,
+  });
 
   const sortedWakeups = useMemo(() => {
     return [...wakeups].sort((a, b) => {
@@ -154,9 +168,9 @@ export default function CaptainWakeupsPill({
     const handlePointerDown = (event: MouseEvent) => {
       const target = event.target as Node | null;
       if (
-        containerRef.current &&
         target &&
-        !containerRef.current.contains(target)
+        !containerRef.current?.contains(target) &&
+        !popoverRef.current?.contains(target)
       ) {
         setOpen(false);
       }
@@ -211,6 +225,7 @@ export default function CaptainWakeupsPill({
       className={cn("relative inline-flex items-center shrink-0", className)}
     >
       <button
+        ref={triggerRef}
         type="button"
         data-testid="captain-wakeups-pill"
         aria-label={
@@ -271,14 +286,27 @@ export default function CaptainWakeupsPill({
         </span>
       </button>
 
-      {open && (
-        <div
-          role="dialog"
-          aria-label="Scheduled Captain wakeups"
-          data-testid="captain-wakeups-popover"
-          className="absolute right-0 top-full mt-1.5 z-50 w-[22rem] max-w-[calc(100vw-1rem)] rounded-lg border border-border bg-popover text-popover-foreground shadow-lg overflow-hidden"
-        >
-          <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border/70 bg-muted/30">
+      {open &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            role="dialog"
+            aria-label="Scheduled Captain wakeups"
+            data-testid="captain-wakeups-popover"
+            style={{
+              position: "fixed",
+              left: popoverPosition?.left ?? 8,
+              width: popoverPosition?.width ?? 352,
+              maxHeight: popoverPosition?.maxHeight,
+              ...(popoverPosition?.top !== undefined
+                ? { top: popoverPosition.top }
+                : popoverPosition?.bottom !== undefined
+                  ? { bottom: popoverPosition.bottom }
+                  : { top: 8 }),
+            }}
+            className="z-[90] flex flex-col rounded-lg border border-border bg-popover text-popover-foreground shadow-lg overflow-hidden"
+          >
+            <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border/70 bg-muted/30 shrink-0">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                 <Timer className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
@@ -303,7 +331,7 @@ export default function CaptainWakeupsPill({
             </button>
           </div>
 
-          <ul className="divide-y divide-border/60 max-h-80 overflow-y-auto">
+            <ul className="divide-y divide-border/60 min-h-0 flex-1 max-h-80 overflow-y-auto">
             {sortedWakeups.map((wakeup) => {
               const isCancelling = cancellingIds.has(wakeup.id);
               const relative = formatRelativeCountdown(wakeup.fireAt, nowMs);
@@ -452,8 +480,9 @@ export default function CaptainWakeupsPill({
               );
             })}
           </ul>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }
