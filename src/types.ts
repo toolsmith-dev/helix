@@ -3533,3 +3533,46 @@ export interface ConnectorTestResult {
   displayName: string | null;
   message: string;
 }
+
+export interface WorktreeStorageItem {
+  projectId: string;
+  projectName: string;
+  path: string;
+  branch: string;
+  sizeBytes: number;
+  isDirty: boolean;
+  isMerged: boolean;
+  hasUnpushedCommits: boolean;
+  sessionId?: string;
+  sessionTitle?: string;
+  canClean: boolean;
+}
+
+export interface ProjectWorktreeStorageSummary {
+  projectId: string;
+  projectName: string;
+  workingDir: string;
+  sizeBytes: number;
+  worktreeCount: number;
+  cleanableCount: number;
+  cleanableSizeBytes: number;
+}
+
+export interface WorktreeStorageSummary {
+  totalSizeBytes: number;
+  worktreeCount: number;
+  cleanableCount: number;
+  cleanableSizeBytes: number;
+  hostFreeDiskBytes: number;
+  lowDiskSpaceWarningGb: number;
+  lowDiskWarning: boolean;
+  projects: ProjectWorktreeStorageSummary[];
+  worktrees: WorktreeStorageItem[];
+}
+
+export interface WorktreeCleanupReport {
+  removedCount: number;
+  reclaimedBytes: number;
+  skippedDirtyCount: number;
+  errors: string[];
+}

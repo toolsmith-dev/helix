@@ -11,10 +11,23 @@ pub enum SafeWorktreeCleanupOutcome {
     SkippedDirty,
     /// Skipped because the worktree branch has commits not merged into the target repo `HEAD`.
     SkippedUnmerged,
+    /// Skipped because the worktree branch has local commits not pushed to its remote/upstream.
+    SkippedUnpushed,
     /// Skipped because the target path resolves to the main repository itself.
     SkippedMainRepo,
     /// Worktree directory did not exist on disk (metadata was still pruned).
     NotFound { branch_deleted: bool },
+}
+
+/// Outcome of attempting to transparently re-attach a cleaned-up worktree on session resume.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeReattachOutcome {
+    /// Existing worktree directory is already present on disk.
+    AlreadyPresent { worktree_path: String },
+    /// Worktree directory was re-created on the existing branch via `git worktree add <path> <branch>`.
+    Reattached { worktree_path: String, branch: String },
+    /// Branch no longer exists in git (e.g. merged & deleted) or cannot be attached; fall back to project dir.
+    FallbackToProjectDir { project_dir: String },
 }
 
 /// Returns `true` if `worktree_path` does not exist or has no uncommitted/untracked changes.
@@ -228,6 +241,289 @@ pub fn is_branch_merged_into_target(repo_dir: &str, branch: &str) -> bool {
         .any(|target| is_branch_merged_into_ref(repo, br, target))
 }
 
+fn rev_list_count(repo: &str, args: &[&str]) -> Option<u64> {
+    let mut cmd = git_cmd(repo);
+    cmd.arg("rev-list").arg("--count");
+    for a in args {
+        cmd.arg(a);
+    }
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<u64>()
+        .ok()
+}
+
+fn repo_has_any_remote(repo: &str) -> bool {
+    git_cmd(repo)
+        .args(["remote"])
+        .output()
+        .map(|out| out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn resolve_remote_merge_target_refs(repo: &str) -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::new();
+
+    // Check origin/HEAD symbolic ref first (most accurate remote default branch).
+    if let Ok(out) = git_cmd(repo)
+        .args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+        .output()
+    {
+        if out.status.success() {
+            let sym = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !sym.is_empty() {
+                candidates.push(sym);
+            }
+        }
+    }
+
+    // Also check common remote default branch names if present.
+    for fallback in ["refs/remotes/origin/main", "refs/remotes/origin/master"] {
+        if rev_parse_quiet(repo, fallback).is_some() {
+            candidates.push(fallback.to_string());
+        }
+    }
+
+    let mut seen_shas = std::collections::HashSet::new();
+    let mut unique_refs = Vec::new();
+    for r in candidates {
+        if let Some(sha) = rev_parse_quiet(repo, &r) {
+            if seen_shas.insert(sha) {
+                unique_refs.push(r);
+            }
+        }
+    }
+    unique_refs
+}
+
+fn is_branch_merged_into_remote_default(repo: &str, br: &str) -> bool {
+    resolve_remote_merge_target_refs(repo)
+        .iter()
+        .any(|target| is_branch_merged_into_ref(repo, br, target))
+}
+
+/// Returns `true` if `branch` has local commits that have not been pushed to its upstream
+/// tracking branch (or, if no upstream exists, not reachable from any remote / merge target).
+pub fn has_unpushed_commits(repo_dir: &str, branch: &str) -> bool {
+    let repo = repo_dir.trim();
+    let br = branch.trim();
+    if repo.is_empty() || br.is_empty() || !Path::new(repo).exists() {
+        return false;
+    }
+    // Verify the local branch exists before checking its commits.
+    if rev_parse_quiet(repo, &format!("refs/heads/{}", br)).is_none() {
+        return false;
+    }
+
+    // 1. Check explicit upstream tracking ref (`<branch>@{upstream}`) or `refs/remotes/origin/<branch>`.
+    let upstream_ref = git_cmd(repo)
+        .args([
+            "rev-parse",
+            "--abbrev-ref",
+            "--symbolic-full-name",
+            &format!("{}@{{upstream}}", br),
+        ])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let candidate = format!("refs/remotes/origin/{}", br);
+            rev_parse_quiet(repo, &candidate).map(|_| candidate)
+        });
+
+    if let Some(upstream) = upstream_ref {
+        let range = format!("{}..{}", upstream, br);
+        let ahead = rev_list_count(repo, &[&range]).unwrap_or(0);
+        if ahead == 0 {
+            return false;
+        }
+        // If those commits were already merged into the remote default branch, they are not unpushed.
+        return !is_branch_merged_into_remote_default(repo, br);
+    }
+
+    // 2. No upstream tracking branch: if already merged into target (HEAD or remote default), safe.
+    if is_branch_merged_into_target(repo, br) {
+        return false;
+    }
+
+    // 3. If the repo has remotes, check if the branch has commits not reachable from any remote ref.
+    if repo_has_any_remote(repo) {
+        return rev_list_count(repo, &[br, "--not", "--remotes"]).unwrap_or(0) > 0;
+    }
+
+    // 4. Local-only repo (no remotes): check if the branch has commits ahead of HEAD.
+    let range = format!("HEAD..{}", br);
+    rev_list_count(repo, &[&range]).unwrap_or(0) > 0
+}
+
+/// Sanitizes a branch name into the `.helix-worktrees/<dir>` leaf directory name.
+pub fn sanitize_worktree_dir_name(branch_name: &str) -> String {
+    branch_name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// Checks whether a local branch `refs/heads/<branch>` exists in `repo_dir`.
+pub fn local_branch_exists(repo_dir: &str, branch: &str) -> bool {
+    let repo = repo_dir.trim();
+    let br = branch.trim();
+    if repo.is_empty() || br.is_empty() || !Path::new(repo).exists() {
+        return false;
+    }
+    rev_parse_quiet(repo, &format!("refs/heads/{}", br)).is_some()
+}
+
+/// Finds the existing worktree path where `branch` is currently checked out, if any.
+fn find_checked_out_worktree_for_branch(repo_root: &str, branch: &str) -> Option<String> {
+    let out = git_cmd(repo_root)
+        .args(["worktree", "list", "--porcelain"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let target_ref = format!("refs/heads/{}", branch);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut current_wt: Option<String> = None;
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            current_wt = None;
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("worktree ") {
+            current_wt = Some(rest.trim().to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("branch ") {
+            if rest.trim() == target_ref {
+                if let Some(wt) = current_wt.as_ref() {
+                    if Path::new(wt).exists() {
+                        return Some(wt.clone());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Transparently re-attaches a cleaned-up worktree directory when resuming a session.
+///
+/// - If `preferred_worktree_path` already exists on disk, returns `AlreadyPresent`.
+/// - If `branch` still exists locally (`refs/heads/<branch>`):
+///   - If already checked out in another existing worktree (not the main repo), returns `AlreadyPresent`.
+///   - If checked out in the main repo itself, returns `FallbackToProjectDir`.
+///   - Otherwise runs `git worktree add <path> <branch>` and returns `Reattached`.
+/// - If `branch` no longer exists (e.g., already merged & deleted), returns `FallbackToProjectDir`.
+pub fn reattach_or_resolve_worktree(
+    repo_dir: &str,
+    preferred_worktree_path: Option<&str>,
+    branch: &str,
+) -> Result<WorktreeReattachOutcome, String> {
+    if let Some(existing) = preferred_worktree_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if Path::new(existing).exists() {
+            return Ok(WorktreeReattachOutcome::AlreadyPresent {
+                worktree_path: existing.to_string(),
+            });
+        }
+    }
+
+    let repo = repo_dir.trim();
+    let br = branch.trim();
+    if repo.is_empty() || br.is_empty() || !Path::new(repo).exists() {
+        return Ok(WorktreeReattachOutcome::FallbackToProjectDir {
+            project_dir: repo.to_string(),
+        });
+    }
+
+    let root_out = match git_cmd(repo).args(["rev-parse", "--show-toplevel"]).output() {
+        Ok(out) if out.status.success() => out,
+        _ => {
+            return Ok(WorktreeReattachOutcome::FallbackToProjectDir {
+                project_dir: repo.to_string(),
+            });
+        }
+    };
+    let repo_root = String::from_utf8_lossy(&root_out.stdout).trim().to_string();
+    if repo_root.is_empty() {
+        return Ok(WorktreeReattachOutcome::FallbackToProjectDir {
+            project_dir: repo.to_string(),
+        });
+    }
+
+    // Prune stale worktree admin entries before checking or re-attaching.
+    let _ = git_cmd(&repo_root).args(["worktree", "prune"]).output();
+
+    if !local_branch_exists(&repo_root, br) {
+        return Ok(WorktreeReattachOutcome::FallbackToProjectDir {
+            project_dir: repo.to_string(),
+        });
+    }
+
+    if let Some(existing_wt) = find_checked_out_worktree_for_branch(&repo_root, br) {
+        if paths_refer_to_same_dir(&repo_root, &existing_wt) {
+            return Ok(WorktreeReattachOutcome::FallbackToProjectDir {
+                project_dir: repo_root,
+            });
+        }
+        return Ok(WorktreeReattachOutcome::AlreadyPresent {
+            worktree_path: existing_wt,
+        });
+    }
+
+    let target_path = if let Some(pref) = preferred_worktree_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        PathBuf::from(pref)
+    } else {
+        let sanitized = sanitize_worktree_dir_name(br);
+        Path::new(&repo_root)
+            .join(".helix-worktrees")
+            .join(if sanitized.is_empty() { "worktree" } else { &sanitized })
+    };
+
+    if let Some(parent) = target_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create worktree parent directory: {}", e))?;
+    }
+
+    let target_str = target_path.to_string_lossy().to_string();
+    let add_out = git_cmd(&repo_root)
+        .args(["worktree", "add", &target_str, br])
+        .output()
+        .map_err(|e| format!("Failed to run git worktree add: {}", e))?;
+    if !add_out.status.success() {
+        let stderr = String::from_utf8_lossy(&add_out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("git worktree add failed for branch '{}'", br)
+        } else {
+            stderr
+        });
+    }
+
+    Ok(WorktreeReattachOutcome::Reattached {
+        worktree_path: target_str,
+        branch: br.to_string(),
+    })
+}
+
 /// Resolves the main git repository root from a linked worktree path using
 /// `git rev-parse --git-common-dir`. Returns `None` if `worktree_path` is not a git directory.
 pub fn resolve_main_repo_root_from_worktree(worktree_path: &str) -> Option<String> {
@@ -404,11 +700,12 @@ pub fn cleanup_worktree_if_safe(
         return Ok(SafeWorktreeCleanupOutcome::SkippedDirty);
     }
 
-    if require_merged {
-        if let Some(br) = branch.map(str::trim).filter(|s| !s.is_empty()) {
-            if !is_branch_merged_into_target(repo, br) {
-                return Ok(SafeWorktreeCleanupOutcome::SkippedUnmerged);
-            }
+    if let Some(br) = branch.map(str::trim).filter(|s| !s.is_empty()) {
+        if require_merged && !is_branch_merged_into_target(repo, br) {
+            return Ok(SafeWorktreeCleanupOutcome::SkippedUnmerged);
+        }
+        if has_unpushed_commits(repo, br) {
+            return Ok(SafeWorktreeCleanupOutcome::SkippedUnpushed);
         }
     }
 

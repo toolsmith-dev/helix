@@ -131,6 +131,8 @@ import type {
   QueuedWorkstreamActionResult,
   QueuedWorkstreamSummary,
   WorkstreamQueueUpdatedEvent,
+  WorktreeCleanupReport,
+  WorktreeStorageSummary,
   TaskDiffDetail,
   TestWebhookInput,
   TestWebhookResult,
@@ -3196,4 +3198,19 @@ export const onConnectorUpdated = (
     if (event.payload) {
       handler(event.payload);
     }
+  });
+
+// Worktree Storage & Auto-Cleanup (#104)
+export const listWorktreeStorageSummary = (): Promise<WorktreeStorageSummary> =>
+  invoke("list_worktree_storage_summary");
+
+export const cleanupMergedWorktrees = (
+  projectId?: string | null,
+  paths?: string[] | null,
+  force?: boolean | null,
+): Promise<WorktreeCleanupReport> =>
+  invoke("cleanup_merged_worktrees", {
+    projectId: projectId ?? null,
+    paths: paths ?? null,
+    force: force ?? null,
   });

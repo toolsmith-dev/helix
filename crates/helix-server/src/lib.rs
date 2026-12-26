@@ -2523,6 +2523,27 @@ async fn dispatch_command_core(
             let res = service::get_host_resource_snapshot(db, acp).await;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_worktree_storage_summary" => {
+            let res = service::list_worktree_storage_summary(db).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "cleanup_merged_worktrees" => {
+            let project_id = opt_str_arg(args, "projectId");
+            let paths: Option<Vec<String>> = args
+                .get("paths")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let force = args.get("force").and_then(|v| v.as_bool());
+            let res = service::cleanup_merged_worktrees(
+                db,
+                acp,
+                Some(&state.event_sink),
+                project_id,
+                paths,
+                force,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "list_queued_workstreams" => {
             let res = service::list_queued_workstreams(acp);
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

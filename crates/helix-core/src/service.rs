@@ -2559,6 +2559,351 @@ pub async fn get_host_resource_snapshot(
     crate::host_resources::get_host_resource_snapshot(db, Some(acp_manager)).await
 }
 
+pub async fn list_worktree_storage_summary(
+    db: &Db,
+) -> Result<crate::worktree::WorktreeStorageSummary, String> {
+    crate::worktree::list_worktree_storage_summary(db).await
+}
+
+pub async fn cleanup_merged_worktrees(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    project_id: Option<String>,
+    paths: Option<Vec<String>>,
+    force: Option<bool>,
+) -> Result<crate::worktree::WorktreeCleanupReport, String> {
+    crate::worktree::cleanup_merged_worktrees(
+        db,
+        Some(acp_manager),
+        sink,
+        project_id,
+        paths,
+        force,
+    )
+    .await
+}
+
+/// Safely auto-cleans a session's git worktree when `autoCleanupMergedWorktrees` is enabled,
+/// running git inspection/removal off the async runtime (`spawn_blocking`).
+///
+/// Never removes a worktree with uncommitted changes, untracked files, unpushed commits,
+/// unmerged commits (when `require_merged` is true), or an active running turn.
+/// Preserves full SQLite session history and `worktree_branch` while clearing `worktree_path`.
+pub async fn auto_cleanup_session_worktree_if_safe(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+    session: &Session,
+    require_merged: bool,
+    fetch_remote_if_unmerged: bool,
+) -> Result<bool, String> {
+    if !crate::ui_preferences::get_ui_settings(db)
+        .await
+        .auto_cleanup_merged_worktrees
+    {
+        return Ok(false);
+    }
+    let Some(wt_path) = session
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+    else {
+        return Ok(false);
+    };
+
+    if let Some(mgr) = acp_manager {
+        let is_active = mgr
+            .active_turns
+            .lock()
+            .ok()
+            .is_some_and(|g| g.contains_key(&session.id));
+        if is_active {
+            return Ok(false);
+        }
+    }
+
+    let mut repo_dir: Option<String> = None;
+    if let Some(pid) = session
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(proj) = get_project(db, pid.to_string()).await {
+            if !proj.working_dir.trim().is_empty()
+                && std::path::Path::new(proj.working_dir.trim()).exists()
+            {
+                repo_dir = Some(proj.working_dir);
+            }
+        }
+    }
+    let repo_dir = repo_dir.or_else(|| {
+        crate::worktree::resolve_main_repo_root_from_worktree(&wt_path)
+    });
+    let Some(repo) = repo_dir else {
+        return Ok(false);
+    };
+
+    let wt_check = wt_path.clone();
+    let repo_check = repo.clone();
+    let branch_check = session.worktree_branch.clone();
+    let eligible = tokio::task::spawn_blocking(move || {
+        if !std::path::Path::new(&wt_check).exists() {
+            return true;
+        }
+        if !crate::worktree::is_worktree_clean(&wt_check) {
+            return false;
+        }
+        if let Some(br) = branch_check
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if require_merged && !crate::worktree::is_branch_merged_into_target(&repo_check, br) {
+                if fetch_remote_if_unmerged {
+                    crate::worktree::fetch_remote_default_refs(&repo_check);
+                    if !crate::worktree::is_branch_merged_into_target(&repo_check, br) {
+                        return false;
+                    }
+                } else {
+                    return false;
+                }
+            }
+            if crate::worktree::has_unpushed_commits(&repo_check, br) {
+                return false;
+            }
+        }
+        true
+    })
+    .await
+    .unwrap_or(false);
+
+    if !eligible {
+        return Ok(false);
+    }
+
+    // Release any open ACP client / PTY handles bound to this worktree before removing it.
+    if let Some(mgr) = acp_manager {
+        if let Some(stale) = mgr.sessions.lock().await.remove(&session.id) {
+            let _ = stale.client.close().await;
+        }
+        mgr.pty_manager.close_for_session(&session.id);
+    }
+
+    let wt_rm = wt_path.clone();
+    let repo_rm = repo.clone();
+    let branch_rm = session.worktree_branch.clone();
+    let cleaned = tokio::task::spawn_blocking(move || {
+        matches!(
+            crate::worktree::cleanup_worktree_if_safe(
+                &repo_rm,
+                &wt_rm,
+                branch_rm.as_deref(),
+                require_merged,
+                true,
+            ),
+            Ok(
+                crate::worktree::SafeWorktreeCleanupOutcome::Removed { .. }
+                    | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { .. }
+            )
+        )
+    })
+    .await
+    .unwrap_or(false);
+
+    if cleaned {
+        let now = Utc::now();
+        query(
+            "UPDATE sessions \
+             SET worktree_path = NULL, acp_session_id = NULL, updated_at = ? \
+             WHERE id = ?",
+        )
+        .bind(&now)
+        .bind(&session.id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    Ok(cleaned)
+}
+
+/// Auto-cleans clean merged worktrees for sessions in `project_id` after PR merge detection.
+pub async fn auto_cleanup_merged_sessions_for_project(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    project_id: &str,
+) -> Result<usize, String> {
+    if !crate::ui_preferences::get_ui_settings(db)
+        .await
+        .auto_cleanup_merged_worktrees
+    {
+        return Ok(0);
+    }
+
+    if let Ok(proj) = get_project(db, project_id.to_string()).await {
+        let wd = proj.working_dir.trim().to_string();
+        if !wd.is_empty() && std::path::Path::new(&wd).exists() {
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::worktree::fetch_remote_default_refs(&wd);
+            })
+            .await;
+        }
+    }
+
+    let sessions: Vec<Session> = query_as::<_, Session>(
+        "SELECT * FROM sessions \
+         WHERE project_id = ? \
+           AND worktree_path IS NOT NULL \
+           AND TRIM(worktree_path) != ''",
+    )
+    .bind(project_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut cleaned_count = 0usize;
+    for session in sessions {
+        if auto_cleanup_session_worktree_if_safe(db, Some(acp_manager), &session, true, false)
+            .await
+            .unwrap_or(false)
+        {
+            cleaned_count += 1;
+            if session.workstream_status.is_none() {
+                let _ = query(
+                    "UPDATE sessions SET workstream_status = ? WHERE id = ? AND workstream_status IS NULL",
+                )
+                .bind(crate::models::WORKSTREAM_STATUS_MERGED)
+                .bind(&session.id)
+                .execute(db)
+                .await;
+            }
+        }
+    }
+
+    if cleaned_count > 0 {
+        crate::activity::emit_project_activity_updated(db, acp_manager, sink, project_id).await;
+        crate::app_control::workspace::emit_app_control_changed(sink, "sessions");
+    }
+
+    Ok(cleaned_count)
+}
+
+/// Ensures a session's working directory is ready before running a turn:
+/// - If `worktree_path` exists on disk, uses it directly.
+/// - If the worktree directory was cleaned up while `worktree_branch` still exists in git,
+///   transparently re-attaches via `git worktree add <path> <branch>` and updates SQLite.
+/// - If `worktree_branch` was already merged & deleted (or cannot be attached), falls back
+///   cleanly to the main project directory.
+pub async fn ensure_session_worktree_for_resume(
+    db: &Db,
+    session: &mut Session,
+    project: Option<&Project>,
+    agent_config: &str,
+) -> String {
+    let fallback_dir = extract_working_dir_opt(project, agent_config);
+    let current_wt = session
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    if let Some(ref wt) = current_wt {
+        if std::path::Path::new(wt).exists() {
+            return wt.clone();
+        }
+    }
+
+    let branch_opt = session
+        .worktree_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let Some(branch) = branch_opt else {
+        if current_wt.is_some() {
+            let now = Utc::now();
+            let _ = query(
+                "UPDATE sessions SET worktree_path = NULL, updated_at = ? WHERE id = ?",
+            )
+            .bind(&now)
+            .bind(&session.id)
+            .execute(db)
+            .await;
+            session.worktree_path = None;
+        }
+        return fallback_dir;
+    };
+
+    let repo_dir = fallback_dir.clone();
+    let pref_wt = current_wt.clone();
+    let br_clone = branch.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        crate::worktree::reattach_or_resolve_worktree(&repo_dir, pref_wt.as_deref(), &br_clone)
+    })
+    .await
+    .ok()
+    .and_then(|res| res.ok());
+
+    match outcome {
+        Some(
+            crate::worktree::WorktreeReattachOutcome::AlreadyPresent { worktree_path }
+            | crate::worktree::WorktreeReattachOutcome::Reattached { worktree_path, .. },
+        ) => {
+            if session.worktree_path.as_deref() != Some(worktree_path.as_str()) {
+                let now = Utc::now();
+                let _ = query(
+                    "UPDATE sessions SET worktree_path = ?, updated_at = ? WHERE id = ?",
+                )
+                .bind(&worktree_path)
+                .bind(&now)
+                .bind(&session.id)
+                .execute(db)
+                .await;
+                session.worktree_path = Some(worktree_path.clone());
+            }
+            worktree_path
+        }
+        Some(crate::worktree::WorktreeReattachOutcome::FallbackToProjectDir { project_dir }) => {
+            if session.worktree_path.is_some() {
+                let now = Utc::now();
+                let _ = query(
+                    "UPDATE sessions SET worktree_path = NULL, updated_at = ? WHERE id = ?",
+                )
+                .bind(&now)
+                .bind(&session.id)
+                .execute(db)
+                .await;
+                session.worktree_path = None;
+            }
+            if project_dir.trim().is_empty() {
+                fallback_dir
+            } else {
+                project_dir
+            }
+        }
+        None => {
+            if session.worktree_path.is_some() {
+                let now = Utc::now();
+                let _ = query(
+                    "UPDATE sessions SET worktree_path = NULL, updated_at = ? WHERE id = ?",
+                )
+                .bind(&now)
+                .bind(&session.id)
+                .execute(db)
+                .await;
+                session.worktree_path = None;
+            }
+            fallback_dir
+        }
+    }
+}
+
 pub fn list_queued_workstreams(
     acp_manager: &AcpSessionManager,
 ) -> Vec<crate::workstream_governor::QueuedWorkstreamSummary> {
@@ -3969,7 +4314,7 @@ async fn ensure_acp_session(
     };
     let _connect_guard = connect_lock.lock().await;
 
-    let session = fetch_session(db, session_id).await?;
+    let mut session = fetch_session(db, session_id).await?;
     let agent_id = session
         .agent_connection_id
         .clone()
@@ -3980,10 +4325,17 @@ async fn ensure_acp_session(
         .await
         .insert(session_id.to_string(), agent_id.clone());
 
+    let worktree_missing = session
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|wt| !std::path::Path::new(wt).exists());
+
     {
         let mut map = acp_manager.sessions.lock().await;
         if let Some(cached) = map.get(session_id) {
-            if cached.agent_id == agent_id {
+            if cached.agent_id == agent_id && !worktree_missing {
                 return Ok(cached.clone());
             }
             if let Some(stale) = map.remove(session_id) {
@@ -3997,7 +4349,8 @@ async fn ensure_acp_session(
         Some(pid) => Some(fetch_project(db, pid).await?),
         None => None,
     };
-    let cwd = resolve_session_working_dir(&session, project.as_ref(), &agent.config);
+    let cwd = ensure_session_worktree_for_resume(db, &mut session, project.as_ref(), &agent.config)
+        .await;
 
     let console_logs_err = acp_manager.session_console_logs.clone();
     let sid_err = session_id.to_string();
@@ -18873,6 +19226,7 @@ pub async fn merge_pull_request_with_events(
         number,
     )
     .await;
+    let _ = auto_cleanup_merged_sessions_for_project(db, acp_manager, sink, &project_id).await;
     Ok(())
 }
 

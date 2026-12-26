@@ -47,7 +47,103 @@ let uiSettings = {
   maxConcurrentLocalWorkstreams: 3,
   resourceGuardMaxRamPercent: 85,
   resourceGuardMaxCpuPercent: 90,
+  autoCleanupMergedWorktrees: true,
+  lowDiskSpaceWarningGb: 15,
 };
+
+const GIB = 1024 * 1024 * 1024;
+let mockHostFreeDiskBytes = Math.round(12.4 * GIB);
+let mockWorktreeItems = [
+  {
+    projectId: "proj-1",
+    projectName: "helix-acp",
+    workingDir: "C:\\dev\\helix-acp",
+    path: "C:\\dev\\helix-acp\\.helix-worktrees\\feat-contrast-polish",
+    branch: "feat/contrast-polish",
+    sizeBytes: Math.round(1.9 * GIB),
+    isDirty: false,
+    isMerged: true,
+    hasUnpushedCommits: false,
+    sessionId: "ws-2",
+    sessionTitle: "Fix dark mode contrast",
+    canClean: true,
+  },
+  {
+    projectId: "proj-2",
+    projectName: "cloud-workers",
+    workingDir: "C:\\dev\\cloud-workers",
+    path: "C:\\dev\\cloud-workers\\.helix-worktrees\\feat-otel-export",
+    branch: "feat/otel-export",
+    sizeBytes: Math.round(1.2 * GIB),
+    isDirty: false,
+    isMerged: true,
+    hasUnpushedCommits: false,
+    sessionId: "ws-4",
+    sessionTitle: "Add telemetry exporter",
+    canClean: true,
+  },
+  {
+    projectId: "proj-1",
+    projectName: "helix-acp",
+    workingDir: "C:\\dev\\helix-acp",
+    path: "C:\\dev\\helix-acp\\.helix-worktrees\\fix-pr-59-review",
+    branch: "fix/pr-59-review",
+    sizeBytes: Math.round(1.1 * GIB),
+    isDirty: true,
+    isMerged: false,
+    hasUnpushedCommits: true,
+    sessionId: "ws-1",
+    sessionTitle: "Review PR #59",
+    canClean: false,
+  },
+];
+
+function buildMockWorktreeStorageSummary() {
+  const projectMap = new Map();
+  let totalSizeBytes = 0;
+  let cleanableCount = 0;
+  let cleanableSizeBytes = 0;
+  for (const wt of mockWorktreeItems) {
+    totalSizeBytes += wt.sizeBytes;
+    if (wt.canClean) {
+      cleanableCount += 1;
+      cleanableSizeBytes += wt.sizeBytes;
+    }
+    const existing = projectMap.get(wt.projectId) || {
+      projectId: wt.projectId,
+      projectName: wt.projectName,
+      workingDir: wt.workingDir,
+      sizeBytes: 0,
+      worktreeCount: 0,
+      cleanableCount: 0,
+      cleanableSizeBytes: 0,
+    };
+    existing.sizeBytes += wt.sizeBytes;
+    existing.worktreeCount += 1;
+    if (wt.canClean) {
+      existing.cleanableCount += 1;
+      existing.cleanableSizeBytes += wt.sizeBytes;
+    }
+    projectMap.set(wt.projectId, existing);
+  }
+  const thresholdGb =
+    typeof uiSettings.lowDiskSpaceWarningGb === "number"
+      ? uiSettings.lowDiskSpaceWarningGb
+      : 15;
+  const lowDiskWarning =
+    thresholdGb > 0 && mockHostFreeDiskBytes < thresholdGb * GIB;
+  return {
+    totalSizeBytes,
+    worktreeCount: mockWorktreeItems.length,
+    cleanableCount,
+    cleanableSizeBytes,
+    hostFreeDiskBytes: mockHostFreeDiskBytes,
+    lowDiskSpaceWarningGb: thresholdGb,
+    lowDiskWarning,
+    projects: Array.from(projectMap.values()),
+    worktrees: mockWorktreeItems.map(({ workingDir: _wd, ...rest }) => rest),
+  };
+}
 
 const projects = [
   {
@@ -1421,6 +1517,40 @@ function handleRpc(cmd, args) {
         };
       }
       return null;
+    }
+    case "list_worktree_storage_summary":
+      return buildMockWorktreeStorageSummary();
+    case "cleanup_merged_worktrees": {
+      const targetProjectId = args?.projectId || null;
+      const targetPaths = Array.isArray(args?.paths) ? new Set(args.paths) : null;
+      const force = Boolean(args?.force);
+      let removedCount = 0;
+      let reclaimedBytes = 0;
+      let skippedDirtyCount = 0;
+      const remaining = [];
+      for (const wt of mockWorktreeItems) {
+        const matchesProject = !targetProjectId || wt.projectId === targetProjectId;
+        const matchesPath = !targetPaths || targetPaths.has(wt.path);
+        if (matchesProject && matchesPath) {
+          if (wt.canClean || force) {
+            removedCount += 1;
+            reclaimedBytes += wt.sizeBytes;
+            mockHostFreeDiskBytes += wt.sizeBytes;
+            continue;
+          }
+          if (wt.isDirty || wt.hasUnpushedCommits) {
+            skippedDirtyCount += 1;
+          }
+        }
+        remaining.push(wt);
+      }
+      mockWorktreeItems = remaining;
+      return {
+        removedCount,
+        reclaimedBytes,
+        skippedDirtyCount,
+        errors: [],
+      };
     }
     case "list_teamwork_runs":
     case "list_session_worktrees":

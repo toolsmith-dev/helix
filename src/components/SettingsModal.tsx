@@ -125,6 +125,7 @@ import WorkerNodesPanel from "./WorkerNodesPanel";
 import AutomationsPanel from "./AutomationsPanel";
 import ConnectorsSettingsPanel from "./ConnectorsSettingsPanel";
 import WorktreeSettingsPanel from "./WorktreeSettingsPanel";
+import WorktreeStorageSection from "./WorktreeStorageSection";
 import {
   getMatchingSettingsTabs,
   groupSettingsSearchMatches,
@@ -1714,6 +1715,11 @@ export default function SettingsModal({
                       </div>
                     </div>
                   </div>
+
+                  <WorktreeStorageSection
+                    settings={settings}
+                    onUpdateSettings={onUpdateSettings}
+                  />
                 </div>
 
                 <div className="pt-3 space-y-2 border-t border-border/60">

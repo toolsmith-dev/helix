@@ -385,4 +385,43 @@ describe("sidebar navigation visibility & workspace shortcuts", () => {
     expect(loaded.resourceGuardMaxRamPercent).toBe(75);
     expect(loaded.resourceGuardMaxCpuPercent).toBe(0);
   });
+
+  it("defaults, clamps, sanitizes, and persists worktree auto-cleanup and low disk warning settings", () => {
+    expect(DEFAULT_SETTINGS.autoCleanupMergedWorktrees).toBe(true);
+    expect(DEFAULT_SETTINGS.lowDiskSpaceWarningGb).toBe(15);
+
+    const clampedHigh = sanitizeSettings({
+      autoCleanupMergedWorktrees: false,
+      lowDiskSpaceWarningGb: 2500,
+    });
+    expect(clampedHigh.autoCleanupMergedWorktrees).toBe(false);
+    expect(clampedHigh.lowDiskSpaceWarningGb).toBe(1000);
+
+    const clampedLow = sanitizeSettings({
+      lowDiskSpaceWarningGb: -5,
+    });
+    expect(clampedLow.lowDiskSpaceWarningGb).toBe(0);
+
+    const invalid = sanitizeSettings({
+      autoCleanupMergedWorktrees: "yes",
+      lowDiskSpaceWarningGb: "twenty",
+    });
+    expect(invalid.autoCleanupMergedWorktrees).toBe(true);
+    expect(invalid.lowDiskSpaceWarningGb).toBe(15);
+
+    saveSettings({
+      ...DEFAULT_SETTINGS,
+      autoCleanupMergedWorktrees: false,
+      lowDiskSpaceWarningGb: 25,
+    });
+    const loaded = loadSettings();
+    expect(loaded.autoCleanupMergedWorktrees).toBe(false);
+    expect(loaded.lowDiskSpaceWarningGb).toBe(25);
+
+    saveSettings({
+      ...DEFAULT_SETTINGS,
+      lowDiskSpaceWarningGb: 0,
+    });
+    expect(loadSettings().lowDiskSpaceWarningGb).toBe(0);
+  });
 });

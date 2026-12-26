@@ -24,6 +24,9 @@ pub const MIN_CONCURRENT_LOCAL_WORKSTREAMS: u32 = 1;
 pub const MAX_CONCURRENT_LOCAL_WORKSTREAMS: u32 = 12;
 pub const DEFAULT_RESOURCE_GUARD_MAX_RAM_PERCENT: u32 = 85;
 pub const DEFAULT_RESOURCE_GUARD_MAX_CPU_PERCENT: u32 = 90;
+pub const DEFAULT_AUTO_CLEANUP_MERGED_WORKTREES: bool = true;
+pub const DEFAULT_LOW_DISK_SPACE_WARNING_GB: u32 = 15;
+pub const MAX_LOW_DISK_SPACE_WARNING_GB: u32 = 1000;
 
 const VALID_CONTEXT_TRANSFER_DEFAULTS: [&str; 5] = ["ask", "compacted", "recent", "full", "fresh"];
 const VALID_SOUND_ALERT_PRESETS: [&str; 3] = ["soft-chime", "crisp-ping", "subtle-pop"];
@@ -109,6 +112,14 @@ fn default_resource_guard_max_ram_percent() -> u32 {
 
 fn default_resource_guard_max_cpu_percent() -> u32 {
     DEFAULT_RESOURCE_GUARD_MAX_CPU_PERCENT
+}
+
+fn default_auto_cleanup_merged_worktrees() -> bool {
+    DEFAULT_AUTO_CLEANUP_MERGED_WORKTREES
+}
+
+fn default_low_disk_space_warning_gb() -> u32 {
+    DEFAULT_LOW_DISK_SPACE_WARNING_GB
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -200,6 +211,10 @@ pub struct UiSettings {
     pub resource_guard_max_ram_percent: u32,
     #[serde(default = "default_resource_guard_max_cpu_percent")]
     pub resource_guard_max_cpu_percent: u32,
+    #[serde(default = "default_auto_cleanup_merged_worktrees")]
+    pub auto_cleanup_merged_worktrees: bool,
+    #[serde(default = "default_low_disk_space_warning_gb")]
+    pub low_disk_space_warning_gb: u32,
 }
 
 impl Default for UiSettings {
@@ -235,6 +250,8 @@ impl Default for UiSettings {
             max_concurrent_local_workstreams: default_max_concurrent_local_workstreams(),
             resource_guard_max_ram_percent: default_resource_guard_max_ram_percent(),
             resource_guard_max_cpu_percent: default_resource_guard_max_cpu_percent(),
+            auto_cleanup_merged_worktrees: default_auto_cleanup_merged_worktrees(),
+            low_disk_space_warning_gb: default_low_disk_space_warning_gb(),
         }
     }
 }
@@ -260,6 +277,9 @@ impl UiSettings {
             .clamp(MIN_CONCURRENT_LOCAL_WORKSTREAMS, MAX_CONCURRENT_LOCAL_WORKSTREAMS);
         self.resource_guard_max_ram_percent = self.resource_guard_max_ram_percent.min(100);
         self.resource_guard_max_cpu_percent = self.resource_guard_max_cpu_percent.min(100);
+        self.low_disk_space_warning_gb = self
+            .low_disk_space_warning_gb
+            .min(MAX_LOW_DISK_SPACE_WARNING_GB);
         self
     }
 }

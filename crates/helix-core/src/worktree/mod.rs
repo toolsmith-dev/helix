@@ -3,6 +3,7 @@ pub mod cleanup;
 pub mod config;
 pub mod copy;
 pub mod hooks;
+pub mod storage;
 
 pub use checkpoints::{
     create_and_store_checkpoint, create_git_checkpoint, get_checkpoint,
@@ -13,9 +14,16 @@ pub use checkpoints::{
     WORKTREE_CHECKPOINT_CREATED_EVENT, WORKTREE_CHECKPOINT_RESTORED_EVENT,
 };
 pub use cleanup::{
-    cleanup_worktree_if_safe, fetch_remote_default_refs, is_branch_merged_into_target,
-    is_worktree_clean, remove_worktree_and_prune, resolve_main_repo_root_from_worktree,
-    SafeWorktreeCleanupOutcome,
+    cleanup_worktree_if_safe, fetch_remote_default_refs, has_unpushed_commits,
+    is_branch_merged_into_target, is_worktree_clean, local_branch_exists,
+    reattach_or_resolve_worktree, remove_worktree_and_prune,
+    resolve_main_repo_root_from_worktree, sanitize_worktree_dir_name, SafeWorktreeCleanupOutcome,
+    WorktreeReattachOutcome,
+};
+pub use storage::{
+    cleanup_merged_worktrees, compute_dir_size_bytes, compute_low_disk_warning,
+    detect_host_free_disk_bytes, list_worktree_storage_summary, ProjectWorktreeStorageSummary,
+    WorktreeCleanupReport, WorktreeStorageItem, WorktreeStorageSummary,
 };
 pub use config::{
     compute_hooks_hash, load_worktree_config, parse_helix_yaml, parse_worktreeinclude,

@@ -101,6 +101,73 @@ vi.mock("../api", () => ({
   listProjects: vi.fn().mockResolvedValue([]),
   getWorktreeConfig: vi.fn(),
   setWorktreeRepoTrust: vi.fn(),
+  listWorktreeStorageSummary: vi.fn().mockResolvedValue({
+    totalSizeBytes: 4 * 1024 * 1024 * 1024,
+    worktreeCount: 3,
+    cleanableCount: 2,
+    cleanableSizeBytes: 3 * 1024 * 1024 * 1024,
+    hostFreeDiskBytes: 10 * 1024 * 1024 * 1024,
+    lowDiskSpaceWarningGb: 15,
+    lowDiskWarning: true,
+    projects: [
+      {
+        projectId: "proj-1",
+        projectName: "helix-acp",
+        workingDir: "C:\\dev\\helix-acp",
+        sizeBytes: 4 * 1024 * 1024 * 1024,
+        worktreeCount: 3,
+        cleanableCount: 2,
+        cleanableSizeBytes: 3 * 1024 * 1024 * 1024,
+      },
+    ],
+    worktrees: [
+      {
+        projectId: "proj-1",
+        projectName: "helix-acp",
+        path: "C:\\dev\\helix-acp\\.helix-worktrees\\merged-a",
+        branch: "feat/merged-a",
+        sizeBytes: 2 * 1024 * 1024 * 1024,
+        isDirty: false,
+        isMerged: true,
+        hasUnpushedCommits: false,
+        sessionId: "s-1",
+        sessionTitle: "Merged Feature A",
+        canClean: true,
+      },
+      {
+        projectId: "proj-1",
+        projectName: "helix-acp",
+        path: "C:\\dev\\helix-acp\\.helix-worktrees\\merged-b",
+        branch: "feat/merged-b",
+        sizeBytes: 1 * 1024 * 1024 * 1024,
+        isDirty: false,
+        isMerged: true,
+        hasUnpushedCommits: false,
+        sessionId: "s-2",
+        sessionTitle: "Merged Feature B",
+        canClean: true,
+      },
+      {
+        projectId: "proj-1",
+        projectName: "helix-acp",
+        path: "C:\\dev\\helix-acp\\.helix-worktrees\\dirty-c",
+        branch: "fix/dirty-c",
+        sizeBytes: 1 * 1024 * 1024 * 1024,
+        isDirty: true,
+        isMerged: false,
+        hasUnpushedCommits: true,
+        sessionId: "s-3",
+        sessionTitle: "Active Fix C",
+        canClean: false,
+      },
+    ],
+  }),
+  cleanupMergedWorktrees: vi.fn().mockResolvedValue({
+    removedCount: 2,
+    reclaimedBytes: 3 * 1024 * 1024 * 1024,
+    skippedDirtyCount: 1,
+    errors: [],
+  }),
   upsertSecret: vi.fn(),
   createAgentConnection: vi.fn(),
   updateAgentConnection: vi.fn(),
@@ -1821,5 +1888,199 @@ describe("SettingsModal", () => {
     );
 
     expect(screen.getAllByText("Disabled")).toHaveLength(2);
+  });
+
+  it("renders Worktree Storage & Auto-Cleanup UI, handles toggle/threshold updates, confirmation cleanup, and Settings search", async () => {
+    const user = userEvent.setup();
+    const onUpdateSettings = vi.fn();
+    const scrollIntoViewMock = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+    try {
+      vi.mocked(api.listWorktreeStorageSummary)
+        .mockResolvedValueOnce({
+          totalSizeBytes: 4 * 1024 * 1024 * 1024,
+          worktreeCount: 3,
+          cleanableCount: 2,
+          cleanableSizeBytes: 3 * 1024 * 1024 * 1024,
+          hostFreeDiskBytes: 10 * 1024 * 1024 * 1024,
+          lowDiskSpaceWarningGb: 15,
+          lowDiskWarning: true,
+          projects: [
+            {
+              projectId: "proj-1",
+              projectName: "helix-acp",
+              workingDir: "C:\\dev\\helix-acp",
+              sizeBytes: 4 * 1024 * 1024 * 1024,
+              worktreeCount: 3,
+              cleanableCount: 2,
+              cleanableSizeBytes: 3 * 1024 * 1024 * 1024,
+            },
+          ],
+          worktrees: [
+            {
+              projectId: "proj-1",
+              projectName: "helix-acp",
+              path: "C:\\dev\\helix-acp\\.helix-worktrees\\merged-a",
+              branch: "feat/merged-a",
+              sizeBytes: 2 * 1024 * 1024 * 1024,
+              isDirty: false,
+              isMerged: true,
+              hasUnpushedCommits: false,
+              sessionId: "s-1",
+              sessionTitle: "Merged Feature A",
+              canClean: true,
+            },
+            {
+              projectId: "proj-1",
+              projectName: "helix-acp",
+              path: "C:\\dev\\helix-acp\\.helix-worktrees\\merged-b",
+              branch: "feat/merged-b",
+              sizeBytes: 1 * 1024 * 1024 * 1024,
+              isDirty: false,
+              isMerged: true,
+              hasUnpushedCommits: false,
+              sessionId: "s-2",
+              sessionTitle: "Merged Feature B",
+              canClean: true,
+            },
+            {
+              projectId: "proj-1",
+              projectName: "helix-acp",
+              path: "C:\\dev\\helix-acp\\.helix-worktrees\\dirty-c",
+              branch: "fix/dirty-c",
+              sizeBytes: 1 * 1024 * 1024 * 1024,
+              isDirty: true,
+              isMerged: false,
+              hasUnpushedCommits: true,
+              sessionId: "s-3",
+              sessionTitle: "Active Fix C",
+              canClean: false,
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          totalSizeBytes: 1 * 1024 * 1024 * 1024,
+          worktreeCount: 1,
+          cleanableCount: 0,
+          cleanableSizeBytes: 0,
+          hostFreeDiskBytes: 13 * 1024 * 1024 * 1024,
+          lowDiskSpaceWarningGb: 15,
+          lowDiskWarning: true,
+          projects: [
+            {
+              projectId: "proj-1",
+              projectName: "helix-acp",
+              workingDir: "C:\\dev\\helix-acp",
+              sizeBytes: 1 * 1024 * 1024 * 1024,
+              worktreeCount: 1,
+              cleanableCount: 0,
+              cleanableSizeBytes: 0,
+            },
+          ],
+          worktrees: [
+            {
+              projectId: "proj-1",
+              projectName: "helix-acp",
+              path: "C:\\dev\\helix-acp\\.helix-worktrees\\dirty-c",
+              branch: "fix/dirty-c",
+              sizeBytes: 1 * 1024 * 1024 * 1024,
+              isDirty: true,
+              isMerged: false,
+              hasUnpushedCommits: true,
+              sessionId: "s-3",
+              sessionTitle: "Active Fix C",
+              canClean: false,
+            },
+          ],
+        });
+
+      render(
+        <SettingsModal
+          settings={DEFAULT_SETTINGS}
+          appearance={TEST_APPEARANCE}
+          systemPrefersDark={true}
+          onUpdateSettings={onUpdateSettings}
+          onResetSettings={vi.fn()}
+          onUpdateAppearance={vi.fn()}
+          onResetAppearance={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      const section = screen.getByTestId("settings-worktree-storage-section");
+      expect(section).toBeInTheDocument();
+
+      // Verify live summary renders
+      expect(await screen.findByTestId("worktree-total-size")).toHaveTextContent("4.0 GB");
+      expect(screen.getByTestId("worktree-cleanable-count")).toHaveTextContent("2 worktrees");
+      expect(screen.getByTestId("worktree-host-free-disk")).toHaveTextContent("10.0 GB");
+      expect(screen.getByTestId("low-disk-warning-badge")).toHaveTextContent("Low disk");
+
+      // Refresh button uses data-tooltip without native title attribute (no doubled tooltips)
+      const refreshBtn = screen.getByRole("button", {
+        name: "Refresh worktree storage",
+      });
+      expect(refreshBtn).not.toHaveAttribute("title");
+
+      // Toggle auto-cleanup
+      const autoCleanupSwitch = screen.getByRole("switch", {
+        name: /Auto-remove clean worktrees when PR merges or workstream finishes/i,
+      });
+      expect(autoCleanupSwitch).toHaveAttribute("aria-checked", "true");
+      await user.click(autoCleanupSwitch);
+      expect(onUpdateSettings).toHaveBeenCalledWith({
+        autoCleanupMergedWorktrees: false,
+      });
+
+      // Adjust low disk threshold via stepper and number input
+      await user.click(
+        screen.getByRole("button", {
+          name: "Increase low disk space warning threshold",
+        }),
+      );
+      expect(onUpdateSettings).toHaveBeenCalledWith({
+        lowDiskSpaceWarningGb: 16,
+      });
+
+      const thresholdInput = screen.getByLabelText(
+        "Low disk space warning threshold (GB)",
+      ) as HTMLInputElement;
+      fireEvent.change(thresholdInput, { target: { value: "1500" } });
+      expect(onUpdateSettings).toHaveBeenCalledWith({
+        lowDiskSpaceWarningGb: 1000,
+      });
+
+      // 1-click Clean merged worktrees -> confirmation dialog -> execute -> feedback banner
+      await user.click(screen.getByTestId("clean-merged-worktrees-button"));
+      expect(
+        screen.getByRole("dialog", { name: "Clean merged worktrees" }),
+      ).toBeInTheDocument();
+      await user.click(screen.getByTestId("confirm-clean-merged-worktrees"));
+
+      await waitFor(() => {
+        expect(api.cleanupMergedWorktrees).toHaveBeenCalledTimes(1);
+      });
+      const resultBanner = await screen.findByTestId("worktree-cleanup-result");
+      expect(resultBanner).toHaveTextContent("Removed 2 merged worktrees and reclaimed 3.0 GB.");
+      expect(resultBanner).toHaveTextContent("Skipped 1 worktree with uncommitted or unpushed changes.");
+
+      // Verify Settings search finds the new worktree storage & auto-cleanup entries
+      const searchInput = screen.getByRole("searchbox", {
+        name: "Search settings",
+      });
+      await user.type(searchInput, "low disk");
+      const lowDiskMatch = screen.getByRole("button", {
+        name: /Low disk space warning threshold \(GB\)/i,
+      });
+      await user.click(lowDiskMatch);
+      const lowDiskRow = document.querySelector(
+        '[data-setting-id="setting-low-disk-space-warning-gb"]',
+      );
+      expect(lowDiskRow).toHaveAttribute("data-setting-highlighted", "true");
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
   });
 });

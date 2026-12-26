@@ -48,6 +48,9 @@ export const MIN_CONCURRENT_LOCAL_WORKSTREAMS = 1;
 export const MAX_CONCURRENT_LOCAL_WORKSTREAMS = 12;
 export const DEFAULT_RESOURCE_GUARD_MAX_RAM_PERCENT = 85;
 export const DEFAULT_RESOURCE_GUARD_MAX_CPU_PERCENT = 90;
+export const DEFAULT_AUTO_CLEANUP_MERGED_WORKTREES = true;
+export const DEFAULT_LOW_DISK_SPACE_WARNING_GB = 15;
+export const MAX_LOW_DISK_SPACE_WARNING_GB = 1000;
 
 function parseMaxConcurrentLocalWorkstreams(value: unknown): number {
   if (typeof value === "number" && Number.isFinite(value)) {
@@ -64,6 +67,13 @@ function parseResourceGuardPercent(value: unknown, fallback: number): number {
     return Math.min(100, Math.max(0, Math.round(value)));
   }
   return fallback;
+}
+
+function parseLowDiskSpaceWarningGb(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Math.min(MAX_LOW_DISK_SPACE_WARNING_GB, Math.max(0, Math.round(value)));
+  }
+  return DEFAULT_LOW_DISK_SPACE_WARNING_GB;
 }
 
 export type WorkspaceShortcutId =
@@ -282,6 +292,8 @@ export interface AppSettings {
   maxConcurrentLocalWorkstreams: number;
   resourceGuardMaxRamPercent: number;
   resourceGuardMaxCpuPercent: number;
+  autoCleanupMergedWorktrees: boolean;
+  lowDiskSpaceWarningGb: number;
 }
 
 export const SETTINGS_STORAGE_KEY = "helix_settings";
@@ -320,6 +332,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   maxConcurrentLocalWorkstreams: DEFAULT_MAX_CONCURRENT_LOCAL_WORKSTREAMS,
   resourceGuardMaxRamPercent: DEFAULT_RESOURCE_GUARD_MAX_RAM_PERCENT,
   resourceGuardMaxCpuPercent: DEFAULT_RESOURCE_GUARD_MAX_CPU_PERCENT,
+  autoCleanupMergedWorktrees: DEFAULT_AUTO_CLEANUP_MERGED_WORKTREES,
+  lowDiskSpaceWarningGb: DEFAULT_LOW_DISK_SPACE_WARNING_GB,
 };
 
 export function sanitizeSettings(raw: unknown): AppSettings {
@@ -443,6 +457,13 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     resourceGuardMaxCpuPercent: parseResourceGuardPercent(
       parsed.resourceGuardMaxCpuPercent,
       DEFAULT_RESOURCE_GUARD_MAX_CPU_PERCENT,
+    ),
+    autoCleanupMergedWorktrees:
+      typeof parsed.autoCleanupMergedWorktrees === "boolean"
+        ? parsed.autoCleanupMergedWorktrees
+        : DEFAULT_SETTINGS.autoCleanupMergedWorktrees,
+    lowDiskSpaceWarningGb: parseLowDiskSpaceWarningGb(
+      parsed.lowDiskSpaceWarningGb,
     ),
   };
 }

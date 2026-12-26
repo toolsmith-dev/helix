@@ -752,6 +752,27 @@ pub async fn get_host_resource_snapshot(
 }
 
 #[tauri::command]
+pub async fn list_worktree_storage_summary(
+    db: State<'_, Db>,
+) -> Result<helix_core::worktree::WorktreeStorageSummary, String> {
+    service::list_worktree_storage_summary(&db).await
+}
+
+#[tauri::command]
+pub async fn cleanup_merged_worktrees(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    project_id: Option<String>,
+    paths: Option<Vec<String>>,
+    force: Option<bool>,
+) -> Result<helix_core::worktree::WorktreeCleanupReport, String> {
+    let sink = sink_for(&app);
+    service::cleanup_merged_worktrees(&db, &acp_manager, Some(&sink), project_id, paths, force)
+        .await
+}
+
+#[tauri::command]
 pub async fn list_queued_workstreams(
     acp_manager: State<'_, Arc<AcpSessionManager>>,
 ) -> Result<Vec<helix_core::workstream_governor::QueuedWorkstreamSummary>, String> {

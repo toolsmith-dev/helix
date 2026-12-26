@@ -527,6 +527,8 @@ pub fn run() {
             commands::list_captain_wakeups,
             commands::cancel_captain_wakeup,
             commands::get_host_resource_snapshot,
+            commands::list_worktree_storage_summary,
+            commands::cleanup_merged_worktrees,
             commands::list_queued_workstreams,
             commands::force_start_queued_workstream,
             commands::cancel_queued_workstream,

@@ -1263,6 +1263,10 @@ pub async fn reconcile_merged_needs_review_tasks(
         return Ok(0);
     }
 
+    let auto_cleanup_enabled = crate::ui_preferences::get_ui_settings(db)
+        .await
+        .auto_cleanup_merged_worktrees;
+
     let mut project_dirs: HashMap<String, String> = HashMap::new();
     let mut fetched_repos: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut reconciled_project_ids: std::collections::HashSet<String> =
@@ -1361,20 +1365,24 @@ pub async fn reconcile_merged_needs_review_tasks(
                 return (false, false);
             }
 
-            let cleaned = if let Some(ref wt) = wt_path_c {
-                matches!(
-                    crate::worktree::cleanup_worktree_if_safe(
-                        &repo_c,
-                        wt,
-                        Some(&branch_c),
-                        true,
-                        true,
-                    ),
-                    Ok(
-                        crate::worktree::SafeWorktreeCleanupOutcome::Removed { .. }
-                            | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { .. }
+            let cleaned = if auto_cleanup_enabled {
+                if let Some(ref wt) = wt_path_c {
+                    matches!(
+                        crate::worktree::cleanup_worktree_if_safe(
+                            &repo_c,
+                            wt,
+                            Some(&branch_c),
+                            true,
+                            true,
+                        ),
+                        Ok(
+                            crate::worktree::SafeWorktreeCleanupOutcome::Removed { .. }
+                                | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { .. }
+                        )
                     )
-                )
+                } else {
+                    false
+                }
             } else {
                 false
             };
@@ -1461,6 +1469,10 @@ pub async fn reconcile_tasks_for_merged_pr_db(
         .map(|p| p.working_dir)
         .unwrap_or_default();
 
+    let auto_cleanup_enabled = crate::ui_preferences::get_ui_settings(db)
+        .await
+        .auto_cleanup_merged_worktrees;
+
     for task in candidates {
         let pr_matches = task.pr_url.as_deref().is_some_and(|raw| {
             let trimmed = raw.trim().trim_end_matches('/');
@@ -1470,7 +1482,9 @@ pub async fn reconcile_tasks_for_merged_pr_db(
             continue;
         }
 
-        let worktree_cleaned = if let Some(ref wt_path) = task
+        let worktree_cleaned = if !auto_cleanup_enabled {
+            false
+        } else if let Some(ref wt_path) = task
             .worktree_path
             .as_deref()
             .map(str::trim)

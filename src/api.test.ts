@@ -1136,6 +1136,8 @@ describe("api Tauri invoke wrappers", () => {
       maxConcurrentLocalWorkstreams: 3,
       resourceGuardMaxRamPercent: 85,
       resourceGuardMaxCpuPercent: 90,
+      autoCleanupMergedWorktrees: true,
+      lowDiskSpaceWarningGb: 15,
     };
     await api.updateUiSettings(sampleSettings);
     expect(mockedInvoke).toHaveBeenCalledWith("update_ui_settings", {
@@ -1711,5 +1713,46 @@ describe("api Tauri invoke wrappers", () => {
         (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = origTauri;
       }
     }
+  });
+
+  it("uses camelCase keys for worktree storage summary and cleanup commands", async () => {
+    const mockSummary = {
+      totalSizeBytes: 3 * 1024 * 1024 * 1024,
+      worktreeCount: 2,
+      cleanableCount: 1,
+      cleanableSizeBytes: 1024 * 1024 * 1024,
+      hostFreeDiskBytes: 10 * 1024 * 1024 * 1024,
+      lowDiskSpaceWarningGb: 15,
+      lowDiskWarning: true,
+      projects: [],
+      worktrees: [],
+    };
+    mockedInvoke.mockResolvedValueOnce(mockSummary);
+    const summary = await api.listWorktreeStorageSummary();
+    expect(mockedInvoke).toHaveBeenCalledWith("list_worktree_storage_summary");
+    expect(summary).toEqual(mockSummary);
+
+    const mockReport = {
+      removedCount: 1,
+      reclaimedBytes: 1024 * 1024 * 1024,
+      skippedDirtyCount: 1,
+      errors: [],
+    };
+    mockedInvoke.mockResolvedValueOnce(mockReport);
+    const reportDefault = await api.cleanupMergedWorktrees();
+    expect(mockedInvoke).toHaveBeenCalledWith("cleanup_merged_worktrees", {
+      projectId: null,
+      paths: null,
+      force: null,
+    });
+    expect(reportDefault).toEqual(mockReport);
+
+    mockedInvoke.mockResolvedValueOnce(mockReport);
+    await api.cleanupMergedWorktrees("proj-1", ["/repo/.helix-worktrees/a"], true);
+    expect(mockedInvoke).toHaveBeenCalledWith("cleanup_merged_worktrees", {
+      projectId: "proj-1",
+      paths: ["/repo/.helix-worktrees/a"],
+      force: true,
+    });
   });
 });

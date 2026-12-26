@@ -2282,7 +2282,21 @@ pub async fn dismiss_captain_workstream(
         return Err(format!("Session '{}' not found", session_id));
     }
 
-    let session = crate::service::get_session(db, session_id.to_string()).await?;
+    let mut session = crate::service::get_session(db, session_id.to_string()).await?;
+    if crate::service::auto_cleanup_session_worktree_if_safe(
+        db,
+        Some(acp_manager),
+        &session,
+        true,
+        false,
+    )
+    .await
+    .unwrap_or(false)
+    {
+        if let Ok(refreshed) = crate::service::get_session(db, session_id.to_string()).await {
+            session = refreshed;
+        }
+    }
     if let Some(ref pid) = session.project_id {
         crate::activity::emit_project_activity_updated(db, acp_manager, sink, pid).await;
     }
@@ -2341,6 +2355,16 @@ pub async fn clear_completed_captain_workstreams(
             if let Some(pid) = ws.project_id {
                 affected_projects.insert(pid);
             }
+            if let Ok(sess) = crate::service::get_session(db, ws.session_id.clone()).await {
+                let _ = crate::service::auto_cleanup_session_worktree_if_safe(
+                    db,
+                    Some(acp_manager),
+                    &sess,
+                    true,
+                    false,
+                )
+                .await;
+            }
             dismissed_ids.push(ws.session_id);
         }
     }
@@ -2371,7 +2395,23 @@ pub async fn set_captain_workstream_status(
         return Err(format!("Session '{}' not found", session_id));
     }
 
-    let session = crate::service::get_session(db, session_id.to_string()).await?;
+    let mut session = crate::service::get_session(db, session_id.to_string()).await?;
+    if normalized.as_deref() == Some(crate::models::WORKSTREAM_STATUS_MERGED) {
+        if crate::service::auto_cleanup_session_worktree_if_safe(
+            db,
+            Some(acp_manager),
+            &session,
+            true,
+            true,
+        )
+        .await
+        .unwrap_or(false)
+        {
+            if let Ok(refreshed) = crate::service::get_session(db, session_id.to_string()).await {
+                session = refreshed;
+            }
+        }
+    }
     if let Some(ref pid) = session.project_id {
         crate::activity::emit_project_activity_updated(db, acp_manager, sink, pid).await;
     }
