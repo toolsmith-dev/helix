@@ -392,6 +392,7 @@ import {
 } from "../utils/chatMessageBadges";
 import { stripMarkdownToPlainText } from "../utils/stripMarkdown";
 import SentQuoteBadge from "./SentQuoteBadge";
+import CollapsibleUserMessage from "./CollapsibleUserMessage";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import {
@@ -9885,9 +9886,10 @@ export default function SessionView({
                         </div>
                       )}
                       {cleanContent && (
-                        <div className="min-w-0 break-words [overflow-wrap:anywhere]">
-                          {cleanContent}
-                        </div>
+                        <CollapsibleUserMessage
+                          content={cleanContent}
+                          forceExpanded={highlightedMessageId === msg.id}
+                        />
                       )}
                     </div>
                     {turnCheckpointForMsg && (
