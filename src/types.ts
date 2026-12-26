@@ -422,6 +422,7 @@ export type WorkstreamQueueReason =
   | "concurrency_limit"
   | "ram_pressure"
   | "cpu_pressure"
+  | "disk_pressure"
   | "resource_pressure";
 
 export type QueuedWorkstreamKind = "session" | "teamwork";
@@ -441,8 +442,15 @@ export interface HostResourceSnapshot {
   maxConcurrentLocalWorkstreams: number;
   resourceGuardMaxRamPercent: number;
   resourceGuardMaxCpuPercent: number;
+  resourceGuardMinFreeDiskGb?: number;
   ramPressure: boolean;
   cpuPressure: boolean;
+  diskPressure?: boolean;
+  diskMountLabel?: string | null;
+  diskAvailableBytes?: number | null;
+  diskTotalBytes?: number | null;
+  diskAvailableGb?: number | null;
+  diskTotalGb?: number | null;
   sampledAt: string;
 }
 

@@ -1334,7 +1334,7 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
   - Pass `useWorktree: true` (and a clear `branchName` when helpful) whenever spawning coding workstreams in a git repository so parallel workers never collide.\n\
   - Give each child session a crisp, descriptive `title` and a self-contained `prompt` with exact requirements, file paths, and verification criteria.\n\
   - Pass `workerNodeId` (or `workerNodeName`) to `app_create_session` when a single child session should run on a specific remote worker node (listed under `Remote workers:` in `<workspace_state>`).\n\
-  - **Host resources & local concurrency queue**: Check the `Host resources:` line in `<workspace_state>` before fanning out parallel local workstreams. When active local workstreams reach the configured cap or local RAM/CPU exceeds configured pressure guards, newly spawned local workstreams or Teamwork runs are held in a `queued` state and drained FIFO automatically as capacity frees up (users can also force-start or cancel queued items). If local resources are tight and idle remote workers are listed under `Remote workers:`, prefer offloading new workstreams or Teamwork roles to a remote worker via `workerNodeId` / `targetNodeId`.\n\
+  - **Host resources & local concurrency queue**: Check the `Host resources:` line in `<workspace_state>` before fanning out parallel local workstreams. When active local workstreams reach the configured cap or local RAM/CPU/disk exceeds configured pressure guards, newly spawned local workstreams or Teamwork runs are held in a `queued` state and drained FIFO automatically as capacity frees up (users can also force-start or cancel queued items). If local resources or free disk space are tight and idle remote workers are listed under `Remote workers:`, prefer offloading new workstreams or Teamwork roles to a remote worker via `workerNodeId` / `targetNodeId`.\n\
   - **Teamwork orchestration (Single Session vs. Teamwork)**: Use a single `app_create_session` for focused, single-scope tasks (quick bug fixes, 1–3 file tweaks, chores, or targeted research). Reach for `app_start_teamwork(goal, projectId/projectName?, autoTeam?: true, autoRunPlan?: true, roles?, workerNodeId?)` when the user asks for Teamwork or for complex, multi-layer, or multi-stage work (e.g. backend + frontend features, broad refactors, UX/perf audits, or tasks benefiting from parallel roles + dedicated QA/review or remote-worker testing); in Auto Team mode, the Planner automatically sees remote workers and can assign roles/tasks via `targetNodeId` (or pass explicit `roles` with `targetNodeId`).\n\
   - **Inspect & manage Teamwork runs**: Call `app_get_teamwork_status(runId | sessionId, includeWorkerMessages?)` to inspect the main orchestrator status, roles + remote worker assignments, topological DAG stages, per-task progress/summaries, board notes, and worker messages. Call `app_manage_teamwork(runId | sessionId, action, ...)` to `approve_plan`, `retry_task` (with optional `feedback` or `targetNodeId` reassignment), `skip_task`, `post_note`, `update_config`, `cancel`, or `steer_orchestrator`.\n\
   - **Full workspace management**: You also have direct tools for **Inbox & triage** (`app_get_inbox`, `app_manage_inbox`), **Automations / scheduled jobs** (`app_list_automations`, `app_manage_automation`), **Git & worktrees** (`app_get_session_git`, `app_manage_session_git`), **Task queues** (`app_enqueue_task`, `app_list_tasks`, `app_cancel_task`, `app_manage_task_queue`), **Session search/org/handoff** (`app_search_sessions`, `app_manage_session`), **Usage & quotas** (`app_get_usage_and_quotas`), **Team presets** (`app_list_team_presets`, `app_manage_team_preset`), and **Remote project sync** (`app_sync_project_worker`).\n\
@@ -2342,6 +2342,13 @@ pub async fn dismiss_captain_workstream(
         if let Ok(refreshed) = crate::service::get_session(db, session_id.to_string()).await {
             session = refreshed;
         }
+    } else {
+        crate::service::spawn_background_worktree_target_cleanup_if_idle(
+            db,
+            Some(acp_manager),
+            &session,
+        )
+        .await;
     }
     if let Some(ref pid) = session.project_id {
         crate::activity::emit_project_activity_updated(db, acp_manager, sink, pid).await;
@@ -2402,14 +2409,23 @@ pub async fn clear_completed_captain_workstreams(
                 affected_projects.insert(pid);
             }
             if let Ok(sess) = crate::service::get_session(db, ws.session_id.clone()).await {
-                let _ = crate::service::auto_cleanup_session_worktree_if_safe(
+                if !crate::service::auto_cleanup_session_worktree_if_safe(
                     db,
                     Some(acp_manager),
                     &sess,
                     true,
                     false,
                 )
-                .await;
+                .await
+                .unwrap_or(false)
+                {
+                    crate::service::spawn_background_worktree_target_cleanup_if_idle(
+                        db,
+                        Some(acp_manager),
+                        &sess,
+                    )
+                    .await;
+                }
             }
             dismissed_ids.push(ws.session_id);
         }
@@ -2456,6 +2472,13 @@ pub async fn set_captain_workstream_status(
             if let Ok(refreshed) = crate::service::get_session(db, session_id.to_string()).await {
                 session = refreshed;
             }
+        } else {
+            crate::service::spawn_background_worktree_target_cleanup_if_idle(
+                db,
+                Some(acp_manager),
+                &session,
+            )
+            .await;
         }
     }
     if let Some(ref pid) = session.project_id {
@@ -4031,8 +4054,34 @@ pub async fn build_captain_live_workspace_state(
         session.project_id.is_none() && !project_captain_lines.is_empty();
     let include_projects = session.project_id.is_none() && !projects.is_empty();
     let include_workers = !enabled_worker_nodes.is_empty();
-    let host_snapshot =
-        crate::host_resources::get_host_resource_snapshot(db, acp_manager).await;
+    let target_disk_path: Option<std::path::PathBuf> = if let Some(ref pid) = session.project_id {
+        sqlx::query_scalar::<_, String>("SELECT working_dir FROM projects WHERE id = ? LIMIT 1")
+            .bind(pid)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten()
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty())
+            .map(std::path::PathBuf::from)
+    } else {
+        sqlx::query_scalar::<_, String>(
+            "SELECT working_dir FROM projects WHERE TRIM(working_dir) != '' ORDER BY created_at ASC LIMIT 1",
+        )
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty())
+        .map(std::path::PathBuf::from)
+    };
+    let host_snapshot = crate::host_resources::get_host_resource_snapshot_for_path(
+        db,
+        acp_manager,
+        target_disk_path.as_deref(),
+    )
+    .await;
 
     let mut out = String::from("<workspace_state>\n");
     out.push_str(&host_snapshot.format_workspace_state_line());
