@@ -16,6 +16,10 @@ import {
   X,
 } from "lucide-react";
 import type { Message, Project, Session } from "../../types";
+import type {
+  CaptainPlanPrefill,
+  CaptainPlanPrefillMode,
+} from "../../utils/plannerHandoff";
 import { createSession, deleteSession } from "../../api";
 import { cn } from "../../lib/utils";
 import SearchableConfigSelect, {
@@ -23,6 +27,14 @@ import SearchableConfigSelect, {
 } from "../SearchableConfigSelect";
 
 export type PlanningStarterMode = "grill_me" | "draft_spec" | "freeform";
+
+function resolvePrefillStarterMode(
+  mode?: CaptainPlanPrefillMode,
+): PlanningStarterMode {
+  if (mode === "grill_me") return "grill_me";
+  if (mode === "freeform") return "freeform";
+  return "draft_spec";
+}
 
 export interface PlanningStarterModeMeta {
   id: PlanningStarterMode;
@@ -187,6 +199,8 @@ export interface CaptainPlanDrawerProps {
   onSendToCaptain: (handoffText: string) => void;
   onInsertIntoComposer: (handoffText: string) => void;
   onClose: () => void;
+  prefill?: CaptainPlanPrefill | null;
+  onPrefillConsumed?: () => void;
   renderPlanningSession?: (props: PlanningSessionRenderProps) => React.ReactNode;
 }
 
@@ -201,6 +215,8 @@ export default function CaptainPlanDrawer({
   onSendToCaptain,
   onInsertIntoComposer,
   onClose,
+  prefill = null,
+  onPrefillConsumed,
   renderPlanningSession,
 }: CaptainPlanDrawerProps) {
   const isWorkspaceCaptain = !captainSession.project_id;
@@ -229,6 +245,8 @@ export default function CaptainPlanDrawer({
   } | null>(null);
 
   const topicInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const lastAppliedPrefillIdRef = useRef<string | null>(null);
+  const prevCaptainSessionIdRef = useRef<string>(captainSession.id);
 
   // Sync activePlanId if plans list updates externally (e.g. initial load finishes)
   useEffect(() => {
@@ -246,8 +264,26 @@ export default function CaptainPlanDrawer({
 
   // Reset default project when switching Captain sessions
   useEffect(() => {
-    setSelectedProjectId(captainSession.project_id ?? "");
+    if (prevCaptainSessionIdRef.current !== captainSession.id) {
+      prevCaptainSessionIdRef.current = captainSession.id;
+      setSelectedProjectId(captainSession.project_id ?? "");
+    }
   }, [captainSession.id, captainSession.project_id]);
+
+  // Apply external prefill payload (e.g. "Send to Planner" from Issues or Task Queue)
+  useEffect(() => {
+    if (!prefill) return;
+    if (lastAppliedPrefillIdRef.current === prefill.requestId) return;
+    lastAppliedPrefillIdRef.current = prefill.requestId;
+    setDrawerError(null);
+    setShowNewPlanView(true);
+    setSelectedMode(resolvePrefillStarterMode(prefill.starterMode ?? "spec"));
+    setTopic(prefill.topic);
+    if (isWorkspaceCaptain) {
+      setSelectedProjectId(prefill.projectId ?? "");
+    }
+    onPrefillConsumed?.();
+  }, [prefill, isWorkspaceCaptain, onPrefillConsumed]);
 
   // Focus topic textarea when opening the New Plan starter view
   useEffect(() => {

@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   CircleDot,
+  Compass,
   ExternalLink,
   FileDiff,
   GitBranch,
@@ -71,12 +72,17 @@ import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
 import { cn } from "../lib/utils";
 import { openExternalUrl } from "../utils/openExternalUrl";
+import {
+  buildTaskPlanPrefill,
+  type CaptainPlanPrefill,
+} from "../utils/plannerHandoff";
 
 interface TaskQueueBoardProps {
   project: Project;
   sourceControl: ProjectSourceControl | null;
   onOpenSession?: (sessionId: string) => void;
   onOpenPullRequestTab?: (pr: PullRequestSummary, repoPath?: string) => void;
+  onSendToPlanner?: (prefill: CaptainPlanPrefill) => void | Promise<void>;
 }
 
 const PRIORITY_OPTIONS = [
@@ -149,6 +155,7 @@ export default function TaskQueueBoard({
   sourceControl,
   onOpenSession,
   onOpenPullRequestTab,
+  onSendToPlanner,
 }: TaskQueueBoardProps) {
   const [tasks, setTasks] = useState<QueuedTask[]>([]);
   const [config, setConfig] = useState<ProjectTaskQueueConfig | null>(null);
@@ -671,6 +678,29 @@ export default function TaskQueueBoard({
           <div className="flex flex-wrap items-center gap-1">
             {task.status === "queued" && (
               <>
+                {onSendToPlanner && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-testid={`task-send-to-planner-${task.id}`}
+                    aria-label="Send to Planner"
+                    title="Send to Planner"
+                    className="h-6 px-1.5 sm:px-2 text-[11px]"
+                    onClick={() =>
+                      void onSendToPlanner(
+                        buildTaskPlanPrefill({
+                          projectId: project.id,
+                          task,
+                          projectName: project.name,
+                        }),
+                      )
+                    }
+                  >
+                    <Compass className="h-3 w-3 sm:mr-1 shrink-0" />
+                    <span className="hidden sm:inline">Send to Planner</span>
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="ghost"

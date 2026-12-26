@@ -265,4 +265,31 @@ describe("IssueDetailView", () => {
     expect(content.className).toContain("min-h-0");
     expect(content.className).toContain("overflow-y-auto");
   });
+
+  it("renders Send to Planner button in detail header and includes full issue body", async () => {
+    const onSendToPlanner = vi.fn();
+    render(
+      <IssueDetailView
+        projectId="proj-1"
+        projectName="Helix"
+        issueScope="acme/helix"
+        issueKey="42"
+        onSendToPlanner={onSendToPlanner}
+      />,
+    );
+
+    const planBtn = await screen.findByTestId(
+      "issue-detail-send-to-planner-btn",
+    );
+    expect(planBtn).toHaveAttribute("aria-label", "Send to Planner");
+    fireEvent.click(planBtn);
+
+    expect(onSendToPlanner).toHaveBeenCalledTimes(1);
+    const payload = onSendToPlanner.mock.calls[0][0];
+    expect(payload.projectId).toBe("proj-1");
+    expect(payload.starterMode).toBe("spec");
+    expect(payload.topic).toContain("#42: Fix retry loop in webhook dispatcher");
+    expect(payload.topic).toContain("acme/helix");
+    expect(payload.topic).toContain("Webhook retries do not respect backoff.");
+  });
 });

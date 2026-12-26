@@ -627,4 +627,92 @@ describe("CaptainPlanDrawer component", () => {
     fireEvent.click(screen.getByRole("button", { name: "Dismiss error" }));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
+
+  it("opens + New Plan pre-filled with project, topic, and spec starter mode when prefill arrives", async () => {
+    const onPrefillConsumed = vi.fn();
+    const existingPlan: Session = {
+      id: "plan-existing-1",
+      project_id: "proj-alpha",
+      parent_session_id: "cap-workspace",
+      title: "Grill Me: Existing plan",
+      agent_connection_id: "agent-main",
+      acp_session_id: null,
+      session_kind: "planning",
+      created_at: "2026-12-26T10:00:00Z",
+      updated_at: "2026-12-26T10:00:00Z",
+    };
+
+    const { rerender } = render(
+      <CaptainPlanDrawer
+        captainSession={workspaceCaptain}
+        plans={[existingPlan]}
+        projects={sampleProjects}
+        onPlansChange={vi.fn()}
+        onSendToCaptain={vi.fn()}
+        onInsertIntoComposer={vi.fn()}
+        onClose={vi.fn()}
+        prefill={{
+          requestId: "req-1",
+          projectId: "proj-beta",
+          title: "#144: Send to Planner",
+          topic: "#144: Send to Planner\n\nAdd prefill support.",
+        }}
+        onPrefillConsumed={onPrefillConsumed}
+      />,
+    );
+
+    // Even with existing drafts, prefill switches to + New Plan starter view
+    expect(screen.getByTestId("captain-plan-starter-view")).toBeInTheDocument();
+    expect(screen.getByTestId("captain-plan-topic-input")).toHaveValue(
+      "#144: Send to Planner\n\nAdd prefill support.",
+    );
+    // Defaults to Draft Spec ("spec") and pre-selects target project in Workspace Captain
+    expect(screen.getByTestId("captain-plan-mode-draft_spec")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(
+      screen.getByRole("button", { name: /Target project/i }),
+    ).toHaveTextContent("Beta Web");
+    expect(onPrefillConsumed).toHaveBeenCalledTimes(1);
+
+    // User can still switch to Grill Me in 1 click before starting
+    fireEvent.click(screen.getByTestId("captain-plan-mode-grill_me"));
+    expect(screen.getByTestId("captain-plan-mode-grill_me")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+
+    // A second prefill with a new requestId updates the form again
+    rerender(
+      <CaptainPlanDrawer
+        captainSession={workspaceCaptain}
+        plans={[existingPlan]}
+        projects={sampleProjects}
+        onPlansChange={vi.fn()}
+        onSendToCaptain={vi.fn()}
+        onInsertIntoComposer={vi.fn()}
+        onClose={vi.fn()}
+        prefill={{
+          requestId: "req-2",
+          projectId: "proj-alpha",
+          topic: "Task: Fix retry queue",
+          starterMode: "freeform",
+        }}
+        onPrefillConsumed={onPrefillConsumed}
+      />,
+    );
+
+    expect(screen.getByTestId("captain-plan-topic-input")).toHaveValue(
+      "Task: Fix retry queue",
+    );
+    expect(screen.getByTestId("captain-plan-mode-freeform")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(
+      screen.getByRole("button", { name: /Target project/i }),
+    ).toHaveTextContent("Alpha API");
+    expect(onPrefillConsumed).toHaveBeenCalledTimes(2);
+  });
 });

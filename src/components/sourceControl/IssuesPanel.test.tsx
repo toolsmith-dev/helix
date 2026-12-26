@@ -233,4 +233,38 @@ describe("IssuesPanel", () => {
       expect(api.getIssue).toHaveBeenLastCalledWith("proj-1", "1001", true);
     });
   });
+
+  it("renders Send to Planner action on project issue rows and emits structured prefill", async () => {
+    const onSendToPlanner = vi.fn();
+    render(
+      <IssuesPanel
+        projectId="proj-1"
+        projectName="Billing"
+        binding={{
+          projectId: "proj-1",
+          provider: "azure_devops",
+          host: "dev.azure.com",
+          repoPath: "org/Billing/repo",
+          issueScope: "org/Billing",
+          defaultBranch: "main",
+          autoDetected: true,
+          enabled: true,
+          updatedAt: "2026-01-01T00:00:00Z",
+        }}
+        onSendToPlanner={onSendToPlanner}
+      />,
+    );
+
+    const planBtn = await screen.findByTestId(
+      "project-issue-send-to-planner-1001",
+    );
+    expect(planBtn).toHaveAttribute("aria-label", "Send to Planner");
+    fireEvent.click(planBtn);
+
+    expect(onSendToPlanner).toHaveBeenCalledTimes(1);
+    const payload = onSendToPlanner.mock.calls[0][0];
+    expect(payload.projectId).toBe("proj-1");
+    expect(payload.starterMode).toBe("spec");
+    expect(payload.topic).toContain("AB#1001: Fix billing timeout");
+  });
 });

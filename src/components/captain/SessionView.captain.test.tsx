@@ -1921,4 +1921,37 @@ describe("SessionView Captain Mode integration", () => {
       window.matchMedia = originalMatchMedia;
     }
   });
+
+  it("automatically opens CaptainPlanDrawer pre-filled when planPrefill prop is passed", async () => {
+    const onConsumePlanPrefill = vi.fn();
+    render(
+      <SessionView
+        session={captainSession}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+        onOpenSession={vi.fn()}
+        planPrefill={{
+          requestId: "prefill-e2e-1",
+          projectId: "proj-1",
+          title: "#144: Send to Planner",
+          topic: "#144: Send to Planner\n\nWire prefill end-to-end.",
+          starterMode: "spec",
+        }}
+        onConsumePlanPrefill={onConsumePlanPrefill}
+      />,
+    );
+
+    expect(
+      await screen.findByTestId("captain-plan-drawer"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("captain-plan-starter-view")).toBeInTheDocument();
+    expect(screen.getByTestId("captain-plan-topic-input")).toHaveValue(
+      "#144: Send to Planner\n\nWire prefill end-to-end.",
+    );
+    expect(screen.getByTestId("captain-plan-mode-draft_spec")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(onConsumePlanPrefill).toHaveBeenCalledTimes(1);
+  });
 });

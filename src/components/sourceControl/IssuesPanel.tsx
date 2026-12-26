@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   CircleDot,
+  Compass,
   Filter,
   FilterX,
   List,
@@ -39,6 +40,10 @@ import {
 } from "../../api";
 import { isLocalBackend } from "../../backend";
 import { setSessionDraft } from "../../utils/sessionDrafts";
+import {
+  buildIssuePlanPrefill,
+  type CaptainPlanPrefill,
+} from "../../utils/plannerHandoff";
 import { formatRelativeTime } from "../ProjectSidebar";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -78,6 +83,7 @@ export interface IssuesPanelProps {
   binding: ProjectSourceControl | null;
   onOpenSettings?: () => void;
   onSessionCreated?: (sessionId: string) => void;
+  onSendToPlanner?: (prefill: CaptainPlanPrefill) => void | Promise<void>;
   onTaskQueued?: (taskId: string) => void;
   onOpenIssueTab?: (issue: IssueSummary) => void;
   onOpenLinkedPr?: (pr: IssueLinkedPullRequest, issue: IssueSummary) => void;
@@ -100,6 +106,7 @@ export default function IssuesPanel({
   binding,
   onOpenSettings,
   onSessionCreated,
+  onSendToPlanner,
   onTaskQueued,
   onOpenIssueTab,
   onOpenLinkedPr,
@@ -417,6 +424,18 @@ export default function IssuesPanel({
     });
   };
 
+  const handleRowSendToPlanner = (issue: IssueSummary) => {
+    if (!onSendToPlanner) return;
+    void onSendToPlanner(
+      buildIssuePlanPrefill({
+        projectId,
+        issue,
+        repository: binding?.issueScope || binding?.repoPath || undefined,
+        projectName,
+      }),
+    );
+  };
+
   // Keyboard shortcuts when viewing the list
   useEffect(() => {
     if (openDetailKey !== null) return;
@@ -494,6 +513,7 @@ export default function IssuesPanel({
         backLabel={`All ${isAdo ? "Work Items" : "Issues"}`}
         onOpenInTab={onOpenIssueTab}
         onOpenSettings={onOpenSettings}
+        onSendToPlanner={onSendToPlanner}
         onSessionCreated={onSessionCreated}
         onTaskQueued={onTaskQueued}
         onOpenLinkedPr={onOpenLinkedPr}
@@ -891,6 +911,22 @@ export default function IssuesPanel({
                   className="flex items-center gap-1 shrink-0"
                   onClick={(e) => e.stopPropagation()}
                 >
+                  {onSendToPlanner && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={isBusy}
+                      data-testid={`project-issue-send-to-planner-${issue.key}`}
+                      aria-label="Send to Planner"
+                      title="Send to Planner"
+                      onClick={() => handleRowSendToPlanner(issue)}
+                      className="h-6 px-1.5 text-[11px]"
+                    >
+                      <Compass className="h-3 w-3 shrink-0" />
+                      <span className="hidden sm:inline ml-1">Plan</span>
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     variant="ghost"
