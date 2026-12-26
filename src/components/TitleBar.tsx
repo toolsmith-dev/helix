@@ -276,7 +276,7 @@ export default function TitleBar({
             <div
               role="menu"
               aria-label="Helix menu"
-              className="absolute left-0 top-full mt-1.5 w-60 rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 text-xs z-50"
+              className="absolute left-0 top-full mt-1.5 w-60 max-w-[calc(100vw-0.75rem)] rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 text-xs z-50"
             >
               {hasQuickActions && (
                 <>

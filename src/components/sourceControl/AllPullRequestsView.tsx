@@ -932,9 +932,9 @@ export default function AllPullRequestsView({
         )}
       >
         {/* Header + Queues + Toolbar */}
-        <div className="px-4 py-3 border-b border-border/80 space-y-2.5 shrink-0 bg-card/30">
+        <div className="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-border/80 space-y-2.5 shrink-0 bg-card/30">
           {/* Title row */}
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <GitPullRequest className="h-4 w-4 text-primary shrink-0" />
               <h1 className="text-sm font-semibold text-foreground truncate">
@@ -1102,7 +1102,7 @@ export default function AllPullRequestsView({
                     <div
                       role="menu"
                       aria-label="Unlinked projects"
-                      className="absolute right-0 top-full mt-1.5 z-50 w-64 rounded-lg border border-border bg-popover p-1.5 shadow-xl text-popover-foreground text-xs"
+                      className="absolute right-0 top-full mt-1.5 z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-lg border border-border bg-popover p-1.5 shadow-xl text-popover-foreground text-xs"
                     >
                       <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                         Link a project repository
@@ -1190,7 +1190,7 @@ export default function AllPullRequestsView({
                   aria-selected={active}
                   onClick={() => handleSelectQueue(tab.id)}
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors",
+                    "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors whitespace-nowrap",
                     active
                       ? "border-primary/50 bg-primary/12 text-foreground font-medium shadow-2xs"
                       : "border-transparent bg-muted/40 text-muted-foreground hover:bg-muted/70 hover:text-foreground",

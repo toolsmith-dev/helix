@@ -1031,4 +1031,27 @@ describe("UnifiedInboxView", () => {
       within(notifRow).getByRole("button", { name: /Jump to Captain/i }),
     ).toBeInTheDocument();
   });
+
+  it("uses mobile-safe wrapping header tabs and notification toolbar controls", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const actionTab = await screen.findByRole("tab", { name: /Action Needed/i });
+    const notifTab = screen.getByRole("tab", { name: /Notifications/i });
+    expect(actionTab.className).toContain("whitespace-nowrap");
+    expect(notifTab.className).toContain("whitespace-nowrap");
+
+    const header = container.querySelector("header");
+    expect(header?.className).toContain("px-3");
+    expect(header?.className).toContain("flex-wrap");
+
+    await user.click(notifTab);
+    const unreadBtn = screen.getByRole("button", { name: "Unread only" });
+    expect(unreadBtn.parentElement?.className).toContain("flex-wrap");
+  });
 });

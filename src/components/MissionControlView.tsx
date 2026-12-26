@@ -1195,7 +1195,7 @@ export default function MissionControlView({
           <div
             role="menu"
             aria-label={`${project.name} actions`}
-            className="absolute right-0 top-full mt-1 z-40 w-48 rounded-lg border border-border bg-popover p-1 shadow-xl text-xs"
+            className="absolute right-0 top-full mt-1 z-40 w-48 max-w-[calc(100vw-1.5rem)] rounded-lg border border-border bg-popover p-1 shadow-xl text-xs"
           >
             <button
               type="button"
@@ -1505,7 +1505,7 @@ export default function MissionControlView({
                   "flex items-center gap-0.5 transition-opacity",
                   isQuickEnqueueOpen || openOverflowProjectId === project.id
                     ? "opacity-100"
-                    : "opacity-0 group-hover:opacity-100 focus-within:opacity-100",
+                    : "opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100",
                 )}
               >
                 {isActiveLifecycle && (
@@ -1663,7 +1663,7 @@ export default function MissionControlView({
                 data-testid={`mc-session-group-${sess.sessionId}`}
                 className="space-y-1"
               >
-                <div className="flex items-center gap-1.5 rounded-lg bg-muted/45 hover:bg-accent/70 transition-colors">
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 rounded-lg bg-muted/45 hover:bg-accent/70 transition-colors">
                   <button
                     type="button"
                     data-testid={`mc-active-session-${sess.sessionId}`}
@@ -1721,7 +1721,7 @@ export default function MissionControlView({
                     </span>
                   </button>
                   {sess.isQueued && (
-                    <div className="flex items-center gap-1 pr-2 shrink-0">
+                    <div className="flex items-center gap-1 px-2 pb-1.5 sm:px-0 sm:pr-2 sm:pb-0 shrink-0">
                       <button
                         type="button"
                         data-testid={`mc-queued-force-start-${sess.sessionId}`}
@@ -2391,9 +2391,9 @@ export default function MissionControlView({
       className="h-full flex flex-col bg-background overflow-hidden"
     >
       {/* Top Header Bar */}
-      <header className="px-5 py-3 border-b border-border/80 bg-card/40 flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex flex-wrap items-center gap-3 min-w-0">
-          <h1 className="text-base font-semibold text-foreground tracking-tight">
+      <header className="px-3 sm:px-5 py-2.5 sm:py-3 border-b border-border/80 bg-card/40 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 min-w-0">
+          <h1 className="text-base font-semibold text-foreground tracking-tight whitespace-nowrap">
             Mission Control
           </h1>
 
@@ -2402,7 +2402,7 @@ export default function MissionControlView({
             role="group"
             aria-label="Mission Control view"
             data-testid="mc-layout-toggle"
-            className="inline-flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5"
+            className="inline-flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5 max-w-full"
           >
             <button
               type="button"
@@ -2410,7 +2410,7 @@ export default function MissionControlView({
               aria-pressed={layoutMode === "list"}
               onClick={() => setLayoutMode("list")}
               className={cn(
-                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer",
+                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
                 layoutMode === "list"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
@@ -2425,7 +2425,7 @@ export default function MissionControlView({
               aria-pressed={layoutMode === "board"}
               onClick={() => setLayoutMode("board")}
               className={cn(
-                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer",
+                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
                 layoutMode === "board"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
@@ -2436,7 +2436,7 @@ export default function MissionControlView({
             </button>
           </div>
 
-          <div className="inline-flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5">
+          <div className="inline-flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5 max-w-full">
             <button
               type="button"
               role="tab"
@@ -2446,7 +2446,7 @@ export default function MissionControlView({
                 setActiveTab("projects");
               }}
               className={cn(
-                "px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer",
+                "px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap",
                 layoutMode === "list" && activeTab === "projects"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
@@ -2465,7 +2465,7 @@ export default function MissionControlView({
                 setActiveTab("task_queue");
               }}
               className={cn(
-                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer",
+                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
                 layoutMode === "list" && activeTab === "task_queue"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
@@ -2481,7 +2481,7 @@ export default function MissionControlView({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {globalPaused && (
             <span
               data-testid="mc-global-paused-badge"
@@ -2520,7 +2520,7 @@ export default function MissionControlView({
       {error && (
         <div
           role="alert"
-          className="mx-5 mt-3 px-3 py-2 rounded-lg border border-destructive/40 bg-destructive/10 text-destructive text-xs flex items-center justify-between gap-2 shrink-0"
+          className="mx-3 sm:mx-5 mt-3 px-3 py-2 rounded-lg border border-destructive/40 bg-destructive/10 text-destructive text-xs flex items-center justify-between gap-2 shrink-0"
         >
           <span className="inline-flex items-center gap-1.5">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
@@ -2540,7 +2540,7 @@ export default function MissionControlView({
       <OverlayScrollArea
         className="flex-1 min-h-0"
         contentClassName={cn(
-          "p-5 space-y-5 mx-auto w-full",
+          "p-3 sm:p-5 space-y-5 mx-auto w-full",
           layoutMode === "board" ? "max-w-[1600px]" : "max-w-7xl",
         )}
       >
@@ -2762,15 +2762,15 @@ export default function MissionControlView({
             <div className="space-y-5">
               {/* Filter & View Mode Toolbar */}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
                   <Input
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Filter projects..."
                     aria-label="Filter projects"
-                    className="h-7 w-48 text-xs"
+                    className="h-7 flex-1 min-w-[140px] sm:flex-none sm:w-48 text-xs"
                   />
-                  <div className="w-40">
+                  <div className="flex-1 min-w-[130px] sm:flex-none sm:w-40">
                     <SearchableConfigSelect
                       ariaLabel="Filter by group"
                       optionName="Group"
@@ -2782,14 +2782,14 @@ export default function MissionControlView({
                   </div>
                 </div>
 
-                <div className="inline-flex items-center rounded-md border border-border/80 bg-muted/40 p-0.5">
+                <div className="inline-flex items-center rounded-md border border-border/80 bg-muted/40 p-0.5 shrink-0">
                   <button
                     type="button"
                     aria-label="Cards view"
                     aria-pressed={viewMode === "cards"}
                     onClick={() => setViewMode("cards")}
                     className={cn(
-                      "px-2 py-1 rounded text-xs inline-flex items-center gap-1 transition-colors cursor-pointer",
+                      "px-2 py-1 rounded text-xs inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap",
                       viewMode === "cards"
                         ? "bg-background text-foreground shadow-xs font-medium"
                         : "text-muted-foreground hover:text-foreground",
@@ -2804,7 +2804,7 @@ export default function MissionControlView({
                     aria-pressed={viewMode === "table"}
                     onClick={() => setViewMode("table")}
                     className={cn(
-                      "px-2 py-1 rounded text-xs inline-flex items-center gap-1 transition-colors cursor-pointer",
+                      "px-2 py-1 rounded text-xs inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap",
                       viewMode === "table"
                         ? "bg-background text-foreground shadow-xs font-medium"
                         : "text-muted-foreground hover:text-foreground",
@@ -2871,7 +2871,7 @@ export default function MissionControlView({
                     aria-pressed={taskStatusFilter === opt.id}
                     onClick={() => setTaskStatusFilter(opt.id)}
                     className={cn(
-                      "px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer",
+                      "px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap",
                       taskStatusFilter === opt.id
                         ? "bg-primary/15 text-primary"
                         : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
@@ -2880,7 +2880,7 @@ export default function MissionControlView({
                     {opt.label}
                   </button>
                 ))}
-                <div className="w-44 ml-1">
+                <div className="w-full sm:w-44">
                   <SearchableConfigSelect
                     ariaLabel="Filter tasks by project"
                     optionName="Project"
@@ -2999,14 +2999,14 @@ export default function MissionControlView({
                               </span>
                             )}
                             {task.error && (
-                              <span className="text-destructive truncate max-w-md">
+                              <span className="text-destructive truncate max-w-full sm:max-w-md">
                                 {task.error}
                               </span>
                             )}
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           {task.sessionId && (
                             <Button
                               type="button"

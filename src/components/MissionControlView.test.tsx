@@ -1503,4 +1503,56 @@ describe("MissionControlView", () => {
       expect(api.cancelQueuedWorkstream).toHaveBeenCalledWith("s-queued-mc");
     });
   });
+
+  it("uses mobile-safe wrapping headers, touch-visible idle card actions, and wrapping task queue actions", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getProjectActivityRollup).mockResolvedValue(sampleRollup);
+    vi.mocked(api.listAllQueuedTasks).mockResolvedValue([
+      {
+        ...sampleTasks[0],
+        id: "qt-mobile-1",
+        title: "Add mobile responsive nav",
+        worktreeBranch: "fix/mobile-nav",
+      },
+    ]);
+    vi.mocked(api.listActionNeededItems).mockResolvedValue([]);
+    vi.mocked(api.getGlobalTaskQueueState).mockResolvedValue({
+      globalPaused: true,
+    });
+
+    const { container } = render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+        onOpenCreateProject={vi.fn()}
+      />,
+    );
+
+    const projectsTab = await screen.findByRole("tab", { name: /Projects \(4\)/i });
+    const taskQueueTab = screen.getByRole("tab", { name: /Task Queue/i });
+    expect(projectsTab.className).toContain("whitespace-nowrap");
+    expect(taskQueueTab.className).toContain("whitespace-nowrap");
+
+    const header = container.querySelector("header");
+    expect(header?.className).toContain("px-3");
+    expect(header?.className).toContain("flex-wrap");
+
+    // Idle compact card quick actions remain visible on mobile (hover-reveal only at sm+)
+    const idleCard = screen.getByTestId("mc-project-card-p-idle");
+    const newChatBtn = within(idleCard).getByRole("button", {
+      name: "New chat in Docs",
+    });
+    expect(newChatBtn.parentElement?.className).toContain("opacity-100");
+    expect(newChatBtn.parentElement?.className).toContain("sm:opacity-0");
+
+    // Switch to Task Queue tab and verify multi-button action row wraps cleanly on narrow viewports
+    await user.click(taskQueueTab);
+    const taskItem = await screen.findByTestId("mc-task-item-qt-mobile-1");
+    const approveBtn = within(taskItem).getByRole("button", {
+      name: /^Approve$/i,
+    });
+    expect(approveBtn.parentElement?.className).toContain("flex-wrap");
+  });
 });

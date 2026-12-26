@@ -37,7 +37,7 @@ export default function CaptainScopePicker({
               type="button"
               data-testid={`${testIdPrefix}-back`}
               onClick={onBack}
-              className="inline-flex items-center gap-1 px-1 py-0.5 rounded text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 px-1.5 py-1 lg:px-1 lg:py-0.5 rounded text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors cursor-pointer"
             >
               <ArrowLeft className="h-3 w-3" />
               <span>Back</span>
@@ -76,7 +76,7 @@ export default function CaptainScopePicker({
         {projects.length > 0 && (
           <>
             <div className="my-1 border-t border-border/60" />
-            <div className="max-h-56 overflow-y-auto">
+            <div className="max-h-[min(14rem,calc(100dvh-10rem))] overflow-y-auto">
               {projects.map((proj) => (
                 <button
                   key={proj.id}
@@ -85,7 +85,7 @@ export default function CaptainScopePicker({
                   data-testid={`${testIdPrefix}-project-${proj.id}`}
                   disabled={isCreatingSession}
                   onClick={() => onSelectScope(proj.id)}
-                  className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer disabled:opacity-50"
+                  className="w-full flex items-center gap-2.5 px-3 py-2 lg:py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <span
                     className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-muted text-[10px] font-semibold text-foreground/85 border border-border/70 shrink-0"

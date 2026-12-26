@@ -818,7 +818,7 @@ export default function AllIssuesView({
   return (
     <div className="h-full flex flex-col min-h-0 bg-background">
       {/* Top Header */}
-      <div className="px-5 py-3 border-b border-border bg-card/40 shrink-0 space-y-2.5">
+      <div className="px-3 sm:px-5 py-2.5 sm:py-3 border-b border-border bg-card/40 shrink-0 space-y-2.5">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2 min-w-0">
             <CircleDot className="h-4 w-4 text-primary shrink-0" />
@@ -924,7 +924,7 @@ export default function AllIssuesView({
                 title={q.description}
                 onClick={() => handleSelectQueue(q.id)}
                 className={cn(
-                  "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer",
+                  "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap",
                   active
                     ? "bg-primary/15 text-primary border border-primary/35"
                     : "text-muted-foreground hover:text-foreground hover:bg-muted/70 border border-transparent",
@@ -950,7 +950,7 @@ export default function AllIssuesView({
 
         {/* Filter & View Controls Bar */}
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="relative flex-1 min-w-[180px] max-w-xs">
+          <div className="relative flex-1 min-w-[160px] max-w-xs">
             <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
             <Input
               ref={searchInputRef}
@@ -1169,7 +1169,7 @@ export default function AllIssuesView({
         <div
           data-testid="issues-list-pane"
           className={cn(
-            "flex-1 min-w-0 min-h-0 overflow-y-auto px-5 py-4 space-y-3",
+            "flex-1 min-w-0 min-h-0 overflow-y-auto px-3 sm:px-5 py-3 sm:py-4 space-y-3",
             previewItem && "hidden lg:block lg:max-w-[54%] border-r border-border",
           )}
         >

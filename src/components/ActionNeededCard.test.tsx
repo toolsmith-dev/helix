@@ -769,4 +769,63 @@ describe("ActionNeededCard helpers & component", () => {
     );
     expect(api.dismissNotification).toHaveBeenCalledWith("cap-m1");
   });
+
+  it("stacks the header and wraps permission action buttons on narrow mobile viewports to prevent overlap and clipping", () => {
+    const permItem: ActionNeededItem = {
+      id: "perm:mobile-layout-1",
+      kind: "pending_permission",
+      projectId: "p1",
+      projectName: "cloud-workers",
+      projectAccentColor: null,
+      sessionId: "s-perm",
+      sessionTitle: "Migration runner",
+      title: "Run shell command",
+      subtitle: "Tool permission requested",
+      createdAt: "2026-12-25T12:00:00Z",
+      payload: {
+        requestId: "mobile-layout-1",
+        sessionId: "s-perm",
+        toolName: "run_command",
+        command: "cargo test --workspace",
+      },
+    };
+
+    render(
+      <ActionNeededCard
+        item={permItem}
+        onOpenSession={vi.fn()}
+        onDismissItem={vi.fn()}
+      />,
+    );
+
+    const header = screen.getByTestId(
+      "action-needed-header-perm:mobile-layout-1",
+    );
+    expect(header.className).toContain("flex-col");
+    expect(header.className).toContain("sm:flex-row");
+    expect(header.className).toContain("sm:items-start");
+    expect(header.className).toContain("sm:justify-between");
+
+    const actions = screen.getByTestId(
+      "action-needed-actions-perm:mobile-layout-1",
+    );
+    expect(actions.className).toContain("flex-wrap");
+    expect(actions.className).toContain("sm:shrink-0");
+    expect(actions.className).not.toMatch(/(?:^|\s)shrink-0(?:\s|$)/);
+
+    expect(screen.getByText("Run shell command")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Jump/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Allow Once/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Allow Session/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Deny run_command" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Dismiss Run shell command" }),
+    ).toBeInTheDocument();
+  });
 });

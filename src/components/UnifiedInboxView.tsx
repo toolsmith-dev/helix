@@ -695,11 +695,11 @@ export default function UnifiedInboxView({
       className="h-full flex flex-col bg-background overflow-hidden"
     >
       {/* Top Header */}
-      <header className="px-5 py-3 border-b border-border/80 bg-card/40 flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="px-3 sm:px-5 py-2.5 sm:py-3 border-b border-border/80 bg-card/40 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 min-w-0">
           <div className="flex items-center gap-2">
             <Inbox className="h-4 w-4 text-primary shrink-0" />
-            <h1 className="text-base font-semibold text-foreground tracking-tight">
+            <h1 className="text-base font-semibold text-foreground tracking-tight whitespace-nowrap">
               Inbox
             </h1>
           </div>
@@ -707,7 +707,7 @@ export default function UnifiedInboxView({
           <div
             role="tablist"
             aria-label="Inbox sections"
-            className="inline-flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5"
+            className="inline-flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5 max-w-full"
           >
             <button
               type="button"
@@ -715,7 +715,7 @@ export default function UnifiedInboxView({
               aria-selected={activeTab === "action_needed"}
               onClick={() => setActiveTab("action_needed")}
               className={cn(
-                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer",
+                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
                 activeTab === "action_needed"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
@@ -737,7 +737,7 @@ export default function UnifiedInboxView({
               aria-selected={activeTab === "notifications"}
               onClick={() => setActiveTab("notifications")}
               className={cn(
-                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer",
+                "px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
                 activeTab === "notifications"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
@@ -806,10 +806,10 @@ export default function UnifiedInboxView({
 
       {/* Filter Toolbar (aligned with main content container) */}
       <div className="border-b border-border/60 bg-card/20 shrink-0">
-        <div className="px-5 py-2.5 max-w-3xl mx-auto w-full flex flex-wrap items-center justify-between gap-2">
+        <div className="px-3 sm:px-5 py-2.5 max-w-3xl mx-auto w-full flex flex-wrap items-center justify-between gap-2">
           <div
             className={cn(
-              "flex flex-wrap items-center gap-2",
+              "flex flex-wrap items-center gap-2 flex-1 min-w-0",
               activeTab === "action_needed" && "w-full justify-between",
             )}
           >
@@ -818,9 +818,9 @@ export default function UnifiedInboxView({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Filter inbox..."
               aria-label="Filter inbox"
-              className="h-7 w-52 sm:w-64 text-xs"
+              className="h-7 flex-1 min-w-[140px] sm:flex-none sm:w-64 text-xs"
             />
-            <div className="w-44">
+            <div className="flex-1 min-w-[130px] sm:flex-none sm:w-44">
               <SearchableConfigSelect
                 ariaLabel="Filter inbox by project"
                 optionName="Project"
@@ -833,7 +833,7 @@ export default function UnifiedInboxView({
           </div>
 
           {activeTab === "notifications" && (
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 aria-pressed={unreadOnly}
@@ -875,7 +875,7 @@ export default function UnifiedInboxView({
       {error && (
         <div
           role="alert"
-          className="mx-5 mt-3 px-3 py-2 rounded-lg border border-destructive/40 bg-destructive/10 text-destructive text-xs flex items-center justify-between gap-2 shrink-0"
+          className="mx-3 sm:mx-5 mt-3 px-3 py-2 rounded-lg border border-destructive/40 bg-destructive/10 text-destructive text-xs flex items-center justify-between gap-2 shrink-0"
         >
           <span className="inline-flex items-center gap-1.5">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
@@ -894,7 +894,7 @@ export default function UnifiedInboxView({
 
       <OverlayScrollArea
         className="flex-1 min-h-0"
-        contentClassName="p-5 space-y-4 max-w-3xl mx-auto w-full"
+        contentClassName="p-3 sm:p-5 space-y-4 max-w-3xl mx-auto w-full"
       >
         {activeTab === "action_needed" ? (
           <>
@@ -1018,7 +1018,7 @@ export default function UnifiedInboxView({
                     <Clock className="h-3.5 w-3.5" />
                     <span>Snoozed Sessions ({snoozedSessions.length})</span>
                   </span>
-                  <span className="text-[11px] opacity-75">
+                  <span className="hidden sm:inline text-[11px] opacity-75">
                     Muted until due (wakes on blocking permission)
                   </span>
                 </button>

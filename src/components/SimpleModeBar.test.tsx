@@ -331,4 +331,222 @@ describe("SimpleModeBar", () => {
       screen.queryByTestId("simple-captain-switcher-unread-dot"),
     ).not.toBeInTheDocument();
   });
+
+  it("uses a two-row non-overlapping responsive layout on mobile and a single-row 3-column grid on desktop", () => {
+    const { rerender } = render(
+      <SimpleModeBar
+        captainSessions={captainSessions}
+        activeCaptainSessionId="cap-1"
+        projects={projects}
+        inboxBadgeCount={3}
+        showingInbox={false}
+        activeView="chat"
+        prBadgeCount={2}
+        onSelectView={vi.fn()}
+        onSelectCaptainSession={vi.fn()}
+        onNewCaptainSession={vi.fn()}
+        onToggleInbox={vi.fn()}
+      />,
+    );
+
+    const bar = screen.getByTestId("simple-mode-bar");
+    expect(bar.className).toContain("grid-cols-[minmax(0,1fr)_auto]");
+    expect(bar.className).toContain(
+      "lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]",
+    );
+    expect(bar.className).toContain("lg:h-10");
+
+    // Row 1 left: Captain switcher shrinks/truncates cleanly instead of overflowing
+    const captainBtn = screen.getByTestId("simple-captain-switcher");
+    expect(captainBtn.className).toContain("min-w-0");
+    expect(captainBtn.className).toContain("max-w-full");
+    expect(captainBtn.className).toContain("h-8");
+    expect(captainBtn.className).toContain("lg:h-7");
+
+    // Row 1 right: Needs Attention pill stays single-line and moves to col 3 on desktop
+    const needsAttentionBtn = screen.getByTestId("simple-needs-attention-btn");
+    expect(needsAttentionBtn.className).toContain("whitespace-nowrap");
+    expect(needsAttentionBtn.className).toContain("shrink-0");
+    expect(needsAttentionBtn.className).toContain("h-8");
+    expect(needsAttentionBtn.parentElement?.className).toContain("col-start-2");
+    expect(needsAttentionBtn.parentElement?.className).toContain("row-start-1");
+    expect(needsAttentionBtn.parentElement?.className).toContain(
+      "lg:col-start-3",
+    );
+
+    // Row 2: horizontally scrollable nav strip on mobile, centered col 2 on desktop
+    const navScroll = screen.getByTestId("simple-view-switcher-scroll");
+    expect(navScroll.className).toContain("col-span-2");
+    expect(navScroll.className).toContain("row-start-2");
+    expect(navScroll.className).toContain("overflow-x-auto");
+    expect(navScroll.className).toContain("no-scrollbar");
+    expect(navScroll.className).toContain("lg:col-start-2");
+    expect(navScroll.className).toContain("lg:row-start-1");
+
+    for (const testId of [
+      "simple-view-chat",
+      "simple-view-mission-control",
+      "simple-view-inbox",
+      "simple-view-prs",
+      "simple-view-issues",
+    ]) {
+      const btn = screen.getByTestId(testId);
+      expect(btn.className).toContain("h-8");
+      expect(btn.className).toContain("lg:h-6");
+      expect(btn.className).toContain("shrink-0");
+      expect(btn.className).toContain("whitespace-nowrap");
+    }
+
+    // Without nav tabs, collapses cleanly to a single h-10 row
+    rerender(
+      <SimpleModeBar
+        captainSessions={captainSessions}
+        activeCaptainSessionId="cap-1"
+        projects={projects}
+        inboxBadgeCount={2}
+        showingInbox={false}
+        onSelectCaptainSession={vi.fn()}
+        onNewCaptainSession={vi.fn()}
+        onToggleInbox={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("simple-mode-bar").className).toContain("h-10");
+    expect(
+      screen.queryByTestId("simple-view-switcher-scroll"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("clamps Captain switcher popover within mobile viewport bounds and avoids nested title tooltips", async () => {
+    const user = userEvent.setup();
+    const onSelectView = vi.fn();
+
+    const { container } = render(
+      <SimpleModeBar
+        captainSessions={captainSessions}
+        activeCaptainSessionId="cap-1"
+        projects={projects}
+        inboxBadgeCount={2}
+        showingInbox={false}
+        activeView="chat"
+        onSelectView={onSelectView}
+        onSelectCaptainSession={vi.fn()}
+        onNewCaptainSession={vi.fn()}
+        onToggleInbox={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByTestId("simple-captain-switcher"));
+    const menu = screen.getByTestId("simple-captain-switcher-menu");
+    expect(menu.className).toContain("max-w-[calc(100vw-1.25rem)]");
+
+    // Clicking a nav tab closes the Captain switcher popover cleanly
+    await user.click(screen.getByTestId("simple-view-mission-control"));
+    expect(
+      screen.queryByTestId("simple-captain-switcher-menu"),
+    ).not.toBeInTheDocument();
+    expect(onSelectView).toHaveBeenCalledWith("mission_control");
+
+    // Ensure no element with a title attribute has an ancestor with a title attribute (prevents doubled tooltips)
+    const titledEls = Array.from(container.querySelectorAll("[title]"));
+    for (const el of titledEls) {
+      expect(el.parentElement?.closest("[title]")).toBeNull();
+    }
+  });
+
+  it("switches cleanly across all 5 tabs and toggles Needs Attention badge & active state", async () => {
+    const user = userEvent.setup();
+    const onSelectView = vi.fn();
+    const onToggleInbox = vi.fn();
+
+    const { rerender } = render(
+      <SimpleModeBar
+        captainSessions={captainSessions}
+        activeCaptainSessionId="cap-1"
+        projects={projects}
+        inboxBadgeCount={4}
+        showingInbox={false}
+        activeView="chat"
+        prBadgeCount={3}
+        onSelectView={onSelectView}
+        onSelectCaptainSession={vi.fn()}
+        onNewCaptainSession={vi.fn()}
+        onToggleInbox={onToggleInbox}
+      />,
+    );
+
+    // Click all 5 tabs in sequence
+    await user.click(screen.getByTestId("simple-view-chat"));
+    await user.click(screen.getByTestId("simple-view-mission-control"));
+    await user.click(screen.getByTestId("simple-view-inbox"));
+    await user.click(screen.getByTestId("simple-view-prs"));
+    await user.click(screen.getByTestId("simple-view-issues"));
+
+    expect(onSelectView.mock.calls.map(([view]) => view)).toEqual([
+      "chat",
+      "mission_control",
+      "inbox",
+      "prs",
+      "issues",
+    ]);
+
+    // Needs Attention pill shows count and toggles Inbox
+    const needsBtn = screen.getByTestId("simple-needs-attention-btn");
+    expect(needsBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("simple-needs-attention-count")).toHaveTextContent(
+      "4",
+    );
+    await user.click(needsBtn);
+    expect(onToggleInbox).toHaveBeenCalledTimes(1);
+
+    // When showingInbox is true, Inbox nav tab is current and Needs Attention is pressed
+    rerender(
+      <SimpleModeBar
+        captainSessions={captainSessions}
+        activeCaptainSessionId="cap-1"
+        projects={projects}
+        inboxBadgeCount={4}
+        showingInbox={true}
+        activeView="chat"
+        prBadgeCount={3}
+        onSelectView={onSelectView}
+        onSelectCaptainSession={vi.fn()}
+        onNewCaptainSession={vi.fn()}
+        onToggleInbox={onToggleInbox}
+      />,
+    );
+    expect(screen.getByTestId("simple-needs-attention-btn")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("simple-view-inbox")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(screen.getByTestId("simple-view-chat")).not.toHaveAttribute(
+      "aria-current",
+    );
+
+    // When inboxBadgeCount is 0 and nav tabs are present, the redundant Needs Attention pill hides
+    rerender(
+      <SimpleModeBar
+        captainSessions={captainSessions}
+        activeCaptainSessionId="cap-1"
+        projects={projects}
+        inboxBadgeCount={0}
+        showingInbox={false}
+        activeView="mission_control"
+        onSelectView={onSelectView}
+        onSelectCaptainSession={vi.fn()}
+        onNewCaptainSession={vi.fn()}
+        onToggleInbox={onToggleInbox}
+      />,
+    );
+    expect(
+      screen.queryByTestId("simple-needs-attention-btn"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("simple-view-mission-control")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
 });

@@ -959,7 +959,10 @@ export default function ActionNeededCard({
       )}
     >
       {/* Header Row */}
-      <div className="flex items-start justify-between gap-2">
+      <div
+        data-testid={`action-needed-header-${item.id}`}
+        className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2"
+      >
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex items-start gap-1.5 min-w-0">
             <Icon
@@ -1063,7 +1066,10 @@ export default function ActionNeededCard({
         </div>
 
         {/* Top-right Jump & Quick Buttons for compact / non-form kinds */}
-        <div className="flex items-center gap-1 shrink-0">
+        <div
+          data-testid={`action-needed-actions-${item.id}`}
+          className="flex flex-wrap items-center gap-1 sm:shrink-0 sm:justify-end"
+        >
           {canJump && !isMultiQuestion && (
             <Button
               type="button"
@@ -1275,7 +1281,7 @@ export default function ActionNeededCard({
                           }
                         : { position: "fixed", top: -9999, left: -9999 }
                     }
-                    className="z-[70] w-50 rounded-lg border border-border bg-popover p-1.5 shadow-xl space-y-1 text-xs"
+                    className="z-[70] w-50 max-w-[calc(100vw-1rem)] rounded-lg border border-border bg-popover p-1.5 shadow-xl space-y-1 text-xs"
                   >
                     <button
                       type="button"
@@ -1421,7 +1427,7 @@ export default function ActionNeededCard({
           {parsedQuestions.questionCount > 1 ? (
             <div
               data-testid={`multi-question-summary-${item.id}`}
-              className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-xs"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-xs"
             >
               <span className="text-muted-foreground">
                 {parsedQuestions.questionCount} questions waiting for answers

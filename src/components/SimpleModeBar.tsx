@@ -154,13 +154,78 @@ export default function SimpleModeBar({
     };
   }, [switcherOpen]);
 
+  const navItems: Array<{
+    id: SimpleModeNavView;
+    label: string;
+    testId: string;
+    icon: typeof MessageSquare;
+    badge?: number;
+  }> = onSelectView
+    ? [
+        {
+          id: "chat",
+          label: "Chat",
+          testId: "simple-view-chat",
+          icon: MessageSquare,
+        },
+        ...(showMissionControl
+          ? [
+              {
+                id: "mission_control" as const,
+                label: "Mission Control",
+                testId: "simple-view-mission-control",
+                icon: LayoutGrid,
+              },
+            ]
+          : []),
+        ...(showInbox
+          ? [
+              {
+                id: "inbox" as const,
+                label: "Inbox",
+                testId: "simple-view-inbox",
+                icon: Bell,
+                badge: inboxBadgeCount > 0 ? inboxBadgeCount : undefined,
+              },
+            ]
+          : []),
+        ...(showPullRequests
+          ? [
+              {
+                id: "prs" as const,
+                label: "PRs",
+                testId: "simple-view-prs",
+                icon: GitPullRequest,
+                badge: prBadgeCount > 0 ? prBadgeCount : undefined,
+              },
+            ]
+          : []),
+        ...(showIssues
+          ? [
+              {
+                id: "issues" as const,
+                label: "Issues",
+                testId: "simple-view-issues",
+                icon: CircleDot,
+              },
+            ]
+          : []),
+      ]
+    : [];
+  const hasNav = navItems.length > 1;
+
   return (
     <div
       data-testid="simple-mode-bar"
-      className="relative z-20 h-10 px-3 border-b border-border/60 bg-background/85 backdrop-blur-sm grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 shrink-0"
+      className={cn(
+        "relative z-20 px-2.5 sm:px-3 border-b border-border/60 bg-background/85 backdrop-blur-sm grid items-center gap-x-2 shrink-0",
+        hasNav
+          ? "grid-cols-[minmax(0,1fr)_auto] gap-y-1.5 py-1.5 lg:py-0 lg:h-10 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:gap-y-0"
+          : "grid-cols-[minmax(0,1fr)_auto] h-10",
+      )}
     >
-      <div className="flex items-center gap-2 min-w-0 justify-self-start">
-        <div ref={switcherRef} className="relative">
+      <div className="col-start-1 row-start-1 flex items-center gap-2 min-w-0 max-w-full justify-self-start">
+        <div ref={switcherRef} className="relative min-w-0 max-w-full">
           <button
             type="button"
             data-testid="simple-captain-switcher"
@@ -172,7 +237,7 @@ export default function SimpleModeBar({
                 return !v;
               });
             }}
-            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-border/70 bg-muted/40 hover:bg-accent text-xs font-medium text-foreground transition-colors cursor-pointer max-w-[260px]"
+            className="inline-flex items-center gap-1.5 h-8 lg:h-7 px-2.5 rounded-lg border border-border/70 bg-muted/40 hover:bg-accent text-xs font-medium text-foreground transition-colors cursor-pointer max-w-full lg:max-w-[260px] min-w-0"
           >
             <Compass className="h-3.5 w-3.5 text-primary shrink-0" />
             <span className="truncate">{triggerLabel}</span>
@@ -208,7 +273,7 @@ export default function SimpleModeBar({
                 pickerMode === "new" ? "New Captain scope" : "Captain threads"
               }
               data-testid="simple-captain-switcher-menu"
-              className="absolute left-0 top-full mt-1.5 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 z-50 text-xs"
+              className="absolute left-0 top-full mt-1.5 w-72 max-w-[calc(100vw-1.25rem)] sm:max-w-[calc(100vw-1.5rem)] rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 z-50 text-xs"
             >
               {pickerMode === "new" ? (
                 <CaptainScopePicker
@@ -239,7 +304,7 @@ export default function SimpleModeBar({
                           setPickerMode("new");
                         }
                       }}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium text-primary hover:bg-primary/10 transition-colors cursor-pointer disabled:opacity-50"
+                      className="inline-flex items-center gap-1 px-2 py-1 lg:px-1.5 lg:py-0.5 rounded text-[11px] font-medium text-primary hover:bg-primary/10 transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <Plus className="h-3 w-3" />
                       <span>New</span>
@@ -250,7 +315,7 @@ export default function SimpleModeBar({
                       No Captain threads yet.
                     </div>
                   ) : (
-                    <div className="max-h-64 overflow-y-auto py-0.5">
+                    <div className="max-h-[min(16rem,calc(100dvh-10rem))] overflow-y-auto py-0.5">
                       {captainSessions.map((sess) => {
                         const isSelected = sess.id === activeCaptainSessionId;
                         const isRunning =
@@ -279,7 +344,7 @@ export default function SimpleModeBar({
                               onSelectCaptainSession(sess);
                             }}
                             className={cn(
-                              "w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer",
+                              "w-full flex items-center justify-between gap-2 px-3 py-2 lg:py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer",
                               isSelected && "bg-accent/60 font-medium",
                             )}
                           >
@@ -339,69 +404,15 @@ export default function SimpleModeBar({
         </div>
       </div>
 
-      {onSelectView && (() => {
-        const navItems: Array<{
-          id: SimpleModeNavView;
-          label: string;
-          testId: string;
-          icon: typeof MessageSquare;
-          badge?: number;
-        }> = [
-          {
-            id: "chat",
-            label: "Chat",
-            testId: "simple-view-chat",
-            icon: MessageSquare,
-          },
-          ...(showMissionControl
-            ? [
-                {
-                  id: "mission_control" as const,
-                  label: "Mission Control",
-                  testId: "simple-view-mission-control",
-                  icon: LayoutGrid,
-                },
-              ]
-            : []),
-          ...(showInbox
-            ? [
-                {
-                  id: "inbox" as const,
-                  label: "Inbox",
-                  testId: "simple-view-inbox",
-                  icon: Bell,
-                  badge: inboxBadgeCount > 0 ? inboxBadgeCount : undefined,
-                },
-              ]
-            : []),
-          ...(showPullRequests
-            ? [
-                {
-                  id: "prs" as const,
-                  label: "PRs",
-                  testId: "simple-view-prs",
-                  icon: GitPullRequest,
-                  badge: prBadgeCount > 0 ? prBadgeCount : undefined,
-                },
-              ]
-            : []),
-          ...(showIssues
-            ? [
-                {
-                  id: "issues" as const,
-                  label: "Issues",
-                  testId: "simple-view-issues",
-                  icon: CircleDot,
-                },
-              ]
-            : []),
-        ];
-        if (navItems.length <= 1) return <div />;
-        return (
+      {hasNav && (
+        <div
+          data-testid="simple-view-switcher-scroll"
+          className="col-span-2 row-start-2 flex w-full min-w-0 overflow-x-auto no-scrollbar lg:col-span-1 lg:col-start-2 lg:row-start-1 lg:w-auto lg:overflow-visible lg:justify-self-center"
+        >
           <nav
             aria-label="Workspace views"
             data-testid="simple-view-switcher"
-            className="justify-self-center inline-flex items-center rounded-lg border border-border/60 bg-muted/35 p-0.5 text-xs"
+            className="inline-flex items-center mx-auto lg:mx-0 rounded-lg border border-border/60 bg-muted/35 p-0.5 text-xs"
           >
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -417,10 +428,10 @@ export default function SimpleModeBar({
                   aria-current={isActive ? "page" : undefined}
                   onClick={() => {
                     closeSwitcher();
-                    onSelectView(item.id);
+                    onSelectView?.(item.id);
                   }}
                   className={cn(
-                    "inline-flex items-center gap-1.5 h-6 px-2.5 rounded-md font-medium transition-colors cursor-pointer whitespace-nowrap",
+                    "inline-flex items-center justify-center gap-1.5 h-8 lg:h-6 px-2 sm:px-2.5 rounded-md font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0",
                     isActive
                       ? "bg-background text-foreground shadow-xs"
                       : "text-muted-foreground hover:text-foreground",
@@ -461,10 +472,15 @@ export default function SimpleModeBar({
               );
             })}
           </nav>
-        );
-      })()}
+        </div>
+      )}
 
-      <div className="flex items-center gap-1.5 shrink-0 justify-self-end">
+      <div
+        className={cn(
+          "col-start-2 row-start-1 flex items-center gap-1.5 shrink-0 justify-self-end",
+          hasNav && "lg:col-start-3",
+        )}
+      >
         {(inboxBadgeCount > 0 || !onSelectView) && (
           <button
             type="button"
@@ -477,7 +493,7 @@ export default function SimpleModeBar({
                 : "Open Inbox"
             }
             className={cn(
-              "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-xs font-medium transition-colors cursor-pointer",
+              "inline-flex items-center gap-1.5 h-8 lg:h-7 px-2.5 rounded-full border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0",
               showingInbox
                 ? "border-primary/40 bg-primary/15 text-primary"
                 : inboxBadgeCount > 0
