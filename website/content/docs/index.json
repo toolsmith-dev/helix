@@ -76,10 +76,10 @@
     {
       "slug": "remote-headless-pwa",
       "title": "Remote Access, Headless Server & Mobile PWA",
-      "description": "Run embedded Remote Access or standalone helix-server, pair devices with QR codes, hydrate live chats and PTY terminals on reconnect, run background automations, and install the Mobile PWA.",
+      "description": "Run embedded Remote Access or standalone helix-server, pair devices with QR codes, hydrate live chats and PTY terminals on reconnect, run background automations, and install the Mobile PWA over LAN or HTTPS.",
       "category": "Remote & Mobile",
       "order": 7,
-      "readingTime": "6 min read",
+      "readingTime": "7 min read",
       "file": "website/content/docs/remote-headless-pwa.md",
       "media": [
         "media/shot-backends-remote-access.png",

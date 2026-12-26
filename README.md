@@ -131,6 +131,19 @@ helix-server service uninstall  # Remove autostart service
 helix-server update             # Self-update binary + web UI (or update from Settings -> About)
 ```
 
+### Installing the Mobile PWA (LAN HTTP & HTTPS)
+Mobile browsers normally require **HTTPS** (a secure context) to install Helix as a full standalone PWA without the browser address bar or bottom toolbar. You have two options:
+
+- **Option A — Quickest LAN HTTP fix on Android Chrome (no SSL required):**
+  1. Open Chrome on Android and go to `chrome://flags/#unsafely-treat-insecure-origin-as-secure`.
+  2. Set it to **Enabled** and enter your Helix server's LAN URL (e.g., `http://192.168.1.50:7878` — matching your server's IP and port).
+  3. Tap **Relaunch**, reload Helix, tap **`⋮`** → **Install app** (or **Add to Home screen → Install**).
+  > *Trusted local networks only.* Update the flag if your server's LAN IP changes (or assign a static DHCP lease on your router).
+- **Option B — Proper HTTPS (recommended for iOS Safari, stable URLs & remote access):**
+  Put `helix-server` behind **Tailscale Serve** (`tailscale serve --bg http://127.0.0.1:7878`), **Cloudflare Tunnel**, or **Caddy** / a reverse proxy with TLS and WebSocket support. Both iOS Safari (**Share → Add to Home Screen**) and Android Chrome (**`⋮` → Install app**) then install Helix as a full standalone PWA with no browser flags.
+
+See the [Remote Access, Headless Server & Mobile PWA guide](https://toolsmith-dev.github.io/helix/docs/remote-headless-pwa/) for full HTTPS examples and pairing tips.
+
 ---
 
 ## Architecture

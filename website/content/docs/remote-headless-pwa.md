@@ -121,10 +121,56 @@ You can also drive a running `helix-server` non-interactively from scripts or CI
 
 ![Helix Mobile PWA view](media/shot-mobile-pwa-chat.png)
 
-Helix serves a web app manifest, service worker, and icons from `--static-dir` with full feature parity:
-1. Open the paired Helix URL in Safari (iOS) or Chrome (Android).
-2. Choose **Add to Home Screen** / **Install App**.
-3. Launch Helix as a standalone mobile app with a sticky header, **Simple | Advanced** mode switcher (with a clean 2-row Simple Mode navigation bar for **Chat | Mission Control | Inbox | PRs | Issues**), compact mobile composer, responsive sidebar/drawers, and an interactive **Terminal** tab equipped with a **Mobile PWA touch keybar** (`Ctrl` sticky modifier, `Esc`, `Tab`, `^C`, arrow keys, and `Enter`).
+Helix serves a web app manifest, service worker, and icons from `--static-dir` with full feature parity — including a sticky header, **Simple | Advanced** mode switcher (with a clean 2-row Simple Mode navigation bar for **Chat | Mission Control | Inbox | PRs | Issues**), compact mobile composer, responsive sidebar/drawers, and an interactive **Terminal** tab equipped with a **Mobile PWA touch keybar** (`Ctrl` sticky modifier, `Esc`, `Tab`, `^C`, arrow keys, and `Enter`).
+
+### Why Mobile Browsers Normally Require HTTPS
+
+Mobile browsers require a **secure context (HTTPS)** before they allow installing a full **standalone PWA** (launching full-screen without the browser address bar or bottom toolbar) and before enabling secure-context web features like clipboard access or push notifications.
+
+If you open Helix over plain LAN HTTP (for example `http://192.168.1.50:7878`), Chrome and Safari will only create a regular browser shortcut that still shows the address bar — unless you either mark your LAN origin as secure in Android Chrome (**Option A**) or put Helix behind HTTPS (**Option B**).
+
+### Option A: Quickest Zero-Code LAN Fix on Android Chrome (No SSL Required)
+
+If you are on Android and only access Helix on a trusted home/office LAN, you can tell Chrome to treat your Helix LAN origin as secure without setting up certificates:
+
+1. Open Chrome on Android and navigate to:
+   ```text
+   chrome://flags/#unsafely-treat-insecure-origin-as-secure
+   ```
+2. Set the flag to **Enabled** and enter your Helix server's exact LAN origin (e.g., `http://192.168.1.50:7878` — matching your server's IP and port).
+3. Tap **Relaunch** to restart Chrome.
+4. Reload your paired Helix URL, tap the menu (**`⋮`**), and choose **Install app** (or **Add to Home screen → Install**).
+
+> **Tradeoffs & Security Notes:**
+> - Chrome treats that specific LAN origin as secure, so Helix installs and launches as a full standalone app without the address bar or bottom toolbar.
+> - **Use on trusted local networks only** — traffic remains unencrypted HTTP on your LAN.
+> - If your server's LAN IP changes, you'll need to update the origin in `chrome://flags` (assigning a static DHCP lease on your router avoids this).
+> - This flag is **Android Chrome only**; iOS Safari requires HTTPS for full standalone PWA features.
+
+### Option B: Proper HTTPS (Recommended for iOS Safari, Stable URLs & Remote Access)
+
+For **iOS Safari**, stable URLs that survive IP changes, remote access outside your LAN, or full secure-context browser APIs without flags, serve Helix over HTTPS using any of these low-friction setups:
+
+- **[Tailscale Serve](https://tailscale.com/kb/1312/serve) (Easiest private HTTPS)**: Automatically provisions a valid TLS certificate on your private tailnet with zero open firewall ports:
+  ```bash
+  # Proxy HTTPS on your tailnet to local helix-server (default port 7878)
+  tailscale serve --bg http://127.0.0.1:7878
+
+  # Print a pairing URL & QR code using your HTTPS Tailscale hostname
+  helix-server pair --url https://<machine-name>.<tailnet>.ts.net
+  ```
+- **[Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) (Custom domain, no port forwarding)**: Point a `cloudflared` tunnel at `http://127.0.0.1:7878` to get automatic TLS on your own domain (and optional Cloudflare Access auth in front of it).
+- **[Caddy](https://caddyserver.com/) or Reverse Proxy with TLS**: Caddy automatically obtains Let's Encrypt certificates (or issues local CA certs with `tls internal`) and proxies WebSockets out of the box:
+  ```caddyfile
+  helix.example.com {
+      reverse_proxy 127.0.0.1:7878
+  }
+  ```
+  *(If using Nginx or Traefik instead, make sure WebSocket upgrade headers `Upgrade` and `Connection` are forwarded so live streaming and PTY terminals reconnect cleanly.)*
+
+Once Helix is reachable over `https://`:
+- **iOS Safari**: Open your paired HTTPS URL, tap the **Share** button, and choose **Add to Home Screen**.
+- **Android Chrome**: Open your paired HTTPS URL, tap **`⋮`**, and choose **Install app**.
 
 > **Prefer messaging from Telegram?** You can also chat with your Captains, run slash commands, and approve tool permissions directly from Telegram with zero public webhooks — see [Telegram & Messaging Connectors](messaging-connectors-telegram).
 
