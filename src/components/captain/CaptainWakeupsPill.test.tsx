@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import CaptainWakeupsPill, {
   formatCheckProgress,
   formatIntervalCompact,
@@ -393,5 +393,83 @@ describe("CaptainWakeupsPill", () => {
     const countdown = screen.getByTestId("captain-wakeups-countdown");
     expect(countdown.className).toContain("hidden");
     expect(countdown.className).toContain("sm:inline");
+  });
+
+  it("ticks every 1s when closed if next wakeup is under 5m, and transitions from 15s to 1s across the 5m boundary", () => {
+    const shortWakeup = makeWakeup({
+      id: "wk-short",
+      fireAt: new Date(fixedNowMs + 2 * 60 * 1000 + 30 * 1000).toISOString(),
+    });
+    const { unmount } = render(
+      <CaptainWakeupsPill wakeups={[shortWakeup]} onCancel={vi.fn()} />,
+    );
+
+    expect(
+      screen.getByTestId("captain-wakeups-pill").getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(screen.getByTestId("captain-wakeups-countdown").textContent).toBe(
+      "in 2m 30s",
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByTestId("captain-wakeups-countdown").textContent).toBe(
+      "in 2m 29s",
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByTestId("captain-wakeups-countdown").textContent).toBe(
+      "in 2m 28s",
+    );
+
+    unmount();
+
+    // Reset clock and test a wakeup > 5m away (5m 10s)
+    vi.setSystemTime(fixedNowMs);
+    const longWakeup = makeWakeup({
+      id: "wk-long",
+      fireAt: new Date(fixedNowMs + 5 * 60 * 1000 + 10 * 1000).toISOString(),
+    });
+    render(<CaptainWakeupsPill wakeups={[longWakeup]} onCancel={vi.fn()} />);
+
+    expect(
+      screen.getByTestId("captain-wakeups-pill").getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(screen.getByTestId("captain-wakeups-countdown").textContent).toBe(
+      "in 5m",
+    );
+
+    // Slower 15s cadence while >= 5m away: still "in 5m" after 14s
+    act(() => {
+      vi.advanceTimersByTime(14_000);
+    });
+    expect(screen.getByTestId("captain-wakeups-countdown").textContent).toBe(
+      "in 5m",
+    );
+
+    // At 15s, the 15s interval fires, crossing under 5m (4m 55s left) and switching to 1s ticks
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByTestId("captain-wakeups-countdown").textContent).toBe(
+      "in 4m 55s",
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByTestId("captain-wakeups-countdown").textContent).toBe(
+      "in 4m 54s",
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByTestId("captain-wakeups-countdown").textContent).toBe(
+      "in 4m 53s",
+    );
   });
 });
