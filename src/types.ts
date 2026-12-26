@@ -572,6 +572,8 @@ export interface CaptainWakeup {
   checkCount?: number;
   maxChecks?: number | null;
   checkTimeoutSeconds?: number | null;
+  lastCheckExitCode?: number | null;
+  lastCheckStderr?: string | null;
 }
 
 export interface CaptainWakeupsUpdatedEvent {

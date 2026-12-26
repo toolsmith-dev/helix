@@ -4064,6 +4064,17 @@ pub async fn build_captain_live_workspace_state(
                     "conditional(wakeOn={}, checks={}/{}, cmd=\"{}\")",
                     wake_on, w.check_count, max_checks, cmd_preview
                 ));
+                if let Some(exit_code) = w.last_check_exit_code {
+                    parts.push(format!("lastExit={}", exit_code));
+                }
+                if let Some(ref stderr) = w.last_check_stderr {
+                    let trimmed = stderr.trim();
+                    if !trimmed.is_empty() {
+                        let escaped = trimmed.replace(['\r', '\n'], " ").replace('"', "'");
+                        let preview: String = escaped.chars().take(120).collect();
+                        parts.push(format!("lastStderr=\"{}\"", preview));
+                    }
+                }
             }
             let reason_compact = w.reason.replace(['\r', '\n'], " ");
             out.push_str(&format!("- {} — {}\n", parts.join(", "), reason_compact));

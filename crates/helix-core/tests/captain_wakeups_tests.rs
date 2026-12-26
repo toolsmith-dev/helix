@@ -1710,7 +1710,8 @@ async fn conditional_mcp_validation_workspace_state_and_prompt_guidance() {
                     "intervalSeconds": 30,
                     "reason": "Wait for PR #106 merge",
                     "dedupeKey": "pr-106",
-                    "checkCommand": "gh pr view 106 --json state"
+                    "checkCommand": "gh pr view 106 --json state",
+                    "validate": false
                 }
             }
         }),
@@ -2341,7 +2342,8 @@ async fn conditional_mcp_round_trip_all_fields_and_invalid_param_errors() {
                     "checkCwd": "/tmp/repo",
                     "wakeOn": "output_changed",
                     "maxChecks": 12,
-                    "checkTimeoutSeconds": 8
+                    "checkTimeoutSeconds": 8,
+                    "validate": false
                 }
             }
         }),
@@ -2379,4 +2381,315 @@ async fn conditional_mcp_round_trip_all_fields_and_invalid_param_errors() {
     assert_eq!(item["checkCount"], json!(0));
     assert_eq!(item["maxChecks"], json!(12));
     assert_eq!(item["checkTimeoutSeconds"], json!(8));
+}
+
+fn cmd_stderr_and_exit(exit_code: i32, stderr_text: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        format!(
+            "[Console]::Error.WriteLine('{}'); exit {}",
+            stderr_text.replace('\'', "''"),
+            exit_code
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        format!(
+            "printf '%s\\n' '{}' >&2; exit {}",
+            stderr_text.replace('\'', "'\\''"),
+            exit_code
+        )
+    }
+}
+
+#[tokio::test]
+async fn conditional_mcp_dry_run_validation_persists_diagnostics_and_surfaces_in_workspace_state() {
+    let db = init_memory_db().await.expect("init db");
+    let manager = Arc::new(AppControlManager::default());
+    let srv = AppControlMcpServer::start(db.clone(), manager, None)
+        .await
+        .expect("start mcp");
+
+    // Verify host-shell hint and validate property in captain_schedule_wakeup schema
+    let defs = captain_tool_definitions();
+    let sched_def = defs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "captain_schedule_wakeup")
+        .expect("captain_schedule_wakeup schema");
+    let check_cmd_desc = sched_def["inputSchema"]["properties"]["checkCommand"]["description"]
+        .as_str()
+        .expect("checkCommand description");
+    if cfg!(windows) {
+        assert!(
+            check_cmd_desc.contains("powershell.exe"),
+            "Windows schema must mention powershell.exe, got: {}",
+            check_cmd_desc
+        );
+    } else {
+        assert!(
+            check_cmd_desc.contains("sh -c"),
+            "Unix schema must mention sh -c, got: {}",
+            check_cmd_desc
+        );
+    }
+    assert_eq!(
+        sched_def["inputSchema"]["properties"]["validate"]["type"],
+        json!("boolean")
+    );
+
+    // Non-boolean validate is rejected by param validator
+    assert!(validate_tool_params(
+        "captain_schedule_wakeup",
+        &json!({
+            "delaySeconds": 30,
+            "reason": "Bad validate type",
+            "checkCommand": "echo ok",
+            "validate": "yes"
+        })
+    )
+    .is_err());
+
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "DryRun Validation Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+
+    // Case 1: Default validate=true with failing command & long stderr (>200 chars)
+    let long_err = format!("SYNTAX_BOOM: {}", "E".repeat(240));
+    let sched_fail = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 401,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_schedule_wakeup",
+                "arguments": {
+                    "delaySeconds": 60,
+                    "intervalSeconds": 30,
+                    "reason": "Detect failing pre-check",
+                    "dedupeKey": "dry-run-fail",
+                    "checkCommand": cmd_stderr_and_exit(2, &long_err)
+                }
+            }
+        }),
+    )
+    .await;
+    let fail_data = parse_tool_data(&sched_fail);
+    assert_eq!(fail_data["checkCount"], json!(0));
+    assert_eq!(fail_data["lastCheckExitCode"], json!(2));
+    let stored_stderr = fail_data["lastCheckStderr"]
+        .as_str()
+        .expect("lastCheckStderr must be populated");
+    assert!(stored_stderr.starts_with("SYNTAX_BOOM:"));
+    assert!(
+        stored_stderr.chars().count() <= helix_core::captain_wakeups::MAX_WAKEUP_LAST_STDERR_CHARS,
+        "lastCheckStderr must be truncated to <= {} chars, got {}",
+        helix_core::captain_wakeups::MAX_WAKEUP_LAST_STDERR_CHARS,
+        stored_stderr.chars().count()
+    );
+    assert!(stored_stderr.ends_with('…'));
+    assert!(!stored_stderr.contains('\n') && !stored_stderr.contains('\r'));
+
+    let initial_fail = &fail_data["initialCheck"];
+    assert_eq!(initial_fail["exitCode"], json!(2));
+    assert_eq!(initial_fail["timedOut"], json!(false));
+    assert_eq!(initial_fail["matched"], json!(false));
+    assert!(initial_fail["stderrPreview"]
+        .as_str()
+        .unwrap_or("")
+        .contains("SYNTAX_BOOM:"));
+
+    // <workspace_state> exposes lastExit and lastStderr
+    let ws_state = build_captain_live_workspace_state(&db, &captain, None).await;
+    assert!(
+        ws_state.contains("lastExit=2"),
+        "workspace_state must show lastExit=2, got:\n{}",
+        ws_state
+    );
+    assert!(
+        ws_state.contains("lastStderr=\"SYNTAX_BOOM:"),
+        "workspace_state must show lastStderr, got:\n{}",
+        ws_state
+    );
+
+    // captain_list_wakeups exposes lastCheckExitCode and lastCheckStderr
+    let list_resp = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 402,
+            "method": "tools/call",
+            "params": { "name": "captain_list_wakeups", "arguments": {} }
+        }),
+    )
+    .await;
+    let list_data = parse_tool_data(&list_resp);
+    assert_eq!(list_data["wakeups"][0]["lastCheckExitCode"], json!(2));
+    assert_eq!(list_data["wakeups"][0]["lastCheckStderr"], json!(stored_stderr));
+
+    // Case 2: Default validate=true with passing exit_0 command -> matched=true, lastExit=0, no lastStderr
+    let sched_ok = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 403,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_schedule_wakeup",
+                "arguments": {
+                    "delaySeconds": 60,
+                    "reason": "Passing dry-run",
+                    "dedupeKey": "dry-run-fail",
+                    "checkCommand": cmd_exit_with_output(0, "DRY_RUN_OK")
+                }
+            }
+        }),
+    )
+    .await;
+    let ok_data = parse_tool_data(&sched_ok);
+    assert_eq!(ok_data["checkCount"], json!(0));
+    assert_eq!(ok_data["lastCheckExitCode"], json!(0));
+    assert!(ok_data["lastCheckStderr"].is_null());
+    assert_eq!(ok_data["initialCheck"]["exitCode"], json!(0));
+    assert_eq!(ok_data["initialCheck"]["timedOut"], json!(false));
+    assert_eq!(ok_data["initialCheck"]["matched"], json!(true));
+    assert_eq!(ok_data["initialCheck"]["stdoutPreview"], json!("DRY_RUN_OK"));
+    assert_eq!(ok_data["initialCheck"]["stderrPreview"], json!(""));
+
+    let ws_ok = build_captain_live_workspace_state(&db, &captain, None).await;
+    assert!(ws_ok.contains("lastExit=0"));
+    assert!(!ws_ok.contains("lastStderr="));
+
+    // Case 3: validate=false skips dry-run completely
+    let sched_skip = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 404,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_schedule_wakeup",
+                "arguments": {
+                    "delaySeconds": 60,
+                    "reason": "Skip dry-run",
+                    "dedupeKey": "dry-run-fail",
+                    "checkCommand": cmd_stderr_and_exit(9, "SHOULD_NOT_RUN"),
+                    "validate": false
+                }
+            }
+        }),
+    )
+    .await;
+    let skip_data = parse_tool_data(&sched_skip);
+    assert!(skip_data.get("initialCheck").is_none());
+    assert!(skip_data["lastCheckExitCode"].is_null());
+    assert!(skip_data["lastCheckStderr"].is_null());
+    cancel_captain_wakeup_by_id(&db, skip_data["id"].as_str().unwrap())
+        .await
+        .unwrap();
+
+    // Case 4: output_changed seeds lastCheckOutputHash on dry-run so first due tick detects change
+    let tmp_path = std::env::temp_dir().join(format!(
+        "helix-wakeup-dryrun-hash-{}.txt",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::write(&tmp_path, "state=v1").expect("write v1");
+
+    let sched_oc = post_mcp(
+        srv.port,
+        srv.bearer_token(),
+        Some(&captain.id),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 405,
+            "method": "tools/call",
+            "params": {
+                "name": "captain_schedule_wakeup",
+                "arguments": {
+                    "delaySeconds": 10,
+                    "intervalSeconds": 15,
+                    "reason": "Watch file change after dry-run seed",
+                    "dedupeKey": "dry-run-oc",
+                    "checkCommand": cmd_read_file(&tmp_path),
+                    "wakeOn": "output_changed",
+                    "maxChecks": 5
+                }
+            }
+        }),
+    )
+    .await;
+    let oc_data = parse_tool_data(&sched_oc);
+    assert_eq!(oc_data["initialCheck"]["matched"], json!(false));
+    assert_eq!(oc_data["initialCheck"]["exitCode"], json!(0));
+    assert!(
+        oc_data["lastCheckOutputHash"].as_str().is_some(),
+        "output_changed dry-run must seed lastCheckOutputHash"
+    );
+    let oc_id = oc_data["id"].as_str().unwrap().to_string();
+
+    // Mutate file before first scheduled tick -> check 1 immediately matches!
+    std::fs::write(&tmp_path, "state=v2").expect("write v2");
+    let claimed = claim_due_captain_wakeups(&db, Utc::now() + ChronoDuration::seconds(30))
+        .await
+        .unwrap();
+    let _ = std::fs::remove_file(&tmp_path);
+
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].wakeup.id, oc_id);
+    assert_eq!(claimed[0].wakeup.check_count, 1);
+    assert_eq!(claimed[0].wakeup.last_check_exit_code, Some(0));
+    assert_eq!(
+        claimed[0].pre_check.as_ref().unwrap().status,
+        "matched"
+    );
+
+    // Case 5: Subsequent silent pre-check tick updates last_check_exit_code & last_check_stderr
+    let t0 = Utc::now();
+    let w_sub = schedule_captain_wakeup_at_with_check(
+        &db,
+        &captain.id,
+        t0,
+        t0 + ChronoDuration::seconds(10),
+        "Subsequent poll failure".to_string(),
+        Some("subsequent-fail".to_string()),
+        Some(20),
+        None,
+        ConditionalWakeupOptions {
+            check_command: Some(cmd_stderr_and_exit(3, "POLL_STDERR_MSG")),
+            check_cwd: None,
+            wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_0.to_string()),
+            max_checks: Some(3),
+            check_timeout_seconds: Some(10),
+        },
+    )
+    .await
+    .unwrap();
+    let sub_claimed = claim_due_captain_wakeups(&db, t0 + ChronoDuration::seconds(10))
+        .await
+        .unwrap();
+    assert!(sub_claimed.is_empty(), "should silently reschedule");
+    let updated_row = get_captain_wakeup(&db, &w_sub.id).await.unwrap().unwrap();
+    assert_eq!(updated_row.check_count, 1);
+    assert_eq!(updated_row.last_check_exit_code, Some(3));
+    assert_eq!(
+        updated_row.last_check_stderr.as_deref(),
+        Some("POLL_STDERR_MSG")
+    );
 }

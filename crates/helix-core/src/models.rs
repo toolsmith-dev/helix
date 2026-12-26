@@ -144,6 +144,8 @@ pub struct CaptainWakeup {
     pub check_count: i64,
     pub max_checks: Option<i64>,
     pub check_timeout_seconds: Option<i64>,
+    pub last_check_exit_code: Option<i32>,
+    pub last_check_stderr: Option<String>,
 }
 
 pub fn normalize_workstream_status(value: Option<&str>) -> Result<Option<String>, String> {

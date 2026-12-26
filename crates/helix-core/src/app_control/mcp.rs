@@ -1339,7 +1339,11 @@ pub fn captain_tool_definitions() -> Value {
                     },
                     "checkCommand": {
                         "type": "string",
-                        "description": "Optional local shell command to evaluate before waking ACP (max 2000 chars). Evaluates at 0 LLM token cost and only wakes you when wakeOn matches or maxChecks is exhausted."
+                        "description": if cfg!(windows) {
+                            "Optional local shell command to evaluate before waking ACP (max 2000 chars). Host shell on this machine: Windows PowerShell (`powershell.exe -NoProfile -NonInteractive -Command <checkCommand>`) — write valid PowerShell syntax (do not use POSIX `&&` chaining or bash-only syntax). Evaluates at 0 LLM token cost and only wakes you when wakeOn matches or maxChecks is exhausted."
+                        } else {
+                            "Optional local shell command to evaluate before waking ACP (max 2000 chars). Host shell on this machine: POSIX `sh` (`sh -c <checkCommand>`). Evaluates at 0 LLM token cost and only wakes you when wakeOn matches or maxChecks is exhausted."
+                        }
                     },
                     "checkCwd": {
                         "type": "string",
@@ -1361,6 +1365,10 @@ pub fn captain_tool_definitions() -> Value {
                         "minimum": 1,
                         "maximum": 30,
                         "description": "Optional per-check command timeout in seconds (1 to 30, default 15)."
+                    },
+                    "validate": {
+                        "type": "boolean",
+                        "description": "When checkCommand is set, run a one-shot dry-run check immediately on schedule (default true) and return initialCheck ({ exitCode, timedOut, stdoutPreview, stderrPreview, matched }) so shell/syntax errors are caught right away. Set false to skip immediate validation."
                     }
                 },
                 "required": ["delaySeconds", "reason"]
@@ -3334,6 +3342,7 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "wakeOn",
                     "maxChecks",
                     "checkTimeoutSeconds",
+                    "validate",
                 ],
             )?;
             let _ = opt_int_in_range(
@@ -3410,6 +3419,7 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                 crate::captain_wakeups::MIN_WAKEUP_CHECK_TIMEOUT_SECONDS,
                 crate::captain_wakeups::MAX_WAKEUP_CHECK_TIMEOUT_SECONDS,
             )?;
+            let _ = opt_bool(obj, "validate")?;
             if check_command.is_none()
                 && (check_cwd.is_some()
                     || wake_on.is_some()

@@ -6,6 +6,7 @@ import CaptainWakeupsPill, {
   formatRelativeCountdown,
   formatWakeOnLabel,
   isConditionalWakeup,
+  truncateStderrSnippet,
 } from "./CaptainWakeupsPill";
 import type { CaptainWakeup } from "../../types";
 
@@ -293,5 +294,89 @@ describe("CaptainWakeupsPill", () => {
     expect(formatCheckProgress(1, null)).toBe("1 check");
     expect(formatCheckProgress(3, undefined)).toBe("3 checks");
     expect(formatCheckProgress(undefined, 20)).toBe("0/20");
+
+    expect(truncateStderrSnippet("  bad\ncommand  ", 96)).toEqual({
+      text: "bad command",
+      truncated: false,
+    });
+    const longInput = "X".repeat(120);
+    const trunc = truncateStderrSnippet(longInput, 20);
+    expect(trunc.truncated).toBe(true);
+    expect(trunc.text.length).toBeLessThanOrEqual(20);
+    expect(trunc.text.endsWith("…")).toBe(true);
+  });
+
+  it("displays failing exit code and truncated lastCheckStderr warning with hover tooltip when truncated", () => {
+    const shortErrWakeup = makeWakeup({
+      id: "wk-short-err",
+      reason: "Watch CI with short error",
+      fireAt: new Date(fixedNowMs + 30 * 1000).toISOString(),
+      checkCommand: "gh pr checks 133",
+      wakeOn: "exit_0",
+      checkCount: 1,
+      maxChecks: 20,
+      lastCheckExitCode: 1,
+      lastCheckStderr: "gh: pull request not found",
+    });
+    const longStderr = `PowerShell parser error: ${"detail ".repeat(25)}end`;
+    const longErrWakeup = makeWakeup({
+      id: "wk-long-err",
+      reason: "Watch CI with long stderr",
+      fireAt: new Date(fixedNowMs + 60 * 1000).toISOString(),
+      checkCommand: "gh pr checks 133 && echo ok",
+      wakeOn: "exit_0",
+      checkCount: 2,
+      maxChecks: 20,
+      lastCheckExitCode: 2,
+      lastCheckStderr: longStderr,
+    });
+    const okWakeup = makeWakeup({
+      id: "wk-ok",
+      reason: "Passing check without stderr",
+      fireAt: new Date(fixedNowMs + 90 * 1000).toISOString(),
+      checkCommand: "echo ok",
+      wakeOn: "output_changed",
+      checkCount: 1,
+      maxChecks: 20,
+      lastCheckExitCode: 0,
+      lastCheckStderr: null,
+    });
+
+    render(
+      <CaptainWakeupsPill
+        wakeups={[shortErrWakeup, longErrWakeup, okWakeup]}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("captain-wakeups-pill"));
+
+    // Short error: exit badge + stderr snippet without redundant title
+    expect(
+      screen.getByTestId("captain-wakeup-last-exit-wk-short-err").textContent,
+    ).toBe("exit 1");
+    const shortStderrEl = screen.getByTestId(
+      "captain-wakeup-last-stderr-wk-short-err",
+    );
+    expect(shortStderrEl.textContent).toContain("gh: pull request not found");
+    expect(shortStderrEl.getAttribute("title")).toBeNull();
+
+    // Long error: exit badge + truncated snippet with full text in hover title tooltip
+    expect(
+      screen.getByTestId("captain-wakeup-last-exit-wk-long-err").textContent,
+    ).toBe("exit 2");
+    const longStderrEl = screen.getByTestId(
+      "captain-wakeup-last-stderr-wk-long-err",
+    );
+    expect(longStderrEl.textContent).toContain("…");
+    expect(longStderrEl.getAttribute("title")).toBe(longStderr);
+
+    // Passing exit 0 with no stderr does not render warning elements
+    expect(
+      screen.queryByTestId("captain-wakeup-last-exit-wk-ok"),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId("captain-wakeup-last-stderr-wk-ok"),
+    ).toBeNull();
   });
 });

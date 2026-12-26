@@ -39,8 +39,10 @@ pub const MAX_WAKEUP_CHECK_TIMEOUT_SECONDS: i64 = 30;
 pub const DEFAULT_WAKEUP_CHECK_TIMEOUT_SECONDS: i64 = 15;
 pub const DEFAULT_CONDITIONAL_FALLBACK_INTERVAL_SECONDS: i64 = 60;
 pub const MAX_CHECK_OUTPUT_BYTES: usize = 2048;
+pub const MAX_WAKEUP_LAST_STDERR_CHARS: usize = 200;
+pub const MAX_WAKEUP_PREVIEW_CHARS: usize = 400;
 
-const WAKEUP_SELECT_COLUMNS: &str = "id, session_id, dedupe_key, reason, fire_at, interval_seconds, max_fires, fire_count, status, created_at, updated_at, last_fired_at, check_command, check_cwd, wake_on, last_check_output_hash, check_count, max_checks, check_timeout_seconds";
+const WAKEUP_SELECT_COLUMNS: &str = "id, session_id, dedupe_key, reason, fire_at, interval_seconds, max_fires, fire_count, status, created_at, updated_at, last_fired_at, check_command, check_cwd, wake_on, last_check_output_hash, check_count, max_checks, check_timeout_seconds, last_check_exit_code, last_check_stderr";
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +80,26 @@ pub struct ScheduleCaptainWakeupInput {
     pub max_checks: Option<i64>,
     #[serde(default)]
     pub check_timeout_seconds: Option<i64>,
+    #[serde(default)]
+    pub validate: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InitialCheckResult {
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub stdout_preview: String,
+    pub stderr_preview: String,
+    pub matched: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledCaptainWakeup {
+    pub wakeup: CaptainWakeup,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_check: Option<InitialCheckResult>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -284,6 +306,20 @@ pub async fn schedule_captain_wakeup(
     session_id: &str,
     input: ScheduleCaptainWakeupInput,
 ) -> Result<CaptainWakeup, String> {
+    schedule_captain_wakeup_with_validation(db, session_id, input)
+        .await
+        .map(|scheduled| scheduled.wakeup)
+}
+
+/// Schedule a Captain wakeup and, when `check_command` is set and `validate` is
+/// enabled (default `true`), immediately run a one-shot dry-run pre-check to
+/// surface command/shell errors right away, persist `last_check_exit_code` and
+/// `last_check_stderr`, and seed `last_check_output_hash` for `output_changed`.
+pub async fn schedule_captain_wakeup_with_validation(
+    db: &Db,
+    session_id: &str,
+    input: ScheduleCaptainWakeupInput,
+) -> Result<ScheduledCaptainWakeup, String> {
     validate_schedule_bounds(
         input.delay_seconds,
         input.interval_seconds,
@@ -293,8 +329,9 @@ pub async fn schedule_captain_wakeup(
     let dedupe_key = validate_and_normalize_dedupe_key(input.dedupe_key.as_deref())?;
     let now = Utc::now();
     let fire_at = now + chrono::Duration::seconds(input.delay_seconds);
+    let should_validate = input.validate.unwrap_or(true);
 
-    schedule_captain_wakeup_at_with_check(
+    let mut wakeup = schedule_captain_wakeup_at_with_check(
         db,
         session_id,
         now,
@@ -311,7 +348,71 @@ pub async fn schedule_captain_wakeup(
             check_timeout_seconds: input.check_timeout_seconds,
         },
     )
+    .await?;
+
+    let Some(ref check_cmd) = wakeup.check_command.clone() else {
+        return Ok(ScheduledCaptainWakeup {
+            wakeup,
+            initial_check: None,
+        });
+    };
+
+    if !should_validate {
+        return Ok(ScheduledCaptainWakeup {
+            wakeup,
+            initial_check: None,
+        });
+    }
+
+    let wake_on = wakeup
+        .wake_on
+        .clone()
+        .unwrap_or_else(|| CAPTAIN_WAKEUP_WAKE_ON_EXIT_0.to_string());
+    let timeout_secs = wakeup
+        .check_timeout_seconds
+        .unwrap_or(DEFAULT_WAKEUP_CHECK_TIMEOUT_SECONDS);
+    let cwd = resolve_check_cwd(db, &wakeup).await;
+    let exec = run_wakeup_pre_check(check_cmd, cwd.as_deref(), timeout_secs).await;
+
+    let matched = evaluate_wake_on(&wake_on, &exec, None);
+    let last_stderr = extract_last_check_stderr(&exec);
+    let seed_hash = if wake_on == CAPTAIN_WAKEUP_WAKE_ON_OUTPUT_CHANGED {
+        Some(exec.output_hash.clone())
+    } else {
+        None
+    };
+    let checked_at = Utc::now();
+
+    sqlx::query(
+        "UPDATE captain_wakeups
+         SET last_check_exit_code = ?,
+             last_check_stderr = ?,
+             last_check_output_hash = COALESCE(?, last_check_output_hash),
+             updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(exec.exit_code)
+    .bind(&last_stderr)
+    .bind(&seed_hash)
+    .bind(checked_at)
+    .bind(&wakeup.id)
+    .execute(db)
     .await
+    .map_err(|e| e.to_string())?;
+
+    wakeup.last_check_exit_code = exec.exit_code;
+    wakeup.last_check_stderr = last_stderr;
+    if let Some(hash) = seed_hash {
+        wakeup.last_check_output_hash = Some(hash);
+    }
+    wakeup.updated_at = checked_at;
+
+    let initial_check = build_initial_check_result(&exec, matched);
+
+    Ok(ScheduledCaptainWakeup {
+        wakeup,
+        initial_check: Some(initial_check),
+    })
 }
 
 /// Lower-level scheduler helper accepting explicit `now` and `fire_at` timestamps
@@ -404,8 +505,9 @@ pub async fn schedule_captain_wakeup_at_with_check(
             interval_seconds, max_fires, fire_count, status,
             created_at, updated_at, last_fired_at,
             check_command, check_cwd, wake_on, last_check_output_hash,
-            check_count, max_checks, check_timeout_seconds
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, NULL, ?, ?, ?, NULL, 0, ?, ?)",
+            check_count, max_checks, check_timeout_seconds,
+            last_check_exit_code, last_check_stderr
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, NULL, ?, ?, ?, NULL, 0, ?, ?, NULL, NULL)",
     )
     .bind(&id)
     .bind(session_id)
@@ -448,6 +550,8 @@ pub async fn schedule_captain_wakeup_at_with_check(
         check_count: 0,
         max_checks: conditional.max_checks,
         check_timeout_seconds: conditional.check_timeout_seconds,
+        last_check_exit_code: None,
+        last_check_stderr: None,
     })
 }
 
@@ -627,6 +731,71 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     format!("{}\n… (truncated)", &trimmed[..end])
+}
+
+pub fn sanitize_check_snippet(raw: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut normalized = String::with_capacity(raw.len().min(max_chars + 16));
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        let mapped = match ch {
+            '\r' | '\n' | '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        };
+        if let Some(c) = mapped {
+            if c.is_whitespace() {
+                if !prev_space {
+                    normalized.push(' ');
+                    prev_space = true;
+                }
+            } else {
+                normalized.push(c);
+                prev_space = false;
+            }
+        }
+    }
+    let trimmed = normalized.trim();
+    let char_count = trimmed.chars().count();
+    if char_count <= max_chars {
+        return trimmed.to_string();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let prefix: String = trimmed.chars().take(keep).collect();
+    format!("{}…", prefix.trim_end())
+}
+
+fn extract_last_check_stderr(exec: &RawPreCheckExecution) -> Option<String> {
+    let primary = sanitize_check_snippet(&exec.stderr, MAX_WAKEUP_LAST_STDERR_CHARS);
+    if !primary.is_empty() {
+        return Some(primary);
+    }
+    if let Some(ref err) = exec.spawn_error {
+        let fallback = sanitize_check_snippet(err, MAX_WAKEUP_LAST_STDERR_CHARS);
+        if !fallback.is_empty() {
+            return Some(fallback);
+        }
+    }
+    None
+}
+
+fn build_initial_check_result(exec: &RawPreCheckExecution, matched: bool) -> InitialCheckResult {
+    let stdout_preview = sanitize_check_snippet(&exec.stdout, MAX_WAKEUP_PREVIEW_CHARS);
+    let stderr_source = if !exec.stderr.trim().is_empty() {
+        exec.stderr.as_str()
+    } else {
+        exec.spawn_error.as_deref().unwrap_or("")
+    };
+    let stderr_preview = sanitize_check_snippet(stderr_source, MAX_WAKEUP_PREVIEW_CHARS);
+    InitialCheckResult {
+        exit_code: exec.exit_code,
+        timed_out: exec.timed_out,
+        stdout_preview,
+        stderr_preview,
+        matched,
+    }
 }
 
 fn capture_bounded_outputs(raw_stdout: &[u8], raw_stderr: &[u8]) -> (String, String) {
@@ -855,17 +1024,22 @@ async fn evaluate_due_captain_wakeups(
             let next_check_count = row.check_count + 1;
             let matched = evaluate_wake_on(&wake_on, &exec, row.last_check_output_hash.as_deref());
             let exhausted = !matched && next_check_count >= max_checks;
+            let last_stderr = extract_last_check_stderr(&exec);
 
             if !matched && !exhausted {
                 let reschedule_secs = conditional_reschedule_interval_secs(&row);
                 let next_fire_at = now + chrono::Duration::seconds(reschedule_secs);
                 let res = sqlx::query(
                     "UPDATE captain_wakeups
-                     SET check_count = ?, last_check_output_hash = ?, fire_at = ?, updated_at = ?
+                     SET check_count = ?, last_check_output_hash = ?,
+                         last_check_exit_code = ?, last_check_stderr = ?,
+                         fire_at = ?, updated_at = ?
                      WHERE id = ? AND status = ? AND fire_at <= ?",
                 )
                 .bind(next_check_count)
                 .bind(&exec.output_hash)
+                .bind(exec.exit_code)
+                .bind(&last_stderr)
                 .bind(next_fire_at)
                 .bind(now)
                 .bind(&row.id)
@@ -910,12 +1084,15 @@ async fn evaluate_due_captain_wakeups(
                 let res = sqlx::query(
                     "UPDATE captain_wakeups
                      SET fire_count = ?, check_count = ?, last_check_output_hash = ?,
+                         last_check_exit_code = ?, last_check_stderr = ?,
                          fire_at = ?, last_fired_at = ?, updated_at = ?, status = ?
                      WHERE id = ? AND status = ? AND fire_at <= ?",
                 )
                 .bind(next_fire_count)
                 .bind(next_check_count)
                 .bind(&exec.output_hash)
+                .bind(exec.exit_code)
+                .bind(&last_stderr)
                 .bind(next_fire_at)
                 .bind(now)
                 .bind(now)
@@ -931,6 +1108,8 @@ async fn evaluate_due_captain_wakeups(
                     row.fire_count = next_fire_count;
                     row.check_count = next_check_count;
                     row.last_check_output_hash = Some(exec.output_hash);
+                    row.last_check_exit_code = exec.exit_code;
+                    row.last_check_stderr = last_stderr;
                     row.fire_at = next_fire_at;
                     row.last_fired_at = Some(now);
                     row.updated_at = now;
@@ -946,12 +1125,15 @@ async fn evaluate_due_captain_wakeups(
                 let res = sqlx::query(
                     "UPDATE captain_wakeups
                      SET fire_count = ?, check_count = ?, last_check_output_hash = ?,
+                         last_check_exit_code = ?, last_check_stderr = ?,
                          last_fired_at = ?, updated_at = ?, status = ?
                      WHERE id = ? AND status = ? AND fire_at <= ?",
                 )
                 .bind(next_fire_count)
                 .bind(next_check_count)
                 .bind(&exec.output_hash)
+                .bind(exec.exit_code)
+                .bind(&last_stderr)
                 .bind(now)
                 .bind(now)
                 .bind(CAPTAIN_WAKEUP_STATUS_FIRED)
@@ -966,6 +1148,8 @@ async fn evaluate_due_captain_wakeups(
                     row.fire_count = next_fire_count;
                     row.check_count = next_check_count;
                     row.last_check_output_hash = Some(exec.output_hash);
+                    row.last_check_exit_code = exec.exit_code;
+                    row.last_check_stderr = last_stderr;
                     row.last_fired_at = Some(now);
                     row.updated_at = now;
                     row.status = CAPTAIN_WAKEUP_STATUS_FIRED.to_string();
@@ -1236,8 +1420,9 @@ pub async fn handle_captain_schedule_wakeup(
         .map(str::to_string);
     let max_checks = args.get("maxChecks").and_then(Value::as_i64);
     let check_timeout_seconds = args.get("checkTimeoutSeconds").and_then(Value::as_i64);
+    let validate = args.get("validate").and_then(Value::as_bool);
 
-    let wakeup = schedule_captain_wakeup(
+    let scheduled = schedule_captain_wakeup_with_validation(
         db,
         session_id,
         ScheduleCaptainWakeupInput {
@@ -1251,6 +1436,7 @@ pub async fn handle_captain_schedule_wakeup(
             wake_on,
             max_checks,
             check_timeout_seconds,
+            validate,
         },
     )
     .await
@@ -1258,7 +1444,8 @@ pub async fn handle_captain_schedule_wakeup(
 
     emit_captain_wakeups_updated(sink, session_id);
 
-    Ok(json!({
+    let wakeup = scheduled.wakeup;
+    let mut payload = json!({
         "id": wakeup.id,
         "sessionId": wakeup.session_id,
         "fireAt": wakeup.fire_at.to_rfc3339(),
@@ -1275,7 +1462,15 @@ pub async fn handle_captain_schedule_wakeup(
         "checkCount": wakeup.check_count,
         "maxChecks": wakeup.max_checks,
         "checkTimeoutSeconds": wakeup.check_timeout_seconds,
-    }))
+        "lastCheckExitCode": wakeup.last_check_exit_code,
+        "lastCheckStderr": wakeup.last_check_stderr,
+    });
+    if let Some(initial_check) = scheduled.initial_check {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("initialCheck".to_string(), json!(initial_check));
+        }
+    }
+    Ok(payload)
 }
 
 /// MCP handler for `captain_list_wakeups`.

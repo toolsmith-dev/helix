@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, Repeat, Terminal, Timer, X } from "lucide-react";
+import { AlertTriangle, Loader2, Repeat, Terminal, Timer, X } from "lucide-react";
 import type { CaptainWakeup } from "../../types";
 import { cn } from "../../lib/utils";
 
@@ -41,6 +41,23 @@ export function formatCheckProgress(
     return `${count}/${maxChecks}`;
   }
   return `${count} ${count === 1 ? "check" : "checks"}`;
+}
+
+export const MAX_STDERR_SNIPPET_CHARS = 96;
+
+export function truncateStderrSnippet(
+  stderr: string,
+  maxChars: number = MAX_STDERR_SNIPPET_CHARS,
+): { text: string; truncated: boolean } {
+  const normalized = stderr.replace(/\s+/g, " ").trim();
+  if (normalized.length <= maxChars) {
+    return { text: normalized, truncated: false };
+  }
+  const keep = Math.max(1, maxChars - 1);
+  return {
+    text: `${normalized.slice(0, keep).trimEnd()}…`,
+    truncated: true,
+  };
 }
 
 export function formatRelativeCountdown(
@@ -291,6 +308,17 @@ export default function CaptainWakeupsPill({
               const wakeOnLabel = conditional
                 ? formatWakeOnLabel(wakeup.wakeOn)
                 : null;
+              const hasLastExit = typeof wakeup.lastCheckExitCode === "number";
+              const isFailingExit =
+                hasLastExit && wakeup.lastCheckExitCode !== 0;
+              const rawLastStderr =
+                typeof wakeup.lastCheckStderr === "string"
+                  ? wakeup.lastCheckStderr.trim()
+                  : "";
+              const stderrInfo = rawLastStderr
+                ? truncateStderrSnippet(rawLastStderr)
+                : null;
+              const showLastDiagnostic = isFailingExit || Boolean(stderrInfo);
               return (
                 <li
                   key={wakeup.id}
@@ -355,6 +383,19 @@ export default function CaptainWakeupsPill({
                               Wake on {wakeOnLabel}
                             </span>
                           )}
+                          {showLastDiagnostic && hasLastExit && (
+                            <span
+                              data-testid={`captain-wakeup-last-exit-${wakeup.id}`}
+                              className={cn(
+                                "inline-flex items-center px-1.5 py-0 rounded border font-medium tabular-nums",
+                                isFailingExit
+                                  ? "bg-amber-500/12 text-amber-800 dark:text-amber-300 border-amber-500/30"
+                                  : "bg-muted text-muted-foreground border-border/70",
+                              )}
+                            >
+                              exit {wakeup.lastCheckExitCode}
+                            </span>
+                          )}
                         </div>
                         <code
                           data-testid={`captain-wakeup-command-${wakeup.id}`}
@@ -362,6 +403,21 @@ export default function CaptainWakeupsPill({
                         >
                           $ {wakeup.checkCommand!.trim()}
                         </code>
+                        {stderrInfo && (
+                          <div
+                            data-testid={`captain-wakeup-last-stderr-${wakeup.id}`}
+                            title={stderrInfo.truncated ? rawLastStderr : undefined}
+                            className="flex items-start gap-1.5 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-1 text-[10.5px] leading-snug text-amber-900 dark:text-amber-200"
+                          >
+                            <AlertTriangle
+                              className="h-3 w-3 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400"
+                              aria-hidden="true"
+                            />
+                            <span className="font-mono break-all line-clamp-2">
+                              {stderrInfo.text}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
