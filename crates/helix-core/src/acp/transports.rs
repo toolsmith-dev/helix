@@ -93,6 +93,12 @@ pub trait Transport: Send + Sync {
     fn subscribe_background_frames(&self) -> Option<tokio::sync::broadcast::Receiver<String>> {
         None
     }
+
+    /// Optional best-effort process/transport diagnostics `(exit_status, stderr_snippet)`
+    /// collected when a request fails or times out.
+    async fn recent_diagnostics(&self) -> Option<(Option<String>, Option<String>)> {
+        None
+    }
 }
 
 fn extract_id(message: &str) -> Option<u64> {
@@ -267,10 +273,12 @@ mod win_job {
 }
 
 pub struct StdioTransport {
+    command_label: String,
     child: Arc<Mutex<Child>>,
     stdin: Arc<Mutex<ChildStdin>>,
     stdout_rx: Arc<Mutex<mpsc::UnboundedReceiver<std::io::Result<String>>>>,
     stderr_lines: Arc<Mutex<Vec<String>>>,
+    stderr_done_rx: tokio::sync::watch::Receiver<bool>,
     #[cfg(windows)]
     job: Arc<Mutex<Option<win_job::WindowsJobObject>>>,
     #[cfg(windows)]
@@ -536,7 +544,8 @@ impl StdioTransport {
         })
         .await
         .unwrap_or_else(|_| (command.clone(), None));
-        let mut cmd = Command::new(resolved_command);
+        let command_label = resolved_command.clone();
+        let mut cmd = Command::new(&resolved_command);
         cmd.args(args)
             .envs(env)
             .kill_on_drop(true)
@@ -548,6 +557,7 @@ impl StdioTransport {
             cmd.env("PATH", enriched_path);
         }
 
+        let working_dir_for_err = working_dir.clone();
         if let Some(dir) = working_dir {
             if !dir.trim().is_empty() {
                 cmd.current_dir(dir);
@@ -560,7 +570,22 @@ impl StdioTransport {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        let mut child = cmd.spawn()?;
+        let mut child = cmd.spawn().map_err(|io_err| {
+            let mut msg = format!(
+                "failed to spawn agent command '{}': {}",
+                command_label, io_err
+            );
+            if let Some(ref dir) = working_dir_for_err {
+                if !dir.trim().is_empty() {
+                    msg.push_str(&format!(" (cwd: {})", dir));
+                }
+            }
+            if crate::error_log::is_disk_full_io_error(&io_err) {
+                msg.push('\n');
+                msg.push_str(crate::error_log::DISK_FULL_HINT);
+            }
+            TransportError::Agent(msg)
+        })?;
 
         #[cfg(windows)]
         let child_pid = child.id();
@@ -572,6 +597,7 @@ impl StdioTransport {
         let stdin = child.stdin.take().ok_or(TransportError::Closed)?;
         let stdout = child.stdout.take().ok_or(TransportError::Closed)?;
         let stderr_lines = Arc::new(Mutex::new(Vec::new()));
+        let (stderr_done_tx, stderr_done_rx) = tokio::sync::watch::channel(false);
 
         let (stdout_tx, stdout_rx) = mpsc::unbounded_channel();
         tokio::spawn(async move {
@@ -596,14 +622,23 @@ impl StdioTransport {
 
         // Forward stderr to the Tauri log and keep recent lines for error diagnostics.
         if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(log_stderr(stderr, stderr_lines.clone(), on_stderr));
+            tokio::spawn(log_stderr(
+                stderr,
+                stderr_lines.clone(),
+                on_stderr,
+                stderr_done_tx,
+            ));
+        } else {
+            let _ = stderr_done_tx.send(true);
         }
 
         Ok(Self {
+            command_label,
             child: Arc::new(Mutex::new(child)),
             stdin: Arc::new(Mutex::new(stdin)),
             stdout_rx: Arc::new(Mutex::new(stdout_rx)),
             stderr_lines,
+            stderr_done_rx,
             #[cfg(windows)]
             job: Arc::new(Mutex::new(job)),
             #[cfg(windows)]
@@ -612,12 +647,85 @@ impl StdioTransport {
             closed: std::sync::atomic::AtomicBool::new(false),
         })
     }
+
+    async fn collect_exit_diagnostics(&self, wait_for_exit: bool) -> (Option<String>, Option<String>) {
+        // Give the async stderr reader task a brief window to finish draining buffered lines
+        // written right before the child exited.
+        let mut done_rx = self.stderr_done_rx.clone();
+        if !*done_rx.borrow() {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(150),
+                done_rx.wait_for(|&done| done),
+            )
+            .await;
+        }
+
+        let exit_status = {
+            let mut child = self.child.lock().await;
+            match child.try_wait() {
+                Ok(Some(status)) => Some(crate::error_log::format_process_exit_status(&status)),
+                Ok(None) if wait_for_exit => {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_millis(150),
+                        child.wait(),
+                    )
+                    .await
+                    {
+                        Ok(Ok(status)) => {
+                            Some(crate::error_log::format_process_exit_status(&status))
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        };
+
+        let stderr_snippet = {
+            let lines = self.stderr_lines.lock().await;
+            crate::error_log::summarize_stderr_lines(&lines, 5, 600)
+        };
+
+        (exit_status, stderr_snippet)
+    }
+
+    fn format_disconnect_detail(
+        &self,
+        io_context: Option<&str>,
+        exit_status: Option<&str>,
+        stderr_snippet: Option<&str>,
+    ) -> String {
+        let mut detail = match (io_context, exit_status) {
+            (Some(ctx), Some(status)) => format!(
+                "{} (agent '{}' exited with {})",
+                ctx, self.command_label, status
+            ),
+            (Some(ctx), None) => format!("{} (agent '{}')", ctx, self.command_label),
+            (None, Some(status)) => format!(
+                "agent process '{}' exited ({}) before responding",
+                self.command_label, status
+            ),
+            (None, None) => format!(
+                "agent process '{}' closed stdout without sending a response",
+                self.command_label
+            ),
+        };
+        if let Some(stderr) = stderr_snippet {
+            detail.push_str(&format!("; stderr: {}", stderr));
+        }
+        if let Some(hint) = crate::error_log::disk_full_hint_for_text(&detail) {
+            detail.push('\n');
+            detail.push_str(hint);
+        }
+        detail
+    }
 }
 
 async fn log_stderr(
     stderr: ChildStderr,
     stderr_lines: Arc<Mutex<Vec<String>>>,
     on_stderr: Option<StderrCallback>,
+    done_tx: tokio::sync::watch::Sender<bool>,
 ) {
     let mut reader = BufReader::new(stderr).lines();
     while let Ok(Some(line)) = reader.next_line().await {
@@ -626,11 +734,12 @@ async fn log_stderr(
             cb(line.clone());
         }
         let mut lines = stderr_lines.lock().await;
-        if lines.len() >= 20 {
+        if lines.len() >= 40 {
             lines.remove(0);
         }
         lines.push(line);
     }
+    let _ = done_tx.send(true);
 }
 
 #[async_trait]
@@ -678,10 +787,22 @@ impl Transport for StdioTransport {
         if let Some(logger) = &on_traffic {
             logger("out", &request);
         }
-        self.send(request).await?;
+        if let Err(send_err) = self.send(request).await {
+            let (exit_status, stderr_snippet) = self.collect_exit_diagnostics(true).await;
+            let io_ctx = format!("failed to write request to agent stdin: {}", send_err);
+            let detail = self.format_disconnect_detail(
+                Some(&io_ctx),
+                exit_status.as_deref(),
+                stderr_snippet.as_deref(),
+            );
+            if let Some(logger) = &on_traffic {
+                logger("error", &detail);
+            }
+            return Err(TransportError::NoResponseDetails(detail));
+        }
         loop {
-            match self.recv().await? {
-                Some(line) => {
+            match self.recv().await {
+                Ok(Some(line)) => {
                     if let Some(logger) = &on_traffic {
                         logger("in", &line);
                     }
@@ -708,19 +829,44 @@ impl Transport for StdioTransport {
                         on_notification(line);
                     }
                 }
-                None => {
-                    let lines = self.stderr_lines.lock().await;
-                    if !lines.is_empty() {
-                        let joined = lines.join(" | ");
-                        if let Some(logger) = &on_traffic {
-                            logger("stderr", &joined);
-                        }
-                        return Err(TransportError::NoResponseDetails(joined));
+                Ok(None) => {
+                    let (exit_status, stderr_snippet) = self.collect_exit_diagnostics(true).await;
+                    let detail = self.format_disconnect_detail(
+                        None,
+                        exit_status.as_deref(),
+                        stderr_snippet.as_deref(),
+                    );
+                    if let Some(logger) = &on_traffic {
+                        logger(
+                            if stderr_snippet.is_some() {
+                                "stderr"
+                            } else {
+                                "error"
+                            },
+                            &detail,
+                        );
                     }
-                    return Err(TransportError::NoResponse);
+                    return Err(TransportError::NoResponseDetails(detail));
+                }
+                Err(recv_err) => {
+                    let (exit_status, stderr_snippet) = self.collect_exit_diagnostics(true).await;
+                    let io_ctx = format!("failed reading agent stdout: {}", recv_err);
+                    let detail = self.format_disconnect_detail(
+                        Some(&io_ctx),
+                        exit_status.as_deref(),
+                        stderr_snippet.as_deref(),
+                    );
+                    if let Some(logger) = &on_traffic {
+                        logger("error", &detail);
+                    }
+                    return Err(TransportError::NoResponseDetails(detail));
                 }
             }
         }
+    }
+
+    async fn recent_diagnostics(&self) -> Option<(Option<String>, Option<String>)> {
+        Some(self.collect_exit_diagnostics(false).await)
     }
 
     async fn close(&self) -> Result<()> {
@@ -873,7 +1019,13 @@ impl Transport for WebSocketTransport {
                         on_notification(line);
                     }
                 }
-                None => return Err(TransportError::NoResponse),
+                None => {
+                    let detail = "WebSocket connection closed before agent responded".to_string();
+                    if let Some(logger) = &on_traffic {
+                        logger("error", &detail);
+                    }
+                    return Err(TransportError::NoResponseDetails(detail));
+                }
             }
         }
     }
@@ -995,6 +1147,11 @@ impl Transport for HttpSseTransport {
             .send()
             .await?;
         let text = resp.error_for_status()?.text().await?;
+        if text.trim().is_empty() {
+            return Err(TransportError::NoResponseDetails(
+                "HTTP agent endpoint returned an empty response body".to_string(),
+            ));
+        }
         Ok(text)
     }
 

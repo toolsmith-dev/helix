@@ -614,7 +614,11 @@ impl DevinCloudTransport {
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => return Err(TransportError::NoResponse),
+                Err(broadcast::error::RecvError::Closed) => {
+                    return Err(TransportError::NoResponseDetails(
+                        "Devin Cloud event stream closed before agent responded".to_string(),
+                    ));
+                }
             }
         }
     }

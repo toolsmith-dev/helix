@@ -10726,7 +10726,9 @@ export default function SessionView({
             role="alert"
             className="p-3 rounded bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-100 flex items-start justify-between gap-2"
           >
-            <span className="min-w-0 break-words">{error}</span>
+            <span className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+              {error}
+            </span>
             <button
               type="button"
               onClick={() => setError(null)}

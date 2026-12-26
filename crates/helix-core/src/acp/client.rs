@@ -16,6 +16,7 @@ pub struct AcpClient {
     transport: Arc<dyn Transport>,
     next_id: AtomicU64,
     available_commands: Arc<StdMutex<Vec<AvailableCommand>>>,
+    default_traffic_logger: Arc<StdMutex<Option<TrafficLogger>>>,
 }
 
 impl AcpClient {
@@ -106,7 +107,25 @@ impl AcpClient {
             transport,
             next_id: AtomicU64::new(1),
             available_commands: Arc::new(StdMutex::new(Vec::new())),
+            default_traffic_logger: Arc::new(StdMutex::new(None)),
         }
+    }
+
+    pub fn set_traffic_logger(&self, logger: TrafficLogger) {
+        if let Ok(mut slot) = self.default_traffic_logger.lock() {
+            *slot = Some(logger);
+        }
+    }
+
+    fn current_traffic_logger(&self) -> Option<TrafficLogger> {
+        self.default_traffic_logger
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+    }
+
+    pub async fn recent_diagnostics(&self) -> Option<(Option<String>, Option<String>)> {
+        self.transport.recent_diagnostics().await
     }
 
     fn capture_update_line(
@@ -154,12 +173,23 @@ impl AcpClient {
             params: Some(InitializeParams::default_for("helix")),
         };
         let request = serde_json::to_string(&req)?;
-        let response = self.transport.request_response(request).await?;
+        let response = self
+            .transport
+            .request_response_with_handlers(
+                request,
+                Box::new(|_| {}),
+                None,
+                self.current_traffic_logger(),
+            )
+            .await?;
         let resp: JsonRpcResponse<InitializeResult> = serde_json::from_str(&response)?;
         match (resp.result, resp.error) {
             (Some(r), _) => Ok(r),
             (_, Some(e)) => Err(TransportError::Agent(e.message)),
-            _ => Err(TransportError::NoResponse),
+            _ => Err(TransportError::NoResponseDetails(
+                "initialize returned empty JSON-RPC response (missing both result and error)"
+                    .to_string(),
+            )),
         }
     }
 
@@ -172,7 +202,15 @@ impl AcpClient {
             params: Some(AuthenticateParams { method_id }),
         };
         let request = serde_json::to_string(&req)?;
-        let response = self.transport.request_response(request).await?;
+        let response = self
+            .transport
+            .request_response_with_handlers(
+                request,
+                Box::new(|_| {}),
+                None,
+                self.current_traffic_logger(),
+            )
+            .await?;
         let resp: JsonRpcResponse<serde_json::Value> = serde_json::from_str(&response)?;
         match (resp.result, resp.error) {
             (Some(r), _) => Ok(r),
@@ -201,11 +239,13 @@ impl AcpClient {
         let cmds_ref = self.available_commands.clone();
         let response = self
             .transport
-            .request_response_with_notifications(
+            .request_response_with_handlers(
                 request,
                 Box::new(move |line| {
                     Self::capture_update_line(&cmds_ref, &line);
                 }),
+                None,
+                self.current_traffic_logger(),
             )
             .await?;
         let resp: JsonRpcResponse<SessionNewResult> = serde_json::from_str(&response)?;
@@ -219,7 +259,10 @@ impl AcpClient {
                 Ok(r)
             }
             (_, Some(e)) => Err(TransportError::Agent(e.message)),
-            _ => Err(TransportError::NoResponse),
+            _ => Err(TransportError::NoResponseDetails(
+                "session/new returned empty JSON-RPC response (missing both result and error)"
+                    .to_string(),
+            )),
         }
     }
 
@@ -249,7 +292,7 @@ impl AcpClient {
         let cmds_ref = self.available_commands.clone();
         let response = self
             .transport
-            .request_response_with_notifications(
+            .request_response_with_handlers(
                 request,
                 Box::new(move |line| {
                     Self::capture_update_line(&cmds_ref, &line);
@@ -257,6 +300,8 @@ impl AcpClient {
                         on_update(update);
                     }
                 }),
+                None,
+                self.current_traffic_logger(),
             )
             .await?;
         let resp: JsonRpcResponse<serde_json::Value> = serde_json::from_str(&response)?;
@@ -279,7 +324,10 @@ impl AcpClient {
                 Ok(parsed)
             }
             (_, Some(e)) => Err(TransportError::Agent(e.message)),
-            _ => Err(TransportError::NoResponse),
+            _ => Err(TransportError::NoResponseDetails(format!(
+                "{} returned empty JSON-RPC response (missing both result and error)",
+                method
+            ))),
         }
     }
 
@@ -374,11 +422,13 @@ impl AcpClient {
         let cmds_ref = self.available_commands.clone();
         let response = self
             .transport
-            .request_response_with_notifications(
+            .request_response_with_handlers(
                 request,
                 Box::new(move |line| {
                     Self::capture_update_line(&cmds_ref, &line);
                 }),
+                None,
+                self.current_traffic_logger(),
             )
             .await?;
         let resp: JsonRpcResponse<SessionNewResult> = serde_json::from_str(&response)?;
@@ -397,7 +447,10 @@ impl AcpClient {
                 Ok(r)
             }
             (_, Some(e)) => Err(TransportError::Agent(e.message)),
-            _ => Err(TransportError::NoResponse),
+            _ => Err(TransportError::NoResponseDetails(
+                "session/fork returned empty JSON-RPC response (missing both result and error)"
+                    .to_string(),
+            )),
         }
     }
 
@@ -426,18 +479,23 @@ impl AcpClient {
         let cmds_ref = self.available_commands.clone();
         let response = self
             .transport
-            .request_response_with_notifications(
+            .request_response_with_handlers(
                 request,
                 Box::new(move |line| {
                     Self::capture_update_line(&cmds_ref, &line);
                 }),
+                None,
+                self.current_traffic_logger(),
             )
             .await?;
         let resp: JsonRpcResponse<SessionListResult> = serde_json::from_str(&response)?;
         match (resp.result, resp.error) {
             (Some(r), _) => Ok(r),
             (_, Some(e)) => Err(TransportError::Agent(e.message)),
-            _ => Err(TransportError::NoResponse),
+            _ => Err(TransportError::NoResponseDetails(
+                "session/list returned empty JSON-RPC response (missing both result and error)"
+                    .to_string(),
+            )),
         }
     }
 
@@ -462,18 +520,22 @@ impl AcpClient {
         let cmds_ref = self.available_commands.clone();
         let response = self
             .transport
-            .request_response_with_notifications(
+            .request_response_with_handlers(
                 request,
                 Box::new(move |line| {
                     Self::capture_update_line(&cmds_ref, &line);
                 }),
+                None,
+                self.current_traffic_logger(),
             )
             .await?;
         let resp: JsonRpcResponse<SetConfigOptionResult> = serde_json::from_str(&response)?;
         match (resp.result, resp.error) {
             (Some(r), _) => Ok(r.config_options),
             (_, Some(e)) => Err(TransportError::Agent(e.message)),
-            _ => Err(TransportError::NoResponse),
+            _ => Err(TransportError::NoResponseDetails(
+                "session/set_config_option returned empty JSON-RPC response (missing both result and error)".to_string(),
+            )),
         }
     }
 
@@ -495,6 +557,7 @@ impl AcpClient {
         };
         let request = serde_json::to_string(&req)?;
         let cmds_ref = self.available_commands.clone();
+        let effective_traffic = on_traffic.or_else(|| self.current_traffic_logger());
         let response = self
             .transport
             .request_response_with_handlers(
@@ -516,14 +579,17 @@ impl AcpClient {
                     }
                 }),
                 on_server_request,
-                on_traffic,
+                effective_traffic,
             )
             .await?;
         let resp: JsonRpcResponse<SessionPromptResult> = serde_json::from_str(&response)?;
         match (resp.result, resp.error) {
             (Some(r), _) => Ok(r),
             (_, Some(e)) => Err(TransportError::Agent(e.message)),
-            _ => Err(TransportError::NoResponse),
+            _ => Err(TransportError::NoResponseDetails(
+                "session/prompt returned empty JSON-RPC response (missing both result and error)"
+                    .to_string(),
+            )),
         }
     }
 

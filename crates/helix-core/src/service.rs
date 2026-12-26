@@ -219,6 +219,7 @@ pub struct AcpSessionManager {
     pub connector_manager: Arc<crate::connectors::ConnectorManager>,
     pub captain_manager: Arc<crate::captain::CaptainManager>,
     pub workstream_governor: Arc<crate::workstream_governor::LocalWorkstreamGovernor>,
+    pub error_logger: Option<Arc<crate::error_log::PersistentErrorLogger>>,
 }
 
 impl Default for AcpSessionManager {
@@ -283,6 +284,7 @@ impl Default for AcpSessionManager {
             connector_manager: Arc::new(crate::connectors::ConnectorManager::default()),
             captain_manager: Arc::new(crate::captain::CaptainManager::default()),
             workstream_governor: Arc::new(crate::workstream_governor::LocalWorkstreamGovernor::default()),
+            error_logger: None,
         }
     }
 }
@@ -302,12 +304,28 @@ impl AcpSessionManager {
         let attachment_store = Arc::new(crate::attachments::AttachmentStore::from_data_dir(
             &data_dir,
         ));
+        let error_logger = Some(Arc::new(
+            crate::error_log::PersistentErrorLogger::from_data_dir(&data_dir),
+        ));
         Self {
             secret_store,
             voice_manager: Arc::new(crate::voice::VoiceManager::new(data_dir)),
             attachment_store,
+            error_logger,
             ..Self::default()
         }
+    }
+
+    pub fn with_error_logger(
+        mut self,
+        logger: Arc<crate::error_log::PersistentErrorLogger>,
+    ) -> Self {
+        self.error_logger = Some(logger);
+        self
+    }
+
+    pub fn error_log_path(&self) -> Option<&std::path::Path> {
+        self.error_logger.as_deref().map(|l| l.log_path())
     }
 
     pub fn with_idle_timeouts(
@@ -3863,6 +3881,105 @@ pub(crate) fn emit_console(
     emit_console_event(sink, console_logs, entry);
 }
 
+fn make_session_traffic_logger(
+    sink: Option<Arc<dyn EventSink>>,
+    acp_logs: Arc<StdMutex<HashMap<String, VecDeque<AcpLogEvent>>>>,
+    session_id: String,
+) -> TrafficLogger {
+    Arc::new(move |direction: &str, raw: &str| {
+        let summary = summarize_acp_message(raw);
+        eprintln!("[acp {}] {}", direction, summary);
+        emit_acp_log(
+            sink.as_ref(),
+            Some(&acp_logs),
+            AcpLogEvent {
+                session_id: session_id.clone(),
+                timestamp: Utc::now().to_rfc3339(),
+                direction: direction.to_string(),
+                summary,
+                raw: raw.to_string(),
+            },
+        );
+    })
+}
+
+/// Format an ACP lifecycle error with phase/exit/stderr/disk-full/log-path context,
+/// emit it to both the session's ACP Log and ACP Console, and persist it to the
+/// bounded backend error log file when configured.
+#[allow(clippy::too_many_arguments)]
+fn record_acp_lifecycle_error(
+    acp_manager: &AcpSessionManager,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+    phase: &str,
+    agent_id: Option<&str>,
+    agent_name: Option<&str>,
+    base_error: &str,
+    exit_status: Option<&str>,
+    stderr_snippet: Option<&str>,
+) -> String {
+    let formatted = crate::error_log::format_acp_diagnostic_error(
+        phase,
+        agent_name,
+        base_error,
+        exit_status,
+        stderr_snippet,
+        acp_manager.error_log_path(),
+    );
+
+    eprintln!(
+        "[acp error] phase={} session={} agent={} {}",
+        phase,
+        session_id,
+        agent_name.or(agent_id).unwrap_or("-"),
+        formatted
+    );
+
+    let summary_first_line = formatted
+        .lines()
+        .next()
+        .unwrap_or(&formatted)
+        .chars()
+        .take(200)
+        .collect::<String>();
+
+    emit_acp_log(
+        sink,
+        Some(&acp_manager.session_acp_logs),
+        AcpLogEvent {
+            session_id: session_id.to_string(),
+            timestamp: Utc::now().to_rfc3339(),
+            direction: "error".to_string(),
+            summary: summary_first_line,
+            raw: formatted.clone(),
+        },
+    );
+
+    emit_console(
+        sink,
+        Some(&acp_manager.session_console_logs),
+        session_id,
+        "stderr",
+        agent_name.map(String::from),
+        formatted.clone(),
+    );
+
+    if let Some(ref logger) = acp_manager.error_logger {
+        let entry = crate::error_log::PersistentErrorEntry::acp_error(
+            phase,
+            Some(session_id.to_string()),
+            agent_id.map(String::from),
+            agent_name.map(String::from),
+            exit_status.map(String::from),
+            base_error,
+            stderr_snippet.map(String::from),
+        );
+        logger.log_entry(&entry);
+    }
+
+    formatted
+}
+
 fn summarize_acp_message(raw: &str) -> String {
     let Ok(v) = serde_json::from_str::<Value>(raw) else {
         return raw.chars().take(120).collect();
@@ -4519,7 +4636,7 @@ async fn ensure_acp_session(
     };
 
     let client = Arc::new(
-        build_acp_client_with_options(
+        match build_acp_client_with_options(
             db,
             &acp_manager.secret_store,
             &agent,
@@ -4528,11 +4645,46 @@ async fn ensure_acp_session(
             project_devin_cfg,
             extra_env,
         )
-        .await?,
+        .await
+        {
+            Ok(c) => c,
+            Err(e) => {
+                let formatted = record_acp_lifecycle_error(
+                    acp_manager,
+                    sink,
+                    session_id,
+                    "spawn",
+                    Some(&agent.id),
+                    Some(&agent.name),
+                    &e,
+                    None,
+                    None,
+                );
+                return Err(formatted);
+            }
+        },
     );
+    client.set_traffic_logger(make_session_traffic_logger(
+        sink.cloned(),
+        acp_manager.session_acp_logs.clone(),
+        session_id.to_string(),
+    ));
     let init_res = match initialize_acp_client_with_cleanup(&client).await {
         Ok(r) => r,
-        Err(e) => return Err(e),
+        Err(e) => {
+            let formatted = record_acp_lifecycle_error(
+                acp_manager,
+                sink,
+                session_id,
+                "initialize",
+                Some(&agent.id),
+                Some(&agent.name),
+                &e,
+                None,
+                None,
+            );
+            return Err(formatted);
+        }
     };
     let supports_mcp_http = init_res.supports_mcp_http();
     acp_manager
@@ -4825,7 +4977,7 @@ async fn ensure_acp_session(
         }
     }
 
-    let (new_res, context_sent) = open_acp_session_with_cleanup(
+    let (new_res, context_sent) = match open_acp_session_with_cleanup(
         &client,
         &init_res,
         session
@@ -4840,7 +4992,24 @@ async fn ensure_acp_session(
         session_id,
         &agent.name,
     )
-    .await?;
+    .await
+    {
+        Ok(res) => res,
+        Err(e) => {
+            let formatted = record_acp_lifecycle_error(
+                acp_manager,
+                sink,
+                session_id,
+                "session open",
+                Some(&agent.id),
+                Some(&agent.name),
+                &e,
+                None,
+                None,
+            );
+            return Err(formatted);
+        }
+    };
 
     let acp_session_id = new_res.session_id.clone();
     if agent.transport == "devin-cloud" {
@@ -4964,7 +5133,18 @@ async fn ensure_acp_session(
         .await
     {
         let _ = client.close().await;
-        return Err(e.to_string());
+        let formatted = record_acp_lifecycle_error(
+            acp_manager,
+            sink,
+            session_id,
+            "session persist",
+            Some(&agent.id),
+            Some(&agent.name),
+            &e.to_string(),
+            None,
+            None,
+        );
+        return Err(formatted);
     }
 
     if agent.transport == "devin-cloud" {
@@ -5019,6 +5199,20 @@ async fn ensure_acp_session(
     Ok(cached)
 }
 
+async fn format_client_diagnostics_suffix(client: &AcpClient) -> String {
+    let Some((exit_status, stderr_snippet)) = client.recent_diagnostics().await else {
+        return String::new();
+    };
+    let mut suffix = String::new();
+    if let Some(status) = exit_status {
+        suffix.push_str(&format!(" ({})", status));
+    }
+    if let Some(stderr) = stderr_snippet {
+        suffix.push_str(&format!("; stderr: {}", stderr));
+    }
+    suffix
+}
+
 /// Initialize an ACP client, explicitly calling `client.close().await` if initialization fails
 /// so the spawned child process is never leaked.
 pub async fn initialize_acp_client_with_cleanup(
@@ -5027,8 +5221,21 @@ pub async fn initialize_acp_client_with_cleanup(
     match client.initialize().await {
         Ok(res) => Ok(res),
         Err(err) => {
+            let mut msg = err.to_string();
+            if let Some((exit_status, stderr_snippet)) = client.recent_diagnostics().await {
+                if let Some(status) = exit_status {
+                    if !msg.contains(&status) {
+                        msg.push_str(&format!(" ({})", status));
+                    }
+                }
+                if let Some(stderr) = stderr_snippet {
+                    if !msg.contains(&stderr) {
+                        msg.push_str(&format!("; stderr: {}", stderr));
+                    }
+                }
+            }
             let _ = client.close().await;
-            Err(err.to_string())
+            Err(msg)
         }
     }
 }
@@ -5106,23 +5313,28 @@ pub async fn open_acp_session_with_cleanup(
                     {
                         Ok(Ok(r)) => r,
                         Ok(Err(e)) => {
+                            let diag = format_client_diagnostics_suffix(client).await;
                             let _ = client.close().await;
-                            return Err(e.to_string());
+                            return Err(format!("session/new failed: {}{}", e, diag));
                         }
                         Err(_) => {
+                            let diag = format_client_diagnostics_suffix(client).await;
                             let _ = client.close().await;
                             return Err(format!(
-                                "Timed out starting new ACP session after {}s",
-                                load_timeout.as_secs()
+                                "Timed out starting new ACP session after {}s{}",
+                                load_timeout.as_secs(),
+                                diag
                             ));
                         }
                     }
                 }
                 Err(_) => {
+                    let diag = format_client_diagnostics_suffix(client).await;
                     let msg = format!(
-                        "Timed out resuming previous ACP session ({}) after {}s; closing hung agent process",
+                        "Timed out resuming previous ACP session ({}) after {}s; closing hung agent process{}",
                         existing_id,
-                        load_timeout.as_secs()
+                        load_timeout.as_secs(),
+                        diag
                     );
                     emit_console(
                         sink,
@@ -5145,14 +5357,17 @@ pub async fn open_acp_session_with_cleanup(
             {
                 Ok(Ok(r)) => r,
                 Ok(Err(e)) => {
+                    let diag = format_client_diagnostics_suffix(client).await;
                     let _ = client.close().await;
-                    return Err(e.to_string());
+                    return Err(format!("session/new failed: {}{}", e, diag));
                 }
                 Err(_) => {
+                    let diag = format_client_diagnostics_suffix(client).await;
                     let _ = client.close().await;
                     return Err(format!(
-                        "Timed out starting new ACP session after {}s",
-                        load_timeout.as_secs()
+                        "Timed out starting new ACP session after {}s{}",
+                        load_timeout.as_secs(),
+                        diag
                     ));
                 }
             }
@@ -5166,14 +5381,17 @@ pub async fn open_acp_session_with_cleanup(
         {
             Ok(Ok(r)) => r,
             Ok(Err(e)) => {
+                let diag = format_client_diagnostics_suffix(client).await;
                 let _ = client.close().await;
-                return Err(e.to_string());
+                return Err(format!("session/new failed: {}{}", e, diag));
             }
             Err(_) => {
+                let diag = format_client_diagnostics_suffix(client).await;
                 let _ = client.close().await;
                 return Err(format!(
-                    "Timed out starting new ACP session after {}s",
-                    load_timeout.as_secs()
+                    "Timed out starting new ACP session after {}s{}",
+                    load_timeout.as_secs(),
+                    diag
                 ));
             }
         }
@@ -8657,24 +8875,11 @@ async fn send_prompt_inner(
     let captain_turn_id_cb = captain_turn_id.clone();
     let captain_turn_kind_cb = effective_captain_turn_kind;
 
-    let sink_log = sink.clone();
-    let session_id_log = session_id.clone();
-    let acp_logs_cb = acp_manager.session_acp_logs.clone();
-    let traffic_logger: TrafficLogger = Arc::new(move |direction: &str, raw: &str| {
-        let summary = summarize_acp_message(raw);
-        eprintln!("[acp {}] {}", direction, summary);
-        emit_acp_log(
-            sink_log.as_ref(),
-            Some(&acp_logs_cb),
-            AcpLogEvent {
-                session_id: session_id_log.clone(),
-                timestamp: Utc::now().to_rfc3339(),
-                direction: direction.to_string(),
-                summary,
-                raw: raw.to_string(),
-            },
-        );
-    });
+    let traffic_logger = make_session_traffic_logger(
+        sink.clone(),
+        acp_manager.session_acp_logs.clone(),
+        session_id.clone(),
+    );
 
     let pending_perms = acp_manager.pending_permissions.clone();
     let session_allow_all = acp_manager.session_allow_all.clone();
@@ -10056,8 +10261,8 @@ async fn send_prompt_inner(
                 .lock()
                 .map(|mut set| set.remove(&session_id))
                 .unwrap_or(false);
-            let err_msg = e.to_string();
-            if force_cancelled {
+            let raw_err_msg = e.to_string();
+            let err_msg = if force_cancelled {
                 emit_console(
                     sink.as_ref(),
                     Some(&acp_manager.session_console_logs),
@@ -10066,16 +10271,29 @@ async fn send_prompt_inner(
                     None,
                     "Turn force-cancelled after unresponsive cancel",
                 );
+                raw_err_msg
             } else {
-                emit_console(
+                let (exit_status, stderr_snippet) = cached
+                    .client
+                    .recent_diagnostics()
+                    .await
+                    .unwrap_or((None, None));
+                let agent_name = fetch_agent_connection(db, &cached.agent_id)
+                    .await
+                    .ok()
+                    .map(|a| a.name);
+                record_acp_lifecycle_error(
+                    acp_manager,
                     sink.as_ref(),
-                    Some(&acp_manager.session_console_logs),
                     &session_id,
-                    "stderr",
-                    None,
-                    format!("Error: {}", err_msg),
-                );
-            }
+                    "session/prompt",
+                    Some(&cached.agent_id),
+                    agent_name.as_deref(),
+                    &raw_err_msg,
+                    exit_status.as_deref(),
+                    stderr_snippet.as_deref(),
+                )
+            };
             let terminal_status = if force_cancelled {
                 "cancelled"
             } else {

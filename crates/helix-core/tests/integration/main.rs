@@ -1,4 +1,5 @@
 mod acp_compaction_tests;
+mod acp_error_logging_tests;
 mod acp_idle_eviction_tests;
 mod acp_provider_updater_tests;
 mod acp_session_list_tests;
