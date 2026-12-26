@@ -512,6 +512,7 @@ export interface CaptainWorkstreamSummary {
   delegationId?: string | null;
   delegationStatus?: CaptainDelegationStatus | string | null;
   prUrl?: string | null;
+  prState?: string | null;
   createdAt: string;
   updatedAt: string;
 }

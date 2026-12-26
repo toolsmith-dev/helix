@@ -4,6 +4,7 @@ import {
   Archive,
   ArrowUpRight,
   CheckCircle2,
+  CircleDot,
   Clock,
   ExternalLink,
   GitBranch,
@@ -50,10 +51,31 @@ const ACTIVE_TEAMWORK_STATUSES = new Set([
   "synthesizing",
 ]);
 
+export function isWorkstreamMergedPr(ws: CaptainWorkstreamSummary): boolean {
+  const prState = ws.prState?.trim().toLowerCase() ?? "";
+  if (prState === "merged") {
+    return true;
+  }
+
+  const hasPrUrl = Boolean(ws.prUrl && ws.prUrl.trim().length > 0);
+  const hasBranch = Boolean(
+    ws.worktreeBranch && ws.worktreeBranch.trim().length > 0,
+  );
+  const state = resolveWorkstreamState(ws);
+  const explicitStatus = ws.workstreamStatus?.trim().toLowerCase() ?? "";
+  const isMergedStatus = state === "merged" || explicitStatus === "merged";
+
+  return isMergedStatus && (hasPrUrl || hasBranch);
+}
+
 export function classifyWorkstreamColumn(
   ws: CaptainWorkstreamSummary,
 ): KanbanColumnId {
   if (ws.dismissedAt) {
+    return "landed";
+  }
+
+  if (ws.prState?.trim().toLowerCase() === "merged") {
     return "landed";
   }
 
@@ -136,12 +158,20 @@ function getWorkstreamBadge(ws: CaptainWorkstreamSummary, column: KanbanColumnId
 } {
   const state: CaptainWorkstreamState = resolveWorkstreamState(ws);
   if (column === "landed") {
-    if (state === "merged") {
+    if (isWorkstreamMergedPr(ws)) {
       return {
         label: "Merged",
         className:
           "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
         Icon: GitMerge,
+      };
+    }
+    if (state === "merged") {
+      return {
+        label: "Done",
+        className:
+          "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
+        Icon: CheckCircle2,
       };
     }
     if (ws.dismissedAt) {
@@ -190,12 +220,19 @@ function getWorkstreamBadge(ws: CaptainWorkstreamSummary, column: KanbanColumnId
         Icon: AlertCircle,
       };
     case "merged":
-      return {
-        label: "Merged",
-        className:
-          "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
-        Icon: GitMerge,
-      };
+      return isWorkstreamMergedPr(ws)
+        ? {
+            label: "Merged",
+            className:
+              "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
+            Icon: GitMerge,
+          }
+        : {
+            label: "Done",
+            className:
+              "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
+            Icon: CheckCircle2,
+          };
     case "idle":
     default:
       if (column === "in_progress") {
@@ -406,11 +443,11 @@ export default function MissionControlKanbanBoard({
       column === "landed" ? getLandedTimestamp(ws) : ws.updatedAt || ws.createdAt;
     const timestampPrefix =
       column === "landed"
-        ? resolveWorkstreamState(ws) === "merged"
+        ? isWorkstreamMergedPr(ws)
           ? "Merged"
           : isDismissed
             ? "Dismissed"
-            : "Completed"
+            : "Done"
         : "Updated";
 
     return (
@@ -464,6 +501,7 @@ export default function MissionControlKanbanBoard({
           )}
 
           <span
+            data-testid={`mc-kanban-badge-${ws.sessionId}`}
             className={cn(
               "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-medium shrink-0",
               badge.className,
@@ -633,15 +671,27 @@ export default function MissionControlKanbanBoard({
             <span className="truncate">{projectLabel}</span>
           </button>
 
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-border/70 bg-muted/70 text-[10px] font-medium text-muted-foreground shrink-0">
-            <ListTodo className="h-2.5 w-2.5 shrink-0" />
+          <span
+            data-testid={`mc-kanban-task-badge-${task.id}`}
+            className={cn(
+              "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-medium shrink-0",
+              task.status === "done"
+                ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/30"
+                : "border-border/70 bg-muted/70 text-muted-foreground",
+            )}
+          >
+            {task.status === "done" ? (
+              <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
+            ) : (
+              <ListTodo className="h-2.5 w-2.5 shrink-0" />
+            )}
             <span>
               {task.status === "needs_review"
                 ? "Needs Review"
                 : task.status === "running"
                   ? "Running Task"
                   : task.status === "done"
-                    ? "Completed"
+                    ? "Done"
                     : "Queued Task"}
             </span>
           </span>
@@ -672,10 +722,15 @@ export default function MissionControlKanbanBoard({
 
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 pt-2 border-t border-border/50">
           <span
-            title={formatExactTimeTitle("Updated", timestamp)}
+            title={formatExactTimeTitle(
+              task.status === "done" ? "Done" : "Updated",
+              timestamp,
+            )}
             className="text-[10px] text-muted-foreground tabular-nums whitespace-nowrap"
           >
-            {formatRelativeAgo(timestamp)}
+            {task.status === "done"
+              ? `Done ${formatRelativeAgo(timestamp)}`
+              : formatRelativeAgo(timestamp)}
           </span>
           <div className="flex flex-wrap items-center justify-end gap-1 ml-auto">
             {task.prUrl && (
@@ -742,22 +797,22 @@ export default function MissionControlKanbanBoard({
     },
     {
       id: "ready",
-      title: "Ready / In Review",
+      title: "Ready",
       emptyText: "Nothing waiting for review or approval.",
       accentDotClass: "bg-amber-500",
       headerTextClass: "text-amber-700 dark:text-amber-400",
-      Icon: GitPullRequest,
+      Icon: CircleDot,
     },
     {
       id: "landed",
-      title: "Landed",
+      title: "Done",
       emptyText:
         totalLandedUnfiltered > 0
-          ? "No landed items match the current filter."
-          : "Merged and dismissed workstreams appear here.",
+          ? "No completed items match the current filter."
+          : "Completed, merged, and dismissed workstreams appear here.",
       accentDotClass: "bg-emerald-500",
       headerTextClass: "text-emerald-700 dark:text-emerald-400",
-      Icon: GitMerge,
+      Icon: CheckCircle2,
     },
   ];
 
@@ -817,7 +872,7 @@ export default function MissionControlKanbanBoard({
                     </span>
                   </div>
 
-                  {/* Compact Project + Timeframe filters for Landed column */}
+                  {/* Compact Project + Timeframe filters for Done column */}
                   {col.id === "landed" && (
                     <div
                       data-testid="mc-landed-filters"
@@ -825,7 +880,7 @@ export default function MissionControlKanbanBoard({
                     >
                       <div className="flex-1 min-w-[110px]">
                         <SearchableConfigSelect
-                          ariaLabel="Filter landed workstreams by project"
+                          ariaLabel="Filter done workstreams by project"
                           optionName="Project"
                           choices={landedProjectChoices}
                           value={effectiveLandedProjectFilter}
@@ -837,7 +892,7 @@ export default function MissionControlKanbanBoard({
 
                       <div
                         role="group"
-                        aria-label="Filter landed timeframe"
+                        aria-label="Filter done timeframe"
                         className="inline-flex items-center rounded-md border border-border/80 bg-background/70 p-0.5 shrink-0"
                       >
                         {LANDED_TIMEFRAME_OPTIONS.map((opt) => (

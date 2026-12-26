@@ -5,6 +5,7 @@ import MissionControlView from "./MissionControlView";
 import MissionControlKanbanBoard, {
   classifyWorkstreamColumn,
   formatPrLabel,
+  isWorkstreamMergedPr,
   matchesLandedTimeframe,
 } from "./MissionControlKanbanBoard";
 import * as api from "../api";
@@ -267,9 +268,57 @@ describe("MissionControlKanbanBoard helpers", () => {
     );
     expect(
       classifyWorkstreamColumn(
+        makeWorkstream({ state: "ready", prState: "merged" }),
+      ),
+    ).toBe("landed");
+    expect(
+      classifyWorkstreamColumn(
         makeWorkstream({ state: "ready", dismissedAt: hoursAgo(1) }),
       ),
     ).toBe("landed");
+  });
+
+  it("distinguishes merged PR workstreams from non-git/non-PR done tasks", () => {
+    expect(
+      isWorkstreamMergedPr(
+        makeWorkstream({
+          state: "ready",
+          prState: "merged",
+          worktreeBranch: null,
+          prUrl: null,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isWorkstreamMergedPr(
+        makeWorkstream({
+          state: "merged",
+          workstreamStatus: "merged",
+          prUrl: "https://github.com/toolsmith-dev/helix/pull/179",
+          worktreeBranch: null,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isWorkstreamMergedPr(
+        makeWorkstream({
+          state: "merged",
+          workstreamStatus: "merged",
+          worktreeBranch: "feat/legacy-refactor",
+          prUrl: null,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isWorkstreamMergedPr(
+        makeWorkstream({
+          state: "merged",
+          workstreamStatus: "merged",
+          worktreeBranch: null,
+          prUrl: null,
+        }),
+      ),
+    ).toBe(false);
   });
 
   it("evaluates landed timeframe windows accurately", () => {
@@ -318,6 +367,22 @@ describe("MissionControlKanbanBoard component", () => {
     const readyCol = screen.getByTestId("mc-kanban-col-ready");
     const landedCol = screen.getByTestId("mc-kanban-col-landed");
 
+    // Universal column headings: Queued -> In Progress -> Ready -> Done
+    expect(
+      within(queuedCol).getByRole("heading", { name: "Queued" }),
+    ).toBeInTheDocument();
+    expect(
+      within(inProgressCol).getByRole("heading", { name: "In Progress" }),
+    ).toBeInTheDocument();
+    expect(
+      within(readyCol).getByRole("heading", { name: "Ready" }),
+    ).toBeInTheDocument();
+    expect(
+      within(landedCol).getByRole("heading", { name: "Done" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Ready / In Review")).not.toBeInTheDocument();
+    expect(screen.queryByText("Landed")).not.toBeInTheDocument();
+
     // Queued: idle workstream + standalone queued task
     expect(
       within(queuedCol).getByTestId("mc-kanban-card-ws-queued"),
@@ -365,7 +430,98 @@ describe("MissionControlKanbanBoard component", () => {
     ).toBeInTheDocument();
   });
 
-  it("filters Landed column by project (via SearchableConfigSelect) and timeframe (24h / 7d / All)", async () => {
+  it("shows Merged badge for merged PR/git workstreams and Done badge for non-git/non-PR tasks in the Done column", () => {
+    const doneWorkstreams: CaptainWorkstreamSummary[] = [
+      makeWorkstream({
+        sessionId: "ws-done-pr-merged",
+        title: "Ship billing retry logic",
+        state: "merged",
+        workstreamStatus: "merged",
+        prUrl: "https://github.com/toolsmith-dev/helix/pull/210",
+        prState: "merged",
+        worktreeBranch: "feat/billing-retry",
+        updatedAt: hoursAgo(1),
+      }),
+      makeWorkstream({
+        sessionId: "ws-done-non-git",
+        title: "Draft Q3 launch memo",
+        state: "merged",
+        workstreamStatus: "merged",
+        worktreePath: null,
+        worktreeBranch: null,
+        prUrl: null,
+        updatedAt: hoursAgo(2),
+      }),
+      makeWorkstream({
+        sessionId: "ws-done-dismissed",
+        title: "Archive old notes",
+        state: "ready",
+        workstreamStatus: "ready",
+        worktreePath: null,
+        worktreeBranch: null,
+        prUrl: null,
+        dismissedAt: hoursAgo(3),
+        updatedAt: hoursAgo(3),
+      }),
+    ];
+
+    const doneTasks: CrossProjectQueuedTask[] = [
+      {
+        id: "task-done-non-git",
+        projectId: "proj-alpha",
+        projectName: "Alpha Core",
+        projectLifecycleStatus: "active",
+        projectAccentColor: "#6366f1",
+        title: "Summarize customer interviews",
+        description: "",
+        prompt: "Summarize interviews",
+        status: "done",
+        priority: 0,
+        position: 0,
+        executionMode: "prompt",
+        configOptionsJson: "{}",
+        useWorktree: false,
+        worktreeBranch: null,
+        prUrl: null,
+        sessionId: null,
+        attemptCount: 1,
+        maxRetries: 1,
+        createdAt: hoursAgo(5),
+        updatedAt: hoursAgo(1),
+        completedAt: hoursAgo(1),
+      },
+    ];
+
+    render(
+      <MissionControlKanbanBoard
+        workstreams={doneWorkstreams}
+        queuedTasks={doneTasks}
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+        onOpenProject={vi.fn()}
+        onDismissWorkstream={vi.fn()}
+        onRestoreWorkstream={vi.fn()}
+      />,
+    );
+
+    const doneCol = screen.getByTestId("mc-kanban-col-landed");
+    expect(within(doneCol).getByRole("heading", { name: "Done" })).toBeInTheDocument();
+
+    expect(
+      within(doneCol).getByTestId("mc-kanban-badge-ws-done-pr-merged"),
+    ).toHaveTextContent("Merged");
+    expect(
+      within(doneCol).getByTestId("mc-kanban-badge-ws-done-non-git"),
+    ).toHaveTextContent("Done");
+    expect(
+      within(doneCol).getByTestId("mc-kanban-badge-ws-done-dismissed"),
+    ).toHaveTextContent("Dismissed");
+    expect(
+      within(doneCol).getByTestId("mc-kanban-task-badge-task-done-non-git"),
+    ).toHaveTextContent("Done");
+  });
+
+  it("filters Done column by project (via SearchableConfigSelect) and timeframe (24h / 7d / All)", async () => {
     const user = userEvent.setup();
     render(
       <MissionControlKanbanBoard
@@ -407,7 +563,7 @@ describe("MissionControlKanbanBoard component", () => {
 
     await user.click(
       screen.getByRole("button", {
-        name: "Filter landed workstreams by project",
+        name: "Filter done workstreams by project",
       }),
     );
     const popover = document.querySelector(
@@ -515,6 +671,16 @@ describe("MissionControlView List | Board toggle & persistence", () => {
         screen.getByTestId("mc-kanban-card-ws-ready-pr"),
       ).toBeInTheDocument();
     });
+    expect(
+      within(screen.getByTestId("mc-kanban-col-ready")).getByRole("heading", {
+        name: "Ready",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("mc-kanban-col-landed")).getByRole("heading", {
+        name: "Done",
+      }),
+    ).toBeInTheDocument();
 
     // Dismiss & Restore invoke the backend APIs without deleting sessions
     await user.click(screen.getByTestId("mc-kanban-dismiss-ws-ready-pr"));
