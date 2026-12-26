@@ -424,4 +424,18 @@ describe("sidebar navigation visibility & workspace shortcuts", () => {
     });
     expect(loadSettings().lowDiskSpaceWarningGb).toBe(0);
   });
+
+  it("defaults, clamps, sanitizes, and persists resourceGuardMinFreeDiskGb", () => {
+    expect(DEFAULT_SETTINGS.resourceGuardMinFreeDiskGb).toBe(10);
+
+    expect(sanitizeSettings({ resourceGuardMinFreeDiskGb: 2500 }).resourceGuardMinFreeDiskGb).toBe(1000);
+    expect(sanitizeSettings({ resourceGuardMinFreeDiskGb: -5 }).resourceGuardMinFreeDiskGb).toBe(0);
+    expect(sanitizeSettings({ resourceGuardMinFreeDiskGb: "ten" }).resourceGuardMinFreeDiskGb).toBe(10);
+
+    saveSettings({
+      ...DEFAULT_SETTINGS,
+      resourceGuardMinFreeDiskGb: 20,
+    });
+    expect(loadSettings().resourceGuardMinFreeDiskGb).toBe(20);
+  });
 });
