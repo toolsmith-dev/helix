@@ -1399,12 +1399,21 @@ pub async fn handle_create_session(
         }));
     }
 
-    Ok(json!({
+    let mut payload = json!({
         "session": serialize_session_summary(&session, &project_names, prompt_dispatched, 0),
         "promptDispatched": prompt_dispatched,
         "queued": false,
         "focused": focused,
-    }))
+    });
+    if caller_is_captain && prompt_dispatched {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(
+                "message".to_string(),
+                json!("Child workstream started asynchronously in the background. Do not wait or poll for completion in this turn — call captain_post_message to acknowledge to the user and end your turn now; Helix will automatically wake you when it finishes."),
+            );
+        }
+    }
+    Ok(payload)
 }
 
 pub async fn handle_send_prompt(
