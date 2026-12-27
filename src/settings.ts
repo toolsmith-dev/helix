@@ -303,6 +303,7 @@ export interface AppSettings {
   resourceGuardMinFreeDiskGb: number;
   autoCleanupMergedWorktrees: boolean;
   lowDiskSpaceWarningGb: number;
+  voiceLiveStreaming: boolean;
 }
 
 export const SETTINGS_STORAGE_KEY = "helix_settings";
@@ -344,6 +345,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   resourceGuardMinFreeDiskGb: DEFAULT_RESOURCE_GUARD_MIN_FREE_DISK_GB,
   autoCleanupMergedWorktrees: DEFAULT_AUTO_CLEANUP_MERGED_WORKTREES,
   lowDiskSpaceWarningGb: DEFAULT_LOW_DISK_SPACE_WARNING_GB,
+  voiceLiveStreaming: false,
 };
 
 export function sanitizeSettings(raw: unknown): AppSettings {
@@ -478,6 +480,10 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     lowDiskSpaceWarningGb: parseLowDiskSpaceWarningGb(
       parsed.lowDiskSpaceWarningGb,
     ),
+    voiceLiveStreaming:
+      typeof parsed.voiceLiveStreaming === "boolean"
+        ? parsed.voiceLiveStreaming
+        : DEFAULT_SETTINGS.voiceLiveStreaming,
   };
 }
 

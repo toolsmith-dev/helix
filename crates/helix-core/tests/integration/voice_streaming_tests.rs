@@ -495,3 +495,56 @@ async fn voice_prewarm_does_not_download_when_model_not_installed() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn engine_collapses_runaway_tdt_stutter_loops_and_deduplicates_multiword_boundary_overlap() {
+    let mut cfg = LiveTranscriptConfig::default();
+    cfg.min_phrase_settle_secs = 2.0;
+    cfg.pause_settle_ms = 300;
+    let mut engine = LiveTranscriptEngine::new("s-dedup".into(), "st-dedup".into(), cfg);
+
+    // Push 2.5s of speech + 0.5s pause to settle first phrase.
+    engine.push_samples(&synth_speech_samples(2500, 0.25)).unwrap();
+    engine.push_samples(&vec![0.0; (VOICE_SAMPLE_RATE_HZ as usize) / 2]).unwrap();
+
+    // Simulate a runaway TDT token loop ("it" repeated 8 times in a tight span).
+    let pass1_words = vec![
+        TimedWord { text: "It".into(), start_secs: 0.1, end_secs: 0.2 },
+        TimedWord { text: "it".into(), start_secs: 0.2, end_secs: 0.3 },
+        TimedWord { text: "it".into(), start_secs: 0.3, end_secs: 0.4 },
+        TimedWord { text: "it".into(), start_secs: 0.4, end_secs: 0.5 },
+        TimedWord { text: "it".into(), start_secs: 0.5, end_secs: 0.6 },
+        TimedWord { text: "it".into(), start_secs: 0.6, end_secs: 0.7 },
+        TimedWord { text: "seems".into(), start_secs: 0.8, end_secs: 1.1 },
+        TimedWord { text: "to".into(), start_secs: 1.1, end_secs: 1.3 },
+        TimedWord { text: "work".into(), start_secs: 1.3, end_secs: 1.6 },
+    ];
+    let (_, origin1, total1) = engine.snapshot_decode_window();
+    engine.apply_decode_result(origin1, total1, pass1_words, 50, false);
+    assert_eq!(engine.committed_text(), "It seems to work");
+
+    // Push more speech and simulate a second decode whose timestamps drifted by +0.6s
+    // (exceeding alignment_tolerance_secs=0.4s) so the last 2 settled words ("to work")
+    // appear past settled_cursor_secs and must be stripped by multi-word boundary dedup.
+    engine.push_samples(&synth_speech_samples(1500, 0.25)).unwrap();
+    let (_, origin2, total2) = engine.snapshot_decode_window();
+    let pass2_words = vec![
+        TimedWord { text: "to".into(), start_secs: 2.2 - origin2, end_secs: 2.4 - origin2 },
+        TimedWord { text: "work".into(), start_secs: 2.4 - origin2, end_secs: 2.7 - origin2 },
+        TimedWord { text: "cleanly".into(), start_secs: 2.8 - origin2, end_secs: 3.3 - origin2 },
+    ];
+    engine.apply_decode_result(origin2, total2, pass2_words, 50, true);
+    assert_eq!(engine.final_text(), "It seems to work cleanly");
+}
+
+#[test]
+fn ui_settings_defaults_voice_live_streaming_off_and_roundtrips() {
+    let defaults = helix_core::ui_preferences::UiSettings::default();
+    assert!(!defaults.voice_live_streaming);
+
+    let parsed: helix_core::ui_preferences::UiSettings =
+        serde_json::from_str(r#"{"voiceLiveStreaming": true}"#).expect("deserialize");
+    assert!(parsed.voice_live_streaming);
+    let serialized = serde_json::to_value(&parsed).expect("serialize");
+    assert_eq!(serialized["voiceLiveStreaming"], serde_json::json!(true));
+}

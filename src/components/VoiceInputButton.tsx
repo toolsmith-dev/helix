@@ -58,6 +58,7 @@ export interface VoiceInputHandle {
 interface VoiceInputButtonProps {
   sessionId?: string;
   disabled?: boolean;
+  liveStreaming?: boolean;
   onTranscript: (text: string) => void;
   onNotice?: (notice: { kind: "info" | "error"; text: string }) => void;
   onVoiceStateChange?: (state: VoiceInputState) => void;
@@ -71,6 +72,7 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
     {
       sessionId = "default",
       disabled = false,
+      liveStreaming = false,
       onTranscript,
       onNotice,
       onVoiceStateChange,
@@ -326,18 +328,23 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
       pendingChunksRef.current = Promise.resolve();
 
       let activeStreamId: string | null = null;
-      try {
-        const started = await voiceStreamStart(
-          sessionId,
-          VOICE_TARGET_SAMPLE_RATE,
-        );
-        if (started?.streamId) {
-          activeStreamId = started.streamId;
-          streamIdRef.current = activeStreamId;
-          setStreaming(true);
+      if (liveStreaming) {
+        try {
+          const started = await voiceStreamStart(
+            sessionId,
+            VOICE_TARGET_SAMPLE_RATE,
+          );
+          if (started?.streamId) {
+            activeStreamId = started.streamId;
+            streamIdRef.current = activeStreamId;
+            setStreaming(true);
+          }
+        } catch {
+          // Streaming unavailable — fall back cleanly to batch transcribeVoiceAudio on stop.
+          streamIdRef.current = null;
+          setStreaming(false);
         }
-      } catch {
-        // Streaming unavailable — fall back cleanly to batch transcribeVoiceAudio on stop.
+      } else {
         streamIdRef.current = null;
         setStreaming(false);
       }
@@ -385,6 +392,7 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
         onNotice?.({ kind: "error", text: msg });
       }
     }, [
+      liveStreaming,
       onNotice,
       resetLiveTranscript,
       sessionId,

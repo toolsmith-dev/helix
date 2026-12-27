@@ -128,4 +128,38 @@ describe("VoiceSettingsPanel", () => {
       expect(screen.getByText("Allowed")).toBeInTheDocument();
     });
   });
+
+  it("renders experimental live streaming toggle off by default and persists changes", async () => {
+    vi.spyOn(api, "getVoiceStatus").mockResolvedValue({
+      modelId: "parakeet-tdt-0.6b-v3-int8",
+      modelName: "NVIDIA Parakeet TDT 0.6B v3 (INT8)",
+      installed: true,
+      loaded: false,
+      downloading: false,
+      downloadedBytes: 670_000_000,
+      totalBytes: 670_000_000,
+      sizeOnDiskBytes: 670_000_000,
+      modelDir: "/tmp/parakeet",
+    });
+
+    const onUpdateSettings = vi.fn();
+    render(
+      <VoiceSettingsPanel
+        settings={{
+          ...((await import("../settings")).DEFAULT_SETTINGS),
+          voiceLiveStreaming: false,
+        }}
+        onUpdateSettings={onUpdateSettings}
+      />,
+    );
+
+    const toggle = screen.getByRole("switch", {
+      name: /Live streaming transcription/i,
+    });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByText("Experimental")).toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(onUpdateSettings).toHaveBeenCalledWith({ voiceLiveStreaming: true });
+  });
 });

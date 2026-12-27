@@ -222,6 +222,8 @@ pub struct UiSettings {
     pub auto_cleanup_merged_worktrees: bool,
     #[serde(default = "default_low_disk_space_warning_gb")]
     pub low_disk_space_warning_gb: u32,
+    #[serde(default)]
+    pub voice_live_streaming: bool,
 }
 
 impl Default for UiSettings {
@@ -260,6 +262,7 @@ impl Default for UiSettings {
             resource_guard_min_free_disk_gb: default_resource_guard_min_free_disk_gb(),
             auto_cleanup_merged_worktrees: default_auto_cleanup_merged_worktrees(),
             low_disk_space_warning_gb: default_low_disk_space_warning_gb(),
+            voice_live_streaming: false,
         }
     }
 }

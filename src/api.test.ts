@@ -1139,6 +1139,7 @@ describe("api Tauri invoke wrappers", () => {
       resourceGuardMinFreeDiskGb: 10,
       autoCleanupMergedWorktrees: true,
       lowDiskSpaceWarningGb: 15,
+      voiceLiveStreaming: false,
     };
     await api.updateUiSettings(sampleSettings);
     expect(mockedInvoke).toHaveBeenCalledWith("update_ui_settings", {

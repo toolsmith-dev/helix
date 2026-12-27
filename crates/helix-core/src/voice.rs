@@ -13,8 +13,6 @@ use tokio::sync::{watch, Mutex as TokioMutex, Notify};
 use transcribe_rs::onnx::parakeet::{ParakeetModel, ParakeetParams, TimestampGranularity};
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 use transcribe_rs::onnx::Quantization;
-#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
-use transcribe_rs::{set_ort_accelerator, OrtAccelerator};
 
 use crate::events::EventSink;
 
@@ -478,21 +476,24 @@ impl LiveTranscriptEngine {
 
         let snapshot_end_secs = snapshot_total_samples as f32 / self.config.sample_rate as f32;
 
-        // Convert window-relative timestamps to absolute stream timestamps.
-        let abs_words: Vec<TimedWord> = decoded_words
-            .into_iter()
-            .filter_map(|w| {
-                let text = w.text.trim().to_string();
-                if text.is_empty() {
-                    return None;
-                }
-                Some(TimedWord {
-                    text,
-                    start_secs: (window_origin_secs + w.start_secs).max(0.0),
-                    end_secs: (window_origin_secs + w.end_secs).max(0.0),
+        // Convert window-relative timestamps to absolute stream timestamps and
+        // defensively collapse any runaway TDT decoder token-repetition loops.
+        let abs_words: Vec<TimedWord> = collapse_runaway_stutters(
+            decoded_words
+                .into_iter()
+                .filter_map(|w| {
+                    let text = w.text.trim().to_string();
+                    if text.is_empty() {
+                        return None;
+                    }
+                    Some(TimedWord {
+                        text,
+                        start_secs: (window_origin_secs + w.start_secs).max(0.0),
+                        end_secs: (window_origin_secs + w.end_secs).max(0.0),
+                    })
                 })
-            })
-            .collect();
+                .collect(),
+        );
 
         // 1. Stitch decoded words against already-settled left-context using
         //    word-text + midpoint-timestamp alignment so words never duplicate.
@@ -662,18 +663,31 @@ impl LiveTranscriptEngine {
 
         let mut candidate = abs_words[start_idx..].to_vec();
 
-        // Defensive single-word boundary deduplication: if the first new word matches
-        // the last settled word lexically and starts immediately adjacent to it, drop it.
-        if let (Some(last_settled), Some(first_new)) = (self.settled_words.last(), candidate.first())
-        {
-            let norm_last = normalize_word(&last_settled.text);
-            let norm_first = normalize_word(&first_new.text);
-            if !norm_last.is_empty()
-                && norm_last == norm_first
-                && first_new.start_secs <= last_settled.end_secs + 0.25
-            {
-                candidate.remove(0);
+        // Defensive multi-word boundary deduplication: if timestamps drifted across a
+        // sliding-window trim and the prefix of `candidate` lexically duplicates the
+        // tail of `settled_words` near the boundary, strip the overlapping prefix.
+        let max_overlap = self.settled_words.len().min(candidate.len()).min(6);
+        let mut overlap_to_drop = 0usize;
+        for k in (1..=max_overlap).rev() {
+            let settled_tail = &self.settled_words[self.settled_words.len() - k..];
+            let cand_head = &candidate[..k];
+            let all_match = settled_tail.iter().zip(cand_head.iter()).all(|(s, c)| {
+                let ns = normalize_word(&s.text);
+                let nc = normalize_word(&c.text);
+                !ns.is_empty() && ns == nc
+            });
+            if all_match {
+                let max_time_gap = if k >= 2 { 1.5 } else { 0.35 };
+                if let (Some(last_s), Some(first_c)) = (settled_tail.last(), cand_head.first()) {
+                    if first_c.start_secs <= last_s.end_secs + max_time_gap {
+                        overlap_to_drop = k;
+                        break;
+                    }
+                }
             }
+        }
+        if overlap_to_drop > 0 {
+            candidate.drain(..overlap_to_drop);
         }
 
         candidate
@@ -716,6 +730,39 @@ fn normalize_word(s: &str) -> String {
     s.trim()
         .trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')
         .to_ascii_lowercase()
+}
+
+/// Defensively collapse runaway consecutive word repetitions (3+ identical normalized
+/// words in a row within a tight time window) caused by TDT duration-head stalls.
+fn collapse_runaway_stutters(words: Vec<TimedWord>) -> Vec<TimedWord> {
+    let mut out: Vec<TimedWord> = Vec::with_capacity(words.len());
+    let mut i = 0;
+    while i < words.len() {
+        let norm = normalize_word(&words[i].text);
+        if norm.is_empty() {
+            out.push(words[i].clone());
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < words.len()
+            && normalize_word(&words[j].text) == norm
+            && (words[j].start_secs - words[j - 1].end_secs) <= 0.6
+        {
+            j += 1;
+        }
+        let run_len = j - i;
+        if run_len >= 3 {
+            // Collapse runaway repetition loop (e.g. "it it it it it...") to a single word.
+            let mut merged = words[i].clone();
+            merged.end_secs = words[j - 1].end_secs.max(merged.end_secs);
+            out.push(merged);
+        } else {
+            out.extend_from_slice(&words[i..j]);
+        }
+        i = j;
+    }
+    out
 }
 
 fn common_normalized_prefix_len(a: &[TimedWord], b: &[TimedWord]) -> usize {
@@ -1827,19 +1874,9 @@ fn emit_partial(sink: &Arc<dyn EventSink>, payload: VoiceTranscriptPartialEvent)
 
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 fn load_parakeet_model(model_dir: &Path) -> Result<ParakeetModel, String> {
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
-    {
-        if OrtAccelerator::available().contains(&OrtAccelerator::Xnnpack) {
-            set_ort_accelerator(OrtAccelerator::Xnnpack);
-            match ParakeetModel::load(model_dir, &Quantization::Int8) {
-                Ok(model) => return Ok(model),
-                Err(_) => {
-                    // Fall back cleanly to standard CPU EP if XNNPACK fails to initialize.
-                    set_ort_accelerator(OrtAccelerator::CpuOnly);
-                }
-            }
-        }
-    }
+    // Use ONNX Runtime's standard CPU EP on Windows/Linux (CoreML on Apple Silicon macOS).
+    // XNNPACK EP introduces numerical drift in Parakeet TDT INT8's duration head, causing
+    // severe token-repetition loops ("it it it it...").
     ParakeetModel::load(model_dir, &Quantization::Int8)
         .map_err(|e| format!("Failed to load Parakeet voice model: {}", e))
 }

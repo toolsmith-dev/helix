@@ -12570,6 +12570,7 @@ export default function SessionView({
               <VoiceInputButton
                 ref={voiceInputRef}
                 sessionId={session.id}
+                liveStreaming={Boolean(activeSettings.voiceLiveStreaming)}
                 onTranscript={handleVoiceTranscript}
                 onNotice={handleVoiceNotice}
                 onVoiceStateChange={setVoiceState}

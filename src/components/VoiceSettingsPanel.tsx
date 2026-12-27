@@ -30,6 +30,8 @@ import {
   type MicrophonePermissionState,
 } from "../utils/voiceRecorder";
 import { Button } from "./ui/button";
+import { loadSettings, saveSettings, type AppSettings } from "../settings";
+import { cn } from "../lib/utils";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -43,7 +45,32 @@ function formatBytes(bytes: number): string {
   return `${value >= 100 || unitIndex === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[unitIndex]}`;
 }
 
-export default function VoiceSettingsPanel() {
+interface VoiceSettingsPanelProps {
+  settings?: AppSettings;
+  onUpdateSettings?: (patch: Partial<AppSettings>) => void;
+}
+
+export default function VoiceSettingsPanel({
+  settings,
+  onUpdateSettings,
+}: VoiceSettingsPanelProps = {}) {
+  const [localLiveStreaming, setLocalLiveStreaming] = useState<boolean>(
+    () => settings?.voiceLiveStreaming ?? loadSettings().voiceLiveStreaming,
+  );
+  const voiceLiveStreaming =
+    settings !== undefined
+      ? Boolean(settings.voiceLiveStreaming)
+      : localLiveStreaming;
+
+  const handleToggleLiveStreaming = (next: boolean) => {
+    setLocalLiveStreaming(next);
+    if (onUpdateSettings) {
+      onUpdateSettings({ voiceLiveStreaming: next });
+    } else {
+      const current = loadSettings();
+      saveSettings({ ...current, voiceLiveStreaming: next });
+    }
+  };
   const [status, setStatus] = useState<VoiceModelStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<"download" | "delete" | null>(
@@ -558,6 +585,47 @@ export default function VoiceSettingsPanel() {
               Download Model (~670 MB)
             </Button>
           )}
+        </div>
+      </div>
+
+      <div className="rounded-lg border bg-card/50 p-4">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <label
+                htmlFor="setting-voice-live-streaming"
+                className="text-sm font-medium cursor-pointer"
+              >
+                Live streaming transcription
+              </label>
+              <span className="inline-flex items-center rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide">
+                Experimental
+              </span>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Transcribe speech incrementally while you talk instead of
+              transcribing the full recording when you stop. Leave off for the
+              classic record-then-transcribe behavior.
+            </p>
+          </div>
+          <button
+            id="setting-voice-live-streaming"
+            type="button"
+            role="switch"
+            aria-checked={voiceLiveStreaming}
+            onClick={() => handleToggleLiveStreaming(!voiceLiveStreaming)}
+            className={cn(
+              "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring mt-0.5",
+              voiceLiveStreaming ? "bg-primary" : "bg-muted-foreground/30",
+            )}
+          >
+            <span
+              className={cn(
+                "pointer-events-none block h-4 w-4 rounded-full bg-background shadow-sm transition-transform",
+                voiceLiveStreaming ? "translate-x-4" : "translate-x-0",
+              )}
+            />
+          </button>
         </div>
       </div>
     </div>

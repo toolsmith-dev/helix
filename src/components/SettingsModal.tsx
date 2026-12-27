@@ -1202,7 +1202,12 @@ export default function SettingsModal({
               />
             )}
             {activeTab === "skills" && <AgentSkillsPanel mode="global" />}
-            {activeTab === "voice" && isDesktopApp && <VoiceSettingsPanel />}
+            {activeTab === "voice" && isDesktopApp && (
+              <VoiceSettingsPanel
+                settings={settings}
+                onUpdateSettings={onUpdateSettings}
+              />
+            )}
             {activeTab === "chat" && (
               <div className="space-y-2.5">
                 <div

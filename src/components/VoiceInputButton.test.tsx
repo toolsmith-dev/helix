@@ -131,6 +131,7 @@ describe("VoiceInputButton", () => {
     render(
       <VoiceInputButton
         sessionId="sess-42"
+        liveStreaming={true}
         onTranscript={onTranscript}
         onVoiceStateChange={onVoiceStateChange}
       />,
@@ -197,6 +198,7 @@ describe("VoiceInputButton", () => {
       <VoiceInputButton
         ref={ref}
         sessionId="sess-99"
+        liveStreaming={true}
         onTranscript={onTranscript}
       />,
     );
@@ -258,6 +260,35 @@ describe("VoiceInputButton", () => {
         kind: "error",
         text: "Failed to download voice model: network offline",
       });
+    });
+  });
+
+  it("uses classic record-then-transcribe by default when liveStreaming is off", async () => {
+    vi.spyOn(api, "getVoiceStatus").mockResolvedValue(installedStatus);
+    const streamStartSpy = vi
+      .spyOn(api, "voiceStreamStart")
+      .mockResolvedValue({ streamId: "stream-unused" });
+    const transcribeSpy = vi
+      .spyOn(api, "transcribeVoiceAudio")
+      .mockResolvedValue({ text: "Classic batch transcript", durationMs: 250 });
+
+    const onTranscript = vi.fn();
+    render(<VoiceInputButton sessionId="sess-batch" onTranscript={onTranscript} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Stop recording" }),
+      ).toBeInTheDocument();
+    });
+    expect(streamStartSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop recording" }));
+
+    await waitFor(() => {
+      expect(transcribeSpy).toHaveBeenCalledWith("AAAA", 16000);
+      expect(onTranscript).toHaveBeenCalledWith("Classic batch transcript");
     });
   });
 });
