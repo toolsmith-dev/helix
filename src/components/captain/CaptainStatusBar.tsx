@@ -1,3 +1,5 @@
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import {
   Clock,
   Compass,
@@ -26,21 +28,22 @@ interface CaptainStatusBarProps {
 function defaultSummaryForState(
   state: CaptainState,
   runningWorkstreamCount: number,
+  t: TFunction<"captain">,
 ): string {
   switch (state) {
     case "thinking":
-      return "Captain is working…";
+      return t("statusBar.thinking");
     case "delegating":
-      return "Delegating to workstreams…";
+      return t("statusBar.delegating");
     case "waiting_on_children":
-      return runningWorkstreamCount === 1
-        ? "Monitoring 1 active workstream…"
-        : `Monitoring ${runningWorkstreamCount} active workstreams…`;
+      return t("statusBar.waitingOnChildren", {
+        count: runningWorkstreamCount,
+      });
     case "awaiting_user":
-      return "Waiting for your input";
+      return t("statusBar.awaitingUser");
     case "idle":
     default:
-      return "Captain is ready";
+      return t("statusBar.ready");
   }
 }
 
@@ -56,6 +59,7 @@ export default function CaptainStatusBar({
   onToggleInternalLog,
   internalLogOpen = false,
 }: CaptainStatusBarProps) {
+  const { t } = useTranslation("captain");
   const effectiveState: CaptainState =
     liveState?.state ??
     (isBusy
@@ -74,7 +78,7 @@ export default function CaptainStatusBar({
 
   const summary =
     liveState?.summary?.trim() ||
-    defaultSummaryForState(effectiveState, runningWorkstreamCount);
+    defaultSummaryForState(effectiveState, runningWorkstreamCount, t);
 
   const loopGuardPaused = Boolean(liveState?.loopGuardPaused);
 
@@ -100,9 +104,9 @@ export default function CaptainStatusBar({
         >
           <PauseCircle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
           <span className="flex-1 min-w-0">
-            Autonomous background updates paused after{" "}
-            {liveState?.consecutiveWakeups ?? 10} wakeups without user input.
-            Send any message to resume Captain monitoring.
+            {t("statusBar.loopGuardPaused", {
+              count: liveState?.consecutiveWakeups ?? 10,
+            })}
           </span>
         </div>
       )}
@@ -134,14 +138,12 @@ export default function CaptainStatusBar({
           <button
             type="button"
             onClick={onToggleWorkstreams}
-            aria-label="Toggle active workstreams"
+            aria-label={t("statusBar.toggleActiveWorkstreams")}
             className="inline-flex items-center gap-1.5 min-h-[28px] sm:min-h-0 px-2 py-0.5 rounded-md border border-border/80 bg-background/70 hover:bg-accent text-[11px] font-medium text-foreground transition-colors cursor-pointer"
           >
             <GitFork className="h-3 w-3 text-muted-foreground" />
             <span>
-              {workstreamCount === 1
-                ? "1 workstream"
-                : `${workstreamCount} workstreams`}
+              {t("statusBar.workstreamCount", { count: workstreamCount })}
             </span>
             {attentionWorkstreamCount > 0 && (
               <span
@@ -160,11 +162,11 @@ export default function CaptainStatusBar({
             {queuedWorkstreamCount > 0 && (
               <span
                 data-testid="captain-status-queued-chip"
-                title="Queued · waiting for resources"
+                title={t("header.queuedTooltip")}
                 className="inline-flex items-center gap-0.5 px-1.5 py-0 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium tabular-nums"
               >
                 <Clock className="h-2.5 w-2.5 shrink-0" />
-                {queuedWorkstreamCount} queued
+                {t("header.queuedCount", { count: queuedWorkstreamCount })}
               </span>
             )}
           </button>
@@ -172,7 +174,7 @@ export default function CaptainStatusBar({
           <button
             type="button"
             onClick={onToggleInternalLog}
-            aria-label="Toggle Captain Internal Log"
+            aria-label={t("header.toggleInternalLog")}
             aria-pressed={internalLogOpen}
             className={cn(
               "inline-flex items-center gap-1 min-h-[28px] sm:min-h-0 px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer",
@@ -182,7 +184,7 @@ export default function CaptainStatusBar({
             )}
           >
             <Terminal className="h-3 w-3" />
-            <span>Log</span>
+            <span>{t("statusBar.log")}</span>
           </button>
         </div>
       </div>

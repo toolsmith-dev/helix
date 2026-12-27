@@ -1,0 +1,150 @@
+{
+  "header": {
+    "title": "任务控制台",
+    "viewGroupAria": "任务控制台视图",
+    "board": "看板",
+    "list": "列表",
+    "projects": "项目",
+    "taskPrefix": "任务",
+    "queueSuffix": "队列",
+    "queuesPaused": "队列已暂停",
+    "toggleProjectFilters": "切换项目筛选",
+    "toggleTaskFilters": "切换任务队列筛选",
+    "refresh": "刷新",
+    "refreshAria": "刷新任务控制台",
+    "newProject": "新建项目",
+    "dismissError": "关闭错误提示"
+  },
+  "needsYou": {
+    "title": "需要您处理 ({{count}})",
+    "ariaLabel": "需要您处理",
+    "subtitle": "权限审批、提问、代码审查与告警",
+    "openInbox": "打开收件箱"
+  },
+  "emptyState": {
+    "welcomeTitle": "欢迎使用 Helix 任务控制台",
+    "welcomeDescription": "创建项目以集中监控活跃智能体、任务队列与待审变更，或直接发起对话。",
+    "quickChatTitle": "新建快速对话",
+    "quickChatDesc": "在专注的单窗格中与 {{agent}} 一对一交流。",
+    "defaultAgentFallback": "默认智能体",
+    "orchestrateTeamTitle": "编排智能体团队",
+    "orchestrateTeamDesc": "将工作拆分为子任务，并行运行多智能体团队。",
+    "workspaceProjectsTitle": "工作区与项目",
+    "workspaceProjectsDesc": "随时跳转项目、切换会话或执行命令。",
+    "agentStatus_one": "{{agent}} 已就绪 · 已配置 {{count}} 个智能体 · {{backend}}",
+    "agentStatus_other": "{{agent}} 已就绪 · 已配置 {{count}} 个智能体 · {{backend}}",
+    "agentFallback": "智能体",
+    "manageServers": "管理服务器",
+    "pullRequests": "拉取请求"
+  },
+  "projects": {
+    "filterPlaceholder": "筛选项目...",
+    "filterAria": "筛选项目",
+    "filterByGroupAria": "按分组筛选",
+    "groupOptionName": "分组",
+    "cardsView": "卡片",
+    "cardsViewAria": "卡片视图",
+    "tableView": "表格",
+    "tableViewAria": "表格视图",
+    "noMatches": "没有符合当前筛选条件的项目。",
+    "sections": {
+      "needsAttention": "需要关注",
+      "busy": "忙碌中",
+      "idle": "空闲",
+      "pausedArchived": "已暂停 / 已归档"
+    }
+  },
+  "taskQueue": {
+    "filters": {
+      "active": "活跃",
+      "needsReview": "待审查",
+      "running": "运行中",
+      "queued": "排队中",
+      "all": "全部"
+    },
+    "filterByProjectAria": "按项目筛选任务",
+    "filterByProjectMobileAria": "按项目筛选任务（移动端）",
+    "projectOptionName": "项目",
+    "resumeAllQueues": "恢复全部队列",
+    "pauseAllQueues": "暂停全部队列",
+    "resumeAllQueuesTitle": "恢复所有活跃项目的任务队列自动认领",
+    "pauseAllQueuesTitle": "无损暂停所有项目的任务队列自动认领（运行中的任务会正常完成）",
+    "emptyTitle": "当前视图下暂无任务",
+    "emptyDescription": "可在任意项目卡片上使用“快速入队”添加后台任务。",
+    "session": "会话",
+    "hideDiff": "隐藏差异",
+    "reviewDiff": "审查差异"
+  },
+  "kanban": {
+    "boardAria": "工作流看板",
+    "mobileTabsAria": "看板列",
+    "columns": {
+      "queued": "排队中",
+      "inProgress": "进行中",
+      "ready": "待处理",
+      "done": "已完成"
+    },
+    "empty": {
+      "queued": "暂无排队中的工作流或任务。",
+      "inProgress": "暂无进行中的会话或团队协作。",
+      "ready": "暂无等待审查或审批的事项。",
+      "doneFiltered": "没有符合当前筛选条件的已完成项。",
+      "doneDefault": "已完成、已合并和已归档的工作流将显示在此处。"
+    },
+    "filters": {
+      "allProjects": "全部项目",
+      "filterByProjectAria": "按项目筛选已完成工作流",
+      "filterTimeframeAria": "筛选完成时间范围",
+      "timeframe24h": "24 小时",
+      "timeframe7d": "7 天",
+      "timeframeAll": "全部"
+    },
+    "badges": {
+      "merged": "已合并",
+      "done": "已完成",
+      "dismissed": "已归档",
+      "dismissedFailed": "已归档（失败）",
+      "running": "运行中",
+      "question": "待回答",
+      "needsYou": "需要您处理",
+      "ready": "已就绪",
+      "failed": "已失败",
+      "inProgress": "进行中",
+      "inReview": "审查中",
+      "queued": "排队中",
+      "needsReview": "待审查",
+      "runningTask": "运行中任务",
+      "queuedTask": "排队任务"
+    },
+    "card": {
+      "workspace": "工作区",
+      "updated": "更新于",
+      "openPr": "打开 PR",
+      "openPrTooltip": "在浏览器中打开 Pull Request",
+      "openPrNumberTooltip": "在浏览器中打开 Pull Request #{{number}}",
+      "openWorkstreamTitle": "打开工作流会话",
+      "openTaskTitle": "打开任务会话",
+      "openTaskQueueTitle": "打开任务队列",
+      "open": "打开",
+      "queue": "队列",
+      "restore": "恢复",
+      "restoreAria": "恢复 {{title}}",
+      "restoreTitle": "恢复至活跃工作流",
+      "dismiss": "归档",
+      "dismissAria": "归档 {{title}}",
+      "dismissTitle": "从活跃工作流中归档（保留完整对话记录）"
+    }
+  },
+  "simpleDrawer": {
+    "backToInbox": "返回收件箱",
+    "backToPrs": "返回 PR 列表",
+    "backToIssues": "返回议题列表",
+    "backToMissionControl": "返回任务控制台",
+    "backToCaptain": "返回 Captain",
+    "backToTarget": "返回 {{target}}",
+    "projectFallback": "项目",
+    "openInAdvanced": "在高级模式中打开",
+    "openInAdvancedTitle": "切换到高级模式并在完整标签页中打开",
+    "closeDrawerAria": "关闭抽屉"
+  }
+}

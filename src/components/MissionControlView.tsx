@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   Archive,
@@ -290,6 +291,7 @@ export default function MissionControlView({
   onTogglePinProject,
   onSetProjectLifecycle,
 }: MissionControlViewProps) {
+  const { t } = useTranslation(["missionControl", "teamwork"]);
   const [activeTab, setActiveTab] = useState<MissionControlTab>(initialTab);
   const [layoutMode, setLayoutMode] = useState<MissionControlLayoutMode>(() => {
     if (initialTab === "task_queue") return "list";
@@ -2541,13 +2543,13 @@ export default function MissionControlView({
       <header className="px-2 sm:px-3 md:px-5 py-1.5 md:py-3 border-b border-border/80 bg-card/40 flex flex-nowrap md:flex-wrap items-center justify-between gap-1 sm:gap-1.5 md:gap-3 shrink-0">
         <div className="flex items-center gap-1 sm:gap-1.5 md:gap-x-3 md:gap-y-2 md:flex-wrap min-w-0">
           <h1 className="hidden md:block text-base font-semibold text-foreground tracking-tight whitespace-nowrap">
-            Mission Control
+            {t("missionControl:header.title")}
           </h1>
 
           {/* List | Board segmented toggle */}
           <div
             role="group"
-            aria-label="Mission Control view"
+            aria-label={t("missionControl:header.viewGroupAria")}
             data-testid="mc-layout-toggle"
             className="inline-flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5 max-w-full shrink-0"
           >
@@ -2564,7 +2566,7 @@ export default function MissionControlView({
               )}
             >
               <Columns3 className="hidden sm:inline h-3.5 w-3.5" />
-              <span>Board</span>
+              <span>{t("missionControl:header.board")}</span>
             </button>
             <button
               type="button"
@@ -2579,7 +2581,7 @@ export default function MissionControlView({
               )}
             >
               <List className="hidden sm:inline h-3.5 w-3.5" />
-              <span>List</span>
+              <span>{t("missionControl:header.list")}</span>
             </button>
           </div>
 
@@ -2599,7 +2601,7 @@ export default function MissionControlView({
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
-              <span>Projects</span>{" "}
+              <span>{t("missionControl:header.projects")}</span>{" "}
               <span
                 data-testid="mc-projects-tab-count"
                 className="hidden sm:inline"
@@ -2625,8 +2627,10 @@ export default function MissionControlView({
               )}
             >
               <span>
-                <span className="hidden md:inline">Task</span>{" "}
-                <span>Queue</span>
+                <span className="hidden md:inline">
+                  {t("missionControl:header.taskPrefix")}
+                </span>{" "}
+                <span>{t("missionControl:header.queueSuffix")}</span>
               </span>
               {activeTasksCount > 0 && (
                 <span className="px-1 sm:px-1.5 py-0 rounded-full bg-primary/15 text-primary text-[10px] font-semibold tabular-nums">
@@ -2644,7 +2648,7 @@ export default function MissionControlView({
               className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-500 text-[11px] font-medium"
             >
               <Pause className="h-3 w-3" />
-              Queues Paused
+              {t("missionControl:header.queuesPaused")}
             </span>
           )}
           {layoutMode === "list" &&
@@ -2663,8 +2667,8 @@ export default function MissionControlView({
                 data-testid="mc-mobile-filter-toggle"
                 aria-label={
                   activeTab === "projects"
-                    ? "Toggle project filters"
-                    : "Toggle task queue filters"
+                    ? t("missionControl:header.toggleProjectFilters")
+                    : t("missionControl:header.toggleTaskFilters")
                 }
                 aria-expanded={mobileFiltersOpen}
                 onClick={() => setMobileFiltersOpen((v) => !v)}
@@ -2687,24 +2691,28 @@ export default function MissionControlView({
             variant="outline"
             disabled={loading}
             onClick={() => void loadData()}
-            aria-label="Refresh Mission Control"
+            aria-label={t("missionControl:header.refreshAria")}
             className="h-7 px-1.5 sm:px-2 md:px-2.5"
           >
             <RefreshCw
               className={cn("h-3.5 w-3.5 md:mr-1", loading && "animate-spin")}
             />
-            <span className="hidden md:inline">Refresh</span>
+            <span className="hidden md:inline">
+              {t("missionControl:header.refresh")}
+            </span>
           </Button>
           {onOpenCreateProject && (
             <Button
               type="button"
               size="xs"
               onClick={onOpenCreateProject}
-              aria-label="New Project"
+              aria-label={t("missionControl:header.newProject")}
               className="h-7 px-1.5 sm:px-2 md:px-2.5"
             >
               <FolderPlus className="h-3.5 w-3.5 md:mr-1" />
-              <span className="hidden md:inline">New Project</span>
+              <span className="hidden md:inline">
+                {t("missionControl:header.newProject")}
+              </span>
             </Button>
           )}
         </div>
@@ -2721,7 +2729,7 @@ export default function MissionControlView({
           </span>
           <button
             type="button"
-            aria-label="Dismiss error"
+            aria-label={t("missionControl:header.dismissError")}
             onClick={() => setError(null)}
             className="p-0.5 rounded hover:bg-destructive/20 cursor-pointer"
           >
@@ -2741,19 +2749,21 @@ export default function MissionControlView({
         {needsYouItems.length > 0 && (
           <section
             data-testid="mc-needs-you-strip"
-            aria-label="Needs You"
+            aria-label={t("missionControl:needsYou.ariaLabel")}
             className="rounded-xl border border-amber-500/40 bg-amber-500/8 p-3.5 space-y-2.5"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="h-2 w-2 rounded-full bg-amber-500 animate-pulse" />
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-amber-500">
-                  Needs You ({needsYouItems.length})
+                  {t("missionControl:needsYou.title", {
+                    count: needsYouItems.length,
+                  })}
                 </h2>
               </div>
               <div className="flex items-center gap-2">
                 <span className="text-[11px] text-muted-foreground hidden sm:inline">
-                  Permissions, questions, reviews &amp; alerts
+                  {t("missionControl:needsYou.subtitle")}
                 </span>
                 {onOpenInbox && (
                   <button
@@ -2761,7 +2771,7 @@ export default function MissionControlView({
                     onClick={onOpenInbox}
                     className="text-[11px] font-medium text-amber-500 hover:underline cursor-pointer"
                   >
-                    Open Inbox
+                    {t("missionControl:needsYou.openInbox")}
                   </button>
                 )}
               </div>
@@ -2830,11 +2840,10 @@ export default function MissionControlView({
             <div className="py-8 flex flex-col items-center justify-center space-y-6">
               <div className="text-center space-y-1.5 max-w-md">
                 <h2 className="text-lg font-semibold text-foreground">
-                  Welcome to Helix Mission Control
+                  {t("missionControl:emptyState.welcomeTitle")}
                 </h2>
                 <p className="text-xs text-muted-foreground">
-                  Create a project to monitor active agents, task queues, and
-                  reviews from one place, or jump right into a chat.
+                  {t("missionControl:emptyState.welcomeDescription")}
                 </p>
               </div>
 
@@ -2855,12 +2864,14 @@ export default function MissionControlView({
                   </div>
                   <div className="w-full text-left">
                     <div className="text-sm font-semibold text-foreground group-hover:text-primary transition-colors">
-                      New Quick Chat
+                      {t("missionControl:emptyState.quickChatTitle")}
                     </div>
                     <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
-                      Chat one-on-one with{" "}
-                      {defaultAgent?.name ?? "your default agent"} in a focused
-                      single pane.
+                      {t("missionControl:emptyState.quickChatDesc", {
+                        agent:
+                          defaultAgent?.name ??
+                          t("missionControl:emptyState.defaultAgentFallback"),
+                      })}
                     </p>
                   </div>
                 </button>
@@ -2881,11 +2892,10 @@ export default function MissionControlView({
                   </div>
                   <div className="w-full text-left">
                     <div className="text-sm font-semibold text-foreground group-hover:text-violet-400 transition-colors">
-                      Orchestrate a Team
+                      {t("missionControl:emptyState.orchestrateTeamTitle")}
                     </div>
                     <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
-                      Break work into tasks and run a multi-agent team in
-                      parallel.
+                      {t("missionControl:emptyState.orchestrateTeamDesc")}
                     </p>
                   </div>
                 </button>
@@ -2905,11 +2915,10 @@ export default function MissionControlView({
                   </div>
                   <div className="w-full text-left">
                     <div className="text-sm font-semibold text-foreground group-hover:text-emerald-400 transition-colors">
-                      Workspace &amp; Projects
+                      {t("missionControl:emptyState.workspaceProjectsTitle")}
                     </div>
                     <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
-                      Jump to a project, switch chats, or run commands from
-                      anywhere.
+                      {t("missionControl:emptyState.workspaceProjectsDesc")}
                     </p>
                   </div>
                 </button>
@@ -2924,10 +2933,13 @@ export default function MissionControlView({
                   >
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                     <span>
-                      {defaultAgent?.name ?? "Agent"} ready ·{" "}
-                      {agentConnections.length}{" "}
-                      {agentConnections.length === 1 ? "agent" : "agents"}{" "}
-                      configured · {activeBackendLabel}
+                      {t("missionControl:emptyState.agentStatus", {
+                        agent:
+                          defaultAgent?.name ??
+                          t("missionControl:emptyState.agentFallback"),
+                        count: agentConnections.length,
+                        backend: activeBackendLabel,
+                      })}
                     </span>
                   </button>
                 )}
@@ -2937,7 +2949,7 @@ export default function MissionControlView({
                     onClick={onOpenBackends}
                     className="hover:text-foreground transition-colors cursor-pointer"
                   >
-                    Manage servers
+                    {t("missionControl:emptyState.manageServers")}
                   </button>
                 )}
                 {onOpenPullRequests && (
@@ -2947,7 +2959,7 @@ export default function MissionControlView({
                     className="inline-flex items-center gap-1 hover:text-foreground transition-colors cursor-pointer"
                   >
                     <GitPullRequest className="h-3.5 w-3.5" />
-                    Pull Requests
+                    {t("missionControl:emptyState.pullRequests")}
                   </button>
                 )}
               </div>
@@ -2967,14 +2979,14 @@ export default function MissionControlView({
                   <Input
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Filter projects..."
-                    aria-label="Filter projects"
+                    placeholder={t("missionControl:projects.filterPlaceholder")}
+                    aria-label={t("missionControl:projects.filterAria")}
                     className="h-7 flex-1 min-w-[140px] sm:flex-none sm:w-48 text-xs"
                   />
                   <div className="flex-1 min-w-[130px] sm:flex-none sm:w-40">
                     <SearchableConfigSelect
-                      ariaLabel="Filter by group"
-                      optionName="Group"
+                      ariaLabel={t("missionControl:projects.filterByGroupAria")}
+                      optionName={t("missionControl:projects.groupOptionName")}
                       choices={groupChoices}
                       value={groupFilter}
                       onChange={setGroupFilter}
@@ -2986,7 +2998,7 @@ export default function MissionControlView({
                 <div className="inline-flex items-center rounded-md border border-border/80 bg-muted/40 p-0.5 shrink-0">
                   <button
                     type="button"
-                    aria-label="Cards view"
+                    aria-label={t("missionControl:projects.cardsViewAria")}
                     aria-pressed={viewMode === "cards"}
                     onClick={() => setViewMode("cards")}
                     className={cn(
@@ -2997,11 +3009,11 @@ export default function MissionControlView({
                     )}
                   >
                     <LayoutGrid className="h-3.5 w-3.5" />
-                    Cards
+                    {t("missionControl:projects.cardsView")}
                   </button>
                   <button
                     type="button"
-                    aria-label="Table view"
+                    aria-label={t("missionControl:projects.tableViewAria")}
                     aria-pressed={viewMode === "table"}
                     onClick={() => setViewMode("table")}
                     className={cn(
@@ -3012,38 +3024,38 @@ export default function MissionControlView({
                     )}
                   >
                     <Table2 className="h-3.5 w-3.5" />
-                    Table
+                    {t("missionControl:projects.tableView")}
                   </button>
                 </div>
               </div>
 
               {filteredProjectSections.totalFiltered === 0 ? (
                 <div className="py-12 text-center text-xs text-muted-foreground">
-                  No projects match the current filter.
+                  {t("missionControl:projects.noMatches")}
                 </div>
               ) : (
                 <div className="space-y-6">
                   {renderProjectSection(
                     "needs-attention",
-                    "Needs Attention",
+                    t("missionControl:projects.sections.needsAttention"),
                     filteredProjectSections.needsAttention,
                     "text-amber-500",
                   )}
                   {renderProjectSection(
                     "busy",
-                    "Busy",
+                    t("missionControl:projects.sections.busy"),
                     filteredProjectSections.busy,
                     "text-primary",
                   )}
                   {renderProjectSection(
                     "idle",
-                    "Idle",
+                    t("missionControl:projects.sections.idle"),
                     filteredProjectSections.idle,
                     "text-emerald-500",
                   )}
                   {renderProjectSection(
                     "paused-archived",
-                    "Paused / Archived",
+                    t("missionControl:projects.sections.pausedArchived"),
                     filteredProjectSections.pausedOrArchived,
                     "text-muted-foreground",
                     true,
@@ -3059,11 +3071,26 @@ export default function MissionControlView({
               <div className="flex items-center gap-1 md:gap-1.5 overflow-x-auto no-scrollbar flex-nowrap md:flex-wrap min-w-0">
                 {(
                   [
-                    { id: "active", label: "Active" },
-                    { id: "needs_review", label: "Needs Review" },
-                    { id: "running", label: "Running" },
-                    { id: "queued", label: "Queued" },
-                    { id: "all", label: "All" },
+                    {
+                      id: "active",
+                      label: t("missionControl:taskQueue.filters.active"),
+                    },
+                    {
+                      id: "needs_review",
+                      label: t("missionControl:taskQueue.filters.needsReview"),
+                    },
+                    {
+                      id: "running",
+                      label: t("missionControl:taskQueue.filters.running"),
+                    },
+                    {
+                      id: "queued",
+                      label: t("missionControl:taskQueue.filters.queued"),
+                    },
+                    {
+                      id: "all",
+                      label: t("missionControl:taskQueue.filters.all"),
+                    },
                   ] as const
                 ).map((opt) => (
                   <button
@@ -3083,8 +3110,10 @@ export default function MissionControlView({
                 ))}
                 <div className="hidden md:block md:w-44">
                   <SearchableConfigSelect
-                    ariaLabel="Filter tasks by project"
-                    optionName="Project"
+                    ariaLabel={t(
+                      "missionControl:taskQueue.filterByProjectAria",
+                    )}
+                    optionName={t("missionControl:taskQueue.projectOptionName")}
                     choices={taskProjectChoices}
                     value={taskProjectFilter}
                     onChange={setTaskProjectFilter}
@@ -3102,8 +3131,10 @@ export default function MissionControlView({
               >
                 <div className="w-full sm:w-44 md:hidden">
                   <SearchableConfigSelect
-                    ariaLabel="Filter tasks by project (mobile)"
-                    optionName="Project"
+                    ariaLabel={t(
+                      "missionControl:taskQueue.filterByProjectMobileAria",
+                    )}
+                    optionName={t("missionControl:taskQueue.projectOptionName")}
                     choices={taskProjectChoices}
                     value={taskProjectFilter}
                     onChange={setTaskProjectFilter}
@@ -3121,8 +3152,8 @@ export default function MissionControlView({
                   variant={globalPaused ? "default" : "outline"}
                   title={
                     globalPaused
-                      ? "Resume automatic task queue claiming across all active projects"
-                      : "Non-destructively pause automatic task queue claiming across all projects (running tasks finish cleanly)"
+                      ? t("missionControl:taskQueue.resumeAllQueuesTitle")
+                      : t("missionControl:taskQueue.pauseAllQueuesTitle")
                   }
                   disabled={Boolean(busyIds["global-pause"])}
                   onClick={() => void handleToggleGlobalPause()}
@@ -3130,12 +3161,12 @@ export default function MissionControlView({
                   {globalPaused ? (
                     <>
                       <Play className="h-3.5 w-3.5 mr-1" />
-                      Resume All Queues
+                      {t("missionControl:taskQueue.resumeAllQueues")}
                     </>
                   ) : (
                     <>
                       <Pause className="h-3.5 w-3.5 mr-1" />
-                      Pause All Queues
+                      {t("missionControl:taskQueue.pauseAllQueues")}
                     </>
                   )}
                 </Button>
@@ -3151,10 +3182,10 @@ export default function MissionControlView({
               <div className="rounded-xl border border-dashed border-border/80 p-10 text-center space-y-1.5">
                 <List className="h-6 w-6 text-muted-foreground mx-auto opacity-60" />
                 <p className="text-xs font-medium text-foreground">
-                  No tasks in this view
+                  {t("missionControl:taskQueue.emptyTitle")}
                 </p>
                 <p className="text-[11px] text-muted-foreground">
-                  Use Quick Enqueue on any project card to add background tasks.
+                  {t("missionControl:taskQueue.emptyDescription")}
                 </p>
               </div>
             ) : (
@@ -3234,7 +3265,7 @@ export default function MissionControlView({
                               }
                             >
                               <Bot className="h-3 w-3 mr-1" />
-                              Session
+                              {t("missionControl:taskQueue.session")}
                             </Button>
                           )}
                           {task.status === "needs_review" && (
@@ -3246,7 +3277,9 @@ export default function MissionControlView({
                                 onClick={() => void handleToggleDiff(task.id)}
                               >
                                 <FileDiff className="h-3 w-3 mr-1" />
-                                {isDiffOpen ? "Hide Diff" : "Review Diff"}
+                                {isDiffOpen
+                                  ? t("missionControl:taskQueue.hideDiff")
+                                  : t("missionControl:taskQueue.reviewDiff")}
                               </Button>
                               <Button
                                 type="button"

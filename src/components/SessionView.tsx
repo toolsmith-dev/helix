@@ -920,7 +920,7 @@ export default function SessionView({
   onDraftActivity,
   onRegisterControlHandle,
 }: SessionViewProps) {
-  const { t } = useTranslation("chat");
+  const { t } = useTranslation(["chat", "captain", "teamwork"]);
   const activeSettings = settings ?? DEFAULT_SETTINGS;
   const autoOpenBrowserRef = useRef(activeSettings.autoOpenBrowserPanel);
   autoOpenBrowserRef.current = activeSettings.autoOpenBrowserPanel;
@@ -8237,13 +8237,16 @@ export default function SessionView({
                           ? () => setIsEditingTitle(true)
                           : undefined
                       }
-                      title={
-                        !captainHeader.showTitle
-                          ? `${session.project_id ? "Project-Scoped Captain" : "Workspace-Wide Captain"} — Double-click to rename`
-                          : session.project_id
-                            ? "Project-Scoped Captain"
-                            : "Workspace-Wide Captain"
-                      }
+                      title={(() => {
+                        const scopeLabel = session.project_id
+                          ? t("captain:header.projectScopedCaptain")
+                          : t("captain:header.workspaceWideCaptain");
+                        return !captainHeader.showTitle
+                          ? t("captain:header.doubleClickToRename", {
+                              label: scopeLabel,
+                            })
+                          : scopeLabel;
+                      })()}
                       className={cn(
                         "inline-flex items-center gap-1 rounded-full bg-primary/15 text-primary text-[11px] font-semibold min-w-0 max-w-full overflow-hidden md:shrink-0",
                         captainHeader.badgeLabel
@@ -8313,7 +8316,7 @@ export default function SessionView({
               <button
                 type="button"
                 data-testid="captain-workstreams-toggle"
-                aria-label="Toggle Active Workstreams"
+                aria-label={t("captain:header.toggleWorkstreams")}
                 aria-expanded={showCaptainWorkstreams}
                 onClick={() => {
                   setShowCaptainWorkstreams((v) => {
@@ -8335,7 +8338,9 @@ export default function SessionView({
                 )}
               >
                 <GitFork className="h-3.5 w-3.5 shrink-0" />
-                <span className="hidden sm:inline">Workstreams</span>
+                <span className="hidden sm:inline">
+                  {t("captain:header.workstreams")}
+                </span>
                 <span className="tabular-nums text-[11px] px-1 rounded bg-background/70">
                   {activeCaptainWorkstreams.length}
                 </span>
@@ -8363,10 +8368,12 @@ export default function SessionView({
                     )}
                     <span
                       data-testid="captain-workstreams-header-queued-chip"
-                      title="Queued · waiting for resources"
+                      title={t("captain:header.queuedTooltip")}
                       className="hidden sm:inline-flex items-center px-1 py-0 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium tabular-nums"
                     >
-                      {queuedCaptainWorkstreamCount} queued
+                      {t("captain:header.queuedCount", {
+                        count: queuedCaptainWorkstreamCount,
+                      })}
                     </span>
                   </>
                 )}
@@ -8374,7 +8381,7 @@ export default function SessionView({
               <button
                 type="button"
                 data-testid="captain-plan-toggle"
-                aria-label="Toggle Plan Drawer"
+                aria-label={t("captain:header.togglePlanDrawer")}
                 aria-expanded={showCaptainPlanDrawer}
                 onClick={() => {
                   setShowCaptainPlanDrawer((v) => {
@@ -8392,7 +8399,9 @@ export default function SessionView({
               >
                 <ClipboardList className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden sm:inline">
-                  {captainPlans.length > 0 ? "Plans" : "Plan"}
+                  {captainPlans.length > 0
+                    ? t("captain:header.plans")
+                    : t("captain:header.plan")}
                 </span>
                 {captainPlans.length > 0 && (
                   <span
@@ -8407,7 +8416,7 @@ export default function SessionView({
               <button
                 type="button"
                 data-testid="captain-internal-log-toggle"
-                aria-label="Toggle Captain Internal Log"
+                aria-label={t("captain:header.toggleInternalLog")}
                 aria-pressed={showSidePanel && sidePanelTab === "captain-log"}
                 onClick={() => {
                   if (showSidePanel && sidePanelTab === "captain-log") {
@@ -8425,7 +8434,9 @@ export default function SessionView({
                 )}
               >
                 <Terminal className="h-3.5 w-3.5 shrink-0" />
-                <span className="hidden sm:inline">Internal Log</span>
+                <span className="hidden sm:inline">
+                  {t("captain:header.internalLog")}
+                </span>
               </button>
               )}
             </>
@@ -9462,25 +9473,25 @@ export default function SessionView({
                 <p className="text-sm font-medium text-foreground/90 max-w-md leading-relaxed">
                   {session.project_id ? (
                     <>
-                      Your coordinator for{" "}
+                      {t("captain:emptyState.projectCoordinatorBefore")}{" "}
                       <code className="px-1.5 py-0.5 rounded bg-muted text-foreground font-mono text-[13px]">
-                        {projectName || "this project"}
+                        {projectName ||
+                          t("captain:emptyState.projectCoordinatorDefaultProject")}
                       </code>
-                      . I can plan changes, run parallel branches, and monitor
-                      sub-tasks for you.
+                      {t("captain:emptyState.projectCoordinatorAfter")}
                     </>
                   ) : (
-                    "Your workspace coordinator. Ask me to plan, split work across projects, and spin up parallel agents."
+                    t("captain:emptyState.workspaceCoordinator")
                   )}
                 </p>
               </div>
               {!compact && !hasComposerDraft && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-md">
                   {[
-                    "Run parallel bugfixes",
-                    "Check what needs my attention",
-                    "Plan a feature & split into tasks",
-                    "Review open PRs & CI",
+                    t("captain:emptyState.prompts.parallelBugfixes"),
+                    t("captain:emptyState.prompts.needsAttention"),
+                    t("captain:emptyState.prompts.planFeature"),
+                    t("captain:emptyState.prompts.reviewPrs"),
                   ].map((prompt) => (
                     <button
                       key={prompt}
@@ -9498,8 +9509,7 @@ export default function SessionView({
               )}
               {!compact && (
                 <p className="text-[11px] text-muted-foreground/75 italic">
-                  I&apos;ll spawn isolated workstreams (each on its own branch)
-                  and report back here.
+                  {t("captain:emptyState.footerHint")}
                 </p>
               )}
             </div>
@@ -14565,7 +14575,7 @@ export default function SessionView({
         initialExpandedRoleIdx={
           teamPresetModalState?.initialExpandedRoleIdx ?? null
         }
-        createSubmitLabel="Save & Select"
+        createSubmitLabel={t("teamwork:presetModal.actions.saveAndSelect")}
         agents={agentConnections}
         workerNodes={workerNodes}
         projectId={session.project_id ?? null}

@@ -1,0 +1,117 @@
+{
+  "header": {
+    "projectScopedCaptain": "项目级 Captain",
+    "workspaceWideCaptain": "工作区级 Captain",
+    "doubleClickToRename": "{{label}} — 双击重命名",
+    "workstreams": "工作流",
+    "toggleWorkstreams": "切换活跃工作流",
+    "plan": "规划",
+    "plans": "规划",
+    "togglePlanDrawer": "切换规划抽屉",
+    "internalLog": "内部日志",
+    "toggleInternalLog": "切换 Captain 内部日志",
+    "queuedCount": "{{count}} 排队中",
+    "queuedTooltip": "排队中 · 等待资源"
+  },
+  "emptyState": {
+    "workspaceCoordinator": "您的工作区协调者。让我为您规划任务、跨项目拆分工作并启动并行智能体。",
+    "projectCoordinatorBefore": "您的项目协调者：",
+    "projectCoordinatorDefaultProject": "此项目",
+    "projectCoordinatorAfter": "。我可以为您规划改动、运行并行分支并监控子任务。",
+    "footerHint": "我会启动相互隔离的工作流（各自在独立分支上运行），并在此处汇报进展。",
+    "prompts": {
+      "parallelBugfixes": "并行修复多个 Bug",
+      "needsAttention": "查看需要我处理的事项",
+      "planFeature": "规划功能并拆分为任务",
+      "reviewPrs": "审查待合并的 PR 与 CI"
+    }
+  },
+  "statusBar": {
+    "thinking": "Captain 正在处理…",
+    "delegating": "正在委派给工作流…",
+    "waitingOnChildren_one": "正在监控 {{count}} 个活跃工作流…",
+    "waitingOnChildren_other": "正在监控 {{count}} 个活跃工作流…",
+    "awaitingUser": "等待您的输入",
+    "ready": "Captain 已就绪",
+    "loopGuardPaused": "在连续 {{count}} 次无用户输入的自动唤醒后，后台自动更新已暂停。发送任意消息即可恢复 Captain 监控。",
+    "toggleActiveWorkstreams": "切换活跃工作流",
+    "workstreamCount_one": "{{count}} 个工作流",
+    "workstreamCount_other": "{{count}} 个工作流",
+    "log": "日志"
+  },
+  "workstreams": {
+    "title": "活跃工作流",
+    "refresh": "刷新工作流",
+    "close": "关闭工作流抽屉",
+    "clearCompleted": "清除已完成",
+    "completed": "已完成 ({{count}})",
+    "projectCaptain": "项目 Captain",
+    "emptyNoActiveWithArchived": "暂无活跃工作流。已完成的工作流已归档在下方。",
+    "emptyNoneYet": "暂无活跃工作流。让 Captain 处理任务后，委派的工作流会显示在这里。",
+    "status": {
+      "queuedWaiting": "排队中 · 等待资源",
+      "running": "运行中",
+      "needsApproval": "待审批",
+      "needsYou": "需要您处理",
+      "ready": "已就绪",
+      "merged": "已合并",
+      "failed": "已失败",
+      "idle": "空闲"
+    },
+    "summaryCounts": {
+      "needsYou": "{{count}} 待处理",
+      "running": "{{count}} 运行中",
+      "ready": "{{count}} 已就绪",
+      "failed": "{{count}} 失败",
+      "merged": "{{count}} 已合并",
+      "idle": "{{count}} 空闲",
+      "queued": "{{count}} 排队中"
+    },
+    "teamwork": {
+      "progress": "团队协作 {{progress}}",
+      "planning": "团队规划中",
+      "running": "团队运行中",
+      "synthesizing": "团队汇总中",
+      "awaitingApproval": "团队待审批",
+      "failed": "团队失败",
+      "blocked": "团队受阻",
+      "paused": "团队已暂停",
+      "completed": "团队已完成",
+      "cancelled": "团队已取消",
+      "other": "团队协作 {{status}}",
+      "tooltipWithCounts": "团队协作（{{status}}）— 已完成 {{completed}}/{{total}} 项任务",
+      "tooltip": "团队协作（{{status}}）"
+    },
+    "nested": {
+      "activeOfTotal": "{{active}} 活跃 / 共 {{total}} 个工作流",
+      "active_one": "{{count}} 个活跃工作流",
+      "active_other": "{{count}} 个活跃工作流",
+      "zeroActive_one": "0 活跃 · {{count}} 个工作流",
+      "zeroActive_other": "0 活跃 · {{count}} 个工作流",
+      "none": "0 个活跃工作流",
+      "tooltip": "共 {{total}} 个子工作流，{{active}} 个活跃"
+    },
+    "actions": {
+      "forceStart": "强制启动",
+      "forceStartAria": "强制启动工作流 {{title}}",
+      "forceStartTitle": "跳过本地资源队列并立即启动",
+      "cancel": "取消",
+      "cancelQueuedAria": "取消排队中的工作流 {{title}}",
+      "cancelQueuedTitle": "取消排队中的工作流",
+      "stop": "停止",
+      "cancelAria": "停止工作流 {{title}}",
+      "stopTitle": "停止工作流",
+      "dismiss": "归档",
+      "dismissAria": "归档工作流 {{title}}",
+      "dismissTitle": "归档工作流",
+      "restore": "恢复",
+      "restoreAria": "恢复工作流 {{title}}",
+      "restoreTitle": "恢复至活跃工作流",
+      "open": "打开",
+      "openProjectCaptainAria": "打开项目 Captain {{title}}",
+      "openWorkstreamAria": "打开工作流 {{title}}",
+      "openProjectCaptainTitle": "打开项目 Captain 会话",
+      "openWorkstreamTitle": "打开工作流会话"
+    }
+  }
+}

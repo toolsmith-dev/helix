@@ -2,12 +2,18 @@ import type common from "../locales/en/common.json";
 import type navigation from "../locales/en/navigation.json";
 import type settings from "../locales/en/settings.json";
 import type chat from "../locales/en/chat.json";
+import type captain from "../locales/en/captain.json";
+import type teamwork from "../locales/en/teamwork.json";
+import type missionControl from "../locales/en/missionControl.json";
 
 export interface I18nResources {
   common: typeof common;
   navigation: typeof navigation;
   settings: typeof settings;
   chat: typeof chat;
+  captain: typeof captain;
+  teamwork: typeof teamwork;
+  missionControl: typeof missionControl;
 }
 
 export type I18nNamespace = keyof I18nResources;

@@ -1,4 +1,6 @@
 import { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import {
   AlertCircle,
   Archive,
@@ -158,7 +160,11 @@ function formatRelativeAgo(iso: string | null | undefined): string {
   return `${rel} ago`;
 }
 
-function getWorkstreamBadge(ws: CaptainWorkstreamSummary, column: KanbanColumnId): {
+function getWorkstreamBadge(
+  ws: CaptainWorkstreamSummary,
+  column: KanbanColumnId,
+  t: TFunction<["missionControl", "common"]>,
+): {
   label: string;
   className: string;
   Icon: typeof Loader2;
@@ -168,7 +174,7 @@ function getWorkstreamBadge(ws: CaptainWorkstreamSummary, column: KanbanColumnId
   if (column === "landed") {
     if (isWorkstreamMergedPr(ws)) {
       return {
-        label: "Merged",
+        label: t("missionControl:kanban.badges.merged"),
         className:
           "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
         Icon: GitMerge,
@@ -176,7 +182,7 @@ function getWorkstreamBadge(ws: CaptainWorkstreamSummary, column: KanbanColumnId
     }
     if (state === "merged") {
       return {
-        label: "Done",
+        label: t("missionControl:kanban.badges.done"),
         className:
           "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
         Icon: CheckCircle2,
@@ -184,7 +190,10 @@ function getWorkstreamBadge(ws: CaptainWorkstreamSummary, column: KanbanColumnId
     }
     if (ws.dismissedAt) {
       return {
-        label: state === "failed" ? "Dismissed (Failed)" : "Dismissed",
+        label:
+          state === "failed"
+            ? t("missionControl:kanban.badges.dismissedFailed")
+            : t("missionControl:kanban.badges.dismissed"),
         className:
           "bg-muted/80 text-muted-foreground border-border/70",
         Icon: Archive,
@@ -195,7 +204,7 @@ function getWorkstreamBadge(ws: CaptainWorkstreamSummary, column: KanbanColumnId
   switch (state) {
     case "running":
       return {
-        label: "Running",
+        label: t("missionControl:kanban.badges.running"),
         className:
           "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30",
         Icon: Loader2,
@@ -203,9 +212,10 @@ function getWorkstreamBadge(ws: CaptainWorkstreamSummary, column: KanbanColumnId
       };
     case "needs_you":
       return {
-        label: ws.hasPendingQuestion && !ws.hasPendingPermission
-          ? "Question"
-          : "Needs you",
+        label:
+          ws.hasPendingQuestion && !ws.hasPendingPermission
+            ? t("missionControl:kanban.badges.question")
+            : t("missionControl:kanban.badges.needsYou"),
         className:
           "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
         Icon:
@@ -215,14 +225,14 @@ function getWorkstreamBadge(ws: CaptainWorkstreamSummary, column: KanbanColumnId
       };
     case "ready":
       return {
-        label: "Ready",
+        label: t("missionControl:kanban.badges.ready"),
         className:
           "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
         Icon: CheckCircle2,
       };
     case "failed":
       return {
-        label: "Failed",
+        label: t("missionControl:kanban.badges.failed"),
         className:
           "bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30",
         Icon: AlertCircle,
@@ -230,13 +240,13 @@ function getWorkstreamBadge(ws: CaptainWorkstreamSummary, column: KanbanColumnId
     case "merged":
       return isWorkstreamMergedPr(ws)
         ? {
-            label: "Merged",
+            label: t("missionControl:kanban.badges.merged"),
             className:
               "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
             Icon: GitMerge,
           }
         : {
-            label: "Done",
+            label: t("missionControl:kanban.badges.done"),
             className:
               "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
             Icon: CheckCircle2,
@@ -245,7 +255,7 @@ function getWorkstreamBadge(ws: CaptainWorkstreamSummary, column: KanbanColumnId
     default:
       if (column === "in_progress") {
         return {
-          label: "In Progress",
+          label: t("missionControl:kanban.badges.inProgress"),
           className:
             "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30",
           Icon: Loader2,
@@ -254,14 +264,14 @@ function getWorkstreamBadge(ws: CaptainWorkstreamSummary, column: KanbanColumnId
       }
       if (column === "ready" && ws.prUrl) {
         return {
-          label: "In Review",
+          label: t("missionControl:kanban.badges.inReview"),
           className:
             "bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30",
           Icon: GitPullRequest,
         };
       }
       return {
-        label: "Queued",
+        label: t("missionControl:kanban.badges.queued"),
         className: "bg-muted/80 text-muted-foreground border-border/70",
         Icon: Clock,
       };
@@ -294,6 +304,7 @@ export default function MissionControlKanbanBoard({
   onRestoreWorkstream,
   onOpenTaskQueue,
 }: MissionControlKanbanBoardProps) {
+  const { t } = useTranslation(["missionControl", "common"]);
   const [landedProjectFilter, setLandedProjectFilter] =
     useState<string>("__all__");
   const [landedTimeframe, setLandedTimeframe] =
@@ -316,14 +327,16 @@ export default function MissionControlKanbanBoard({
         seen.set(ws.projectId, ws.projectName || ws.projectId);
       }
     }
-    const choices = [{ value: "__all__", name: "All Projects" }];
+    const choices = [
+      { value: "__all__", name: t("missionControl:kanban.filters.allProjects") },
+    ];
     for (const [id, name] of Array.from(seen.entries()).sort((a, b) =>
       a[1].localeCompare(b[1]),
     )) {
       choices.push({ value: id, name });
     }
     return choices;
-  }, [projects, workstreams]);
+  }, [projects, workstreams, t]);
 
   const effectiveLandedProjectFilter = useMemo(() => {
     if (landedProjectFilter === "__all__") return "__all__";
@@ -431,7 +444,7 @@ export default function MissionControlKanbanBoard({
     ws: CaptainWorkstreamSummary,
     column: KanbanColumnId,
   ) => {
-    const badge = getWorkstreamBadge(ws, column);
+    const badge = getWorkstreamBadge(ws, column, t);
     const BadgeIcon = badge.Icon;
     const proj = ws.projectId ? projectById.get(ws.projectId) : undefined;
     const projectLabel = ws.projectName || proj?.name || null;
@@ -459,11 +472,11 @@ export default function MissionControlKanbanBoard({
     const timestampPrefix =
       column === "landed"
         ? isWorkstreamMergedPr(ws)
-          ? "Merged"
+          ? t("missionControl:kanban.badges.merged")
           : isDismissed
-            ? "Dismissed"
-            : "Done"
-        : "Updated";
+            ? t("missionControl:kanban.badges.dismissed")
+            : t("missionControl:kanban.badges.done")
+        : t("missionControl:kanban.card.updated");
 
     return (
       <article
@@ -512,7 +525,9 @@ export default function MissionControlKanbanBoard({
               </span>
             )
           ) : (
-            <span className="text-[10px] text-muted-foreground">Workspace</span>
+            <span className="text-[10px] text-muted-foreground">
+              {t("missionControl:kanban.card.workspace")}
+            </span>
           )}
 
           <span
@@ -612,21 +627,23 @@ export default function MissionControlKanbanBoard({
 
             <button
               type="button"
-              title="Open workstream session"
+              title={t("missionControl:kanban.card.openWorkstreamTitle")}
               data-testid={`mc-kanban-open-${ws.sessionId}`}
               onClick={() => onOpenSession(ws.sessionId, ws.projectId)}
               className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-border/70 bg-muted/40 hover:bg-accent text-[10px] font-medium text-foreground transition-colors cursor-pointer"
             >
-              <span>Open</span>
+              <span>{t("missionControl:kanban.card.open")}</span>
               <ArrowUpRight className="h-2.5 w-2.5 shrink-0" />
             </button>
 
             {isMerged ? null : isDismissed ? (
               <button
                 type="button"
-                title="Restore back to active workstreams"
+                title={t("missionControl:kanban.card.restoreTitle")}
                 data-testid={`mc-kanban-restore-${ws.sessionId}`}
-                aria-label={`Restore ${ws.title}`}
+                aria-label={t("missionControl:kanban.card.restoreAria", {
+                  title: ws.title,
+                })}
                 disabled={isBusy}
                 onClick={() => void onRestoreWorkstream(ws.sessionId)}
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-border/70 bg-muted/40 hover:bg-accent text-[10px] font-medium text-foreground transition-colors cursor-pointer disabled:opacity-50"
@@ -636,14 +653,16 @@ export default function MissionControlKanbanBoard({
                 ) : (
                   <RotateCcw className="h-2.5 w-2.5 shrink-0" />
                 )}
-                <span>Restore</span>
+                <span>{t("missionControl:kanban.card.restore")}</span>
               </button>
             ) : (
               <button
                 type="button"
-                title="Dismiss from active workstreams (keeps full chat history)"
+                title={t("missionControl:kanban.card.dismissTitle")}
                 data-testid={`mc-kanban-dismiss-${ws.sessionId}`}
-                aria-label={`Dismiss ${ws.title}`}
+                aria-label={t("missionControl:kanban.card.dismissAria", {
+                  title: ws.title,
+                })}
                 disabled={isBusy}
                 onClick={() => void onDismissWorkstream(ws.sessionId)}
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-transparent hover:border-border/70 hover:bg-accent text-[10px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
@@ -653,7 +672,7 @@ export default function MissionControlKanbanBoard({
                 ) : (
                   <Archive className="h-2.5 w-2.5 shrink-0" />
                 )}
-                <span>Dismiss</span>
+                <span>{t("missionControl:kanban.card.dismiss")}</span>
               </button>
             )}
           </div>
@@ -710,12 +729,12 @@ export default function MissionControlKanbanBoard({
             )}
             <span>
               {task.status === "needs_review"
-                ? "Needs Review"
+                ? t("missionControl:kanban.badges.needsReview")
                 : task.status === "running"
-                  ? "Running Task"
+                  ? t("missionControl:kanban.badges.runningTask")
                   : task.status === "done"
-                    ? "Done"
-                    : "Queued Task"}
+                    ? t("missionControl:kanban.badges.done")
+                    : t("missionControl:kanban.badges.queuedTask")}
             </span>
           </span>
         </div>
@@ -778,21 +797,21 @@ export default function MissionControlKanbanBoard({
             {task.sessionId ? (
               <button
                 type="button"
-                title="Open task session"
+                title={t("missionControl:kanban.card.openTaskTitle")}
                 onClick={() => onOpenSession(task.sessionId!, task.projectId)}
                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-border/70 bg-muted/40 hover:bg-accent text-[10px] font-medium text-foreground transition-colors cursor-pointer"
               >
-                <span>Open</span>
+                <span>{t("missionControl:kanban.card.open")}</span>
                 <ArrowUpRight className="h-2.5 w-2.5 shrink-0" />
               </button>
             ) : onOpenTaskQueue ? (
               <button
                 type="button"
-                title="Open task queue"
+                title={t("missionControl:kanban.card.openTaskQueueTitle")}
                 onClick={onOpenTaskQueue}
                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-border/70 bg-muted/40 hover:bg-accent text-[10px] font-medium text-foreground transition-colors cursor-pointer"
               >
-                <span>Queue</span>
+                <span>{t("missionControl:kanban.card.queue")}</span>
                 <ArrowUpRight className="h-2.5 w-2.5 shrink-0" />
               </button>
             ) : null}
@@ -812,35 +831,35 @@ export default function MissionControlKanbanBoard({
   }> = [
     {
       id: "queued",
-      title: "Queued",
-      emptyText: "No queued workstreams or tasks.",
+      title: t("missionControl:kanban.columns.queued"),
+      emptyText: t("missionControl:kanban.empty.queued"),
       accentDotClass: "bg-muted-foreground/70",
       headerTextClass: "text-muted-foreground",
       Icon: Clock,
     },
     {
       id: "in_progress",
-      title: "In Progress",
-      emptyText: "No active sessions or Teamwork runs.",
+      title: t("missionControl:kanban.columns.inProgress"),
+      emptyText: t("missionControl:kanban.empty.inProgress"),
       accentDotClass: "bg-cyan-500",
       headerTextClass: "text-cyan-700 dark:text-cyan-400",
       Icon: Loader2,
     },
     {
       id: "ready",
-      title: "Ready",
-      emptyText: "Nothing waiting for review or approval.",
+      title: t("missionControl:kanban.columns.ready"),
+      emptyText: t("missionControl:kanban.empty.ready"),
       accentDotClass: "bg-amber-500",
       headerTextClass: "text-amber-700 dark:text-amber-400",
       Icon: CircleDot,
     },
     {
       id: "landed",
-      title: "Done",
+      title: t("missionControl:kanban.columns.done"),
       emptyText:
         totalLandedUnfiltered > 0
-          ? "No completed items match the current filter."
-          : "Completed, merged, and dismissed workstreams appear here.",
+          ? t("missionControl:kanban.empty.doneFiltered")
+          : t("missionControl:kanban.empty.doneDefault"),
       accentDotClass: "bg-emerald-500",
       headerTextClass: "text-emerald-700 dark:text-emerald-400",
       Icon: CheckCircle2,
@@ -861,13 +880,13 @@ export default function MissionControlKanbanBoard({
   return (
     <section
       data-testid="mc-kanban-board"
-      aria-label="Workstreams Kanban Board"
+      aria-label={t("missionControl:kanban.boardAria")}
       className="space-y-2.5 md:space-y-3"
     >
       {/* Mobile (< md) compact column switcher */}
       <div
         role="tablist"
-        aria-label="Kanban columns"
+        aria-label={t("missionControl:kanban.mobileTabsAria")}
         data-testid="mc-kanban-mobile-tabs"
         className="flex md:hidden items-center gap-1 overflow-x-auto no-scrollbar pb-0.5"
       >
@@ -967,8 +986,12 @@ export default function MissionControlKanbanBoard({
                     >
                       <div className="flex-1 min-w-[110px]">
                         <SearchableConfigSelect
-                          ariaLabel="Filter done workstreams by project"
-                          optionName="Project"
+                          ariaLabel={t(
+                            "missionControl:kanban.filters.filterByProjectAria",
+                          )}
+                          optionName={t(
+                            "missionControl:taskQueue.projectOptionName",
+                          )}
                           choices={landedProjectChoices}
                           value={effectiveLandedProjectFilter}
                           onChange={setLandedProjectFilter}
@@ -979,7 +1002,9 @@ export default function MissionControlKanbanBoard({
 
                       <div
                         role="group"
-                        aria-label="Filter done timeframe"
+                        aria-label={t(
+                          "missionControl:kanban.filters.filterTimeframeAria",
+                        )}
                         className="inline-flex items-center rounded-md border border-border/80 bg-background/70 p-0.5 shrink-0"
                       >
                         {LANDED_TIMEFRAME_OPTIONS.map((opt) => (
@@ -996,7 +1021,11 @@ export default function MissionControlKanbanBoard({
                                 : "text-muted-foreground hover:text-foreground",
                             )}
                           >
-                            {opt.label}
+                            {opt.id === "24h"
+                              ? t("missionControl:kanban.filters.timeframe24h")
+                              : opt.id === "7d"
+                                ? t("missionControl:kanban.filters.timeframe7d")
+                                : t("missionControl:kanban.filters.timeframeAll")}
                           </button>
                         ))}
                       </div>
@@ -1009,7 +1038,7 @@ export default function MissionControlKanbanBoard({
                   {loading && totalCount === 0 ? (
                     <div className="py-8 flex items-center justify-center gap-1.5 text-[11px] text-muted-foreground">
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      <span>Loading…</span>
+                      <span>{t("common:states.loading")}</span>
                     </div>
                   ) : totalCount === 0 ? (
                     <div className="py-8 px-3 text-center text-[11px] text-muted-foreground/80 rounded-lg border border-dashed border-border/60">
