@@ -5,8 +5,9 @@ use helix_core::acp::protocol::{
 };
 use helix_core::captain::{
     build_captain_guardrail_reject_response, is_dangerous_captain_mode, is_helix_mcp_tool,
-    plan_captain_mode_step_down, should_guardrail_block_captain_tool, CaptainModeStepDown,
-    CAPTAIN_TOOL_GUARDRAIL_MESSAGE,
+    is_helix_mcp_tool_call, is_helix_secrets_tool_call, plan_captain_mode_step_down,
+    should_auto_approve_captain_helix_mcp_tool, should_guardrail_block_captain_tool,
+    should_guardrail_block_captain_tool_call, CaptainModeStepDown, CAPTAIN_TOOL_GUARDRAIL_MESSAGE,
 };
 use helix_core::service::{
     augment_stdio_args_for_session, augment_stdio_env_for_session, JCODE_CAPTAIN_DISABLED_TOOLS,
@@ -611,4 +612,116 @@ fn captain_mode_step_down_detects_dangerous_modes_and_picks_safest_target() {
             config_option_id: None,
         })
     );
+}
+
+#[test]
+fn captain_auto_approves_internal_helix_mcp_tools_across_agent_formats() {
+    let cases = [
+        (None, Some("mcp(helix-app/captain_post_message)"), "mcp(helix-app/captain_post_message)"),
+        (None, None, "mcp(helix-app/captain_post_message)"),
+        (None, None, "mcp(helix-app/app_create_session)"),
+        (Some("execute"), Some("helix-app/captain_post_message"), "helix-app/captain_post_message"),
+        (Some("execute"), None, "Tool: captain_post_message"),
+        (Some("execute"), None, "Call app_create_session"),
+        (Some("other"), Some("mcp__helix-app__captain_ask_user"), "mcp__helix-app__captain_ask_user"),
+        (Some("execute"), Some("mcp__helix_memory__memory_retain"), "memory_retain"),
+        (Some("other"), Some("helix-workers/worker_dispatch"), "worker_dispatch"),
+        (Some("other"), Some("notify_user"), "notify_user"),
+    ];
+    for (kind, name, title) in cases {
+        assert!(
+            !should_guardrail_block_captain_tool_call(None, kind, name, title),
+            "expected Captain guardrail to allow Helix MCP tool ({kind:?}, {name:?}, {title:?})"
+        );
+        assert!(
+            should_auto_approve_captain_helix_mcp_tool(None, name, title),
+            "expected Captain to auto-approve internal Helix MCP tool ({name:?}, {title:?})"
+        );
+    }
+
+    // Structured toolCall metadata (`_meta` / `rawInput`) with generic title
+    let claude_meta_tc = json!({
+        "title": "MCP tool",
+        "kind": "execute",
+        "_meta": {
+            "claudeCode": {
+                "toolName": "mcp__helix-app__captain_post_message"
+            }
+        }
+    });
+    assert!(is_helix_mcp_tool_call(Some(&claude_meta_tc), None, "MCP tool"));
+    assert!(!should_guardrail_block_captain_tool_call(
+        Some(&claude_meta_tc),
+        Some("execute"),
+        None,
+        "MCP tool"
+    ));
+    assert!(should_auto_approve_captain_helix_mcp_tool(
+        Some(&claude_meta_tc),
+        None,
+        "MCP tool"
+    ));
+
+    let raw_input_tc = json!({
+        "title": "Call tool",
+        "kind": "execute",
+        "rawInput": {
+            "server": "helix-app",
+            "tool": "app_create_session"
+        }
+    });
+    assert!(should_auto_approve_captain_helix_mcp_tool(
+        Some(&raw_input_tc),
+        None,
+        "Call tool"
+    ));
+}
+
+#[test]
+fn captain_never_auto_approves_secrets_or_shell_mentioning_helix_app() {
+    // helix-secrets must NEVER be auto-approved
+    let secret_cases = [
+        (Some("helix-secrets/secret_get"), "helix-secrets/secret_get"),
+        (Some("mcp__helix_secrets__secret_list"), "secret_list"),
+        (None, "mcp(helix-secrets/secrets_get)"),
+        (Some("secret_get"), "Tool: secret_get"),
+    ];
+    for (name, title) in secret_cases {
+        assert!(
+            is_helix_secrets_tool_call(None, name, title),
+            "expected ({name:?}, {title:?}) to be classified as helix-secrets"
+        );
+        assert!(
+            !should_auto_approve_captain_helix_mcp_tool(None, name, title),
+            "helix-secrets tool ({name:?}, {title:?}) must never be auto-approved"
+        );
+    }
+
+    // Built-in shell / mutation tools mentioning `helix-app` must still be blocked & never auto-approved
+    let shell_cases = [
+        (Some("execute"), Some("bash"), "$ git grep helix-app"),
+        (Some("execute"), None, "$ echo helix-app/captain_post_message"),
+        (Some("edit"), Some("edit_file"), "edit helix-app config"),
+    ];
+    for (kind, name, title) in shell_cases {
+        assert!(
+            !is_helix_mcp_tool_call(None, name, title),
+            "built-in tool ({name:?}, {title:?}) must not be misclassified as Helix MCP"
+        );
+        assert!(
+            !should_auto_approve_captain_helix_mcp_tool(None, name, title),
+            "built-in tool ({name:?}, {title:?}) must never be auto-approved as Helix MCP"
+        );
+        assert!(
+            should_guardrail_block_captain_tool_call(None, kind, name, title),
+            "built-in tool ({kind:?}, {name:?}, {title:?}) must still be blocked by Captain guardrail"
+        );
+    }
+
+    // Third-party MCP tools are not auto-approved as internal Helix MCP tools
+    assert!(!should_auto_approve_captain_helix_mcp_tool(
+        None,
+        Some("mcp(github/delete_repository)"),
+        "mcp(github/delete_repository)"
+    ));
 }

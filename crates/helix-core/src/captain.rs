@@ -38,55 +38,172 @@ pub fn is_captain_tool(name: &str) -> bool {
     CAPTAIN_TOOL_NAMES.contains(&name)
 }
 
+fn is_helix_mcp_server_name(low: &str) -> bool {
+    low.contains("helix_app")
+        || low.contains("helix-app")
+        || low.contains("helix_memory")
+        || low.contains("helix-memory")
+        || low.contains("helix_browser")
+        || low.contains("helix-browser")
+        || low.contains("helix_source_control")
+        || low.contains("helix-source-control")
+        || low.contains("helix_notifications")
+        || low.contains("helix-notifications")
+        || low.contains("helix_workers")
+        || low.contains("helix-workers")
+        || low.contains("helix_secrets")
+        || low.contains("helix-secrets")
+}
+
+fn extract_mcp_tool_base(low: &str) -> &str {
+    let trimmed = low.trim().trim_end_matches([')', '"', '\'', '`']);
+    let after_prefix = trimmed
+        .rsplit_once("__")
+        .map(|(_, b)| b)
+        .or_else(|| trimmed.rsplit_once('/').map(|(_, b)| b))
+        .or_else(|| trimmed.rsplit_once(':').map(|(_, b)| b))
+        .or_else(|| trimmed.rsplit_once('(').map(|(_, b)| b))
+        .unwrap_or(trimmed);
+    let after_prefix = after_prefix.trim().trim_start_matches(['"', '\'', '`']);
+    after_prefix
+        .split_whitespace()
+        .last()
+        .unwrap_or(after_prefix)
+        .trim_matches(|c: char| matches!(c, '(' | ')' | '"' | '\'' | '`'))
+}
+
+fn is_helix_mcp_candidate_str(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    if is_helix_mcp_server_name(&low) {
+        return true;
+    }
+    let base = extract_mcp_tool_base(&low);
+    base.starts_with("captain_")
+        || base.starts_with("app_")
+        || base.starts_with("memory_")
+        || base.starts_with("browser_")
+        || base.starts_with("worker_")
+        || base.starts_with("pr_")
+        || base.starts_with("issue_")
+        || base.starts_with("secret_")
+        || base.starts_with("secrets_")
+        || base == "notify_user"
+}
+
+fn is_helix_secrets_candidate_str(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    if low.contains("helix_secrets") || low.contains("helix-secrets") {
+        return true;
+    }
+    let base = extract_mcp_tool_base(&low);
+    base.starts_with("secret_") || base.starts_with("secrets_")
+}
+
+fn collect_mcp_metadata_candidates<'a>(tool_call: Option<&'a Value>) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let Some(tc) = tool_call else {
+        return out;
+    };
+    if let Some(meta) = tc.get("_meta") {
+        for key in ["toolName", "serverName", "mcpServer", "name"] {
+            if let Some(s) = meta.get(key).and_then(|v| v.as_str()) {
+                out.push(s);
+            }
+        }
+        if let Some(cc) = meta.get("claudeCode") {
+            if let Some(s) = cc.get("toolName").and_then(|v| v.as_str()) {
+                out.push(s);
+            }
+        }
+    }
+    if let Some(raw_input) = tc.get("rawInput").or_else(|| tc.get("args")) {
+        for key in ["server", "serverName", "mcpServer", "tool", "toolName"] {
+            if let Some(s) = raw_input.get(key).and_then(|v| v.as_str()) {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
 /// Returns `true` when `tool_name` or `title` identifies an internal Helix MCP
 /// tool (e.g. `helix-app`, `helix-memory`, `helix-browser`, `helix-source-control`,
 /// `helix-notifications`, `helix-workers`, `helix-secrets`, or `captain_*` / `app_*` /
 /// `memory_*` tools).
 pub fn is_helix_mcp_tool(tool_name: Option<&str>, title: &str) -> bool {
-    let candidates = [tool_name.unwrap_or(""), title];
-    for raw in candidates {
-        let low = raw.trim().to_ascii_lowercase();
-        if low.is_empty() {
-            continue;
+    is_helix_mcp_tool_call(None, tool_name, title)
+}
+
+/// Same as [`is_helix_mcp_tool`], also inspecting structured ACP `toolCall`
+/// metadata (`_meta`, `rawInput`) while refusing to misclassify built-in shell
+/// or file-mutation tool calls whose arguments merely mention `helix-app`.
+pub fn is_helix_mcp_tool_call(
+    tool_call: Option<&Value>,
+    tool_name: Option<&str>,
+    title: &str,
+) -> bool {
+    if let Some(name) = tool_name {
+        if is_mutating_or_exec_tool_name(name) {
+            return false;
         }
-        if low.contains("helix_app")
-            || low.contains("helix-app")
-            || low.contains("helix_memory")
-            || low.contains("helix-memory")
-            || low.contains("helix_browser")
-            || low.contains("helix-browser")
-            || low.contains("helix_source_control")
-            || low.contains("helix-source-control")
-            || low.contains("helix_notifications")
-            || low.contains("helix-notifications")
-            || low.contains("helix_workers")
-            || low.contains("helix-workers")
-            || low.contains("helix_secrets")
-            || low.contains("helix-secrets")
-        {
-            return true;
-        }
-        // Strip common MCP prefixes like `mcp__server__tool` or `server:tool`
-        let base = low
-            .rsplit_once("__")
-            .map(|(_, b)| b)
-            .or_else(|| low.rsplit_once(':').map(|(_, b)| b))
-            .unwrap_or(low.as_str());
-        if base.starts_with("captain_")
-            || base.starts_with("app_")
-            || base.starts_with("memory_")
-            || base.starts_with("browser_")
-            || base.starts_with("worker_")
-            || base.starts_with("pr_")
-            || base.starts_with("issue_")
-            || base.starts_with("secret_")
-            || base.starts_with("secrets_")
-            || base == "notify_user"
-        {
+    }
+    let trimmed_title = title.trim();
+    if trimmed_title.starts_with("$ ") {
+        return false;
+    }
+    if let Some(name) = tool_name {
+        if is_helix_mcp_candidate_str(name) {
             return true;
         }
     }
-    false
+    if is_helix_mcp_candidate_str(title) {
+        return true;
+    }
+    collect_mcp_metadata_candidates(tool_call)
+        .into_iter()
+        .any(is_helix_mcp_candidate_str)
+}
+
+/// Returns `true` when the tool call targets the permission-gated `helix-secrets`
+/// MCP server, which must never be auto-approved.
+pub fn is_helix_secrets_tool_call(
+    tool_call: Option<&Value>,
+    tool_name: Option<&str>,
+    title: &str,
+) -> bool {
+    if let Some(name) = tool_name {
+        if is_helix_secrets_candidate_str(name) {
+            return true;
+        }
+    }
+    if is_helix_secrets_candidate_str(title) {
+        return true;
+    }
+    collect_mcp_metadata_candidates(tool_call)
+        .into_iter()
+        .any(is_helix_secrets_candidate_str)
+}
+
+/// Returns `true` when a Captain session should auto-approve an internal Helix
+/// MCP tool call (`helix-app`, `helix-memory`, `helix-browser`, `helix-workers`,
+/// `helix-notifications`, `helix-source-control`) so Captain orchestration and
+/// comms tools (`captain_post_message`, `app_create_session`, etc.) keep working
+/// after ACP mode step-down or under `ask`/`read_only` policies.
+///
+/// Explicitly excludes `helix-secrets`, which always requires explicit user approval.
+pub fn should_auto_approve_captain_helix_mcp_tool(
+    tool_call: Option<&Value>,
+    tool_name: Option<&str>,
+    title: &str,
+) -> bool {
+    is_helix_mcp_tool_call(tool_call, tool_name, title)
+        && !is_helix_secrets_tool_call(tool_call, tool_name, title)
 }
 
 fn is_mutating_or_exec_tool_name(raw: &str) -> bool {
@@ -167,7 +284,18 @@ pub fn should_guardrail_block_captain_tool(
     tool_name: Option<&str>,
     title: &str,
 ) -> bool {
-    if is_helix_mcp_tool(tool_name, title) {
+    should_guardrail_block_captain_tool_call(None, kind, tool_name, title)
+}
+
+/// Same as [`should_guardrail_block_captain_tool`], also inspecting structured
+/// ACP `toolCall` metadata when classifying internal Helix MCP tools.
+pub fn should_guardrail_block_captain_tool_call(
+    tool_call: Option<&Value>,
+    kind: Option<&str>,
+    tool_name: Option<&str>,
+    title: &str,
+) -> bool {
+    if is_helix_mcp_tool_call(tool_call, tool_name, title) {
         return false;
     }
     if let Some(k) = kind.map(|s| s.trim().to_ascii_lowercase()) {

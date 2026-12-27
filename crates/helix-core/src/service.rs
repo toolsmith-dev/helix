@@ -9374,7 +9374,8 @@ async fn send_prompt_inner(
                 let tool_key = tool_name.clone().unwrap_or_else(|| title.clone());
 
                 if is_captain_perm
-                    && crate::captain::should_guardrail_block_captain_tool(
+                    && crate::captain::should_guardrail_block_captain_tool_call(
+                        parsed.tool_call.as_ref(),
                         kind.as_deref(),
                         tool_name.as_deref(),
                         &title,
@@ -9436,33 +9437,44 @@ async fn send_prompt_inner(
 
                 let mut auto_reason: Option<&'static str> = None;
                 let mut deny_reason: Option<&'static str> = None;
-                if let Some(ref pid) = project_id_perm {
-                    if let Ok(Some((policy,))) = query_as::<_, (String,)>(
-                        "SELECT permission_policy FROM projects WHERE id = ?",
+                if is_captain_perm
+                    && crate::captain::should_auto_approve_captain_helix_mcp_tool(
+                        parsed.tool_call.as_ref(),
+                        tool_name.as_deref(),
+                        &title,
                     )
-                    .bind(pid)
-                    .fetch_optional(&db_pool)
-                    .await
-                    {
-                        match policy.as_str() {
-                            "allow_all" => {
-                                auto_reason = Some("project policy (allow_all)");
-                            }
-                            "deny_all" => {
-                                deny_reason = Some("project policy (deny_all)");
-                            }
-                            "read_only" => {
-                                if is_read_only_tool(kind.as_deref(), &tool_key) {
-                                    auto_reason = Some("project policy (read_only)");
-                                } else {
-                                    deny_reason = Some("project policy (read_only)");
+                {
+                    auto_reason = Some("Captain internal Helix MCP tool");
+                }
+                if auto_reason.is_none() {
+                    if let Some(ref pid) = project_id_perm {
+                        if let Ok(Some((policy,))) = query_as::<_, (String,)>(
+                            "SELECT permission_policy FROM projects WHERE id = ?",
+                        )
+                        .bind(pid)
+                        .fetch_optional(&db_pool)
+                        .await
+                        {
+                            match policy.as_str() {
+                                "allow_all" => {
+                                    auto_reason = Some("project policy (allow_all)");
                                 }
+                                "deny_all" => {
+                                    deny_reason = Some("project policy (deny_all)");
+                                }
+                                "read_only" => {
+                                    if is_read_only_tool(kind.as_deref(), &tool_key) {
+                                        auto_reason = Some("project policy (read_only)");
+                                    } else {
+                                        deny_reason = Some("project policy (read_only)");
+                                    }
+                                }
+                                _ => {}
                             }
-                            _ => {}
                         }
+                    } else if get_quick_chat_permission_policy(&db_pool).await == "allow_all" {
+                        auto_reason = Some("quick chat policy (allow_all)");
                     }
-                } else if get_quick_chat_permission_policy(&db_pool).await == "allow_all" {
-                    auto_reason = Some("quick chat policy (allow_all)");
                 }
                 if auto_reason.is_none() && deny_reason.is_none() {
                     if let Some(conn_policy) =
