@@ -3039,6 +3039,12 @@ async fn dispatch_command_core(
                 .map(|v| serde_json::from_value(v.clone()))
                 .transpose()
                 .map_err(|e| e.to_string())?;
+            let execution_preference: Option<helix_core::captain::PromptExecutionPreference> = args
+                .get("executionPreference")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|e| e.to_string())?;
             let session_id = str_arg(args, "sessionId")?;
             let content = str_arg(args, "content")?;
             let db_owned = db.clone();
@@ -3051,8 +3057,16 @@ async fn dispatch_command_core(
                     &session_id,
                 )
                 .await;
-                service::send_prompt(sink, &db_owned, &acp_owned, session_id, content, attachments)
-                    .await
+                service::send_prompt_with_execution_preference(
+                    sink,
+                    &db_owned,
+                    &acp_owned,
+                    session_id,
+                    content,
+                    attachments,
+                    execution_preference,
+                )
+                .await
             });
             handle
                 .await

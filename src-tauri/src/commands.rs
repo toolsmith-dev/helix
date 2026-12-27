@@ -3028,6 +3028,7 @@ pub async fn send_prompt(
     session_id: String,
     content: String,
     attachments: Option<Vec<service::PromptAttachment>>,
+    execution_preference: Option<helix_core::captain::PromptExecutionPreference>,
 ) -> Result<(), String> {
     let sink = Some(sink_for(&app));
     helix_core::teamwork::engine::ensure_teamwork_mcp_attached_for_session(
@@ -3037,13 +3038,14 @@ pub async fn send_prompt(
         &session_id,
     )
     .await;
-    service::send_prompt(
+    service::send_prompt_with_execution_preference(
         sink,
         &db,
         &acp_manager,
         session_id,
         content,
         attachments,
+        execution_preference,
     )
     .await
 }

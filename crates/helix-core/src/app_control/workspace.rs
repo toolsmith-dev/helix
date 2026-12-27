@@ -4196,9 +4196,9 @@ pub async fn handle_start_teamwork(
     let model_arg = opt_str(args, "model");
     let worker_node_ref = opt_str(args, "workerNodeId").or_else(|| opt_str(args, "workerNodeName"));
     let parent_session_id_arg = opt_str(args, "parentSessionId");
-    let auto_team = opt_bool_val(args, "autoTeam").unwrap_or(true);
-    let auto_run_plan = opt_bool_val(args, "autoRunPlan").unwrap_or(true);
     let preset_id = opt_str(args, "presetId").map(String::from);
+    let auto_team = opt_bool_val(args, "autoTeam").unwrap_or(preset_id.is_none());
+    let auto_run_plan = opt_bool_val(args, "autoRunPlan").unwrap_or(true);
     let max_parallel_workers = args.get("maxParallelWorkers").and_then(|v| v.as_i64());
     let max_retries = args.get("maxRetries").and_then(|v| v.as_i64());
     let auto_approve_workers = opt_bool_val(args, "autoApproveWorkers").or(Some(true));

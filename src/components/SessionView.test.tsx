@@ -10755,5 +10755,205 @@ describe("SessionView", () => {
       });
       expect(screen.queryByText("Stale Worker")).not.toBeInTheDocument();
     });
+
+    it("renders Teamwork toggle + Team Preset picker in Captain composer (even in Simple Mode), passes executionPreference cleanly, and auto-resets after send", async () => {
+      const user = userEvent.setup();
+      const savedPreset = {
+        id: "preset-fullstack",
+        name: "Full-Stack Squad",
+        description: "Frontend + Backend + QA",
+        roles_json: JSON.stringify([
+          { role: "planner", label: "Planner", enabled: true },
+          { role: "implementer", label: "Implementer", enabled: true },
+          { role: "tester", label: "Tester", enabled: true },
+        ]),
+        max_parallel_workers: 3,
+        max_retries: 4,
+        auto_run_plan: true,
+        auto_approve_workers: true,
+        is_default: false,
+        created_at: "2026-12-27T00:00:00Z",
+        updated_at: "2026-12-27T00:00:00Z",
+      };
+
+      vi.mocked(api.listTeamPresets).mockResolvedValue([savedPreset]);
+      vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+      vi.mocked(api.startTeamworkRun).mockClear();
+
+      const captainSession: Session = {
+        ...baseSession,
+        id: "captain-tw-1",
+        project_id: null,
+        title: "Workspace Captain",
+        session_kind: "captain",
+      };
+
+      render(
+        <SessionView
+          session={captainSession}
+          onBack={vi.fn()}
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+        />,
+      );
+
+      await screen.findByTestId("session-captain-badge");
+
+      // Teamwork toggle is rendered in Captain composer even in Simple Mode, defaulting to Off
+      const toggle = screen.getByRole("switch", {
+        name: /enable agent teamwork/i,
+      });
+      expect(toggle).toHaveAttribute("aria-checked", "false");
+
+      // Toggle Teamwork On -> defaults to Auto, does NOT show local Execution Graph tab bar
+      await user.click(toggle);
+      expect(
+        screen.getByRole("switch", { name: /enable agent teamwork/i }),
+      ).toHaveAttribute("aria-checked", "true");
+      expect(
+        screen.queryByRole("tablist", { name: "Session views" }),
+      ).not.toBeInTheDocument();
+
+      const presetTrigger = screen.getByRole("button", {
+        name: /configure team setup/i,
+      });
+      expect(presetTrigger).toHaveTextContent("Auto");
+
+      // Send a message with default Teamwork (Auto, no preset selected)
+      const textarea = screen.getByPlaceholderText(
+        /describe a goal for captain to run with agent teamwork/i,
+      );
+      fireEvent.change(textarea, {
+        target: { value: "Build the billing dashboard" },
+      });
+      await user.click(screen.getByRole("button", { name: /^send$/i }));
+
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledWith(
+          "captain-tw-1",
+          "Build the billing dashboard",
+          undefined,
+          {
+            requestTeamwork: true,
+            teamPresetId: null,
+            teamPresetName: null,
+          },
+        );
+      });
+      // Must NOT launch a local Teamwork run on the Captain session itself
+      expect(api.startTeamworkRun).not.toHaveBeenCalled();
+      // User's persisted visible chat message stays 100% clean
+      expect(api.createMessage).toHaveBeenCalledWith(
+        "captain-tw-1",
+        "user",
+        "Build the billing dashboard",
+      );
+      // Auto-resets back to Off after send
+      await waitFor(() => {
+        expect(
+          screen.getByRole("switch", { name: /enable agent teamwork/i }),
+        ).toHaveAttribute("aria-checked", "false");
+      });
+
+      // Now toggle On again, pick a specific saved Team Preset, and verify menu hides local-only setup items
+      await user.click(
+        screen.getByRole("switch", { name: /enable agent teamwork/i }),
+      );
+      await user.click(
+        screen.getByRole("button", { name: /configure team setup/i }),
+      );
+      const menu = screen.getByRole("menu", { name: "Team preset menu" });
+      expect(
+        within(menu).queryByRole("menuitem", {
+          name: /edit team & guardrails/i,
+        }),
+      ).not.toBeInTheDocument();
+      expect(
+        within(menu).queryByRole("menuitem", { name: /create new team/i }),
+      ).not.toBeInTheDocument();
+
+      await user.click(
+        within(menu).getByRole("menuitem", { name: /Full-Stack Squad/i }),
+      );
+      expect(
+        screen.getByRole("button", { name: /configure team setup/i }),
+      ).toHaveTextContent("Full-Stack Squad");
+
+      fireEvent.change(textarea, {
+        target: { value: "Refactor auth middleware" },
+      });
+      await user.click(screen.getByRole("button", { name: /^send$/i }));
+
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledWith(
+          "captain-tw-1",
+          "Refactor auth middleware",
+          undefined,
+          {
+            requestTeamwork: true,
+            teamPresetId: "preset-fullstack",
+            teamPresetName: "Full-Stack Squad",
+          },
+        );
+      });
+      expect(api.startTeamworkRun).not.toHaveBeenCalled();
+      await waitFor(() => {
+        expect(
+          screen.getByRole("switch", { name: /enable agent teamwork/i }),
+        ).toHaveAttribute("aria-checked", "false");
+      });
+
+      // Next quick message sends normally without executionPreference
+      fireEvent.change(textarea, { target: { value: "Status check?" } });
+      await user.click(screen.getByRole("button", { name: /^send$/i }));
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledWith(
+          "captain-tw-1",
+          "Status check?",
+          undefined,
+        );
+      });
+    });
+
+    it("keeps normal non-Captain Teamwork launch behavior unchanged when Teamwork toggle is enabled", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.startTeamworkRun).mockClear();
+      vi.mocked(api.sendPrompt).mockClear();
+      vi.mocked(api.startTeamworkRun).mockResolvedValueOnce({
+        id: "tw-normal-1",
+        session_id: baseSession.id,
+        preset_id: null,
+        goal_prompt: "Implement dark mode",
+        status: "planning",
+        config_json: "{}",
+        error: null,
+        created_at: "2026-12-27T00:00:00Z",
+        updated_at: "2026-12-27T00:00:00Z",
+      });
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const toggle = await screen.findByRole("switch", {
+        name: /enable agent teamwork/i,
+      });
+      await user.click(toggle);
+
+      // Normal session still shows local Execution Graph tab strip and Launch Team button
+      expect(
+        screen.getByRole("tablist", { name: "Session views" }),
+      ).toBeInTheDocument();
+
+      const textarea = screen.getByPlaceholderText(
+        /describe a complex task for the team/i,
+      );
+      fireEvent.change(textarea, {
+        target: { value: "Implement dark mode" },
+      });
+      await user.click(screen.getByRole("button", { name: /launch team/i }));
+
+      await waitFor(() => {
+        expect(api.startTeamworkRun).toHaveBeenCalledTimes(1);
+      });
+      expect(api.sendPrompt).not.toHaveBeenCalled();
+    });
   });
 });

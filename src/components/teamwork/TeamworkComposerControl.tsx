@@ -76,6 +76,7 @@ interface TeamworkComposerControlProps {
   onCreateNewTeam?: () => void;
   hasExistingRun?: boolean;
   disabled?: boolean;
+  tooltipText?: string;
 }
 
 function countPresetRoles(preset: TeamPreset): number {
@@ -106,6 +107,7 @@ export default function TeamworkComposerControl({
   onEditTeam,
   onCreateNewTeam,
   disabled = false,
+  tooltipText = "Coordinate work and progress across agents with a shared task board for better results on complex tasks, with correspondingly higher token costs.",
 }: TeamworkComposerControlProps) {
   const [showTooltip, setShowTooltip] = useState(false);
   const [internalMenuOpen, setInternalMenuOpen] = useState(false);
@@ -304,41 +306,49 @@ export default function TeamworkComposerControl({
             </div>
           )}
 
-          <div className="h-px bg-border/60 my-1" />
+          {(onEditTeam || onCreateNewTeam || onToggleSetup) && (
+            <>
+              <div className="h-px bg-border/60 my-1" />
 
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setMenuOpen(false);
-              if (onEditTeam) {
-                onEditTeam();
-              } else {
-                onToggleSetup?.();
-              }
-            }}
-            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-accent transition-colors text-foreground"
-          >
-            <Settings2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-            <span>Edit team &amp; guardrails…</span>
-          </button>
+              {(onEditTeam || onToggleSetup) && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    if (onEditTeam) {
+                      onEditTeam();
+                    } else {
+                      onToggleSetup?.();
+                    }
+                  }}
+                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-accent transition-colors text-foreground"
+                >
+                  <Settings2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                  <span>Edit team &amp; guardrails…</span>
+                </button>
+              )}
 
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setMenuOpen(false);
-              if (onCreateNewTeam) {
-                onCreateNewTeam();
-              } else {
-                onToggleSetup?.();
-              }
-            }}
-            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-accent transition-colors text-primary font-medium"
-          >
-            <Plus className="h-3.5 w-3.5 shrink-0" />
-            <span>Create new team…</span>
-          </button>
+              {(onCreateNewTeam || onToggleSetup) && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    if (onCreateNewTeam) {
+                      onCreateNewTeam();
+                    } else {
+                      onToggleSetup?.();
+                    }
+                  }}
+                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-accent transition-colors text-primary font-medium"
+                >
+                  <Plus className="h-3.5 w-3.5 shrink-0" />
+                  <span>Create new team…</span>
+                </button>
+              )}
+            </>
+          )}
         </div>
       )}
 
@@ -347,9 +357,7 @@ export default function TeamworkComposerControl({
           role="tooltip"
           className="absolute bottom-full right-0 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 mb-2 w-64 max-w-[min(16rem,calc(100vw-2rem))] rounded-lg bg-popover text-popover-foreground px-3 py-2 text-[11px] leading-relaxed shadow-xl border border-border z-50 pointer-events-none"
         >
-          Coordinate work and progress across agents with a shared task board
-          for better results on complex tasks, with correspondingly higher token
-          costs.
+          {tooltipText}
         </div>
       )}
     </div>

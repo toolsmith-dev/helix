@@ -484,6 +484,7 @@ import {
   retryTeamworkTask,
   sendPendingMessageNow as apiSendPendingMessageNow,
   sendPrompt,
+  type PromptExecutionPreference,
   sessionSupportsImages,
   setPendingQueuePaused as apiSetPendingQueuePaused,
   setSessionConfigOption,
@@ -5397,21 +5398,57 @@ export default function SessionView({
           activeTeamworkRun.status === "synthesizing"),
     );
 
+    const activeCaptainTeamworkPreset =
+      isCaptainSession && teamworkEnabled && teamworkConfig.presetId
+        ? (teamPresets.find((p) => p.id === teamworkConfig.presetId) ?? null)
+        : null;
+    let captainExecutionPreference: PromptExecutionPreference | undefined =
+      isCaptainSession && teamworkEnabled && !fromQueue
+        ? {
+            requestTeamwork: true,
+            teamPresetId:
+              activeCaptainTeamworkPreset?.id ??
+              teamworkConfig.presetId ??
+              null,
+            teamPresetName: activeCaptainTeamworkPreset?.name ?? null,
+          }
+        : undefined;
+
+    const resetCaptainTeamworkToggle = () => {
+      if (!isCaptainSession) return;
+      setTeamworkEnabled(false);
+      setTeamworkConfig((prev) => ({
+        ...prev,
+        presetId: null,
+        autoRoles: true,
+      }));
+    };
+
     if (
       (isLoadingRef.current || isLocalSendInFlightRef.current) &&
       !fromQueue &&
       !isTeamworkPlanningOrSynthesizing
     ) {
       const queueSessionId = session.id;
+      const queuedPromptText = captainExecutionPreference?.requestTeamwork
+        ? `${
+            captainExecutionPreference.teamPresetId
+              ? `<execution_preference>\nThe user explicitly enabled **Agent Teamwork** in the Captain composer for this turn.\n- Honor this preference by delegating execution via \`app_start_teamwork(...)\` rather than a single \`app_create_session\` (unless a brief clarifying question is strictly required first).\n- Use the selected Team Preset${captainExecutionPreference.teamPresetName ? `: **"${captainExecutionPreference.teamPresetName}"**` : ""} (\`presetId\`: \`${captainExecutionPreference.teamPresetId}\`). Pass \`presetId: "${captainExecutionPreference.teamPresetId}"\` and \`autoTeam: false\` to \`app_start_teamwork\`.\n</execution_preference>\n\n`
+              : `<execution_preference>\nThe user explicitly enabled **Agent Teamwork** in the Captain composer for this turn.\n- Honor this preference by delegating execution via \`app_start_teamwork(...)\` with \`autoTeam: true\` rather than a single \`app_create_session\` (unless a brief clarifying question is strictly required first).\n</execution_preference>\n\n`
+          }${promptTextForAgent}`
+        : promptTextForAgent;
       const queueInput: PendingMessageInput = {
         text,
         persistedUserContent,
-        promptText: promptTextForAgent,
+        promptText: queuedPromptText,
         attachments: pendingAttachments,
         quotedSnippets: pendingQuotes,
         browserComments: pendingBrowserComments,
         diffComments: pendingDiffComments,
       };
+      if (captainExecutionPreference?.requestTeamwork) {
+        resetCaptainTeamworkToggle();
+      }
       if (!usingOverride) {
         setInput("");
         setAttachments([]);
@@ -5543,21 +5580,42 @@ export default function SessionView({
     const teamMatch = text.match(/^\/(helix:team|team)(?:\s+([\s\S]+))?$/i);
     if (teamMatch) {
       const goalArg = (teamMatch[2] ?? "").trim();
-      setTeamworkEnabled(true);
-      if (!goalArg) {
-        setShowTeamworkSetup(true);
+      if (isCaptainSession) {
+        if (!goalArg) {
+          setTeamworkEnabled(true);
+          setTeamworkConfig((prev) => ({
+            ...prev,
+            presetId: null,
+            autoRoles: true,
+          }));
+          return;
+        }
+        captainExecutionPreference = {
+          requestTeamwork: true,
+          teamPresetId:
+            activeCaptainTeamworkPreset?.id ??
+            teamworkConfig.presetId ??
+            null,
+          teamPresetName: activeCaptainTeamworkPreset?.name ?? null,
+        };
+        promptTextForAgent = goalArg;
+      } else {
+        setTeamworkEnabled(true);
+        if (!goalArg) {
+          setShowTeamworkSetup(true);
+          return;
+        }
+        if (activeTeamworkRun) {
+          setPendingTeamworkGoal(goalArg);
+          return;
+        }
+        try {
+          await launchTeamworkRun(goalArg);
+        } catch (e) {
+          setError(String(e));
+        }
         return;
       }
-      if (activeTeamworkRun) {
-        setPendingTeamworkGoal(goalArg);
-        return;
-      }
-      try {
-        await launchTeamworkRun(goalArg);
-      } catch (e) {
-        setError(String(e));
-      }
-      return;
     }
 
     const browseMatch = text.match(/^\/(helix:browse|browse)(?:\s+(.+))?$/i);
@@ -5617,6 +5675,7 @@ export default function SessionView({
     }
 
     if (
+      !isCaptainSession &&
       teamworkEnabled &&
       (!activeTeamworkRun ||
         (activeTeamworkRun.status !== "running" &&
@@ -5633,6 +5692,10 @@ export default function SessionView({
         setError(String(e));
       }
       return;
+    }
+
+    if (captainExecutionPreference?.requestTeamwork) {
+      resetCaptainTeamworkToggle();
     }
 
     const turnSessionId = session.id;
@@ -5711,11 +5774,20 @@ export default function SessionView({
       };
       try {
         setPendingContextMode(null);
-        await sendPrompt(
-          turnSessionId,
-          promptTextForAgent,
-          pendingAttachments.length > 0 ? pendingAttachments : undefined,
-        );
+        if (captainExecutionPreference?.requestTeamwork) {
+          await sendPrompt(
+            turnSessionId,
+            promptTextForAgent,
+            pendingAttachments.length > 0 ? pendingAttachments : undefined,
+            captainExecutionPreference,
+          );
+        } else {
+          await sendPrompt(
+            turnSessionId,
+            promptTextForAgent,
+            pendingAttachments.length > 0 ? pendingAttachments : undefined,
+          );
+        }
         // Streaming updates append live; once stopped we persist happened on the backend.
         const refreshed = await loadMessages();
         if (turnStartedAtRef.current !== null) {
@@ -8289,7 +8361,7 @@ export default function SessionView({
           )}
           {(showFullControls ||
             !isCaptainSession ||
-            Boolean(activeTeamworkRun || teamworkEnabled)) && (() => {
+            Boolean(activeTeamworkRun || (!isCaptainSession && teamworkEnabled))) && (() => {
             const isWorktreeSession = Boolean(
               session.worktree_path || session.worktree_branch,
             );
@@ -8914,7 +8986,7 @@ export default function SessionView({
             <button
               type="button"
               aria-label="Close team setup"
-              aria-hidden={!(teamworkEnabled && showTeamworkSetup) || undefined}
+              aria-hidden={!(!isCaptainSession && teamworkEnabled && showTeamworkSetup) || undefined}
               tabIndex={-1}
               onClick={() => setShowTeamworkSetup(false)}
               className={cn(
@@ -8925,7 +8997,7 @@ export default function SessionView({
               )}
             />
             <TeamworkSetupPanel
-              isOpen={teamworkEnabled && showTeamworkSetup}
+              isOpen={!isCaptainSession && teamworkEnabled && showTeamworkSetup}
               isVisible={teamworkSetupPresence.isVisible}
             config={teamworkConfig}
             onChangeConfig={(next) =>
@@ -9056,7 +9128,7 @@ export default function SessionView({
               )}
             </div>
           )}
-          {(teamworkEnabled || activeTeamworkRun) && (
+          {((!isCaptainSession && teamworkEnabled) || activeTeamworkRun) && (
             <div className="shrink-0 h-10 flex items-center justify-between gap-2 px-3.5 border-b border-border bg-card/30">
               <div
                 role="tablist"
@@ -9115,7 +9187,7 @@ export default function SessionView({
           )}
 
           {teamworkCanvasTab === "dag" &&
-            (teamworkEnabled || activeTeamworkRun) ? (
+            ((!isCaptainSession && teamworkEnabled) || activeTeamworkRun) ? (
             activeTeamworkRun && teamworkTasks.length > 0 ? (
               <TeamworkDagGraph
                 run={activeTeamworkRun}
@@ -9234,7 +9306,7 @@ export default function SessionView({
             >
               <p className="text-xs">No output recorded yet.</p>
             </div>
-          ) : teamworkEnabled ? (
+          ) : !isCaptainSession && teamworkEnabled ? (
             <div
               className={cn(
                 "flex flex-col items-center justify-center text-center px-6 space-y-4",
@@ -12158,6 +12230,8 @@ export default function SessionView({
                         : "Working… type /btw <question> for a side chat"
                       : isLoading
                         ? "Working… type a message to queue it"
+                      : isCaptainSession && teamworkEnabled
+                        ? "Describe a goal for Captain to run with Agent Teamwork..."
                       : teamworkEnabled
                         ? activeTeamworkRun
                           ? "Follow up with team (or toggle teamwork off for quick chat)..."
@@ -12412,12 +12486,12 @@ export default function SessionView({
               );
             })()}
 
-            {showFullControls && (
+            {(showFullControls || isCaptainSession) && (
             <TeamworkComposerControl
               enabled={teamworkEnabled}
               onToggleEnabled={(next) => {
                 setTeamworkEnabled(next);
-                if (next && !activeTeamworkRun) {
+                if (next && (isCaptainSession || !activeTeamworkRun)) {
                   setTeamworkConfig((prev) => ({
                     ...prev,
                     presetId: null,
@@ -12426,14 +12500,20 @@ export default function SessionView({
                 }
                 if (!next) {
                   setShowTeamworkSetup(false);
-                  setTeamworkCanvasTab("chat");
+                  if (!isCaptainSession) {
+                    setTeamworkCanvasTab("chat");
+                  }
                 }
               }}
               config={teamworkConfig}
               presets={teamPresets}
-              setupOpen={showTeamworkSetup}
-              hasExistingRun={Boolean(activeTeamworkRun)}
-              onToggleSetup={() => setShowTeamworkSetup((v) => !v)}
+              setupOpen={!isCaptainSession && showTeamworkSetup}
+              hasExistingRun={!isCaptainSession && Boolean(activeTeamworkRun)}
+              onToggleSetup={
+                isCaptainSession
+                  ? undefined
+                  : () => setShowTeamworkSetup((v) => !v)
+              }
               menuOpen={openMenu === "teamwork"}
               onMenuOpenChange={(open) =>
                 setOpenMenu(open ? "teamwork" : null)
@@ -12466,20 +12546,31 @@ export default function SessionView({
                   autoRoles: false,
                 });
               }}
-              onEditTeam={() => setShowTeamworkSetup(true)}
-              onCreateNewTeam={() => {
-                setTeamworkConfig({
-                  presetId: null,
-                  roles: buildDefaultTeamRoles(selectedAgentId),
-                  maxParallelWorkers: 3,
-                  maxRetries: 10,
-                  autoRunPlan: false,
-                  autoApproveWorkers: true,
-                  autoMergeWorktrees: true,
-                  autoRoles: false,
-                });
-                setShowTeamworkSetup(true);
-              }}
+              onEditTeam={
+                isCaptainSession ? undefined : () => setShowTeamworkSetup(true)
+              }
+              onCreateNewTeam={
+                isCaptainSession
+                  ? undefined
+                  : () => {
+                      setTeamworkConfig({
+                        presetId: null,
+                        roles: buildDefaultTeamRoles(selectedAgentId),
+                        maxParallelWorkers: 3,
+                        maxRetries: 10,
+                        autoRunPlan: false,
+                        autoApproveWorkers: true,
+                        autoMergeWorktrees: true,
+                        autoRoles: false,
+                      });
+                      setShowTeamworkSetup(true);
+                    }
+              }
+              tooltipText={
+                isCaptainSession
+                  ? "Ask Captain to orchestrate this message using Agent Teamwork (optional Team Preset)."
+                  : undefined
+              }
             />
             )}
             </div>
@@ -12505,7 +12596,7 @@ export default function SessionView({
                 <ChevronDown className="h-4 w-4" />
               </button>
             )}
-            {teamworkEnabled && (
+            {!isCaptainSession && teamworkEnabled && (
               <span
                 title="Used when a role is set to Inherit session model"
                 className="text-[11px] text-muted-foreground shrink-0 max-sm:hidden"
@@ -12535,7 +12626,7 @@ export default function SessionView({
                 activeWorkerNode ? isLoadingRemoteAgents : false
               }
               disabled={isLoading || isSwitchingContext}
-              dimmed={teamworkEnabled}
+              dimmed={!isCaptainSession && teamworkEnabled}
               align="right"
               open={
                 openMenu === "model-picker" ||
@@ -12704,7 +12795,7 @@ export default function SessionView({
                       activeTeamworkRun.status === "synthesizing"),
                 );
                 const isLaunchTeam = Boolean(
-                  teamworkEnabled && !activeTeamworkRun,
+                  !isCaptainSession && teamworkEnabled && !activeTeamworkRun,
                 );
                 const sendLabel = isSteering
                   ? "Steer"
