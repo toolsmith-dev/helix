@@ -61,6 +61,7 @@ async fn worker_subagent_activity_endpoint_enforces_auth_and_returns_snapshot() 
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await
@@ -164,6 +165,7 @@ async fn read_subagent_activity_with_remote_proxies_to_delegated_worker_node() {
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await

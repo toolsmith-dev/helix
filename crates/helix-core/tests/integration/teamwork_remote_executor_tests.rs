@@ -412,6 +412,7 @@ async fn remote_executor_fails_cleanly_when_mapping_or_coordinator_url_missing_a
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await
@@ -672,6 +673,7 @@ async fn remote_executor_drop_guard_cleans_up_on_abort_and_cancel_trims_trailing
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await

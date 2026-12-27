@@ -1,3 +1,7 @@
+use std::collections::HashMap;
+use std::sync::Mutex as StdMutex;
+use std::time::{Duration, Instant};
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -6,8 +10,11 @@ use uuid::Uuid;
 
 use crate::acp::protocol::SessionConfigOption;
 use crate::db::Db;
+use crate::host_resources::{self, DiskSpaceInfo, HostResourceMetrics};
 use crate::models::AgentConnection;
 use crate::secrets::SecretStore;
+use crate::service::AcpSessionManager;
+use crate::ui_preferences::UiSettings;
 
 pub const WORKER_KIND_REMOTE_HELIX: &str = "remote_helix";
 pub const WORKER_KIND_CONTAINER_PROFILE: &str = "container_profile";
@@ -45,9 +52,34 @@ struct WorkerNodeRow {
     config_json: String,
     propagate_skills: bool,
     enabled: bool,
+    max_concurrent_workstreams: Option<i64>,
+    resource_guard_max_ram_percent: Option<i64>,
+    resource_guard_max_cpu_percent: Option<i64>,
+    resource_guard_min_free_disk_gb: Option<i64>,
     last_seen_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+}
+
+/// Effective resource guard thresholds for either the local host or a specific remote worker node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceGuardThresholds {
+    pub max_concurrent_workstreams: u32,
+    pub resource_guard_max_ram_percent: u32,
+    pub resource_guard_max_cpu_percent: u32,
+    pub resource_guard_min_free_disk_gb: u32,
+}
+
+impl ResourceGuardThresholds {
+    pub fn from_global(settings: &UiSettings) -> Self {
+        Self {
+            max_concurrent_workstreams: settings.max_concurrent_local_workstreams.max(1),
+            resource_guard_max_ram_percent: settings.resource_guard_max_ram_percent.min(100),
+            resource_guard_max_cpu_percent: settings.resource_guard_max_cpu_percent.min(100),
+            resource_guard_min_free_disk_gb: settings.resource_guard_min_free_disk_gb,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,9 +102,57 @@ pub struct WorkerNode {
     #[serde(default)]
     pub propagate_skills: bool,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_workstreams: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_guard_max_ram_percent: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_guard_max_cpu_percent: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_guard_min_free_disk_gb: Option<u32>,
     pub last_seen_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl WorkerNode {
+    /// Resolve effective resource guard thresholds for this worker node, inheriting any
+    /// `None` override from the global `UiSettings` defaults.
+    pub fn effective_resource_guards(&self, global: &UiSettings) -> ResourceGuardThresholds {
+        ResourceGuardThresholds {
+            max_concurrent_workstreams: self
+                .max_concurrent_workstreams
+                .filter(|v| *v > 0)
+                .unwrap_or_else(|| global.max_concurrent_local_workstreams.max(1)),
+            resource_guard_max_ram_percent: self
+                .resource_guard_max_ram_percent
+                .unwrap_or(global.resource_guard_max_ram_percent)
+                .min(100),
+            resource_guard_max_cpu_percent: self
+                .resource_guard_max_cpu_percent
+                .unwrap_or(global.resource_guard_max_cpu_percent)
+                .min(100),
+            resource_guard_min_free_disk_gb: self
+                .resource_guard_min_free_disk_gb
+                .unwrap_or(global.resource_guard_min_free_disk_gb),
+        }
+    }
+}
+
+fn sanitize_optional_u32_from_row(val: Option<i64>) -> Option<u32> {
+    val.and_then(|v| u32::try_from(v).ok())
+}
+
+fn sanitize_optional_concurrency(val: Option<u32>) -> Option<i64> {
+    val.filter(|v| *v > 0).map(|v| v.clamp(1, 64) as i64)
+}
+
+fn sanitize_optional_percent(val: Option<u32>) -> Option<i64> {
+    val.map(|v| v.min(100) as i64)
+}
+
+fn sanitize_optional_disk_gb(val: Option<u32>) -> Option<i64> {
+    val.map(|v| v.min(10_000) as i64)
 }
 
 impl From<WorkerNodeRow> for WorkerNode {
@@ -105,6 +185,21 @@ impl From<WorkerNodeRow> for WorkerNode {
             config_json: row.config_json,
             propagate_skills: row.propagate_skills,
             enabled: row.enabled,
+            max_concurrent_workstreams: sanitize_optional_u32_from_row(
+                row.max_concurrent_workstreams,
+            )
+            .filter(|v| *v > 0),
+            resource_guard_max_ram_percent: sanitize_optional_u32_from_row(
+                row.resource_guard_max_ram_percent,
+            )
+            .map(|v| v.min(100)),
+            resource_guard_max_cpu_percent: sanitize_optional_u32_from_row(
+                row.resource_guard_max_cpu_percent,
+            )
+            .map(|v| v.min(100)),
+            resource_guard_min_free_disk_gb: sanitize_optional_u32_from_row(
+                row.resource_guard_min_free_disk_gb,
+            ),
             last_seen_at: row.last_seen_at,
             created_at: row.created_at,
             updated_at: row.updated_at,
@@ -140,6 +235,14 @@ pub struct UpsertWorkerNodeInput {
     pub propagate_skills: bool,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    #[serde(default)]
+    pub max_concurrent_workstreams: Option<u32>,
+    #[serde(default)]
+    pub resource_guard_max_ram_percent: Option<u32>,
+    #[serde(default)]
+    pub resource_guard_max_cpu_percent: Option<u32>,
+    #[serde(default)]
+    pub resource_guard_min_free_disk_gb: Option<u32>,
 }
 
 fn default_worker_kind() -> String {
@@ -192,7 +295,234 @@ pub struct RemoteAgentSummary {
     pub is_default: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// Live host + workstream telemetry reported by a `helix-server` worker node.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteWorkerTelemetry {
+    pub cpu_usage_percent: f32,
+    #[serde(default)]
+    pub cpu_cores: usize,
+    pub ram_used_bytes: u64,
+    #[serde(default)]
+    pub ram_available_bytes: u64,
+    pub ram_total_bytes: u64,
+    #[serde(default)]
+    pub ram_used_gb: f64,
+    #[serde(default)]
+    pub ram_total_gb: f64,
+    pub ram_used_percent: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_free_gb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_total_gb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_mount: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_available_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_total_bytes: Option<u64>,
+    #[serde(default)]
+    pub active_sessions: usize,
+    #[serde(default)]
+    pub active_workstreams: usize,
+    #[serde(default)]
+    pub queued_workstreams: usize,
+    pub collected_at: String,
+}
+
+impl RemoteWorkerTelemetry {
+    pub fn from_host_metrics(
+        metrics: HostResourceMetrics,
+        active_sessions: usize,
+        active_workstreams: usize,
+        queued_workstreams: usize,
+    ) -> Self {
+        let (disk_free_gb, disk_total_gb, disk_mount, disk_available_bytes, disk_total_bytes) =
+            match metrics.disk {
+                Some(d) => (
+                    Some(d.available_gb),
+                    Some(d.total_gb),
+                    Some(d.mount_label),
+                    Some(d.available_bytes),
+                    Some(d.total_bytes),
+                ),
+                None => (None, None, None, None, None),
+            };
+        Self {
+            cpu_usage_percent: metrics.cpu_usage_percent,
+            cpu_cores: metrics.cpu_cores,
+            ram_used_bytes: metrics.ram_used_bytes,
+            ram_available_bytes: metrics.ram_available_bytes,
+            ram_total_bytes: metrics.ram_total_bytes,
+            ram_used_gb: metrics.ram_used_gb,
+            ram_total_gb: metrics.ram_total_gb,
+            ram_used_percent: metrics.ram_used_percent,
+            disk_free_gb,
+            disk_total_gb,
+            disk_mount,
+            disk_available_bytes,
+            disk_total_bytes,
+            active_sessions,
+            active_workstreams,
+            queued_workstreams,
+            collected_at: Utc::now().to_rfc3339(),
+        }
+    }
+
+    pub fn disk_info(&self) -> Option<DiskSpaceInfo> {
+        let mount = self
+            .disk_mount
+            .clone()
+            .unwrap_or_else(|| "/".to_string());
+        if let (Some(avail_bytes), Some(total_bytes)) =
+            (self.disk_available_bytes, self.disk_total_bytes)
+        {
+            return Some(DiskSpaceInfo::from_raw(mount, avail_bytes, total_bytes));
+        }
+        let free_gb = self.disk_free_gb?;
+        let total_gb = self.disk_total_gb.unwrap_or(free_gb);
+        const BYTES_PER_GIB_F64: f64 = 1024.0 * 1024.0 * 1024.0;
+        let avail_bytes = (free_gb.max(0.0) * BYTES_PER_GIB_F64).round() as u64;
+        let total_bytes = (total_gb.max(0.0) * BYTES_PER_GIB_F64).round() as u64;
+        Some(DiskSpaceInfo {
+            mount_label: mount,
+            available_bytes: avail_bytes,
+            total_bytes: total_bytes.max(avail_bytes),
+            available_gb: free_gb,
+            total_gb: total_gb.max(free_gb),
+        })
+    }
+
+    pub fn to_host_resource_metrics(&self) -> HostResourceMetrics {
+        let mut metrics = HostResourceMetrics::from_raw(
+            self.cpu_usage_percent,
+            self.cpu_cores,
+            self.ram_total_bytes,
+            self.ram_used_bytes,
+            self.ram_available_bytes,
+        );
+        if self.ram_used_gb > 0.0 {
+            metrics.ram_used_gb = self.ram_used_gb;
+        }
+        if self.ram_total_gb > 0.0 {
+            metrics.ram_total_gb = self.ram_total_gb;
+        }
+        metrics.with_disk(self.disk_info())
+    }
+}
+
+/// Combined live telemetry + coordinator queue/concurrency status for a single worker node.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerNodeTelemetryStatus {
+    pub node_id: String,
+    pub online: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<RemoteWorkerTelemetry>,
+    pub active_workstreams: usize,
+    pub queued_workstreams: usize,
+    pub effective_max_concurrent: u32,
+    pub effective_max_ram_percent: u32,
+    pub effective_max_cpu_percent: u32,
+    pub effective_min_free_disk_gb: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedWorkerTelemetryEntry {
+    telemetry: RemoteWorkerTelemetry,
+    fetched_at: Instant,
+}
+
+/// In-memory coordinator cache for remote worker live telemetry.
+#[derive(Debug, Default)]
+pub struct WorkerTelemetryCache {
+    entries: StdMutex<HashMap<String, CachedWorkerTelemetryEntry>>,
+}
+
+impl WorkerTelemetryCache {
+    pub fn new() -> Self {
+        Self {
+            entries: StdMutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn set(&self, node_id: &str, telemetry: RemoteWorkerTelemetry) {
+        if let Ok(mut map) = self.entries.lock() {
+            map.insert(
+                node_id.to_string(),
+                CachedWorkerTelemetryEntry {
+                    telemetry,
+                    fetched_at: Instant::now(),
+                },
+            );
+        }
+    }
+
+    pub fn get(&self, node_id: &str) -> Option<RemoteWorkerTelemetry> {
+        self.entries
+            .lock()
+            .ok()
+            .and_then(|map| map.get(node_id).map(|e| e.telemetry.clone()))
+    }
+
+    pub fn get_fresh(&self, node_id: &str, max_age: Duration) -> Option<RemoteWorkerTelemetry> {
+        self.entries.lock().ok().and_then(|map| {
+            map.get(node_id).and_then(|e| {
+                if e.fetched_at.elapsed() <= max_age {
+                    Some(e.telemetry.clone())
+                } else {
+                    None
+                }
+            })
+        })
+    }
+
+    pub fn remove(&self, node_id: &str) {
+        if let Ok(mut map) = self.entries.lock() {
+            map.remove(node_id);
+        }
+    }
+
+    pub fn snapshot_all(&self) -> HashMap<String, RemoteWorkerTelemetry> {
+        self.entries
+            .lock()
+            .ok()
+            .map(|map| {
+                map.iter()
+                    .map(|(k, v)| (k.clone(), v.telemetry.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// Collect live telemetry for this host (`helix-server` acting as a remote worker).
+pub async fn collect_local_worker_telemetry(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+) -> RemoteWorkerTelemetry {
+    let metrics = acp_manager
+        .map(|m| m.workstream_governor.sample_metrics())
+        .unwrap_or_else(|| host_resources::shared_sampler().sample());
+    let active_workstreams = host_resources::count_active_local_workstreams(db, acp_manager).await;
+    let active_sessions = acp_manager
+        .and_then(|m| m.active_turns.lock().ok().map(|g| g.len()))
+        .unwrap_or(0)
+        .max(active_workstreams);
+    let queued_workstreams = acp_manager
+        .map(|m| m.workstream_governor.queued_count())
+        .unwrap_or(0);
+    RemoteWorkerTelemetry::from_host_metrics(
+        metrics,
+        active_sessions,
+        active_workstreams,
+        queued_workstreams,
+    )
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerCapabilities {
     #[serde(default)]
@@ -202,6 +532,8 @@ pub struct WorkerCapabilities {
     pub version: String,
     pub git_available: bool,
     pub agents: Vec<RemoteAgentSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<RemoteWorkerTelemetry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -210,6 +542,8 @@ pub struct WorkerNodeProbeResult {
     pub node: WorkerNode,
     pub online: bool,
     pub capabilities: Option<WorkerCapabilities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<RemoteWorkerTelemetry>,
     pub error: Option<String>,
 }
 
@@ -589,14 +923,24 @@ pub async fn create_worker_node(
 
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
+    let max_concurrent_workstreams = sanitize_optional_concurrency(input.max_concurrent_workstreams);
+    let resource_guard_max_ram_percent =
+        sanitize_optional_percent(input.resource_guard_max_ram_percent);
+    let resource_guard_max_cpu_percent =
+        sanitize_optional_percent(input.resource_guard_max_cpu_percent);
+    let resource_guard_min_free_disk_gb =
+        sanitize_optional_disk_gb(input.resource_guard_min_free_disk_gb);
 
     query(
         r#"INSERT INTO worker_nodes (
             id, name, kind, url, auth_token_ciphertext, auth_token_nonce, device_id,
             environment_id, max_permission_mode,
             os, arch, version, labels_json, default_agent_connection_id,
-            config_json, propagate_skills, enabled, last_seen_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
+            config_json, propagate_skills, enabled,
+            max_concurrent_workstreams, resource_guard_max_ram_percent,
+            resource_guard_max_cpu_percent, resource_guard_min_free_disk_gb,
+            last_seen_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
     )
     .bind(&id)
     .bind(&name)
@@ -615,6 +959,10 @@ pub async fn create_worker_node(
     .bind(&config_json)
     .bind(input.propagate_skills)
     .bind(input.enabled)
+    .bind(max_concurrent_workstreams)
+    .bind(resource_guard_max_ram_percent)
+    .bind(resource_guard_max_cpu_percent)
+    .bind(resource_guard_min_free_disk_gb)
     .bind(&last_seen_at)
     .bind(&now)
     .bind(&now)
@@ -723,12 +1071,22 @@ pub async fn update_worker_node(
     }
 
     let now = Utc::now();
+    let max_concurrent_workstreams = sanitize_optional_concurrency(input.max_concurrent_workstreams);
+    let resource_guard_max_ram_percent =
+        sanitize_optional_percent(input.resource_guard_max_ram_percent);
+    let resource_guard_max_cpu_percent =
+        sanitize_optional_percent(input.resource_guard_max_cpu_percent);
+    let resource_guard_min_free_disk_gb =
+        sanitize_optional_disk_gb(input.resource_guard_min_free_disk_gb);
     query(
         r#"UPDATE worker_nodes SET
             name = ?, kind = ?, url = ?, auth_token_ciphertext = ?, auth_token_nonce = ?, device_id = ?,
             environment_id = ?, max_permission_mode = ?,
             os = ?, arch = ?, version = ?, labels_json = ?, default_agent_connection_id = ?,
-            config_json = ?, propagate_skills = ?, enabled = ?, last_seen_at = ?, updated_at = ?
+            config_json = ?, propagate_skills = ?, enabled = ?,
+            max_concurrent_workstreams = ?, resource_guard_max_ram_percent = ?,
+            resource_guard_max_cpu_percent = ?, resource_guard_min_free_disk_gb = ?,
+            last_seen_at = ?, updated_at = ?
         WHERE id = ?"#,
     )
     .bind(&name)
@@ -747,6 +1105,10 @@ pub async fn update_worker_node(
     .bind(&config_json)
     .bind(input.propagate_skills)
     .bind(input.enabled)
+    .bind(max_concurrent_workstreams)
+    .bind(resource_guard_max_ram_percent)
+    .bind(resource_guard_max_cpu_percent)
+    .bind(resource_guard_min_free_disk_gb)
     .bind(&last_seen_at)
     .bind(&now)
     .bind(id)
@@ -804,7 +1166,7 @@ pub async fn probe_worker_node(
     id: &str,
 ) -> Result<WorkerNodeProbeResult, String> {
     let ssh_manager = crate::worker::SshTunnelManager::default();
-    probe_worker_node_with_ssh_manager(db, secret_store, id, &ssh_manager).await
+    probe_worker_node_with_ssh_and_cache(db, secret_store, id, &ssh_manager, None).await
 }
 
 pub async fn probe_worker_node_with_ssh_manager(
@@ -812,6 +1174,16 @@ pub async fn probe_worker_node_with_ssh_manager(
     secret_store: &SecretStore,
     id: &str,
     ssh_manager: &crate::worker::SshTunnelManager,
+) -> Result<WorkerNodeProbeResult, String> {
+    probe_worker_node_with_ssh_and_cache(db, secret_store, id, ssh_manager, None).await
+}
+
+pub async fn probe_worker_node_with_ssh_and_cache(
+    db: &Db,
+    secret_store: &SecretStore,
+    id: &str,
+    ssh_manager: &crate::worker::SshTunnelManager,
+    telemetry_cache: Option<&WorkerTelemetryCache>,
 ) -> Result<WorkerNodeProbeResult, String> {
     let node = get_worker_node(db, id).await?;
     if node.kind == WORKER_KIND_SSH_REMOTE {
@@ -822,6 +1194,7 @@ pub async fn probe_worker_node_with_ssh_manager(
                     node,
                     online: false,
                     capabilities: None,
+                    telemetry: None,
                     error: Some(err),
                 });
             }
@@ -838,6 +1211,7 @@ pub async fn probe_worker_node_with_ssh_manager(
                     node,
                     online: false,
                     capabilities: None,
+                    telemetry: None,
                     error: Some(err),
                 });
             }
@@ -849,6 +1223,7 @@ pub async fn probe_worker_node_with_ssh_manager(
             &handle.base_url,
             Some(handle.token.as_str()),
             Some(handle.device_id.as_str()),
+            telemetry_cache,
         )
         .await;
         let _ = ssh_manager.close_tunnel(&tunnel_key).await;
@@ -860,6 +1235,7 @@ pub async fn probe_worker_node_with_ssh_manager(
             node,
             online: false,
             capabilities: None,
+            telemetry: None,
             error: Some(
                 "Health probing is only supported for remote_helix and ssh_remote nodes"
                     .to_string(),
@@ -868,8 +1244,15 @@ pub async fn probe_worker_node_with_ssh_manager(
     }
 
     let token = get_worker_node_token(db, secret_store, id).await?;
-    probe_http_worker_endpoint(db, &node, &node.url, token.as_deref(), node.device_id.as_deref())
-        .await
+    probe_http_worker_endpoint(
+        db,
+        &node,
+        &node.url,
+        token.as_deref(),
+        node.device_id.as_deref(),
+        telemetry_cache,
+    )
+    .await
 }
 
 async fn probe_http_worker_endpoint(
@@ -878,6 +1261,7 @@ async fn probe_http_worker_endpoint(
     base_url: &str,
     token: Option<&str>,
     device_id: Option<&str>,
+    telemetry_cache: Option<&WorkerTelemetryCache>,
 ) -> Result<WorkerNodeProbeResult, String> {
     let id = node.id.as_str();
     let client = reqwest::Client::builder()
@@ -912,10 +1296,15 @@ async fn probe_http_worker_endpoint(
                         node: node.clone(),
                         online: false,
                         capabilities: Some(caps),
+                        telemetry: None,
                         error: Some(mismatch_err),
                     });
                 }
             };
+            let telemetry = caps.telemetry.clone();
+            if let (Some(cache), Some(tel)) = (telemetry_cache, &telemetry) {
+                cache.set(id, tel.clone());
+            }
             let now = Utc::now();
             let _ = query(
                 "UPDATE worker_nodes SET environment_id = COALESCE(environment_id, ?), os = ?, arch = ?, version = ?, last_seen_at = ?, updated_at = ? WHERE id = ?",
@@ -934,6 +1323,7 @@ async fn probe_http_worker_endpoint(
                 node: updated,
                 online: true,
                 capabilities: Some(caps),
+                telemetry,
                 error: None,
             })
         }
@@ -962,6 +1352,7 @@ async fn probe_http_worker_endpoint(
                                 node: node.clone(),
                                 online: false,
                                 capabilities: None,
+                                telemetry: None,
                                 error: Some(mismatch_err),
                             });
                         }
@@ -984,6 +1375,7 @@ async fn probe_http_worker_endpoint(
                         node: updated,
                         online: true,
                         capabilities: None,
+                        telemetry: None,
                         error: Some(
                             "Peer is reachable but does not expose /api/worker/capabilities (update helix-server on peer).".to_string(),
                         ),
@@ -993,12 +1385,14 @@ async fn probe_http_worker_endpoint(
                     node: node.clone(),
                     online: false,
                     capabilities: None,
+                    telemetry: None,
                     error: Some(format!("Health check failed with HTTP {}", hresp.status())),
                 }),
                 Err(e) => Ok(WorkerNodeProbeResult {
                     node: node.clone(),
                     online: false,
                     capabilities: None,
+                    telemetry: None,
                     error: Some(format!("Failed to reach peer: {}", e)),
                 }),
             }
@@ -1010,6 +1404,7 @@ async fn probe_http_worker_endpoint(
                 node: node.clone(),
                 online: false,
                 capabilities: None,
+                telemetry: None,
                 error: Some(format!("Peer returned HTTP {}: {}", status, body)),
             })
         }
@@ -1017,8 +1412,96 @@ async fn probe_http_worker_endpoint(
             node: node.clone(),
             online: false,
             capabilities: None,
+            telemetry: None,
             error: Some(format!("Failed to connect to peer: {}", e)),
         }),
+    }
+}
+
+/// Fetch live telemetry from a remote `helix-server` worker node via `GET /api/worker/telemetry`.
+///
+/// Gracefully returns `Ok(None)` when the remote worker is an older `helix-server` that does not
+/// expose `/api/worker/telemetry` (HTTP 404/405/501) or for non-remote worker kinds.
+pub async fn fetch_remote_worker_telemetry(
+    db: &Db,
+    secret_store: &SecretStore,
+    node: &WorkerNode,
+    telemetry_cache: Option<&WorkerTelemetryCache>,
+    timeout: Duration,
+) -> Result<Option<RemoteWorkerTelemetry>, String> {
+    if node.kind != WORKER_KIND_REMOTE_HELIX {
+        return Ok(None);
+    }
+    let clean_base = node.url.trim().trim_end_matches('/');
+    if clean_base.is_empty() {
+        return Ok(None);
+    }
+
+    let token = get_worker_node_token(db, secret_store, &node.id).await?;
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+
+    let url = format!("{}/api/worker/telemetry", clean_base);
+    let mut req = client.get(&url);
+    if let Some(ref tok) = token {
+        req = req.header("Authorization", format!("Bearer {}", tok));
+    }
+    if let Some(ref dev_id) = node.device_id {
+        req = req.header("X-Helix-Device-Id", dev_id);
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach worker '{}' telemetry endpoint: {}", node.name, e))?;
+
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND
+        || status == reqwest::StatusCode::METHOD_NOT_ALLOWED
+        || status == reqwest::StatusCode::NOT_IMPLEMENTED
+    {
+        // Older helix-server without /api/worker/telemetry: graceful fallback.
+        return Ok(None);
+    }
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!(
+            "Worker '{}' telemetry returned HTTP {}: {}",
+            node.name, status, body
+        ));
+    }
+
+    let telemetry = resp
+        .json::<RemoteWorkerTelemetry>()
+        .await
+        .map_err(|e| format!("Invalid telemetry payload from worker '{}': {}", node.name, e))?;
+    if let Some(cache) = telemetry_cache {
+        cache.set(&node.id, telemetry.clone());
+    }
+    Ok(Some(telemetry))
+}
+
+/// Return cached fresh telemetry for `node` if within `max_age`, otherwise fetch from the peer
+/// (falling back to any stale cached entry or `None` on older/unreachable peers).
+pub async fn get_or_refresh_remote_worker_telemetry(
+    db: &Db,
+    secret_store: &SecretStore,
+    node: &WorkerNode,
+    telemetry_cache: &WorkerTelemetryCache,
+    max_age: Duration,
+    timeout: Duration,
+) -> Option<RemoteWorkerTelemetry> {
+    if let Some(fresh) = telemetry_cache.get_fresh(&node.id, max_age) {
+        return Some(fresh);
+    }
+    match fetch_remote_worker_telemetry(db, secret_store, node, Some(telemetry_cache), timeout)
+        .await
+    {
+        Ok(Some(tel)) => Some(tel),
+        Ok(None) => None,
+        Err(_) => telemetry_cache.get(&node.id),
     }
 }
 
@@ -1283,6 +1766,13 @@ pub async fn delete_project_node_mapping(db: &Db, id: &str) -> Result<(), String
 }
 
 pub async fn get_local_worker_capabilities(db: &Db) -> Result<WorkerCapabilities, String> {
+    get_local_worker_capabilities_with_telemetry(db, None).await
+}
+
+pub async fn get_local_worker_capabilities_with_telemetry(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+) -> Result<WorkerCapabilities, String> {
     let connections = query_as::<_, AgentConnection>(
         "SELECT * FROM agent_connections ORDER BY is_default DESC, name COLLATE NOCASE ASC",
     )
@@ -1307,6 +1797,7 @@ pub async fn get_local_worker_capabilities(db: &Db) -> Result<WorkerCapabilities
         .unwrap_or(false);
 
     let environment_id = get_or_create_environment_id(db).await?;
+    let telemetry = Some(collect_local_worker_telemetry(db, acp_manager).await);
 
     Ok(WorkerCapabilities {
         environment_id: Some(environment_id),
@@ -1315,6 +1806,7 @@ pub async fn get_local_worker_capabilities(db: &Db) -> Result<WorkerCapabilities
         version: env!("CARGO_PKG_VERSION").to_string(),
         git_available,
         agents,
+        telemetry,
     })
 }
 

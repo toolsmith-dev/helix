@@ -41,6 +41,7 @@ async fn worker_node_crud_and_encrypted_token_lifecycle() {
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await
@@ -75,6 +76,7 @@ async fn worker_node_crud_and_encrypted_token_lifecycle() {
             config_json: r#"{"maxConcurrency":2}"#.to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await
@@ -135,6 +137,7 @@ async fn project_node_mappings_upsert_and_cascade_delete() {
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await
@@ -316,6 +319,7 @@ async fn probe_worker_agent_config_options_proxies_rpc_with_auth_headers() {
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await
@@ -378,6 +382,7 @@ async fn probe_worker_agent_config_options_rejects_container_profile_and_reports
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await
@@ -430,6 +435,7 @@ async fn probe_worker_agent_config_options_rejects_container_profile_and_reports
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await
@@ -552,11 +558,12 @@ async fn probe_worker_agent_config_options_ssh_remote_opens_and_closes_tunnel() 
             default_agent_connection_id: None,
             config_json: json!({
                 "destination": "ubuntu@devbox.internal",
-                "remotePort": 7878
+                "remotePort": 7878,
             })
             .to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await

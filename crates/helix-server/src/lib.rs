@@ -313,6 +313,7 @@ fn build_api_router(state: Arc<ServerState>) -> Router {
         .route("/api/sessions/{id}/plans", get(list_captain_plans_http))
         .route("/api/events", get(ws_events))
         .route("/api/worker/capabilities", get(worker_capabilities))
+        .route("/api/worker/telemetry", get(worker_telemetry))
         .route(
             "/api/worker/subagent-activity/{conversation_id}",
             get(worker_subagent_activity),
@@ -757,10 +758,24 @@ async fn worker_capabilities(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     require_auth_scope(&headers, &state, SCOPE_WORKER_READ).await?;
-    let caps = service::get_local_worker_capabilities(&state.db)
+    let caps = service::get_local_worker_capabilities_with_telemetry(&state.db, &state.acp_manager)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))?;
     Ok(Json(serde_json::to_value(caps).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?))
+}
+
+async fn worker_telemetry(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_auth_scope(&headers, &state, SCOPE_WORKER_READ).await?;
+    let telemetry = service::get_local_worker_telemetry(&state.db, &state.acp_manager).await;
+    Ok(Json(serde_json::to_value(telemetry).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
@@ -5785,6 +5800,14 @@ async fn dispatch_command_tail(
         }
         "probe_worker_node" => {
             let res = service::probe_worker_node(db, acp, str_arg(args, "id")?).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_worker_nodes_telemetry" => {
+            let refresh = args
+                .get("refresh")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let res = service::get_worker_nodes_telemetry(db, acp, refresh).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "check_fleet_updates" => {

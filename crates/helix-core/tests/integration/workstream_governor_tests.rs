@@ -177,6 +177,8 @@ async fn concurrency_cap_queues_excess_and_drains_fifo_on_completion() {
                     project_name: None,
                     parent_session_id: None,
                     is_remote: false,
+                    worker_node_id: None,
+                    worker_node_name: None,
                     calling_session_id: None,
                     payload: QueuedWorkstreamPayload::SessionPrompt {
                         prompt: "run".to_string(),
@@ -208,6 +210,8 @@ async fn concurrency_cap_queues_excess_and_drains_fifo_on_completion() {
                     project_name: None,
                     parent_session_id: None,
                     is_remote: false,
+                    worker_node_id: None,
+                    worker_node_name: None,
                     calling_session_id: None,
                     payload: QueuedWorkstreamPayload::SessionPrompt {
                         prompt: "run".to_string(),
@@ -313,6 +317,8 @@ async fn ram_pressure_queues_second_workstream_and_periodic_monitor_drains_when_
                 project_name: None,
                 parent_session_id: None,
                 is_remote: false,
+                worker_node_id: None,
+                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "first".to_string(),
@@ -337,6 +343,8 @@ async fn ram_pressure_queues_second_workstream_and_periodic_monitor_drains_when_
                 project_name: None,
                 parent_session_id: None,
                 is_remote: false,
+                worker_node_id: None,
+                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "second".to_string(),
@@ -415,6 +423,8 @@ async fn teamwork_internal_workers_and_remote_sessions_bypass_local_cap_without_
                 project_name: None,
                 parent_session_id: None,
                 is_remote: false,
+                worker_node_id: None,
+                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "busy".to_string(),
@@ -439,6 +449,8 @@ async fn teamwork_internal_workers_and_remote_sessions_bypass_local_cap_without_
                 project_name: None,
                 parent_session_id: None,
                 is_remote: true,
+                worker_node_id: None,
+                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "remote".to_string(),
@@ -474,6 +486,8 @@ async fn teamwork_internal_workers_and_remote_sessions_bypass_local_cap_without_
                 project_name: None,
                 parent_session_id: Some(planner.id.clone()),
                 is_remote: false,
+                worker_node_id: None,
+                worker_node_name: None,
                 calling_session_id: Some(planner.id.clone()),
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "worker task".to_string(),
@@ -585,6 +599,8 @@ async fn force_start_cancel_and_visibility_in_captain_and_mission_control() {
                 project_name: Some(project.name.clone()),
                 parent_session_id: Some(captain.id.clone()),
                 is_remote: false,
+                worker_node_id: None,
+                worker_node_name: None,
                 calling_session_id: Some(captain.id.clone()),
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "c1".to_string(),
@@ -611,6 +627,8 @@ async fn force_start_cancel_and_visibility_in_captain_and_mission_control() {
                     project_name: Some(project.name.clone()),
                     parent_session_id: Some(captain.id.clone()),
                     is_remote: false,
+                    worker_node_id: None,
+                    worker_node_name: None,
                     calling_session_id: Some(captain.id.clone()),
                     payload: QueuedWorkstreamPayload::SessionPrompt {
                         prompt: "queued".to_string(),
@@ -841,6 +859,8 @@ async fn cpu_and_combined_pressure_queue_second_workstream_and_drain_after_full_
                 project_name: None,
                 parent_session_id: None,
                 is_remote: false,
+                worker_node_id: None,
+                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "first".to_string(),
@@ -865,6 +885,8 @@ async fn cpu_and_combined_pressure_queue_second_workstream_and_drain_after_full_
                 project_name: None,
                 parent_session_id: None,
                 is_remote: false,
+                worker_node_id: None,
+                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "second".to_string(),
@@ -966,6 +988,8 @@ async fn chained_auto_fifo_drain_on_completion_and_capacity_increase() {
                     project_name: None,
                     parent_session_id: None,
                     is_remote: false,
+                    worker_node_id: None,
+                    worker_node_name: None,
                     calling_session_id: None,
                     payload: QueuedWorkstreamPayload::SessionPrompt {
                         prompt: format!("task {}", idx),
@@ -1071,6 +1095,8 @@ async fn active_teamwork_run_fills_cap_for_new_workstreams_but_never_deadlocks_i
                 project_name: None,
                 parent_session_id: None,
                 is_remote: false,
+                worker_node_id: None,
+                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "wait".to_string(),
@@ -1108,6 +1134,8 @@ async fn active_teamwork_run_fills_cap_for_new_workstreams_but_never_deadlocks_i
                 project_name: None,
                 parent_session_id: Some(tw_parent.id.clone()),
                 is_remote: false,
+                worker_node_id: None,
+                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "execute T1".to_string(),
@@ -1137,6 +1165,8 @@ async fn active_teamwork_run_fills_cap_for_new_workstreams_but_never_deadlocks_i
                 project_name: None,
                 parent_session_id: Some(worker_bound.id.clone()),
                 is_remote: false,
+                worker_node_id: None,
+                worker_node_name: None,
                 calling_session_id: Some(worker_bound.id.clone()),
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "helper".to_string(),
@@ -1216,6 +1246,8 @@ async fn force_start_and_cancel_by_queue_id_error_cases_and_camel_case_payloads(
                     project_name: None,
                     parent_session_id: None,
                     is_remote: false,
+                    worker_node_id: None,
+                    worker_node_name: None,
                     calling_session_id: None,
                     payload: QueuedWorkstreamPayload::SessionPrompt {
                         prompt: "work".to_string(),

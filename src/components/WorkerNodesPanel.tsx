@@ -6,9 +6,12 @@ import {
   ArrowUpCircle,
   Check,
   Container,
+  Cpu,
   Download,
   FolderGit2,
+  HardDrive,
   Loader2,
+  MemoryStick,
   Pencil,
   Plus,
   RefreshCw,
@@ -25,6 +28,7 @@ import {
   deleteProjectNodeMapping,
   deleteWorkerNode,
   getCoordinatorAdvertiseUrl,
+  getWorkerNodesTelemetry,
   listProjectNodeMappings,
   listProjects,
   listWorkerNodes,
@@ -51,6 +55,7 @@ import type {
   WorkerNode,
   WorkerNodeKind,
   WorkerNodeProbeResult,
+  WorkerNodeTelemetryStatus,
   WorkerSettingsSyncOptions,
   WorkerSettingsSyncResult,
 } from "../types";
@@ -359,6 +364,9 @@ export default function WorkerNodesPanel() {
   const [probeResults, setProbeResults] = useState<
     Record<string, WorkerNodeProbeResult>
   >({});
+  const [telemetryByNode, setTelemetryByNode] = useState<
+    Record<string, WorkerNodeTelemetryStatus>
+  >({});
   const [probingId, setProbingId] = useState<string | null>(null);
   const [togglingSkillsId, setTogglingSkillsId] = useState<string | null>(null);
   const [syncResults, setSyncResults] = useState<
@@ -403,6 +411,10 @@ export default function WorkerNodesPanel() {
   const [labelsInput, setLabelsInput] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [propagateSkills, setPropagateSkills] = useState(false);
+  const [maxConcurrentInput, setMaxConcurrentInput] = useState("");
+  const [maxRamPercentInput, setMaxRamPercentInput] = useState("");
+  const [maxCpuPercentInput, setMaxCpuPercentInput] = useState("");
+  const [minFreeDiskGbInput, setMinFreeDiskGbInput] = useState("");
   const [syncSettingsAfterAdd, setSyncSettingsAfterAdd] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -488,6 +500,31 @@ export default function WorkerNodesPanel() {
     void load();
   }, [load]);
 
+  const refreshTelemetry = useCallback(async (forceRefresh = true) => {
+    try {
+      if (typeof getWorkerNodesTelemetry !== "function") return;
+      const statuses = await getWorkerNodesTelemetry(forceRefresh);
+      if (!Array.isArray(statuses)) return;
+      const next: Record<string, WorkerNodeTelemetryStatus> = {};
+      for (const s of statuses) {
+        if (s?.nodeId) {
+          next[s.nodeId] = s;
+        }
+      }
+      setTelemetryByNode(next);
+    } catch {
+      // Telemetry polling is best-effort and never blocks panel rendering.
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshTelemetry(true);
+    const timer = window.setInterval(() => {
+      void refreshTelemetry(true);
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [refreshTelemetry]);
+
   useEffect(() => {
     if (typeof backendListen !== "function") return;
     let unlisten: (() => void) | undefined;
@@ -550,6 +587,10 @@ export default function WorkerNodesPanel() {
     setLabelsInput("");
     setEnabled(true);
     setPropagateSkills(false);
+    setMaxConcurrentInput("");
+    setMaxRamPercentInput("");
+    setMaxCpuPercentInput("");
+    setMinFreeDiskGbInput("");
     setSyncSettingsAfterAdd(false);
     setError(null);
   }, []);
@@ -628,6 +669,26 @@ export default function WorkerNodesPanel() {
     setLabelsInput(node.labels.join(", "));
     setEnabled(node.enabled);
     setPropagateSkills(Boolean(node.propagateSkills));
+    setMaxConcurrentInput(
+      node.maxConcurrentWorkstreams != null
+        ? String(node.maxConcurrentWorkstreams)
+        : "",
+    );
+    setMaxRamPercentInput(
+      node.resourceGuardMaxRamPercent != null
+        ? String(node.resourceGuardMaxRamPercent)
+        : "",
+    );
+    setMaxCpuPercentInput(
+      node.resourceGuardMaxCpuPercent != null
+        ? String(node.resourceGuardMaxCpuPercent)
+        : "",
+    );
+    setMinFreeDiskGbInput(
+      node.resourceGuardMinFreeDiskGb != null
+        ? String(node.resourceGuardMinFreeDiskGb)
+        : "",
+    );
     setSyncSettingsAfterAdd(false);
     setError(null);
     setIsNodeModalOpen(true);
@@ -778,6 +839,19 @@ export default function WorkerNodesPanel() {
         configJson = JSON.stringify(sshConfig);
       }
 
+      const parseOptionalPositiveInt = (raw: string): number | null => {
+        const trimmed = raw.trim();
+        if (!trimmed) return null;
+        const parsed = Number.parseInt(trimmed, 10);
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+      };
+      const parseOptionalNonNegInt = (raw: string): number | null => {
+        const trimmed = raw.trim();
+        if (!trimmed) return null;
+        const parsed = Number.parseInt(trimmed, 10);
+        return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+      };
+
       const input = {
         name: trimmedName,
         kind,
@@ -801,6 +875,10 @@ export default function WorkerNodesPanel() {
         ...(configJson !== undefined ? { configJson } : {}),
         enabled,
         propagateSkills,
+        maxConcurrentWorkstreams: parseOptionalPositiveInt(maxConcurrentInput),
+        resourceGuardMaxRamPercent: parseOptionalNonNegInt(maxRamPercentInput),
+        resourceGuardMaxCpuPercent: parseOptionalNonNegInt(maxCpuPercentInput),
+        resourceGuardMinFreeDiskGb: parseOptionalNonNegInt(minFreeDiskGbInput),
       };
       if (editingNode) {
         await updateWorkerNode(editingNode.id, input);
@@ -846,6 +924,42 @@ export default function WorkerNodesPanel() {
     try {
       const result = await probeWorkerNode(node.id);
       setProbeResults((prev) => ({ ...prev, [node.id]: result }));
+      const probedTelemetry = result.telemetry ?? result.capabilities?.telemetry;
+      if (probedTelemetry) {
+        setTelemetryByNode((prev) => ({
+          ...prev,
+          [node.id]: {
+            nodeId: node.id,
+            online: result.online,
+            telemetry: probedTelemetry,
+            activeWorkstreams: Math.max(
+              prev[node.id]?.activeWorkstreams ?? 0,
+              probedTelemetry.activeWorkstreams ?? 0,
+            ),
+            queuedWorkstreams:
+              prev[node.id]?.queuedWorkstreams ??
+              probedTelemetry.queuedWorkstreams ??
+              0,
+            effectiveMaxConcurrent:
+              prev[node.id]?.effectiveMaxConcurrent ??
+              node.maxConcurrentWorkstreams ??
+              3,
+            effectiveMaxRamPercent:
+              prev[node.id]?.effectiveMaxRamPercent ??
+              node.resourceGuardMaxRamPercent ??
+              85,
+            effectiveMaxCpuPercent:
+              prev[node.id]?.effectiveMaxCpuPercent ??
+              node.resourceGuardMaxCpuPercent ??
+              90,
+            effectiveMinFreeDiskGb:
+              prev[node.id]?.effectiveMinFreeDiskGb ??
+              node.resourceGuardMinFreeDiskGb ??
+              10,
+            error: null,
+          },
+        }));
+      }
       await load();
     } catch (err) {
       setError(String(err));
@@ -1606,6 +1720,145 @@ export default function WorkerNodesPanel() {
                         )}
                       </div>
                     )}
+                    {!isContainer &&
+                      (() => {
+                        const status = telemetryByNode[node.id];
+                        const tel =
+                          status?.telemetry ??
+                          probe?.telemetry ??
+                          probe?.capabilities?.telemetry ??
+                          null;
+                        const hasCustomGuards =
+                          node.maxConcurrentWorkstreams != null ||
+                          node.resourceGuardMaxRamPercent != null ||
+                          node.resourceGuardMaxCpuPercent != null ||
+                          node.resourceGuardMinFreeDiskGb != null;
+                        if (!tel && !status && !hasCustomGuards) return null;
+                        const effMaxCap =
+                          status?.effectiveMaxConcurrent ??
+                          node.maxConcurrentWorkstreams ??
+                          3;
+                        const effMaxRam =
+                          status?.effectiveMaxRamPercent ??
+                          node.resourceGuardMaxRamPercent ??
+                          85;
+                        const effMaxCpu =
+                          status?.effectiveMaxCpuPercent ??
+                          node.resourceGuardMaxCpuPercent ??
+                          90;
+                        const effMinDisk =
+                          status?.effectiveMinFreeDiskGb ??
+                          node.resourceGuardMinFreeDiskGb ??
+                          10;
+                        const activeWs =
+                          status?.activeWorkstreams ??
+                          tel?.activeWorkstreams ??
+                          0;
+                        const queuedWs =
+                          status?.queuedWorkstreams ??
+                          tel?.queuedWorkstreams ??
+                          0;
+                        const cpuHigh =
+                          tel != null &&
+                          effMaxCpu > 0 &&
+                          tel.cpuUsagePercent >= effMaxCpu;
+                        const ramHigh =
+                          tel != null &&
+                          effMaxRam > 0 &&
+                          tel.ramUsedPercent >= effMaxRam;
+                        const diskLow =
+                          tel != null &&
+                          tel.diskFreeGb != null &&
+                          effMinDisk > 0 &&
+                          tel.diskFreeGb < effMinDisk;
+                        const ramUsedGb =
+                          tel != null
+                            ? tel.ramUsedGb > 0 || tel.ramUsedBytes === 0
+                              ? tel.ramUsedGb
+                              : tel.ramUsedBytes / (1024 * 1024 * 1024)
+                            : 0;
+                        const ramTotalGb =
+                          tel != null
+                            ? tel.ramTotalGb > 0 || tel.ramTotalBytes === 0
+                              ? tel.ramTotalGb
+                              : tel.ramTotalBytes / (1024 * 1024 * 1024)
+                            : 0;
+                        return (
+                          <div
+                            data-testid={`worker-telemetry-pills-${node.id}`}
+                            className="flex items-center gap-1.5 flex-wrap pt-1"
+                          >
+                            {tel && (
+                              <>
+                                <span
+                                  data-testid={`worker-telemetry-cpu-${node.id}`}
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-medium tabular-nums ${
+                                    cpuHigh
+                                      ? "border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                                      : "border-border/70 bg-muted/50 text-muted-foreground"
+                                  }`}
+                                  title={`CPU usage ${Math.round(tel.cpuUsagePercent)}% (guard: ${effMaxCpu > 0 ? `${effMaxCpu}%` : "off"})`}
+                                >
+                                  <Cpu className="w-2.5 h-2.5 shrink-0" />
+                                  CPU {Math.round(tel.cpuUsagePercent)}%
+                                </span>
+                                <span
+                                  data-testid={`worker-telemetry-ram-${node.id}`}
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-medium tabular-nums ${
+                                    ramHigh
+                                      ? "border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                                      : "border-border/70 bg-muted/50 text-muted-foreground"
+                                  }`}
+                                  title={`RAM ${ramUsedGb.toFixed(1)}/${ramTotalGb.toFixed(1)} GB (${Math.round(tel.ramUsedPercent)}%, guard: ${effMaxRam > 0 ? `${effMaxRam}%` : "off"})`}
+                                >
+                                  <MemoryStick className="w-2.5 h-2.5 shrink-0" />
+                                  RAM {ramUsedGb.toFixed(1)}/
+                                  {ramTotalGb.toFixed(1)} GB (
+                                  {Math.round(tel.ramUsedPercent)}%)
+                                </span>
+                                {tel.diskFreeGb != null && (
+                                  <span
+                                    data-testid={`worker-telemetry-disk-${node.id}`}
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-medium tabular-nums ${
+                                      diskLow
+                                        ? "border-destructive/40 bg-destructive/10 text-destructive"
+                                        : "border-border/70 bg-muted/50 text-muted-foreground"
+                                    }`}
+                                    title={`Disk ${tel.diskMount ?? "/"}: ${tel.diskFreeGb.toFixed(1)} GB free (guard: ${effMinDisk > 0 ? `${effMinDisk} GB` : "off"})`}
+                                  >
+                                    <HardDrive className="w-2.5 h-2.5 shrink-0" />
+                                    {tel.diskFreeGb.toFixed(1)} GB free
+                                  </span>
+                                )}
+                              </>
+                            )}
+                            {(tel || status) && (
+                              <span
+                                data-testid={`worker-telemetry-workstreams-${node.id}`}
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-medium tabular-nums ${
+                                  queuedWs > 0
+                                    ? "border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                                    : activeWs > 0
+                                      ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                      : "border-border/70 bg-muted/50 text-muted-foreground"
+                                }`}
+                              >
+                                {activeWs}/{effMaxCap} active
+                                {queuedWs > 0 ? ` · ${queuedWs} queued` : ""}
+                              </span>
+                            )}
+                            {hasCustomGuards && (
+                              <span
+                                data-testid={`worker-custom-guards-badge-${node.id}`}
+                                className="inline-flex items-center px-1.5 py-0.5 rounded-md border border-primary/30 bg-primary/10 text-primary text-[10px] font-medium"
+                                title="Custom per-node resource guard overrides configured"
+                              >
+                                Custom guards
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0">
@@ -2270,6 +2523,93 @@ export default function WorkerNodesPanel() {
                   />
                   Enabled for Teamwork dispatch
                 </label>
+
+                {kind !== "container_profile" && (
+                  <div className="rounded-lg border border-border/70 bg-muted/25 p-2.5 space-y-2">
+                    <div>
+                      <span className="text-xs font-medium text-foreground">
+                        Resource Guards (Optional)
+                      </span>
+                      <span className="block text-[11px] text-muted-foreground">
+                        Leave blank to inherit global defaults. Set 0 on RAM/CPU/Disk to disable a guard on this worker.
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label
+                          htmlFor="wn-max-concurrent"
+                          className="text-[11px] font-medium text-muted-foreground"
+                        >
+                          Max Concurrent
+                        </label>
+                        <Input
+                          id="wn-max-concurrent"
+                          type="number"
+                          min={1}
+                          max={64}
+                          placeholder="Global default"
+                          value={maxConcurrentInput}
+                          onChange={(e) => setMaxConcurrentInput(e.target.value)}
+                          className="mt-0.5 h-8 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="wn-max-ram"
+                          className="text-[11px] font-medium text-muted-foreground"
+                        >
+                          Max RAM %
+                        </label>
+                        <Input
+                          id="wn-max-ram"
+                          type="number"
+                          min={0}
+                          max={100}
+                          placeholder="Global default"
+                          value={maxRamPercentInput}
+                          onChange={(e) => setMaxRamPercentInput(e.target.value)}
+                          className="mt-0.5 h-8 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="wn-max-cpu"
+                          className="text-[11px] font-medium text-muted-foreground"
+                        >
+                          Max CPU %
+                        </label>
+                        <Input
+                          id="wn-max-cpu"
+                          type="number"
+                          min={0}
+                          max={100}
+                          placeholder="Global default"
+                          value={maxCpuPercentInput}
+                          onChange={(e) => setMaxCpuPercentInput(e.target.value)}
+                          className="mt-0.5 h-8 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="wn-min-disk"
+                          className="text-[11px] font-medium text-muted-foreground"
+                        >
+                          Min Free Disk (GB)
+                        </label>
+                        <Input
+                          id="wn-min-disk"
+                          type="number"
+                          min={0}
+                          max={10000}
+                          placeholder="Global default"
+                          value={minFreeDiskGbInput}
+                          onChange={(e) => setMinFreeDiskGbInput(e.target.value)}
+                          className="mt-0.5 h-8 text-xs"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 <label className="flex items-start gap-2 text-xs">
                   <input

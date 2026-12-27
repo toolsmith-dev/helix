@@ -38,6 +38,7 @@ async fn create_linux_worker(db: &helix_core::db::Db) -> helix_core::worker_node
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await

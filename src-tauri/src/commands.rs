@@ -4782,6 +4782,15 @@ pub async fn probe_worker_node(
 }
 
 #[tauri::command]
+pub async fn get_worker_nodes_telemetry(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    refresh: Option<bool>,
+) -> Result<Vec<helix_core::worker_nodes::WorkerNodeTelemetryStatus>, String> {
+    service::get_worker_nodes_telemetry(&db, &acp_manager, refresh.unwrap_or(true)).await
+}
+
+#[tauri::command]
 pub async fn check_fleet_updates(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,

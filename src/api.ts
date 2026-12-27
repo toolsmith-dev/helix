@@ -200,6 +200,7 @@ import type {
   WorkerCapabilities,
   WorkerNode,
   WorkerNodeProbeResult,
+  WorkerNodeTelemetryStatus,
   WorkerSettingsSyncOptions,
   WorkerSettingsSyncPayload,
   WorkerSettingsSyncResult,
@@ -2692,6 +2693,11 @@ export const deleteWorkerNode = (id: string): Promise<void> =>
 
 export const probeWorkerNode = (id: string): Promise<WorkerNodeProbeResult> =>
   invoke("probe_worker_node", { id });
+
+export const getWorkerNodesTelemetry = (
+  refresh = true,
+): Promise<WorkerNodeTelemetryStatus[]> =>
+  invoke("get_worker_nodes_telemetry", { refresh });
 
 export const checkFleetUpdates = (
   nodeIds?: string[] | null,

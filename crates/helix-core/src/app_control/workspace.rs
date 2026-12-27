@@ -1320,6 +1320,15 @@ pub async fn handle_create_session(
         .await
         .map_err(AppControlError::action_failed)?;
 
+        let worker_node_name = if let Some(ref nid) = session.worker_node_id {
+            crate::worker_nodes::get_worker_node(ctx.db, nid)
+                .await
+                .ok()
+                .map(|n| n.name)
+        } else {
+            None
+        };
+
         let submit = ctx
             .acp_manager
             .workstream_governor
@@ -1334,6 +1343,8 @@ pub async fn handle_create_session(
                     project_name: resolved_project.as_ref().map(|p| p.name.clone()),
                     parent_session_id: session.parent_session_id.clone(),
                     is_remote,
+                    worker_node_id: session.worker_node_id.clone(),
+                    worker_node_name,
                     calling_session_id: ctx.calling_session_id.map(str::to_string),
                     payload: crate::workstream_governor::QueuedWorkstreamPayload::SessionPrompt {
                         prompt: prompt.to_string(),
@@ -4410,6 +4421,15 @@ pub async fn handle_start_teamwork(
         None
     };
 
+    let teamwork_worker_node_name = if let Some(ref nid) = session.worker_node_id {
+        crate::worker_nodes::get_worker_node(ctx.db, nid)
+            .await
+            .ok()
+            .map(|n| n.name)
+    } else {
+        None
+    };
+
     let submit = ctx
         .acp_manager
         .workstream_governor
@@ -4424,6 +4444,8 @@ pub async fn handle_start_teamwork(
                 project_name: project_name_for_queue,
                 parent_session_id: session.parent_session_id.clone(),
                 is_remote: is_remote_teamwork,
+                worker_node_id: session.worker_node_id.clone(),
+                worker_node_name: teamwork_worker_node_name,
                 calling_session_id: ctx.calling_session_id.map(str::to_string),
                 payload: crate::workstream_governor::QueuedWorkstreamPayload::TeamworkRun {
                     input: input.clone(),
@@ -4447,9 +4469,14 @@ pub async fn handle_start_teamwork(
                     .await;
             }
         }
+        let target_label = q
+            .worker_node_name
+            .as_deref()
+            .map(|name| format!("remote worker '{}' resources", name))
+            .unwrap_or_else(|| "local resources".to_string());
         let message = format!(
-            "Queued waiting for local resources ({}). It will start automatically when capacity is available.",
-            q.reason_detail
+            "Queued waiting for {} ({}). It will start automatically when capacity is available.",
+            target_label, q.reason_detail
         );
         return Ok(json!({
             "ok": true,
@@ -4465,6 +4492,7 @@ pub async fn handle_start_teamwork(
             "autoTeam": auto_team,
             "autoRunPlan": auto_run_plan,
             "workerNodeId": session.worker_node_id,
+            "workerNodeName": q.worker_node_name,
             "message": message,
         }));
     }

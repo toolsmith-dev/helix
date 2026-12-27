@@ -835,6 +835,7 @@ pub fn run() {
             project_sync_commands::push_project_to_worker,
             project_sync_commands::pull_project_from_worker,
             commands::probe_worker_node,
+            commands::get_worker_nodes_telemetry,
             commands::check_fleet_updates,
             commands::run_fleet_update,
             commands::probe_worker_agent_config_options,

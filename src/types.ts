@@ -52,6 +52,8 @@ export interface ProjectActivitySessionRef {
   queuePosition?: number | null;
   queueReason?: WorkstreamQueueReason | string | null;
   queueReasonDetail?: string | null;
+  workerNodeId?: string | null;
+  workerNodeName?: string | null;
 }
 
 export interface ProjectActivityTaskRef {
@@ -467,6 +469,8 @@ export interface QueuedWorkstreamSummary {
   projectId?: string | null;
   projectName?: string | null;
   parentSessionId?: string | null;
+  workerNodeId?: string | null;
+  workerNodeName?: string | null;
   kind: QueuedWorkstreamKind;
   status: "queued" | string;
   reason: WorkstreamQueueReason | string;
@@ -515,6 +519,8 @@ export interface CaptainWorkstreamSummary {
   queueReason?: WorkstreamQueueReason | string | null;
   queueReasonDetail?: string | null;
   queuedAt?: string | null;
+  workerNodeId?: string | null;
+  workerNodeName?: string | null;
   isTeamwork?: boolean;
   lastMessagePreview: string | null;
   teamworkStatus?: string | null;
@@ -2666,6 +2672,10 @@ export interface WorkerNode {
   configJson: string;
   enabled: boolean;
   propagateSkills?: boolean;
+  maxConcurrentWorkstreams?: number | null;
+  resourceGuardMaxRamPercent?: number | null;
+  resourceGuardMaxCpuPercent?: number | null;
+  resourceGuardMinFreeDiskGb?: number | null;
   lastSeenAt?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -2685,6 +2695,10 @@ export interface UpsertWorkerNodeInput {
   configJson?: string;
   enabled?: boolean;
   propagateSkills?: boolean;
+  maxConcurrentWorkstreams?: number | null;
+  resourceGuardMaxRamPercent?: number | null;
+  resourceGuardMaxCpuPercent?: number | null;
+  resourceGuardMinFreeDiskGb?: number | null;
 }
 
 export interface ProjectNodeMapping {
@@ -2713,6 +2727,39 @@ export interface RemoteAgentSummary {
   isDefault: boolean;
 }
 
+export interface RemoteWorkerTelemetry {
+  cpuUsagePercent: number;
+  cpuCores: number;
+  ramUsedBytes: number;
+  ramAvailableBytes?: number;
+  ramTotalBytes: number;
+  ramUsedGb: number;
+  ramTotalGb: number;
+  ramUsedPercent: number;
+  diskFreeGb?: number | null;
+  diskTotalGb?: number | null;
+  diskMount?: string | null;
+  diskAvailableBytes?: number | null;
+  diskTotalBytes?: number | null;
+  activeSessions: number;
+  activeWorkstreams: number;
+  queuedWorkstreams: number;
+  collectedAt: string;
+}
+
+export interface WorkerNodeTelemetryStatus {
+  nodeId: string;
+  online: boolean;
+  telemetry?: RemoteWorkerTelemetry | null;
+  activeWorkstreams: number;
+  queuedWorkstreams: number;
+  effectiveMaxConcurrent: number;
+  effectiveMaxRamPercent: number;
+  effectiveMaxCpuPercent: number;
+  effectiveMinFreeDiskGb: number;
+  error?: string | null;
+}
+
 export interface WorkerCapabilities {
   environmentId?: string | null;
   os: string;
@@ -2720,12 +2767,14 @@ export interface WorkerCapabilities {
   version: string;
   gitAvailable: boolean;
   agents: RemoteAgentSummary[];
+  telemetry?: RemoteWorkerTelemetry | null;
 }
 
 export interface WorkerNodeProbeResult {
   node: WorkerNode;
   online: boolean;
   capabilities?: WorkerCapabilities | null;
+  telemetry?: RemoteWorkerTelemetry | null;
   error?: string | null;
 }
 

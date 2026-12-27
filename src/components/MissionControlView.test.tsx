@@ -1725,4 +1725,64 @@ describe("MissionControlView", () => {
     expect(tqControls.className).toContain("hidden");
     expect(tqControls.className).toContain("md:flex");
   });
+
+  it("displays target remote worker badge on queued remote workstreams in Card and Table views", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("helix_mc_layout_mode", "list");
+    vi.mocked(api.getProjectActivityRollup).mockResolvedValue([
+      {
+        ...sampleRollup[0],
+        projectId: "p-attn",
+        runningSessionsCount: 0,
+        queuedWorkstreamsCount: 1,
+        pendingPermissionsCount: 0,
+        needsAttentionCount: 0,
+        runningTasksCount: 0,
+        queuedTasksCount: 0,
+        needsReviewTasksCount: 0,
+        activeSessions: [
+          {
+            sessionId: "sess-remote-q1",
+            title: "Run Linux integration suite",
+            isTeamwork: false,
+            hasPendingPermission: false,
+            isQueued: true,
+            queueItemId: "q-remote-1",
+            queuePosition: 1,
+            queueReason: "ram_pressure",
+            queueReasonDetail: "RAM usage 88% >= 85% guard on Linux VM",
+            workerNodeId: "node-linux",
+            workerNodeName: "Linux VM",
+          },
+        ],
+        pendingPermissions: [],
+        readyWorkstreams: [],
+        lastActivityAt: "2026-12-27T14:55:00Z",
+      },
+    ]);
+
+    render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    const cardBadge = await screen.findByTestId(
+      "mc-queued-worker-badge-sess-remote-q1",
+    );
+    expect(cardBadge).toHaveTextContent("Linux VM");
+    expect(
+      screen.getByText(/Queued · waiting for Linux VM \(#1\)/i),
+    ).toBeInTheDocument();
+
+    // Switch to Table view and verify remote worker badge renders there too
+    await user.click(screen.getByRole("button", { name: /table/i }));
+    const tableBadge = await screen.findByTestId(
+      "mc-table-queued-worker-badge-sess-remote-q1",
+    );
+    expect(tableBadge).toHaveTextContent("Linux VM");
+  });
 });

@@ -79,6 +79,7 @@ async fn worker_node_persists_environment_id_and_max_permission_mode() {
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await
@@ -121,6 +122,7 @@ async fn worker_node_persists_environment_id_and_max_permission_mode() {
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await

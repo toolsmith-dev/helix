@@ -620,6 +620,10 @@ pub struct CaptainWorkstreamSummary {
     pub queue_reason_detail: Option<String>,
     #[serde(default)]
     pub queued_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_node_name: Option<String>,
     #[serde(default)]
     pub is_teamwork: bool,
     pub last_message_preview: Option<String>,
@@ -2578,6 +2582,10 @@ pub(crate) async fn derive_workstreams_for_sessions(
             queue_reason: queued_info.map(|q| q.reason.as_str().to_string()),
             queue_reason_detail: queued_info.map(|q| q.reason_detail.clone()),
             queued_at: queued_info.map(|q| q.enqueued_at.clone()),
+            worker_node_id: queued_info
+                .and_then(|q| q.worker_node_id.clone())
+                .or_else(|| child.worker_node_id.clone()),
+            worker_node_name: queued_info.and_then(|q| q.worker_node_name.clone()),
             is_teamwork,
             session_id: child.id,
             title: child.title,
@@ -4648,17 +4656,84 @@ pub async fn build_captain_live_workspace_state(
         out.push_str(&format!("Projects: {}\n", proj_list.join(", ")));
     }
     if include_workers {
-        let worker_list: Vec<String> = enabled_worker_nodes
-            .iter()
-            .map(|n| {
-                let os_label = n.os.as_deref().unwrap_or("unknown");
-                format!("{} (id={}, os={}, kind={})", n.name, n.id, os_label, n.kind)
-            })
-            .collect();
+        let global_settings = crate::ui_preferences::get_ui_settings(db).await;
+        let active_by_node =
+            crate::host_resources::count_active_workstreams_by_node(db, acp_manager).await;
+        let queued_by_node = acp_manager
+            .map(|m| m.workstream_governor.queued_counts_by_node())
+            .unwrap_or_default();
+        let mut worker_list: Vec<String> = Vec::with_capacity(enabled_worker_nodes.len());
+        for n in &enabled_worker_nodes {
+            let telemetry = acp_manager.and_then(|m| m.worker_telemetry.get(&n.id));
+            let coord_active = active_by_node.get(&n.id).copied().unwrap_or(0);
+            let remote_active = telemetry.as_ref().map(|t| t.active_workstreams).unwrap_or(0);
+            let active = coord_active.max(remote_active);
+            let queued = queued_by_node.get(&n.id).copied().unwrap_or(0);
+            worker_list.push(format_remote_worker_state_entry(
+                n,
+                telemetry.as_ref(),
+                active,
+                queued,
+                &global_settings,
+            ));
+        }
         out.push_str(&format!("Remote workers: {}\n", worker_list.join(", ")));
     }
     out.push_str("</workspace_state>\n\n");
     out
+}
+
+/// Format a single remote worker entry for Captain's `<workspace_state>` `Remote workers:` line.
+///
+/// When live telemetry is available, includes CPU %, RAM, optional Disk free, and active/queued
+/// workstream counts. Falls back cleanly to the compact `(id=..., os=..., kind=...)` format when
+/// telemetry is unavailable (unreachable or older worker).
+pub fn format_remote_worker_state_entry(
+    node: &crate::worker_nodes::WorkerNode,
+    telemetry: Option<&crate::worker_nodes::RemoteWorkerTelemetry>,
+    active_workstreams: usize,
+    queued_workstreams: usize,
+    global_settings: &crate::ui_preferences::UiSettings,
+) -> String {
+    let os_label = node.os.as_deref().unwrap_or("unknown");
+    let Some(t) = telemetry else {
+        return format!(
+            "{} (id={}, os={}, kind={})",
+            node.name, node.id, os_label, node.kind
+        );
+    };
+    let guards = node.effective_resource_guards(global_settings);
+    let ram_used_gb = if t.ram_used_gb > 0.0 || t.ram_used_bytes == 0 {
+        t.ram_used_gb
+    } else {
+        ((t.ram_used_bytes as f64 / (1024.0 * 1024.0 * 1024.0)) * 10.0).round() / 10.0
+    };
+    let ram_total_gb = if t.ram_total_gb > 0.0 || t.ram_total_bytes == 0 {
+        t.ram_total_gb
+    } else {
+        ((t.ram_total_bytes as f64 / (1024.0 * 1024.0 * 1024.0)) * 10.0).round() / 10.0
+    };
+    let mut parts = vec![
+        format!("id={}", node.id),
+        format!("os={}", os_label),
+        format!("kind={}", node.kind),
+        format!("CPU {:.0}%", t.cpu_usage_percent),
+        format!(
+            "RAM {:.1}/{:.1} GB ({:.0}%)",
+            ram_used_gb, ram_total_gb, t.ram_used_percent
+        ),
+    ];
+    if let Some(free_gb) = t.disk_free_gb {
+        parts.push(format!("Disk {:.1} GB free", free_gb));
+    }
+    let effective_active = active_workstreams.max(t.active_workstreams);
+    let effective_queued = queued_workstreams.max(t.queued_workstreams);
+    parts.push(format!(
+        "{}/{} active",
+        effective_active, guards.max_concurrent_workstreams
+    ));
+    parts.push(format!("{} queued", effective_queued));
+    format!("{} ({})", node.name, parts.join(", "))
 }
 
 /// Deterministic, zero-LLM-cost extractor for explicit durable user preferences,
