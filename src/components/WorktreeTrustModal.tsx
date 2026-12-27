@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   Loader2,
@@ -32,10 +33,12 @@ export default function WorktreeTrustModal({
   teardownCommands,
   hooksHash,
   trustStatus = "untrusted",
-  approveLabel = "Trust & Run Setup Hooks",
+  approveLabel,
   onApprove,
   onClose,
 }: WorktreeTrustModalProps) {
+  const { t } = useTranslation("modals");
+  const resolvedApproveLabel = approveLabel ?? t("worktreeTrust.approve");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -93,15 +96,15 @@ export default function WorktreeTrustModal({
               className="text-sm font-semibold truncate"
             >
               {isChanged
-                ? "Worktree Hooks Changed — Re-Approve Required"
-                : "Approve Worktree Hooks"}
+                ? t("worktreeTrust.titleChanged")
+                : t("worktreeTrust.titleApprove")}
             </h2>
           </div>
           <Button
             type="button"
             variant="ghost"
             size="icon"
-            aria-label="Close worktree trust modal"
+            aria-label={t("worktreeTrust.closeAria")}
             disabled={submitting}
             onClick={onClose}
             className="h-7 w-7 shrink-0"
@@ -116,19 +119,20 @@ export default function WorktreeTrustModal({
             <div className="space-y-1 min-w-0">
               <p className="font-medium text-foreground">
                 {isChanged
-                  ? "This repository's worktree hook commands changed since you last approved it."
-                  : "This repository defines shell commands that run automatically when worktrees are created or removed."}
+                  ? t("worktreeTrust.changedHeading")
+                  : t("worktreeTrust.untrustedHeading")}
               </p>
               <p className="text-muted-foreground">
-                Review the exact commands below before trusting this repository.
-                You can revoke trust anytime in Settings.
+                {t("worktreeTrust.reviewNotice")}
               </p>
             </div>
           </div>
 
           <div className="rounded-lg border border-border bg-card/40 p-3 space-y-1.5 text-xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-muted-foreground font-medium">Repository</span>
+              <span className="text-muted-foreground font-medium">
+                {t("worktreeTrust.repository")}
+              </span>
               <div className="flex items-center gap-1.5">
                 {yamlSource && (
                   <Badge variant="outline" className="font-mono text-[10px]">
@@ -156,7 +160,9 @@ export default function WorktreeTrustModal({
               <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                 <Terminal className="h-3.5 w-3.5 text-primary" />
                 <span>
-                  Setup Commands ({setupCommands.length})
+                  {t("worktreeTrust.setupCommands", {
+                    count: setupCommands.length,
+                  })}
                 </span>
               </div>
               <div className="rounded-lg border border-border bg-muted/40 divide-y divide-border/60 overflow-hidden">
@@ -182,7 +188,9 @@ export default function WorktreeTrustModal({
               <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                 <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
                 <span>
-                  Teardown Commands ({teardownCommands.length})
+                  {t("worktreeTrust.teardownCommands", {
+                    count: teardownCommands.length,
+                  })}
                 </span>
               </div>
               <div className="rounded-lg border border-border bg-muted/40 divide-y divide-border/60 overflow-hidden">
@@ -221,7 +229,7 @@ export default function WorktreeTrustModal({
             disabled={submitting}
             onClick={onClose}
           >
-            Skip Hooks
+            {t("worktreeTrust.skipHooks")}
           </Button>
           <Button
             type="button"
@@ -234,12 +242,12 @@ export default function WorktreeTrustModal({
             {submitting ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
-                Approving…
+                {t("worktreeTrust.approving")}
               </>
             ) : (
               <>
                 <ShieldCheck className="h-3.5 w-3.5 mr-1.5" />
-                {approveLabel}
+                {resolvedApproveLabel}
               </>
             )}
           </Button>

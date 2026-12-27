@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   Activity,
   AlertTriangle,
@@ -356,6 +357,7 @@ function parseMultilineList(raw: string): string[] {
 }
 
 export default function WorkerNodesPanel() {
+  const { t } = useTranslation("settings");
   const [nodes, setNodes] = useState<WorkerNode[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [mappingsByNode, setMappingsByNode] = useState<
@@ -1408,7 +1410,7 @@ export default function WorkerNodesPanel() {
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
           <h3 className="text-sm font-semibold text-foreground">
-            Worker Nodes
+            {t("workerNodes.title")}
           </h3>
           <p className="text-xs text-muted-foreground mt-0.5">
             Connect peer <span className="font-mono">helix-server</span>{" "}
@@ -1432,7 +1434,9 @@ export default function WorkerNodesPanel() {
                 ) : (
                   <RefreshCw className="w-3.5 h-3.5 mr-1" />
                 )}
-                {isCheckingFleet ? "Checking…" : "Check Fleet Updates"}
+                {isCheckingFleet
+                  ? t("workerNodes.checking")
+                  : t("workerNodes.checkFleetUpdates")}
                 {fleetOutdatedNodeCount > 0 && !isCheckingFleet && (
                   <span className="ml-1.5 inline-flex items-center justify-center rounded-full bg-amber-500/20 text-amber-600 dark:text-amber-400 px-1.5 py-0 text-[10px] font-semibold">
                     {fleetOutdatedNodeCount}
@@ -1447,13 +1451,13 @@ export default function WorkerNodesPanel() {
                 title="Coordinate updates of helix-server and ACP providers across worker nodes"
               >
                 <ArrowUpCircle className="w-3.5 h-3.5 mr-1" />
-                Update Fleet
+                {t("workerNodes.updateFleet")}
               </Button>
             </>
           )}
           <Button type="button" size="xs" onClick={openAddModal}>
             <Plus className="w-3.5 h-3.5 mr-1" />
-            Add Node
+            {t("workerNodes.addNode")}
           </Button>
         </div>
       </div>

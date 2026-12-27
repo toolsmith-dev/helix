@@ -11,6 +11,8 @@ import enTeamwork from "../locales/en/teamwork.json";
 import enMissionControl from "../locales/en/missionControl.json";
 import enInbox from "../locales/en/inbox.json";
 import enGit from "../locales/en/git.json";
+import enWorkspace from "../locales/en/workspace.json";
+import enModals from "../locales/en/modals.json";
 
 import zhCNCommon from "../locales/zh-CN/common.json";
 import zhCNNavigation from "../locales/zh-CN/navigation.json";
@@ -21,6 +23,8 @@ import zhCNTeamwork from "../locales/zh-CN/teamwork.json";
 import zhCNMissionControl from "../locales/zh-CN/missionControl.json";
 import zhCNInbox from "../locales/zh-CN/inbox.json";
 import zhCNGit from "../locales/zh-CN/git.json";
+import zhCNWorkspace from "../locales/zh-CN/workspace.json";
+import zhCNModals from "../locales/zh-CN/modals.json";
 
 import type { I18nNamespace } from "./types";
 
@@ -42,6 +46,8 @@ export const I18N_NAMESPACES: readonly I18nNamespace[] = [
   "missionControl",
   "inbox",
   "git",
+  "workspace",
+  "modals",
 ] as const;
 
 export const resources = {
@@ -55,6 +61,8 @@ export const resources = {
     missionControl: enMissionControl,
     inbox: enInbox,
     git: enGit,
+    workspace: enWorkspace,
+    modals: enModals,
   },
   "zh-CN": {
     common: zhCNCommon,
@@ -66,6 +74,8 @@ export const resources = {
     missionControl: zhCNMissionControl,
     inbox: zhCNInbox,
     git: zhCNGit,
+    workspace: zhCNWorkspace,
+    modals: zhCNModals,
   },
 } as const;
 

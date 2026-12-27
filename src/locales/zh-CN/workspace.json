@@ -1,0 +1,170 @@
+{
+  "screen": {
+    "status": {
+      "connected": "已连接",
+      "connecting": "连接中",
+      "error": "错误",
+      "disconnected": "未连接"
+    },
+    "controls": {
+      "takeControl": "接管控制",
+      "takeControlTitle": "切换到交互控制模式（鼠标与键盘）",
+      "viewOnly": "仅查看",
+      "viewOnlyTitle": "返回仅查看模式",
+      "fit": "自适应",
+      "nativeScale": "1:1",
+      "fitEnabledTitle": "已启用自适应窗口（点击切换为 1:1 原始像素）",
+      "nativeScaleTitle": "当前为 1:1 原始像素（点击切换为自适应窗口）",
+      "reconnect": "重新连接",
+      "reconnectTitle": "重新连接到虚拟显示器",
+      "stop": "停止",
+      "stopTitle": "停止虚拟显示器",
+      "starting": "启动中...",
+      "startingDisplay": "正在启动显示器...",
+      "startScreen": "启动屏幕",
+      "enterFullscreen": "进入全屏",
+      "exitFullscreen": "退出全屏",
+      "fullscreen": "全屏",
+      "retry": "重试",
+      "checkAgain": "重新检查"
+    },
+    "banners": {
+      "interactiveControl": "交互控制已启用——在屏幕上点击或输入即可控制此会话的显示器。",
+      "switchToViewOnly": "切换为仅查看"
+    },
+    "states": {
+      "checkingStatus": "正在检查虚拟显示器状态...",
+      "unavailableTitle": "虚拟显示器不可用",
+      "unavailableDescription": "隔离虚拟显示器需要安装了 helix-space 的 Linux 主机或远程 Linux 工作节点。",
+      "readyTitle": "隔离虚拟显示器已就绪",
+      "readyDescription": "为此会话启动专属 X11 显示器，以查看或接管 GUI 应用与浏览器。",
+      "readyDescriptionOnWorker": "在 {{worker}} 上为此会话启动专属 X11 显示器，以查看或接管 GUI 应用与浏览器。",
+      "canvasViewOnlyAria": "虚拟显示器（仅查看）",
+      "canvasInteractiveAria": "虚拟显示器（交互控制）",
+      "connectingTo": "正在连接到 {{target}}...",
+      "virtualDisplay": "虚拟显示器",
+      "streamError": "屏幕流连接错误"
+    }
+  },
+  "browser": {
+    "controls": {
+      "backAria": "浏览器后退",
+      "backTitle": "后退",
+      "forwardAria": "浏览器前进",
+      "forwardTitle": "前进",
+      "reloadAria": "刷新页面",
+      "reloadTitle": "刷新",
+      "urlAria": "浏览器地址栏",
+      "urlPlaceholder": "搜索或输入网址（例如 google.com）",
+      "go": "前往",
+      "inspectElement": "选取页面元素以添加批注",
+      "addScreenshot": "将截图添加到对话",
+      "openExternal": "在外部浏览器中打开",
+      "closeBrowser": "关闭浏览器",
+      "scrollUpAria": "向上滚动页面",
+      "scrollUpTitle": "向上滚动页面",
+      "scrollDownAria": "向下滚动页面",
+      "scrollDownTitle": "向下滚动页面",
+      "signInAria": "手动登录浏览器",
+      "signInTitle": "使用 Helix 配置文件打开真实 Chrome/Edge 窗口进行登录（将保存 Cookie）",
+      "signIn": "登录"
+    },
+    "messages": {
+      "pickElementHint": "点击页面中的任意元素以添加批注（按 Esc 取消）。",
+      "nativeEmptyHint": "在上方输入网址以打开此对话专属的隔离 Edge WebView2 浏览器（支持原生 Windows SSO / Device PRT）。",
+      "viewportAlt": "浏览器视口",
+      "thinking": "思考中…",
+      "interactHint": "点击以交互、滚动以浏览、在聚焦输入框中输入。Cookie 与登录状态将在重启后保留。",
+      "emptyState": "尚未加载页面。请在上方输入网址，或让智能体打开网页。",
+      "actionLog": "操作日志（{{count}}）"
+    }
+  },
+  "files": {
+    "explorerAria": "工作区文件浏览器",
+    "tabs": {
+      "files": "文件",
+      "closeFileAria": "关闭 {{name}}"
+    },
+    "toolbar": {
+      "filesystemSourceAria": "文件系统来源",
+      "remote": "远程",
+      "local": "本地",
+      "parentDirectoryAria": "上级目录",
+      "upTo": "返回 {{path}}",
+      "atRoot": "已位于根目录",
+      "remoteHomeAria": "远程主目录",
+      "goTo": "前往 {{path}}",
+      "defaultDirectory": "默认目录",
+      "remotePathAria": "远程目录路径",
+      "refreshRemoteAria": "刷新远程文件",
+      "filterRemoteAria": "筛选远程目录",
+      "filterRemotePlaceholder": "筛选当前文件夹...",
+      "filterWorkspaceAria": "筛选工作区文件",
+      "filterWorkspacePlaceholder": "按路径筛选文件...",
+      "refreshWorkspaceAria": "刷新工作区文件",
+      "modifiedByTeam": "团队已修改 {{count}} 个文件",
+      "remoteWorkerTitle": "远程工作节点：{{name}}",
+      "remoteWorkerTitleWithDir": "远程工作节点：{{name}} · {{dir}}"
+    },
+    "tree": {
+      "copyPathAria": "复制路径 {{path}}",
+      "copyRelativePathTitle": "复制相对路径",
+      "symlink": "符号链接",
+      "ignoredBySearch": "搜索已忽略",
+      "symlinkedFolderAria": "符号链接文件夹",
+      "symlinkedFileAria": "符号链接文件",
+      "emptyFolder": "空文件夹"
+    },
+    "empty": {
+      "noMatchingRemote": "当前文件夹中没有匹配项。",
+      "emptyRemoteDir": "此远程目录为空。",
+      "searchingWorkspace": "正在搜索工作区...",
+      "noMatchingFiles": "没有匹配的工作区文件。",
+      "noFilesInWorkspace": "此工作区中未找到文件。"
+    },
+    "viewer": {
+      "backToFilesAria": "返回文件列表",
+      "updated": "已更新",
+      "synced": "已同步",
+      "formatted": "格式化",
+      "table": "表格",
+      "preview": "预览",
+      "raw": "原始文本",
+      "code": "代码",
+      "reloadFileAria": "从磁盘重新加载文件",
+      "findInFileAria": "在文件中查找",
+      "findInFileTitle": "在文件中查找 (Ctrl+F)",
+      "findInFilePlaceholder": "在文件中查找...",
+      "copyFileContentAria": "复制文件内容",
+      "fileActionsAria": "文件操作",
+      "fileActionsMenuAria": "文件操作菜单",
+      "searchMatches": "{{current}} / {{total}}",
+      "noResults": "无结果",
+      "previousMatchAria": "上一个匹配项",
+      "nextMatchAria": "下一个匹配项",
+      "closeSearchAria": "关闭文件查找",
+      "readingFile": "正在读取文件…",
+      "binaryPreviewUnavailable": "二进制文件（{{size}} 字节）——暂不支持预览。",
+      "fileTruncated": "文件已截断至 512 KB（总计 {{size}} 字节）。",
+      "htmlScriptsDisabled": "为确保安全，内联 HTML 预览已禁用脚本。",
+      "openInExternalBrowser": "在外部浏览器中打开",
+      "fileSelectionActionsAria": "选中文本操作",
+      "quote": "引用"
+    },
+    "contextMenu": {
+      "tabActionsAria": "文件标签页操作",
+      "workspaceFileActionsAria": "工作区文件操作",
+      "open": "打开",
+      "copyContent": "复制内容",
+      "copyImage": "复制图片",
+      "downloadFile": "下载文件",
+      "copyPath": "复制路径",
+      "search": "查找",
+      "showInFileExplorer": "在文件资源管理器中显示",
+      "close": "关闭",
+      "closeOtherTabs": "关闭其他标签页",
+      "closeTabsToRight": "关闭右侧标签页",
+      "closeAllTabs": "关闭全部标签页"
+    }
+  }
+}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   FolderGit2,
@@ -86,6 +87,7 @@ export default function WorktreeSettingsPanel({
   settings,
   onUpdateSettings,
 }: WorktreeSettingsPanelProps) {
+  const { t } = useTranslation("settings");
   const [projects, setProjects] = useState<Project[]>([]);
   const [entries, setEntries] = useState<RepoTrustEntry[]>([]);
   const [customRepoDirs, setCustomRepoDirs] = useState<string[]>([]);
@@ -313,7 +315,7 @@ export default function WorktreeSettingsPanel({
   return (
     <div className="space-y-4" data-testid="worktree-settings-panel">
       <div>
-        <h3 className="text-sm font-semibold">Worktrees & Checkpoints</h3>
+        <h3 className="text-sm font-semibold">{t("worktrees.title")}</h3>
         <p className="text-xs text-muted-foreground">
           Configure automatic per-turn Git checkpoints and manage repository
           trust for <code className="font-mono">.helix.yaml</code> setup and
@@ -331,12 +333,10 @@ export default function WorktreeSettingsPanel({
               htmlFor="setting-worktree-checkpoints-enabled"
               className="block text-sm font-medium text-foreground cursor-pointer"
             >
-              Automatic per-turn worktree checkpoints
+              {t("worktrees.autoCheckpointsLabel")}
             </label>
             <p className="text-xs text-muted-foreground">
-              Capture a lightweight Git snapshot before every prompt in a
-              worktree session so you can preview and roll back working tree
-              changes anytime.
+              {t("worktrees.autoCheckpointsDescription")}
             </p>
           </div>
           <button
@@ -344,7 +344,7 @@ export default function WorktreeSettingsPanel({
             type="button"
             role="switch"
             aria-checked={settings.worktreeCheckpointsEnabled}
-            aria-label="Automatic per-turn worktree checkpoints"
+            aria-label={t("worktrees.autoCheckpointsLabel")}
             onClick={() =>
               onUpdateSettings({
                 worktreeCheckpointsEnabled:
@@ -378,10 +378,10 @@ export default function WorktreeSettingsPanel({
               htmlFor="setting-worktree-default-new-chats"
               className="block text-sm font-medium text-foreground cursor-pointer"
             >
-              Use Git worktree by default for new chats
+              {t("worktrees.defaultWorktreeLabel")}
             </label>
             <p className="text-xs text-muted-foreground">
-              Start new project chats in an isolated Git worktree by default. Can be overridden per project in Project Settings.
+              {t("worktrees.defaultWorktreeDescription")}
             </p>
           </div>
           <button
@@ -389,7 +389,7 @@ export default function WorktreeSettingsPanel({
             type="button"
             role="switch"
             aria-checked={settings.defaultUseWorktree}
-            aria-label="Use Git worktree by default for new chats"
+            aria-label={t("worktrees.defaultWorktreeLabel")}
             onClick={() =>
               onUpdateSettings({
                 defaultUseWorktree: !settings.defaultUseWorktree,

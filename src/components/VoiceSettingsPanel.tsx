@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -54,6 +55,7 @@ export default function VoiceSettingsPanel({
   settings,
   onUpdateSettings,
 }: VoiceSettingsPanelProps = {}) {
+  const { t } = useTranslation("settings");
   const [localLiveStreaming, setLocalLiveStreaming] = useState<boolean>(
     () => settings?.voiceLiveStreaming ?? loadSettings().voiceLiveStreaming,
   );
@@ -286,11 +288,9 @@ export default function VoiceSettingsPanel({
   return (
     <div className="space-y-4">
       <div>
-        <h3 className="text-sm font-medium">Voice Dictation</h3>
+        <h3 className="text-sm font-medium">{t("voice.title")}</h3>
         <p className="text-xs text-muted-foreground mt-0.5">
-          Transcribe speech locally on your machine into the chat composer. The
-          model downloads automatically the first time you click the microphone
-          button, or you can manage it here.
+          {t("voice.subtitle")}
         </p>
       </div>
 
@@ -303,29 +303,26 @@ export default function VoiceSettingsPanel({
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-sm font-medium">
-                  Microphone &amp; Permissions
+                  {t("voice.microphonePermissions")}
                 </span>
                 {micPermission === "granted" ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 px-2 py-0.5 text-[11px] font-medium">
                     <CheckCircle2 className="h-3 w-3" />
-                    Allowed
+                    {t("voice.allowed")}
                   </span>
                 ) : micPermission === "denied" ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-destructive/15 text-destructive px-2 py-0.5 text-[11px] font-medium">
                     <AlertTriangle className="h-3 w-3" />
-                    Blocked
+                    {t("voice.blocked")}
                   </span>
                 ) : (
                   <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
-                    Not granted yet
+                    {t("voice.notGrantedYet")}
                   </span>
                 )}
               </div>
               <p className="text-xs text-muted-foreground mt-1">
-                Choose which microphone Helix listens to, or re-enable access if
-                you previously dismissed or denied the prompt. You can also
-                right-click the chat microphone button to switch devices
-                quickly.
+                {t("voice.microphoneDescription")}
               </p>
             </div>
           </div>
@@ -336,12 +333,12 @@ export default function VoiceSettingsPanel({
             htmlFor="helix-voice-mic-select"
             className="text-xs font-medium text-foreground block"
           >
-            Input Device
+            {t("voice.inputDevice")}
           </label>
           <div className="flex items-center gap-2">
             <select
               id="helix-voice-mic-select"
-              aria-label="Microphone device"
+              aria-label={t("voice.microphoneDeviceAria")}
               value={selectedMicId}
               onChange={(e) => {
                 const next = e.target.value;
@@ -350,7 +347,7 @@ export default function VoiceSettingsPanel({
               }}
               className="flex-1 min-w-0 h-8 rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
             >
-              <option value="">System Default</option>
+              <option value="">{t("voice.systemDefault")}</option>
               {micDevices.map((dev) => (
                 <option key={dev.deviceId} value={dev.deviceId}>
                   {dev.label}

@@ -1,0 +1,170 @@
+{
+  "screen": {
+    "status": {
+      "connected": "Connected",
+      "connecting": "Connecting",
+      "error": "Error",
+      "disconnected": "Disconnected"
+    },
+    "controls": {
+      "takeControl": "Take Control",
+      "takeControlTitle": "Switch to interactive control (mouse & keyboard)",
+      "viewOnly": "View Only",
+      "viewOnlyTitle": "Return to view-only mode",
+      "fit": "Fit",
+      "nativeScale": "1:1",
+      "fitEnabledTitle": "Fit to window enabled (click for 1:1 native pixels)",
+      "nativeScaleTitle": "1:1 native pixels (click to fit to window)",
+      "reconnect": "Reconnect",
+      "reconnectTitle": "Reconnect to virtual display",
+      "stop": "Stop",
+      "stopTitle": "Stop virtual display",
+      "starting": "Starting...",
+      "startingDisplay": "Starting Display...",
+      "startScreen": "Start Screen",
+      "enterFullscreen": "Enter fullscreen",
+      "exitFullscreen": "Exit fullscreen",
+      "fullscreen": "Fullscreen",
+      "retry": "Retry",
+      "checkAgain": "Check Again"
+    },
+    "banners": {
+      "interactiveControl": "Interactive control active — click or type on the screen to control this session's display.",
+      "switchToViewOnly": "Switch to View Only"
+    },
+    "states": {
+      "checkingStatus": "Checking virtual display status...",
+      "unavailableTitle": "Virtual Display Unavailable",
+      "unavailableDescription": "Isolated virtual displays require a Linux host or Remote Linux Worker with helix-space installed.",
+      "readyTitle": "Isolated Virtual Display Ready",
+      "readyDescription": "Start a dedicated X11 display for this session to watch or take control of GUI apps and browsers.",
+      "readyDescriptionOnWorker": "Start a dedicated X11 display for this session to watch or take control of GUI apps and browsers on {{worker}}.",
+      "canvasViewOnlyAria": "Virtual display (view only)",
+      "canvasInteractiveAria": "Virtual display (interactive control)",
+      "connectingTo": "Connecting to {{target}}...",
+      "virtualDisplay": "virtual display",
+      "streamError": "Screen stream error"
+    }
+  },
+  "browser": {
+    "controls": {
+      "backAria": "Browser back",
+      "backTitle": "Back",
+      "forwardAria": "Browser forward",
+      "forwardTitle": "Forward",
+      "reloadAria": "Browser reload",
+      "reloadTitle": "Reload",
+      "urlAria": "Browser URL",
+      "urlPlaceholder": "Search or enter URL (e.g. google.com)",
+      "go": "Go",
+      "inspectElement": "Inspect element to comment",
+      "addScreenshot": "Add screenshot to conversation",
+      "openExternal": "Open in external browser",
+      "closeBrowser": "Close browser",
+      "scrollUpAria": "Browser scroll up",
+      "scrollUpTitle": "Scroll page up",
+      "scrollDownAria": "Browser scroll down",
+      "scrollDownTitle": "Scroll page down",
+      "signInAria": "Manual browser sign in",
+      "signInTitle": "Open real Chrome/Edge window on Helix profile to sign in (saves cookies)",
+      "signIn": "Sign in"
+    },
+    "messages": {
+      "pickElementHint": "Click any element in the page to add a comment (Esc to cancel).",
+      "nativeEmptyHint": "Enter a URL above to open an isolated Edge WebView2 browser for this chat (supports native Windows SSO / Device PRT).",
+      "viewportAlt": "Browser viewport",
+      "thinking": "Thinking…",
+      "interactHint": "Click to interact, scroll to pan, type into focused fields. Cookies & logins persist across restarts.",
+      "emptyState": "No page loaded yet. Enter a URL above or ask an agent to open a webpage.",
+      "actionLog": "Action Log ({{count}})"
+    }
+  },
+  "files": {
+    "explorerAria": "Workspace files explorer",
+    "tabs": {
+      "files": "Files",
+      "closeFileAria": "Close {{name}}"
+    },
+    "toolbar": {
+      "filesystemSourceAria": "Filesystem source",
+      "remote": "Remote",
+      "local": "Local",
+      "parentDirectoryAria": "Parent directory",
+      "upTo": "Up to {{path}}",
+      "atRoot": "At root",
+      "remoteHomeAria": "Remote home directory",
+      "goTo": "Go to {{path}}",
+      "defaultDirectory": "Default directory",
+      "remotePathAria": "Remote directory path",
+      "refreshRemoteAria": "Refresh remote files",
+      "filterRemoteAria": "Filter remote directory",
+      "filterRemotePlaceholder": "Filter current folder...",
+      "filterWorkspaceAria": "Filter workspace files",
+      "filterWorkspacePlaceholder": "Filter files by path...",
+      "refreshWorkspaceAria": "Refresh workspace files",
+      "modifiedByTeam": "{{count}} modified by team",
+      "remoteWorkerTitle": "Remote worker: {{name}}",
+      "remoteWorkerTitleWithDir": "Remote worker: {{name}} · {{dir}}"
+    },
+    "tree": {
+      "copyPathAria": "Copy path {{path}}",
+      "copyRelativePathTitle": "Copy relative path",
+      "symlink": "symlink",
+      "ignoredBySearch": "ignored by search",
+      "symlinkedFolderAria": "Symlinked folder",
+      "symlinkedFileAria": "Symlinked file",
+      "emptyFolder": "Empty folder"
+    },
+    "empty": {
+      "noMatchingRemote": "No matching entries in this folder.",
+      "emptyRemoteDir": "This remote directory is empty.",
+      "searchingWorkspace": "Searching workspace...",
+      "noMatchingFiles": "No matching workspace files.",
+      "noFilesInWorkspace": "No files found in this workspace."
+    },
+    "viewer": {
+      "backToFilesAria": "Back to files",
+      "updated": "Updated",
+      "synced": "Synced",
+      "formatted": "Formatted",
+      "table": "Table",
+      "preview": "Preview",
+      "raw": "Raw",
+      "code": "Code",
+      "reloadFileAria": "Reload file from disk",
+      "findInFileAria": "Find in file",
+      "findInFileTitle": "Find in file (Ctrl+F)",
+      "findInFilePlaceholder": "Find in file...",
+      "copyFileContentAria": "Copy file content",
+      "fileActionsAria": "File actions",
+      "fileActionsMenuAria": "File actions menu",
+      "searchMatches": "{{current}} of {{total}}",
+      "noResults": "No results",
+      "previousMatchAria": "Previous match",
+      "nextMatchAria": "Next match",
+      "closeSearchAria": "Close file search",
+      "readingFile": "Reading file…",
+      "binaryPreviewUnavailable": "Binary file ({{size}} bytes) — preview not available.",
+      "fileTruncated": "File truncated to 512 KB (total {{size}} bytes).",
+      "htmlScriptsDisabled": "Scripts are disabled in inline HTML preview for safety.",
+      "openInExternalBrowser": "Open in external browser",
+      "fileSelectionActionsAria": "File selection actions",
+      "quote": "Quote"
+    },
+    "contextMenu": {
+      "tabActionsAria": "File tab actions",
+      "workspaceFileActionsAria": "Workspace file actions",
+      "open": "Open",
+      "copyContent": "Copy Content",
+      "copyImage": "Copy Image",
+      "downloadFile": "Download File",
+      "copyPath": "Copy Path",
+      "search": "Search",
+      "showInFileExplorer": "Show in File Explorer",
+      "close": "Close",
+      "closeOtherTabs": "Close other tabs",
+      "closeTabsToRight": "Close tabs to the right",
+      "closeAllTabs": "Close all tabs"
+    }
+  }
+}

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, FolderOpen, FolderPlus, X } from "lucide-react";
 import type {
   AgentConnection,
@@ -46,6 +47,7 @@ export default function ProjectCreateModal({
   onCreate,
   onClose,
 }: ProjectCreateModalProps) {
+  const { t } = useTranslation("modals");
   const [name, setName] = useState("");
   const [workingDir, setWorkingDir] = useState("");
   const [defaultAgentId, setDefaultAgentId] = useState<string | null>(null);
@@ -144,7 +146,7 @@ export default function ProjectCreateModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
-      setError("Project name is required.");
+      setError(t("projectCreate.nameRequiredError"));
       return;
     }
     setError(null);
@@ -176,7 +178,7 @@ export default function ProjectCreateModal({
       className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Create project"
+      aria-label={t("projectCreate.dialogAria")}
     >
       <form
         onSubmit={handleSubmit}
@@ -189,12 +191,10 @@ export default function ProjectCreateModal({
             </div>
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-foreground">
-                Create a Project
+                {t("projectCreate.title")}
               </h2>
               <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
-                Projects give every chat and agent squad a shared working
-                directory, persistent memory, custom instructions, and default
-                model settings.
+                {t("projectCreate.subtitle")}
               </p>
             </div>
           </div>
@@ -202,7 +202,7 @@ export default function ProjectCreateModal({
             type="button"
             variant="ghost"
             size="icon"
-            aria-label="Close create project"
+            aria-label={t("projectCreate.closeAria")}
             onClick={onClose}
             className="h-9 w-9 sm:h-7 sm:w-7 shrink-0"
           >
@@ -219,34 +219,34 @@ export default function ProjectCreateModal({
 
           <div className="space-y-1.5">
             <label className="block text-xs font-medium text-muted-foreground select-none">
-              Working directory
+              {t("projectCreate.workingDirectory")}
             </label>
             <div className="flex gap-2">
               <Input
                 className="font-mono text-xs flex-1"
-                placeholder="C:\path\to\workspace"
+                placeholder={t("projectCreate.workingDirectoryPlaceholder")}
                 value={workingDir}
                 onChange={(e) => setWorkingDir(e.target.value)}
               />
               <Button
                 type="button"
                 variant="outline"
-                aria-label="Browse working directory"
+                aria-label={t("projectCreate.browseAria")}
                 onClick={handleBrowse}
               >
                 <FolderOpen className="h-3.5 w-3.5" />
-                Browse
+                {t("projectCreate.browse")}
               </Button>
             </div>
           </div>
 
           <div className="space-y-1.5">
             <label className="block text-xs font-medium text-muted-foreground select-none">
-              Project name
+              {t("projectCreate.projectName")}
             </label>
             <Input
               autoFocus
-              placeholder="Project name"
+              placeholder={t("projectCreate.projectNamePlaceholder")}
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
@@ -255,17 +255,17 @@ export default function ProjectCreateModal({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-muted-foreground select-none">
-                Default ACP agent
+                {t("projectCreate.defaultAgent")}
               </label>
               <SearchableConfigSelect
-                ariaLabel="Default ACP agent"
-                optionName="Default ACP agent"
+                ariaLabel={t("projectCreate.defaultAgent")}
+                optionName={t("projectCreate.defaultAgent")}
                 choices={agentConnections.map((conn) => ({
                   value: conn.id,
                   name: `${conn.name} (${conn.transport})`,
                 }))}
                 value={defaultAgentId ?? ""}
-                emptyOptionLabel="Use global default agent"
+                emptyOptionLabel={t("projectCreate.useGlobalDefaultAgent")}
                 variant="form"
                 onChange={(val) => {
                   const next = val || null;
@@ -277,14 +277,14 @@ export default function ProjectCreateModal({
 
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-muted-foreground select-none">
-                Tool permissions
+                {t("projectCreate.toolPermissions")}
               </label>
               <SearchableConfigSelect
-                ariaLabel="Tool permissions"
-                optionName="Tool permissions"
+                ariaLabel={t("projectCreate.toolPermissions")}
+                optionName={t("projectCreate.toolPermissions")}
                 choices={[
-                  { value: "ask", name: "Ask every time" },
-                  { value: "allow_all", name: "Allow all tool calls" },
+                  { value: "ask", name: t("projectCreate.askEveryTime") },
+                  { value: "allow_all", name: t("projectCreate.allowAllTools") },
                 ]}
                 value={permissionPolicy}
                 variant="form"
@@ -295,7 +295,7 @@ export default function ProjectCreateModal({
 
           {defaultAgentId && isProbingAgent && (
             <p className="text-[11px] text-muted-foreground">
-              Loading agent model &amp; thinking options…
+              {t("projectCreate.loadingAgentOptions")}
             </p>
           )}
 
@@ -313,13 +313,13 @@ export default function ProjectCreateModal({
                     {opt.name}
                   </label>
                   <SearchableConfigSelect
-                    ariaLabel={`Default ${opt.name}`}
+                    ariaLabel={t("projectCreate.defaultOptionAria", { name: opt.name })}
                     optionName={opt.name}
                     optionId={opt.id}
                     optionCategory={opt.category}
                     choices={opt.options}
                     value={defaultConfigOptions[opt.id] ?? ""}
-                    emptyOptionLabel="Agent default"
+                    emptyOptionLabel={t("projectCreate.agentDefault")}
                     variant="form"
                     onChange={(val) => {
                       setDefaultConfigOptions((prev) => {
@@ -347,17 +347,17 @@ export default function ProjectCreateModal({
               ) : (
                 <ChevronRight className="h-3.5 w-3.5" />
               )}
-              Advanced Defaults
+              {t("projectCreate.advancedDefaults")}
             </button>
 
             {showAdvanced && (
               <div className="mt-3 space-y-3">
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium text-muted-foreground select-none">
-                    Description
+                    {t("projectCreate.description")}
                   </label>
                   <Input
-                    placeholder="Short summary of this workspace"
+                    placeholder={t("projectCreate.descriptionPlaceholder")}
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
                   />
@@ -365,11 +365,11 @@ export default function ProjectCreateModal({
 
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium text-muted-foreground select-none">
-                    System instructions
+                    {t("projectCreate.systemInstructions")}
                   </label>
                   <textarea
                     rows={3}
-                    placeholder="Shared project rules, coding conventions, or context for every chat..."
+                    placeholder={t("projectCreate.systemInstructionsPlaceholder")}
                     value={instructions}
                     onChange={(e) => setInstructions(e.target.value)}
                     className="w-full px-3 py-2 rounded-md border border-input bg-background text-xs focus:outline-none focus:ring-2 focus:ring-ring"
@@ -379,7 +379,7 @@ export default function ProjectCreateModal({
                 {mcpServers.length > 0 && (
                   <div className="space-y-1.5">
                     <label className="block text-xs font-medium text-muted-foreground select-none">
-                      Project MCP Servers
+                      {t("projectCreate.projectMcpServers")}
                     </label>
                     <div className="flex flex-wrap gap-2">
                       {mcpServers.map((srv) => {
@@ -411,18 +411,18 @@ export default function ProjectCreateModal({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1.5">
                     <label className="block text-xs font-medium text-muted-foreground select-none">
-                      Memory provider override
+                      {t("projectCreate.memoryProviderOverride")}
                     </label>
                     <SearchableConfigSelect
-                      ariaLabel="Project memory provider"
-                      optionName="Memory provider"
+                      ariaLabel={t("projectCreate.memoryProviderAria")}
+                      optionName={t("projectCreate.memoryProviderOptionName")}
                       choices={[
-                        { value: "local", name: "Local SQLite" },
-                        { value: "hindsight", name: "Hindsight" },
-                        { value: "none", name: "Disabled" },
+                        { value: "local", name: t("projectCreate.memoryLocalSqlite") },
+                        { value: "hindsight", name: t("projectCreate.memoryHindsight") },
+                        { value: "none", name: t("projectCreate.memoryDisabled") },
                       ]}
                       value={memoryProvider}
-                      emptyOptionLabel="Use global setting"
+                      emptyOptionLabel={t("projectCreate.useGlobalSetting")}
                       variant="form"
                       onChange={setMemoryProvider}
                     />
@@ -430,11 +430,11 @@ export default function ProjectCreateModal({
                   {memoryProvider !== "local" && memoryProvider !== "none" && (
                     <div className="space-y-1.5">
                       <label className="block text-xs font-medium text-muted-foreground select-none">
-                        Hindsight Bank ID
+                        {t("projectCreate.hindsightBankId")}
                       </label>
                       <Input
-                        aria-label="Project memory bank ID"
-                        placeholder="Optional bank ID"
+                        aria-label={t("projectCreate.hindsightBankIdAria")}
+                        placeholder={t("projectCreate.optionalBankIdPlaceholder")}
                         value={memoryBankId}
                         onChange={(e) => setMemoryBankId(e.target.value)}
                       />
@@ -448,10 +448,12 @@ export default function ProjectCreateModal({
 
         <div className="flex items-center justify-end gap-2 px-5 py-3.5 border-t border-border bg-card/40 shrink-0">
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>
-            Cancel
+            {t("projectCreate.cancel")}
           </Button>
           <Button type="submit" size="sm" disabled={isSubmitting}>
-            {isSubmitting ? "Creating…" : "Create Project"}
+            {isSubmitting
+              ? t("projectCreate.creating")
+              : t("projectCreate.createProject")}
           </Button>
         </div>
       </form>
@@ -459,7 +461,7 @@ export default function ProjectCreateModal({
         <RemotePathPickerModal
           mode="directory"
           initialPath={workingDir}
-          title="Select Project Working Directory"
+          title={t("projectCreate.selectWorkingDirTitle")}
           onSelect={(picked) => {
             applyPickedDirectory(picked);
             setShowRemoteDirPicker(false);

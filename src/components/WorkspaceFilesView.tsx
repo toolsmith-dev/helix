@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   ArrowLeft,
   ArrowUp,
@@ -351,6 +352,7 @@ export default function WorkspaceFilesView({
   onConsumeRequestedFile,
   onQuoteSelection,
 }: WorkspaceFilesViewProps) {
+  const { t } = useTranslation("workspace");
   const [browseMode, setBrowseMode] = useState<"remote" | "local">(
     isRemoteHermes ? "remote" : "local",
   );
@@ -1061,8 +1063,8 @@ export default function WorkspaceFilesView({
         )}
         <button
           type="button"
-          aria-label={`Copy path ${filePath}`}
-          title="Copy relative path"
+          aria-label={t("files.tree.copyPathAria", { path: filePath })}
+          title={t("files.tree.copyRelativePathTitle")}
           onClick={(e) => {
             e.stopPropagation();
             void navigator.clipboard?.writeText(filePath);
@@ -1090,8 +1092,8 @@ export default function WorkspaceFilesView({
         const children = dirEntriesByPath[entry.path];
         const dirTitle = [
           entry.path,
-          entry.isSymlink ? "symlink" : null,
-          entry.isIgnored ? "ignored by search" : null,
+          entry.isSymlink ? t("files.tree.symlink") : null,
+          entry.isIgnored ? t("files.tree.ignoredBySearch") : null,
         ]
           .filter(Boolean)
           .join(" · ");
@@ -1148,7 +1150,7 @@ export default function WorkspaceFilesView({
               <span className="truncate font-medium">{entry.name}</span>
               {entry.isSymlink && (
                 <Link2
-                  aria-label="Symlinked folder"
+                  aria-label={t("files.tree.symlinkedFolderAria")}
                   className="h-3 w-3 text-muted-foreground/70 shrink-0"
                 />
               )}
@@ -1172,7 +1174,7 @@ export default function WorkspaceFilesView({
                       style={{ paddingLeft: `${26 + (depth + 1) * 14}px` }}
                       className="py-1 pr-2 text-[11px] italic text-muted-foreground/60"
                     >
-                      Empty folder
+                      {t("files.tree.emptyFolder")}
                     </div>
                   )}
                 {!dirError &&
@@ -1191,7 +1193,11 @@ export default function WorkspaceFilesView({
           key={entry.path}
           role="button"
           tabIndex={0}
-          title={entry.isSymlink ? `${entry.path} · symlink` : entry.path}
+          title={
+            entry.isSymlink
+              ? `${entry.path} · ${t("files.tree.symlink")}`
+              : entry.path
+          }
           data-symlink={entry.isSymlink ? "true" : undefined}
           onClick={() => void openFile(entry.path)}
           onContextMenu={(e) => {
@@ -1218,7 +1224,7 @@ export default function WorkspaceFilesView({
           <span className="truncate">{entry.name}</span>
           {entry.isSymlink && (
             <Link2
-              aria-label="Symlinked file"
+              aria-label={t("files.tree.symlinkedFileAria")}
               className="h-3 w-3 text-muted-foreground/70 shrink-0"
             />
           )}
@@ -1230,7 +1236,7 @@ export default function WorkspaceFilesView({
   return (
     <div
       className="flex-1 flex flex-col min-w-0 min-h-0 bg-background"
-      aria-label="Workspace files explorer"
+      aria-label={t("files.explorerAria")}
     >
       {/* Tab Bar — hidden while no file tabs are open (SessionView already
           exposes the Chat/Files switch) */}
@@ -1247,51 +1253,51 @@ export default function WorkspaceFilesView({
           )}
         >
           <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
-          <span>Files</span>
+          <span>{t("files.tabs.files")}</span>
         </button>
 
-        {openTabs.map((t) => {
-          const { Icon, colorClass } = getFileIconMeta(t.label);
+        {openTabs.map((tab) => {
+          const { Icon, colorClass } = getFileIconMeta(tab.label);
           return (
             <div
-              key={t.key}
+              key={tab.key}
               onMouseDown={(e) => {
                 if (e.button === 1) e.preventDefault();
               }}
               onAuxClick={(e) => {
                 if (e.button === 1) {
                   e.preventDefault();
-                  closeTab(t.key);
+                  closeTab(tab.key);
                 }
               }}
               onContextMenu={(e) => {
                 e.preventDefault();
                 setFileTabContextMenu({
-                  key: t.key,
+                  key: tab.key,
                   x: Math.min(e.clientX, window.innerWidth - 196),
                   y: Math.min(e.clientY, window.innerHeight - 160),
                 });
               }}
               className={cn(
                 "inline-flex items-center gap-1 pl-2.5 pr-1 py-1.5 md:py-1 rounded-md shrink-0 transition-colors",
-                activeTab === t.key
+                activeTab === tab.key
                   ? "bg-card text-foreground shadow-xs border border-border/70"
                   : "text-muted-foreground hover:text-foreground hover:bg-muted/40",
               )}
             >
               <button
                 type="button"
-                onClick={() => setActiveTab(t.key)}
+                onClick={() => setActiveTab(tab.key)}
                 className="inline-flex items-center gap-1.5 max-w-[160px]"
-                title={t.key}
+                title={tab.key}
               >
                 <Icon className={cn("h-3 w-3 shrink-0", colorClass)} />
-                <span className="truncate">{t.label}</span>
+                <span className="truncate">{tab.label}</span>
               </button>
               <button
                 type="button"
-                aria-label={`Close ${t.label}`}
-                onClick={() => closeTab(t.key)}
+                aria-label={t("files.tabs.closeFileAria", { name: tab.label })}
+                onClick={() => closeTab(tab.key)}
                 className="p-1.5 md:p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground"
               >
                 <X className="h-3 w-3" />
@@ -1315,7 +1321,16 @@ export default function WorkspaceFilesView({
                 {remoteWorkerName && (
                 <span
                   data-testid="workspace-remote-worker-badge"
-                  title={`Remote worker: ${remoteWorkerName}${workspaceDir ? ` · ${workspaceDir}` : ""}`}
+                  title={
+                    workspaceDir
+                      ? t("files.toolbar.remoteWorkerTitleWithDir", {
+                          name: remoteWorkerName,
+                          dir: workspaceDir,
+                        })
+                      : t("files.toolbar.remoteWorkerTitle", {
+                          name: remoteWorkerName,
+                        })
+                  }
                   className={cn(
                     "inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium shrink-0 max-w-[140px]",
                     getWorkerKindStyle(remoteWorkerKind).sidebarBadge,
@@ -1328,7 +1343,7 @@ export default function WorkspaceFilesView({
               {workspaceDir && (
                   <div
                     role="group"
-                    aria-label="Filesystem source"
+                    aria-label={t("files.toolbar.filesystemSourceAria")}
                     className="inline-flex rounded-md border border-border/70 overflow-hidden shrink-0"
                   >
                     <button
@@ -1337,7 +1352,7 @@ export default function WorkspaceFilesView({
                       onClick={() => setBrowseMode("remote")}
                       className="px-2 py-0.5 text-[10px] bg-primary/15 text-primary font-medium"
                     >
-                      Remote
+                      {t("files.toolbar.remote")}
                     </button>
                     <button
                       type="button"
@@ -1348,14 +1363,18 @@ export default function WorkspaceFilesView({
                       }}
                       className="px-2 py-0.5 text-[10px] text-muted-foreground hover:text-foreground"
                     >
-                      Local
+                      {t("files.toolbar.local")}
                     </button>
                   </div>
                 )}
                 <button
                   type="button"
-                  aria-label="Parent directory"
-                  title={remoteParentPath ? `Up to ${remoteParentPath}` : "At root"}
+                  aria-label={t("files.toolbar.parentDirectoryAria")}
+                  title={
+                    remoteParentPath
+                      ? t("files.toolbar.upTo", { path: remoteParentPath })
+                      : t("files.toolbar.atRoot")
+                  }
                   disabled={!remoteParentPath || loadingList}
                   onClick={() => {
                     if (remoteParentPath) {
@@ -1369,8 +1388,12 @@ export default function WorkspaceFilesView({
                 </button>
                 <button
                   type="button"
-                  aria-label="Remote home directory"
-                  title={remoteDefaultPath ? `Go to ${remoteDefaultPath}` : "Default directory"}
+                  aria-label={t("files.toolbar.remoteHomeAria")}
+                  title={
+                    remoteDefaultPath
+                      ? t("files.toolbar.goTo", { path: remoteDefaultPath })
+                      : t("files.toolbar.defaultDirectory")
+                  }
                   disabled={!remoteDefaultPath || loadingList}
                   onClick={() => {
                     if (remoteDefaultPath) {
@@ -1395,7 +1418,7 @@ export default function WorkspaceFilesView({
                 >
                   <input
                     type="text"
-                    aria-label="Remote directory path"
+                    aria-label={t("files.toolbar.remotePathAria")}
                     placeholder="/home/user"
                     value={remotePathInput}
                     onChange={(e) => setRemotePathInput(e.target.value)}
@@ -1404,7 +1427,7 @@ export default function WorkspaceFilesView({
                 </form>
                 <button
                   type="button"
-                  aria-label="Refresh remote files"
+                  aria-label={t("files.toolbar.refreshRemoteAria")}
                   onClick={() => void loadRemoteDirectory(remotePath)}
                   disabled={loadingList}
                   className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-border/70 hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-50 shrink-0"
@@ -1418,8 +1441,8 @@ export default function WorkspaceFilesView({
                 <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
-                  aria-label="Filter remote directory"
-                  placeholder="Filter current folder..."
+                  aria-label={t("files.toolbar.filterRemoteAria")}
+                  placeholder={t("files.toolbar.filterRemotePlaceholder")}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   className="w-full h-8 md:h-7 pl-7 pr-2 rounded-md border border-input bg-background text-base md:text-xs focus:outline-none focus:ring-1 focus:ring-ring"
@@ -1431,7 +1454,7 @@ export default function WorkspaceFilesView({
               {isRemoteHermes && (
                 <div
                   role="group"
-                  aria-label="Filesystem source"
+                  aria-label={t("files.toolbar.filesystemSourceAria")}
                   className="inline-flex rounded-md border border-border/70 overflow-hidden shrink-0"
                 >
                   <button
@@ -1443,7 +1466,7 @@ export default function WorkspaceFilesView({
                     }}
                     className="px-2 py-0.5 text-[10px] text-muted-foreground hover:text-foreground"
                   >
-                    Remote
+                    {t("files.toolbar.remote")}
                   </button>
                   <button
                     type="button"
@@ -1451,14 +1474,23 @@ export default function WorkspaceFilesView({
                     onClick={() => setBrowseMode("local")}
                     className="px-2 py-0.5 text-[10px] bg-primary/15 text-primary font-medium"
                   >
-                    Local
+                    {t("files.toolbar.local")}
                   </button>
                 </div>
               )}
               {remoteWorkerName && (
                 <span
                   data-testid="workspace-remote-worker-badge"
-                  title={`Remote worker: ${remoteWorkerName}${workspaceDir ? ` · ${workspaceDir}` : ""}`}
+                  title={
+                    workspaceDir
+                      ? t("files.toolbar.remoteWorkerTitleWithDir", {
+                          name: remoteWorkerName,
+                          dir: workspaceDir,
+                        })
+                      : t("files.toolbar.remoteWorkerTitle", {
+                          name: remoteWorkerName,
+                        })
+                  }
                   className={cn(
                     "inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium shrink-0 max-w-[140px]",
                     getWorkerKindStyle(remoteWorkerKind).sidebarBadge,
@@ -1478,15 +1510,17 @@ export default function WorkspaceFilesView({
               )}
               {modifiedFiles && Object.keys(modifiedFiles).length > 0 && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-medium shrink-0 whitespace-nowrap">
-                  {Object.keys(modifiedFiles).length} modified by team
+                  {t("files.toolbar.modifiedByTeam", {
+                    count: Object.keys(modifiedFiles).length,
+                  })}
                 </span>
               )}
               <div className="relative flex-1 min-w-0">
                 <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
-                  aria-label="Filter workspace files"
-                  placeholder="Filter files by path..."
+                  aria-label={t("files.toolbar.filterWorkspaceAria")}
+                  placeholder={t("files.toolbar.filterWorkspacePlaceholder")}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   className="w-full h-9 md:h-7 pl-7 pr-2 rounded-md border border-input bg-background text-base md:text-xs focus:outline-none focus:ring-1 focus:ring-ring"
@@ -1494,7 +1528,7 @@ export default function WorkspaceFilesView({
               </div>
               <button
                 type="button"
-                aria-label="Refresh workspace files"
+                aria-label={t("files.toolbar.refreshWorkspaceAria")}
                 onClick={() => void loadFiles()}
                 disabled={loadingList}
                 className="h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center rounded-md border border-border/70 hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-50 shrink-0"
@@ -1520,8 +1554,8 @@ export default function WorkspaceFilesView({
                   !listError && (
                     <div className="text-center text-muted-foreground text-xs py-10">
                       {searchQuery.trim()
-                        ? "No matching entries in this folder."
-                        : "This remote directory is empty."}
+                        ? t("files.empty.noMatchingRemote")
+                        : t("files.empty.emptyRemoteDir")}
                     </div>
                   )}
                 {filteredRemoteEntries.map((entry) => {
@@ -1591,12 +1625,12 @@ export default function WorkspaceFilesView({
                     {loadingSearch && (
                       <div className="flex items-center justify-center gap-1.5 text-muted-foreground text-xs py-6">
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        <span>Searching workspace...</span>
+                        <span>{t("files.empty.searchingWorkspace")}</span>
                       </div>
                     )}
                     {!loadingSearch && searchResults.length === 0 && !listError && (
                       <div className="text-center text-muted-foreground text-xs py-10">
-                        No matching workspace files.
+                        {t("files.empty.noMatchingFiles")}
                       </div>
                     )}
                     {searchResults.map((filePath) => {
@@ -1637,7 +1671,7 @@ export default function WorkspaceFilesView({
                   <>
                     {!loadingList && rootEntries.length === 0 && !listError && (
                       <div className="text-center text-muted-foreground text-xs py-10">
-                        No files found in this workspace.
+                        {t("files.empty.noFilesInWorkspace")}
                       </div>
                     )}
                     {renderDirectoryEntries(rootEntries)}
@@ -1654,7 +1688,7 @@ export default function WorkspaceFilesView({
             <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
               <button
                 type="button"
-                aria-label="Back to files"
+                aria-label={t("files.viewer.backToFilesAria")}
                 onClick={() => setActiveTab("__files__")}
                 className="md:hidden h-8 w-8 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0"
               >
@@ -1669,7 +1703,9 @@ export default function WorkspaceFilesView({
               {activeFileTab.data && (
                 <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 text-[10px] font-medium shrink-0">
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                  {justUpdatedKey === activeFileTab.key ? "Updated" : "Synced"}
+                  {justUpdatedKey === activeFileTab.key
+                    ? t("files.viewer.updated")
+                    : t("files.viewer.synced")}
                 </span>
               )}
             </div>
@@ -1686,10 +1722,10 @@ export default function WorkspaceFilesView({
                     aria-pressed={activeFileTab.viewMode === "preview"}
                     onClick={() =>
                       setOpenTabs((prev) =>
-                        prev.map((t) =>
-                          t.key === activeFileTab.key
-                            ? { ...t, viewMode: "preview" }
-                            : t,
+                        prev.map((tab) =>
+                          tab.key === activeFileTab.key
+                            ? { ...tab, viewMode: "preview" }
+                            : tab,
                         ),
                       )
                     }
@@ -1706,20 +1742,20 @@ export default function WorkspaceFilesView({
                       <Eye className="h-3 w-3" />
                     )}
                     {activePreviewKind === "json"
-                      ? "Formatted"
+                      ? t("files.viewer.formatted")
                       : activePreviewKind === "csv"
-                        ? "Table"
-                        : "Preview"}
+                        ? t("files.viewer.table")
+                        : t("files.viewer.preview")}
                   </button>
                   <button
                     type="button"
                     aria-pressed={activeFileTab.viewMode === "code"}
                     onClick={() =>
                       setOpenTabs((prev) =>
-                        prev.map((t) =>
-                          t.key === activeFileTab.key
-                            ? { ...t, viewMode: "code" }
-                            : t,
+                        prev.map((tab) =>
+                          tab.key === activeFileTab.key
+                            ? { ...tab, viewMode: "code" }
+                            : tab,
                         ),
                       )
                     }
@@ -1731,13 +1767,15 @@ export default function WorkspaceFilesView({
                     )}
                   >
                     <Code2 className="h-3 w-3" />
-                    {activePreviewKind === "markdown" ? "Raw" : "Code"}
+                    {activePreviewKind === "markdown"
+                      ? t("files.viewer.raw")
+                      : t("files.viewer.code")}
                   </button>
                 </div>
               )}
               <button
                 type="button"
-                aria-label="Reload file from disk"
+                aria-label={t("files.viewer.reloadFileAria")}
                 onClick={() => void openFile(activeFileTab.key)}
                 className="h-8 w-8 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground"
               >
@@ -1752,8 +1790,8 @@ export default function WorkspaceFilesView({
                 <>
                   <button
                     type="button"
-                    aria-label="Find in file"
-                    title="Find in file (Ctrl+F)"
+                    aria-label={t("files.viewer.findInFileAria")}
+                    title={t("files.viewer.findInFileTitle")}
                     onClick={() => {
                       setShowFileSearch((v) => {
                         const next = !v;
@@ -1775,7 +1813,7 @@ export default function WorkspaceFilesView({
                   </button>
                   <button
                     type="button"
-                    aria-label="Copy file content"
+                    aria-label={t("files.viewer.copyFileContentAria")}
                     onClick={() => {
                       void navigator.clipboard?.writeText(
                         activeFileTab.data?.content ?? "",
@@ -1796,7 +1834,7 @@ export default function WorkspaceFilesView({
               <div ref={headerActionsMenuRef} className="relative">
                 <button
                   type="button"
-                  aria-label="File actions"
+                  aria-label={t("files.viewer.fileActionsAria")}
                   aria-haspopup="menu"
                   aria-expanded={showHeaderActionsMenu}
                   onClick={() => setShowHeaderActionsMenu((v) => !v)}
@@ -1807,7 +1845,7 @@ export default function WorkspaceFilesView({
                 {showHeaderActionsMenu && (
                   <div
                     role="menu"
-                    aria-label="File actions menu"
+                    aria-label={t("files.viewer.fileActionsMenuAria")}
                     className="absolute right-0 top-full mt-1 z-50 min-w-[190px] rounded-xl border border-border bg-card text-card-foreground shadow-xl py-1.5 text-xs"
                   >
                     {activeFileTab.data && !activeFileTab.data.isBinary && (
@@ -1824,7 +1862,7 @@ export default function WorkspaceFilesView({
                         className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
                       >
                         <Copy className="h-3.5 w-3.5 text-muted-foreground" />
-                        <span>Copy Content</span>
+                        <span>{t("files.contextMenu.copyContent")}</span>
                       </button>
                     )}
                     <button
@@ -1837,7 +1875,7 @@ export default function WorkspaceFilesView({
                       className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
                     >
                       <Download className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span>Download File</span>
+                      <span>{t("files.contextMenu.downloadFile")}</span>
                     </button>
                     <button
                       type="button"
@@ -1851,7 +1889,7 @@ export default function WorkspaceFilesView({
                       className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
                     >
                       <Copy className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span>Copy Path</span>
+                      <span>{t("files.contextMenu.copyPath")}</span>
                     </button>
                     {activeFileTab.data && !activeFileTab.data.isBinary && (
                       <button
@@ -1864,7 +1902,7 @@ export default function WorkspaceFilesView({
                         className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
                       >
                         <Search className="h-3.5 w-3.5 text-muted-foreground" />
-                        <span>Search</span>
+                        <span>{t("files.contextMenu.search")}</span>
                       </button>
                     )}
                     <button
@@ -1877,7 +1915,7 @@ export default function WorkspaceFilesView({
                       className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
                     >
                       <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
-                      <span>Show in File Explorer</span>
+                      <span>{t("files.contextMenu.showInFileExplorer")}</span>
                     </button>
                   </div>
                 )}
@@ -1893,8 +1931,8 @@ export default function WorkspaceFilesView({
                 <input
                   ref={fileSearchInputRef}
                   type="text"
-                  aria-label="Find in file"
-                  placeholder="Find in file..."
+                  aria-label={t("files.viewer.findInFileAria")}
+                  placeholder={t("files.viewer.findInFilePlaceholder")}
                   value={fileSearchQuery}
                   onChange={(e) => setFileSearchQuery(e.target.value)}
                   onKeyDown={(e) => {
@@ -1913,13 +1951,16 @@ export default function WorkspaceFilesView({
                 <span className="text-[11px] text-muted-foreground tabular-nums shrink-0 min-w-[54px] text-right">
                   {fileSearchQuery.trim()
                     ? fileSearchMatches.length > 0
-                      ? `${normalizedSearchIndex + 1} of ${fileSearchMatches.length}`
-                      : "No results"
+                      ? t("files.viewer.searchMatches", {
+                          current: normalizedSearchIndex + 1,
+                          total: fileSearchMatches.length,
+                        })
+                      : t("files.viewer.noResults")
                     : ""}
                 </span>
                 <button
                   type="button"
-                  aria-label="Previous match"
+                  aria-label={t("files.viewer.previousMatchAria")}
                   disabled={fileSearchMatches.length === 0}
                   onClick={() => setFileSearchIndex((prev) => prev - 1)}
                   className="h-8 w-8 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40"
@@ -1928,7 +1969,7 @@ export default function WorkspaceFilesView({
                 </button>
                 <button
                   type="button"
-                  aria-label="Next match"
+                  aria-label={t("files.viewer.nextMatchAria")}
                   disabled={fileSearchMatches.length === 0}
                   onClick={() => setFileSearchIndex((prev) => prev + 1)}
                   className="h-8 w-8 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40"
@@ -1937,7 +1978,7 @@ export default function WorkspaceFilesView({
                 </button>
                 <button
                   type="button"
-                  aria-label="Close file search"
+                  aria-label={t("files.viewer.closeSearchAria")}
                   onClick={() => setShowFileSearch(false)}
                   className="h-8 w-8 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground"
                 >
@@ -1972,7 +2013,7 @@ export default function WorkspaceFilesView({
             {activeFileTab.loading && !activeFileTab.data ? (
               <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
                 <Loader2 className="h-4 w-4 animate-spin text-primary" />
-                <span>Reading file…</span>
+                <span>{t("files.viewer.readingFile")}</span>
               </div>
             ) : activeFileTab.error ? (
               <div className="p-3 rounded-lg border border-destructive/40 bg-destructive/10 text-destructive text-xs">
@@ -2010,15 +2051,17 @@ export default function WorkspaceFilesView({
               />
             ) : activeFileTab.data?.isBinary ? (
               <div className="text-center py-12 text-xs text-muted-foreground">
-                Binary file ({activeFileTab.data.sizeBytes} bytes) — preview not
-                available.
+                {t("files.viewer.binaryPreviewUnavailable", {
+                  size: activeFileTab.data.sizeBytes,
+                })}
               </div>
             ) : activeFileTab.data ? (
               <>
                 {activeFileTab.data.truncated && (
                   <div className="mb-2 px-2.5 py-1.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-300 text-[11px]">
-                    File truncated to 512 KB (total {activeFileTab.data.sizeBytes}{" "}
-                    bytes).
+                    {t("files.viewer.fileTruncated", {
+                      size: activeFileTab.data.sizeBytes,
+                    })}
                   </div>
                 )}
                 {activeFileTab.viewMode === "preview" &&
@@ -2039,9 +2082,7 @@ export default function WorkspaceFilesView({
                   activePreviewKind === "html" ? (
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-border/70 bg-muted/40 text-[11px] text-muted-foreground">
-                      <span>
-                        Scripts are disabled in inline HTML preview for safety.
-                      </span>
+                      <span>{t("files.viewer.htmlScriptsDisabled")}</span>
                       {isLocalBackend() && activeFileTab.data.path && (
                         <button
                           type="button"
@@ -2058,7 +2099,7 @@ export default function WorkspaceFilesView({
                           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-border bg-background text-foreground hover:bg-accent transition-colors text-[11px] font-medium shrink-0"
                         >
                           <ExternalLink className="h-3 w-3" />
-                          Open in external browser
+                          {t("files.viewer.openInExternalBrowser")}
                         </button>
                       )}
                     </div>
@@ -2145,7 +2186,7 @@ export default function WorkspaceFilesView({
             <div
               ref={contextMenuRef}
               role="menu"
-              aria-label="File tab actions"
+              aria-label={t("files.contextMenu.tabActionsAria")}
               style={{ left: fileTabContextMenu.x, top: fileTabContextMenu.y }}
               className="fixed z-50 min-w-[180px] rounded-lg border border-border bg-card text-card-foreground shadow-xl py-1 text-xs"
             >
@@ -2160,7 +2201,7 @@ export default function WorkspaceFilesView({
                 className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
               >
                 <Download className="h-3.5 w-3.5 text-muted-foreground" />
-                <span>Download File</span>
+                <span>{t("files.contextMenu.downloadFile")}</span>
               </button>
               <button
                 type="button"
@@ -2173,7 +2214,7 @@ export default function WorkspaceFilesView({
                 className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
               >
                 <Copy className="h-3.5 w-3.5 text-muted-foreground" />
-                <span>Copy Path</span>
+                <span>{t("files.contextMenu.copyPath")}</span>
               </button>
               <button
                 type="button"
@@ -2186,7 +2227,7 @@ export default function WorkspaceFilesView({
                 className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
               >
                 <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
-                <span>Show in File Explorer</span>
+                <span>{t("files.contextMenu.showInFileExplorer")}</span>
               </button>
               <div className="my-1 border-t border-border" />
               <button
@@ -2199,7 +2240,7 @@ export default function WorkspaceFilesView({
                 }}
                 className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors"
               >
-                Close
+                {t("files.contextMenu.close")}
               </button>
               <button
                 type="button"
@@ -2211,7 +2252,7 @@ export default function WorkspaceFilesView({
                 }}
                 className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors disabled:opacity-40 disabled:pointer-events-none"
               >
-                Close other tabs
+                {t("files.contextMenu.closeOtherTabs")}
               </button>
               <button
                 type="button"
@@ -2223,7 +2264,7 @@ export default function WorkspaceFilesView({
                 }}
                 className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors disabled:opacity-40 disabled:pointer-events-none"
               >
-                Close tabs to the right
+                {t("files.contextMenu.closeTabsToRight")}
               </button>
               <div className="my-1 border-t border-border" />
               <button
@@ -2235,7 +2276,7 @@ export default function WorkspaceFilesView({
                 }}
                 className="w-full text-left px-3 py-1.5 text-destructive hover:bg-destructive/10 transition-colors"
               >
-                Close all tabs
+                {t("files.contextMenu.closeAllTabs")}
               </button>
             </div>
           );
@@ -2245,7 +2286,7 @@ export default function WorkspaceFilesView({
         <div
           ref={fileContextMenuRef}
           role="menu"
-          aria-label="Workspace file actions"
+          aria-label={t("files.contextMenu.workspaceFileActionsAria")}
           style={{ left: fileContextMenu.x, top: fileContextMenu.y }}
           className="fixed z-50 min-w-[195px] rounded-xl border border-border bg-card text-card-foreground shadow-xl py-1.5 text-xs"
         >
@@ -2261,7 +2302,7 @@ export default function WorkspaceFilesView({
               className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
             >
               <Eye className="h-3.5 w-3.5 text-muted-foreground" />
-              <span>Open</span>
+              <span>{t("files.contextMenu.open")}</span>
             </button>
           )}
           {!fileContextMenu.isDir && !fileContextMenu.isBinary && (
@@ -2277,7 +2318,7 @@ export default function WorkspaceFilesView({
               className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
             >
               <Copy className="h-3.5 w-3.5 text-muted-foreground" />
-              <span>Copy Content</span>
+              <span>{t("files.contextMenu.copyContent")}</span>
             </button>
           )}
           {fileContextMenu.imageDataUrl && (
@@ -2292,7 +2333,7 @@ export default function WorkspaceFilesView({
               className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
             >
               <ImageIcon className="h-3.5 w-3.5 text-muted-foreground" />
-              <span>Copy Image</span>
+              <span>{t("files.contextMenu.copyImage")}</span>
             </button>
           )}
           {!fileContextMenu.isDir && (
@@ -2307,7 +2348,7 @@ export default function WorkspaceFilesView({
               className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
             >
               <Download className="h-3.5 w-3.5 text-muted-foreground" />
-              <span>Download File</span>
+              <span>{t("files.contextMenu.downloadFile")}</span>
             </button>
           )}
           <button
@@ -2321,7 +2362,7 @@ export default function WorkspaceFilesView({
             className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
           >
             <Copy className="h-3.5 w-3.5 text-muted-foreground" />
-            <span>Copy Path</span>
+            <span>{t("files.contextMenu.copyPath")}</span>
           </button>
           {fileContextMenu.inViewer && !fileContextMenu.isBinary && (
             <button
@@ -2334,7 +2375,7 @@ export default function WorkspaceFilesView({
               className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
             >
               <Search className="h-3.5 w-3.5 text-muted-foreground" />
-              <span>Search</span>
+              <span>{t("files.contextMenu.search")}</span>
             </button>
           )}
           <button
@@ -2348,7 +2389,7 @@ export default function WorkspaceFilesView({
             className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors text-left"
           >
             <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
-            <span>Show in File Explorer</span>
+            <span>{t("files.contextMenu.showInFileExplorer")}</span>
           </button>
         </div>
       )}
@@ -2356,7 +2397,7 @@ export default function WorkspaceFilesView({
       {fileSelectionAction && onQuoteSelection && (
         <div
           role="toolbar"
-          aria-label="File selection actions"
+          aria-label={t("files.viewer.fileSelectionActionsAria")}
           style={{ left: fileSelectionAction.left, top: fileSelectionAction.top }}
           className="fixed z-50 rounded-full border border-border bg-card/95 backdrop-blur-sm shadow-lg overflow-hidden text-xs flex items-center"
         >
@@ -2374,7 +2415,7 @@ export default function WorkspaceFilesView({
             className="flex items-center gap-1.5 px-3 py-1.5 hover:bg-accent text-foreground transition-colors"
           >
             <Quote className="h-3.5 w-3.5 text-primary" />
-            <span>Quote</span>
+            <span>{t("files.viewer.quote")}</span>
             <kbd className="text-[10px] text-muted-foreground font-mono">
               Ctrl+L
             </kbd>

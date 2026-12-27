@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   Archive,
@@ -175,6 +176,7 @@ function buildResultSummary(result: StorageCleanupResult): string {
 }
 
 export default function StorageSettingsPanel() {
+  const { t } = useTranslation("settings");
   const [stats, setStats] = useState<StorageStats | null>(null);
   const [retention, setRetention] = useState<AutoRetentionConfig>({
     enabled: true,
@@ -426,10 +428,9 @@ export default function StorageSettingsPanel() {
       {/* Header */}
       <div className="flex items-start justify-between gap-3 border-b border-border/60 pb-3">
         <div className="min-w-0">
-          <h3 className="text-sm font-semibold">Storage &amp; Database</h3>
+          <h3 className="text-sm font-semibold">{t("storage.title")}</h3>
           <p className="text-xs text-muted-foreground">
-            Monitor local SQLite database and attachment usage, configure
-            automatic retention, and reclaim disk space.
+            {t("storage.subtitle")}
           </p>
         </div>
         <Button
@@ -446,7 +447,7 @@ export default function StorageSettingsPanel() {
               isRefreshing && "animate-spin",
             )}
           />
-          Refresh
+          {t("storage.refresh")}
         </Button>
       </div>
 
@@ -462,7 +463,7 @@ export default function StorageSettingsPanel() {
           </div>
           <button
             type="button"
-            aria-label="Dismiss error"
+            aria-label={t("storage.dismissErrorAria")}
             onClick={() => setError(null)}
             className="text-destructive/80 hover:text-destructive shrink-0"
           >
@@ -482,7 +483,7 @@ export default function StorageSettingsPanel() {
           </div>
           <button
             type="button"
-            aria-label="Dismiss summary"
+            aria-label={t("storage.dismissSummaryAria")}
             onClick={() => setBannerMessage(null)}
             className="opacity-70 hover:opacity-100 shrink-0"
           >
@@ -966,7 +967,7 @@ export default function StorageSettingsPanel() {
                 {isLoadingPreview ? (
                   <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Calculating cleanup preview…</span>
+                    <span>{t("storage.calculatingPreview")}</span>
                   </div>
                 ) : previewError ? (
                   <div className="space-y-2.5 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
@@ -983,14 +984,14 @@ export default function StorageSettingsPanel() {
                       }
                       className="h-7 text-xs"
                     >
-                      Retry Preview
+                      {t("storage.retryPreview")}
                     </Button>
                   </div>
                 ) : preview ? (
                   <div className="space-y-3">
                     <div className="rounded-lg border border-border/80 bg-muted/30 p-3.5 flex items-center justify-between gap-3">
                       <span className="text-xs font-medium text-muted-foreground">
-                        Estimated space freed
+                        {t("storage.estimatedSpaceFreed")}
                       </span>
                       <span
                         className="text-base font-semibold text-foreground tabular-nums"
@@ -1003,7 +1004,7 @@ export default function StorageSettingsPanel() {
                     <div className="grid grid-cols-2 gap-2.5">
                       <div className="rounded-md border border-border/60 bg-background/60 p-2.5">
                         <div className="text-[11px] text-muted-foreground">
-                          Affected sessions
+                          {t("storage.affectedSessions")}
                         </div>
                         <div
                           className="text-sm font-semibold text-foreground tabular-nums"
@@ -1015,7 +1016,7 @@ export default function StorageSettingsPanel() {
 
                       <div className="rounded-md border border-border/60 bg-background/60 p-2.5">
                         <div className="text-[11px] text-muted-foreground">
-                          Affected messages
+                          {t("storage.affectedMessages")}
                         </div>
                         <div
                           className="text-sm font-semibold text-foreground tabular-nums"
@@ -1031,7 +1032,7 @@ export default function StorageSettingsPanel() {
                         <>
                           <div className="rounded-md border border-border/60 bg-background/60 p-2.5">
                             <div className="text-[11px] text-muted-foreground">
-                              Attachment files
+                              {t("storage.attachmentFiles")}
                             </div>
                             <div
                               className="text-sm font-semibold text-foreground tabular-nums"

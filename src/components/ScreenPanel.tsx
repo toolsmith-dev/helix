@@ -8,6 +8,7 @@ import {
   type TouchEvent as ReactTouchEvent,
   type WheelEvent as ReactWheelEvent,
 } from "react";
+import { useTranslation } from "react-i18next";
 import {
   Eye,
   Loader2,
@@ -47,28 +48,36 @@ export interface ScreenPanelProps {
 
 const STATUS_BADGE_MAP: Record<
   RfbConnectionState,
-  { label: string; dotClass: string; badgeClass: string }
+  {
+    labelKey:
+      | "screen.status.connected"
+      | "screen.status.connecting"
+      | "screen.status.error"
+      | "screen.status.disconnected";
+    dotClass: string;
+    badgeClass: string;
+  }
 > = {
   connected: {
-    label: "Connected",
+    labelKey: "screen.status.connected",
     dotClass: "bg-emerald-500",
     badgeClass:
       "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
   },
   connecting: {
-    label: "Connecting",
+    labelKey: "screen.status.connecting",
     dotClass: "bg-amber-500 animate-pulse",
     badgeClass:
       "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400",
   },
   error: {
-    label: "Error",
+    labelKey: "screen.status.error",
     dotClass: "bg-destructive",
     badgeClass:
       "border-destructive/30 bg-destructive/10 text-destructive",
   },
   disconnected: {
-    label: "Disconnected",
+    labelKey: "screen.status.disconnected",
     dotClass: "bg-muted-foreground/60",
     badgeClass:
       "border-border bg-muted/60 text-muted-foreground",
@@ -82,6 +91,7 @@ export default function ScreenPanel({
   initialStatus = null,
   onStatusChange,
 }: ScreenPanelProps) {
+  const { t } = useTranslation("workspace");
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rfbRef = useRef<RfbClient | null>(null);
@@ -435,7 +445,7 @@ export default function ScreenPanel({
             )}
           >
             <span className={cn("h-1.5 w-1.5 rounded-full", badge.dotClass)} />
-            <span>{badge.label}</span>
+            <span>{t(badge.labelKey)}</span>
           </span>
 
           {status?.display && (
@@ -470,19 +480,19 @@ export default function ScreenPanel({
                 className="h-8 md:h-7 px-2.5 text-xs gap-1.5"
                 title={
                   viewOnly
-                    ? "Switch to interactive control (mouse & keyboard)"
-                    : "Return to view-only mode"
+                    ? t("screen.controls.takeControlTitle")
+                    : t("screen.controls.viewOnlyTitle")
                 }
               >
                 {viewOnly ? (
                   <>
                     <MousePointerClick className="h-3.5 w-3.5" />
-                    <span>Take Control</span>
+                    <span>{t("screen.controls.takeControl")}</span>
                   </>
                 ) : (
                   <>
                     <Eye className="h-3.5 w-3.5" />
-                    <span>View Only</span>
+                    <span>{t("screen.controls.viewOnly")}</span>
                   </>
                 )}
               </Button>
@@ -497,13 +507,15 @@ export default function ScreenPanel({
                 className="h-8 md:h-7 px-2 text-xs gap-1"
                 title={
                   fitToWindow
-                    ? "Fit to window enabled (click for 1:1 native pixels)"
-                    : "1:1 native pixels (click to fit to window)"
+                    ? t("screen.controls.fitEnabledTitle")
+                    : t("screen.controls.nativeScaleTitle")
                 }
               >
                 <Scaling className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">
-                  {fitToWindow ? "Fit" : "1:1"}
+                  {fitToWindow
+                    ? t("screen.controls.fit")
+                    : t("screen.controls.nativeScale")}
                 </span>
               </Button>
 
@@ -516,10 +528,12 @@ export default function ScreenPanel({
                   data-testid="screen-reconnect-btn"
                   onClick={() => void connectRfb(status)}
                   className="h-8 md:h-7 px-2 text-xs gap-1"
-                  title="Reconnect to virtual display"
+                  title={t("screen.controls.reconnectTitle")}
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Reconnect</span>
+                  <span className="hidden sm:inline">
+                    {t("screen.controls.reconnect")}
+                  </span>
                 </Button>
               )}
 
@@ -531,14 +545,14 @@ export default function ScreenPanel({
                 disabled={stopping}
                 onClick={() => void handleStop()}
                 className="h-8 md:h-7 px-2 text-xs gap-1 text-destructive hover:text-destructive hover:bg-destructive/10"
-                title="Stop virtual display"
+                title={t("screen.controls.stopTitle")}
               >
                 {stopping ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <Square className="h-3 w-3 fill-current" />
                 )}
-                <span>Stop</span>
+                <span>{t("screen.controls.stop")}</span>
               </Button>
             </>
           )}
@@ -558,7 +572,11 @@ export default function ScreenPanel({
               ) : (
                 <Play className="h-3.5 w-3.5 fill-current" />
               )}
-              <span>{starting ? "Starting..." : "Start Screen"}</span>
+              <span>
+                {starting
+                  ? t("screen.controls.starting")
+                  : t("screen.controls.startScreen")}
+              </span>
             </Button>
           )}
 
@@ -567,8 +585,16 @@ export default function ScreenPanel({
             variant="ghost"
             size="icon"
             data-testid="screen-fullscreen-toggle"
-            aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-            title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+            aria-label={
+              isFullscreen
+                ? t("screen.controls.exitFullscreen")
+                : t("screen.controls.enterFullscreen")
+            }
+            title={
+              isFullscreen
+                ? t("screen.controls.exitFullscreen")
+                : t("screen.controls.fullscreen")
+            }
             onClick={() => void handleToggleFullscreen()}
             className="h-8 w-8 md:h-7 md:w-7 text-muted-foreground hover:text-foreground"
           >
@@ -593,7 +619,7 @@ export default function ScreenPanel({
             onClick={() => void refreshStatus()}
             className="underline shrink-0 font-medium"
           >
-            Retry
+            {t("screen.controls.retry")}
           </button>
         </div>
       )}
@@ -603,16 +629,13 @@ export default function ScreenPanel({
           data-testid="screen-interactive-banner"
           className="px-3 py-1 text-[11px] bg-primary/10 border-b border-primary/20 text-primary flex items-center justify-between gap-2 shrink-0"
         >
-          <span>
-            Interactive control active — click or type on the screen to control
-            this session&apos;s display.
-          </span>
+          <span>{t("screen.banners.interactiveControl")}</span>
           <button
             type="button"
             onClick={() => setViewOnly(true)}
             className="underline font-medium shrink-0"
           >
-            Switch to View Only
+            {t("screen.banners.switchToViewOnly")}
           </button>
         </div>
       )}
@@ -627,7 +650,7 @@ export default function ScreenPanel({
         {loadingStatus ? (
           <div className="flex flex-col items-center justify-center gap-2 text-xs text-muted-foreground p-6">
             <Loader2 className="h-5 w-5 animate-spin" />
-            <span>Checking virtual display status...</span>
+            <span>{t("screen.states.checkingStatus")}</span>
           </div>
         ) : !status?.available ? (
           <div
@@ -639,11 +662,10 @@ export default function ScreenPanel({
             </div>
             <div className="space-y-1">
               <h3 className="text-sm font-medium text-foreground">
-                Virtual Display Unavailable
+                {t("screen.states.unavailableTitle")}
               </h3>
               <p className="text-xs text-muted-foreground leading-relaxed">
-                {status?.reason ||
-                  "Isolated virtual displays require a Linux host or Remote Linux Worker with helix-space installed."}
+                {status?.reason || t("screen.states.unavailableDescription")}
               </p>
             </div>
             <Button
@@ -654,7 +676,7 @@ export default function ScreenPanel({
               className="h-8 text-xs gap-1.5"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              <span>Check Again</span>
+              <span>{t("screen.controls.checkAgain")}</span>
             </Button>
           </div>
         ) : !status.active ? (
@@ -667,12 +689,14 @@ export default function ScreenPanel({
             </div>
             <div className="space-y-1">
               <h3 className="text-sm font-medium text-foreground">
-                Isolated Virtual Display Ready
+                {t("screen.states.readyTitle")}
               </h3>
               <p className="text-xs text-muted-foreground leading-relaxed">
-                Start a dedicated X11 display for this session to watch or take
-                control of GUI apps and browsers
-                {effectiveWorkerName ? ` on ${effectiveWorkerName}` : ""}.
+                {effectiveWorkerName
+                  ? t("screen.states.readyDescriptionOnWorker", {
+                      worker: effectiveWorkerName,
+                    })
+                  : t("screen.states.readyDescription")}
               </p>
             </div>
             <Button
@@ -689,7 +713,11 @@ export default function ScreenPanel({
               ) : (
                 <Play className="h-3.5 w-3.5 fill-current" />
               )}
-              <span>{starting ? "Starting Display..." : "Start Screen"}</span>
+              <span>
+                {starting
+                  ? t("screen.controls.startingDisplay")
+                  : t("screen.controls.startScreen")}
+              </span>
             </Button>
           </div>
         ) : (
@@ -705,8 +733,8 @@ export default function ScreenPanel({
               data-testid="screen-rfb-canvas"
               aria-label={
                 viewOnly
-                  ? "Virtual display (view only)"
-                  : "Virtual display (interactive control)"
+                  ? t("screen.states.canvasViewOnlyAria")
+                  : t("screen.states.canvasInteractiveAria")
               }
               onContextMenu={(e) => {
                 if (!viewOnly) e.preventDefault();
@@ -734,7 +762,12 @@ export default function ScreenPanel({
               <div className="absolute inset-0 flex items-center justify-center bg-background/60 backdrop-blur-[1px] rounded">
                 <div className="flex items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs shadow-sm">
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                  <span>Connecting to {status.display || "virtual display"}...</span>
+                  <span>
+                    {t("screen.states.connectingTo", {
+                      target:
+                        status.display || t("screen.states.virtualDisplay"),
+                    })}
+                  </span>
                 </div>
               </div>
             )}
@@ -743,7 +776,7 @@ export default function ScreenPanel({
               <div className="absolute inset-0 flex items-center justify-center bg-background/70 backdrop-blur-[1px] rounded p-4">
                 <div className="max-w-xs text-center space-y-2.5 rounded-lg border border-destructive/30 bg-card p-4 shadow-sm">
                   <p className="text-xs font-medium text-destructive">
-                    Screen stream error
+                    {t("screen.states.streamError")}
                   </p>
                   {connectionDetail && (
                     <p className="text-[11px] text-muted-foreground break-words">
@@ -758,7 +791,7 @@ export default function ScreenPanel({
                     className="h-7 text-xs gap-1.5"
                   >
                     <RefreshCw className="h-3 w-3" />
-                    <span>Reconnect</span>
+                    <span>{t("screen.controls.reconnect")}</span>
                   </Button>
                 </div>
               </div>

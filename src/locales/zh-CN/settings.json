@@ -53,6 +53,52 @@
   "appearance": {
     "title": "外观",
     "subtitle": "自定义配色模式、主题方案、强调色和界面缩放。",
+    "colorMode": {
+      "title": "配色模式",
+      "description": "跟随操作系统设置，或将 Helix 固定为深色或浅色模式。",
+      "system": "跟随系统",
+      "dark": "深色",
+      "light": "浅色",
+      "usingSystem": "当前使用{{polarity}}模式（与系统一致）"
+    },
+    "theme": {
+      "title": "主题",
+      "presetAria": "主题预设"
+    },
+    "customThemes": {
+      "title": "自定义主题（{{count}}）",
+      "moreOtherPolarity": "+{{count}} 个{{polarity}}主题",
+      "newTheme": "新建主题",
+      "exportThemes": "导出主题",
+      "importThemes": "导入主题",
+      "emptyHint": "复制任意预设以自定义界面表面、文字、强调色和代码配色。",
+      "createCustomTheme": "创建自定义主题",
+      "confirmDeleteMessage": "当前正在使用。删除后将恢复为 {{fallback}}。",
+      "confirmDelete": "确认删除",
+      "cancel": "取消"
+    },
+    "accentColor": {
+      "title": "强调色",
+      "description": "用于高亮当前标签页、按钮和焦点边框。",
+      "pickCustomAria": "选择自定义强调色",
+      "customHexAria": "自定义强调色十六进制值",
+      "invalidHex": "请输入 6 位十六进制颜色值（例如 #3b82f6）"
+    },
+    "fontSize": {
+      "title": "字体大小",
+      "compact": "紧凑",
+      "default": "默认",
+      "comfortable": "舒适",
+      "large": "大号",
+      "tooltip": "根字体大小 {{size}}"
+    },
+    "cornerRadius": {
+      "title": "圆角风格",
+      "sharp": "锐利",
+      "default": "默认",
+      "rounded": "圆润",
+      "tooltip": "圆角半径 {{radius}}"
+    },
     "language": {
       "title": "语言",
       "description": "选择 Helix 界面的显示语言。",
@@ -65,5 +111,230 @@
         "zh-CN": "简体中文 (Preview)"
       }
     }
+  },
+  "chat": {
+    "workspaceMode": {
+      "title": "工作区模式",
+      "description": "在简洁模式（专注 Captain 对话）与高级模式（多标签项目、侧边栏与分栏视图）之间切换。",
+      "ariaLabel": "工作区模式",
+      "simple": "简洁",
+      "advanced": "高级"
+    },
+    "window": {
+      "title": "对话窗口",
+      "description": "自定义对话会话中显示的内容。",
+      "showThinkingLabel": "显示思考过程",
+      "showThinkingDescription": "流式输出时显示可折叠的智能体推理块。",
+      "showToolCallsLabel": "显示工具调用反馈",
+      "showToolCallsDescription": "在每轮对话和历史记录中显示工具调用卡片。",
+      "showFileDiffsLabel": "显示文件差异",
+      "showFileDiffsDescription": "显示每轮对话的文件变更卡片和差异审阅（适用于 Git 仓库和普通文件夹）。",
+      "expandFileDiffsLabel": "默认展开文件差异",
+      "expandFileDiffsDescription": "自动展开文件变更列表，而不是默认折叠。",
+      "autoScrollLabel": "自动滚动对话",
+      "autoScrollDescription": "回复流式输出时自动滚动到最新消息。",
+      "compactMessagesLabel": "紧凑对话密度",
+      "compactMessagesDescription": "在对话窗口中使用更紧凑的内边距和间距（适合平铺布局）。",
+      "rememberOpenSessionsLabel": "记住已打开的会话",
+      "rememberOpenSessionsDescription": "启动 Helix 时自动恢复上次打开的对话标签页、平铺布局和当前会话。"
+    },
+    "alerts": {
+      "title": "声音提示与通知",
+      "description": "当智能体完成任务、遇到错误或需要审批时播放柔和提示音或发送桌面通知。",
+      "enableSoundLabel": "启用声音提示",
+      "enableSoundDescription": "为会话事件播放合成 Web Audio 提示音。"
+    }
+  },
+  "captain": {
+    "title": "Captain 模式",
+    "subtitle": "配置单线程 Captain 编排默认项及可选自定义指令。",
+    "autoOpenWorkstreamsLabel": "自动展开活跃工作流抽屉",
+    "autoOpenWorkstreamsDescription": "打开 Captain 会话时自动显示活跃工作流抽屉。",
+    "defaultScopeLabel": "默认 Captain 作用域",
+    "defaultScopeDescription": "启动新 Captain 会话时的首选作用域。",
+    "scopeProject": "项目级（工作树分支）",
+    "scopeWorkspace": "工作区级（跨项目）",
+    "promptCustomizationTitle": "Captain 提示词自定义",
+    "promptConfigured": "已配置自定义指令（{{count}} 个字符）。",
+    "promptUnconfigured": "为 Captain 会话添加可选的风格或工作流规则。",
+    "customizePrompt": "自定义提示词",
+    "firstRunWizardTitle": "首次运行设置向导",
+    "firstRunWizardDescription": "重新运行 3 步设置向导以连接 ACP 智能体、切换简洁/高级模式或添加项目。",
+    "launchSetupWizard": "启动设置向导",
+    "resourceManagementTitle": "资源管理与并发",
+    "resourceManagementDescription": "限制同时运行的本地 Captain 工作流和团队协作任务数量，并在主机内存或 CPU 紧张时将额外任务排队。",
+    "maxConcurrentWorkstreamsLabel": "最大并发本地工作流数",
+    "maxConcurrentWorkstreamsDescription": "允许同时运行的本地工作流上限（1–12）。超出部分将按先进先出顺序排队等待空闲槽位。"
+  },
+  "shortcuts": {
+    "workspaceTitle": "工作区导航快捷键",
+    "workspaceDescription": "点击任意快捷键以录制新的按键组合（按 Esc 取消，按 Backspace 清除）。即使从侧边栏隐藏也同样生效。",
+    "resetShortcuts": "重置快捷键",
+    "pressKeys": "请按键…",
+    "notSet": "未设置",
+    "clearShortcutTitle": "清除快捷键",
+    "resetToDefaultTitle": "重置为 {{value}}",
+    "generalTitle": "通用与对话快捷键",
+    "generalDescription": "内置快速导航与编辑快捷键。"
+  },
+  "memory": {
+    "title": "记忆提供方",
+    "subtitle": "选择 Helix 存储和召回跨会话记忆的方式。",
+    "openExplorer": "打开记忆浏览器",
+    "activeProviderLabel": "当前提供方",
+    "providerLocal": "本地 SQLite（内置）",
+    "providerHindsight": "Hindsight（向量检索）",
+    "providerDisabled": "已禁用",
+    "retrievalModeLabel": "召回模式",
+    "retrievalMcp": "通过 MCP 工具按需召回（推荐）",
+    "retrievalAutoRecall": "Top-K 自动召回",
+    "retrievalBoth": "两者同时启用（MCP + 自动召回）",
+    "retrievalManual": "仅手动",
+    "maxRecallItemsLabel": "最大召回条数"
+  },
+  "browser": {
+    "title": "集成浏览器",
+    "subtitle": "通过 CDP 使用已安装的 Edge/Chrome/Chromium（无需内置浏览器二进制文件）。",
+    "autoOpenLabel": "自动打开浏览器面板",
+    "autoOpenDescription": "当智能体浏览网页时自动打开右侧浏览器面板。",
+    "enableMcpLabel": "启用浏览器 MCP 工具",
+    "enableMcpDescription": "在新会话中向 ACP 智能体提供 helix-browser 工具。",
+    "headlessLabel": "无头模式",
+    "headlessDescription": "在后台运行浏览器并将视口截图流式传输到浏览器标签页。",
+    "executablePathLabel": "浏览器可执行文件路径（可选）",
+    "executablePathAria": "浏览器可执行文件路径",
+    "autoDetectPlaceholder": "自动检测 Edge/Chrome",
+    "browse": "浏览",
+    "autoDetected": "已自动检测：{{path}}",
+    "allowedDomainsLabel": "允许的域名（可选，逗号分隔）",
+    "allowedDomainsAria": "允许的域名",
+    "allowedDomainsPlaceholder": "留空则允许所有 http/https 站点"
+  },
+  "about": {
+    "title": "关于",
+    "subtitle": "应用版本、运行环境与软件更新。",
+    "application": "应用程序",
+    "version": "版本",
+    "environment": "运行环境",
+    "envDesktop": "桌面端 (Tauri)",
+    "envWeb": "网页端",
+    "serverUpdates": "服务器更新",
+    "updates": "软件更新",
+    "updateAvailable": "{{target}} v{{version}} 现已可用。",
+    "serverUpdatesHint": "检查无头 helix-server 更新并一键应用。",
+    "desktopUpdatesHint": "Helix 启动时会自动检查更新，并在安装前征询确认。",
+    "updatesUnsupported": "自动更新仅在桌面端应用或连接到独立无头服务器时可用。",
+    "updatingProgress": "更新中… {{progress}}%",
+    "updating": "更新中…",
+    "updateAndRestart": "更新并重启",
+    "checking": "检查中…",
+    "checkForUpdates": "检查更新",
+    "upToDate": "已是最新版本",
+    "updateCheckFailed": "检查更新失败",
+    "updateCheckFailedWithDetail": "检查更新失败：{{detail}}"
+  },
+  "agents": {
+    "title": "ACP 智能体",
+    "subtitle": "配置本地或远程 ACP 智能体连接。",
+    "modalSubtitle": "配置本地或远程 ACP 智能体连接",
+    "checkForUpdates": "检查更新",
+    "scanInstalled": "扫描已安装",
+    "addAgent": "添加智能体",
+    "closeAria": "关闭 ACP 智能体",
+    "providerUpdates": "ACP 提供方更新",
+    "checking": "检查中…",
+    "updatesAvailable_one": "有 {{count}} 个可用更新",
+    "updatesAvailable_other": "有 {{count}} 个可用更新",
+    "allProvidersUpToDate": "所有提供方均为最新版本"
+  },
+  "automations": {
+    "title": "自动化与 Webhook",
+    "refresh": "刷新",
+    "addAutomation": "添加自动化",
+    "filterAll": "全部（{{count}}）",
+    "filterScheduled": "定时计划（{{count}}）",
+    "filterWebhooks": "Webhook 与事件（{{count}}）",
+    "loading": "正在加载自动化…",
+    "emptyTitle": "尚未配置任何自动化",
+    "emptyDescription": "创建定时计划或签名 Webhook 自动化，用于执行夜间巡检、自动分类议题、审阅 PR 或向任务控制台入队任务。",
+    "createFirst": "创建首个自动化",
+    "newWebhookTrigger": "新建 Webhook 触发器",
+    "noMatches": "没有符合所选筛选条件的自动化。"
+  },
+  "worktrees": {
+    "title": "工作树与检查点",
+    "autoCheckpointsLabel": "每轮对话自动创建工作树检查点",
+    "autoCheckpointsDescription": "在工作树会话中每次发送提示词前自动捕获轻量级 Git 快照，便于随时预览和回滚工作区变更。",
+    "defaultWorktreeLabel": "新对话默认使用 Git 工作树",
+    "defaultWorktreeDescription": "默认在隔离的 Git 工作树中启动新项目对话，可在项目设置中按项目覆盖。"
+  },
+  "sourceControl": {
+    "title": "源码管理与议题",
+    "addHost": "添加主机",
+    "loading": "正在加载源码管理设置…",
+    "testConnection": "测试连接",
+    "authModeLabel": "认证模式",
+    "patLabel": "个人访问令牌（自动模式下可选）"
+  },
+  "storage": {
+    "title": "存储与数据库",
+    "subtitle": "监控本地 SQLite 数据库和附件空间占用，配置自动保留策略并回收磁盘空间。",
+    "refresh": "刷新",
+    "dismissErrorAria": "关闭错误提示",
+    "dismissSummaryAria": "关闭摘要提示",
+    "calculatingPreview": "正在计算清理预览…",
+    "retryPreview": "重试预览",
+    "estimatedSpaceFreed": "预计释放空间",
+    "affectedSessions": "受影响会话",
+    "affectedMessages": "受影响消息",
+    "attachmentFiles": "附件文件"
+  },
+  "secrets": {
+    "title": "加密密钥库",
+    "agentAccessTitle": "智能体密钥访问",
+    "agentAccessAria": "启用智能体密钥访问",
+    "storedSecrets": "已存储密钥（{{count}}）",
+    "addSecret": "添加密钥",
+    "emptyDescription": "尚未存储任何密钥。只需保存一次 API 密钥与令牌，即可在任意 ACP 或 MCP 配置中引用，无需在表单中明文粘贴凭据。",
+    "addFirstSecret": "添加首个密钥",
+    "usedBy": "使用方：",
+    "copied": "已复制",
+    "copyRef": "复制引用",
+    "revoke": "撤销"
+  },
+  "connectors": {
+    "title": "消息连接器",
+    "subtitle": "连接 Telegram 机器人，随时随地控制 Helix 会话、审批工具权限、添加任务并接收主动通知。",
+    "addConnector": "添加连接器",
+    "dismissErrorAria": "关闭连接器错误",
+    "loading": "正在加载消息连接器…",
+    "emptyDescription": "尚未配置消息连接器。添加 Telegram 机器人即可与 Captain 跨项目协作、发送语音消息并在手机上审批工具调用。",
+    "addFirstConnector": "添加首个连接器"
+  },
+  "workerNodes": {
+    "title": "工作节点",
+    "checkFleetUpdates": "检查集群更新",
+    "checking": "检查中…",
+    "updateFleet": "更新集群",
+    "addNode": "添加节点"
+  },
+  "voice": {
+    "title": "语音听写",
+    "subtitle": "在本机离线将语音转录到对话输入框。首次点击麦克风按钮时会自动下载模型，你也可以在此进行管理。",
+    "microphonePermissions": "麦克风与权限",
+    "allowed": "已允许",
+    "blocked": "已阻止",
+    "notGrantedYet": "尚未授权",
+    "microphoneDescription": "选择 Helix 监听的麦克风设备，或在之前拒绝授权后重新启用权限。你也可以右键点击对话麦克风按钮快速切换设备。",
+    "inputDevice": "输入设备",
+    "microphoneDeviceAria": "麦克风设备",
+    "systemDefault": "系统默认"
+  },
+  "macros": {
+    "title": "全局对话快捷宏",
+    "savedMacros": "已保存快捷宏（{{count}}）",
+    "addMacro": "添加快捷宏",
+    "loading": "正在加载快捷宏...",
+    "addFirstMacro": "添加首个快捷宏"
   }
 }

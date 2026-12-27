@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   Check,
@@ -70,6 +71,7 @@ function formatSecretTimestamp(secret: SecretSummary): string {
 }
 
 export default function SecretsPanel() {
+  const { t } = useTranslation("settings");
   const [secrets, setSecrets] = useState<SecretSummary[]>([]);
   const [storeInfo, setStoreInfo] = useState<SecretStoreInfo | null>(null);
   const [secretsAccessEnabled, setSecretsAccessEnabled] = useState(false);
@@ -252,7 +254,7 @@ export default function SecretsPanel() {
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
             <h4 className="text-sm font-medium text-foreground">
-              Encrypted Secrets Vault
+              {t("secrets.title")}
             </h4>
           </div>
           <p className="text-xs text-muted-foreground">
@@ -282,7 +284,7 @@ export default function SecretsPanel() {
           <div className="flex items-center gap-2">
             <KeyRound className="h-3.5 w-3.5 text-primary shrink-0" />
             <h4 className="text-xs font-semibold text-foreground">
-              Agent Secret Access
+              {t("secrets.agentAccessTitle")}
             </h4>
           </div>
           <p className="text-xs text-muted-foreground">
@@ -299,7 +301,7 @@ export default function SecretsPanel() {
           type="button"
           role="switch"
           aria-checked={secretsAccessEnabled}
-          aria-label="Enable agent secret access"
+          aria-label={t("secrets.agentAccessAria")}
           disabled={isTogglingAccess}
           onClick={() => void handleToggleSecretsAccess()}
           className={cn(
@@ -321,12 +323,12 @@ export default function SecretsPanel() {
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Stored Secrets ({secrets.length})
+            {t("secrets.storedSecrets", { count: secrets.length })}
           </h4>
           {secrets.length > 0 && (
             <Button type="button" size="sm" onClick={openAddModal}>
               <Plus className="h-3.5 w-3.5" />
-              Add Secret
+              {t("secrets.addSecret")}
             </Button>
           )}
         </div>
@@ -334,13 +336,11 @@ export default function SecretsPanel() {
         {secrets.length === 0 ? (
           <div className="py-8 px-4 text-center space-y-2.5">
             <p className="text-xs text-muted-foreground">
-              No secrets stored yet. Store API keys and tokens once, then
-              reference them in any ACP or MCP config instead of pasting raw
-              credentials into agent forms.
+              {t("secrets.emptyDescription")}
             </p>
             <Button type="button" size="sm" onClick={openAddModal}>
               <Plus className="h-3.5 w-3.5" />
-              Add your first secret
+              {t("secrets.addFirstSecret")}
             </Button>
           </div>
         ) : (
@@ -376,7 +376,7 @@ export default function SecretsPanel() {
                       {secret.used_by.length > 0 && (
                         <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
                           <span className="text-[11px] text-muted-foreground">
-                            Used by:
+                            {t("secrets.usedBy")}
                           </span>
                           {secret.used_by.map((u) => (
                             <Badge
@@ -404,12 +404,12 @@ export default function SecretsPanel() {
                         {copiedToken === refToken ? (
                           <>
                             <Check className="h-3 w-3 mr-1 text-emerald-500" />
-                            Copied
+                            {t("secrets.copied")}
                           </>
                         ) : (
                           <>
                             <Copy className="h-3 w-3 mr-1" />
-                            Copy ref
+                            {t("secrets.copyRef")}
                           </>
                         )}
                       </Button>
@@ -577,7 +577,7 @@ export default function SecretsPanel() {
                     aria-label={`Revoke permission for ${displayName}`}
                     onClick={() => void handleRevokeRule(rule.id)}
                   >
-                    Revoke
+                    {t("secrets.revoke")}
                   </Button>
                 </div>
               );

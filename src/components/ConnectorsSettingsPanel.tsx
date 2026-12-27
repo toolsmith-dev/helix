@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   Activity,
   AlertCircle,
@@ -362,6 +363,7 @@ function SwitchControl({
 }
 
 export default function ConnectorsSettingsPanel() {
+  const { t } = useTranslation("settings");
   const [connectors, setConnectors] = useState<MessagingConnectorRecord[]>([]);
   const [statusById, setStatusById] = useState<Record<string, ConnectorStatus>>(
     {},
@@ -1005,19 +1007,17 @@ export default function ConnectorsSettingsPanel() {
           <div className="flex items-center gap-2">
             <Send className="h-4 w-4 text-sky-500" />
             <h4 className="text-sm font-medium text-foreground">
-              Messaging Connectors
+              {t("connectors.title")}
             </h4>
           </div>
           <p className="text-xs text-muted-foreground">
-            Connect Telegram bots to control Helix sessions, approve tool
-            permissions, enqueue tasks, and receive proactive notifications from
-            anywhere.
+            {t("connectors.subtitle")}
           </p>
         </div>
         {connectors.length > 0 && (
           <Button type="button" size="sm" onClick={openAddModal}>
             <Plus className="h-3.5 w-3.5" />
-            Add Connector
+            {t("connectors.addConnector")}
           </Button>
         )}
       </div>
@@ -1033,7 +1033,7 @@ export default function ConnectorsSettingsPanel() {
           </span>
           <button
             type="button"
-            aria-label="Dismiss connector error"
+            aria-label={t("connectors.dismissErrorAria")}
             onClick={() => setError(null)}
             className="p-0.5 rounded hover:bg-destructive/20 cursor-pointer"
           >
@@ -1045,18 +1045,16 @@ export default function ConnectorsSettingsPanel() {
       {loading ? (
         <div className="py-8 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
           <Loader2 className="h-4 w-4 animate-spin" />
-          Loading messaging connectors…
+          {t("connectors.loading")}
         </div>
       ) : connectors.length === 0 ? (
         <div className="py-8 px-4 text-center space-y-2.5 rounded-lg border border-dashed border-border/70 bg-background/40">
           <p className="text-xs text-muted-foreground max-w-md mx-auto">
-            No messaging connectors configured yet. Add a Telegram bot to
-            coordinate work across projects with Captain, send voice notes, and
-            approve tool calls from your phone.
+            {t("connectors.emptyDescription")}
           </p>
           <Button type="button" size="sm" onClick={openAddModal}>
             <Plus className="h-3.5 w-3.5" />
-            Add your first connector
+            {t("connectors.addFirstConnector")}
           </Button>
         </div>
       ) : (

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -143,14 +144,20 @@ function extractModelOption(
   );
 }
 
-function SimpleModeWireframe({ selected }: { selected: boolean }) {
+function SimpleModeWireframe({
+  selected,
+  ariaLabel,
+}: {
+  selected: boolean;
+  ariaLabel: string;
+}) {
   return (
     <svg
       viewBox="0 0 280 156"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       role="img"
-      aria-label="Simple Mode workspace preview"
+      aria-label={ariaLabel}
       data-testid="wireframe-simple-mode"
       className="w-full h-auto rounded-lg border border-border/70 bg-background/90"
     >
@@ -353,14 +360,20 @@ function SimpleModeWireframe({ selected }: { selected: boolean }) {
   );
 }
 
-function AdvancedModeWireframe({ selected }: { selected: boolean }) {
+function AdvancedModeWireframe({
+  selected,
+  ariaLabel,
+}: {
+  selected: boolean;
+  ariaLabel: string;
+}) {
   return (
     <svg
       viewBox="0 0 280 156"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       role="img"
-      aria-label="Advanced Mode workspace preview"
+      aria-label={ariaLabel}
       data-testid="wireframe-advanced-mode"
       className="w-full h-auto rounded-lg border border-border/70 bg-background/90"
     >
@@ -694,9 +707,9 @@ function AdvancedModeWireframe({ selected }: { selected: boolean }) {
 }
 
 const STEPS = [
-  { id: 1 as const, label: "Connect agents" },
-  { id: 2 as const, label: "Choose workspace" },
-  { id: 3 as const, label: "First project" },
+  { id: 1 as const, labelKey: "firstRun.steps.connectAgents" as const },
+  { id: 2 as const, labelKey: "firstRun.steps.chooseWorkspace" as const },
+  { id: 3 as const, labelKey: "firstRun.steps.firstProject" as const },
 ];
 
 export default function FirstRunWizardModal({
@@ -707,6 +720,7 @@ export default function FirstRunWizardModal({
   onComplete,
   onSkip,
 }: FirstRunWizardModalProps) {
+  const { t } = useTranslation("modals");
   const [step, setStep] = useState<1 | 2 | 3>(1);
 
   // Step 1 state: connectors + default Captain agent & model
@@ -1246,10 +1260,10 @@ export default function FirstRunWizardModal({
                 id="first-run-wizard-title"
                 className="text-base font-semibold tracking-tight text-foreground"
               >
-                Set up Helix
+                {t("firstRun.title")}
               </h2>
               <p className="text-xs text-muted-foreground">
-                Quick 3-step setup — takes under a minute.
+                {t("firstRun.subtitle")}
               </p>
             </div>
           </div>
@@ -1262,13 +1276,13 @@ export default function FirstRunWizardModal({
               onClick={onSkip}
               className="h-7 px-2.5 text-xs text-muted-foreground hover:text-foreground"
             >
-              Skip setup
+              {t("firstRun.skipSetup")}
             </Button>
             <Button
               type="button"
               variant="ghost"
               size="icon"
-              aria-label="Close setup wizard"
+              aria-label={t("firstRun.closeAria")}
               onClick={onSkip}
               className="h-7 w-7 text-muted-foreground hover:text-foreground"
             >
@@ -1279,7 +1293,7 @@ export default function FirstRunWizardModal({
 
         {/* Stepper */}
         <div
-          aria-label="Setup steps"
+          aria-label={t("firstRun.stepsAria")}
           className="px-5 py-2.5 bg-muted/25 border-b border-border/60 flex items-center gap-2 shrink-0"
         >
           {STEPS.map((s, idx) => {
@@ -1317,7 +1331,7 @@ export default function FirstRunWizardModal({
                   >
                     {isCompleted ? <Check className="h-3 w-3" /> : s.id}
                   </span>
-                  <span className="truncate">{s.label}</span>
+                  <span className="truncate">{t(s.labelKey)}</span>
                 </button>
                 {idx < STEPS.length - 1 && (
                   <div
@@ -1339,10 +1353,10 @@ export default function FirstRunWizardModal({
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold text-foreground">
-                    Connect your agents
+                    {t("firstRun.step1.title")}
                   </h3>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Toggle the locally detected ACP connectors you want enabled, or sign in right away.
+                    {t("firstRun.step1.subtitle")}
                   </p>
                 </div>
                 <Button
@@ -1359,7 +1373,7 @@ export default function FirstRunWizardModal({
                       isScanning && "animate-spin",
                     )}
                   />
-                  Re-scan
+                  {t("firstRun.step1.rescan")}
                 </Button>
               </div>
 
@@ -1372,7 +1386,7 @@ export default function FirstRunWizardModal({
               {isScanning ? (
                 <div className="py-8 flex flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
                   <Loader2 className="h-5 w-5 animate-spin text-primary" />
-                  <span>Scanning for locally installed ACP agents...</span>
+                  <span>{t("firstRun.step1.scanning")}</span>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1439,11 +1453,13 @@ export default function FirstRunWizardModal({
                           {card.detected ? (
                             <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
                               <CheckCircle2 className="h-2.5 w-2.5" />
-                              {card.connectedAgent ? "Detected · Connected" : "Detected"}
+                              {card.connectedAgent
+                                ? t("firstRun.step1.detectedConnected")
+                                : t("firstRun.step1.detected")}
                             </span>
                           ) : (
                             <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                              Not detected
+                              {t("firstRun.step1.notDetected")}
                             </span>
                           )}
 
@@ -1462,7 +1478,7 @@ export default function FirstRunWizardModal({
                             ) : (
                               <KeyRound className="h-3 w-3" />
                             )}
-                            Add key / Login
+                            {t("firstRun.step1.addKeyOrLogin")}
                           </button>
                         </div>
                       </div>
@@ -1475,7 +1491,7 @@ export default function FirstRunWizardModal({
               <div className="rounded-lg border border-border/70 bg-muted/20 p-3.5 space-y-3">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                   <Sparkles className="h-3.5 w-3.5 text-primary" />
-                  Default Captain agent &amp; model
+                  {t("firstRun.step1.defaultCaptainHeading")}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1484,16 +1500,16 @@ export default function FirstRunWizardModal({
                       htmlFor="wizard-default-captain-agent"
                       className="block text-[11px] font-medium text-muted-foreground"
                     >
-                      Default Captain agent
+                      {t("firstRun.step1.defaultCaptainAgent")}
                     </label>
                     <SearchableConfigSelect
                       id="wizard-default-captain-agent"
-                      ariaLabel="Default Captain agent"
-                      optionName="Captain Agent"
+                      ariaLabel={t("firstRun.step1.defaultCaptainAgent")}
+                      optionName={t("firstRun.step1.captainAgentOptionName")}
                       choices={captainAgentChoices}
                       value={defaultCaptainKey}
                       onChange={setDefaultCaptainKey}
-                      placeholder="Select a Captain agent..."
+                      placeholder={t("firstRun.step1.selectCaptainPlaceholder")}
                       disabled={captainAgentChoices.length === 0}
                     />
                   </div>
@@ -1503,28 +1519,28 @@ export default function FirstRunWizardModal({
                       htmlFor="wizard-default-captain-model"
                       className="block text-[11px] font-medium text-muted-foreground"
                     >
-                      Default model
+                      {t("firstRun.step1.defaultModel")}
                     </label>
                     {isProbingModel ? (
                       <div className="h-9 px-2.5 rounded-md border border-input bg-background/60 flex items-center gap-2 text-xs text-muted-foreground">
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        <span>Loading models...</span>
+                        <span>{t("firstRun.step1.loadingModels")}</span>
                       </div>
                     ) : modelOption && modelOption.options.length > 0 ? (
                       <SearchableConfigSelect
                         id="wizard-default-captain-model"
-                        ariaLabel="Default Captain model"
+                        ariaLabel={t("firstRun.step1.defaultCaptainModelAria")}
                         optionName={modelOption.name || "Model"}
                         optionId={modelOption.id}
                         optionCategory={modelOption.category ?? "model"}
                         choices={modelOption.options}
                         value={selectedModel}
                         onChange={setSelectedModel}
-                        placeholder="Agent default model"
+                        placeholder={t("firstRun.step1.agentDefaultModel")}
                       />
                     ) : (
                       <div className="h-9 px-2.5 rounded-md border border-dashed border-border/80 bg-background/40 flex items-center text-[11px] text-muted-foreground">
-                        Uses agent&apos;s default model (changeable in chat)
+                        {t("firstRun.step1.usesAgentDefaultModel")}
                       </div>
                     )}
                   </div>
@@ -1559,10 +1575,10 @@ export default function FirstRunWizardModal({
             <div data-testid="wizard-step-2" className="space-y-4">
               <div>
                 <h3 className="text-sm font-semibold text-foreground">
-                  Pick your starting workspace
+                  {t("firstRun.step2.title")}
                 </h3>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Both modes share the exact same sessions, workstreams, and agents.
+                  {t("firstRun.step2.subtitle")}
                 </p>
               </div>
 
@@ -1580,18 +1596,21 @@ export default function FirstRunWizardModal({
                       : "border-border/70 bg-background/60 hover:border-border hover:bg-muted/25",
                   )}
                 >
-                  <SimpleModeWireframe selected={selectedMode === "simple"} />
+                  <SimpleModeWireframe
+                    selected={selectedMode === "simple"}
+                    ariaLabel={t("firstRun.step2.simpleModePreviewAria")}
+                  />
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-semibold text-foreground">
-                        Simple Mode
+                        {t("firstRun.step2.simpleModeTitle")}
                       </span>
                       <span className="inline-flex items-center rounded-full bg-primary/12 border border-primary/25 px-2 py-0.5 text-[10px] font-medium text-primary">
-                        Recommended for getting started
+                        {t("firstRun.step2.simpleModeBadge")}
                       </span>
                     </div>
                     <p className="text-xs text-muted-foreground leading-relaxed">
-                      One clean Captain chat. Tell it what you want done, and it spawns and tracks background agents for you.
+                      {t("firstRun.step2.simpleModeDescription")}
                     </p>
                   </div>
                 </button>
@@ -1609,26 +1628,29 @@ export default function FirstRunWizardModal({
                       : "border-border/70 bg-background/60 hover:border-border hover:bg-muted/25",
                   )}
                 >
-                  <AdvancedModeWireframe selected={selectedMode === "advanced"} />
+                  <AdvancedModeWireframe
+                    selected={selectedMode === "advanced"}
+                    ariaLabel={t("firstRun.step2.advancedModePreviewAria")}
+                  />
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-semibold text-foreground">
-                        Advanced Mode
+                        {t("firstRun.step2.advancedModeTitle")}
                       </span>
                       <span className="inline-flex items-center gap-1 text-[10px] font-medium text-muted-foreground">
                         <Layers className="h-3 w-3" />
-                        Mission Control
+                        {t("firstRun.step2.advancedModeBadge")}
                       </span>
                     </div>
                     <p className="text-xs text-muted-foreground leading-relaxed">
-                      Full Mission Control with project trees, multi-tab sessions, PRs, Issues, and live telemetry.
+                      {t("firstRun.step2.advancedModeDescription")}
                     </p>
                   </div>
                 </button>
               </div>
 
               <p className="text-center text-xs text-muted-foreground">
-                You can switch anytime from the top bar.
+                {t("firstRun.step2.switchAnytime")}
               </p>
             </div>
           )}
@@ -1637,13 +1659,13 @@ export default function FirstRunWizardModal({
             <div data-testid="wizard-step-3" className="space-y-4">
               <div>
                 <h3 className="text-sm font-semibold text-foreground">
-                  Add your first project{" "}
+                  {t("firstRun.step3.title")}{" "}
                   <span className="font-normal text-muted-foreground">
-                    (Optional)
+                    {t("firstRun.step3.optional")}
                   </span>
                 </h3>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Point Helix at a local repository folder so Captain and agents can work on your codebase right away.
+                  {t("firstRun.step3.subtitle")}
                 </p>
               </div>
 
@@ -1659,7 +1681,7 @@ export default function FirstRunWizardModal({
                     htmlFor="wizard-project-dir"
                     className="block text-xs font-medium text-foreground"
                   >
-                    Repository folder
+                    {t("firstRun.step3.repositoryFolder")}
                   </label>
                   <div className="flex items-center gap-2">
                     <Input
@@ -1674,7 +1696,7 @@ export default function FirstRunWizardModal({
                           if (base) setProjectName(base);
                         }
                       }}
-                      placeholder="e.g. C:\\dev\\my-project or /Users/you/my-project"
+                      placeholder={t("firstRun.step3.repositoryFolderPlaceholder")}
                       className="flex-1 h-9 text-xs font-mono"
                     />
                     <Button
@@ -1686,7 +1708,7 @@ export default function FirstRunWizardModal({
                       className="h-9 px-3 text-xs shrink-0"
                     >
                       <FolderOpen className="h-3.5 w-3.5 mr-1.5" />
-                      Browse
+                      {t("firstRun.step3.browse")}
                     </Button>
                   </div>
                 </div>
@@ -1696,21 +1718,21 @@ export default function FirstRunWizardModal({
                     htmlFor="wizard-project-name"
                     className="block text-xs font-medium text-foreground"
                   >
-                    Project name
+                    {t("firstRun.step3.projectName")}
                   </label>
                   <Input
                     id="wizard-project-name"
                     type="text"
                     value={projectName}
                     onChange={(e) => setProjectName(e.target.value)}
-                    placeholder="Auto-filled from folder name"
+                    placeholder={t("firstRun.step3.projectNamePlaceholder")}
                     className="h-9 text-xs"
                   />
                 </div>
               </div>
 
               <p className="text-xs text-muted-foreground">
-                Not ready to pick a repo? You can skip this step and start chatting directly in Workspace Captain.
+                {t("firstRun.step3.skipHint")}
               </p>
             </div>
           )}
@@ -1730,7 +1752,7 @@ export default function FirstRunWizardModal({
                 className="h-8 px-3 text-xs"
               >
                 <ArrowLeft className="h-3.5 w-3.5 mr-1" />
-                Back
+                {t("firstRun.footer.back")}
               </Button>
             )}
           </div>
@@ -1748,11 +1770,11 @@ export default function FirstRunWizardModal({
                 {isSavingStep1 ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
-                    Saving...
+                    {t("firstRun.footer.saving")}
                   </>
                 ) : (
                   <>
-                    Next
+                    {t("firstRun.footer.next")}
                     <ArrowRight className="h-3.5 w-3.5 ml-1" />
                   </>
                 )}
@@ -1767,7 +1789,7 @@ export default function FirstRunWizardModal({
                 onClick={() => setStep(3)}
                 className="h-8 px-4 text-xs"
               >
-                Next
+                {t("firstRun.footer.next")}
                 <ArrowRight className="h-3.5 w-3.5 ml-1" />
               </Button>
             )}
@@ -1783,7 +1805,7 @@ export default function FirstRunWizardModal({
                   onClick={() => void handleFinish({ skipProject: true })}
                   className="h-8 px-3 text-xs text-muted-foreground hover:text-foreground"
                 >
-                  Skip and start in Workspace Captain
+                  {t("firstRun.footer.skipAndStartCaptain")}
                 </Button>
                 <Button
                   type="button"
@@ -1796,12 +1818,12 @@ export default function FirstRunWizardModal({
                   {isFinishing ? (
                     <>
                       <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
-                      Starting...
+                      {t("firstRun.footer.starting")}
                     </>
                   ) : hasProjectInput || selectedMode === "simple" ? (
-                    "Add project & start"
+                    t("firstRun.footer.addProjectAndStart")
                   ) : (
-                    "Launch Mission Control"
+                    t("firstRun.footer.launchMissionControl")
                   )}
                 </Button>
               </>
@@ -1828,7 +1850,7 @@ export default function FirstRunWizardModal({
         <RemotePathPickerModal
           mode="directory"
           initialPath={projectDir}
-          title="Select Project Folder"
+          title={t("firstRun.step3.selectProjectFolderTitle")}
           onSelect={(picked) => {
             setShowRemoteDirPicker(false);
             applyPickedDirectory(picked);

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import { Pencil, Plus, Trash2, X, Zap } from "lucide-react";
 import type { ChatMacro } from "../types";
 import {
@@ -18,6 +19,7 @@ export function notifyChatMacrosChanged() {
 }
 
 export default function ChatMacrosSettingsPanel() {
+  const { t } = useTranslation("settings");
   const [macros, setMacros] = useState<ChatMacro[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -128,7 +130,7 @@ export default function ChatMacrosSettingsPanel() {
           <div className="flex items-center gap-2">
             <Zap className="h-4 w-4 text-primary" />
             <h4 className="text-sm font-medium text-foreground">
-              Global Chat Macros
+              {t("macros.title")}
             </h4>
           </div>
           <p className="text-xs text-muted-foreground">
@@ -157,19 +159,19 @@ export default function ChatMacrosSettingsPanel() {
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Saved Macros ({macros.length})
+            {t("macros.savedMacros", { count: macros.length })}
           </h4>
           {macros.length > 0 && (
             <Button type="button" size="sm" onClick={openAddModal}>
               <Plus className="h-3.5 w-3.5" />
-              Add Macro
+              {t("macros.addMacro")}
             </Button>
           )}
         </div>
 
         {loading ? (
           <div className="text-xs text-muted-foreground py-6 text-center">
-            Loading macros...
+            {t("macros.loading")}
           </div>
         ) : macros.length === 0 ? (
           <div className="py-8 px-4 text-center space-y-2.5">
@@ -180,7 +182,7 @@ export default function ChatMacrosSettingsPanel() {
             </p>
             <Button type="button" size="sm" onClick={openAddModal}>
               <Plus className="h-3.5 w-3.5" />
-              Add your first macro
+              {t("macros.addFirstMacro")}
             </Button>
           </div>
         ) : (
