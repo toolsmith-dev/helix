@@ -4,7 +4,7 @@
 # Prepares any Ubuntu (22.04 / 24.04 / 26.04) or Debian (12+) VM (e.g. Proxmox),
 # LXC container, VPS, or Docker image with:
 #   - Base dev toolchain (git, build-essential, jq, ripgrep, tmux, gh, Node 22, Python 3 + uv)
-#   - Preinstalled ACP coding agents (Claude Code, Codex, OpenCode, OMP, Gemini CLI)
+#   - Preinstalled ACP coding agents (Claude Code, Codex, OpenCode, OMP, Gemini CLI, Antigravity CLI)
 #   - Per-session isolated virtual displays (Xvnc/Xvfb + Openbox + noVNC + Chromium + helix-space)
 #   - Optional Rust toolchain (+ sccache + cargo-nextest) and Tailscale
 #   - Standalone helix-server + systemd service (skipped cleanly in containers without systemd)
@@ -17,7 +17,7 @@ REPO="${HELIX_REPO:-toolsmith-dev/helix}"
 SCRIPT_REF="${HELIX_WORKER_REF:-main}"
 
 # Defaults
-ACPS="claude,codex,opencode,gemini"
+ACPS="claude,codex,opencode,omp,gemini,agy"
 WITH_DESKTOP=1
 WITH_RUST=0
 WITH_TAILSCALE=0
@@ -46,8 +46,8 @@ Usage:
   ./scripts/helix-worker-setup.sh [OPTIONS]
 
 Options:
-  --acps <list>        Comma-separated ACPs to install: claude,codex,opencode,omp,gemini
-                       or 'all' or 'none' (default: claude,codex,opencode,gemini)
+  --acps <list>        Comma-separated ACPs to install: claude,codex,opencode,omp,gemini,agy
+                       or 'all' or 'none' (default: claude,codex,opencode,omp,gemini,agy)
   --with-desktop       Install virtual display stack (Xvnc, Xvfb, Openbox, xdotool,
                        scrot, noVNC, websockify, Chromium/Playwright deps) + helix-space
                        (default)
@@ -146,15 +146,15 @@ parse_acps() {
       ACP_LIST=()
       ;;
     "all")
-      ACP_LIST=(claude codex opencode omp gemini)
+      ACP_LIST=(claude codex opencode omp gemini agy)
       ;;
     *)
       IFS=',' read -r -a ACP_LIST <<< "$raw"
       local item
       for item in "${ACP_LIST[@]}"; do
         case "$item" in
-          claude|codex|opencode|omp|gemini) ;;
-          *) die "Unknown ACP '$item' in --acps (supported: claude, codex, opencode, omp, gemini, all, none)" ;;
+          claude|codex|opencode|omp|gemini|agy) ;;
+          *) die "Unknown ACP '$item' in --acps (supported: claude, codex, opencode, omp, gemini, agy, all, none)" ;;
         esac
       done
       ;;
@@ -467,6 +467,52 @@ install_desktop_stack() {
   fi
 }
 
+install_bun() {
+  log "Installing Bun (required for OMP)"
+  if command -v bun >/dev/null 2>&1 || [[ -x "${WORKER_HOME}/.bun/bin/bun" ]]; then
+    info "bun already installed."
+  elif [[ "$DRY_RUN" -eq 1 ]]; then
+    info "[dry-run] would install bun for ${WORKER_USER} via https://bun.sh/install and symlink to /usr/local/bin/bun"
+    return 0
+  else
+    run_as_user 'curl -fsSL https://bun.sh/install | bash'
+  fi
+  if [[ "$DRY_RUN" -eq 0 ]]; then
+    if [[ -x "${WORKER_HOME}/.bun/bin/bun" ]]; then
+      run_root ln -sf "${WORKER_HOME}/.bun/bin/bun" /usr/local/bin/bun
+    fi
+    if [[ -x "${WORKER_HOME}/.bun/bin/bunx" ]]; then
+      run_root ln -sf "${WORKER_HOME}/.bun/bin/bunx" /usr/local/bin/bunx
+    fi
+  fi
+}
+
+install_agy() {
+  log "Installing Antigravity CLI (agy)"
+  if command -v agy >/dev/null 2>&1 || [[ -x "${WORKER_HOME}/.local/bin/agy" ]]; then
+    info "agy already installed."
+    if [[ "$DRY_RUN" -eq 0 && -x "${WORKER_HOME}/.local/bin/agy" && ! -e /usr/local/bin/agy ]]; then
+      run_root ln -sf "${WORKER_HOME}/.local/bin/agy" /usr/local/bin/agy
+    fi
+    return 0
+  fi
+  if [[ "$ARCH" != "x64" && "$ARCH" != "arm64" ]]; then
+    warn "Antigravity CLI (agy) only supports Linux x86_64 and arm64 (detected: ${ARCH_RAW}); skipping agy install."
+    return 0
+  fi
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    info "[dry-run] would install Antigravity CLI (agy) for ${WORKER_USER} via https://antigravity.google/cli/install.sh and symlink to /usr/local/bin/agy"
+    return 0
+  fi
+  if run_as_user 'curl -fsSL https://antigravity.google/cli/install.sh | bash'; then
+    if [[ -x "${WORKER_HOME}/.local/bin/agy" ]]; then
+      run_root ln -sf "${WORKER_HOME}/.local/bin/agy" /usr/local/bin/agy
+    fi
+  else
+    warn "Antigravity CLI (agy) installation failed (requires 64-bit glibc Linux x86_64/arm64); continuing without agy. Retry manually with: curl -fsSL https://antigravity.google/cli/install.sh | bash"
+  fi
+}
+
 install_acps() {
   if [[ "${#ACP_LIST[@]}" -eq 0 ]]; then
     log "Skipping ACP agent installation (--acps none)"
@@ -475,6 +521,8 @@ install_acps() {
 
   log "Installing requested ACP coding agents: ${ACP_LIST[*]}"
   local -a npm_pkgs=()
+  local want_omp=0
+  local want_agy=0
   local acp
   for acp in "${ACP_LIST[@]}"; do
     case "$acp" in
@@ -491,13 +539,33 @@ install_acps() {
         npm_pkgs+=(opencode-ai)
         ;;
       omp)
-        npm_pkgs+=(@oh-my-pi/pi-coding-agent)
+        want_omp=1
+        ;;
+      agy)
+        want_agy=1
         ;;
     esac
   done
 
   if [[ "${#npm_pkgs[@]}" -gt 0 ]]; then
     run_root npm install -g "${npm_pkgs[@]}"
+  fi
+
+  if [[ "$want_omp" -eq 1 ]]; then
+    install_bun
+    log "Installing Oh My Pi (omp) via Bun"
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      info "[dry-run] would run 'bun install -g @oh-my-pi/pi-coding-agent' as ${WORKER_USER} and symlink /usr/local/bin/omp"
+    else
+      run_as_user 'export PATH="$HOME/.bun/bin:$PATH"; bun install -g @oh-my-pi/pi-coding-agent'
+      if [[ -x "${WORKER_HOME}/.bun/bin/omp" ]]; then
+        run_root ln -sf "${WORKER_HOME}/.bun/bin/omp" /usr/local/bin/omp
+      fi
+    fi
+  fi
+
+  if [[ "$want_agy" -eq 1 ]]; then
+    install_agy
   fi
 }
 
@@ -634,10 +702,10 @@ configure_systemd_service() {
 
   run_root /opt/helix-server/helix-server "${svc_args[@]}"
 
-  # Add a drop-in so helix-server always sees /usr/local/bin, ~/.local/bin, and ~/.cargo/bin
+  # Add a drop-in so helix-server always sees /usr/local/bin, ~/.local/bin, ~/.bun/bin, and ~/.cargo/bin
   local dropin_dir="/etc/systemd/system/helix-server.service.d"
   local dropin_file="${dropin_dir}/10-worker-env.conf"
-  local worker_path="${WORKER_HOME}/.local/bin:${WORKER_HOME}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  local worker_path="${WORKER_HOME}/.local/bin:${WORKER_HOME}/.bun/bin:${WORKER_HOME}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
   if [[ "$DRY_RUN" -eq 1 ]]; then
     info "[dry-run] would write ${dropin_file} with PATH=${worker_path} and reload systemd"
   else
@@ -704,6 +772,9 @@ Next Steps:
        claude auth login             # Claude Code
        codex login --device-auth     # Codex
        gemini                        # Gemini CLI
+       agy                           # Antigravity CLI (Google OAuth)
+       opencode                      # OpenCode
+       omp                           # Oh My Pi (OMP)
        gh auth login                 # GitHub CLI
 EOF
 
