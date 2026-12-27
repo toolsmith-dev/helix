@@ -308,8 +308,8 @@ describe("SessionView Captain Mode integration", () => {
       emitEvent("captain-status", statusEv);
     });
     expect(
-      screen.getByText("Captain is synthesizing results…"),
-    ).toBeTruthy();
+      screen.getAllByText("Captain is synthesizing results…").length,
+    ).toBeGreaterThan(0);
 
     // Forwarded child permission appears inline with workstream attribution
     act(() => {

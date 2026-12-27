@@ -7598,8 +7598,9 @@ export default function SessionView({
 
     const poll = async () => {
       try {
-        const next = await readSwarmMembers(rootAcpId);
+        const rawNext = await readSwarmMembers(rootAcpId);
         if (cancelled) return;
+        const next = Array.isArray(rawNext) ? rawNext : [];
         setSwarmMembers(next);
         const anyRunning = next.some((m) => m.status === "running");
         if (isLoading) {
