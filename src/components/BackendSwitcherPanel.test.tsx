@@ -22,6 +22,7 @@ vi.mock("../backend", async (importOriginal) => {
     listRemoteDevices: vi.fn(),
     generateRemotePairingCode: vi.fn(),
     revokeRemoteDevice: vi.fn(),
+    renameRemoteDevice: vi.fn(),
     refreshRemoteBackendInfo: vi.fn(),
   };
 });
@@ -329,5 +330,183 @@ describe("BackendSwitcherPanel", () => {
     // User can also delete the server entry cleanly
     await user.click(screen.getByRole("button", { name: "Remove Broken Box" }));
     expect(backend.listRemoteBackends()).toEqual([]);
+  });
+
+  it("renames a remote paired device", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([
+        {
+          id: "remote-1",
+          name: "Linux Box",
+          url: "http://100.64.0.10:7878",
+          token: "tok",
+          os: "linux",
+        },
+      ]),
+    );
+    localStorage.setItem("helix_active_backend", "remote-1");
+
+    vi.mocked(backend.listRemoteDevices).mockResolvedValue([
+      {
+        id: "dev-1",
+        device_id: "dev-abc",
+        device_name: "Old Laptop",
+        created_at: "2026-01-01T00:00:00Z",
+        last_seen_at: "2026-01-02T00:00:00Z",
+      },
+    ]);
+    vi.mocked(backend.renameRemoteDevice).mockResolvedValue({
+      id: "dev-1",
+      device_id: "dev-abc",
+      device_name: "New Laptop Name",
+      created_at: "2026-01-01T00:00:00Z",
+      last_seen_at: "2026-01-02T00:00:00Z",
+    });
+
+    render(
+      <BackendSwitcherPanel
+        onClose={vi.fn()}
+        onBackendChanged={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Old Laptop")).toBeInTheDocument();
+    });
+
+    // Click Rename on the remote paired device
+    await user.click(
+      screen.getByRole("button", { name: /Rename/i }),
+    );
+
+    // Type new name
+    const input = screen.getByRole("textbox");
+    await user.clear(input);
+    await user.type(input, "New Laptop Name");
+
+    // Press Enter to submit
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => {
+      expect(backend.renameRemoteDevice).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "remote-1" }),
+        "dev-1",
+        "New Laptop Name",
+      );
+    });
+    expect(screen.getByText("New Laptop Name")).toBeInTheDocument();
+  });
+
+  it("cancels rename without calling the API", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([
+        {
+          id: "remote-1",
+          name: "Linux Box",
+          url: "http://100.64.0.10:7878",
+          token: "tok",
+          os: "linux",
+        },
+      ]),
+    );
+    localStorage.setItem("helix_active_backend", "remote-1");
+
+    vi.mocked(backend.listRemoteDevices).mockResolvedValue([
+      {
+        id: "dev-1",
+        device_id: "dev-abc",
+        device_name: "Old Laptop",
+        created_at: "2026-01-01T00:00:00Z",
+        last_seen_at: "2026-01-02T00:00:00Z",
+      },
+    ]);
+    vi.mocked(backend.renameRemoteDevice).mockResolvedValue({
+      id: "dev-1",
+      device_id: "dev-abc",
+      device_name: "Old Laptop",
+      created_at: "2026-01-01T00:00:00Z",
+      last_seen_at: "2026-01-02T00:00:00Z",
+    });
+
+    render(
+      <BackendSwitcherPanel
+        onClose={vi.fn()}
+        onBackendChanged={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Old Laptop")).toBeInTheDocument();
+    });
+
+    // Click Rename
+    await user.click(screen.getByRole("button", { name: /Rename/i }));
+
+    // Click Cancel (onMouseDown preventDefault should stop onBlur from firing)
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(backend.renameRemoteDevice).not.toHaveBeenCalled();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.getByText("Old Laptop")).toBeInTheDocument();
+  });
+
+  it("shows error when rename fails", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([
+        {
+          id: "remote-1",
+          name: "Linux Box",
+          url: "http://100.64.0.10:7878",
+          token: "tok",
+          os: "linux",
+        },
+      ]),
+    );
+    localStorage.setItem("helix_active_backend", "remote-1");
+
+    vi.mocked(backend.listRemoteDevices).mockResolvedValue([
+      {
+        id: "dev-1",
+        device_id: "dev-abc",
+        device_name: "Old Laptop",
+        created_at: "2026-01-01T00:00:00Z",
+        last_seen_at: "2026-01-02T00:00:00Z",
+      },
+    ]);
+    vi.mocked(backend.renameRemoteDevice).mockRejectedValue(
+      new Error("Paired device not found"),
+    );
+
+    render(
+      <BackendSwitcherPanel
+        onClose={vi.fn()}
+        onBackendChanged={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Old Laptop")).toBeInTheDocument();
+    });
+
+    // Click Rename
+    await user.click(screen.getByRole("button", { name: /Rename/i }));
+
+    // Type new name and submit
+    const input = screen.getByRole("textbox");
+    await user.clear(input);
+    await user.type(input, "New Name");
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        /Paired device not found/i,
+      );
+    });
   });
 });

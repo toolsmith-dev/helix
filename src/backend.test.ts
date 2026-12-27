@@ -13,6 +13,7 @@ import {
   pairRemoteBackend,
   refreshRemoteBackendInfo,
   removeRemoteBackend,
+  renameRemoteDevice,
   toWebSocketBaseUrl,
   updateRemoteBackend,
   validateServerUrl,
@@ -559,5 +560,73 @@ describe("backend transport & device pairing", () => {
     expect(updated.url).toBe("http://myserver:7878");
     expect(updated.name).toBe("Fixed Server");
     expect(listRemoteBackends()[0].url).toBe("http://myserver:7878");
+  });
+});
+
+describe("renameRemoteDevice", () => {
+  const validBackend = {
+    id: "remote-ok",
+    name: "OK Server",
+    url: "http://100.64.0.10:7878",
+    token: "tok-123",
+  };
+
+  it("PATCHes /api/devices/{id} with { deviceName } and auth headers", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        id: "dev-1",
+        device_id: "dev-abc",
+        device_name: "Renamed Laptop",
+        created_at: "2026-01-01T00:00:00Z",
+        last_seen_at: "2026-01-02T00:00:00Z",
+      }),
+    });
+
+    const result = await renameRemoteDevice(validBackend, "dev-1", "Renamed Laptop");
+
+    expect(result.device_name).toBe("Renamed Laptop");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://100.64.0.10:7878/api/devices/dev-1",
+      expect.objectContaining({
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer tok-123",
+          "X-Helix-Device-Id": expect.any(String),
+        },
+        body: JSON.stringify({ deviceName: "Renamed Laptop" }),
+      }),
+    );
+  });
+
+  it("throws when the server returns an error", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      json: async () => ({ error: "Paired device not found" }),
+    });
+
+    await expect(
+      renameRemoteDevice(validBackend, "dev-missing", "Any Name"),
+    ).rejects.toThrow("Paired device not found");
+  });
+
+  it("throws on invalid server URL", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      renameRemoteDevice({ ...validBackend, url: "no-scheme:7878" }, "dev-1", "Name"),
+    ).rejects.toThrow(/invalid server url/i);
+
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

@@ -33,6 +33,7 @@ import {
   type PairedDeviceInfo,
   type PairingCodeResponse,
   type RemoteBackend,
+  renameRemoteDevice,
 } from "../backend";
 import { getAppVersion } from "../updater";
 import {
@@ -117,6 +118,10 @@ export default function BackendSwitcherPanel({
     null,
   );
   const [newEmbeddedName, setNewEmbeddedName] = useState("");
+  const [renamingRemoteId, setRenamingRemoteId] = useState<string | null>(
+    null,
+  );
+  const [newRemoteName, setNewRemoteName] = useState("");
 
   const activeRemote = getActiveRemoteBackend();
   const activeRemoteUrlValidation = activeRemote
@@ -394,6 +399,29 @@ export default function BackendSwitcherPanel({
     try {
       await revokeRemoteDevice(activeRemote, id);
       setDevices((prev) => prev.filter((d) => d.id !== id));
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleRenameRemoteDevice = async (id: string, name: string) => {
+    if (!activeRemote) return;
+    setError(null);
+    const device = safeDevices.find((d) => d.id === id);
+    if (!device || device.device_name === name) {
+      setRenamingRemoteId(null);
+      setNewRemoteName("");
+      return;
+    }
+    try {
+      const updated = await renameRemoteDevice(activeRemote, id, name);
+      setDevices((prev) =>
+        prev.map((d) =>
+          d.id === id ? { ...d, device_name: updated.device_name } : d,
+        ),
+      );
+      setRenamingRemoteId(null);
+      setNewRemoteName("");
     } catch (err) {
       setError(String(err));
     }
@@ -1604,28 +1632,91 @@ export default function BackendSwitcherPanel({
                       key={d.id}
                       className="flex items-center justify-between text-xs px-3 py-2 rounded-lg border border-border bg-card/40"
                     >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <Smartphone className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                        <span className="font-medium truncate">
-                          {d.device_name}
-                        </span>
-                        <span className="text-muted-foreground font-mono text-[11px]">
-                          (
-                          {typeof d.device_id === "string"
-                            ? d.device_id.slice(0, 8)
-                            : "unknown"}
-                          …)
-                        </span>
+                      <div className="flex items-center gap-1">
+                        {renamingRemoteId === d.id ? (
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <Input
+                              value={newRemoteName}
+                              onChange={(e) => setNewRemoteName(e.target.value)}
+                              onBlur={() => {
+                                if (newRemoteName.trim()) {
+                                  void handleRenameRemoteDevice(
+                                    d.id,
+                                    newRemoteName.trim(),
+                                  );
+                                } else {
+                                  setRenamingRemoteId(null);
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && newRemoteName.trim()) {
+                                  void handleRenameRemoteDevice(
+                                    d.id,
+                                    newRemoteName.trim(),
+                                  );
+                                }
+                                if (e.key === "Escape") {
+                                  setRenamingRemoteId(null);
+                                  setNewRemoteName("");
+                                }
+                              }}
+                              className="w-full text-xs"
+                              autoFocus
+                            />
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Smartphone className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                            <span className="font-medium truncate">
+                              {d.device_name}
+                            </span>
+                            <span className="text-muted-foreground font-mono text-[11px]">
+                              (
+                              {typeof d.device_id === "string"
+                                ? d.device_id.slice(0, 8)
+                                : "unknown"}
+                              …)
+                            </span>
+                          </div>
+                        )}
+                        {renamingRemoteId === d.id ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setRenamingRemoteId(null);
+                              setNewRemoteName("");
+                            }}
+                            className="h-6 px-2 text-xs"
+                          >
+                            Cancel
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setRenamingRemoteId(d.id);
+                              setNewRemoteName(d.device_name);
+                            }}
+                            className="h-6 px-2 text-xs"
+                          >
+                            Rename
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleRevokeDevice(d.id)}
+                          className="h-6 px-2 text-xs text-destructive hover:text-destructive"
+                        >
+                          Revoke
+                        </Button>
                       </div>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleRevokeDevice(d.id)}
-                        className="h-6 px-2 text-xs text-destructive hover:text-destructive"
-                      >
-                        Revoke
-                      </Button>
                     </div>
                   ))}
                 </div>
