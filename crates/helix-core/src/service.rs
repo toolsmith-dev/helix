@@ -344,6 +344,20 @@ impl AcpSessionManager {
         self
     }
 
+    /// Returns the runtime screenshot subdirectories (`desktop-screenshots` and
+    /// sibling `browser-screenshots`) owned by this manager's data directory so
+    /// read-only file preview/download endpoints can serve captured screenshots
+    /// even when `--db` / `data_dir` is in a non-default location.
+    pub fn allowed_screenshot_image_dirs(&self) -> Vec<std::path::PathBuf> {
+        let mut dirs = Vec::new();
+        let desktop_dir = self.desktop_manager.screenshot_dir().to_path_buf();
+        if let Some(parent) = desktop_dir.parent() {
+            dirs.push(parent.join("browser-screenshots"));
+        }
+        dirs.push(desktop_dir);
+        dirs
+    }
+
     pub fn error_log_path(&self) -> Option<&std::path::Path> {
         self.error_logger.as_deref().map(|l| l.log_path())
     }
@@ -12899,7 +12913,41 @@ fn user_home_dir() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
-fn is_allowed_external_image_path(canonical: &std::path::Path) -> bool {
+fn helix_screenshot_dir_candidates() -> Vec<std::path::PathBuf> {
+    const APP_DATA_DIRS: &[&str] = &["helix-server", "com.toolsmithdev.helix"];
+    const SCREENSHOT_SUBDIRS: &[&str] = &["desktop-screenshots", "browser-screenshots"];
+
+    let mut base_dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        base_dirs.push(std::path::PathBuf::from(xdg));
+    }
+    if let Some(home) = user_home_dir() {
+        base_dirs.push(home.join(".local").join("share"));
+        base_dirs.push(home.join("Library").join("Application Support"));
+    }
+    if let Some(local_app) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        base_dirs.push(std::path::PathBuf::from(local_app));
+    }
+    if let Some(roaming_app) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+        base_dirs.push(std::path::PathBuf::from(roaming_app));
+    }
+
+    let mut candidates = Vec::new();
+    for base in base_dirs {
+        for app_dir in APP_DATA_DIRS {
+            let root = base.join(app_dir);
+            for sub in SCREENSHOT_SUBDIRS {
+                candidates.push(root.join(sub));
+            }
+        }
+    }
+    candidates
+}
+
+fn is_allowed_external_image_path(
+    canonical: &std::path::Path,
+    extra_image_dirs: &[std::path::PathBuf],
+) -> bool {
     if image_mime_for_path(canonical).is_none() {
         return false;
     }
@@ -12914,6 +12962,16 @@ fn is_allowed_external_image_path(canonical: &std::path::Path) -> bool {
                 if canonical.starts_with(&root) {
                     return true;
                 }
+            }
+        }
+    }
+    for dir in helix_screenshot_dir_candidates()
+        .into_iter()
+        .chain(extra_image_dirs.iter().cloned())
+    {
+        if let Ok(root) = std::fs::canonicalize(&dir) {
+            if canonical.starts_with(&root) {
+                return true;
             }
         }
     }
@@ -12979,6 +13037,14 @@ pub fn read_workspace_file_at(
     working_dir: &str,
     requested_path: &str,
 ) -> Result<WorkspaceFileContent, String> {
+    read_workspace_file_at_with_extra_image_dirs(working_dir, requested_path, &[])
+}
+
+pub fn read_workspace_file_at_with_extra_image_dirs(
+    working_dir: &str,
+    requested_path: &str,
+    extra_image_dirs: &[std::path::PathBuf],
+) -> Result<WorkspaceFileContent, String> {
     const MAX_READ_BYTES: usize = 512 * 1024;
     const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
     let norm_req = normalize_requested_workspace_path(requested_path);
@@ -12989,6 +13055,9 @@ pub fn read_workspace_file_at(
     let root = std::fs::canonicalize(working_dir)
         .map_err(|e| format!("Failed to resolve workspace directory: {}", e))?;
     let req_p = std::path::PathBuf::from(&norm_req);
+    let req_has_parent_dir = req_p
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir));
     let is_lexical_workspace_child = !req_p.is_absolute()
         && req_p.components().all(|c| {
             matches!(
@@ -13031,12 +13100,11 @@ pub fn read_workspace_file_at(
     let canonical = std::fs::canonicalize(&candidate)
         .map_err(|e| format!("Failed to open '{}': {}", norm_req, e))?;
 
-    if !canonical.starts_with(&root)
-        && !is_lexical_workspace_child
-        && !is_allowed_external_image_path(&canonical)
-        && !is_allowed_teamwork_artifact_path(&canonical)
-        && !is_allowed_agent_artifact_path(&canonical)
-    {
+    let allowed_external = !req_has_parent_dir
+        && (is_allowed_external_image_path(&canonical, extra_image_dirs)
+            || is_allowed_teamwork_artifact_path(&canonical)
+            || is_allowed_agent_artifact_path(&canonical));
+    if !canonical.starts_with(&root) && !is_lexical_workspace_child && !allowed_external {
         return Err("Path is outside the workspace directory".to_string());
     }
 
@@ -13124,10 +13192,25 @@ pub fn read_workspace_file_with_fallback(
     fallback_project_dir: Option<&str>,
     requested_path: &str,
 ) -> Result<WorkspaceFileContent, String> {
-    let primary_err = match read_workspace_file_at(working_dir, requested_path) {
-        Ok(content) => return Ok(content),
-        Err(err) => err,
-    };
+    read_workspace_file_with_fallback_and_extra_image_dirs(
+        working_dir,
+        fallback_project_dir,
+        requested_path,
+        &[],
+    )
+}
+
+pub fn read_workspace_file_with_fallback_and_extra_image_dirs(
+    working_dir: &str,
+    fallback_project_dir: Option<&str>,
+    requested_path: &str,
+    extra_image_dirs: &[std::path::PathBuf],
+) -> Result<WorkspaceFileContent, String> {
+    let primary_err =
+        match read_workspace_file_at_with_extra_image_dirs(working_dir, requested_path, extra_image_dirs) {
+            Ok(content) => return Ok(content),
+            Err(err) => err,
+        };
 
     let Some(parent_dir) = fallback_project_dir
         .map(str::trim)
@@ -13145,7 +13228,11 @@ pub fn read_workspace_file_with_fallback(
             if let Ok(rel) = req_canonical.strip_prefix(&parent_root) {
                 let rel_str = rel.to_string_lossy().replace('\\', "/");
                 if !rel_str.is_empty() {
-                    if let Ok(content) = read_workspace_file_at(working_dir, &rel_str) {
+                    if let Ok(content) = read_workspace_file_at_with_extra_image_dirs(
+                        working_dir,
+                        &rel_str,
+                        extra_image_dirs,
+                    ) {
                         return Ok(content);
                     }
                 }
@@ -13153,7 +13240,8 @@ pub fn read_workspace_file_with_fallback(
         }
     }
 
-    read_workspace_file_at(parent_dir, requested_path).map_err(|_| primary_err)
+    read_workspace_file_at_with_extra_image_dirs(parent_dir, requested_path, extra_image_dirs)
+        .map_err(|_| primary_err)
 }
 
 pub fn read_workspace_file_with_roots(
@@ -13162,11 +13250,31 @@ pub fn read_workspace_file_with_roots(
     additional_allowed_roots: &[String],
     requested_path: &str,
 ) -> Result<WorkspaceFileContent, String> {
-    let primary_err =
-        match read_workspace_file_with_fallback(working_dir, fallback_project_dir, requested_path) {
-            Ok(content) => return Ok(content),
-            Err(err) => err,
-        };
+    read_workspace_file_with_roots_and_extra_image_dirs(
+        working_dir,
+        fallback_project_dir,
+        additional_allowed_roots,
+        requested_path,
+        &[],
+    )
+}
+
+pub fn read_workspace_file_with_roots_and_extra_image_dirs(
+    working_dir: &str,
+    fallback_project_dir: Option<&str>,
+    additional_allowed_roots: &[String],
+    requested_path: &str,
+    extra_image_dirs: &[std::path::PathBuf],
+) -> Result<WorkspaceFileContent, String> {
+    let primary_err = match read_workspace_file_with_fallback_and_extra_image_dirs(
+        working_dir,
+        fallback_project_dir,
+        requested_path,
+        extra_image_dirs,
+    ) {
+        Ok(content) => return Ok(content),
+        Err(err) => err,
+    };
 
     let mut saw_outside_err = false;
     for extra_root in additional_allowed_roots {
@@ -13174,7 +13282,7 @@ pub fn read_workspace_file_with_roots(
         if trimmed.is_empty() {
             continue;
         }
-        match read_workspace_file_at(trimmed, requested_path) {
+        match read_workspace_file_at_with_extra_image_dirs(trimmed, requested_path, extra_image_dirs) {
             Ok(content) => return Ok(content),
             Err(err) => {
                 if err.contains("outside the workspace directory") {
@@ -13517,7 +13625,15 @@ fn devin_attachment_to_workspace_content(
 }
 
 pub fn read_workspace_file_for_dir(dir: &str, path: &str) -> Result<WorkspaceFileContent, String> {
-    read_workspace_file_with_fallback(dir, None, path)
+    read_workspace_file_for_dir_with_extra_image_dirs(dir, path, &[])
+}
+
+pub fn read_workspace_file_for_dir_with_extra_image_dirs(
+    dir: &str,
+    path: &str,
+    extra_image_dirs: &[std::path::PathBuf],
+) -> Result<WorkspaceFileContent, String> {
+    read_workspace_file_with_fallback_and_extra_image_dirs(dir, None, path, extra_image_dirs)
 }
 
 pub async fn read_session_workspace_file_with_manager(
@@ -13542,8 +13658,15 @@ pub async fn read_session_workspace_file_with_manager(
         )
         .await;
     }
-    read_session_workspace_file_with_secrets(db, Some(&acp_manager.secret_store), session_id, path)
-        .await
+    let extra_image_dirs = acp_manager.allowed_screenshot_image_dirs();
+    read_session_workspace_file_with_secrets_and_extra_image_dirs(
+        db,
+        Some(&acp_manager.secret_store),
+        session_id,
+        path,
+        &extra_image_dirs,
+    )
+    .await
 }
 
 pub async fn read_session_workspace_file(
@@ -13559,6 +13682,23 @@ pub async fn read_session_workspace_file_with_secrets(
     secret_store: Option<&crate::secrets::SecretStore>,
     session_id: String,
     path: String,
+) -> Result<WorkspaceFileContent, String> {
+    read_session_workspace_file_with_secrets_and_extra_image_dirs(
+        db,
+        secret_store,
+        session_id,
+        path,
+        &[],
+    )
+    .await
+}
+
+async fn read_session_workspace_file_with_secrets_and_extra_image_dirs(
+    db: &Db,
+    secret_store: Option<&crate::secrets::SecretStore>,
+    session_id: String,
+    path: String,
+    extra_image_dirs: &[std::path::PathBuf],
 ) -> Result<WorkspaceFileContent, String> {
     let session = fetch_session(db, &session_id).await?;
     let project = match session.project_id.as_deref() {
@@ -13589,11 +13729,12 @@ pub async fn read_session_workspace_file_with_secrets(
     }
 
     // Local-first: works immediately for local sessions and sessions switched between local & remote.
-    let local_err = match read_workspace_file_with_roots(
+    let local_err = match read_workspace_file_with_roots_and_extra_image_dirs(
         &roots.working_dir,
         roots.fallback_project_dir.as_deref(),
         &roots.additional_allowed_roots,
         &path,
+        extra_image_dirs,
     ) {
         Ok(content) => return Ok(content),
         Err(err) => err,
@@ -13735,6 +13876,15 @@ pub fn resolve_workspace_path_at(
     requested_path: &str,
     allow_dir: bool,
 ) -> Result<std::path::PathBuf, String> {
+    resolve_workspace_path_at_with_extra_image_dirs(working_dir, requested_path, allow_dir, &[])
+}
+
+pub fn resolve_workspace_path_at_with_extra_image_dirs(
+    working_dir: &str,
+    requested_path: &str,
+    allow_dir: bool,
+    extra_image_dirs: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, String> {
     let norm_req = normalize_requested_workspace_path(requested_path);
     if norm_req.is_empty() {
         return Err("File path cannot be empty".to_string());
@@ -13743,6 +13893,9 @@ pub fn resolve_workspace_path_at(
     let root = std::fs::canonicalize(working_dir)
         .map_err(|e| format!("Failed to resolve workspace directory: {}", e))?;
     let req_p = std::path::PathBuf::from(&norm_req);
+    let req_has_parent_dir = req_p
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir));
     let is_lexical_workspace_child = !req_p.is_absolute()
         && req_p.components().all(|c| {
             matches!(
@@ -13785,12 +13938,11 @@ pub fn resolve_workspace_path_at(
     let canonical = std::fs::canonicalize(&candidate)
         .map_err(|e| format!("Failed to resolve '{}': {}", norm_req, e))?;
 
-    if !canonical.starts_with(&root)
-        && !is_lexical_workspace_child
-        && !is_allowed_external_image_path(&canonical)
-        && !is_allowed_teamwork_artifact_path(&canonical)
-        && !is_allowed_agent_artifact_path(&canonical)
-    {
+    let allowed_external = !req_has_parent_dir
+        && (is_allowed_external_image_path(&canonical, extra_image_dirs)
+            || is_allowed_teamwork_artifact_path(&canonical)
+            || is_allowed_agent_artifact_path(&canonical));
+    if !canonical.starts_with(&root) && !is_lexical_workspace_child && !allowed_external {
         return Err("Path is outside the workspace directory".to_string());
     }
 
@@ -13809,7 +13961,28 @@ pub fn resolve_workspace_path_with_fallback(
     requested_path: &str,
     allow_dir: bool,
 ) -> Result<std::path::PathBuf, String> {
-    let primary_err = match resolve_workspace_path_at(working_dir, requested_path, allow_dir) {
+    resolve_workspace_path_with_fallback_and_extra_image_dirs(
+        working_dir,
+        fallback_project_dir,
+        requested_path,
+        allow_dir,
+        &[],
+    )
+}
+
+pub fn resolve_workspace_path_with_fallback_and_extra_image_dirs(
+    working_dir: &str,
+    fallback_project_dir: Option<&str>,
+    requested_path: &str,
+    allow_dir: bool,
+    extra_image_dirs: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, String> {
+    let primary_err = match resolve_workspace_path_at_with_extra_image_dirs(
+        working_dir,
+        requested_path,
+        allow_dir,
+        extra_image_dirs,
+    ) {
         Ok(p) => return Ok(p),
         Err(err) => err,
     };
@@ -13830,7 +14003,12 @@ pub fn resolve_workspace_path_with_fallback(
             if let Ok(rel) = req_canonical.strip_prefix(&parent_root) {
                 let rel_str = rel.to_string_lossy().replace('\\', "/");
                 if !rel_str.is_empty() {
-                    if let Ok(p) = resolve_workspace_path_at(working_dir, &rel_str, allow_dir) {
+                    if let Ok(p) = resolve_workspace_path_at_with_extra_image_dirs(
+                        working_dir,
+                        &rel_str,
+                        allow_dir,
+                        extra_image_dirs,
+                    ) {
                         return Ok(p);
                     }
                 }
@@ -13838,7 +14016,13 @@ pub fn resolve_workspace_path_with_fallback(
         }
     }
 
-    resolve_workspace_path_at(parent_dir, requested_path, allow_dir).map_err(|_| primary_err)
+    resolve_workspace_path_at_with_extra_image_dirs(
+        parent_dir,
+        requested_path,
+        allow_dir,
+        extra_image_dirs,
+    )
+    .map_err(|_| primary_err)
 }
 
 pub fn resolve_workspace_path_with_roots(
@@ -13848,11 +14032,30 @@ pub fn resolve_workspace_path_with_roots(
     requested_path: &str,
     allow_dir: bool,
 ) -> Result<std::path::PathBuf, String> {
-    let primary_err = match resolve_workspace_path_with_fallback(
+    resolve_workspace_path_with_roots_and_extra_image_dirs(
+        working_dir,
+        fallback_project_dir,
+        additional_allowed_roots,
+        requested_path,
+        allow_dir,
+        &[],
+    )
+}
+
+pub fn resolve_workspace_path_with_roots_and_extra_image_dirs(
+    working_dir: &str,
+    fallback_project_dir: Option<&str>,
+    additional_allowed_roots: &[String],
+    requested_path: &str,
+    allow_dir: bool,
+    extra_image_dirs: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, String> {
+    let primary_err = match resolve_workspace_path_with_fallback_and_extra_image_dirs(
         working_dir,
         fallback_project_dir,
         requested_path,
         allow_dir,
+        extra_image_dirs,
     ) {
         Ok(p) => return Ok(p),
         Err(err) => err,
@@ -13864,7 +14067,12 @@ pub fn resolve_workspace_path_with_roots(
         if trimmed.is_empty() {
             continue;
         }
-        match resolve_workspace_path_at(trimmed, requested_path, allow_dir) {
+        match resolve_workspace_path_at_with_extra_image_dirs(
+            trimmed,
+            requested_path,
+            allow_dir,
+            extra_image_dirs,
+        ) {
             Ok(p) => return Ok(p),
             Err(err) => {
                 if err.contains("outside the workspace directory") {
@@ -14024,8 +14232,22 @@ pub fn read_workspace_file_for_download_for_dir(
     dir: &str,
     path: &str,
 ) -> Result<WorkspaceFileDownload, String> {
+    read_workspace_file_for_download_for_dir_with_extra_image_dirs(dir, path, &[])
+}
+
+pub fn read_workspace_file_for_download_for_dir_with_extra_image_dirs(
+    dir: &str,
+    path: &str,
+    extra_image_dirs: &[std::path::PathBuf],
+) -> Result<WorkspaceFileDownload, String> {
     const MAX_DOWNLOAD_BYTES: u64 = 200 * 1024 * 1024;
-    let canonical = resolve_workspace_path_with_fallback(dir, None, path, false)?;
+    let canonical = resolve_workspace_path_with_fallback_and_extra_image_dirs(
+        dir,
+        None,
+        path,
+        false,
+        extra_image_dirs,
+    )?;
     let meta = std::fs::metadata(&canonical)
         .map_err(|e| format!("Failed to stat '{}': {}", path, e))?;
     let size_bytes = meta.len();
@@ -14075,11 +14297,13 @@ pub async fn read_session_workspace_file_for_download_with_manager(
         )
         .await;
     }
-    read_session_workspace_file_for_download_with_secrets(
+    let extra_image_dirs = acp_manager.allowed_screenshot_image_dirs();
+    read_session_workspace_file_for_download_with_secrets_and_extra_image_dirs(
         db,
         Some(&acp_manager.secret_store),
         session_id,
         path,
+        &extra_image_dirs,
     )
     .await
 }
@@ -14097,6 +14321,23 @@ pub async fn read_session_workspace_file_for_download_with_secrets(
     secret_store: Option<&crate::secrets::SecretStore>,
     session_id: String,
     path: String,
+) -> Result<WorkspaceFileDownload, String> {
+    read_session_workspace_file_for_download_with_secrets_and_extra_image_dirs(
+        db,
+        secret_store,
+        session_id,
+        path,
+        &[],
+    )
+    .await
+}
+
+async fn read_session_workspace_file_for_download_with_secrets_and_extra_image_dirs(
+    db: &Db,
+    secret_store: Option<&crate::secrets::SecretStore>,
+    session_id: String,
+    path: String,
+    extra_image_dirs: &[std::path::PathBuf],
 ) -> Result<WorkspaceFileDownload, String> {
     // Workspace downloads are served over base64-over-JSON RPCs, so keep a
     // bounded (but high) ceiling to avoid unbounded memory usage. Remote fallback
@@ -14132,12 +14373,13 @@ pub async fn read_session_workspace_file_for_download_with_secrets(
         }));
     }
 
-    let local_err = match resolve_workspace_path_with_roots(
+    let local_err = match resolve_workspace_path_with_roots_and_extra_image_dirs(
         &roots.working_dir,
         roots.fallback_project_dir.as_deref(),
         &roots.additional_allowed_roots,
         &path,
         false,
+        extra_image_dirs,
     ) {
         Ok(canonical) => {
             // Enforce the 200 MB cap on local workspace downloads so files over

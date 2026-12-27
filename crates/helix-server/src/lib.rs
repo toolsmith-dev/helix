@@ -2958,9 +2958,11 @@ async fn dispatch_command_core(
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "read_workspace_file_for_dir" => {
-            let res = service::read_workspace_file_for_dir(
+            let extra_image_dirs = acp.allowed_screenshot_image_dirs();
+            let res = service::read_workspace_file_for_dir_with_extra_image_dirs(
                 &str_arg(args, "dir")?,
                 &str_arg(args, "path")?,
+                &extra_image_dirs,
             )?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
@@ -2988,9 +2990,11 @@ async fn dispatch_command_core(
             Ok(serde_json::to_value(saved).map_err(|e| e.to_string())?)
         }
         "read_workspace_file_for_download_for_dir" => {
-            let res = service::read_workspace_file_for_download_for_dir(
+            let extra_image_dirs = acp.allowed_screenshot_image_dirs();
+            let res = service::read_workspace_file_for_download_for_dir_with_extra_image_dirs(
                 &str_arg(args, "dir")?,
                 &str_arg(args, "path")?,
+                &extra_image_dirs,
             )?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
