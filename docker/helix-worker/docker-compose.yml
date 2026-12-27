@@ -1,0 +1,36 @@
+services:
+  helix-worker:
+    build:
+      context: ../..
+      dockerfile: docker/helix-worker/Dockerfile
+      args:
+        HELIX_WORKER_ACPS: ${HELIX_WORKER_ACPS:-claude,codex,opencode,gemini}
+        HELIX_WORKER_WITH_DESKTOP: ${HELIX_WORKER_WITH_DESKTOP:-1}
+        HELIX_WORKER_WITH_RUST: ${HELIX_WORKER_WITH_RUST:-0}
+    image: helix-linux-worker:latest
+    container_name: helix-worker
+    restart: unless-stopped
+    shm_size: "1gb"
+    environment:
+      HELIX_HOST: 0.0.0.0
+      HELIX_PORT: ${HELIX_PORT:-7878}
+      HELIX_DB: /data/helix-server.db
+      HELIX_AUTO_UPDATE: ${HELIX_AUTO_UPDATE:-0}
+      # Optional: pre-authorize a static coordinator bearer token
+      # HELIX_WORKER_TOKEN: ""
+      # Optional: auto-create a default virtual display on startup
+      # HELIX_AUTO_SPACE: "1"
+      # Optional: public host/IP advertised in helix-space novncUrl
+      # HELIX_SPACE_PUBLIC_HOST: "192.168.1.50"
+    ports:
+      - "${HELIX_PORT:-7878}:7878"
+      - "${HELIX_NOVNC_PORT_RANGE:-6080-6089}:6080-6089"
+    volumes:
+      - helix_workspace:/workspace
+      - helix_data:/data
+      - helix_config:/home/helix/.config
+
+volumes:
+  helix_workspace:
+  helix_data:
+  helix_config:

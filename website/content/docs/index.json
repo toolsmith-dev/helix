@@ -100,11 +100,21 @@
       ]
     },
     {
+      "slug": "linux-worker-and-virtual-displays",
+      "title": "Linux Worker Bootstrap, Docker & Virtual Displays (helix-space)",
+      "description": "Bootstrap any Ubuntu/Debian Proxmox VM, LXC, VPS, or Docker host into a turnkey Helix Remote Worker with preinstalled ACPs, helix-server systemd service, and per-session isolated X11/noVNC virtual displays.",
+      "category": "Remote & Mobile",
+      "order": 9,
+      "readingTime": "7 min read",
+      "file": "website/content/docs/linux-worker-and-virtual-displays.md",
+      "media": []
+    },
+    {
       "slug": "workspace-memory-mcp-browser",
       "title": "Workspace, Memory, MCP Servers, Browser & Permissions",
       "description": "Configure default git worktrees, GitHub/ADO/GitLab source control with AI commit & PR drafts, Local SQLite or Hindsight memory, MCP OAuth 2.1 proxy, CDP Browser, permissions, and Secrets.",
       "category": "Configuration",
-      "order": 9,
+      "order": 10,
       "readingTime": "9 min read",
       "file": "website/content/docs/workspace-memory-mcp-browser.md",
       "media": [
@@ -118,7 +128,7 @@
       "title": "Resource Management, Worktree Storage & Settings Search",
       "description": "Configure live CPU/RAM pressure guards, local workstream concurrency caps, automatic post-merge git worktree cleanup, low disk space warnings, and instant alphabetical Settings search.",
       "category": "Configuration",
-      "order": 10,
+      "order": 11,
       "readingTime": "5 min read",
       "file": "website/content/docs/resources-and-worktrees.md",
       "media": []
@@ -128,7 +138,7 @@
       "title": "Scheduled Automations & Unattended Task Queue",
       "description": "Set up cron schedules with IANA timezones, template variables, and Teamwork presets, plus run unattended worktree-isolated backlog tasks from manual entries or GitHub, Azure DevOps, and GitLab issues.",
       "category": "Automation",
-      "order": 11,
+      "order": 12,
       "readingTime": "6 min read",
       "file": "website/content/docs/automations-and-task-queue.md",
       "media": []
@@ -138,7 +148,7 @@
       "title": "Headless CLI (helix-cli) & Provider Quotas",
       "description": "Run ACP agents non-interactively in scripts and CI/CD with helix-cli, structured JSON schemas, and exit codes, and monitor rate limits across Claude, Codex, Gemini, and Antigravity.",
       "category": "CLI & Operations",
-      "order": 12,
+      "order": 13,
       "readingTime": "6 min read",
       "file": "website/content/docs/helix-cli-and-quotas.md",
       "media": []

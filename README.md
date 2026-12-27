@@ -131,6 +131,35 @@ helix-server service uninstall  # Remove autostart service
 helix-server update             # Self-update binary + web UI (or update from Settings -> About)
 ```
 
+### Linux Worker (Proxmox / VM / Docker)
+Turn any fresh **Ubuntu 22.04/24.04/26.04** or **Debian 12+** VM (e.g., Proxmox), LXC container, VPS, or Docker host into a turnkey Helix Remote Worker with preinstalled ACP coding agents (`claude`, `codex`, `opencode`, `omp`, `gemini`), `helix-server` systemd service, and isolated per-session virtual displays (`helix-space` with Xvnc/Xvfb + Openbox + noVNC + Chromium):
+
+```bash
+# One-command Linux VM / Proxmox / VPS bootstrap (idempotent; supports --dry-run)
+curl -fsSL https://raw.githubusercontent.com/toolsmith-dev/helix/main/scripts/helix-worker-setup.sh | sudo bash -s -- --yes
+
+# Customize ACPs, optional Rust toolchain, or Tailscale:
+curl -fsSL https://raw.githubusercontent.com/toolsmith-dev/helix/main/scripts/helix-worker-setup.sh | sudo bash -s -- \
+  --acps claude,codex,opencode,gemini --with-desktop --with-rust --with-tailscale --yes
+```
+
+Or run the full Linux Worker stack in **Docker**:
+
+```bash
+docker compose -f docker/helix-worker/docker-compose.yml up -d --build
+docker exec -it helix-worker helix-server pair
+```
+
+Each parallel agent session can spin up its own isolated X11 virtual display, mouse, keyboard, and live noVNC viewer via **`helix-space`**:
+
+```bash
+helix-space create task-42 --resolution 1440x900   # Prints JSON with display, vncPort, novncUrl
+helix-space exec task-42 -- xdotool getdisplaygeometry
+helix-space list                                   # Lists active spaces & prunes dead PIDs
+helix-space destroy task-42                        # Cleanly tears down display & apps
+helix-space gc --idle-minutes 30                   # Reaps idle virtual displays
+```
+
 ### Installing the Mobile PWA (LAN HTTP & HTTPS)
 Mobile browsers normally require **HTTPS** (a secure context) to install Helix as a full standalone PWA without the browser address bar or bottom toolbar. You have two options:
 

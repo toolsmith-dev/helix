@@ -181,6 +181,15 @@ export function RemoteMobileShowcase({
                 </a>
 
                 <a
+                  href={withBase('docs/linux-worker-and-virtual-displays/')}
+                  onClick={(e) => handleNav(e, '/docs/linux-worker-and-virtual-displays/')}
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-zinc-300 transition-colors hover:text-cyan-300"
+                >
+                  <Server className="h-4 w-4 text-cyan-400" aria-hidden="true" />
+                  Linux Worker &amp; Virtual Displays
+                </a>
+
+                <a
                   href={withBase('docs/helix-cli-and-quotas/')}
                   onClick={(e) => handleNav(e, '/docs/helix-cli-and-quotas/')}
                   className="inline-flex items-center gap-1.5 text-sm font-medium text-zinc-300 transition-colors hover:text-cyan-300"
