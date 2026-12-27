@@ -100,6 +100,16 @@
       ]
     },
     {
+      "slug": "linux-worker-and-virtual-displays",
+      "title": "Linux Workers, Embedded Screen Viewer & helix-desktop MCP",
+      "description": "Bootstrap Ubuntu/Debian or Docker Linux workers with per-session isolated virtual displays (helix-space), drive GUIs via the helix-desktop MCP server, and watch or take over any agent's live desktop inside Helix over authenticated HTTPS WebSockets.",
+      "category": "Remote & Mobile",
+      "order": 9,
+      "readingTime": "7 min read",
+      "file": "website/content/docs/linux-worker-and-virtual-displays.md",
+      "media": []
+    },
+    {
       "slug": "workspace-memory-mcp-browser",
       "title": "Workspace, Memory, MCP Servers, Browser & Permissions",
       "description": "Configure default git worktrees, GitHub/ADO/GitLab source control with AI commit & PR drafts, Local SQLite or Hindsight memory, MCP OAuth 2.1 proxy, CDP Browser, permissions, and Secrets.",

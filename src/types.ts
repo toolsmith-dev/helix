@@ -3616,3 +3616,33 @@ export interface WorktreeCleanupReport {
   skippedDirtyCount: number;
   errors: string[];
 }
+
+export interface ScreenStatus {
+  /** True when the session's target host (local Linux or remote Linux worker) supports helix-space. */
+  available: boolean;
+  /** True when a virtual display is currently running for this session. */
+  active: boolean;
+  /** X11 display identifier when active, e.g. ":11". */
+  display?: string | null;
+  /** Virtual display resolution, e.g. "1440x900". */
+  resolution?: string | null;
+  /** Backend name reported by helix-space, e.g. "xvnc" or "xvfb". */
+  backend?: string | null;
+  /** Relative WebSocket proxy path on helix-server, e.g. "/api/sessions/<id>/screen/ws". */
+  wsPath?: string | null;
+  /** True if this screen is hosted on a remote worker node rather than the local host. */
+  remote?: boolean;
+  /** Optional worker node display name when remote === true. */
+  workerName?: string | null;
+  /** Informative hint when available === false (e.g., non-Linux host or helix-space not installed). */
+  reason?: string | null;
+}
+
+export interface ScreenWsConnectionInfo {
+  /** Full ws:// or wss:// URL (with short-lived ticket query param when authenticated) ready for RFB/noVNC. */
+  wsUrl: string;
+  /** Optional negotiated subprotocols, e.g. ["binary"]. */
+  protocols?: string[];
+  /** Current status snapshot. */
+  status: ScreenStatus;
+}

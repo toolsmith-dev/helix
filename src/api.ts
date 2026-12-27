@@ -2,6 +2,7 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import {
   backendInvoke as invoke,
   backendListen,
+  buildScreenWsUrl,
   getActiveRemoteBackend,
   getDeviceId,
   isLocalBackend,
@@ -111,6 +112,8 @@ import type {
   ForkSessionResult,
   PtyScrollback,
   PtySessionInfo,
+  ScreenStatus,
+  ScreenWsConnectionInfo,
   SessionSearchHit,
   SessionTagAssignment,
   Tag,
@@ -3284,3 +3287,41 @@ export const cleanupMergedWorktrees = (
     paths: paths ?? null,
     force: force ?? null,
   });
+
+// Embedded Virtual Display / Screen Viewer (Phase 2 — #176)
+export const screenGetStatus = (sessionId: string): Promise<ScreenStatus> =>
+  invoke("screen_get_status", { sessionId });
+
+export const screenStart = (
+  sessionId: string,
+  resolution?: string,
+): Promise<ScreenStatus> =>
+  invoke(
+    "screen_start",
+    resolution ? { sessionId, resolution } : { sessionId },
+  );
+
+export const screenStop = (sessionId: string): Promise<ScreenStatus> =>
+  invoke("screen_stop", { sessionId });
+
+export const screenGetWsUrl = async (
+  sessionId: string,
+  existingStatus?: ScreenStatus,
+): Promise<ScreenWsConnectionInfo> => {
+  const remote = getActiveRemoteBackend();
+  if (remote) {
+    const status = existingStatus ?? (await screenGetStatus(sessionId));
+    const wsUrl = await buildScreenWsUrl(sessionId, status.wsPath);
+    if (!wsUrl) {
+      throw new Error(
+        "Unable to construct authenticated Screen WebSocket URL for the active remote backend.",
+      );
+    }
+    return {
+      wsUrl,
+      protocols: ["binary"],
+      status,
+    };
+  }
+  return invoke<ScreenWsConnectionInfo>("screen_get_ws_url", { sessionId });
+};

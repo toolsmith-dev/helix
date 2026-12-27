@@ -602,6 +602,56 @@ function authHeaders(backend: RemoteBackend): Record<string, string> {
   };
 }
 
+export async function requestRemoteWsTicket(
+  backend: RemoteBackend,
+): Promise<string | null> {
+  const urlCheck = validateServerUrl(backend.url);
+  if (!urlCheck.ok) return null;
+  try {
+    const resp = await fetch(`${urlCheck.normalizedUrl}/api/auth/ws-ticket`, {
+      method: "POST",
+      headers: authHeaders(backend),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json().catch(() => null)) as {
+      ticket?: unknown;
+    } | null;
+    return typeof data?.ticket === "string" && data.ticket.trim()
+      ? data.ticket.trim()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function buildScreenWsUrl(
+  sessionId: string,
+  wsPath?: string | null,
+): Promise<string | null> {
+  const sid = sessionId.trim();
+  if (!sid) return null;
+
+  const remote = getActiveRemoteBackend();
+  if (!remote) return null;
+
+  const wsBase = toWebSocketBaseUrl(remote.url);
+  if (!wsBase) return null;
+
+  const rawPath =
+    typeof wsPath === "string" && wsPath.trim()
+      ? wsPath.trim()
+      : `/api/sessions/${encodeURIComponent(sid)}/screen/ws`;
+  const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
+  const sep = normalizedPath.includes("?") ? "&" : "?";
+
+  const ticket = await requestRemoteWsTicket(remote);
+  if (ticket) {
+    return `${wsBase}${normalizedPath}${sep}ticket=${encodeURIComponent(ticket)}`;
+  }
+
+  return `${wsBase}${normalizedPath}${sep}token=${encodeURIComponent(remote.token ?? "")}&deviceId=${encodeURIComponent(getDeviceId())}`;
+}
+
 export async function backendInvoke<T>(
   command: string,
   args?: Record<string, unknown>,
