@@ -594,6 +594,7 @@ interface SessionViewProps {
   compact?: boolean;
   isPlanningDrawer?: boolean;
   inDrawer?: boolean;
+  readOnly?: boolean;
   initialAutoSendPrompt?: { token: string; text: string } | null;
   onConsumeInitialAutoSendPrompt?: () => void;
   planPrefill?: CaptainPlanPrefill | null;
@@ -885,6 +886,7 @@ export default function SessionView({
   compact = false,
   isPlanningDrawer = false,
   inDrawer = false,
+  readOnly = false,
   initialAutoSendPrompt = null,
   onConsumeInitialAutoSendPrompt,
   planPrefill = null,
@@ -2572,7 +2574,8 @@ export default function SessionView({
     setSessionTeamworkCanvasTab(session.id, teamworkCanvasTab);
   }, [session.id, teamworkCanvasTab]);
   const isReadOnlyChildSession =
-    Boolean(session.parent_session_id) && !isPlanningSession;
+    Boolean(readOnly) ||
+    (Boolean(session.parent_session_id) && !isPlanningSession);
   const isCenteredEmptyChat =
     messages.length === 0 &&
     !isLoading &&
@@ -2852,7 +2855,7 @@ export default function SessionView({
 
   const handleForkFromMessage = useCallback(
     async (messageId: string) => {
-      if (forkingMessageId) return;
+      if (isReadOnlyChildSession || forkingMessageId) return;
       setForkingMessageId(messageId);
       try {
         const result = await forkSession(session.id, messageId);
@@ -2864,7 +2867,7 @@ export default function SessionView({
         setForkingMessageId((curr) => (curr === messageId ? null : curr));
       }
     },
-    [forkingMessageId, onSessionForked, session.id],
+    [forkingMessageId, isReadOnlyChildSession, onSessionForked, session.id],
   );
   const [rememberedMessageId, setRememberedMessageId] = useState<string | null>(
     null,
@@ -7479,6 +7482,11 @@ export default function SessionView({
   }, [openMenu]);
 
   const saveTitle = async () => {
+    if (isReadOnlyChildSession) {
+      setIsEditingTitle(false);
+      setDraftTitle(title);
+      return;
+    }
     const trimmed = draftTitle.trim();
     setIsEditingTitle(false);
     if (!trimmed || trimmed === title) {
@@ -8202,7 +8210,7 @@ export default function SessionView({
               <span className="text-muted-foreground text-xs">/</span>
             </>
           )}
-          {isEditingTitle ? (
+          {isEditingTitle && !isReadOnlyChildSession ? (
             <Input
               aria-label="Rename chat"
               autoFocus
@@ -8233,7 +8241,7 @@ export default function SessionView({
                     <span
                       data-testid="session-captain-badge"
                       onDoubleClick={
-                        !captainHeader.showTitle
+                        !isReadOnlyChildSession && !captainHeader.showTitle
                           ? () => setIsEditingTitle(true)
                           : undefined
                       }
@@ -8241,7 +8249,7 @@ export default function SessionView({
                         const scopeLabel = session.project_id
                           ? t("captain:header.projectScopedCaptain")
                           : t("captain:header.workspaceWideCaptain");
-                        return !captainHeader.showTitle
+                        return !isReadOnlyChildSession && !captainHeader.showTitle
                           ? t("captain:header.doubleClickToRename", {
                               label: scopeLabel,
                             })
@@ -8254,7 +8262,7 @@ export default function SessionView({
                             ? "p-1 md:px-2 md:py-0.5 mr-0.5 md:mr-1"
                             : "px-2 py-0.5 mr-0.5 md:mr-1"
                           : "p-1 mr-0.5",
-                        !captainHeader.showTitle && "cursor-pointer",
+                        !isReadOnlyChildSession && !captainHeader.showTitle && "cursor-pointer",
                       )}
                     >
                       <Compass className="h-3 w-3 shrink-0" />
@@ -8271,9 +8279,20 @@ export default function SessionView({
                     </span>
                     {captainHeader.showTitle && (
                       <h2
-                        onDoubleClick={() => setIsEditingTitle(true)}
-                        className="font-semibold text-sm truncate cursor-pointer"
-                        title="Double-click to rename"
+                        onDoubleClick={
+                          !isReadOnlyChildSession
+                            ? () => setIsEditingTitle(true)
+                            : undefined
+                        }
+                        className={cn(
+                          "font-semibold text-sm truncate",
+                          !isReadOnlyChildSession && "cursor-pointer",
+                        )}
+                        title={
+                          !isReadOnlyChildSession
+                            ? "Double-click to rename"
+                            : undefined
+                        }
                       >
                         {captainHeader.displayTitle}
                       </h2>
@@ -8282,27 +8301,40 @@ export default function SessionView({
                 );
               })() : (
                 <h2
-                  onDoubleClick={() => setIsEditingTitle(true)}
-                  className="font-semibold text-sm truncate cursor-pointer"
-                  title="Double-click to rename"
+                  onDoubleClick={
+                    !isReadOnlyChildSession
+                      ? () => setIsEditingTitle(true)
+                      : undefined
+                  }
+                  className={cn(
+                    "font-semibold text-sm truncate",
+                    !isReadOnlyChildSession && "cursor-pointer",
+                  )}
+                  title={
+                    !isReadOnlyChildSession
+                      ? "Double-click to rename"
+                      : undefined
+                  }
                 >
                   {title}
                 </h2>
               )}
-              <button
-                type="button"
-                aria-label="Rename chat"
-                onClick={() => {
-                  setDraftTitle(title);
-                  setIsEditingTitle(true);
-                }}
-                className={cn(
-                  "hidden md:inline-flex group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 transition-opacity",
-                  compact ? "opacity-0" : "opacity-60",
-                )}
-              >
-                <Pencil className="h-3 w-3" />
-              </button>
+              {!isReadOnlyChildSession && (
+                <button
+                  type="button"
+                  aria-label="Rename chat"
+                  onClick={() => {
+                    setDraftTitle(title);
+                    setIsEditingTitle(true);
+                  }}
+                  className={cn(
+                    "hidden md:inline-flex group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground shrink-0 transition-opacity",
+                    compact ? "opacity-0" : "opacity-60",
+                  )}
+                >
+                  <Pencil className="h-3 w-3" />
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -8514,7 +8546,7 @@ export default function SessionView({
             onOpenPullRequest={onOpenPullRequest}
             onOpenIssue={onOpenIssue}
             onFixFailingChecks={
-              session.project_id
+              !isReadOnlyChildSession && session.project_id
                 ? (prNum) => {
                     void handleFixFailingChecks(prNum).catch((err) =>
                       setError(String(err)),
@@ -8523,7 +8555,7 @@ export default function SessionView({
                 : undefined
             }
             onAddressPrReviewComments={
-              session.project_id
+              !isReadOnlyChildSession && session.project_id
                 ? (prNum) => {
                     void handleAddressPrReviewComments(prNum).catch((err) =>
                       setError(String(err)),
@@ -8620,19 +8652,21 @@ export default function SessionView({
                     }}
                     className="z-[90] overflow-y-auto rounded-lg border border-border bg-card text-card-foreground shadow-xl p-1 text-xs"
                   >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setShowHeaderOverflowMenu(false);
-                      setDraftTitle(title);
-                      setIsEditingTitle(true);
-                    }}
-                    className="md:hidden w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-left hover:bg-accent"
-                  >
-                    <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
-                    <span>Rename chat</span>
-                  </button>
+                  {!isReadOnlyChildSession && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowHeaderOverflowMenu(false);
+                        setDraftTitle(title);
+                        setIsEditingTitle(true);
+                      }}
+                      className="md:hidden w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-left hover:bg-accent"
+                    >
+                      <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>Rename chat</span>
+                    </button>
+                  )}
                   {isCaptainSession && (
                     <button
                       type="button"
@@ -8657,7 +8691,7 @@ export default function SessionView({
                       )}
                     </button>
                   )}
-                  {!session.worktree_branch && session.project_id && (
+                  {!isReadOnlyChildSession && !session.worktree_branch && session.project_id && (
                     <button
                       type="button"
                       role="menuitem"
@@ -8705,7 +8739,7 @@ export default function SessionView({
                       )}
                     </button>
                   )}
-                  {onDelegateToAgent && (
+                  {!isReadOnlyChildSession && onDelegateToAgent && (
                     <button
                       type="button"
                       role="menuitem"
@@ -8842,7 +8876,7 @@ export default function SessionView({
                   )}
                 </Button>
               )}
-              {!session.worktree_branch && session.project_id && (
+              {!isReadOnlyChildSession && !session.worktree_branch && session.project_id && (
                 <Button
                   type="button"
                   variant="ghost"
@@ -8876,7 +8910,7 @@ export default function SessionView({
                   )}
                 </Button>
               )}
-              {onDelegateToAgent && (
+              {!isReadOnlyChildSession && onDelegateToAgent && (
                 <Button
                   type="button"
                   variant="ghost"
@@ -10145,7 +10179,9 @@ export default function SessionView({
             );
           }
           const turnCheckpointForMsg =
-            msg.role === "user" ? checkpointsByMessageId.get(msg.id) : undefined;
+            !isReadOnlyChildSession && msg.role === "user"
+              ? checkpointsByMessageId.get(msg.id)
+              : undefined;
           return (
             <div
               key={msg.id}
@@ -10477,53 +10513,55 @@ export default function SessionView({
 
                 const actionButtons = (
                   <>
-                    <button
-                      type="button"
-                      aria-label="Remember message"
-                      disabled={rememberingMessageId === msg.id}
-                      onClick={() => {
-                        if (rememberingMessageIdRef.current === msg.id) return;
-                        rememberingMessageIdRef.current = msg.id;
-                        setRememberingMessageId(msg.id);
-                        const scope = session.project_id
-                          ? { scope: "project", projectId: session.project_id }
-                          : { scope: "global" };
-                        retainMemory(scope, msg.content, [], "chat", false)
-                          .then(() => {
-                            setRememberedMessageId(msg.id);
-                            setTimeout(() => setRememberedMessageId(null), 1500);
-                          })
-                          .catch((err) => {
-                            setError(
-                              `Failed to save memory: ${err instanceof Error ? err.message : String(err)}`,
-                            );
-                          })
-                          .finally(() => {
-                            if (rememberingMessageIdRef.current === msg.id) {
-                              rememberingMessageIdRef.current = null;
-                            }
-                            setRememberingMessageId((curr) =>
-                              curr === msg.id ? null : curr,
-                            );
-                          });
-                      }}
-                      className="relative group/tip p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      {rememberingMessageId === msg.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : rememberedMessageId === msg.id ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-500" />
-                      ) : (
-                        <BookmarkPlus className="h-3.5 w-3.5" />
-                      )}
-                      <span role="tooltip" className={tooltipClass}>
-                        {rememberingMessageId === msg.id
-                          ? t("messageActions.savingToMemory")
-                          : rememberedMessageId === msg.id
-                            ? t("messageActions.savedToMemory")
-                            : t("messageActions.saveToMemory")}
-                      </span>
-                    </button>
+                    {!isReadOnlyChildSession && (
+                      <button
+                        type="button"
+                        aria-label="Remember message"
+                        disabled={rememberingMessageId === msg.id}
+                        onClick={() => {
+                          if (rememberingMessageIdRef.current === msg.id) return;
+                          rememberingMessageIdRef.current = msg.id;
+                          setRememberingMessageId(msg.id);
+                          const scope = session.project_id
+                            ? { scope: "project", projectId: session.project_id }
+                            : { scope: "global" };
+                          retainMemory(scope, msg.content, [], "chat", false)
+                            .then(() => {
+                              setRememberedMessageId(msg.id);
+                              setTimeout(() => setRememberedMessageId(null), 1500);
+                            })
+                            .catch((err) => {
+                              setError(
+                                `Failed to save memory: ${err instanceof Error ? err.message : String(err)}`,
+                              );
+                            })
+                            .finally(() => {
+                              if (rememberingMessageIdRef.current === msg.id) {
+                                rememberingMessageIdRef.current = null;
+                              }
+                              setRememberingMessageId((curr) =>
+                                curr === msg.id ? null : curr,
+                              );
+                            });
+                        }}
+                        className="relative group/tip p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {rememberingMessageId === msg.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : rememberedMessageId === msg.id ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-500" />
+                        ) : (
+                          <BookmarkPlus className="h-3.5 w-3.5" />
+                        )}
+                        <span role="tooltip" className={tooltipClass}>
+                          {rememberingMessageId === msg.id
+                            ? t("messageActions.savingToMemory")
+                            : rememberedMessageId === msg.id
+                              ? t("messageActions.savedToMemory")
+                              : t("messageActions.saveToMemory")}
+                        </span>
+                      </button>
+                    )}
                     {!isReadOnlyChildSession && (
                       <button
                         type="button"
@@ -10550,24 +10588,26 @@ export default function SessionView({
                         </span>
                       </button>
                     )}
-                    <button
-                      type="button"
-                      aria-label={t("messageActions.forkFromHere")}
-                      disabled={isLoading || forkingMessageId !== null}
-                      onClick={() => void handleForkFromMessage(msg.id)}
-                      className="relative group/tip p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      {forkingMessageId === msg.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <GitFork className="h-3.5 w-3.5" />
-                      )}
-                      <span role="tooltip" className={tooltipClass}>
-                        {forkingMessageId === msg.id
-                          ? t("messageActions.forking")
-                          : t("messageActions.forkFromHere")}
-                      </span>
-                    </button>
+                    {!isReadOnlyChildSession && (
+                      <button
+                        type="button"
+                        aria-label={t("messageActions.forkFromHere")}
+                        disabled={isLoading || forkingMessageId !== null}
+                        onClick={() => void handleForkFromMessage(msg.id)}
+                        className="relative group/tip p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {forkingMessageId === msg.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <GitFork className="h-3.5 w-3.5" />
+                        )}
+                        <span role="tooltip" className={tooltipClass}>
+                          {forkingMessageId === msg.id
+                            ? t("messageActions.forking")
+                            : t("messageActions.forkFromHere")}
+                        </span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       aria-label={t("messageActions.copyMessage")}
@@ -13642,8 +13682,11 @@ export default function SessionView({
                   modifiedFiles={modifiedFilesByPath}
                   onConsumeRequestedFile={() => setWorkspaceFileRequest(null)}
                   onClose={() => setShowSidePanel(false)}
-                  onQuoteSelection={({ text, filePath }) =>
-                    handleQuoteSelection(`[${filePath}] ${text}`)
+                  onQuoteSelection={
+                    isReadOnlyChildSession
+                      ? undefined
+                      : ({ text, filePath }) =>
+                          handleQuoteSelection(`[${filePath}] ${text}`)
                   }
                 />
               </div>
@@ -13814,79 +13857,106 @@ export default function SessionView({
                       setIsRefreshingDiff(false);
                     }
                   }}
-                  diffComments={diffComments}
-                  onDiffCommentsChange={setDiffComments}
-                  onSendDiffComments={async (notes) => {
-                    if (notes.length === 0) return;
-                    const extraText = input.trim();
-                    setDiffComments([]);
-                    if (extraText) setInput("");
-                    await send({
-                      text: extraText,
-                      attachments: [],
-                      quotedSnippets: [],
-                      browserComments: [],
-                      diffComments: notes,
-                    });
-                  }}
-                  onRevertFile={async (filePath) => {
-                    await revertDiffFile({
-                      sessionId: session.id,
-                      projectId: session.project_id,
-                      filePath,
-                    });
-                    setReviewChanges((prev) =>
-                      prev.filter((item) => item.path !== filePath),
-                    );
-                  }}
-                  onRevertHunk={async (filePath, hunkPatch) => {
-                    await revertDiffHunk({
-                      sessionId: session.id,
-                      projectId: session.project_id,
-                      filePath,
-                      hunkPatch,
-                    });
-                    setReviewChanges((prev) =>
-                      prev.map((item) =>
-                        item.path === filePath
-                          ? {
-                              ...item,
-                              diff: item.diff
-                                .replace(hunkPatch.trimEnd(), "")
-                                .trim(),
-                            }
-                          : item,
-                      ),
-                    );
-                  }}
+                  diffComments={isReadOnlyChildSession ? undefined : diffComments}
+                  onDiffCommentsChange={
+                    isReadOnlyChildSession ? undefined : setDiffComments
+                  }
+                  enableInlineComments={!isReadOnlyChildSession}
+                  onSendDiffComments={
+                    isReadOnlyChildSession
+                      ? undefined
+                      : async (notes) => {
+                          if (notes.length === 0) return;
+                          const extraText = input.trim();
+                          setDiffComments([]);
+                          if (extraText) setInput("");
+                          await send({
+                            text: extraText,
+                            attachments: [],
+                            quotedSnippets: [],
+                            browserComments: [],
+                            diffComments: notes,
+                          });
+                        }
+                  }
+                  onRevertFile={
+                    isReadOnlyChildSession
+                      ? undefined
+                      : async (filePath) => {
+                          await revertDiffFile({
+                            sessionId: session.id,
+                            projectId: session.project_id,
+                            filePath,
+                          });
+                          setReviewChanges((prev) =>
+                            prev.filter((item) => item.path !== filePath),
+                          );
+                        }
+                  }
+                  onRevertHunk={
+                    isReadOnlyChildSession
+                      ? undefined
+                      : async (filePath, hunkPatch) => {
+                          await revertDiffHunk({
+                            sessionId: session.id,
+                            projectId: session.project_id,
+                            filePath,
+                            hunkPatch,
+                          });
+                          setReviewChanges((prev) =>
+                            prev.map((item) =>
+                              item.path === filePath
+                                ? {
+                                    ...item,
+                                    diff: item.diff
+                                      .replace(hunkPatch.trimEnd(), "")
+                                      .trim(),
+                                  }
+                                : item,
+                            ),
+                          );
+                        }
+                  }
                   onFixFailingChecks={
-                    session.project_id
+                    !isReadOnlyChildSession && session.project_id
                       ? () => handleFixFailingChecks()
                       : undefined
                   }
                   onAddressPrReviewComments={
-                    session.project_id
+                    !isReadOnlyChildSession && session.project_id
                       ? () => handleAddressPrReviewComments()
                       : undefined
                   }
                   checkpoints={checkpoints}
-                  onRequestRestoreCheckpoint={(cp) => setRestoringCheckpoint(cp)}
+                  onRequestRestoreCheckpoint={
+                    isReadOnlyChildSession
+                      ? undefined
+                      : (cp) => setRestoringCheckpoint(cp)
+                  }
                   onCreateCheckpoint={
-                    session.worktree_path
+                    !isReadOnlyChildSession && session.worktree_path
                       ? handleCreateManualCheckpoint
                       : undefined
                   }
-                  onCommit={(msg) => commitSessionChanges(session.id, msg)}
-                  onGenerateCommitMessage={async () => {
-                    const res = await generateCommitMessage({
-                      sessionId: session.id,
-                      projectId: session.project_id,
-                      changes: reviewChanges,
-                    });
-                    return res.message;
-                  }}
+                  onCommit={
+                    isReadOnlyChildSession
+                      ? undefined
+                      : (msg) => commitSessionChanges(session.id, msg)
+                  }
+                  onGenerateCommitMessage={
+                    isReadOnlyChildSession
+                      ? undefined
+                      : async () => {
+                          const res = await generateCommitMessage({
+                            sessionId: session.id,
+                            projectId: session.project_id,
+                            changes: reviewChanges,
+                          });
+                          return res.message;
+                        }
+                  }
                   onCreatePr={
-                    session.project_id
+                    !isReadOnlyChildSession && session.project_id
                       ? async () => {
                           const pid = session.project_id!;
                           const branch = await pushSessionGitBranch(session.id);
@@ -13930,14 +14000,22 @@ export default function SessionView({
                   sidePanelTab === "browser"
                 }
                 onStateChange={setBrowserState}
-                onAttachScreenshot={(att) => {
-                  setAttachments((prev) => [...prev, att]);
-                  composerInputRef.current?.focus();
-                }}
-                onInspectElement={(comment) => {
-                  setBrowserComments((prev) => [...prev, comment]);
-                  composerInputRef.current?.focus();
-                }}
+                onAttachScreenshot={
+                  isReadOnlyChildSession
+                    ? undefined
+                    : (att) => {
+                        setAttachments((prev) => [...prev, att]);
+                        composerInputRef.current?.focus();
+                      }
+                }
+                onInspectElement={
+                  isReadOnlyChildSession
+                    ? undefined
+                    : (comment) => {
+                        setBrowserComments((prev) => [...prev, comment]);
+                        composerInputRef.current?.focus();
+                      }
+                }
               />
             ) : (
               <div className="flex-1 min-w-0 overflow-auto p-2.5 md:p-2 font-mono text-xs space-y-1">
@@ -14685,7 +14763,7 @@ export default function SessionView({
       />
 
       <CheckpointRestoreModal
-        checkpoint={restoringCheckpoint}
+        checkpoint={isReadOnlyChildSession ? null : restoringCheckpoint}
         onRestored={() => {
           void refreshWorktreeState();
         }}
