@@ -1753,6 +1753,59 @@ pub async fn count_active_captain_children(
     count
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptExecutionPreference {
+    #[serde(default)]
+    pub request_teamwork: bool,
+    #[serde(default)]
+    pub team_preset_id: Option<String>,
+    #[serde(default)]
+    pub team_preset_name: Option<String>,
+}
+
+/// Builds a machine-readable `<execution_preference>` prompt prefix for a Captain turn
+/// when the user explicitly toggled Teamwork (and optionally a Team Preset) in the composer.
+/// Returns an empty string when no explicit Teamwork preference is requested.
+pub fn build_captain_execution_preference_block(pref: &PromptExecutionPreference) -> String {
+    if !pref.request_teamwork {
+        return String::new();
+    }
+    let preset_id = pref
+        .team_preset_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let preset_name = pref
+        .team_preset_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let preset_line = match (preset_id, preset_name) {
+        (Some(id), Some(name)) => format!(
+            "- Use the selected Team Preset: **\"{}\"** (`presetId`: `{}`). Pass `presetId: \"{}\"` and `autoTeam: false` to `app_start_teamwork`.\n",
+            name, id, id
+        ),
+        (Some(id), None) => format!(
+            "- Use the selected Team Preset (`presetId`: `{}`). Pass `presetId: \"{}\"` and `autoTeam: false` to `app_start_teamwork`.\n",
+            id, id
+        ),
+        (None, _) => {
+            "- No specific Team Preset was selected; pass `autoTeam: true` to `app_start_teamwork` so the Planner designs tailored roles automatically.\n".to_string()
+        }
+    };
+
+    format!(
+        "<execution_preference>\n\
+         The user explicitly enabled **Agent Teamwork** in the Captain composer for this turn.\n\
+         - Honor this preference by delegating execution via `app_start_teamwork(...)` rather than a single `app_create_session` (unless a brief clarifying question is strictly required first).\n\
+         {}\
+         </execution_preference>\n\n",
+        preset_line
+    )
+}
+
 pub fn build_captain_system_prompt(session: &Session, project_opt: Option<&Project>) -> String {
     let scope_block = if let Some(project) = project_opt {
         format!(
@@ -1794,7 +1847,7 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
   - Give each child session a crisp, descriptive `title` and a self-contained `prompt` with exact requirements, file paths, and verification criteria.\n\
   - Pass `workerNodeId` (or `workerNodeName`) to `app_create_session` when a single child session should run on a specific remote worker node (listed under `Remote workers:` in `<workspace_state>`).\n\
   - **Host resources & local concurrency queue**: Check the `Host resources:` line in `<workspace_state>` before fanning out parallel local workstreams. When active local workstreams reach the configured cap or local RAM/CPU/disk exceeds configured pressure guards, newly spawned local workstreams or Teamwork runs are held in a `queued` state and drained FIFO automatically as capacity frees up (users can also force-start or cancel queued items). If local resources or free disk space are tight and idle remote workers are listed under `Remote workers:`, prefer offloading new workstreams or Teamwork roles to a remote worker via `workerNodeId` / `targetNodeId`.\n\
-  - **Teamwork orchestration (Single Session vs. Teamwork)**: Use a single `app_create_session` for focused, single-scope tasks (quick bug fixes, 1–3 file tweaks, chores, or targeted research). Reach for `app_start_teamwork(goal, projectId/projectName?, autoTeam?: true, autoRunPlan?: true, roles?, workerNodeId?)` when the user asks for Teamwork or for complex, multi-layer, or multi-stage work (e.g. backend + frontend features, broad refactors, UX/perf audits, or tasks benefiting from parallel roles + dedicated QA/review or remote-worker testing); in Auto Team mode, the Planner automatically sees remote workers and can assign roles/tasks via `targetNodeId` (or pass explicit `roles` with `targetNodeId`).\n\
+  - **Teamwork orchestration (Single Session vs. Teamwork)**: Use a single `app_create_session` for focused, single-scope tasks (quick bug fixes, 1–3 file tweaks, chores, or targeted research). Reach for `app_start_teamwork(goal, projectId/projectName?, autoTeam?: true, autoRunPlan?: true, presetId?, roles?, workerNodeId?)` when the user asks for Teamwork or for complex, multi-layer, or multi-stage work (e.g. backend + frontend features, broad refactors, UX/perf audits, or tasks benefiting from parallel roles + dedicated QA/review or remote-worker testing); in Auto Team mode, the Planner automatically sees remote workers and can assign roles/tasks via `targetNodeId` (or pass explicit `roles` with `targetNodeId`). When a user turn includes an `<execution_preference>` block requesting Agent Teamwork, honor it by calling `app_start_teamwork` (passing `presetId` and `autoTeam: false` when a specific `presetId` is provided, or `autoTeam: true` otherwise).\n\
   - **Inspect & manage Teamwork runs**: Call `app_get_teamwork_status(runId | sessionId, includeWorkerMessages?)` to inspect the main orchestrator status, roles + remote worker assignments, topological DAG stages, per-task progress/summaries, board notes, and worker messages. Call `app_manage_teamwork(runId | sessionId, action, ...)` to `approve_plan`, `retry_task` (with optional `feedback` or `targetNodeId` reassignment), `skip_task`, `post_note`, `update_config`, `cancel`, or `steer_orchestrator`.\n\
   - **Full workspace management**: You also have direct tools for **Inbox & triage** (`app_get_inbox`, `app_manage_inbox`), **Automations / scheduled jobs** (`app_list_automations`, `app_manage_automation`), **Git & worktrees** (`app_get_session_git`, `app_manage_session_git`), **Task queues** (`app_enqueue_task`, `app_list_tasks`, `app_cancel_task`, `app_manage_task_queue`), **Session search/org/handoff** (`app_search_sessions`, `app_manage_session`), **Usage & quotas** (`app_get_usage_and_quotas`), **Team presets** (`app_list_team_presets`, `app_manage_team_preset`), and **Remote project sync** (`app_sync_project_worker`).\n\
   - Use `app_list_agents` if you need to select a specific `agentId` or `model`.\n\

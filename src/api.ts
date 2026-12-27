@@ -800,17 +800,27 @@ export const deletePermissionRule = (id: string): Promise<void> =>
 export const openFileLink = (path: string): Promise<void> =>
   invoke("open_file_link", { path });
 
+export interface PromptExecutionPreference {
+  requestTeamwork: boolean;
+  teamPresetId?: string | null;
+  teamPresetName?: string | null;
+}
+
 export const sendPrompt = (
   sessionId: string,
   content: string,
   attachments?: PromptAttachment[],
-): Promise<void> =>
-  invoke(
-    "send_prompt",
-    attachments && attachments.length > 0
-      ? { sessionId, content, attachments }
-      : { sessionId, content },
-  );
+  executionPreference?: PromptExecutionPreference,
+): Promise<void> => {
+  const payload: Record<string, unknown> = { sessionId, content };
+  if (attachments && attachments.length > 0) {
+    payload.attachments = attachments;
+  }
+  if (executionPreference?.requestTeamwork) {
+    payload.executionPreference = executionPreference;
+  }
+  return invoke("send_prompt", payload);
+};
 
 export const cancelPrompt = (sessionId: string): Promise<void> =>
   invoke("cancel_prompt", { sessionId });

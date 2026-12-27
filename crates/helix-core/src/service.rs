@@ -8118,6 +8118,7 @@ fn spawn_pending_message_drain_loop(
                 attachments_opt,
                 true,
                 crate::captain::CaptainTurnKind::UserInitiated,
+                None,
             )
             .await;
 
@@ -8530,6 +8531,27 @@ pub async fn send_prompt(
     content: String,
     attachments: Option<Vec<PromptAttachment>>,
 ) -> Result<(), String> {
+    send_prompt_with_execution_preference(
+        sink,
+        db,
+        acp_manager,
+        session_id,
+        content,
+        attachments,
+        None,
+    )
+    .await
+}
+
+pub async fn send_prompt_with_execution_preference(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: String,
+    content: String,
+    attachments: Option<Vec<PromptAttachment>>,
+    execution_preference: Option<crate::captain::PromptExecutionPreference>,
+) -> Result<(), String> {
     let outcome = send_prompt_with_captain_policy(
         sink.clone(),
         db,
@@ -8539,6 +8561,7 @@ pub async fn send_prompt(
         attachments,
         true,
         crate::captain::CaptainTurnKind::UserInitiated,
+        execution_preference,
     )
     .await;
 
@@ -8577,6 +8600,7 @@ pub async fn send_captain_turn(
         attachments,
         true,
         turn_kind,
+        None,
     )
     .await;
 
@@ -8654,6 +8678,7 @@ async fn finalize_captain_status(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_prompt_with_captain_policy(
     sink: Option<Arc<dyn EventSink>>,
     db: &Db,
@@ -8663,6 +8688,7 @@ async fn send_prompt_with_captain_policy(
     attachments: Option<Vec<PromptAttachment>>,
     allow_remote_routing: bool,
     turn_kind: crate::captain::CaptainTurnKind,
+    execution_preference: Option<crate::captain::PromptExecutionPreference>,
 ) -> Result<TurnCompletion, String> {
     let is_captain = crate::captain::is_captain_session(db, &session_id).await;
     let captain_kind_opt = if is_captain { Some(turn_kind) } else { None };
@@ -8686,6 +8712,7 @@ async fn send_prompt_with_captain_policy(
         attachments,
         allow_remote_routing,
         captain_kind_opt,
+        execution_preference,
     )
     .await;
 
@@ -8719,6 +8746,7 @@ async fn send_prompt_with_captain_policy(
             None,
             allow_remote_routing,
             Some(crate::captain::CaptainTurnKind::AutoNudge),
+            None,
         )
         .await;
 
@@ -8871,6 +8899,7 @@ pub async fn send_managed_headless_prompt(
         None,
         false,
         crate::captain::CaptainTurnKind::UserInitiated,
+        None,
     );
 
     let result = match tokio::time::timeout(timeout, prompt_fut).await {
@@ -8923,6 +8952,7 @@ pub async fn send_local_prompt(
         attachments,
         false,
         crate::captain::CaptainTurnKind::UserInitiated,
+        None,
     )
     .await;
 
@@ -8937,6 +8967,7 @@ pub async fn send_local_prompt(
     outcome.map(|_| ())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_prompt_inner(
     sink: Option<Arc<dyn EventSink>>,
     db: &Db,
@@ -8946,6 +8977,7 @@ async fn send_prompt_inner(
     attachments: Option<Vec<PromptAttachment>>,
     allow_remote_routing: bool,
     captain_turn_kind: Option<crate::captain::CaptainTurnKind>,
+    execution_preference: Option<crate::captain::PromptExecutionPreference>,
 ) -> Result<TurnCompletion, String> {
     let prompt_lock = {
         let mut locks = acp_manager.session_prompt_locks.lock().await;
@@ -9311,6 +9343,14 @@ async fn send_prompt_inner(
     } else {
         String::new()
     };
+    let captain_execution_preference = if is_captain && (!is_slash || skill_activated) {
+        execution_preference
+            .as_ref()
+            .map(crate::captain::build_captain_execution_preference_block)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
 
     let full_content = if is_slash {
         if let Some(activated) = activated_body {
@@ -9348,9 +9388,10 @@ async fn send_prompt_inner(
                     String::new()
                 };
                 format!(
-                    "{}{}{}{}{}{}{}{}",
+                    "{}{}{}{}{}{}{}{}{}",
                     captain_system_context,
                     captain_live_workspace_state,
+                    captain_execution_preference,
                     terminal_context,
                     proj_context,
                     skills_catalog_context,
@@ -9358,8 +9399,17 @@ async fn send_prompt_inner(
                     history_context,
                     activated
                 )
-            } else if !captain_live_workspace_state.is_empty() || !memory_prefix.is_empty() {
-                format!("{}{}{}", captain_live_workspace_state, memory_prefix, activated)
+            } else if !captain_live_workspace_state.is_empty()
+                || !captain_execution_preference.is_empty()
+                || !memory_prefix.is_empty()
+            {
+                format!(
+                    "{}{}{}{}",
+                    captain_live_workspace_state,
+                    captain_execution_preference,
+                    memory_prefix,
+                    activated
+                )
             } else {
                 activated
             }
@@ -9400,9 +9450,10 @@ async fn send_prompt_inner(
             String::new()
         };
         format!(
-            "{}{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}{}",
             captain_system_context,
             captain_live_workspace_state,
+            captain_execution_preference,
             terminal_context,
             proj_context,
             skills_catalog_context,
@@ -9410,8 +9461,14 @@ async fn send_prompt_inner(
             history_context,
             content
         )
-    } else if !captain_live_workspace_state.is_empty() || !memory_prefix.is_empty() {
-        format!("{}{}{}", captain_live_workspace_state, memory_prefix, content)
+    } else if !captain_live_workspace_state.is_empty()
+        || !captain_execution_preference.is_empty()
+        || !memory_prefix.is_empty()
+    {
+        format!(
+            "{}{}{}{}",
+            captain_live_workspace_state, captain_execution_preference, memory_prefix, content
+        )
     } else {
         content
     };

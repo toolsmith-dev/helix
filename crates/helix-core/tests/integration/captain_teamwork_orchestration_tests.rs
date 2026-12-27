@@ -498,3 +498,54 @@ async fn captain_can_create_normal_child_session_on_remote_worker() {
         "remote worker sessions should skip local git worktree creation"
     );
 }
+
+#[tokio::test]
+async fn captain_execution_preference_block_formats_auto_and_preset_modes() {
+    use helix_core::captain::{
+        build_captain_execution_preference_block, build_captain_system_prompt,
+        PromptExecutionPreference,
+    };
+
+    // Disabled preference produces empty block
+    let disabled = PromptExecutionPreference::default();
+    assert!(build_captain_execution_preference_block(&disabled).is_empty());
+
+    // Enabled without preset -> Auto Team mode
+    let auto_pref: PromptExecutionPreference =
+        serde_json::from_value(json!({ "requestTeamwork": true })).expect("deserialize auto pref");
+    let auto_block = build_captain_execution_preference_block(&auto_pref);
+    assert!(auto_block.contains("<execution_preference>"));
+    assert!(auto_block.contains("app_start_teamwork"));
+    assert!(auto_block.contains("autoTeam: true"));
+    assert!(auto_block.contains("</execution_preference>"));
+
+    // Enabled with specific Team Preset -> exact presetId + autoTeam: false
+    let preset_pref: PromptExecutionPreference = serde_json::from_value(json!({
+        "requestTeamwork": true,
+        "teamPresetId": "preset-fullstack-1",
+        "teamPresetName": "Full-Stack Squad"
+    }))
+    .expect("deserialize preset pref");
+    let preset_block = build_captain_execution_preference_block(&preset_pref);
+    assert!(preset_block.contains("<execution_preference>"));
+    assert!(preset_block.contains("Full-Stack Squad"));
+    assert!(preset_block.contains("preset-fullstack-1"));
+    assert!(preset_block.contains("autoTeam: false"));
+    assert!(preset_block.contains("app_start_teamwork"));
+
+    // Captain system prompt teaches Captain to honor <execution_preference>
+    let db = init_memory_db().await.expect("init db");
+    let dummy_session = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Workspace Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .expect("create captain");
+    let sys_prompt = build_captain_system_prompt(&dummy_session, None);
+    assert!(sys_prompt.contains("<execution_preference>"));
+    assert!(sys_prompt.contains("presetId"));
+}
