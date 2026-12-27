@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import i18n from "../i18n";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -116,14 +118,14 @@ export function formatSnoozeUntilLabel(iso: string): string {
     hour: "numeric",
     minute: "2-digit",
   });
-  if (sameDay) return `Until ${timeStr}`;
+  if (sameDay) return i18n.t("inbox:snoozed.until", { time: timeStr });
   const tomorrow = new Date(now);
   tomorrow.setDate(now.getDate() + 1);
   const isTomorrow =
     date.getFullYear() === tomorrow.getFullYear() &&
     date.getMonth() === tomorrow.getMonth() &&
     date.getDate() === tomorrow.getDate();
-  if (isTomorrow) return `Tomorrow ${timeStr}`;
+  if (isTomorrow) return i18n.t("inbox:snoozed.tomorrow", { time: timeStr });
   return `${date.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${timeStr}`;
 }
 
@@ -136,6 +138,7 @@ export default function UnifiedInboxView({
   onOpenMissionControlTaskQueue,
   onInboxSummaryChange,
 }: UnifiedInboxViewProps) {
+  const { t } = useTranslation("inbox");
   const [activeTab, setActiveTab] = useState<InboxTab>(initialTab);
   const [summary, setSummary] = useState<InboxSummary | null>(initialSummary);
   const [notifications, setNotifications] = useState<Notification[]>([]);
@@ -205,12 +208,12 @@ export default function UnifiedInboxView({
   );
 
   const projectChoices = useMemo(() => {
-    const choices = [{ value: "__all__", name: "All Projects" }];
+    const choices = [{ value: "__all__", name: t("filters.allProjects") }];
     for (const p of projects) {
       choices.push({ value: p.id, name: p.name });
     }
     return choices;
-  }, [projects]);
+  }, [projects, t]);
 
   const loadInbox = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -704,13 +707,13 @@ export default function UnifiedInboxView({
           <div className="hidden md:flex items-center gap-2">
             <Inbox className="h-4 w-4 text-primary shrink-0" />
             <h1 className="text-base font-semibold text-foreground tracking-tight whitespace-nowrap">
-              Inbox
+              {t("header.title")}
             </h1>
           </div>
 
           <div
             role="tablist"
-            aria-label="Inbox sections"
+            aria-label={t("header.sectionsAriaLabel")}
             className="inline-flex items-center rounded-lg border border-border/80 bg-muted/40 p-0.5 max-w-full min-w-0"
           >
             <button
@@ -725,7 +728,7 @@ export default function UnifiedInboxView({
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
-              <span>Action Needed</span>
+              <span>{t("header.tabs.actionNeeded")}</span>
               {actionCount > 0 && (
                 <span
                   data-testid="inbox-tab-action-count"
@@ -747,7 +750,7 @@ export default function UnifiedInboxView({
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
-              <span>Notifications</span>
+              <span>{t("header.tabs.notifications")}</span>
               {unreadNotifCount > 0 && (
                 <span
                   data-testid="inbox-tab-notif-count"
@@ -769,17 +772,19 @@ export default function UnifiedInboxView({
               <kbd className="px-1 py-0.5 rounded bg-muted/70 font-mono text-[10px]">
                 ↑↓
               </kbd>
-              <span>Navigate</span>
+              <span>{t("header.keyboardHints.navigate")}</span>
               <kbd className="px-1 py-0.5 rounded bg-muted/70 font-mono text-[10px]">
                 Enter
               </kbd>
-              <span>Jump</span>
+              <span>{t("header.keyboardHints.jump")}</span>
               {canQuickApproveSelected && (
                 <>
                   <kbd className="px-1 py-0.5 rounded bg-muted/70 font-mono text-[10px] text-foreground">
                     A
                   </kbd>
-                  <span className="text-foreground/90">Quick Approve</span>
+                  <span className="text-foreground/90">
+                    {t("header.keyboardHints.quickApprove")}
+                  </span>
                 </>
               )}
               {canInlineReplySelected && (
@@ -787,7 +792,9 @@ export default function UnifiedInboxView({
                   <kbd className="px-1 py-0.5 rounded bg-muted/70 font-mono text-[10px] text-foreground">
                     R
                   </kbd>
-                  <span className="text-foreground/90">Reply</span>
+                  <span className="text-foreground/90">
+                    {t("header.keyboardHints.reply")}
+                  </span>
                 </>
               )}
             </span>
@@ -804,7 +811,7 @@ export default function UnifiedInboxView({
                 : "outline"
             }
             data-testid="inbox-mobile-filter-toggle"
-            aria-label="Toggle inbox filters"
+            aria-label={t("header.toggleFiltersAriaLabel")}
             aria-expanded={mobileFiltersOpen}
             onClick={() => setMobileFiltersOpen((v) => !v)}
             className="md:hidden h-7 px-2 relative"
@@ -825,13 +832,13 @@ export default function UnifiedInboxView({
             variant="outline"
             disabled={loading}
             onClick={() => void loadInbox()}
-            aria-label="Refresh Inbox"
+            aria-label={t("header.refreshAriaLabel")}
             className="h-7 px-2 md:px-2.5"
           >
             <RefreshCw
               className={cn("h-3.5 w-3.5 md:mr-1", loading && "animate-spin")}
             />
-            <span className="hidden md:inline">Refresh</span>
+            <span className="hidden md:inline">{t("header.refresh")}</span>
           </Button>
         </div>
       </header>
@@ -854,14 +861,14 @@ export default function UnifiedInboxView({
             <Input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter inbox..."
-              aria-label="Filter inbox"
+              placeholder={t("filters.searchPlaceholder")}
+              aria-label={t("filters.searchAriaLabel")}
               className="h-7 flex-1 min-w-[140px] sm:flex-none sm:w-64 text-xs"
             />
             <div className="flex-1 min-w-[130px] sm:flex-none sm:w-44">
               <SearchableConfigSelect
-                ariaLabel="Filter inbox by project"
-                optionName="Project"
+                ariaLabel={t("filters.projectAriaLabel")}
+                optionName={t("filters.projectOptionName")}
                 choices={projectChoices}
                 value={projectFilter}
                 onChange={setProjectFilter}
@@ -883,7 +890,7 @@ export default function UnifiedInboxView({
                     : "border-border bg-muted/40 text-muted-foreground hover:text-foreground",
                 )}
               >
-                Unread only
+                {t("filters.unreadOnly")}
               </button>
               <Button
                 type="button"
@@ -893,7 +900,7 @@ export default function UnifiedInboxView({
                 onClick={() => void handleMarkAllRead()}
               >
                 <CheckCheck className="h-3.5 w-3.5 mr-1" />
-                Mark all read
+                {t("filters.markAllRead")}
               </Button>
               <Button
                 type="button"
@@ -903,7 +910,7 @@ export default function UnifiedInboxView({
                 onClick={() => void handleDismissAll()}
               >
                 <Trash2 className="h-3.5 w-3.5 mr-1" />
-                Dismiss all
+                {t("filters.dismissAll")}
               </Button>
             </div>
           )}
@@ -921,8 +928,8 @@ export default function UnifiedInboxView({
           </span>
           <button
             type="button"
-            aria-label="Dismiss error"
-            title="Dismiss error"
+            aria-label={t("errors.dismissAriaLabel")}
+            title={t("errors.dismissAriaLabel")}
             onClick={() => setError(null)}
             className="p-0.5 rounded hover:bg-destructive/20 cursor-pointer"
           >
@@ -944,7 +951,7 @@ export default function UnifiedInboxView({
               >
                 <Loader2 className="h-7 w-7 text-muted-foreground mx-auto animate-spin" />
                 <p className="text-xs text-muted-foreground">
-                  Loading inbox items…
+                  {t("actionNeeded.loading")}
                 </p>
               </div>
             ) : filteredActionItems.length === 0 &&
@@ -956,11 +963,12 @@ export default function UnifiedInboxView({
               >
                 <Inbox className="h-8 w-8 text-muted-foreground mx-auto opacity-70" />
                 <h2 className="text-sm font-semibold text-foreground">
-                  No matching items
+                  {t("actionNeeded.filteredEmptyTitle")}
                 </h2>
                 <p className="text-xs text-muted-foreground max-w-md mx-auto">
-                  {actionCount} action item{actionCount === 1 ? "" : "s"} hidden
-                  by your current filters.
+                  {t("actionNeeded.filteredEmptyDescription", {
+                    count: actionCount,
+                  })}
                 </p>
                 <div className="pt-1">
                   <Button
@@ -972,7 +980,7 @@ export default function UnifiedInboxView({
                       setProjectFilter("__all__");
                     }}
                   >
-                    Clear filters
+                    {t("filters.clearFilters")}
                   </Button>
                 </div>
               </div>
@@ -983,11 +991,10 @@ export default function UnifiedInboxView({
               >
                 <CheckCircle2 className="h-8 w-8 text-emerald-500 mx-auto opacity-85" />
                 <h2 className="text-sm font-semibold text-foreground">
-                  All caught up
+                  {t("actionNeeded.emptyTitle")}
                 </h2>
                 <p className="text-xs text-muted-foreground max-w-md mx-auto">
-                  No pending permissions, questions, blocked teamwork tasks, or
-                  reviews need your attention right now.
+                  {t("actionNeeded.emptyDescription")}
                 </p>
                 {unreadNotifCount > 0 && (
                   <div className="pt-1">
@@ -998,8 +1005,9 @@ export default function UnifiedInboxView({
                       onClick={() => setActiveTab("notifications")}
                     >
                       <Bell className="h-3.5 w-3.5 mr-1.5" />
-                      View {unreadNotifCount} unread notification
-                      {unreadNotifCount === 1 ? "" : "s"}
+                      {t("actionNeeded.viewUnreadNotifications", {
+                        count: unreadNotifCount,
+                      })}
                     </Button>
                   </div>
                 )}
@@ -1055,10 +1063,14 @@ export default function UnifiedInboxView({
                       <ChevronRight className="h-3.5 w-3.5" />
                     )}
                     <Clock className="h-3.5 w-3.5" />
-                    <span>Snoozed Sessions ({snoozedSessions.length})</span>
+                    <span>
+                      {t("snoozed.sectionTitle", {
+                        count: snoozedSessions.length,
+                      })}
+                    </span>
                   </span>
                   <span className="hidden sm:inline text-[11px] opacity-75">
-                    Muted until due (wakes on blocking permission)
+                    {t("snoozed.sectionHint")}
                   </span>
                 </button>
                 {snoozedExpanded && (
@@ -1100,7 +1112,7 @@ export default function UnifiedInboxView({
                               onOpenSession(s.sessionId, s.projectId)
                             }
                           >
-                            Open
+                            {t("snoozed.open")}
                           </Button>
                           <Button
                             type="button"
@@ -1111,7 +1123,7 @@ export default function UnifiedInboxView({
                             )}
                             onClick={() => void handleUnsnooze(s.sessionId)}
                           >
-                            Unsnooze
+                            {t("snoozed.unsnooze")}
                           </Button>
                         </div>
                       </div>
@@ -1128,7 +1140,7 @@ export default function UnifiedInboxView({
           >
             <Loader2 className="h-7 w-7 text-muted-foreground mx-auto animate-spin" />
             <p className="text-xs text-muted-foreground">
-              Loading notifications…
+              {t("notifications.loading")}
             </p>
           </div>
         ) : filteredNotifications.length === 0 ? (
@@ -1138,14 +1150,16 @@ export default function UnifiedInboxView({
           >
             <BellOff className="h-8 w-8 text-muted-foreground mx-auto opacity-60" />
             <h2 className="text-sm font-semibold text-foreground">
-              {hasActiveNotifFilters ? "No matching notifications" : "No notifications"}
+              {hasActiveNotifFilters
+                ? t("notifications.filteredEmptyTitle")
+                : t("notifications.emptyTitle")}
             </h2>
             <p className="text-xs text-muted-foreground">
               {unreadOnly
-                ? "You have no unread notifications."
+                ? t("notifications.emptyUnreadDescription")
                 : hasActiveNotifFilters
-                  ? "Try clearing your search or project filter."
-                  : "Agent updates, automation runs, and alerts will appear here."}
+                  ? t("notifications.emptyFilteredDescription")
+                  : t("notifications.emptyDefaultDescription")}
             </p>
             {hasActiveNotifFilters && (
               <div className="pt-1">
@@ -1159,7 +1173,7 @@ export default function UnifiedInboxView({
                     setUnreadOnly(false);
                   }}
                 >
-                  Clear filters
+                  {t("filters.clearFilters")}
                 </Button>
               </div>
             )}
@@ -1201,7 +1215,7 @@ export default function UnifiedInboxView({
                       <div className="flex items-center gap-1.5 flex-wrap">
                         {isUnread && (
                           <span
-                            aria-label="Unread"
+                            aria-label={t("notifications.unreadAriaLabel")}
                             className={cn(
                               "h-2 w-2 rounded-full shrink-0",
                               isMilestone
@@ -1236,10 +1250,10 @@ export default function UnifiedInboxView({
                           )}
                         >
                           {isMilestone
-                            ? "Milestone"
+                            ? t("notifications.badges.milestone")
                             : isAction
-                              ? "Action Needed"
-                              : "Info"}
+                              ? t("notifications.badges.actionNeeded")
+                              : t("notifications.badges.info")}
                         </span>
                         {targetSessionId &&
                           sessionOriginById.get(targetSessionId) && (
@@ -1271,7 +1285,9 @@ export default function UnifiedInboxView({
                             onOpenSession(targetSessionId, notif.projectId)
                           }
                         >
-                          {isMilestone ? "Jump to Captain" : "Jump"}
+                          {isMilestone
+                            ? t("notifications.jumpToCaptain")
+                            : t("notifications.jump")}
                           <ArrowUpRight className="h-3 w-3 ml-0.5" />
                         </Button>
                       )}
@@ -1281,8 +1297,10 @@ export default function UnifiedInboxView({
                           size="xs"
                           variant="ghost"
                           disabled={isBusy}
-                          aria-label={`Mark ${stripMarkdownToPlainText(notif.title)} as read`}
-                          title="Mark as read"
+                          aria-label={t("notifications.markAsReadAriaLabel", {
+                            title: stripMarkdownToPlainText(notif.title),
+                          })}
+                          title={t("notifications.markAsReadTitle")}
                           onClick={() => void handleMarkRead(notif.id)}
                         >
                           <Check className="h-3.5 w-3.5" />
@@ -1293,8 +1311,10 @@ export default function UnifiedInboxView({
                         size="xs"
                         variant="ghost"
                         disabled={isBusy}
-                        aria-label={`Dismiss ${stripMarkdownToPlainText(notif.title)}`}
-                        title="Dismiss notification"
+                        aria-label={t("notifications.dismissAriaLabel", {
+                          title: stripMarkdownToPlainText(notif.title),
+                        })}
+                        title={t("notifications.dismissTitle")}
                         onClick={() => void handleDismissNotif(notif.id)}
                       >
                         <X className="h-3.5 w-3.5 text-muted-foreground" />
@@ -1376,10 +1396,12 @@ export default function UnifiedInboxView({
                         }
                         placeholder={
                           isMilestone
-                            ? "Reply to Captain..."
-                            : "Quick reply to session..."
+                            ? t("notifications.replyToCaptainPlaceholder")
+                            : t("notifications.replyToSessionPlaceholder")
                         }
-                        aria-label={`Reply to notification ${stripMarkdownToPlainText(notif.title)}`}
+                        aria-label={t("notifications.replyAriaLabel", {
+                          title: stripMarkdownToPlainText(notif.title),
+                        })}
                         className="h-7 text-xs flex-1"
                       />
                       <Button
@@ -1393,7 +1415,7 @@ export default function UnifiedInboxView({
                         ) : (
                           <Send className="h-3 w-3 mr-1" />
                         )}
-                        Reply
+                        {t("notifications.reply")}
                       </Button>
                     </form>
                   )}

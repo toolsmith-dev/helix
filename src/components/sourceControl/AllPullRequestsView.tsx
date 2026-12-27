@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -124,6 +125,7 @@ export default function AllPullRequestsView({
   onSessionCreated,
   onReviewCountChange,
 }: AllPullRequestsViewProps) {
+  const { t } = useTranslation("git");
   const [items, setItems] = useState<CrossProjectPullRequestItem[]>([]);
   const [errors, setErrors] = useState<CrossProjectPullRequestError[]>([]);
   const [linkedProjects, setLinkedProjects] = useState<CrossProjectLinkedProject[]>([]);
@@ -424,12 +426,12 @@ export default function AllPullRequestsView({
       map.set(authorFilter, authorFilter);
     }
     return [
-      { value: "all", name: "All authors" },
+      { value: "all", name: t("pullRequests.filters.allAuthors") },
       ...Array.from(map.entries())
         .sort((a, b) => a[1].localeCompare(b[1]))
         .map(([value, name]) => ({ value, name })),
     ];
-  }, [items, authorFilter]);
+  }, [items, authorFilter, t]);
 
   const labelChoices = useMemo(() => {
     const set = new Set<string>();
@@ -442,12 +444,12 @@ export default function AllPullRequestsView({
       set.add(labelFilter);
     }
     return [
-      { value: "all", name: "All labels" },
+      { value: "all", name: t("pullRequests.filters.allLabels") },
       ...Array.from(set)
         .sort((a, b) => a.localeCompare(b))
         .map((name) => ({ value: name, name })),
     ];
-  }, [items, labelFilter]);
+  }, [items, labelFilter, t]);
 
   // Base facet-filtered items (before queue pill filtering) so queue counts accurately reflect search & facets
   const facetFilteredItems = useMemo(() => {
@@ -543,7 +545,7 @@ export default function AllPullRequestsView({
       return TRIAGE_BUCKET_ORDER.filter((b) => (byBucket.get(b)?.length ?? 0) > 0).map(
         (bucket) => ({
           key: bucket,
-          label: TRIAGE_BUCKET_META[bucket].label,
+          label: t(`pullRequests.triageBuckets.${bucket}`),
           toneClass: TRIAGE_BUCKET_META[bucket].toneClass,
           items: byBucket.get(bucket)!,
         }),
@@ -565,7 +567,9 @@ export default function AllPullRequestsView({
         groupMode === "project"
           ? item.projectName
           : groupMode === "author"
-            ? item.pr.author?.displayName || item.pr.author?.login || "Unknown author"
+            ? item.pr.author?.displayName ||
+              item.pr.author?.login ||
+              t("pullRequests.filters.unknownAuthor")
             : providerDisplayLabel(item.pr.provider);
       let group = map.get(key);
       if (!group) {
@@ -575,7 +579,7 @@ export default function AllPullRequestsView({
       group.items.push(item);
     }
     return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label));
-  }, [filteredItems, groupMode]);
+  }, [filteredItems, groupMode, t]);
 
   // Flat list of currently expanded items for keyboard navigation
   const visibleFlatItems = useMemo(() => {
@@ -838,10 +842,10 @@ export default function AllPullRequestsView({
 
   const projectChoices = useMemo(
     () => [
-      { value: "all", name: "All projects" },
+      { value: "all", name: t("pullRequests.filters.allProjects") },
       ...projects.map((p) => ({ value: p.id, name: p.name })),
     ],
-    [projects],
+    [projects, t],
   );
 
   const creatableProjects = useMemo(() => {
@@ -863,7 +867,7 @@ export default function AllPullRequestsView({
   }> = [
     {
       id: "needs_action",
-      label: "Needs Action",
+      label: t("pullRequests.queues.needsAction"),
       count: stateFilter === "merged" || stateFilter === "closed" ? null : queueCounts.needs_action,
       badgeTone:
         queueCounts.needs_action > 0
@@ -872,17 +876,17 @@ export default function AllPullRequestsView({
     },
     {
       id: "to_review",
-      label: "To Review",
+      label: t("pullRequests.queues.toReview"),
       count: stateFilter === "merged" || stateFilter === "closed" ? null : queueCounts.to_review,
     },
     {
       id: "my_prs",
-      label: "My PRs",
+      label: t("pullRequests.queues.myPrs"),
       count: stateFilter === "merged" || stateFilter === "closed" ? null : queueCounts.my_prs,
     },
     {
       id: "ready_to_merge",
-      label: "Ready to Merge",
+      label: t("pullRequests.queues.readyToMerge"),
       count:
         stateFilter === "merged" || stateFilter === "closed"
           ? null
@@ -894,12 +898,17 @@ export default function AllPullRequestsView({
     },
     {
       id: "all",
-      label: stateFilter === "open" ? "All Open" : stateFilter === "closed" ? "Closed" : "All",
+      label:
+        stateFilter === "open"
+          ? t("pullRequests.queues.allOpen")
+          : stateFilter === "closed"
+            ? t("pullRequests.queues.closed")
+            : t("pullRequests.queues.all"),
       count: queueCounts.all,
     },
     {
       id: "merged",
-      label: "Merged (Done)",
+      label: t("pullRequests.queues.mergedDone"),
       count: stateFilter === "merged" || stateFilter === "all" ? queueCounts.merged : null,
       badgeTone:
         queue === "merged"
@@ -939,7 +948,7 @@ export default function AllPullRequestsView({
             <div className="flex items-center gap-1.5 md:gap-2 min-w-0">
               <GitPullRequest className="h-4 w-4 text-primary shrink-0" />
               <h1 className="text-sm font-semibold text-foreground truncate">
-                Pull Requests
+                {t("pullRequests.header.title")}
               </h1>
               <Badge variant="secondary" className="text-[10px] tabular-nums shrink-0">
                 {filteredItems.length}
@@ -952,11 +961,13 @@ export default function AllPullRequestsView({
                   type="button"
                   size="sm"
                   onClick={() => setShowCreateModal(true)}
-                  aria-label="New PR"
+                  aria-label={t("pullRequests.header.newPr")}
                   className="h-7 text-xs px-2 md:px-2.5"
                 >
                   <Plus className="h-3.5 w-3.5 md:mr-1" />
-                  <span className="hidden md:inline">New PR</span>
+                  <span className="hidden md:inline">
+                    {t("pullRequests.header.newPr")}
+                  </span>
                 </Button>
               )}
               <Button
@@ -964,7 +975,7 @@ export default function AllPullRequestsView({
                 variant={mobileToolbarOpen || hasAnyFilter ? "secondary" : "outline"}
                 size="icon"
                 data-testid="pr-mobile-filters-toggle"
-                aria-label="Toggle pull request filters"
+                aria-label={t("pullRequests.header.toggleFiltersAriaLabel")}
                 aria-expanded={mobileToolbarOpen}
                 onClick={() => setMobileToolbarOpen((v) => !v)}
                 className="md:hidden h-7 w-7 relative"
@@ -986,13 +997,13 @@ export default function AllPullRequestsView({
                 }
                 aria-label={
                   density === "comfortable"
-                    ? "Switch to compact density"
-                    : "Switch to comfortable density"
+                    ? t("pullRequests.header.switchToCompactAriaLabel")
+                    : t("pullRequests.header.switchToComfortableAriaLabel")
                 }
                 title={
                   density === "comfortable"
-                    ? "Compact row density"
-                    : "Comfortable row density"
+                    ? t("pullRequests.header.compactDensityTitle")
+                    : t("pullRequests.header.comfortableDensityTitle")
                 }
                 className="hidden md:inline-flex h-7 w-7 text-muted-foreground hover:text-foreground"
               >
@@ -1008,16 +1019,16 @@ export default function AllPullRequestsView({
                 size="icon"
                 onClick={() => void loadAll(true)}
                 disabled={loading}
-                aria-label="Refresh all pull requests"
-                title="Refresh (r)"
+                aria-label={t("pullRequests.header.refreshAriaLabel")}
+                title={t("pullRequests.header.refreshTitle")}
                 className="h-7 w-7"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
               </Button>
               <span
                 role="img"
-                aria-label="Keyboard shortcuts"
-                title="Keyboard shortcuts: j/k navigate · Enter preview · o open in tab · / search · r refresh · Esc close preview"
+                aria-label={t("pullRequests.header.keyboardShortcutsAriaLabel")}
+                title={t("pullRequests.header.keyboardShortcutsTitle")}
                 className="hidden sm:inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground/80 hover:text-foreground hover:bg-accent/50 transition-colors cursor-help"
               >
                 <HelpCircle className="h-3.5 w-3.5" />
@@ -1028,8 +1039,8 @@ export default function AllPullRequestsView({
                   variant="ghost"
                   size="icon"
                   onClick={onOpenSettings}
-                  aria-label="Source Control Settings"
-                  title="Source Control Settings"
+                  aria-label={t("pullRequests.header.settingsAriaLabel")}
+                  title={t("pullRequests.header.settingsAriaLabel")}
                   className="h-7 w-7 text-muted-foreground hover:text-foreground"
                 >
                   <Settings className="h-3.5 w-3.5" />
@@ -1046,7 +1057,7 @@ export default function AllPullRequestsView({
           />
           {(linkedProjects.length > 0 || unlinkedProjects.length > 0) && (
             <div
-              aria-label="Connected repositories"
+              aria-label={t("pullRequests.connectedRepos.ariaLabel")}
               data-testid="pr-connected-repos-strip"
               className={cn(
                 mobileToolbarOpen ? "flex" : "hidden md:flex",
@@ -1099,10 +1110,12 @@ export default function AllPullRequestsView({
                   <button
                     ref={linkTriggerRef}
                     type="button"
-                    aria-label="Link repository"
+                    aria-label={t("pullRequests.connectedRepos.linkRepoAriaLabel")}
                     aria-haspopup="menu"
                     aria-expanded={linkMenuOpen}
-                    title={`Link a GitHub or Azure DevOps repository (${unlinkedProjects.length} unlinked)`}
+                    title={t("pullRequests.connectedRepos.linkRepoTitle", {
+                      count: unlinkedProjects.length,
+                    })}
                     onClick={() => {
                       setLinkMenuOpen((open) => !open);
                       setLinkMenuSearch("");
@@ -1115,7 +1128,7 @@ export default function AllPullRequestsView({
                     )}
                   >
                     <Plus className="h-3 w-3 text-primary shrink-0" />
-                    <span>Link</span>
+                    <span>{t("pullRequests.connectedRepos.link")}</span>
                     {unlinkedProjects.length > 1 && (
                       <span className="font-mono text-[10px] opacity-75 tabular-nums">
                         {unlinkedProjects.length}
@@ -1125,19 +1138,25 @@ export default function AllPullRequestsView({
                   {linkMenuOpen && (
                     <div
                       role="menu"
-                      aria-label="Unlinked projects"
+                      aria-label={t(
+                        "pullRequests.connectedRepos.unlinkedProjectsAriaLabel",
+                      )}
                       className="absolute right-0 top-full mt-1.5 z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-lg border border-border bg-popover p-1.5 shadow-xl text-popover-foreground text-xs"
                     >
                       <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                        Link a project repository
+                        {t("pullRequests.connectedRepos.linkProjectTitle")}
                       </div>
                       {unlinkedProjects.length > 5 && (
                         <div className="px-1 pb-1.5">
                           <Input
                             value={linkMenuSearch}
                             onChange={(e) => setLinkMenuSearch(e.target.value)}
-                            placeholder="Filter projects..."
-                            aria-label="Filter unlinked projects"
+                            placeholder={t(
+                              "pullRequests.connectedRepos.filterProjectsPlaceholder",
+                            )}
+                            aria-label={t(
+                              "pullRequests.connectedRepos.filterUnlinkedAriaLabel",
+                            )}
                             className="h-7 text-xs"
                             autoFocus
                           />
@@ -1146,7 +1165,7 @@ export default function AllPullRequestsView({
                       <div className="max-h-60 overflow-y-auto space-y-0.5">
                         {filteredUnlinkedProjects.length === 0 ? (
                           <div className="px-2 py-3 text-center text-[11px] text-muted-foreground">
-                            No matching projects
+                            {t("pullRequests.connectedRepos.noMatchingProjects")}
                           </div>
                         ) : (
                           filteredUnlinkedProjects.map((up) => {
@@ -1201,7 +1220,7 @@ export default function AllPullRequestsView({
           {/* Smart Triage Queue Tabs */}
           <div
             role="tablist"
-            aria-label="Pull request triage queues"
+            aria-label={t("pullRequests.queues.ariaLabel")}
             className="flex items-center gap-1 flex-nowrap overflow-x-auto no-scrollbar md:flex-wrap"
           >
             {queueTabs.map((tab) => {
@@ -1252,8 +1271,8 @@ export default function AllPullRequestsView({
               <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2" />
               <Input
                 ref={searchInputRef}
-                aria-label="Search pull requests"
-                placeholder="Search title, #number, branch, author, label… (/)"
+                aria-label={t("pullRequests.filters.searchAriaLabel")}
+                placeholder={t("pullRequests.filters.searchPlaceholder")}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 className="h-8 pl-8 pr-7 text-xs"
@@ -1261,7 +1280,7 @@ export default function AllPullRequestsView({
               {search && (
                 <button
                   type="button"
-                  aria-label="Clear search"
+                  aria-label={t("pullRequests.filters.clearSearchAriaLabel")}
                   onClick={() => setSearch("")}
                   className="absolute right-2 top-2 text-muted-foreground hover:text-foreground"
                 >
@@ -1272,37 +1291,43 @@ export default function AllPullRequestsView({
 
             <div className="w-36">
               <SearchableConfigSelect
-                ariaLabel="Sort pull requests"
-                optionName="Sort"
+                ariaLabel={t("pullRequests.filters.sortAriaLabel")}
+                optionName={t("pullRequests.filters.sortOptionName")}
                 value={sortMode}
                 onChange={(val) => setSortMode(val as PrSortMode)}
                 variant="compact"
                 triggerClassName="h-8 text-xs"
                 choices={[
-                  { value: "triage", name: "Triage priority" },
-                  { value: "updated", name: "Recently updated" },
-                  { value: "newest", name: "Newest created" },
-                  { value: "oldest", name: "Oldest / Stale" },
-                  { value: "smallest_diff", name: "Smallest diff" },
-                  { value: "most_discussed", name: "Most discussed" },
+                  { value: "triage", name: t("pullRequests.filters.sort.triage") },
+                  { value: "updated", name: t("pullRequests.filters.sort.updated") },
+                  { value: "newest", name: t("pullRequests.filters.sort.newest") },
+                  { value: "oldest", name: t("pullRequests.filters.sort.oldest") },
+                  {
+                    value: "smallest_diff",
+                    name: t("pullRequests.filters.sort.smallestDiff"),
+                  },
+                  {
+                    value: "most_discussed",
+                    name: t("pullRequests.filters.sort.mostDiscussed"),
+                  },
                 ]}
               />
             </div>
 
             <div className="w-36">
               <SearchableConfigSelect
-                ariaLabel="Combined PR group by"
-                optionName="Group by"
+                ariaLabel={t("pullRequests.filters.groupAriaLabel")}
+                optionName={t("pullRequests.filters.groupOptionName")}
                 value={groupMode}
                 onChange={(val) => setGroupMode(val as GroupMode)}
                 variant="compact"
                 triggerClassName="h-8 text-xs"
                 choices={[
-                  { value: "triage", name: "By triage status" },
-                  { value: "flat", name: "Flat list" },
-                  { value: "project", name: "By project" },
-                  { value: "author", name: "By author" },
-                  { value: "provider", name: "By provider" },
+                  { value: "triage", name: t("pullRequests.filters.group.triage") },
+                  { value: "flat", name: t("pullRequests.filters.group.flat") },
+                  { value: "project", name: t("pullRequests.filters.group.project") },
+                  { value: "author", name: t("pullRequests.filters.group.author") },
+                  { value: "provider", name: t("pullRequests.filters.group.provider") },
                 ]}
               />
             </div>
@@ -1329,7 +1354,7 @@ export default function AllPullRequestsView({
               className="h-8 text-xs px-2.5 gap-1"
             >
               <Filter className="h-3 w-3" />
-              <span>Filters</span>
+              <span>{t("pullRequests.filters.filtersButton")}</span>
               {activeFacetCount > 0 && (
                 <Badge variant="default" className="text-[10px] px-1 py-0 h-4 min-w-4 justify-center">
                   {activeFacetCount}
@@ -1351,7 +1376,7 @@ export default function AllPullRequestsView({
               )}
             >
               <FilterX className="h-3.5 w-3.5" />
-              <span>Clear filters</span>
+              <span>{t("pullRequests.filters.clearFilters")}</span>
             </Button>
           </div>
 
@@ -1365,8 +1390,8 @@ export default function AllPullRequestsView({
             >
               <div className="w-28">
                 <SearchableConfigSelect
-                  ariaLabel="Combined PR state filter"
-                  optionName="State"
+                  ariaLabel={t("pullRequests.filters.stateAriaLabel")}
+                  optionName={t("pullRequests.filters.stateOptionName")}
                   value={stateFilter}
                   onChange={(val) => {
                     const next = val as "open" | "merged" | "closed" | "all";
@@ -1377,17 +1402,17 @@ export default function AllPullRequestsView({
                   variant="compact"
                   triggerClassName="h-7 text-xs"
                   choices={[
-                    { value: "open", name: "Open" },
-                    { value: "merged", name: "Merged" },
-                    { value: "closed", name: "Closed" },
-                    { value: "all", name: "All states" },
+                    { value: "open", name: t("pullRequests.filters.states.open") },
+                    { value: "merged", name: t("pullRequests.filters.states.merged") },
+                    { value: "closed", name: t("pullRequests.filters.states.closed") },
+                    { value: "all", name: t("pullRequests.filters.states.all") },
                   ]}
                 />
               </div>
               <div className="w-36">
                 <SearchableConfigSelect
-                  ariaLabel="Combined PR project filter"
-                  optionName="Project"
+                  ariaLabel={t("pullRequests.filters.projectAriaLabel")}
+                  optionName={t("pullRequests.filters.projectOptionName")}
                   value={projectFilter}
                   onChange={(val) => setProjectFilter(val)}
                   variant="compact"
@@ -1397,8 +1422,8 @@ export default function AllPullRequestsView({
               </div>
               <div className="w-32">
                 <SearchableConfigSelect
-                  ariaLabel="Combined PR provider filter"
-                  optionName="Provider"
+                  ariaLabel={t("pullRequests.filters.providerAriaLabel")}
+                  optionName={t("pullRequests.filters.providerOptionName")}
                   value={providerFilter}
                   onChange={(val) =>
                     setProviderFilter(val as "all" | SourceControlProviderKind)
@@ -1406,7 +1431,7 @@ export default function AllPullRequestsView({
                   variant="compact"
                   triggerClassName="h-7 text-xs"
                   choices={[
-                    { value: "all", name: "All providers" },
+                    { value: "all", name: t("pullRequests.filters.allProviders") },
                     { value: "github", name: "GitHub" },
                     { value: "gitlab", name: "GitLab" },
                     { value: "azure_devops", name: "Azure DevOps" },
@@ -1415,41 +1440,50 @@ export default function AllPullRequestsView({
               </div>
               <div className="w-28">
                 <SearchableConfigSelect
-                  ariaLabel="CI status filter"
-                  optionName="CI Status"
+                  ariaLabel={t("pullRequests.filters.ciAriaLabel")}
+                  optionName={t("pullRequests.filters.ciOptionName")}
                   value={ciFilter}
                   onChange={(val) => setCiFilter(val as CiFilter)}
                   variant="compact"
                   triggerClassName="h-7 text-xs"
                   choices={[
-                    { value: "all", name: "All CI" },
-                    { value: "failing", name: "CI failing" },
-                    { value: "pending", name: "CI pending" },
-                    { value: "passing", name: "CI passing" },
+                    { value: "all", name: t("pullRequests.filters.ci.all") },
+                    { value: "failing", name: t("pullRequests.filters.ci.failing") },
+                    { value: "pending", name: t("pullRequests.filters.ci.pending") },
+                    { value: "passing", name: t("pullRequests.filters.ci.passing") },
                   ]}
                 />
               </div>
               <div className="w-36">
                 <SearchableConfigSelect
-                  ariaLabel="Review status filter"
-                  optionName="Review"
+                  ariaLabel={t("pullRequests.filters.reviewAriaLabel")}
+                  optionName={t("pullRequests.filters.reviewOptionName")}
                   value={reviewFilter}
                   onChange={(val) => setReviewFilter(val as ReviewFilter)}
                   variant="compact"
                   triggerClassName="h-7 text-xs"
                   choices={[
-                    { value: "all", name: "All reviews" },
-                    { value: "approved", name: "Approved" },
-                    { value: "changes_requested", name: "Changes requested" },
-                    { value: "pending", name: "Needs review" },
+                    { value: "all", name: t("pullRequests.filters.review.all") },
+                    {
+                      value: "approved",
+                      name: t("pullRequests.filters.review.approved"),
+                    },
+                    {
+                      value: "changes_requested",
+                      name: t("pullRequests.filters.review.changesRequested"),
+                    },
+                    {
+                      value: "pending",
+                      name: t("pullRequests.filters.review.pending"),
+                    },
                   ]}
                 />
               </div>
               {authorChoices.length > 1 && (
                 <div className="w-36">
                   <SearchableConfigSelect
-                    ariaLabel="Author filter"
-                    optionName="Author"
+                    ariaLabel={t("pullRequests.filters.authorAriaLabel")}
+                    optionName={t("pullRequests.filters.authorOptionName")}
                     value={authorFilter}
                     onChange={setAuthorFilter}
                     variant="compact"
@@ -1461,8 +1495,8 @@ export default function AllPullRequestsView({
               {labelChoices.length > 1 && (
                 <div className="w-32">
                   <SearchableConfigSelect
-                    ariaLabel="Label filter"
-                    optionName="Label"
+                    ariaLabel={t("pullRequests.filters.labelAriaLabel")}
+                    optionName={t("pullRequests.filters.labelOptionName")}
                     value={labelFilter}
                     onChange={setLabelFilter}
                     variant="compact"
@@ -1491,7 +1525,9 @@ export default function AllPullRequestsView({
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 font-medium text-amber-700 dark:text-amber-400">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                  Some projects could not load pull requests ({errors.length})
+                  {t("pullRequests.states.someProjectsFailed", {
+                    count: errors.length,
+                  })}
                 </span>
                 {onOpenSettings && (
                   <Button
@@ -1501,7 +1537,7 @@ export default function AllPullRequestsView({
                     onClick={onOpenSettings}
                     className="h-6 text-[11px] px-2"
                   >
-                    Settings
+                    {t("pullRequests.states.settingsButton")}
                   </Button>
                 )}
               </div>
@@ -1519,24 +1555,23 @@ export default function AllPullRequestsView({
           {(!preferencesLoaded || loading) && items.length === 0 ? (
             <div className="flex items-center gap-2 py-12 justify-center text-xs text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" />
-              Loading pull requests across projects…
+              {t("pullRequests.states.loading")}
             </div>
           ) : configuredCount === 0 && !fatalError ? (
             <div className="rounded-xl border border-dashed border-border bg-card/30 p-6 text-center text-xs text-muted-foreground space-y-4 max-w-lg mx-auto">
               <div className="space-y-1.5">
                 <GitPullRequest className="h-7 w-7 mx-auto text-primary/70" />
                 <div className="text-sm font-medium text-foreground">
-                  Connect a repository to triage Pull Requests
+                  {t("pullRequests.states.emptyUnconfiguredTitle")}
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Link your Helix projects to GitHub or Azure DevOps to review diffs, monitor CI
-                  checks, and launch isolated agent worktrees directly from PRs.
+                  {t("pullRequests.states.emptyUnconfiguredDescription")}
                 </p>
               </div>
               {fallbackUnlinkedProjects.length > 0 && (
                 <div className="space-y-1.5 text-left">
                   <div className="text-[11px] font-medium text-foreground">
-                    Your Helix projects:
+                    {t("pullRequests.states.yourProjects")}
                   </div>
                   <div className="divide-y divide-border/60 rounded-lg border border-border bg-background/80 overflow-hidden">
                     {fallbackUnlinkedProjects.slice(0, 6).map((up) => (
@@ -1568,7 +1603,7 @@ export default function AllPullRequestsView({
                           className="h-7 text-xs shrink-0"
                         >
                           <Link2 className="h-3 w-3 mr-1" />
-                          Link Repo
+                          {t("pullRequests.states.linkRepo")}
                         </Button>
                       </div>
                     ))}
@@ -1577,7 +1612,7 @@ export default function AllPullRequestsView({
               )}
               {onOpenSettings && (
                 <Button type="button" variant="outline" size="sm" onClick={onOpenSettings}>
-                  Configure Source Control
+                  {t("pullRequests.states.configureSourceControl")}
                 </Button>
               )}
             </div>
@@ -1586,15 +1621,15 @@ export default function AllPullRequestsView({
               <GitPullRequest className="h-6 w-6 mx-auto opacity-50" />
               <div className="text-foreground font-medium">
                 {queue === "needs_action"
-                  ? "All caught up — nothing needs your immediate action!"
+                  ? t("pullRequests.states.emptyNeedsAction")
                   : queue === "ready_to_merge"
-                    ? "No pull requests are ready to merge right now."
-                    : "No pull requests match the current filters."}
+                    ? t("pullRequests.states.emptyReadyToMerge")
+                    : t("pullRequests.states.emptyFiltered")}
               </div>
               {hasAnyFilter && (
                 <Button type="button" variant="outline" size="sm" onClick={resetAllFilters}>
                   <FilterX className="h-3.5 w-3.5 mr-1" />
-                  Clear filters
+                  {t("pullRequests.filters.clearFilters")}
                 </Button>
               )}
             </div>
@@ -1716,7 +1751,7 @@ export default function AllPullRequestsView({
                                         variant="outline"
                                         className="text-[9px] px-1.5 py-0 border-primary/30 text-primary"
                                       >
-                                        Yours
+                                        {t("pullRequests.row.yours")}
                                       </Badge>
                                     )}
                                   </div>
@@ -1748,20 +1783,25 @@ export default function AllPullRequestsView({
                                       ))}
                                       {stale && (
                                         <span
-                                          title="Open with no updates for more than 7 days"
+                                          title={t("pullRequests.row.staleTitle")}
                                           className="inline-flex items-center gap-0.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-700 dark:text-amber-400 leading-4"
                                         >
                                           <Clock className="h-2.5 w-2.5" />
-                                          Stale
+                                          {t("pullRequests.row.stale")}
                                         </span>
                                       )}
                                       {sessionCount > 0 && (
                                         <span
-                                          title={`${sessionCount} linked Helix agent ${sessionCount === 1 ? "session" : "sessions"}`}
+                                          title={t(
+                                            "pullRequests.row.linkedSessionsTitle",
+                                            { count: sessionCount },
+                                          )}
                                           className="inline-flex items-center gap-1 rounded-full border border-primary/35 bg-primary/10 px-1.5 py-0 text-[10px] font-medium text-primary leading-4"
                                         >
                                           <Sparkles className="h-2.5 w-2.5" />
-                                          {sessionCount} {sessionCount === 1 ? "session" : "sessions"}
+                                          {t("pullRequests.row.linkedSessions", {
+                                            count: sessionCount,
+                                          })}
                                         </span>
                                       )}
                                     </div>
@@ -1810,7 +1850,9 @@ export default function AllPullRequestsView({
                                       />
                                       {(pr.commentCount ?? 0) > 0 && (
                                         <span
-                                          title={`${pr.commentCount} comments`}
+                                          title={t("pullRequests.row.commentsTitle", {
+                                            count: pr.commentCount,
+                                          })}
                                           className="inline-flex items-center gap-0.5 text-[10px] tabular-nums"
                                         >
                                           <MessageSquare className="h-2.5 w-2.5" />
@@ -1851,7 +1893,9 @@ export default function AllPullRequestsView({
                                     <span className="min-w-[2rem] inline-flex justify-end">
                                       {(pr.commentCount ?? 0) > 0 && (
                                         <span
-                                          title={`${pr.commentCount} comments`}
+                                          title={t("pullRequests.row.commentsTitle", {
+                                            count: pr.commentCount,
+                                          })}
                                           className="inline-flex items-center gap-0.5 text-[10px] tabular-nums"
                                         >
                                           <MessageSquare className="h-2.5 w-2.5" />
@@ -1869,8 +1913,11 @@ export default function AllPullRequestsView({
                                     type="button"
                                     variant="ghost"
                                     size="icon"
-                                    aria-label={`Open PR #${pr.number} in tab`}
-                                    title="Open in tab (o)"
+                                    aria-label={t(
+                                      "pullRequests.row.openInTabAriaLabel",
+                                      { number: pr.number },
+                                    )}
+                                    title={t("pullRequests.row.openInTabTitle")}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       onOpenPullRequestTab({
@@ -1899,10 +1946,11 @@ export default function AllPullRequestsView({
               {projectsWithMore.length > 0 && (
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-border/80 bg-card/30 px-3.5 py-2.5 text-xs">
                   <span className="text-muted-foreground">
-                    More pull requests available in{" "}
+                    {t("pullRequests.pagination.moreAvailablePrefix")}{" "}
                     <strong className="font-medium text-foreground">
-                      {projectsWithMore.length}{" "}
-                      {projectsWithMore.length === 1 ? "repository" : "repositories"}
+                      {t("pullRequests.pagination.repositoryCount", {
+                        count: projectsWithMore.length,
+                      })}
                     </strong>
                   </span>
                   <Button
@@ -1914,7 +1962,7 @@ export default function AllPullRequestsView({
                     className="h-7 text-xs"
                   >
                     {loadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />}
-                    Load more
+                    {t("pullRequests.pagination.loadMore")}
                   </Button>
                 </div>
               )}
@@ -1933,7 +1981,7 @@ export default function AllPullRequestsView({
             repoPath={selectedItem.repoPath}
             prNumber={selectedItem.pr.number}
             onBack={() => setSelectedKey(null)}
-            backLabel="Close Preview"
+            backLabel={t("pullRequests.preview.closePreview")}
             onOpenInTab={
               onOpenPullRequestTab
                 ? (summary) =>
@@ -1971,7 +2019,7 @@ export default function AllPullRequestsView({
                   ? proj.projectName
                   : proj && "name" in proj
                     ? proj.name
-                    : "Project",
+                    : t("pullRequests.preview.fallbackProjectName"),
               repoPath: proj && "repoPath" in proj ? proj.repoPath : undefined,
               pr: created,
             });

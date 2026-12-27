@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   Archive,
   Check,
@@ -224,65 +225,66 @@ function DiffReasonBadge({
   reason: DiffOmissionReason;
   rawReason?: string;
 }) {
+  const { t } = useTranslation("git");
   if (reason === "lockfile") {
     return (
       <span
-        title="Diff skipped for lockfile or generated file"
+        title={t("diffReview.omission.badges.lockfileTitle")}
         className="inline-flex items-center gap-1 rounded border border-border/70 bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0"
       >
         <Lock className="h-2.5 w-2.5" />
-        Lockfile
+        {t("diffReview.omission.badges.lockfile")}
       </span>
     );
   }
   if (reason === "truncated") {
     return (
       <span
-        title="Diff was truncated to fit storage size limits"
+        title={t("diffReview.omission.badges.truncatedTitle")}
         className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300 shrink-0"
       >
         <Scissors className="h-2.5 w-2.5" />
-        Truncated
+        {t("diffReview.omission.badges.truncated")}
       </span>
     );
   }
   if (reason === "binary") {
     return (
       <span
-        title="Binary file — text diff not available"
+        title={t("diffReview.omission.badges.binaryTitle")}
         className="inline-flex items-center gap-1 rounded border border-border/70 bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0"
       >
-        Binary
+        {t("diffReview.omission.badges.binary")}
       </span>
     );
   }
   if (reason === "too_large") {
     return (
       <span
-        title="File exceeds diff size limit"
+        title={t("diffReview.omission.badges.tooLargeTitle")}
         className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300 shrink-0"
       >
-        Too large
+        {t("diffReview.omission.badges.tooLarge")}
       </span>
     );
   }
   if (reason === "too_many_files" || reason === "omitted") {
     return (
       <span
-        title={rawReason || "Diff preview skipped"}
+        title={rawReason || t("diffReview.omission.badges.skippedTitle")}
         className="inline-flex items-center gap-1 rounded border border-border/70 bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0"
       >
-        {rawReason || "Skipped"}
+        {rawReason || t("diffReview.omission.badges.skipped")}
       </span>
     );
   }
   return (
     <span
-      title="Raw diff text was pruned to save storage space"
+      title={t("diffReview.omission.badges.prunedTitle")}
       className="inline-flex items-center gap-1 rounded border border-border/70 bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0"
     >
       <Archive className="h-2.5 w-2.5" />
-      Pruned
+      {t("diffReview.omission.badges.pruned")}
     </span>
   );
 }
@@ -361,7 +363,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   onCommit,
   onGenerateCommitMessage,
   onCreatePr,
-  emptyMessage = "No file changes captured yet. Click Review on a Files Changed card in chat.",
+  emptyMessage,
   reviewScopeKey,
   commentsByFile,
   diffComments: controlledDiffComments,
@@ -381,6 +383,8 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   onRefresh,
   isRefreshing = false,
 }) => {
+  const { t } = useTranslation("git");
+  const resolvedEmptyMessage = emptyMessage ?? t("diffReview.emptyDefault");
   const [viewedFiles, setViewedFiles] = useState<Record<string, boolean>>(() =>
     loadViewedFiles(reviewScopeKey),
   );
@@ -521,7 +525,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
             {onRefresh && (
               <button
                 type="button"
-                aria-label="Refresh git diff"
+                aria-label={t("diffReview.refreshGitDiffAriaLabel")}
                 disabled={isRefreshing}
                 onClick={() => void onRefresh()}
                 className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 disabled:opacity-50 shrink-0"
@@ -535,7 +539,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
         )}
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-muted-foreground">
           <FileDiff className="h-6 w-6 opacity-50" />
-          <p>{emptyMessage}</p>
+          <p>{resolvedEmptyMessage}</p>
           {onRefresh && !remoteWorkerName && (
             <Button
               type="button"
@@ -548,7 +552,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
               <RefreshCw
                 className={cn("h-3 w-3", isRefreshing && "animate-spin")}
               />
-              <span>Refresh diff</span>
+              <span>{t("diffReview.refreshDiff")}</span>
             </Button>
           )}
         </div>
@@ -560,7 +564,9 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
             <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-border/60 bg-muted/40">
               <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
                 <History className="h-3.5 w-3.5 text-primary" />
-                Worktree Checkpoints ({checkpoints.length})
+                {t("diffReview.checkpoints.titleWithCount", {
+                  count: checkpoints.length,
+                })}
               </span>
               {onCreateCheckpoint && (
                 <button
@@ -577,7 +583,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                   className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:bg-background/60 transition-colors"
                 >
                   <Plus className="h-3 w-3" />
-                  <span>Save Snapshot</span>
+                  <span>{t("diffReview.checkpoints.saveSnapshot")}</span>
                 </button>
               )}
             </div>
@@ -589,10 +595,14 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 >
                   <div className="min-w-0">
                     <div className="truncate font-medium text-foreground">
-                      {cp.promptPreview || "Worktree checkpoint"}
+                      {cp.promptPreview ||
+                        t("diffReview.checkpoints.defaultLabel")}
                     </div>
                     <div className="font-mono text-[10px] text-muted-foreground">
-                      {cp.commitSha.slice(0, 8)} · {cp.changedFilesCount} files
+                      {cp.commitSha.slice(0, 8)} ·{" "}
+                      {t("diffReview.checkpoints.filesCount", {
+                        count: cp.changedFilesCount,
+                      })}
                     </div>
                   </div>
                   <Button
@@ -604,7 +614,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                     className="shrink-0 h-6 px-2 text-[11px] gap-1"
                   >
                     <RotateCcw className="h-3 w-3" />
-                    Restore Checkpoint
+                    {t("diffReview.checkpoints.restore")}
                   </Button>
                 </div>
               ))}
@@ -652,7 +662,10 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
     try {
       const sha = await onCommit(commitMessage.trim());
       setCommitMessage("");
-      setCommitStatus({ ok: true, text: `Committed ${sha}` });
+      setCommitStatus({
+        ok: true,
+        text: t("diffReview.commit.committed", { sha }),
+      });
     } catch (err) {
       setCommitStatus({ ok: false, text: String(err) });
     } finally {
@@ -685,7 +698,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           {onRefresh && (
             <button
               type="button"
-              aria-label="Refresh git diff"
+              aria-label={t("diffReview.refreshGitDiffAriaLabel")}
               disabled={isRefreshing}
               onClick={() => void onRefresh()}
               className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 disabled:opacity-50 shrink-0"
@@ -702,7 +715,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-medium text-foreground">
-              {changes.length} {changes.length === 1 ? "file" : "files"} changed
+              {t("diffReview.summary.filesChanged", { count: changes.length })}
             </span>
             <span className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
               <span className="text-emerald-600 dark:text-emerald-400">+{totalAdded}</span>
@@ -714,10 +727,16 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
             {reviewScopeKey && (
               <span
                 className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums"
-                aria-label={`Viewed ${viewedCount} of ${changes.length} files`}
+                aria-label={t("diffReview.summary.viewedAriaLabel", {
+                  viewed: viewedCount,
+                  total: changes.length,
+                })}
               >
                 <span className="font-medium text-foreground">
-                  Viewed {viewedCount} / {changes.length}
+                  {t("diffReview.summary.viewedCount", {
+                    viewed: viewedCount,
+                    total: changes.length,
+                  })}
                 </span>
               </span>
             )}
@@ -735,7 +754,11 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 )}
               >
                 <History className="h-3 w-3" />
-                <span>Checkpoints ({checkpoints.length})</span>
+                <span>
+                  {t("diffReview.summary.checkpointsButton", {
+                    count: checkpoints.length,
+                  })}
+                </span>
               </button>
             )}
             {changes.length > 5 && (
@@ -751,26 +774,34 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 )}
               >
                 <ListTree className="h-3 w-3" />
-                <span>Jump to file</span>
+                <span>{t("diffReview.summary.jumpToFile")}</span>
               </button>
             )}
             {changes.length > 1 && (
               <button
                 type="button"
                 onClick={toggleAllCollapsed}
-                title={allCollapsed ? "Expand all files" : "Collapse all files"}
-                aria-label={allCollapsed ? "Expand all files" : "Collapse all files"}
+                title={
+                  allCollapsed
+                    ? t("diffReview.summary.expandAllTitle")
+                    : t("diffReview.summary.collapseAllTitle")
+                }
+                aria-label={
+                  allCollapsed
+                    ? t("diffReview.summary.expandAllTitle")
+                    : t("diffReview.summary.collapseAllTitle")
+                }
                 className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:bg-background/60 transition-colors"
               >
                 {allCollapsed ? (
                   <>
                     <UnfoldVertical className="h-3 w-3" />
-                    <span>Expand all</span>
+                    <span>{t("diffReview.summary.expandAll")}</span>
                   </>
                 ) : (
                   <>
                     <FoldVertical className="h-3 w-3" />
-                    <span>Collapse all</span>
+                    <span>{t("diffReview.summary.collapseAll")}</span>
                   </>
                 )}
               </button>
@@ -798,12 +829,12 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
         onRequestRestoreCheckpoint && (
           <div
             data-testid="diff-checkpoints-section"
-            aria-label="Worktree checkpoints"
+            aria-label={t("diffReview.checkpoints.ariaLabel")}
             className="rounded-md border border-border bg-card/60 max-h-52 overflow-y-auto divide-y divide-border/50"
           >
             <div className="flex items-center justify-between px-2.5 py-1.5 bg-muted/40 sticky top-0">
               <span className="text-[11px] font-medium text-foreground">
-                Per-turn Worktree Checkpoints
+                {t("diffReview.checkpoints.perTurnTitle")}
               </span>
               {onCreateCheckpoint && (
                 <button
@@ -820,7 +851,11 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                   className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:bg-background/60 transition-colors"
                 >
                   <Plus className="h-3 w-3" />
-                  <span>{isCreatingCheckpoint ? "Saving…" : "Snapshot"}</span>
+                  <span>
+                    {isCreatingCheckpoint
+                      ? t("diffReview.checkpoints.saving")
+                      : t("diffReview.checkpoints.snapshot")}
+                  </span>
                 </button>
               )}
             </div>
@@ -831,10 +866,14 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
               >
                 <div className="min-w-0">
                   <div className="truncate font-medium text-foreground text-[11px]">
-                    {cp.promptPreview || "Worktree checkpoint"}
+                    {cp.promptPreview ||
+                      t("diffReview.checkpoints.defaultLabel")}
                   </div>
                   <div className="font-mono text-[10px] text-muted-foreground">
-                    {cp.commitSha.slice(0, 8)} · {cp.changedFilesCount} files
+                    {cp.commitSha.slice(0, 8)} ·{" "}
+                    {t("diffReview.checkpoints.filesCount", {
+                      count: cp.changedFilesCount,
+                    })}
                   </div>
                 </div>
                 <Button
@@ -846,7 +885,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                   className="shrink-0 h-6 px-2 text-[11px] gap-1"
                 >
                   <RotateCcw className="h-3 w-3" />
-                  Restore Checkpoint
+                  {t("diffReview.checkpoints.restore")}
                 </Button>
               </div>
             ))}
@@ -856,7 +895,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
       {/* Collapsible File Jump Index for multi-file PRs */}
       {showFileJumpList && changes.length > 5 && (
         <div
-          aria-label="Changed files index"
+          aria-label={t("diffReview.fileIndex.ariaLabel")}
           className="rounded-md border border-border bg-card/60 max-h-52 overflow-y-auto divide-y divide-border/50"
         >
           {changes.map((entry) => {
@@ -914,8 +953,10 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
         <div className="relative">
           <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2" />
           <Input
-            aria-label="Filter changed files"
-            placeholder={`Filter ${changes.length} changed files…`}
+            aria-label={t("diffReview.fileIndex.filterAriaLabel")}
+            placeholder={t("diffReview.fileIndex.filterPlaceholder", {
+              count: changes.length,
+            })}
             value={fileQuery}
             onChange={(e) => setFileQuery(e.target.value)}
             className="h-7 pl-8 pr-7 text-xs"
@@ -923,7 +964,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           {fileQuery && (
             <button
               type="button"
-              aria-label="Clear file filter"
+              aria-label={t("diffReview.fileIndex.clearFilterAriaLabel")}
               onClick={() => setFileQuery("")}
               className="absolute right-2 top-1.5 text-muted-foreground hover:text-foreground"
             >
@@ -939,10 +980,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           className="flex items-start gap-2 rounded-md border border-border/70 bg-muted/30 px-2.5 py-2 text-[11px] text-muted-foreground"
         >
           <Archive className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-75" />
-          <span>
-            Raw diff text for this snapshot was pruned to save storage space.
-            File paths and +/- line counts are preserved.
-          </span>
+          <span>{t("diffReview.omission.prunedBanner")}</span>
         </div>
       )}
 
@@ -950,7 +988,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
         <form onSubmit={handleCommit} className="space-y-1.5">
           <div className="flex items-center gap-1.5">
             <Input
-              placeholder="Commit message..."
+              placeholder={t("diffReview.commit.messagePlaceholder")}
               value={commitMessage}
               onChange={(e) => setCommitMessage(e.target.value)}
               disabled={isCommitting || isGeneratingCommit}
@@ -962,8 +1000,8 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 size="xs"
                 variant="outline"
                 disabled={isGeneratingCommit || isCommitting}
-                aria-label="Generate Commit Message"
-                title="Generate commit message from current diff with AI"
+                aria-label={t("diffReview.commit.generateAriaLabel")}
+                title={t("diffReview.commit.generateTitle")}
                 onClick={async () => {
                   setIsGeneratingCommit(true);
                   setCommitStatus(null);
@@ -986,7 +1024,9 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                   <Sparkles className="h-3.5 w-3.5 text-primary" />
                 )}
                 <span className="hidden sm:inline">
-                  {isGeneratingCommit ? "Generating…" : "Generate"}
+                  {isGeneratingCommit
+                    ? t("diffReview.commit.generating")
+                    : t("diffReview.commit.generate")}
                 </span>
               </Button>
             )}
@@ -997,7 +1037,9 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
               className="h-9 md:h-7 px-3 md:px-2 shrink-0"
             >
               <GitCommitHorizontal className="h-3.5 w-3.5" />
-              {isCommitting ? "Committing…" : "Commit"}
+              {isCommitting
+                ? t("diffReview.commit.committing")
+                : t("diffReview.commit.commit")}
             </Button>
             {onCreatePr && (
               <Button
@@ -1018,10 +1060,12 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                   }
                 }}
                 className="h-9 md:h-7 px-2.5 shrink-0"
-                title="Push branch and open a Pull Request"
+                title={t("diffReview.commit.createPrTitle")}
               >
                 <GitPullRequest className="h-3.5 w-3.5" />
-                {isCreatingPr ? "Creating PR…" : "Push & PR"}
+                {isCreatingPr
+                  ? t("diffReview.commit.creatingPr")
+                  : t("diffReview.commit.pushAndPr")}
               </Button>
             )}
           </div>
@@ -1060,14 +1104,14 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 }
               }}
               className="h-7 px-2 text-[11px] gap-1.5"
-              title="Fetch failing CI checks & logs and ask the agent to fix them"
+              title={t("diffReview.prActions.fixFailingChecksTitle")}
             >
               {busyPrAction === "ci" ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
               ) : (
                 <Wrench className="h-3 w-3 text-rose-500" />
               )}
-              <span>Fix Failing Checks</span>
+              <span>{t("diffReview.prActions.fixFailingChecks")}</span>
             </Button>
           )}
           {onAddressPrReviewComments && (
@@ -1089,14 +1133,14 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 }
               }}
               className="h-7 px-2 text-[11px] gap-1.5"
-              title="Fetch unresolved PR review threads and send them to the agent"
+              title={t("diffReview.prActions.addressReviewCommentsTitle")}
             >
               {busyPrAction === "pr_comments" ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
               ) : (
                 <MessageSquareText className="h-3 w-3 text-amber-500" />
               )}
-              <span>Address PR Review Comments</span>
+              <span>{t("diffReview.prActions.addressReviewComments")}</span>
             </Button>
           )}
         </div>
@@ -1115,7 +1159,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           <span>{actionStatus.text}</span>
           <button
             type="button"
-            aria-label="Dismiss status"
+            aria-label={t("diffReview.prActions.dismissStatusAriaLabel")}
             onClick={() => setActionStatus(null)}
             className="opacity-70 hover:opacity-100 shrink-0"
           >
@@ -1126,7 +1170,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
 
       {visibleChanges.length === 0 ? (
         <div className="rounded-md border border-dashed border-border/70 p-4 text-center text-xs text-muted-foreground">
-          No changed files match &ldquo;{fileQuery}&rdquo;.
+          {t("diffReview.fileIndex.noMatch", { query: fileQuery })}
         </div>
       ) : (
         visibleChanges.map((entry) => {
@@ -1285,7 +1329,9 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                   <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px]">
                     {fileDraftNotes.length > 0 && (
                       <span
-                        title={`${fileDraftNotes.length} draft review ${fileDraftNotes.length === 1 ? "note" : "notes"}`}
+                        title={t("diffReview.fileRow.draftNotesTitle", {
+                          count: fileDraftNotes.length,
+                        })}
                         className="inline-flex items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/12 px-1.5 py-0 font-sans text-[10px] font-medium leading-4 text-sky-600 dark:text-sky-400"
                       >
                         <MessageSquare className="h-2.5 w-2.5" />
@@ -1296,8 +1342,13 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                       <span
                         title={
                           fileComments.unresolved > 0
-                            ? `${fileComments.unresolved} unresolved of ${fileComments.total} comments`
-                            : `${fileComments.total} review ${fileComments.total === 1 ? "comment" : "comments"}`
+                            ? t("diffReview.fileRow.unresolvedCommentsTitle", {
+                                unresolved: fileComments.unresolved,
+                                total: fileComments.total,
+                              })
+                            : t("diffReview.fileRow.reviewCommentsTitle", {
+                                count: fileComments.total,
+                              })
                         }
                         className={cn(
                           "inline-flex items-center gap-1 rounded-full border px-1.5 py-0 font-sans text-[10px] font-medium leading-4",
@@ -1308,13 +1359,15 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                       >
                         <MessageSquare className="h-2.5 w-2.5" />
                         {fileComments.unresolved > 0
-                          ? `${fileComments.unresolved} open`
+                          ? t("diffReview.fileRow.openComments", {
+                              count: fileComments.unresolved,
+                            })
                           : `${fileComments.total}`}
                       </span>
                     )}
                     {entry.status === "renamed" && (
                       <span className="inline-flex items-center rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0 font-sans text-[10px] font-medium text-amber-700 dark:text-amber-400 leading-4">
-                        Renamed
+                        {t("diffReview.fileRow.renamed")}
                       </span>
                     )}
                     {omissionReason && (
@@ -1348,7 +1401,9 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                               setConfirmRevertFile(null);
                               setActionStatus({
                                 ok: true,
-                                text: `Reverted ${entry.path}`,
+                                text: t("diffReview.fileRow.revertedFile", {
+                                  path: entry.path,
+                                }),
                               });
                             } catch (err) {
                               setActionStatus({ ok: false, text: String(err) });
@@ -1363,7 +1418,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                           ) : (
                             <RotateCcw className="h-2.5 w-2.5" />
                           )}
-                          <span>Confirm</span>
+                          <span>{t("diffReview.fileRow.confirm")}</span>
                         </button>
                         <button
                           type="button"
@@ -1373,14 +1428,18 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                           }}
                           className="inline-flex items-center rounded border border-border bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground"
                         >
-                          Cancel
+                          {t("diffReview.fileRow.cancel")}
                         </button>
                       </>
                     ) : (
                       <button
                         type="button"
-                        aria-label={`Revert file ${entry.path}`}
-                        title={`Discard all changes in ${entry.path}`}
+                        aria-label={t("diffReview.fileRow.revertFileAriaLabel", {
+                          path: entry.path,
+                        })}
+                        title={t("diffReview.fileRow.revertFileTitle", {
+                          path: entry.path,
+                        })}
                         onClick={(e) => {
                           e.stopPropagation();
                           setConfirmRevertFile(entry.path);
@@ -1388,7 +1447,9 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                         className="inline-flex items-center gap-1 rounded border border-border/80 bg-background/70 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/40 transition-colors"
                       >
                         <RotateCcw className="h-2.5 w-2.5" />
-                        <span className="hidden sm:inline">Revert</span>
+                        <span className="hidden sm:inline">
+                          {t("diffReview.fileRow.revert")}
+                        </span>
                       </button>
                     )}
                   </div>
@@ -1399,7 +1460,9 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                     type="button"
                     role="checkbox"
                     aria-checked={isViewed}
-                    aria-label={`Mark ${entry.path} as viewed`}
+                    aria-label={t("diffReview.fileRow.markViewedAriaLabel", {
+                      path: entry.path,
+                    })}
                     onClick={(e) => {
                       e.stopPropagation();
                       toggleViewed(entry.path);
@@ -1412,7 +1475,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                     )}
                   >
                     <Check className={cn("h-2.5 w-2.5", isViewed ? "opacity-100" : "opacity-40")} />
-                    <span>Viewed</span>
+                    <span>{t("diffReview.fileRow.viewed")}</span>
                   </button>
                 )}
               </div>
@@ -1423,39 +1486,36 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                     omissionReason === "pruned" ? (
                       <div className="flex items-center gap-2 bg-muted/20 px-3 py-2.5 font-sans text-[11px] text-muted-foreground">
                         <Archive className="h-3.5 w-3.5 shrink-0 opacity-75" />
-                        <span>
-                          Diff pruned to save storage space — file path and +/- line counts are preserved.
-                        </span>
+                        <span>{t("diffReview.omission.messages.pruned")}</span>
                       </div>
                     ) : omissionReason === "lockfile" ? (
                       <div className="flex items-center gap-2 bg-muted/20 px-3 py-2.5 font-sans text-[11px] text-muted-foreground">
                         <Lock className="h-3.5 w-3.5 shrink-0 opacity-75" />
-                        <span>
-                          Diff skipped for lockfile or generated file to keep session history lightweight.
-                        </span>
+                        <span>{t("diffReview.omission.messages.lockfile")}</span>
                       </div>
                     ) : omissionReason === "truncated" ? (
                       <div className="flex items-center gap-2 bg-amber-500/5 px-3 py-2.5 font-sans text-[11px] text-amber-700 dark:text-amber-300/90">
                         <Scissors className="h-3.5 w-3.5 shrink-0 opacity-80" />
                         <span>
-                          Diff omitted because this snapshot exceeded the storage size limit.
+                          {t("diffReview.omission.messages.truncated")}
                         </span>
                       </div>
                     ) : omissionReason === "binary" ? (
                       <div className="px-3 py-2.5 font-sans text-[11px] text-muted-foreground">
-                        Binary file — text diff preview is not available.
+                        {t("diffReview.omission.messages.binary")}
                       </div>
                     ) : omissionReason === "too_large" ? (
                       <div className="px-3 py-2.5 font-sans text-[11px] text-amber-700 dark:text-amber-300/90">
-                        File too large — diff preview skipped.
+                        {t("diffReview.omission.messages.tooLarge")}
                       </div>
                     ) : omissionReason === "too_many_files" || omissionReason === "omitted" ? (
                       <div className="px-3 py-2.5 font-sans text-[11px] text-muted-foreground">
-                        {entry.diffOmittedReason || "Diff preview skipped."}
+                        {entry.diffOmittedReason ||
+                          t("diffReview.omission.messages.skipped")}
                       </div>
                     ) : (
                       <div className="px-3 py-2 text-muted-foreground">
-                        No diff preview available.
+                        {t("diffReview.omission.messages.noPreview")}
                       </div>
                     )
                   ) : (
@@ -1525,8 +1585,12 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                               {isCommentable && (
                                 <button
                                   type="button"
-                                  aria-label={`Add note on ${entry.path} ${lineSide} line ${lineNumber}`}
-                                  title="Click to add a review note (Shift+click to select a line range)"
+                                  aria-label={t("diffReview.hunk.addNoteAriaLabel", {
+                                    path: entry.path,
+                                    side: lineSide,
+                                    line: lineNumber,
+                                  })}
+                                  title={t("diffReview.hunk.addNoteTitle")}
                                   onClick={(e) => handleSelectLine(pl, e.shiftKey)}
                                   className={cn(
                                     "w-6 shrink-0 flex items-center justify-center border-r border-border/40 text-sky-600 dark:text-sky-400 hover:bg-sky-500/20 transition-opacity select-none",
@@ -1573,7 +1637,10 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                                               setConfirmRevertHunkKey(null);
                                               setActionStatus({
                                                 ok: true,
-                                                text: `Reverted hunk in ${entry.path}`,
+                                                text: t(
+                                                  "diffReview.hunk.revertedHunk",
+                                                  { path: entry.path },
+                                                ),
                                               });
                                             } catch (err) {
                                               setActionStatus({
@@ -1591,26 +1658,36 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                                           ) : (
                                             <RotateCcw className="h-2.5 w-2.5" />
                                           )}
-                                          <span>Confirm</span>
+                                          <span>
+                                            {t("diffReview.fileRow.confirm")}
+                                          </span>
                                         </button>
                                         <button
                                           type="button"
                                           onClick={() => setConfirmRevertHunkKey(null)}
                                           className="rounded border border-border bg-background/80 px-1.5 py-0 text-[10px] text-muted-foreground hover:text-foreground"
                                         >
-                                          Cancel
+                                          {t("diffReview.fileRow.cancel")}
                                         </button>
                                       </>
                                     ) : (
                                       <button
                                         type="button"
-                                        aria-label={`Revert hunk ${hunk.index + 1} in ${entry.path}`}
-                                        title="Discard this hunk"
+                                        aria-label={t(
+                                          "diffReview.hunk.revertHunkAriaLabel",
+                                          {
+                                            index: hunk.index + 1,
+                                            path: entry.path,
+                                          },
+                                        )}
+                                        title={t("diffReview.hunk.revertHunkTitle")}
                                         onClick={() => setConfirmRevertHunkKey(hunkKey)}
                                         className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-background/70 px-1.5 py-0 text-[10px] font-medium text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/40 transition-colors"
                                       >
                                         <RotateCcw className="h-2.5 w-2.5" />
-                                        <span>Revert hunk</span>
+                                        <span>
+                                          {t("diffReview.hunk.revertHunk")}
+                                        </span>
                                       </button>
                                     )}
                                   </span>
@@ -1635,7 +1712,13 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                                   <div className="flex items-center gap-1">
                                     <button
                                       type="button"
-                                      aria-label={`Edit note on ${note.filePath} ${formatDiffLineRange(note)}`}
+                                      aria-label={t(
+                                        "diffReview.notes.editNoteAriaLabel",
+                                        {
+                                          path: note.filePath,
+                                          range: formatDiffLineRange(note),
+                                        },
+                                      )}
                                       onClick={() => {
                                         setActiveSelection({
                                           filePath: note.filePath,
@@ -1650,11 +1733,17 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                                       className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
                                     >
                                       <Pencil className="h-2.5 w-2.5" />
-                                      <span>Edit</span>
+                                      <span>{t("diffReview.notes.edit")}</span>
                                     </button>
                                     <button
                                       type="button"
-                                      aria-label={`Delete note on ${note.filePath} ${formatDiffLineRange(note)}`}
+                                      aria-label={t(
+                                        "diffReview.notes.deleteNoteAriaLabel",
+                                        {
+                                          path: note.filePath,
+                                          range: formatDiffLineRange(note),
+                                        },
+                                      )}
                                       onClick={() =>
                                         updateDraftComments((prev) =>
                                           prev.filter((item) => item.id !== note.id),
@@ -1663,7 +1752,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                                       className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
                                     >
                                       <Trash2 className="h-2.5 w-2.5" />
-                                      <span>Delete</span>
+                                      <span>{t("diffReview.notes.delete")}</span>
                                     </button>
                                   </div>
                                 </div>
@@ -1687,14 +1776,16 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                                     </span>
                                   </span>
                                   <span className="text-[10px] text-muted-foreground">
-                                    Shift+click another line to expand range
+                                    {t("diffReview.notes.expandRangeHint")}
                                   </span>
                                 </div>
                                 <textarea
                                   autoFocus
                                   rows={2}
-                                  aria-label="Diff review note"
-                                  placeholder="Add feedback for the agent on this line..."
+                                  aria-label={t("diffReview.notes.editorAriaLabel")}
+                                  placeholder={t(
+                                    "diffReview.notes.editorPlaceholder",
+                                  )}
                                   value={noteDraft}
                                   onChange={(e) => setNoteDraft(e.target.value)}
                                   onKeyDown={(e) => {
@@ -1723,7 +1814,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                                     }}
                                     className="h-6 px-2 text-[11px]"
                                   >
-                                    Cancel
+                                    {t("diffReview.fileRow.cancel")}
                                   </Button>
                                   <Button
                                     type="button"
@@ -1733,8 +1824,8 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                                     className="h-6 px-2.5 text-[11px]"
                                   >
                                     {activeSelection.editingCommentId
-                                      ? "Update Note"
-                                      : "Add Note"}
+                                      ? t("diffReview.notes.updateNote")
+                                      : t("diffReview.notes.addNote")}
                                   </Button>
                                 </div>
                               </div>
@@ -1746,7 +1837,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                         <div className="flex items-center gap-2 border-t border-amber-500/20 bg-amber-500/10 px-3 py-2 font-sans text-[11px] text-amber-700 dark:text-amber-300">
                           <Scissors className="h-3.5 w-3.5 shrink-0" />
                           <span>
-                            Diff truncated to stay within storage size limits — only the beginning of this file diff was saved.
+                            {t("diffReview.omission.messages.truncatedFooter")}
                           </span>
                         </div>
                       )}
@@ -1769,9 +1860,9 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
             <div className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-600 dark:text-sky-400">
               <MessageSquare className="h-3.5 w-3.5 shrink-0" />
               <span>
-                {draftComments.length === 1
-                  ? "1 review note"
-                  : `${draftComments.length} review notes`}
+                {t("diffReview.notes.reviewNotesCount", {
+                  count: draftComments.length,
+                })}
               </span>
             </div>
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -1783,7 +1874,11 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 className="h-7 px-2 text-[11px]"
               >
                 <Pencil className="h-3 w-3" />
-                <span>{showBatchEditor ? "Hide" : "Edit"}</span>
+                <span>
+                  {showBatchEditor
+                    ? t("diffReview.notes.hide")
+                    : t("diffReview.notes.edit")}
+                </span>
               </Button>
               <Button
                 type="button"
@@ -1797,7 +1892,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 className="h-7 px-2 text-[11px] text-muted-foreground hover:text-rose-500"
               >
                 <Trash2 className="h-3 w-3" />
-                <span>Clear All</span>
+                <span>{t("diffReview.notes.clearAll")}</span>
               </Button>
               {onSendDiffComments && (
                 <Button
@@ -1827,7 +1922,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                   ) : (
                     <Send className="h-3 w-3" />
                   )}
-                  <span>Send Notes to Agent</span>
+                  <span>{t("diffReview.notes.sendNotesToAgent")}</span>
                 </Button>
               )}
             </div>
@@ -1866,7 +1961,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                       }}
                       className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground hover:bg-muted"
                     >
-                      Edit
+                      {t("diffReview.notes.edit")}
                     </button>
                     <button
                       type="button"
@@ -1876,7 +1971,9 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                         )
                       }
                       className="rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:text-rose-500"
-                      aria-label={`Remove note on ${note.filePath}`}
+                      aria-label={t("diffReview.notes.removeNoteAriaLabel", {
+                        path: note.filePath,
+                      })}
                     >
                       <X className="h-3 w-3" />
                     </button>

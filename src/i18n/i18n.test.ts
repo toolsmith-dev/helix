@@ -58,6 +58,8 @@ describe("i18n foundation", () => {
       "captain",
       "teamwork",
       "missionControl",
+      "inbox",
+      "git",
     ]);
 
     for (const ns of I18N_NAMESPACES) {
@@ -124,6 +126,9 @@ describe("i18n foundation", () => {
     expect(i18n.t("captain:workstreams.title")).toBe("活跃工作流");
     expect(i18n.t("teamwork:presetModal.titleCreate")).toBe("新建团队预设");
     expect(i18n.t("missionControl:header.title")).toBe("任务控制台");
+    expect(i18n.t("inbox:header.title")).toBe("收件箱");
+    expect(i18n.t("git:pullRequests.header.title")).toBe("拉取请求");
+    expect(i18n.t("git:diffReview.commit.commit")).toBe("提交");
 
     const resolvedAutoZh = await setLanguagePreference("auto", "zh-CN");
     expect(resolvedAutoZh).toBe("zh-CN");

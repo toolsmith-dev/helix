@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
+import i18n from "../i18n";
 import {
   AlertTriangle,
   Archive,
@@ -724,7 +726,7 @@ export function buildActionNeededFallbackFromActivity(
           summary.activeSessions.find((s) => s.sessionId === perm.sessionId)
             ?.title ?? null,
         title: perm.toolName,
-        subtitle: "Tool permission requested",
+        subtitle: i18n.t("inbox:card.fallback.toolPermissionRequested"),
         createdAt: summary.lastActivityAt,
         payload: {
           requestId: perm.requestId,
@@ -745,8 +747,10 @@ export function buildActionNeededFallbackFromActivity(
         sessionTitle: null,
         title: task.title,
         subtitle: task.worktreeBranch
-          ? `${task.worktreeBranch} · Needs review`
-          : "Needs review",
+          ? i18n.t("inbox:card.fallback.branchNeedsReview", {
+              branch: task.worktreeBranch,
+            })
+          : i18n.t("inbox:card.fallback.needsReview"),
         createdAt: summary.lastActivityAt,
         payload: {
           taskId: task.taskId,
@@ -776,6 +780,7 @@ export default function ActionNeededCard({
   onResolved,
   onError,
 }: ActionNeededCardProps) {
+  const { t } = useTranslation("inbox");
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [inlineInput, setInlineInput] = useState("");
   const [snoozeOpen, setSnoozeOpen] = useState(false);
@@ -874,7 +879,7 @@ export default function ActionNeededCard({
     switch (item.kind) {
       case "pending_permission":
         return {
-          label: "Permission",
+          label: t("card.kinds.permission"),
           icon: ShieldAlert,
           iconClass: "text-amber-500",
           badgeClass: "border-amber-500/40 bg-amber-500/15 text-amber-500",
@@ -882,7 +887,7 @@ export default function ActionNeededCard({
         };
       case "pending_question":
         return {
-          label: "Question",
+          label: t("card.kinds.question"),
           icon: HelpCircle,
           iconClass: "text-violet-400",
           badgeClass: "border-violet-500/40 bg-violet-500/15 text-violet-400",
@@ -890,7 +895,7 @@ export default function ActionNeededCard({
         };
       case "teamwork_blocked":
         return {
-          label: "Error",
+          label: t("card.kinds.error"),
           icon: Users,
           iconClass: "text-rose-400",
           badgeClass: "border-rose-500/40 bg-rose-500/15 text-rose-400",
@@ -898,7 +903,7 @@ export default function ActionNeededCard({
         };
       case "task_needs_review":
         return {
-          label: "Review",
+          label: t("card.kinds.review"),
           icon: FileDiff,
           iconClass: "text-emerald-400",
           badgeClass: "border-emerald-500/40 bg-emerald-500/15 text-emerald-400",
@@ -908,7 +913,7 @@ export default function ActionNeededCard({
       default:
         if (isCaptainMilestone) {
           return {
-            label: "Milestone",
+            label: t("card.kinds.milestone"),
             icon: CheckCircle2,
             iconClass: "text-emerald-600 dark:text-emerald-400",
             badgeClass:
@@ -917,7 +922,7 @@ export default function ActionNeededCard({
           };
         }
         return {
-          label: "Agent Alert",
+          label: t("card.kinds.agentAlert"),
           icon: BellRing,
           iconClass: "text-sky-400",
           badgeClass: "border-sky-500/40 bg-sky-500/15 text-sky-400",
@@ -1006,7 +1011,8 @@ export default function ActionNeededCard({
     teamworkPayload?.sessionId ||
     reviewPayload?.sessionId ||
     null;
-  const projectLabel = item.projectName || (snoozeSessionId ? "Quick Chat" : null);
+  const projectLabel =
+    item.projectName || (snoozeSessionId ? t("card.quickChat") : null);
   const fullTimestamp = (() => {
     const d = new Date(item.createdAt);
     return Number.isNaN(d.getTime()) ? item.createdAt : d.toLocaleString();
@@ -1108,7 +1114,9 @@ export default function ActionNeededCard({
                     data-testid={`inbox-workstream-badge-${item.id}`}
                     className="inline-flex items-center gap-1 px-1.5 py-0 rounded bg-primary/15 text-primary text-[10px] font-medium shrink-0"
                   >
-                    {wsTitle ? `Workstream: ${wsTitle}` : "Workstream"}
+                    {wsTitle
+                      ? t("card.workstreamWithTitle", { title: wsTitle })
+                      : t("card.workstream")}
                     {wsBranch ? ` · ${wsBranch}` : ""}
                   </span>
                 );
@@ -1164,7 +1172,9 @@ export default function ActionNeededCard({
                   "sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus:opacity-100 transition-opacity",
               )}
             >
-              {isCaptainMilestone ? "Jump to Captain" : "Jump"}
+              {isCaptainMilestone
+                ? t("card.actions.jumpToCaptain")
+                : t("card.actions.jump")}
               {!compact && <ArrowUpRight className="h-3 w-3 ml-0.5" />}
             </Button>
           )}
@@ -1187,7 +1197,9 @@ export default function ActionNeededCard({
                 ) : (
                   <Check className="h-3 w-3 mr-1" />
                 )}
-                {compact ? "Quick Approve" : "Allow Once"}
+                {compact
+                  ? t("card.actions.quickApprove")
+                  : t("card.actions.allowOnce")}
               </Button>
               {!compact && (
                 <Button
@@ -1205,7 +1217,7 @@ export default function ActionNeededCard({
                   {busyAction === "allow_session" && (
                     <Loader2 className="h-3 w-3 animate-spin mr-1" />
                   )}
-                  Allow Session
+                  {t("card.actions.allowSession")}
                 </Button>
               )}
               <Button
@@ -1213,7 +1225,9 @@ export default function ActionNeededCard({
                 size="xs"
                 variant="ghost"
                 disabled={isBusy}
-                aria-label={`Deny ${permPayload.toolName}`}
+                aria-label={t("card.actions.denyAriaLabel", {
+                  tool: permPayload.toolName,
+                })}
                 onClick={(e) => {
                   e.stopPropagation();
                   void runAction("deny", () =>
@@ -1244,7 +1258,7 @@ export default function ActionNeededCard({
                 ) : (
                   <Check className="h-3 w-3 mr-1" />
                 )}
-                Quick Approve
+                {t("card.actions.quickApprove")}
               </Button>
               {!compact && reviewPayload.worktreeBranch && (
                 <Button
@@ -1264,7 +1278,7 @@ export default function ActionNeededCard({
                   ) : (
                     <GitMerge className="h-3 w-3 mr-1" />
                   )}
-                  Approve &amp; Merge
+                  {t("card.actions.approveAndMerge")}
                 </Button>
               )}
             </>
@@ -1291,7 +1305,7 @@ export default function ActionNeededCard({
                   ) : (
                     <RotateCcw className="h-3 w-3 mr-1" />
                   )}
-                  Retry
+                  {t("card.actions.retry")}
                 </Button>
               )}
               {teamworkPayload.canResume && (
@@ -1312,7 +1326,7 @@ export default function ActionNeededCard({
                   ) : (
                     <Play className="h-3 w-3 mr-1" />
                   )}
-                  Resume
+                  {t("card.actions.resume")}
                 </Button>
               )}
             </>
@@ -1325,9 +1339,11 @@ export default function ActionNeededCard({
                 size="xs"
                 variant="ghost"
                 disabled={isBusy}
-                aria-label={`Snooze ${stripMarkdownToPlainText(item.title)}`}
+                aria-label={t("card.actions.snoozeAriaLabel", {
+                  title: stripMarkdownToPlainText(item.title),
+                })}
                 aria-expanded={snoozeOpen}
-                title={snoozeOpen ? undefined : "Snooze session"}
+                title={snoozeOpen ? undefined : t("card.actions.snoozeTitle")}
                 onClick={(e) => {
                   e.stopPropagation();
                   setSnoozeOpen((v) => !v);
@@ -1346,7 +1362,7 @@ export default function ActionNeededCard({
                   <div
                     ref={snoozeMenuRef}
                     role="menu"
-                    aria-label="Snooze presets"
+                    aria-label={t("card.actions.snoozePresetsAriaLabel")}
                     onClick={(e) => e.stopPropagation()}
                     style={
                       snoozeMenuPos
@@ -1370,7 +1386,7 @@ export default function ActionNeededCard({
                       }
                       className="w-full text-left px-2 py-1 rounded hover:bg-accent cursor-pointer"
                     >
-                      15 minutes
+                      {t("card.actions.snooze15m")}
                     </button>
                     <button
                       type="button"
@@ -1380,7 +1396,7 @@ export default function ActionNeededCard({
                       }
                       className="w-full text-left px-2 py-1 rounded hover:bg-accent cursor-pointer"
                     >
-                      1 hour
+                      {t("card.actions.snooze1h")}
                     </button>
                     <button
                       type="button"
@@ -1390,12 +1406,12 @@ export default function ActionNeededCard({
                       }
                       className="w-full text-left px-2 py-1 rounded hover:bg-accent cursor-pointer"
                     >
-                      Tomorrow (9:00 AM)
+                      {t("card.actions.snoozeTomorrow")}
                     </button>
                     <div className="pt-1 border-t border-border/60 space-y-1 px-1">
                       <input
                         type="datetime-local"
-                        aria-label="Custom snooze time"
+                        aria-label={t("card.actions.customSnoozeAriaLabel")}
                         value={customSnoozeValue}
                         onChange={(e) => {
                           setCustomSnoozeValue(e.target.value);
@@ -1420,14 +1436,16 @@ export default function ActionNeededCard({
                         onClick={() => {
                           const ts = Date.parse(customSnoozeValue);
                           if (!Number.isFinite(ts) || ts <= Date.now()) {
-                            setCustomSnoozeError("Choose a future time");
+                            setCustomSnoozeError(
+                              t("card.actions.customSnoozeFutureError"),
+                            );
                             return;
                           }
                           setCustomSnoozeError(null);
                           handleSnoozeUntil(new Date(ts).toISOString());
                         }}
                       >
-                        Set Custom Snooze
+                        {t("card.actions.setCustomSnooze")}
                       </Button>
                     </div>
                   </div>,
@@ -1442,8 +1460,16 @@ export default function ActionNeededCard({
               size="xs"
               variant="ghost"
               disabled={isBusy}
-              aria-label={`Dismiss ${stripMarkdownToPlainText(notifPayload?.title ?? item.title)}`}
-              title={notifPayload || reviewPayload ? "Dismiss" : "Archive / Dismiss"}
+              aria-label={t("card.actions.dismissAriaLabel", {
+                title: stripMarkdownToPlainText(
+                  notifPayload?.title ?? item.title,
+                ),
+              })}
+              title={
+                notifPayload || reviewPayload
+                  ? t("card.actions.dismissTitle")
+                  : t("card.actions.archiveDismissTitle")
+              }
               onClick={(e) => {
                 e.stopPropagation();
                 handleDismissCard();
@@ -1530,7 +1556,9 @@ export default function ActionNeededCard({
               className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-xs"
             >
               <span className="text-muted-foreground">
-                {parsedQuestions.questionCount} questions waiting for answers
+                {t("card.questions.multiWaiting", {
+                  count: parsedQuestions.questionCount,
+                })}
               </span>
               {canJump && (
                 <Button
@@ -1539,7 +1567,7 @@ export default function ActionNeededCard({
                   variant="outline"
                   onClick={handleJump}
                 >
-                  Answer in chat
+                  {t("card.questions.answerInChat")}
                   <ArrowUpRight className="h-3 w-3 ml-0.5" />
                 </Button>
               )}
@@ -1644,8 +1672,12 @@ export default function ActionNeededCard({
                   data-action-inline-input="true"
                   value={inlineInput}
                   onChange={(e) => setInlineInput(e.target.value)}
-                  placeholder="Type your answer..."
-                  aria-label={`Answer question for ${item.sessionTitle ?? stripMarkdownToPlainText(item.title)}`}
+                  placeholder={t("card.questions.answerPlaceholder")}
+                  aria-label={t("card.questions.answerAriaLabel", {
+                    target:
+                      item.sessionTitle ??
+                      stripMarkdownToPlainText(item.title),
+                  })}
                   className="h-7 text-xs flex-1"
                 />
                 <Button
@@ -1658,7 +1690,7 @@ export default function ActionNeededCard({
                   ) : (
                     <Send className="h-3 w-3 mr-1" />
                   )}
-                  Answer
+                  {t("card.questions.answer")}
                 </Button>
               </form>
             </>
@@ -1725,10 +1757,12 @@ export default function ActionNeededCard({
             onChange={(e) => setInlineInput(e.target.value)}
             placeholder={
               isCaptainMilestone
-                ? "Reply to Captain..."
-                : "Quick reply to agent..."
+                ? t("card.reply.captainPlaceholder")
+                : t("card.reply.agentPlaceholder")
             }
-            aria-label={`Reply to ${stripMarkdownToPlainText(notifPayload.title)}`}
+            aria-label={t("card.reply.ariaLabel", {
+              title: stripMarkdownToPlainText(notifPayload.title),
+            })}
             className="h-7 text-xs flex-1"
           />
           <Button
@@ -1741,7 +1775,7 @@ export default function ActionNeededCard({
             ) : (
               <Send className="h-3 w-3 mr-1" />
             )}
-            Reply
+            {t("card.reply.submit")}
           </Button>
         </form>
       )}

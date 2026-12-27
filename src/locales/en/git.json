@@ -1,0 +1,408 @@
+{
+  "pullRequests": {
+    "header": {
+      "title": "Pull Requests",
+      "newPr": "New PR",
+      "toggleFiltersAriaLabel": "Toggle pull request filters",
+      "switchToCompactAriaLabel": "Switch to compact density",
+      "switchToComfortableAriaLabel": "Switch to comfortable density",
+      "compactDensityTitle": "Compact row density",
+      "comfortableDensityTitle": "Comfortable row density",
+      "refreshAriaLabel": "Refresh all pull requests",
+      "refreshTitle": "Refresh (r)",
+      "keyboardShortcutsAriaLabel": "Keyboard shortcuts",
+      "keyboardShortcutsTitle": "Keyboard shortcuts: j/k navigate · Enter preview · o open in tab · / search · r refresh · Esc close preview",
+      "settingsAriaLabel": "Source Control Settings"
+    },
+    "connectedRepos": {
+      "ariaLabel": "Connected repositories",
+      "linkRepoAriaLabel": "Link repository",
+      "linkRepoTitle": "Link a GitHub or Azure DevOps repository ({{count}} unlinked)",
+      "link": "Link",
+      "unlinkedProjectsAriaLabel": "Unlinked projects",
+      "linkProjectTitle": "Link a project repository",
+      "filterProjectsPlaceholder": "Filter projects...",
+      "filterUnlinkedAriaLabel": "Filter unlinked projects",
+      "noMatchingProjects": "No matching projects"
+    },
+    "queues": {
+      "ariaLabel": "Pull request triage queues",
+      "needsAction": "Needs Action",
+      "toReview": "To Review",
+      "myPrs": "My PRs",
+      "readyToMerge": "Ready to Merge",
+      "allOpen": "All Open",
+      "closed": "Closed",
+      "all": "All",
+      "mergedDone": "Merged (Done)"
+    },
+    "triageBuckets": {
+      "action_required": "Action Required",
+      "ready_to_merge": "Ready to Merge",
+      "in_review": "In Review",
+      "draft": "Drafts",
+      "merged": "Merged (Done)",
+      "closed": "Closed"
+    },
+    "filters": {
+      "searchAriaLabel": "Search pull requests",
+      "searchPlaceholder": "Search title, #number, branch, author, label… (/)",
+      "clearSearchAriaLabel": "Clear search",
+      "sortAriaLabel": "Sort pull requests",
+      "sortOptionName": "Sort",
+      "sort": {
+        "triage": "Triage priority",
+        "updated": "Recently updated",
+        "newest": "Newest created",
+        "oldest": "Oldest / Stale",
+        "smallestDiff": "Smallest diff",
+        "mostDiscussed": "Most discussed"
+      },
+      "groupAriaLabel": "Combined PR group by",
+      "groupOptionName": "Group by",
+      "group": {
+        "triage": "By triage status",
+        "flat": "Flat list",
+        "project": "By project",
+        "author": "By author",
+        "provider": "By provider"
+      },
+      "filtersButton": "Filters",
+      "clearFilters": "Clear filters",
+      "stateAriaLabel": "Combined PR state filter",
+      "stateOptionName": "State",
+      "states": {
+        "open": "Open",
+        "merged": "Merged",
+        "closed": "Closed",
+        "all": "All states"
+      },
+      "projectAriaLabel": "Combined PR project filter",
+      "projectOptionName": "Project",
+      "allProjects": "All projects",
+      "providerAriaLabel": "Combined PR provider filter",
+      "providerOptionName": "Provider",
+      "allProviders": "All providers",
+      "ciAriaLabel": "CI status filter",
+      "ciOptionName": "CI Status",
+      "ci": {
+        "all": "All CI",
+        "failing": "CI failing",
+        "pending": "CI pending",
+        "passing": "CI passing"
+      },
+      "reviewAriaLabel": "Review status filter",
+      "reviewOptionName": "Review",
+      "review": {
+        "all": "All reviews",
+        "approved": "Approved",
+        "changesRequested": "Changes requested",
+        "pending": "Needs review"
+      },
+      "authorAriaLabel": "Author filter",
+      "authorOptionName": "Author",
+      "allAuthors": "All authors",
+      "labelAriaLabel": "Label filter",
+      "labelOptionName": "Label",
+      "allLabels": "All labels",
+      "unknownAuthor": "Unknown author"
+    },
+    "states": {
+      "someProjectsFailed": "Some projects could not load pull requests ({{count}})",
+      "settingsButton": "Settings",
+      "loading": "Loading pull requests across projects…",
+      "emptyUnconfiguredTitle": "Connect a repository to triage Pull Requests",
+      "emptyUnconfiguredDescription": "Link your Helix projects to GitHub or Azure DevOps to review diffs, monitor CI checks, and launch isolated agent worktrees directly from PRs.",
+      "yourProjects": "Your Helix projects:",
+      "linkRepo": "Link Repo",
+      "configureSourceControl": "Configure Source Control",
+      "emptyNeedsAction": "All caught up — nothing needs your immediate action!",
+      "emptyReadyToMerge": "No pull requests are ready to merge right now.",
+      "emptyFiltered": "No pull requests match the current filters."
+    },
+    "row": {
+      "yours": "Yours",
+      "staleTitle": "Open with no updates for more than 7 days",
+      "stale": "Stale",
+      "linkedSessionsTitle_one": "{{count}} linked Helix agent session",
+      "linkedSessionsTitle_other": "{{count}} linked Helix agent sessions",
+      "linkedSessions_one": "{{count}} session",
+      "linkedSessions_other": "{{count}} sessions",
+      "commentsTitle": "{{count}} comments",
+      "openInTabAriaLabel": "Open PR #{{number}} in tab",
+      "openInTabTitle": "Open in tab (o)"
+    },
+    "pagination": {
+      "moreAvailablePrefix": "More pull requests available in",
+      "repositoryCount_one": "{{count}} repository",
+      "repositoryCount_other": "{{count}} repositories",
+      "loadMore": "Load more"
+    },
+    "preview": {
+      "closePreview": "Close Preview",
+      "fallbackProjectName": "Project"
+    }
+  },
+  "issues": {
+    "header": {
+      "titleShort": "Issues",
+      "titleSuffix": " & Work Items",
+      "projectCount_one": "{{count}} project",
+      "projectCount_other": "{{count}} projects",
+      "toggleFiltersAriaLabel": "Toggle issue filters",
+      "refreshAriaLabel": "Refresh issues",
+      "refreshTitle": "Refresh issues (r)",
+      "newIssue": "New Issue"
+    },
+    "queues": {
+      "ariaLabel": "Issue triage queues",
+      "assigned_to_me": {
+        "label": "Assigned to Me",
+        "description": "Open issues assigned to you"
+      },
+      "unassigned": {
+        "label": "Unassigned",
+        "description": "Open issues with no assignee"
+      },
+      "in_progress": {
+        "label": "In Progress",
+        "description": "Issues actively in progress"
+      },
+      "all_open": {
+        "label": "All Open",
+        "description": "All open and in-progress issues"
+      },
+      "closed": {
+        "label": "Closed / Done",
+        "description": "Resolved or closed issues"
+      }
+    },
+    "triageBuckets": {
+      "assigned_to_me": "Assigned to Me",
+      "in_progress": "In Progress",
+      "unassigned": "Unassigned",
+      "other_open": "Other Open",
+      "closed": "Closed / Done"
+    },
+    "filters": {
+      "searchPlaceholder": "Search issues… (/)",
+      "clearSearchAriaLabel": "Clear search",
+      "projectAriaLabel": "Filter by project",
+      "projectOptionName": "Project",
+      "allProjects": "All projects",
+      "providerAriaLabel": "Filter by provider",
+      "providerOptionName": "Provider",
+      "allProviders": "All providers",
+      "sortAriaLabel": "Sort issues",
+      "sortOptionName": "Sort",
+      "sort": {
+        "triage": "Sort: Triage",
+        "updated": "Recently updated",
+        "newest": "Newest",
+        "oldest": "Oldest",
+        "mostDiscussed": "Most discussed"
+      },
+      "groupAriaLabel": "Group issues",
+      "groupOptionName": "Group",
+      "group": {
+        "triage": "Group: Triage",
+        "flat": "Flat list",
+        "project": "Project",
+        "state": "State",
+        "assignee": "Assignee",
+        "provider": "Provider",
+        "type": "Work Item Type"
+      },
+      "filtersButton": "Filters",
+      "switchToComfortableAriaLabel": "Switch to comfortable density",
+      "switchToCompactAriaLabel": "Switch to compact density",
+      "comfortableDensityTitle": "Comfortable density",
+      "compactDensityTitle": "Compact density",
+      "clearButton": "Clear",
+      "stateAriaLabel": "Filter by state",
+      "stateOptionName": "State",
+      "states": {
+        "open": "Open",
+        "inProgress": "In Progress",
+        "closed": "Closed",
+        "all": "All states"
+      },
+      "assigneeAriaLabel": "Filter by assignee",
+      "assigneeOptionName": "Assignee",
+      "allAssignees": "All assignees",
+      "assignedToMe": "Assigned to me",
+      "unassigned": "Unassigned",
+      "authorAriaLabel": "Filter by author",
+      "authorOptionName": "Author",
+      "allAuthors": "All authors",
+      "labelAriaLabel": "Filter by label",
+      "labelOptionName": "Label",
+      "allLabels": "All labels",
+      "typeAriaLabel": "Filter by work item type",
+      "typeOptionName": "Type",
+      "allTypes": "All types",
+      "otherGroup": "Other",
+      "fallbackIssueType": "Issue",
+      "flatGroupTitle": "Issues ({{count}})"
+    },
+    "states": {
+      "dismissNotificationAriaLabel": "Dismiss notification",
+      "openSettings": "Open Source Control Settings",
+      "someProjectsFailed": "Some projects failed to load issues ({{count}})",
+      "loading": "Loading issues across projects…",
+      "emptyUnconfiguredTitle": "No projects linked to Source Control",
+      "emptyUnconfiguredDescription": "Configure GitHub, Azure DevOps, or GitLab bindings on your projects to browse and triage issues here.",
+      "settingsButton": "Source Control Settings",
+      "emptyFiltered": "No issues match the current filters.",
+      "clearFilters": "Clear Filters",
+      "loadMore": "Load More Issues",
+      "unlinkedProjects_one": "{{count}} project is not linked to an issue tracker ({{projects}}).",
+      "unlinkedProjects_other": "{{count}} projects are not linked to an issue tracker ({{projects}})."
+    },
+    "row": {
+      "sessions_one": "{{count}} session",
+      "sessions_other": "{{count}} sessions",
+      "sendToPlanner": "Send to Planner",
+      "plan": "Plan",
+      "sendToCaptainAriaLabel": "Send {{key}} to Captain",
+      "startChatAriaLabel": "Start chat for {{key}}",
+      "sendToCaptainTitle": "Send to Captain (appends to composer)",
+      "startChatTitle": "Start Chat (pre-fills composer draft)",
+      "queueTaskAriaLabel": "Queue task for {{key}}",
+      "queueTaskTitle": "Queue Task",
+      "openInTabAriaLabel": "Open {{key}} in tab",
+      "openInTabTitle": "Open in Tab"
+    },
+    "toasts": {
+      "failedToStartChat": "Failed to start chat: {{error}}",
+      "queuedTask": "Queued task \"{{title}}\""
+    },
+    "preview": {
+      "closePreview": "Close Preview"
+    }
+  },
+  "diffReview": {
+    "emptyDefault": "No file changes captured yet. Click Review on a Files Changed card in chat.",
+    "refreshGitDiffAriaLabel": "Refresh git diff",
+    "refreshDiff": "Refresh diff",
+    "summary": {
+      "filesChanged_one": "{{count}} file changed",
+      "filesChanged_other": "{{count}} files changed",
+      "viewedAriaLabel": "Viewed {{viewed}} of {{total}} files",
+      "viewedCount": "Viewed {{viewed}} / {{total}}",
+      "checkpointsButton": "Checkpoints ({{count}})",
+      "jumpToFile": "Jump to file",
+      "expandAllTitle": "Expand all files",
+      "collapseAllTitle": "Collapse all files",
+      "expandAll": "Expand all",
+      "collapseAll": "Collapse all"
+    },
+    "checkpoints": {
+      "titleWithCount": "Worktree Checkpoints ({{count}})",
+      "ariaLabel": "Worktree checkpoints",
+      "perTurnTitle": "Per-turn Worktree Checkpoints",
+      "saveSnapshot": "Save Snapshot",
+      "saving": "Saving…",
+      "snapshot": "Snapshot",
+      "defaultLabel": "Worktree checkpoint",
+      "filesCount": "{{count}} files",
+      "restore": "Restore Checkpoint"
+    },
+    "fileIndex": {
+      "ariaLabel": "Changed files index",
+      "filterAriaLabel": "Filter changed files",
+      "filterPlaceholder": "Filter {{count}} changed files…",
+      "clearFilterAriaLabel": "Clear file filter",
+      "noMatch": "No changed files match “{{query}}”."
+    },
+    "omission": {
+      "prunedBanner": "Raw diff text for this snapshot was pruned to save storage space. File paths and +/- line counts are preserved.",
+      "badges": {
+        "lockfileTitle": "Diff skipped for lockfile or generated file",
+        "lockfile": "Lockfile",
+        "truncatedTitle": "Diff was truncated to fit storage size limits",
+        "truncated": "Truncated",
+        "binaryTitle": "Binary file — text diff not available",
+        "binary": "Binary",
+        "tooLargeTitle": "File exceeds diff size limit",
+        "tooLarge": "Too large",
+        "skippedTitle": "Diff preview skipped",
+        "skipped": "Skipped",
+        "prunedTitle": "Raw diff text was pruned to save storage space",
+        "pruned": "Pruned"
+      },
+      "messages": {
+        "pruned": "Diff pruned to save storage space — file path and +/- line counts are preserved.",
+        "lockfile": "Diff skipped for lockfile or generated file to keep session history lightweight.",
+        "truncated": "Diff omitted because this snapshot exceeded the storage size limit.",
+        "binary": "Binary file — text diff preview is not available.",
+        "tooLarge": "File too large — diff preview skipped.",
+        "skipped": "Diff preview skipped.",
+        "noPreview": "No diff preview available.",
+        "truncatedFooter": "Diff truncated to stay within storage size limits — only the beginning of this file diff was saved."
+      }
+    },
+    "commit": {
+      "messagePlaceholder": "Commit message...",
+      "generateAriaLabel": "Generate Commit Message",
+      "generateTitle": "Generate commit message from current diff with AI",
+      "generating": "Generating…",
+      "generate": "Generate",
+      "committing": "Committing…",
+      "commit": "Commit",
+      "committed": "Committed {{sha}}",
+      "createPrTitle": "Push branch and open a Pull Request",
+      "creatingPr": "Creating PR…",
+      "pushAndPr": "Push & PR"
+    },
+    "prActions": {
+      "fixFailingChecksTitle": "Fetch failing CI checks & logs and ask the agent to fix them",
+      "fixFailingChecks": "Fix Failing Checks",
+      "addressReviewCommentsTitle": "Fetch unresolved PR review threads and send them to the agent",
+      "addressReviewComments": "Address PR Review Comments",
+      "dismissStatusAriaLabel": "Dismiss status"
+    },
+    "fileRow": {
+      "draftNotesTitle_one": "{{count}} draft review note",
+      "draftNotesTitle_other": "{{count}} draft review notes",
+      "unresolvedCommentsTitle": "{{unresolved}} unresolved of {{total}} comments",
+      "reviewCommentsTitle_one": "{{count}} review comment",
+      "reviewCommentsTitle_other": "{{count}} review comments",
+      "openComments": "{{count}} open",
+      "renamed": "Renamed",
+      "revertedFile": "Reverted {{path}}",
+      "confirm": "Confirm",
+      "cancel": "Cancel",
+      "revertFileAriaLabel": "Revert file {{path}}",
+      "revertFileTitle": "Discard all changes in {{path}}",
+      "revert": "Revert",
+      "markViewedAriaLabel": "Mark {{path}} as viewed",
+      "viewed": "Viewed"
+    },
+    "hunk": {
+      "addNoteAriaLabel": "Add note on {{path}} {{side}} line {{line}}",
+      "addNoteTitle": "Click to add a review note (Shift+click to select a line range)",
+      "revertedHunk": "Reverted hunk in {{path}}",
+      "revertHunkAriaLabel": "Revert hunk {{index}} in {{path}}",
+      "revertHunkTitle": "Discard this hunk",
+      "revertHunk": "Revert hunk"
+    },
+    "notes": {
+      "editNoteAriaLabel": "Edit note on {{path}} {{range}}",
+      "edit": "Edit",
+      "deleteNoteAriaLabel": "Delete note on {{path}} {{range}}",
+      "delete": "Delete",
+      "expandRangeHint": "Shift+click another line to expand range",
+      "editorAriaLabel": "Diff review note",
+      "editorPlaceholder": "Add feedback for the agent on this line...",
+      "updateNote": "Update Note",
+      "addNote": "Add Note",
+      "reviewNotesCount_one": "{{count}} review note",
+      "reviewNotesCount_other": "{{count}} review notes",
+      "hide": "Hide",
+      "clearAll": "Clear All",
+      "sendNotesToAgent": "Send Notes to Agent",
+      "removeNoteAriaLabel": "Remove note on {{path}}"
+    }
+  }
+}
