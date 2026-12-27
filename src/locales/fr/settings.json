@@ -1,0 +1,343 @@
+{
+  "title": "Paramètres",
+  "sectionsAria": "Sections des paramètres",
+  "closeAria": "Fermer les paramètres",
+  "search": {
+    "ariaLabel": "Rechercher dans les paramètres",
+    "placeholder": "Rechercher dans les paramètres…",
+    "clearAria": "Effacer la recherche",
+    "clearButton": "Effacer la recherche",
+    "noMatchingCategories": "Aucune catégorie correspondante",
+    "noSettingsFound": "Aucun paramètre trouvé",
+    "noSettingsMatch": "Aucune catégorie ni aucun paramètre ne correspond à « {{query}} ». Essayez de rechercher « thinking », « diff », « theme », « worktree » ou « shortcut ».",
+    "resultsAria": "Résultats de recherche des paramètres",
+    "pressEscToClear": "Appuyez sur Échap pour effacer",
+    "openCategory": "Ouvrir {{category}}",
+    "result_one": "résultat",
+    "result_other": "résultats",
+    "category_one": "catégorie",
+    "category_other": "catégories",
+    "across": "dans"
+  },
+  "groups": {
+    "workspace_ui": "Espace de travail et interface",
+    "agents_orchestration": "Agents et orchestration",
+    "tools_integrations": "Outils et intégrations",
+    "infrastructure_security": "Infrastructure et sécurité",
+    "system": "Système"
+  },
+  "tabs": {
+    "appearance": "Apparence",
+    "chat": "Chat",
+    "voice": "Voix",
+    "shortcuts": "Raccourcis",
+    "agents": "Agents ACP",
+    "captain": "Captain",
+    "automations": "Automatisations",
+    "skills": "Skills",
+    "macros": "Macros",
+    "source_control": "Contrôle de version",
+    "worktrees": "Worktrees",
+    "memory": "Mémoire",
+    "browser": "Navigateur",
+    "connectors": "Connecteurs",
+    "worker_nodes": "Nœuds Worker",
+    "secrets": "Secrets",
+    "storage": "Stockage",
+    "about": "À propos"
+  },
+  "footer": {
+    "allChangesSaved": "Toutes les modifications enregistrées",
+    "close": "Fermer"
+  },
+  "appearance": {
+    "title": "Apparence",
+    "subtitle": "Personnalisez le mode de couleur, la palette de thème, la couleur d'accentuation et l'échelle de l'interface.",
+    "colorMode": {
+      "title": "Mode de couleur",
+      "description": "Suivez le réglage de votre système ou verrouillez Helix en mode Sombre ou Clair.",
+      "system": "Système",
+      "dark": "Sombre",
+      "light": "Clair",
+      "usingSystem": "Actuellement en mode {{polarity}} (selon le système)"
+    },
+    "theme": {
+      "title": "Thème",
+      "presetAria": "Thème prédéfini"
+    },
+    "customThemes": {
+      "title": "Thèmes personnalisés ({{count}})",
+      "moreOtherPolarity": "+{{count}} {{polarity}}",
+      "newTheme": "Nouveau thème",
+      "exportThemes": "Exporter les thèmes",
+      "importThemes": "Importer les thèmes",
+      "emptyHint": "Clonez n'importe quel préréglage pour personnaliser les surfaces, le texte, les accents et les couleurs de code.",
+      "createCustomTheme": "Créer un thème personnalisé",
+      "confirmDeleteMessage": "Actuellement actif. La suppression reviendra à {{fallback}}.",
+      "confirmDelete": "Confirmer la suppression",
+      "cancel": "Annuler"
+    },
+    "accentColor": {
+      "title": "Couleur d'accentuation",
+      "description": "Met en valeur les onglets actifs, les boutons et les contours de focus.",
+      "pickCustomAria": "Choisir une couleur d'accentuation personnalisée",
+      "customHexAria": "Code hexadécimal d'accentuation personnalisé",
+      "invalidHex": "Saisissez une couleur hexadécimale à 6 caractères (ex. #3b82f6)"
+    },
+    "fontSize": {
+      "title": "Taille de police",
+      "compact": "Compacte",
+      "default": "Par défaut",
+      "comfortable": "Confortable",
+      "large": "Grande",
+      "tooltip": "Taille de police racine {{size}}"
+    },
+    "cornerRadius": {
+      "title": "Arrondi des coins",
+      "sharp": "Net",
+      "default": "Par défaut",
+      "rounded": "Arrondi",
+      "tooltip": "Rayon des coins {{radius}}"
+    },
+    "language": {
+      "title": "Langue",
+      "description": "Choisissez la langue d'affichage de l'interface Helix.",
+      "ariaLabel": "Langue de l'interface",
+      "hint": "Les traductions sont enrichies en continu — les sections non traduites basculent automatiquement en anglais.",
+      "detected": "Détectée par le système : {{language}}",
+      "options": {
+        "auto": "Automatique (Système)",
+        "en": "English",
+        "zh-CN": "简体中文",
+        "es": "Español",
+        "de": "Deutsch",
+        "fr": "Français"
+      }
+    }
+  },
+  "chat": {
+    "workspaceMode": {
+      "title": "Mode d'espace de travail",
+      "description": "Choisissez entre Simple (chat Captain concentré) et Avancé (projets multi-onglets, barre latérale et panneaux).",
+      "ariaLabel": "Mode d'espace de travail",
+      "simple": "Simple",
+      "advanced": "Avancé"
+    },
+    "window": {
+      "title": "Fenêtre de chat",
+      "description": "Personnalisez ce qui s'affiche dans les sessions de chat.",
+      "showThinkingLabel": "Afficher le processus de réflexion",
+      "showThinkingDescription": "Affiche les blocs repliables de raisonnement de l'agent pendant le streaming.",
+      "showToolCallsLabel": "Afficher les appels d'outils",
+      "showToolCallsDescription": "Affiche les cartes d'appels d'outils pendant les tours et dans l'historique du chat.",
+      "showFileDiffsLabel": "Afficher les diffs de fichiers",
+      "showFileDiffsDescription": "Affiche les cartes de fichiers modifiés par tour et la revue de diff (fonctionne dans les dépôts Git et dossiers simples).",
+      "expandFileDiffsLabel": "Déplier les diffs de fichiers par défaut",
+      "expandFileDiffsDescription": "Déplie automatiquement les listes de fichiers modifiés au lieu de les laisser repliées.",
+      "autoScrollLabel": "Défilement automatique du chat",
+      "autoScrollDescription": "Fait défiler automatiquement jusqu'au dernier message au fil des réponses.",
+      "compactMessagesLabel": "Densité compacte du chat",
+      "compactMessagesDescription": "Utilise des marges et espacements plus serrés dans les fenêtres de chat (utile en mosaïque).",
+      "rememberOpenSessionsLabel": "Mémoriser les sessions ouvertes",
+      "rememberOpenSessionsDescription": "Rouvre vos onglets de chat, la disposition en mosaïque et la session active au lancement d'Helix."
+    },
+    "alerts": {
+      "title": "Alertes sonores et notifications",
+      "description": "Joue de discrets signaux sonores ou affiche des notifications système lorsque les agents terminent, rencontrent une erreur ou demandent une approbation.",
+      "enableSoundLabel": "Activer les alertes sonores",
+      "enableSoundDescription": "Joue des signaux Web Audio synthétisés pour les événements de session."
+    }
+  },
+  "captain": {
+    "title": "Mode Captain",
+    "subtitle": "Configurez les options par défaut d'orchestration Captain en fil unique et les instructions personnalisées facultatives.",
+    "autoOpenWorkstreamsLabel": "Déplier automatiquement les flux de travail actifs",
+    "autoOpenWorkstreamsDescription": "Affiche automatiquement le panneau des flux de travail actifs à l'ouverture d'un fil Captain.",
+    "defaultScopeLabel": "Portée Captain par défaut",
+    "defaultScopeDescription": "Portée privilégiée au démarrage d'une nouvelle session Captain.",
+    "scopeProject": "Par projet (branches worktree)",
+    "scopeWorkspace": "Tout l'espace de travail (multi-projets)",
+    "promptCustomizationTitle": "Personnalisation du prompt Captain",
+    "promptConfigured": "Instructions personnalisées configurées ({{count}} caractères).",
+    "promptUnconfigured": "Ajoutez des règles facultatives de style ou de workflow pour les fils Captain.",
+    "customizePrompt": "Personnaliser le prompt",
+    "firstRunWizardTitle": "Assistant de configuration initiale",
+    "firstRunWizardDescription": "Relancez la configuration en 3 étapes pour connecter des agents ACP, basculer entre Mode Simple et Avancé ou ajouter un projet.",
+    "launchSetupWizard": "Lancer l'assistant",
+    "resourceManagementTitle": "Gestion des ressources et concurrence",
+    "resourceManagementDescription": "Limitez les flux de travail locaux Captain et exécutions Teamwork simultanés, et mettez en file les lancements supplémentaires lorsque la mémoire ou le CPU sont sollicités.",
+    "maxConcurrentWorkstreamsLabel": "Flux de travail locaux simultanés max",
+    "maxConcurrentWorkstreamsDescription": "Nombre maximal de flux de travail locaux exécutés en même temps (1–12). Les exécutions supplémentaires attendent en FIFO qu'un créneau se libère."
+  },
+  "shortcuts": {
+    "workspaceTitle": "Raccourcis de navigation de l'espace de travail",
+    "workspaceDescription": "Cliquez sur un raccourci pour enregistrer une nouvelle combinaison (Échap pour annuler, Retour arrière pour effacer). Fonctionne même si la vue est masquée dans la barre latérale.",
+    "resetShortcuts": "Réinitialiser les raccourcis",
+    "pressKeys": "Appuyez sur les touches…",
+    "notSet": "Non défini",
+    "clearShortcutTitle": "Effacer le raccourci",
+    "resetToDefaultTitle": "Réinitialiser à {{value}}",
+    "generalTitle": "Raccourcis généraux et de chat",
+    "generalDescription": "Raccourcis intégrés de navigation rapide et d'édition."
+  },
+  "memory": {
+    "title": "Fournisseur de mémoire",
+    "subtitle": "Choisissez comment Helix stocke et rappelle la mémoire entre sessions.",
+    "openExplorer": "Ouvrir l'explorateur de mémoire",
+    "activeProviderLabel": "Fournisseur actif",
+    "providerLocal": "SQLite local (intégré)",
+    "providerHindsight": "Hindsight (Vectorize)",
+    "providerDisabled": "Désactivé",
+    "retrievalModeLabel": "Mode de récupération",
+    "retrievalMcp": "À la demande via outils MCP (Recommandé)",
+    "retrievalAutoRecall": "Rappel automatique Top-K",
+    "retrievalBoth": "Les deux (MCP + Rappel automatique)",
+    "retrievalManual": "Manuel uniquement",
+    "maxRecallItemsLabel": "Nombre max d'éléments rappelés"
+  },
+  "browser": {
+    "title": "Navigateur intégré",
+    "subtitle": "Utilise votre Edge/Chrome/Chromium installé via CDP (aucun binaire de navigateur embarqué).",
+    "autoOpenLabel": "Ouvrir automatiquement le panneau Navigateur",
+    "autoOpenDescription": "Ouvre automatiquement le panneau Navigateur à droite lorsqu'un agent navigue.",
+    "enableMcpLabel": "Activer les outils MCP du navigateur",
+    "enableMcpDescription": "Expose les outils helix-browser aux agents ACP dans les nouvelles sessions.",
+    "headlessLabel": "Mode headless",
+    "headlessDescription": "Exécute le navigateur en arrière-plan et diffuse les captures d'écran dans l'onglet Navigateur.",
+    "executablePathLabel": "Chemin de l'exécutable du navigateur (facultatif)",
+    "executablePathAria": "Chemin de l'exécutable du navigateur",
+    "autoDetectPlaceholder": "Détection auto d'Edge/Chrome",
+    "browse": "Parcourir",
+    "autoDetected": "Détecté automatiquement : {{path}}",
+    "allowedDomainsLabel": "Domaines autorisés (facultatif, séparés par des virgules)",
+    "allowedDomainsAria": "Domaines autorisés",
+    "allowedDomainsPlaceholder": "Laisser vide pour autoriser tous les sites http/https"
+  },
+  "about": {
+    "title": "À propos",
+    "subtitle": "Version de l'application, environnement et mises à jour logicielles.",
+    "application": "Application",
+    "version": "Version",
+    "environment": "Environnement",
+    "envDesktop": "Bureau (Tauri)",
+    "envWeb": "Web",
+    "serverUpdates": "Mises à jour du serveur",
+    "updates": "Mises à jour",
+    "updateAvailable": "{{target}} v{{version}} est disponible.",
+    "serverUpdatesHint": "Vérifiez les mises à jour du serveur headless helix-server et appliquez-les en un clic.",
+    "desktopUpdatesHint": "Helix recherche automatiquement les mises à jour au démarrage et demande confirmation avant l'installation.",
+    "updatesUnsupported": "Les mises à jour automatiques sont disponibles dans l'application de bureau ou lors d'une connexion à un serveur headless autonome.",
+    "updatingProgress": "Mise à jour… {{progress}}%",
+    "updating": "Mise à jour…",
+    "updateAndRestart": "Mettre à jour et redémarrer",
+    "checking": "Vérification…",
+    "checkForUpdates": "Rechercher des mises à jour",
+    "upToDate": "Vous êtes à jour",
+    "updateCheckFailed": "Échec de la vérification des mises à jour",
+    "updateCheckFailedWithDetail": "Échec de la vérification des mises à jour : {{detail}}"
+  },
+  "agents": {
+    "title": "Agents ACP",
+    "subtitle": "Configurez des connexions d'agents ACP locales ou distantes.",
+    "modalSubtitle": "Configurez des connexions d'agents ACP locales ou distantes",
+    "checkForUpdates": "Rechercher des mises à jour",
+    "scanInstalled": "Détecter les agents",
+    "addAgent": "Ajouter un agent",
+    "closeAria": "Fermer Agents ACP",
+    "providerUpdates": "Mises à jour des fournisseurs ACP",
+    "checking": "Vérification…",
+    "updatesAvailable_one": "{{count}} mise à jour disponible",
+    "updatesAvailable_other": "{{count}} mises à jour disponibles",
+    "allProvidersUpToDate": "Tous les fournisseurs sont à jour"
+  },
+  "automations": {
+    "title": "Automatisations et Webhooks",
+    "refresh": "Actualiser",
+    "addAutomation": "Ajouter une automatisation",
+    "filterAll": "Toutes ({{count}})",
+    "filterScheduled": "Planifiées ({{count}})",
+    "filterWebhooks": "Webhooks et événements ({{count}})",
+    "loading": "Chargement des automatisations…",
+    "emptyTitle": "Aucune automatisation configurée",
+    "emptyDescription": "Créez une planification cron ou une automatisation par webhook signé pour lancer des audits nocturnes, trier des issues, relire des PRs ou ajouter des tâches au Centre de contrôle.",
+    "createFirst": "Créer une première automatisation",
+    "newWebhookTrigger": "Nouveau déclencheur Webhook",
+    "noMatches": "Aucune automatisation ne correspond au filtre sélectionné."
+  },
+  "worktrees": {
+    "title": "Worktrees et points de contrôle",
+    "autoCheckpointsLabel": "Points de contrôle automatiques de worktree par tour",
+    "autoCheckpointsDescription": "Capture un instantané Git léger avant chaque prompt dans une session worktree pour prévisualiser et annuler les modifications à tout moment.",
+    "defaultWorktreeLabel": "Utiliser un Git worktree par défaut pour les nouveaux chats",
+    "defaultWorktreeDescription": "Démarre les nouveaux chats de projet dans un Git worktree isolé par défaut. Peut être surchargé par projet dans les paramètres du projet."
+  },
+  "sourceControl": {
+    "title": "Contrôle de version et Issues",
+    "addHost": "Ajouter un hôte",
+    "loading": "Chargement des paramètres de contrôle de version…",
+    "testConnection": "Tester la connexion",
+    "authModeLabel": "Mode d'authentification",
+    "patLabel": "Personal Access Token (facultatif en mode Auto)"
+  },
+  "storage": {
+    "title": "Stockage et base de données",
+    "subtitle": "Surveillez l'utilisation de la base SQLite locale et des pièces jointes, configurez la rétention automatique et libérez de l'espace disque.",
+    "refresh": "Actualiser",
+    "dismissErrorAria": "Fermer l'erreur",
+    "dismissSummaryAria": "Fermer le résumé",
+    "calculatingPreview": "Calcul de l'aperçu du nettoyage…",
+    "retryPreview": "Relancer l'aperçu",
+    "estimatedSpaceFreed": "Espace libéré estimé",
+    "affectedSessions": "Sessions concernées",
+    "affectedMessages": "Messages concernés",
+    "attachmentFiles": "Fichiers joints"
+  },
+  "secrets": {
+    "title": "Coffre-fort de secrets chiffré",
+    "agentAccessTitle": "Accès des agents aux secrets",
+    "agentAccessAria": "Activer l'accès des agents aux secrets",
+    "storedSecrets": "Secrets enregistrés ({{count}})",
+    "addSecret": "Ajouter un secret",
+    "emptyDescription": "Aucun secret enregistré pour le moment. Stockez vos clés API et jetons une seule fois, puis référencez-les dans toute configuration ACP ou MCP au lieu de coller des identifiants en clair.",
+    "addFirstSecret": "Ajouter votre premier secret",
+    "usedBy": "Utilisé par :",
+    "copied": "Copié",
+    "copyRef": "Copier réf.",
+    "revoke": "Révoquer"
+  },
+  "connectors": {
+    "title": "Connecteurs de messagerie",
+    "subtitle": "Connectez des bots Telegram pour piloter des sessions Helix, approuver des autorisations d'outils, planifier des tâches et recevoir des notifications proactives où que vous soyez.",
+    "addConnector": "Ajouter un connecteur",
+    "dismissErrorAria": "Fermer l'erreur du connecteur",
+    "loading": "Chargement des connecteurs de messagerie…",
+    "emptyDescription": "Aucun connecteur de messagerie configuré pour le moment. Ajoutez un bot Telegram pour coordonner vos projets avec Captain, envoyer des notes vocales et approuver des appels d'outils depuis votre téléphone.",
+    "addFirstConnector": "Ajouter votre premier connecteur"
+  },
+  "workerNodes": {
+    "title": "Nœuds Worker",
+    "checkFleetUpdates": "Vérifier les mises à jour de la flotte",
+    "checking": "Vérification…",
+    "updateFleet": "Mettre à jour la flotte",
+    "addNode": "Ajouter un nœud"
+  },
+  "voice": {
+    "title": "Dictée vocale",
+    "subtitle": "Transcrit la voix localement sur votre machine dans l'éditeur de chat. Le modèle se télécharge automatiquement au premier clic sur le bouton micro, ou vous pouvez le gérer ici.",
+    "microphonePermissions": "Microphone et autorisations",
+    "allowed": "Autorisé",
+    "blocked": "Bloqué",
+    "notGrantedYet": "Pas encore accordé",
+    "microphoneDescription": "Choisissez le microphone utilisé par Helix, ou réactivez l'accès si vous aviez refusé la demande. Vous pouvez aussi faire un clic droit sur le bouton micro du chat pour changer rapidement de périphérique.",
+    "inputDevice": "Périphérique d'entrée",
+    "microphoneDeviceAria": "Périphérique de microphone",
+    "systemDefault": "Par défaut du système"
+  },
+  "macros": {
+    "title": "Macros de chat globales",
+    "savedMacros": "Macros enregistrées ({{count}})",
+    "addMacro": "Ajouter une macro",
+    "loading": "Chargement des macros...",
+    "addFirstMacro": "Ajouter votre première macro"
+  }
+}

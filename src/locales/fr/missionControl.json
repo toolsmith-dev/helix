@@ -1,0 +1,150 @@
+{
+  "header": {
+    "title": "Centre de contrôle",
+    "viewGroupAria": "Vue du Centre de contrôle",
+    "board": "Tableau",
+    "list": "Liste",
+    "projects": "Projets",
+    "taskPrefix": "File de",
+    "queueSuffix": "tâches",
+    "queuesPaused": "Files en pause",
+    "toggleProjectFilters": "Afficher/masquer les filtres de projets",
+    "toggleTaskFilters": "Afficher/masquer les filtres de la file de tâches",
+    "refresh": "Actualiser",
+    "refreshAria": "Actualiser le Centre de contrôle",
+    "newProject": "Nouveau projet",
+    "dismissError": "Fermer l'erreur"
+  },
+  "needsYou": {
+    "title": "Vous attend ({{count}})",
+    "ariaLabel": "Vous attend",
+    "subtitle": "Autorisations, questions, revues et alertes",
+    "openInbox": "Ouvrir la boîte de réception"
+  },
+  "emptyState": {
+    "welcomeTitle": "Bienvenue dans le Centre de contrôle Helix",
+    "welcomeDescription": "Créez un projet pour superviser les agents actifs, les files de tâches et les revues au même endroit, ou lancez directement un chat.",
+    "quickChatTitle": "Nouveau chat rapide",
+    "quickChatDesc": "Discutez en tête-à-tête avec {{agent}} dans un panneau unique dédié.",
+    "defaultAgentFallback": "votre agent par défaut",
+    "orchestrateTeamTitle": "Orchestrer une équipe",
+    "orchestrateTeamDesc": "Découpez le travail en tâches et exécutez une équipe multi-agents en parallèle.",
+    "workspaceProjectsTitle": "Espace de travail et projets",
+    "workspaceProjectsDesc": "Accédez à un projet, changez de chat ou exécutez des commandes depuis n'importe où.",
+    "agentStatus_one": "{{agent}} prêt · {{count}} agent configuré · {{backend}}",
+    "agentStatus_other": "{{agent}} prêt · {{count}} agents configurés · {{backend}}",
+    "agentFallback": "Agent",
+    "manageServers": "Gérer les serveurs",
+    "pullRequests": "Pull Requests"
+  },
+  "projects": {
+    "filterPlaceholder": "Filtrer les projets...",
+    "filterAria": "Filtrer les projets",
+    "filterByGroupAria": "Filtrer par groupe",
+    "groupOptionName": "Groupe",
+    "cardsView": "Cartes",
+    "cardsViewAria": "Vue cartes",
+    "tableView": "Tableau",
+    "tableViewAria": "Vue tableau",
+    "noMatches": "Aucun projet ne correspond au filtre actuel.",
+    "sections": {
+      "needsAttention": "Attention requise",
+      "busy": "Actifs",
+      "idle": "Inactifs",
+      "pausedArchived": "En pause / Archivés"
+    }
+  },
+  "taskQueue": {
+    "filters": {
+      "active": "Actives",
+      "needsReview": "Revue requise",
+      "running": "En cours",
+      "queued": "En file",
+      "all": "Toutes"
+    },
+    "filterByProjectAria": "Filtrer les tâches par projet",
+    "filterByProjectMobileAria": "Filtrer les tâches par projet (mobile)",
+    "projectOptionName": "Projet",
+    "resumeAllQueues": "Reprendre toutes les files",
+    "pauseAllQueues": "Mettre toutes les files en pause",
+    "resumeAllQueuesTitle": "Reprendre la prise en charge automatique de la file de tâches sur tous les projets actifs",
+    "pauseAllQueuesTitle": "Mettre en pause sans perte la prise en charge automatique sur tous les projets (les tâches en cours se terminent proprement)",
+    "emptyTitle": "Aucune tâche dans cette vue",
+    "emptyDescription": "Utilisez l'ajout rapide sur une carte de projet pour planifier des tâches en arrière-plan.",
+    "session": "Session",
+    "hideDiff": "Masquer le diff",
+    "reviewDiff": "Examiner le diff"
+  },
+  "kanban": {
+    "boardAria": "Tableau Kanban des flux de travail",
+    "mobileTabsAria": "Colonnes Kanban",
+    "columns": {
+      "queued": "En file",
+      "inProgress": "En cours",
+      "ready": "Prêt",
+      "done": "Terminé"
+    },
+    "empty": {
+      "queued": "Aucun flux de travail ni aucune tâche en file.",
+      "inProgress": "Aucune session active ni exécution Teamwork.",
+      "ready": "Rien en attente de revue ou d'approbation.",
+      "doneFiltered": "Aucun élément terminé ne correspond au filtre actuel.",
+      "doneDefault": "Les flux de travail terminés, fusionnés et masqués apparaissent ici."
+    },
+    "filters": {
+      "allProjects": "Tous les projets",
+      "filterByProjectAria": "Filtrer les flux terminés par projet",
+      "filterTimeframeAria": "Filtrer la période des éléments terminés",
+      "timeframe24h": "24 h",
+      "timeframe7d": "7 j",
+      "timeframeAll": "Tout"
+    },
+    "badges": {
+      "merged": "Fusionné",
+      "done": "Terminé",
+      "dismissed": "Masqué",
+      "dismissedFailed": "Masqué (Échoué)",
+      "running": "En cours",
+      "question": "Question",
+      "needsYou": "Vous attend",
+      "ready": "Prêt",
+      "failed": "Échoué",
+      "inProgress": "En cours",
+      "inReview": "En revue",
+      "queued": "En file",
+      "needsReview": "Revue requise",
+      "runningTask": "Tâche en cours",
+      "queuedTask": "Tâche en file"
+    },
+    "card": {
+      "workspace": "Espace de travail",
+      "updated": "Mis à jour",
+      "openPr": "Ouvrir PR",
+      "openPrTooltip": "Ouvrir la Pull Request dans le navigateur",
+      "openPrNumberTooltip": "Ouvrir la Pull Request #{{number}} dans le navigateur",
+      "openWorkstreamTitle": "Ouvrir la session du flux de travail",
+      "openTaskTitle": "Ouvrir la session de la tâche",
+      "openTaskQueueTitle": "Ouvrir la file de tâches",
+      "open": "Ouvrir",
+      "queue": "File",
+      "restore": "Restaurer",
+      "restoreAria": "Restaurer {{title}}",
+      "restoreTitle": "Restaurer dans les flux de travail actifs",
+      "dismiss": "Masquer",
+      "dismissAria": "Masquer {{title}}",
+      "dismissTitle": "Masquer des flux actifs (conserve tout l'historique du chat)"
+    }
+  },
+  "simpleDrawer": {
+    "backToInbox": "Retour à la boîte de réception",
+    "backToPrs": "Retour aux PRs",
+    "backToIssues": "Retour aux Issues",
+    "backToMissionControl": "Retour au Centre de contrôle",
+    "backToCaptain": "Retour à Captain",
+    "backToTarget": "Retour à {{target}}",
+    "projectFallback": "Projet",
+    "openInAdvanced": "Ouvrir en mode Avancé",
+    "openInAdvancedTitle": "Passer en Mode Avancé et ouvrir dans un onglet complet",
+    "closeDrawerAria": "Fermer le panneau"
+  }
+}

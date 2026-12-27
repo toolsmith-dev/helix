@@ -1,0 +1,129 @@
+{
+  "header": {
+    "title": "Posteingang",
+    "sectionsAriaLabel": "Posteingang-Bereiche",
+    "tabs": {
+      "actionNeeded": "Aktion erforderlich",
+      "notifications": "Benachrichtigungen"
+    },
+    "keyboardHints": {
+      "navigate": "Navigieren",
+      "jump": "Öffnen",
+      "quickApprove": "Schnell freigeben",
+      "reply": "Antworten"
+    },
+    "toggleFiltersAriaLabel": "Posteingang-Filter umschalten",
+    "refreshAriaLabel": "Posteingang aktualisieren",
+    "refresh": "Aktualisieren"
+  },
+  "filters": {
+    "allProjects": "Alle Projekte",
+    "searchPlaceholder": "Posteingang filtern...",
+    "searchAriaLabel": "Posteingang filtern",
+    "projectAriaLabel": "Posteingang nach Projekt filtern",
+    "projectOptionName": "Projekt",
+    "unreadOnly": "Nur ungelesene",
+    "markAllRead": "Alle als gelesen markieren",
+    "dismissAll": "Alle ausblenden",
+    "clearFilters": "Filter zurücksetzen"
+  },
+  "errors": {
+    "dismissAriaLabel": "Fehler ausblenden"
+  },
+  "actionNeeded": {
+    "loading": "Posteingang wird geladen…",
+    "filteredEmptyTitle": "Keine passenden Einträge",
+    "filteredEmptyDescription_one": "{{count}} Aktionseintrag durch aktuelle Filter ausgeblendet.",
+    "filteredEmptyDescription_other": "{{count}} Aktionseinträge durch aktuelle Filter ausgeblendet.",
+    "emptyTitle": "Alles erledigt",
+    "emptyDescription": "Derzeit warten keine Berechtigungen, Fragen, blockierten Teamwork-Aufgaben oder Reviews auf deine Aufmerksamkeit.",
+    "viewUnreadNotifications_one": "{{count}} ungelesene Benachrichtigung anzeigen",
+    "viewUnreadNotifications_other": "{{count}} ungelesene Benachrichtigungen anzeigen"
+  },
+  "snoozed": {
+    "sectionTitle": "Zurückgestellte Sitzungen ({{count}})",
+    "sectionHint": "Bis zur Fälligkeit stummgeschaltet (weckt bei blockierender Berechtigung)",
+    "until": "Bis {{time}}",
+    "tomorrow": "Morgen {{time}}",
+    "open": "Öffnen",
+    "unsnooze": "Aktivieren"
+  },
+  "notifications": {
+    "loading": "Benachrichtigungen werden geladen…",
+    "filteredEmptyTitle": "Keine passenden Benachrichtigungen",
+    "emptyTitle": "Keine Benachrichtigungen",
+    "emptyUnreadDescription": "Du hast keine ungelesenen Benachrichtigungen.",
+    "emptyFilteredDescription": "Versuche, die Suche oder den Projektfilter zurückzusetzen.",
+    "emptyDefaultDescription": "Agent-Updates, Automatisierungsläufe und Hinweise erscheinen hier.",
+    "unreadAriaLabel": "Ungelesen",
+    "badges": {
+      "milestone": "Meilenstein",
+      "actionNeeded": "Aktion erforderlich",
+      "info": "Info"
+    },
+    "jumpToCaptain": "Zu Captain wechseln",
+    "jump": "Öffnen",
+    "markAsReadAriaLabel": "{{title}} als gelesen markieren",
+    "markAsReadTitle": "Als gelesen markieren",
+    "dismissAriaLabel": "{{title}} ausblenden",
+    "dismissTitle": "Benachrichtigung ausblenden",
+    "replyToCaptainPlaceholder": "An Captain antworten...",
+    "replyToSessionPlaceholder": "Schnellantwort an Sitzung...",
+    "replyAriaLabel": "Auf Benachrichtigung {{title}} antworten",
+    "reply": "Antworten"
+  },
+  "card": {
+    "kinds": {
+      "permission": "Berechtigung",
+      "question": "Frage",
+      "error": "Fehler",
+      "review": "Review",
+      "milestone": "Meilenstein",
+      "agentAlert": "Agent-Hinweis"
+    },
+    "fallback": {
+      "toolPermissionRequested": "Tool-Berechtigung angefordert",
+      "branchNeedsReview": "{{branch}} · Review erforderlich",
+      "needsReview": "Review erforderlich"
+    },
+    "quickChat": "Schnellchat",
+    "workstreamWithTitle": "Workstream: {{title}}",
+    "workstream": "Workstream",
+    "actions": {
+      "jumpToCaptain": "Zu Captain wechseln",
+      "jump": "Öffnen",
+      "quickApprove": "Schnell freigeben",
+      "allowOnce": "Einmal erlauben",
+      "allowSession": "Für Sitzung erlauben",
+      "denyAriaLabel": "{{tool}} ablehnen",
+      "approveAndMerge": "Freigeben & mergen",
+      "retry": "Erneut versuchen",
+      "resume": "Fortsetzen",
+      "snoozeAriaLabel": "{{title}} zurückstellen",
+      "snoozeTitle": "Sitzung zurückstellen",
+      "snoozePresetsAriaLabel": "Zurückstellen-Optionen",
+      "snooze15m": "15 Minuten",
+      "snooze1h": "1 Stunde",
+      "snoozeTomorrow": "Morgen (9:00 Uhr)",
+      "customSnoozeAriaLabel": "Benutzerdefinierte Zeit zum Zurückstellen",
+      "customSnoozeFutureError": "Wähle einen Zeitpunkt in der Zukunft",
+      "setCustomSnooze": "Eigene Zeit festlegen",
+      "dismissAriaLabel": "{{title}} ausblenden",
+      "dismissTitle": "Ausblenden",
+      "archiveDismissTitle": "Archivieren / Ausblenden"
+    },
+    "questions": {
+      "multiWaiting": "{{count}} Fragen warten auf Antworten",
+      "answerInChat": "Im Chat antworten",
+      "answerPlaceholder": "Antwort eingeben...",
+      "answerAriaLabel": "Frage für {{target}} beantworten",
+      "answer": "Antworten"
+    },
+    "reply": {
+      "captainPlaceholder": "An Captain antworten...",
+      "agentPlaceholder": "Schnellantwort an Agent...",
+      "ariaLabel": "Auf {{title}} antworten",
+      "submit": "Antworten"
+    }
+  }
+}

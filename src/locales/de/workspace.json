@@ -1,0 +1,170 @@
+{
+  "screen": {
+    "status": {
+      "connected": "Verbunden",
+      "connecting": "Verbinde",
+      "error": "Fehler",
+      "disconnected": "Getrennt"
+    },
+    "controls": {
+      "takeControl": "Steuerung übernehmen",
+      "takeControlTitle": "Zur interaktiven Steuerung wechseln (Maus & Tastatur)",
+      "viewOnly": "Nur Ansicht",
+      "viewOnlyTitle": "Zurück in den Nur-Ansicht-Modus",
+      "fit": "Einpassen",
+      "nativeScale": "1:1",
+      "fitEnabledTitle": "An Fenster anpassen aktiv (klicken für 1:1 native Pixel)",
+      "nativeScaleTitle": "1:1 native Pixel (klicken zum Einpassen)",
+      "reconnect": "Neu verbinden",
+      "reconnectTitle": "Neu mit virtuellem Display verbinden",
+      "stop": "Stoppen",
+      "stopTitle": "Virtuelles Display stoppen",
+      "starting": "Wird gestartet...",
+      "startingDisplay": "Display wird gestartet...",
+      "startScreen": "Bildschirm starten",
+      "enterFullscreen": "Vollbild aktivieren",
+      "exitFullscreen": "Vollbild beenden",
+      "fullscreen": "Vollbild",
+      "retry": "Erneut versuchen",
+      "checkAgain": "Erneut prüfen"
+    },
+    "banners": {
+      "interactiveControl": "Interaktive Steuerung aktiv — klicke oder tippe auf den Bildschirm, um das Display dieser Sitzung zu steuern.",
+      "switchToViewOnly": "Zu Nur Ansicht wechseln"
+    },
+    "states": {
+      "checkingStatus": "Status des virtuellen Displays wird geprüft...",
+      "unavailableTitle": "Virtuelles Display nicht verfügbar",
+      "unavailableDescription": "Isolierte virtuelle Displays erfordern einen Linux-Host oder Remote-Linux-Worker mit installiertem helix-space.",
+      "readyTitle": "Isoliertes virtuelles Display bereit",
+      "readyDescription": "Starte ein dediziertes X11-Display für diese Sitzung, um GUI-Apps und Browser zu beobachten oder zu steuern.",
+      "readyDescriptionOnWorker": "Starte ein dediziertes X11-Display für diese Sitzung, um GUI-Apps und Browser auf {{worker}} zu beobachten oder zu steuern.",
+      "canvasViewOnlyAria": "Virtuelles Display (nur Ansicht)",
+      "canvasInteractiveAria": "Virtuelles Display (interaktive Steuerung)",
+      "connectingTo": "Verbinde mit {{target}}...",
+      "virtualDisplay": "virtuellem Display",
+      "streamError": "Fehler im Bildschirm-Stream"
+    }
+  },
+  "browser": {
+    "controls": {
+      "backAria": "Browser zurück",
+      "backTitle": "Zurück",
+      "forwardAria": "Browser vorwärts",
+      "forwardTitle": "Vorwärts",
+      "reloadAria": "Browser neu laden",
+      "reloadTitle": "Neu laden",
+      "urlAria": "Browser-URL",
+      "urlPlaceholder": "Suchen oder URL eingeben (z. B. google.com)",
+      "go": "Öffnen",
+      "inspectElement": "Element zum Kommentieren prüfen",
+      "addScreenshot": "Screenshot zur Unterhaltung hinzufügen",
+      "openExternal": "Im externen Browser öffnen",
+      "closeBrowser": "Browser schließen",
+      "scrollUpAria": "Im Browser nach oben scrollen",
+      "scrollUpTitle": "Seite nach oben scrollen",
+      "scrollDownAria": "Im Browser nach unten scrollen",
+      "scrollDownTitle": "Seite nach unten scrollen",
+      "signInAria": "Manuelle Browser-Anmeldung",
+      "signInTitle": "Echtes Chrome/Edge-Fenster im Helix-Profil zum Anmelden öffnen (speichert Cookies)",
+      "signIn": "Anmelden"
+    },
+    "messages": {
+      "pickElementHint": "Klicke auf ein beliebiges Element auf der Seite, um einen Kommentar hinzuzufügen (Esc zum Abbrechen).",
+      "nativeEmptyHint": "Gib oben eine URL ein, um einen isolierten Edge-WebView2-Browser für diesen Chat zu öffnen (unterstützt natives Windows-SSO / Device PRT).",
+      "viewportAlt": "Browser-Viewport",
+      "thinking": "Denkt nach…",
+      "interactHint": "Klicken zum Interagieren, Scrollen zum Bewegen, Tippen in fokussierte Felder. Cookies & Logins bleiben über Neustarts hinweg erhalten.",
+      "emptyState": "Noch keine Seite geladen. Gib oben eine URL ein oder bitte einen Agent, eine Webseite zu öffnen.",
+      "actionLog": "Aktionsprotokoll ({{count}})"
+    }
+  },
+  "files": {
+    "explorerAria": "Workspace-Dateiexplorer",
+    "tabs": {
+      "files": "Dateien",
+      "closeFileAria": "{{name}} schließen"
+    },
+    "toolbar": {
+      "filesystemSourceAria": "Dateisystem-Quelle",
+      "remote": "Remote",
+      "local": "Lokal",
+      "parentDirectoryAria": "Übergeordnetes Verzeichnis",
+      "upTo": "Hoch zu {{path}}",
+      "atRoot": "Im Stammverzeichnis",
+      "remoteHomeAria": "Remote-Home-Verzeichnis",
+      "goTo": "Gehe zu {{path}}",
+      "defaultDirectory": "Standardverzeichnis",
+      "remotePathAria": "Remote-Verzeichnispfad",
+      "refreshRemoteAria": "Remote-Dateien aktualisieren",
+      "filterRemoteAria": "Remote-Verzeichnis filtern",
+      "filterRemotePlaceholder": "Aktuellen Ordner filtern...",
+      "filterWorkspaceAria": "Workspace-Dateien filtern",
+      "filterWorkspacePlaceholder": "Dateien nach Pfad filtern...",
+      "refreshWorkspaceAria": "Workspace-Dateien aktualisieren",
+      "modifiedByTeam": "{{count}} vom Team geändert",
+      "remoteWorkerTitle": "Remote-Worker: {{name}}",
+      "remoteWorkerTitleWithDir": "Remote-Worker: {{name}} · {{dir}}"
+    },
+    "tree": {
+      "copyPathAria": "Pfad {{path}} kopieren",
+      "copyRelativePathTitle": "Relativen Pfad kopieren",
+      "symlink": "Symlink",
+      "ignoredBySearch": "von Suche ignoriert",
+      "symlinkedFolderAria": "Verlinkter Ordner (Symlink)",
+      "symlinkedFileAria": "Verlinkte Datei (Symlink)",
+      "emptyFolder": "Leerer Ordner"
+    },
+    "empty": {
+      "noMatchingRemote": "Keine passenden Einträge in diesem Ordner.",
+      "emptyRemoteDir": "Dieses Remote-Verzeichnis ist leer.",
+      "searchingWorkspace": "Arbeitsbereich wird durchsucht...",
+      "noMatchingFiles": "Keine passenden Workspace-Dateien.",
+      "noFilesInWorkspace": "Keine Dateien in diesem Arbeitsbereich gefunden."
+    },
+    "viewer": {
+      "backToFilesAria": "Zurück zu Dateien",
+      "updated": "Aktualisiert",
+      "synced": "Synchronisiert",
+      "formatted": "Formatiert",
+      "table": "Tabelle",
+      "preview": "Vorschau",
+      "raw": "Roh",
+      "code": "Code",
+      "reloadFileAria": "Datei von Festplatte neu laden",
+      "findInFileAria": "In Datei suchen",
+      "findInFileTitle": "In Datei suchen (Strg+F)",
+      "findInFilePlaceholder": "In Datei suchen...",
+      "copyFileContentAria": "Dateiinhalt kopieren",
+      "fileActionsAria": "Dateiaktionen",
+      "fileActionsMenuAria": "Dateiaktionen-Menü",
+      "searchMatches": "{{current}} von {{total}}",
+      "noResults": "Keine Ergebnisse",
+      "previousMatchAria": "Vorheriger Treffer",
+      "nextMatchAria": "Nächster Treffer",
+      "closeSearchAria": "Dateisuche schließen",
+      "readingFile": "Datei wird gelesen…",
+      "binaryPreviewUnavailable": "Binärdatei ({{size}} Bytes) — Vorschau nicht verfügbar.",
+      "fileTruncated": "Datei auf 512 KB gekürzt (gesamt {{size}} Bytes).",
+      "htmlScriptsDisabled": "Skripte sind in der Inline-HTML-Vorschau aus Sicherheitsgründen deaktiviert.",
+      "openInExternalBrowser": "Im externen Browser öffnen",
+      "fileSelectionActionsAria": "Aktionen für Dateiauswahl",
+      "quote": "Zitieren"
+    },
+    "contextMenu": {
+      "tabActionsAria": "Dateitab-Aktionen",
+      "workspaceFileActionsAria": "Workspace-Dateiaktionen",
+      "open": "Öffnen",
+      "copyContent": "Inhalt kopieren",
+      "copyImage": "Bild kopieren",
+      "downloadFile": "Datei herunterladen",
+      "copyPath": "Pfad kopieren",
+      "search": "Suchen",
+      "showInFileExplorer": "Im Datei-Explorer anzeigen",
+      "close": "Schließen",
+      "closeOtherTabs": "Andere Tabs schließen",
+      "closeTabsToRight": "Tabs rechts schließen",
+      "closeAllTabs": "Alle Tabs schließen"
+    }
+  }
+}

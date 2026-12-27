@@ -1,0 +1,170 @@
+{
+  "screen": {
+    "status": {
+      "connected": "Connecté",
+      "connecting": "Connexion",
+      "error": "Erreur",
+      "disconnected": "Déconnecté"
+    },
+    "controls": {
+      "takeControl": "Prendre le contrôle",
+      "takeControlTitle": "Passer en contrôle interactif (souris et clavier)",
+      "viewOnly": "Lecture seule",
+      "viewOnlyTitle": "Revenir au mode lecture seule",
+      "fit": "Ajuster",
+      "nativeScale": "1:1",
+      "fitEnabledTitle": "Ajustement à la fenêtre activé (cliquer pour pixels natifs 1:1)",
+      "nativeScaleTitle": "Pixels natifs 1:1 (cliquer pour ajuster à la fenêtre)",
+      "reconnect": "Reconnecter",
+      "reconnectTitle": "Reconnecter à l'écran virtuel",
+      "stop": "Arrêter",
+      "stopTitle": "Arrêter l'écran virtuel",
+      "starting": "Démarrage...",
+      "startingDisplay": "Démarrage de l'affichage...",
+      "startScreen": "Démarrer l'écran",
+      "enterFullscreen": "Passer en plein écran",
+      "exitFullscreen": "Quitter le plein écran",
+      "fullscreen": "Plein écran",
+      "retry": "Réessayer",
+      "checkAgain": "Vérifier à nouveau"
+    },
+    "banners": {
+      "interactiveControl": "Contrôle interactif actif — cliquez ou tapez sur l'écran pour contrôler l'affichage de cette session.",
+      "switchToViewOnly": "Passer en lecture seule"
+    },
+    "states": {
+      "checkingStatus": "Vérification de l'état de l'écran virtuel...",
+      "unavailableTitle": "Écran virtuel indisponible",
+      "unavailableDescription": "Les écrans virtuels isolés nécessitent un hôte Linux ou un worker Linux distant avec helix-space installé.",
+      "readyTitle": "Écran virtuel isolé prêt",
+      "readyDescription": "Démarrez un affichage X11 dédié pour cette session afin d'observer ou de contrôler des applications graphiques et navigateurs.",
+      "readyDescriptionOnWorker": "Démarrez un affichage X11 dédié pour cette session afin d'observer ou de contrôler des applications graphiques et navigateurs sur {{worker}}.",
+      "canvasViewOnlyAria": "Écran virtuel (lecture seule)",
+      "canvasInteractiveAria": "Écran virtuel (contrôle interactif)",
+      "connectingTo": "Connexion à {{target}}...",
+      "virtualDisplay": "l'écran virtuel",
+      "streamError": "Erreur du flux d'écran"
+    }
+  },
+  "browser": {
+    "controls": {
+      "backAria": "Page précédente",
+      "backTitle": "Précédent",
+      "forwardAria": "Page suivante",
+      "forwardTitle": "Suivant",
+      "reloadAria": "Actualiser le navigateur",
+      "reloadTitle": "Actualiser",
+      "urlAria": "URL du navigateur",
+      "urlPlaceholder": "Rechercher ou saisir une URL (ex. google.com)",
+      "go": "Aller",
+      "inspectElement": "Inspecter un élément pour commenter",
+      "addScreenshot": "Ajouter une capture d'écran à la conversation",
+      "openExternal": "Ouvrir dans le navigateur externe",
+      "closeBrowser": "Fermer le navigateur",
+      "scrollUpAria": "Faire défiler vers le haut",
+      "scrollUpTitle": "Faire défiler la page vers le haut",
+      "scrollDownAria": "Faire défiler vers le bas",
+      "scrollDownTitle": "Faire défiler la page vers le bas",
+      "signInAria": "Connexion manuelle au navigateur",
+      "signInTitle": "Ouvrir une vraie fenêtre Chrome/Edge avec le profil Helix pour vous connecter (enregistre les cookies)",
+      "signIn": "Se connecter"
+    },
+    "messages": {
+      "pickElementHint": "Cliquez sur n'importe quel élément de la page pour ajouter un commentaire (Échap pour annuler).",
+      "nativeEmptyHint": "Saisissez une URL ci-dessus pour ouvrir un navigateur Edge WebView2 isolé pour ce chat (prend en charge le SSO Windows natif / Device PRT).",
+      "viewportAlt": "Zone d'affichage du navigateur",
+      "thinking": "Réflexion…",
+      "interactHint": "Cliquez pour interagir, faites défiler pour naviguer, tapez dans les champs actifs. Les cookies et connexions persistent après redémarrage.",
+      "emptyState": "Aucune page chargée pour le moment. Saisissez une URL ci-dessus ou demandez à un agent d'ouvrir une page web.",
+      "actionLog": "Journal d'actions ({{count}})"
+    }
+  },
+  "files": {
+    "explorerAria": "Explorateur de fichiers de l'espace de travail",
+    "tabs": {
+      "files": "Fichiers",
+      "closeFileAria": "Fermer {{name}}"
+    },
+    "toolbar": {
+      "filesystemSourceAria": "Source du système de fichiers",
+      "remote": "Distant",
+      "local": "Local",
+      "parentDirectoryAria": "Répertoire parent",
+      "upTo": "Remonter vers {{path}}",
+      "atRoot": "À la racine",
+      "remoteHomeAria": "Répertoire personnel distant",
+      "goTo": "Aller à {{path}}",
+      "defaultDirectory": "Répertoire par défaut",
+      "remotePathAria": "Chemin du répertoire distant",
+      "refreshRemoteAria": "Actualiser les fichiers distants",
+      "filterRemoteAria": "Filtrer le répertoire distant",
+      "filterRemotePlaceholder": "Filtrer le dossier actuel...",
+      "filterWorkspaceAria": "Filtrer les fichiers de l'espace de travail",
+      "filterWorkspacePlaceholder": "Filtrer les fichiers par chemin...",
+      "refreshWorkspaceAria": "Actualiser les fichiers de l'espace de travail",
+      "modifiedByTeam": "{{count}} modifiés par l'équipe",
+      "remoteWorkerTitle": "Worker distant : {{name}}",
+      "remoteWorkerTitleWithDir": "Worker distant : {{name}} · {{dir}}"
+    },
+    "tree": {
+      "copyPathAria": "Copier le chemin {{path}}",
+      "copyRelativePathTitle": "Copier le chemin relatif",
+      "symlink": "lien symbolique",
+      "ignoredBySearch": "ignoré par la recherche",
+      "symlinkedFolderAria": "Dossier lien symbolique",
+      "symlinkedFileAria": "Fichier lien symbolique",
+      "emptyFolder": "Dossier vide"
+    },
+    "empty": {
+      "noMatchingRemote": "Aucune entrée correspondante dans ce dossier.",
+      "emptyRemoteDir": "Ce répertoire distant est vide.",
+      "searchingWorkspace": "Recherche dans l'espace de travail...",
+      "noMatchingFiles": "Aucun fichier correspondant dans l'espace de travail.",
+      "noFilesInWorkspace": "Aucun fichier trouvé dans cet espace de travail."
+    },
+    "viewer": {
+      "backToFilesAria": "Retour aux fichiers",
+      "updated": "Mis à jour",
+      "synced": "Synchronisé",
+      "formatted": "Formaté",
+      "table": "Tableau",
+      "preview": "Aperçu",
+      "raw": "Brut",
+      "code": "Code",
+      "reloadFileAria": "Recharger le fichier depuis le disque",
+      "findInFileAria": "Rechercher dans le fichier",
+      "findInFileTitle": "Rechercher dans le fichier (Ctrl+F)",
+      "findInFilePlaceholder": "Rechercher dans le fichier...",
+      "copyFileContentAria": "Copier le contenu du fichier",
+      "fileActionsAria": "Actions sur le fichier",
+      "fileActionsMenuAria": "Menu des actions sur le fichier",
+      "searchMatches": "{{current}} sur {{total}}",
+      "noResults": "Aucun résultat",
+      "previousMatchAria": "Occurrence précédente",
+      "nextMatchAria": "Occurrence suivante",
+      "closeSearchAria": "Fermer la recherche dans le fichier",
+      "readingFile": "Lecture du fichier…",
+      "binaryPreviewUnavailable": "Fichier binaire ({{size}} octets) — aperçu indisponible.",
+      "fileTruncated": "Fichier tronqué à 512 Ko (total {{size}} octets).",
+      "htmlScriptsDisabled": "Les scripts sont désactivés dans l'aperçu HTML intégré par sécurité.",
+      "openInExternalBrowser": "Ouvrir dans le navigateur externe",
+      "fileSelectionActionsAria": "Actions sur la sélection",
+      "quote": "Citer"
+    },
+    "contextMenu": {
+      "tabActionsAria": "Actions sur l'onglet de fichier",
+      "workspaceFileActionsAria": "Actions sur le fichier de l'espace de travail",
+      "open": "Ouvrir",
+      "copyContent": "Copier le contenu",
+      "copyImage": "Copier l'image",
+      "downloadFile": "Télécharger le fichier",
+      "copyPath": "Copier le chemin",
+      "search": "Rechercher",
+      "showInFileExplorer": "Afficher dans l'explorateur de fichiers",
+      "close": "Fermer",
+      "closeOtherTabs": "Fermer les autres onglets",
+      "closeTabsToRight": "Fermer les onglets à droite",
+      "closeAllTabs": "Fermer tous les onglets"
+    }
+  }
+}

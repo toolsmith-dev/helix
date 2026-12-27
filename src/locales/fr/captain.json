@@ -1,0 +1,117 @@
+{
+  "header": {
+    "projectScopedCaptain": "Captain du projet",
+    "workspaceWideCaptain": "Captain de l'espace de travail",
+    "doubleClickToRename": "{{label}} — Double-cliquez pour renommer",
+    "workstreams": "Flux de travail",
+    "toggleWorkstreams": "Afficher/masquer les flux de travail actifs",
+    "plan": "Plan",
+    "plans": "Plans",
+    "togglePlanDrawer": "Afficher/masquer le panneau des plans",
+    "internalLog": "Journal interne",
+    "toggleInternalLog": "Afficher/masquer le journal interne de Captain",
+    "queuedCount": "{{count}} en file",
+    "queuedTooltip": "En file · en attente de ressources"
+  },
+  "emptyState": {
+    "workspaceCoordinator": "Votre coordinateur d'espace de travail. Demandez-moi de planifier, répartir le travail entre projets et lancer des agents en parallèle.",
+    "projectCoordinatorBefore": "Votre coordinateur pour",
+    "projectCoordinatorDefaultProject": "ce projet",
+    "projectCoordinatorAfter": ". Je peux planifier des modifications, exécuter des branches en parallèle et suivre les sous-tâches pour vous.",
+    "footerHint": "Je lancerai des flux de travail isolés (chacun sur sa propre branche) et vous rendrai compte ici.",
+    "prompts": {
+      "parallelBugfixes": "Exécuter des correctifs en parallèle",
+      "needsAttention": "Vérifier ce qui nécessite mon attention",
+      "planFeature": "Planifier une fonctionnalité et la découper en tâches",
+      "reviewPrs": "Examiner les PRs ouverts et la CI"
+    }
+  },
+  "statusBar": {
+    "thinking": "Captain travaille…",
+    "delegating": "Délégation aux flux de travail…",
+    "waitingOnChildren_one": "Suivi de {{count}} flux de travail actif…",
+    "waitingOnChildren_other": "Suivi de {{count}} flux de travail actifs…",
+    "awaitingUser": "En attente de votre réponse",
+    "ready": "Captain est prêt",
+    "loopGuardPaused": "Mises à jour autonomes en arrière-plan mises en pause après {{count}} réveils sans intervention utilisateur. Envoyez un message pour reprendre le suivi de Captain.",
+    "toggleActiveWorkstreams": "Afficher/masquer les flux de travail actifs",
+    "workstreamCount_one": "{{count}} flux de travail",
+    "workstreamCount_other": "{{count}} flux de travail",
+    "log": "Journal"
+  },
+  "workstreams": {
+    "title": "Flux de travail actifs",
+    "refresh": "Actualiser les flux de travail",
+    "close": "Fermer le panneau des flux de travail",
+    "clearCompleted": "Effacer les terminés",
+    "completed": "Terminés ({{count}})",
+    "projectCaptain": "Captain du projet",
+    "emptyNoActiveWithArchived": "Aucun flux de travail actif. Les flux terminés sont archivés ci-dessous.",
+    "emptyNoneYet": "Aucun flux de travail actif pour le moment. Demandez à Captain de traiter une tâche et il la déléguera ici.",
+    "status": {
+      "queuedWaiting": "En file · en attente de ressources",
+      "running": "En cours",
+      "needsApproval": "Approbation requise",
+      "needsYou": "Vous attend",
+      "ready": "Prêt",
+      "merged": "Fusionné",
+      "failed": "Échoué",
+      "idle": "Inactif"
+    },
+    "summaryCounts": {
+      "needsYou": "{{count}} vous attendent",
+      "running": "{{count}} en cours",
+      "ready": "{{count}} prêts",
+      "failed": "{{count}} échoués",
+      "merged": "{{count}} fusionnés",
+      "idle": "{{count}} inactifs",
+      "queued": "{{count}} en file"
+    },
+    "teamwork": {
+      "progress": "Teamwork {{progress}}",
+      "planning": "Teamwork en planification",
+      "running": "Teamwork en cours",
+      "synthesizing": "Teamwork en synthèse",
+      "awaitingApproval": "Teamwork en attente d'approbation",
+      "failed": "Teamwork échoué",
+      "blocked": "Teamwork bloqué",
+      "paused": "Teamwork en pause",
+      "completed": "Teamwork terminé",
+      "cancelled": "Teamwork annulé",
+      "other": "Teamwork {{status}}",
+      "tooltipWithCounts": "Teamwork ({{status}}) — {{completed}}/{{total}} tâches terminées",
+      "tooltip": "Teamwork ({{status}})"
+    },
+    "nested": {
+      "activeOfTotal": "{{active}} actifs / {{total}} flux de travail",
+      "active_one": "{{count}} flux de travail actif",
+      "active_other": "{{count}} flux de travail actifs",
+      "zeroActive_one": "0 actif · {{count}} flux de travail",
+      "zeroActive_other": "0 actif · {{count}} flux de travail",
+      "none": "0 flux de travail actif",
+      "tooltip": "{{active}} actifs sur {{total}} flux de travail imbriqués"
+    },
+    "actions": {
+      "forceStart": "Forcer le démarrage",
+      "forceStartAria": "Forcer le démarrage du flux de travail {{title}}",
+      "forceStartTitle": "Démarrer immédiatement en contournant la file locale de ressources",
+      "cancel": "Annuler",
+      "cancelQueuedAria": "Annuler le flux de travail en file {{title}}",
+      "cancelQueuedTitle": "Annuler le flux de travail en file",
+      "stop": "Arrêter",
+      "cancelAria": "Annuler le flux de travail {{title}}",
+      "stopTitle": "Arrêter le flux de travail",
+      "dismiss": "Masquer",
+      "dismissAria": "Masquer le flux de travail {{title}}",
+      "dismissTitle": "Masquer le flux de travail",
+      "restore": "Restaurer",
+      "restoreAria": "Restaurer le flux de travail {{title}}",
+      "restoreTitle": "Restaurer dans les flux de travail actifs",
+      "open": "Ouvrir",
+      "openProjectCaptainAria": "Ouvrir Captain du projet {{title}}",
+      "openWorkstreamAria": "Ouvrir le flux de travail {{title}}",
+      "openProjectCaptainTitle": "Ouvrir la session Captain du projet",
+      "openWorkstreamTitle": "Ouvrir la session du flux de travail"
+    }
+  }
+}

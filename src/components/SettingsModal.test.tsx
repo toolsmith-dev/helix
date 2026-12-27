@@ -2255,7 +2255,7 @@ describe("SettingsModal", () => {
       const languageTrigger = screen.getByLabelText("Interface language");
       await user.click(languageTrigger);
       await user.click(
-        screen.getByRole("option", { name: "简体中文 (Preview)" }),
+        screen.getByRole("option", { name: "简体中文" }),
       );
 
       await waitFor(() => {
@@ -2270,8 +2270,32 @@ describe("SettingsModal", () => {
       expect(document.documentElement.lang).toBe("zh-CN");
       expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe("zh-CN");
 
-      // Switch back to English
+      // Switch to Spanish
       await user.click(screen.getByLabelText("界面语言"));
+      await user.click(screen.getByRole("option", { name: "Español" }));
+      await waitFor(() => {
+        expect(screen.getByRole("heading", { name: "Configuración" })).toBeInTheDocument();
+      });
+      expect(document.documentElement.lang).toBe("es");
+
+      // Switch to German
+      await user.click(screen.getByLabelText("Idioma de la interfaz"));
+      await user.click(screen.getByRole("option", { name: "Deutsch" }));
+      await waitFor(() => {
+        expect(screen.getByRole("heading", { name: "Einstellungen" })).toBeInTheDocument();
+      });
+      expect(document.documentElement.lang).toBe("de");
+
+      // Switch to French
+      await user.click(screen.getByLabelText("Oberflächensprache"));
+      await user.click(screen.getByRole("option", { name: "Français" }));
+      await waitFor(() => {
+        expect(screen.getByRole("heading", { name: "Paramètres" })).toBeInTheDocument();
+      });
+      expect(document.documentElement.lang).toBe("fr");
+
+      // Switch back to English
+      await user.click(screen.getByLabelText("Langue de l'interface"));
       await user.click(screen.getByRole("option", { name: "English" }));
 
       await waitFor(() => {

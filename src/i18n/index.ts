@@ -26,11 +26,47 @@ import zhCNGit from "../locales/zh-CN/git.json";
 import zhCNWorkspace from "../locales/zh-CN/workspace.json";
 import zhCNModals from "../locales/zh-CN/modals.json";
 
+import esCommon from "../locales/es/common.json";
+import esNavigation from "../locales/es/navigation.json";
+import esSettings from "../locales/es/settings.json";
+import esChat from "../locales/es/chat.json";
+import esCaptain from "../locales/es/captain.json";
+import esTeamwork from "../locales/es/teamwork.json";
+import esMissionControl from "../locales/es/missionControl.json";
+import esInbox from "../locales/es/inbox.json";
+import esGit from "../locales/es/git.json";
+import esWorkspace from "../locales/es/workspace.json";
+import esModals from "../locales/es/modals.json";
+
+import deCommon from "../locales/de/common.json";
+import deNavigation from "../locales/de/navigation.json";
+import deSettings from "../locales/de/settings.json";
+import deChat from "../locales/de/chat.json";
+import deCaptain from "../locales/de/captain.json";
+import deTeamwork from "../locales/de/teamwork.json";
+import deMissionControl from "../locales/de/missionControl.json";
+import deInbox from "../locales/de/inbox.json";
+import deGit from "../locales/de/git.json";
+import deWorkspace from "../locales/de/workspace.json";
+import deModals from "../locales/de/modals.json";
+
+import frCommon from "../locales/fr/common.json";
+import frNavigation from "../locales/fr/navigation.json";
+import frSettings from "../locales/fr/settings.json";
+import frChat from "../locales/fr/chat.json";
+import frCaptain from "../locales/fr/captain.json";
+import frTeamwork from "../locales/fr/teamwork.json";
+import frMissionControl from "../locales/fr/missionControl.json";
+import frInbox from "../locales/fr/inbox.json";
+import frGit from "../locales/fr/git.json";
+import frWorkspace from "../locales/fr/workspace.json";
+import frModals from "../locales/fr/modals.json";
+
 import type { I18nNamespace } from "./types";
 
 export const LANGUAGE_STORAGE_KEY = "helix_language";
 
-export const SUPPORTED_LOCALES = ["en", "zh-CN"] as const;
+export const SUPPORTED_LOCALES = ["en", "zh-CN", "es", "de", "fr"] as const;
 export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];
 export type LanguagePreference = "auto" | SupportedLocale;
 
@@ -77,6 +113,45 @@ export const resources = {
     workspace: zhCNWorkspace,
     modals: zhCNModals,
   },
+  es: {
+    common: esCommon,
+    navigation: esNavigation,
+    settings: esSettings,
+    chat: esChat,
+    captain: esCaptain,
+    teamwork: esTeamwork,
+    missionControl: esMissionControl,
+    inbox: esInbox,
+    git: esGit,
+    workspace: esWorkspace,
+    modals: esModals,
+  },
+  de: {
+    common: deCommon,
+    navigation: deNavigation,
+    settings: deSettings,
+    chat: deChat,
+    captain: deCaptain,
+    teamwork: deTeamwork,
+    missionControl: deMissionControl,
+    inbox: deInbox,
+    git: deGit,
+    workspace: deWorkspace,
+    modals: deModals,
+  },
+  fr: {
+    common: frCommon,
+    navigation: frNavigation,
+    settings: frSettings,
+    chat: frChat,
+    captain: frCaptain,
+    teamwork: frTeamwork,
+    missionControl: frMissionControl,
+    inbox: frInbox,
+    git: frGit,
+    workspace: frWorkspace,
+    modals: frModals,
+  },
 } as const;
 
 export function isSupportedLocale(value: unknown): value is SupportedLocale {
@@ -107,6 +182,15 @@ export function resolveSystemLocale(navLang?: string | null): SupportedLocale {
   const candidate = (navLang ?? getBrowserLanguage() ?? "").trim().toLowerCase();
   if (candidate.startsWith("zh")) {
     return "zh-CN";
+  }
+  if (candidate.startsWith("es")) {
+    return "es";
+  }
+  if (candidate.startsWith("de")) {
+    return "de";
+  }
+  if (candidate.startsWith("fr")) {
+    return "fr";
   }
   return FALLBACK_LOCALE;
 }
@@ -197,6 +281,12 @@ export function getLocaleNativeName(locale: SupportedLocale): string {
   switch (locale) {
     case "zh-CN":
       return "简体中文";
+    case "es":
+      return "Español";
+    case "de":
+      return "Deutsch";
+    case "fr":
+      return "Français";
     case "en":
     default:
       return "English";

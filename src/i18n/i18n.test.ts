@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import i18n, {
   I18N_NAMESPACES,
   LANGUAGE_STORAGE_KEY,
+  SUPPORTED_LOCALES,
   getLanguagePreference,
+  getLocaleNativeName,
   loadLanguagePreference,
   resolveLocale,
   resolveSystemLocale,
@@ -49,7 +51,8 @@ describe("i18n foundation", () => {
     await setLanguagePreference("en");
   });
 
-  it("loads all namespaces for en and zh-CN with full key parity and matching placeholders", () => {
+  it("loads all 11 namespaces for all 5 locales with 100% key parity and matching placeholders", () => {
+    expect(SUPPORTED_LOCALES).toEqual(["en", "zh-CN", "es", "de", "fr"]);
     expect(I18N_NAMESPACES).toEqual([
       "common",
       "navigation",
@@ -64,59 +67,93 @@ describe("i18n foundation", () => {
       "modals",
     ]);
 
+    const nonEnglishLocales = SUPPORTED_LOCALES.filter((l) => l !== "en");
+
     for (const ns of I18N_NAMESPACES) {
       const enCatalog = resources.en[ns] as unknown as JsonObject;
-      const zhCatalog = resources["zh-CN"][ns] as unknown as JsonObject;
-
       const enEntries = flattenKeys(enCatalog);
-      const zhEntries = flattenKeys(zhCatalog);
-
       expect(enEntries.size).toBeGreaterThan(0);
-      expect(zhEntries.size).toBeGreaterThan(0);
 
-      for (const [key, enValue] of enEntries.entries()) {
-        expect(
-          zhEntries.has(key),
-          `zh-CN/${ns}.json is missing key "${key}" present in en/${ns}.json`,
-        ).toBe(true);
+      for (const locale of nonEnglishLocales) {
+        const localeCatalog = resources[locale][ns] as unknown as JsonObject;
+        const localeEntries = flattenKeys(localeCatalog);
 
-        const zhValue = zhEntries.get(key)!;
-        expect(
-          zhValue.trim().length,
-          `zh-CN/${ns}.json has empty translation for "${key}"`,
-        ).toBeGreaterThan(0);
-        expect(
-          extractPlaceholders(zhValue),
-          `Placeholder mismatch for ${ns}:${key} (en: "${enValue}", zh-CN: "${zhValue}")`,
-        ).toEqual(extractPlaceholders(enValue));
-      }
+        expect(localeEntries.size).toBe(enEntries.size);
 
-      for (const [key] of zhEntries.entries()) {
-        expect(
-          enEntries.has(key),
-          `zh-CN/${ns}.json contains unknown key "${key}" not present in en/${ns}.json`,
-        ).toBe(true);
+        for (const [key, enValue] of enEntries.entries()) {
+          expect(
+            localeEntries.has(key),
+            `${locale}/${ns}.json is missing key "${key}" present in en/${ns}.json`,
+          ).toBe(true);
+
+          const localeValue = localeEntries.get(key)!;
+          expect(
+            localeValue.trim().length,
+            `${locale}/${ns}.json has empty translation for "${key}"`,
+          ).toBeGreaterThan(0);
+          expect(
+            extractPlaceholders(localeValue),
+            `Placeholder mismatch for ${ns}:${key} (en: "${enValue}", ${locale}: "${localeValue}")`,
+          ).toEqual(extractPlaceholders(enValue));
+        }
+
+        for (const [key] of localeEntries.entries()) {
+          expect(
+            enEntries.has(key),
+            `${locale}/${ns}.json contains unknown key "${key}" not present in en/${ns}.json`,
+          ).toBe(true);
+        }
       }
     }
   });
 
-  it("resolves system locales cleanly (zh* -> zh-CN, others -> en)", () => {
+  it("resolves system locales cleanly (zh* -> zh-CN, es* -> es, de* -> de, fr* -> fr, others -> en)", () => {
     expect(resolveSystemLocale("zh")).toBe("zh-CN");
     expect(resolveSystemLocale("zh-CN")).toBe("zh-CN");
     expect(resolveSystemLocale("zh-Hans-CN")).toBe("zh-CN");
     expect(resolveSystemLocale("zh-TW")).toBe("zh-CN");
+
+    expect(resolveSystemLocale("es")).toBe("es");
+    expect(resolveSystemLocale("es-ES")).toBe("es");
+    expect(resolveSystemLocale("es-MX")).toBe("es");
+    expect(resolveSystemLocale("ES-419")).toBe("es");
+
+    expect(resolveSystemLocale("de")).toBe("de");
+    expect(resolveSystemLocale("de-DE")).toBe("de");
+    expect(resolveSystemLocale("de-AT")).toBe("de");
+    expect(resolveSystemLocale("de-CH")).toBe("de");
+
+    expect(resolveSystemLocale("fr")).toBe("fr");
+    expect(resolveSystemLocale("fr-FR")).toBe("fr");
+    expect(resolveSystemLocale("fr-CA")).toBe("fr");
+    expect(resolveSystemLocale("FR-BE")).toBe("fr");
+
     expect(resolveSystemLocale("en-US")).toBe("en");
-    expect(resolveSystemLocale("fr-FR")).toBe("en");
+    expect(resolveSystemLocale("ja-JP")).toBe("en");
+    expect(resolveSystemLocale("pt-BR")).toBe("en");
     expect(resolveSystemLocale("")).toBe("en");
     expect(resolveSystemLocale(null)).toBe("en");
 
     expect(resolveLocale("auto", "zh-CN")).toBe("zh-CN");
+    expect(resolveLocale("auto", "es-MX")).toBe("es");
+    expect(resolveLocale("auto", "de-DE")).toBe("de");
+    expect(resolveLocale("auto", "fr-FR")).toBe("fr");
     expect(resolveLocale("auto", "en-GB")).toBe("en");
+
     expect(resolveLocale("en", "zh-CN")).toBe("en");
     expect(resolveLocale("zh-CN", "en-US")).toBe("zh-CN");
+    expect(resolveLocale("es", "en-US")).toBe("es");
+    expect(resolveLocale("de", "en-US")).toBe("de");
+    expect(resolveLocale("fr", "en-US")).toBe("fr");
+
+    expect(getLocaleNativeName("en")).toBe("English");
+    expect(getLocaleNativeName("zh-CN")).toBe("简体中文");
+    expect(getLocaleNativeName("es")).toBe("Español");
+    expect(getLocaleNativeName("de")).toBe("Deutsch");
+    expect(getLocaleNativeName("fr")).toBe("Français");
   });
 
-  it("switches between en, zh-CN, and auto while persisting and updating document.documentElement.lang", async () => {
+  it("switches live across en, zh-CN, es, de, fr, and auto while persisting and updating document.documentElement.lang", async () => {
     const resolvedZh = await setLanguagePreference("zh-CN");
     expect(resolvedZh).toBe("zh-CN");
     expect(i18n.language).toBe("zh-CN");
@@ -139,12 +176,60 @@ describe("i18n foundation", () => {
     expect(i18n.t("modals:firstRun.title")).toBe("设置 Helix");
     expect(i18n.t("modals:projectCreate.title")).toBe("创建项目");
 
+    const resolvedEs = await setLanguagePreference("es");
+    expect(resolvedEs).toBe("es");
+    expect(i18n.language).toBe("es");
+    expect(document.documentElement.lang).toBe("es");
+    expect(getLanguagePreference()).toBe("es");
+    expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe("es");
+    expect(i18n.t("settings:title")).toBe("Configuración");
+    expect(i18n.t("captain:workstreams.title")).toBe("Flujos de trabajo activos");
+    expect(i18n.t("inbox:header.title")).toBe("Bandeja de entrada");
+    expect(i18n.t("modals:firstRun.title")).toBe("Configurar Helix");
+
+    const resolvedDe = await setLanguagePreference("de");
+    expect(resolvedDe).toBe("de");
+    expect(i18n.language).toBe("de");
+    expect(document.documentElement.lang).toBe("de");
+    expect(getLanguagePreference()).toBe("de");
+    expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe("de");
+    expect(i18n.t("settings:title")).toBe("Einstellungen");
+    expect(i18n.t("captain:workstreams.title")).toBe("Aktive Workstreams");
+    expect(i18n.t("inbox:header.title")).toBe("Posteingang");
+    expect(i18n.t("modals:firstRun.title")).toBe("Helix einrichten");
+
+    const resolvedFr = await setLanguagePreference("fr");
+    expect(resolvedFr).toBe("fr");
+    expect(i18n.language).toBe("fr");
+    expect(document.documentElement.lang).toBe("fr");
+    expect(getLanguagePreference()).toBe("fr");
+    expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe("fr");
+    expect(i18n.t("settings:title")).toBe("Paramètres");
+    expect(i18n.t("captain:workstreams.title")).toBe("Flux de travail actifs");
+    expect(i18n.t("inbox:header.title")).toBe("Boîte de réception");
+    expect(i18n.t("modals:firstRun.title")).toBe("Configurer Helix");
+
     const resolvedAutoZh = await setLanguagePreference("auto", "zh-CN");
     expect(resolvedAutoZh).toBe("zh-CN");
     expect(i18n.language).toBe("zh-CN");
     expect(document.documentElement.lang).toBe("zh-CN");
     expect(getLanguagePreference()).toBe("auto");
     expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe("auto");
+
+    const resolvedAutoEs = await setLanguagePreference("auto", "es-ES");
+    expect(resolvedAutoEs).toBe("es");
+    expect(i18n.language).toBe("es");
+    expect(document.documentElement.lang).toBe("es");
+
+    const resolvedAutoDe = await setLanguagePreference("auto", "de-DE");
+    expect(resolvedAutoDe).toBe("de");
+    expect(i18n.language).toBe("de");
+    expect(document.documentElement.lang).toBe("de");
+
+    const resolvedAutoFr = await setLanguagePreference("auto", "fr-FR");
+    expect(resolvedAutoFr).toBe("fr");
+    expect(i18n.language).toBe("fr");
+    expect(document.documentElement.lang).toBe("fr");
 
     const resolvedAutoEn = await setLanguagePreference("auto", "en-US");
     expect(resolvedAutoEn).toBe("en");
@@ -159,13 +244,15 @@ describe("i18n foundation", () => {
     expect(getLanguagePreference()).toBe("en");
   });
 
-  it("falls back cleanly to English when a key is missing in zh-CN", async () => {
+  it("falls back cleanly to English when a key is missing in non-English locales", async () => {
     i18n.addResource("en", "common", "__testFallbackOnly__", "English fallback text");
     try {
-      await setLanguagePreference("zh-CN");
-      expect(i18n.language).toBe("zh-CN");
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      expect(i18n.t("__testFallbackOnly__" as any)).toBe("English fallback text");
+      for (const locale of ["zh-CN", "es", "de", "fr"] as const) {
+        await setLanguagePreference(locale);
+        expect(i18n.language).toBe(locale);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        expect(i18n.t("__testFallbackOnly__" as any)).toBe("English fallback text");
+      }
     } finally {
       const bundle = i18n.getResourceBundle("en", "common") as Record<string, unknown>;
       delete bundle.__testFallbackOnly__;

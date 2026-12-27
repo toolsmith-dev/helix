@@ -2922,6 +2922,18 @@ export default function SettingsModal({
                             value: "zh-CN",
                             name: t("settings:appearance.language.options.zh-CN"),
                           },
+                          {
+                            value: "es",
+                            name: t("settings:appearance.language.options.es"),
+                          },
+                          {
+                            value: "de",
+                            name: t("settings:appearance.language.options.de"),
+                          },
+                          {
+                            value: "fr",
+                            name: t("settings:appearance.language.options.fr"),
+                          },
                         ]}
                         onChange={(val) => {
                           void setLanguagePreference(val as LanguagePreference);

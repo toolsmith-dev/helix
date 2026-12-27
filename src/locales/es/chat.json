@@ -1,0 +1,45 @@
+{
+  "composer": {
+    "placeholder": "Escribe un mensaje...",
+    "placeholderWorking": "Trabajando…",
+    "placeholderWorkingQueue": "Trabajando… escribe un mensaje para ponerlo en cola",
+    "placeholderWorkingBtw": "Trabajando… escribe /btw <pregunta> para una consulta paralela",
+    "placeholderWorkingHelixBtw": "Trabajando… escribe /helix:btw <pregunta> para una consulta paralela",
+    "placeholderReplyTo": "Responder a {{title}}...",
+    "placeholderTeamworkOrchestrator": "Escribe al orquestador (ej. reiniciar QA, ajustar tareas, consultar progreso)...",
+    "placeholderTeamworkNote": "Publicar una nota para el equipo activo...",
+    "placeholderCaptainTeamwork": "Describe un objetivo para que Captain lo ejecute con Teamwork de agentes...",
+    "placeholderTeamworkFollowUp": "Continúa con el equipo (o desactiva Teamwork para un chat rápido)...",
+    "placeholderTeamworkTask": "Describe una tarea compleja para coordinar con el equipo...",
+    "placeholderAfterTeamwork": "Haz una pregunta de seguimiento (o activa el modo Equipo para una nueva ejecución)...",
+    "clearMessage": "Limpiar mensaje",
+    "send": "Enviar",
+    "steer": "Dirigir",
+    "launchTeam": "Lanzar equipo",
+    "queueMessage": "Poner en cola",
+    "connectingToAgent": "Conectando con el agente…",
+    "stopGeneration": "Detener generación",
+    "stoppingGeneration": "Deteniendo generación",
+    "stopping": "Deteniendo…",
+    "attachFiles": "Adjuntar archivos",
+    "attachFilesNoVision": "Adjuntar archivos (este agente no admite visión nativa de imágenes)",
+    "expandComposer": "Expandir editor",
+    "collapseComposer": "Contraer editor",
+    "clearDraftToCollapse": "Limpia el borrador para contraer el editor",
+    "askBtw": "Preguntar BTW",
+    "askSideQuestion": "Hacer pregunta paralela",
+    "captainTeamworkTooltip": "Pide a Captain que orqueste este mensaje usando Teamwork de agentes (con un preset de equipo opcional).",
+    "voiceDictation": "Dictado por voz"
+  },
+  "emptyState": {
+    "startConversation": "Inicia una conversación",
+    "askAnything": "Pregunta cualquier cosa o describe una tarea para empezar."
+  },
+  "sidePanel": {
+    "back": "Volver",
+    "backToChat": "Volver al chat",
+    "backToChatAria": "Volver al chat",
+    "toggleSidePanel": "Alternar panel lateral",
+    "collapseSidePanel": "Contraer panel lateral"
+  }
+}
