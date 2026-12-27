@@ -108,6 +108,7 @@ mod theme_ai_tests;
 mod turn_file_changes_scoping_tests;
 mod ui_preferences_tests;
 mod usage_report_tests;
+mod voice_streaming_tests;
 mod voice_tests;
 mod webhook_automations_tests;
 mod worker_mcp_and_default_workspace_tests;

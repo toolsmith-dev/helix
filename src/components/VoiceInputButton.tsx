@@ -12,8 +12,13 @@ import {
   cancelVoiceDownload,
   downloadVoiceModel,
   getVoiceStatus,
+  onVoiceTranscriptPartial,
   resetMicrophonePermission,
   transcribeVoiceAudio,
+  voiceStreamCancel,
+  voiceStreamChunk,
+  voiceStreamFinish,
+  voiceStreamStart,
 } from "../api";
 import { backendListen, isTauriEnv } from "../backend";
 import { cn } from "../lib/utils";
@@ -23,6 +28,7 @@ import {
   listMicrophoneDevices,
   requestMicrophoneAccess,
   setPreferredMicrophoneId,
+  VOICE_TARGET_SAMPLE_RATE,
   VoiceRecorder,
   type MicrophoneDevice,
 } from "../utils/voiceRecorder";
@@ -38,6 +44,9 @@ export interface VoiceInputState {
   levels: number[];
   durationMs: number;
   downloadPercent: number;
+  committedText: string;
+  tentativeText: string;
+  streaming: boolean;
 }
 
 export interface VoiceInputHandle {
@@ -47,6 +56,7 @@ export interface VoiceInputHandle {
 }
 
 interface VoiceInputButtonProps {
+  sessionId?: string;
   disabled?: boolean;
   onTranscript: (text: string) => void;
   onNotice?: (notice: { kind: "info" | "error"; text: string }) => void;
@@ -58,13 +68,23 @@ const MAX_WAVEFORM_SAMPLES = 96;
 
 const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
   function VoiceInputButton(
-    { disabled = false, onTranscript, onNotice, onVoiceStateChange, className },
+    {
+      sessionId = "default",
+      disabled = false,
+      onTranscript,
+      onNotice,
+      onVoiceStateChange,
+      className,
+    },
     ref,
   ) {
     const [phase, setPhase] = useState<VoiceInputPhase>("idle");
     const [downloadPercent, setDownloadPercent] = useState(0);
     const [levels, setLevels] = useState<number[]>([]);
     const [durationMs, setDurationMs] = useState(0);
+    const [committedText, setCommittedText] = useState("");
+    const [tentativeText, setTentativeText] = useState("");
+    const [streaming, setStreaming] = useState(false);
     const [micMenu, setMicMenu] = useState<{
       x: number;
       y: number;
@@ -77,6 +97,11 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
     const phaseRef = useRef<VoiceInputPhase>("idle");
     const downloadCancelledRef = useRef(false);
     const lastLevelPushRef = useRef(0);
+    const streamIdRef = useRef<string | null>(null);
+    const lastRevisionRef = useRef(0);
+    const pendingChunksRef = useRef<Promise<void>>(Promise.resolve());
+    const committedTextRef = useRef("");
+    const tentativeTextRef = useRef("");
 
     const updatePhase = useCallback((next: VoiceInputPhase) => {
       phaseRef.current = next;
@@ -89,8 +114,20 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
         levels,
         durationMs,
         downloadPercent,
+        committedText,
+        tentativeText,
+        streaming,
       });
-    }, [phase, levels, durationMs, downloadPercent, onVoiceStateChange]);
+    }, [
+      phase,
+      levels,
+      durationMs,
+      downloadPercent,
+      committedText,
+      tentativeText,
+      streaming,
+      onVoiceStateChange,
+    ]);
 
     // Subscribe to backend download progress events.
     useEffect(() => {
@@ -119,11 +156,47 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
       };
     }, []);
 
-    // Clean up any active recording on unmount.
+    // Subscribe to backend live transcript partial events.
+    useEffect(() => {
+      let active = true;
+      let unlisten: (() => void) | null = null;
+      void onVoiceTranscriptPartial((payload) => {
+        if (!active) return;
+        const currentStreamId = streamIdRef.current;
+        if (!currentStreamId || payload.streamId !== currentStreamId) {
+          return;
+        }
+        if (payload.revision < lastRevisionRef.current) {
+          return;
+        }
+        lastRevisionRef.current = payload.revision;
+        committedTextRef.current = payload.committed;
+        tentativeTextRef.current = payload.tentative;
+        setCommittedText(payload.committed);
+        setTentativeText(payload.tentative);
+      }).then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      });
+      return () => {
+        active = false;
+        unlisten?.();
+      };
+    }, []);
+
+    // Clean up any active recording or stream on unmount.
     useEffect(() => {
       return () => {
         recorderRef.current?.cancel();
         recorderRef.current = null;
+        const activeStreamId = streamIdRef.current;
+        streamIdRef.current = null;
+        if (activeStreamId) {
+          void voiceStreamCancel(activeStreamId).catch(() => {});
+        }
       };
     }, []);
 
@@ -167,17 +240,36 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
       });
     };
 
+    const resetLiveTranscript = useCallback(() => {
+      committedTextRef.current = "";
+      tentativeTextRef.current = "";
+      lastRevisionRef.current = 0;
+      setCommittedText("");
+      setTentativeText("");
+      setStreaming(false);
+    }, []);
+
     const stopAndTranscribe = useCallback(async (): Promise<string | null> => {
       const recorder = recorderRef.current;
       if (!recorder || phaseRef.current !== "recording") {
         return null;
       }
       recorderRef.current = null;
+      const activeStreamId = streamIdRef.current;
       const recorded = recorder.stop();
       setLevels([]);
       setDurationMs(0);
 
-      if (recorded.pcm16.length < 1600) {
+      const hasPartialText =
+        committedTextRef.current.trim().length > 0 ||
+        tentativeTextRef.current.trim().length > 0;
+
+      if (recorded.pcm16.length < 1600 && !hasPartialText) {
+        streamIdRef.current = null;
+        if (activeStreamId) {
+          void voiceStreamCancel(activeStreamId).catch(() => {});
+        }
+        resetLiveTranscript();
         updatePhase("idle");
         onNotice?.({
           kind: "info",
@@ -188,11 +280,19 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
 
       updatePhase("transcribing");
       try {
-        const result = await transcribeVoiceAudio(
-          recorded.base64,
-          recorded.sampleRate,
-        );
+        let result;
+        if (activeStreamId) {
+          await pendingChunksRef.current;
+          streamIdRef.current = null;
+          result = await voiceStreamFinish(activeStreamId);
+        } else {
+          result = await transcribeVoiceAudio(
+            recorded.base64,
+            recorded.sampleRate,
+          );
+        }
         const text = result.text.trim();
+        resetLiveTranscript();
         updatePhase("idle");
         if (!text) {
           onNotice?.({
@@ -204,6 +304,8 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
         onTranscript(text);
         return text;
       } catch (err) {
+        streamIdRef.current = null;
+        resetLiveTranscript();
         updatePhase("idle");
         const msg = err instanceof Error ? err.message : String(err);
         onNotice?.({
@@ -212,7 +314,7 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
         });
         return null;
       }
-    }, [onNotice, onTranscript, updatePhase]);
+    }, [onNotice, onTranscript, resetLiveTranscript, updatePhase]);
 
     const startRecording = useCallback(async () => {
       const recorder = new VoiceRecorder();
@@ -220,6 +322,25 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
       setLevels([]);
       setDurationMs(0);
       lastLevelPushRef.current = 0;
+      resetLiveTranscript();
+      pendingChunksRef.current = Promise.resolve();
+
+      let activeStreamId: string | null = null;
+      try {
+        const started = await voiceStreamStart(
+          sessionId,
+          VOICE_TARGET_SAMPLE_RATE,
+        );
+        if (started?.streamId) {
+          activeStreamId = started.streamId;
+          streamIdRef.current = activeStreamId;
+          setStreaming(true);
+        }
+      } catch {
+        // Streaming unavailable — fall back cleanly to batch transcribeVoiceAudio on stop.
+        streamIdRef.current = null;
+        setStreaming(false);
+      }
 
       try {
         await recorder.start({
@@ -237,6 +358,15 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
             });
           },
           onDurationMs: (ms) => setDurationMs(ms),
+          onChunk: (chunk) => {
+            if (!streamIdRef.current) return;
+            const b64 = chunk.base64;
+            pendingChunksRef.current = pendingChunksRef.current.then(() => {
+              const sid = streamIdRef.current;
+              if (!sid) return;
+              return voiceStreamChunk(sid, b64).catch(() => {});
+            });
+          },
           onMaxDurationReached: () => {
             void stopAndTranscribe();
           },
@@ -245,11 +375,22 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
       } catch (err) {
         recorder.cancel();
         recorderRef.current = null;
+        if (activeStreamId) {
+          streamIdRef.current = null;
+          void voiceStreamCancel(activeStreamId).catch(() => {});
+        }
+        resetLiveTranscript();
         updatePhase("idle");
         const msg = err instanceof Error ? err.message : String(err);
         onNotice?.({ kind: "error", text: msg });
       }
-    }, [onNotice, stopAndTranscribe, updatePhase]);
+    }, [
+      onNotice,
+      resetLiveTranscript,
+      sessionId,
+      stopAndTranscribe,
+      updatePhase,
+    ]);
 
     const startDictation = useCallback(async () => {
       if (disabled || phaseRef.current !== "idle") return;
@@ -292,15 +433,21 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
       if (phaseRef.current === "recording") {
         recorderRef.current?.cancel();
         recorderRef.current = null;
+        const activeStreamId = streamIdRef.current;
+        streamIdRef.current = null;
+        if (activeStreamId) {
+          void voiceStreamCancel(activeStreamId).catch(() => {});
+        }
         setLevels([]);
         setDurationMs(0);
+        resetLiveTranscript();
         updatePhase("idle");
       } else if (phaseRef.current === "downloading") {
         downloadCancelledRef.current = true;
         void cancelVoiceDownload().catch(() => {});
         updatePhase("idle");
       }
-    }, [updatePhase]);
+    }, [resetLiveTranscript, updatePhase]);
 
     const toggle = useCallback(() => {
       if (phaseRef.current === "recording") {

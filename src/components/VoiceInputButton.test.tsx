@@ -10,6 +10,7 @@ const mockRecorderStop = vi.fn();
 const mockRecorderCancel = vi.fn();
 
 vi.mock("../utils/voiceRecorder", () => ({
+  VOICE_TARGET_SAMPLE_RATE: 16000,
   VoiceRecorder: class {
     start = mockRecorderStart;
     stop = mockRecorderStop;
@@ -42,13 +43,16 @@ describe("VoiceInputButton", () => {
     });
   });
 
-  it("downloads the model on demand on first click, then starts recording and transcribes", async () => {
+  it("downloads the model on demand on first click, then starts recording and transcribes via batch fallback when streaming is unavailable", async () => {
     vi.spyOn(api, "getVoiceStatus").mockResolvedValue({
       ...installedStatus,
       installed: false,
       downloadedBytes: 0,
       sizeOnDiskBytes: 0,
     });
+    vi.spyOn(api, "voiceStreamStart").mockRejectedValue(
+      new Error("streaming unsupported"),
+    );
     const downloadSpy = vi
       .spyOn(api, "downloadVoiceModel")
       .mockResolvedValue(installedStatus);
@@ -76,6 +80,143 @@ describe("VoiceInputButton", () => {
       expect(transcribeSpy).toHaveBeenCalledWith("AAAA", 16000);
       expect(onTranscript).toHaveBeenCalledWith("Hello Helix");
     });
+  });
+
+  it("streams 200ms audio chunks, surfaces live partial updates, and finishes via voiceStreamFinish", async () => {
+    vi.spyOn(api, "getVoiceStatus").mockResolvedValue(installedStatus);
+    const streamStartSpy = vi
+      .spyOn(api, "voiceStreamStart")
+      .mockResolvedValue({ streamId: "stream-1" });
+    const streamChunkSpy = vi
+      .spyOn(api, "voiceStreamChunk")
+      .mockResolvedValue(undefined);
+    const streamFinishSpy = vi
+      .spyOn(api, "voiceStreamFinish")
+      .mockResolvedValue({ text: "Hello streaming world", durationMs: 600 });
+
+    const partialHolder: {
+      cb:
+        | ((event: {
+            sessionId: string;
+            streamId: string;
+            revision: number;
+            committed: string;
+            tentative: string;
+          }) => void)
+        | null;
+    } = { cb: null };
+    vi.spyOn(api, "onVoiceTranscriptPartial").mockImplementation(
+      async (cb) => {
+        partialHolder.cb = cb;
+        return () => {
+          partialHolder.cb = null;
+        };
+      },
+    );
+
+    const chunkHolder: {
+      cb?: (chunk: {
+        pcm16: Int16Array;
+        base64: string;
+        sampleRate: number;
+        durationMs: number;
+      }) => void;
+    } = {};
+    mockRecorderStart.mockImplementation(async (callbacks) => {
+      chunkHolder.cb = callbacks?.onChunk;
+    });
+
+    const onTranscript = vi.fn();
+    const onVoiceStateChange = vi.fn();
+    render(
+      <VoiceInputButton
+        sessionId="sess-42"
+        onTranscript={onTranscript}
+        onVoiceStateChange={onVoiceStateChange}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+
+    await waitFor(() => {
+      expect(streamStartSpy).toHaveBeenCalledWith("sess-42", 16000);
+      expect(
+        screen.getByRole("button", { name: "Stop recording" }),
+      ).toBeInTheDocument();
+    });
+
+    chunkHolder.cb?.({
+      pcm16: new Int16Array(3200),
+      base64: "CHUNK1",
+      sampleRate: 16000,
+      durationMs: 200,
+    });
+    await waitFor(() => {
+      expect(streamChunkSpy).toHaveBeenCalledWith("stream-1", "CHUNK1");
+    });
+
+    partialHolder.cb?.({
+      sessionId: "sess-42",
+      streamId: "stream-1",
+      revision: 1,
+      committed: "Hello",
+      tentative: "streaming",
+    });
+
+    await waitFor(() => {
+      expect(onVoiceStateChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          phase: "recording",
+          committedText: "Hello",
+          tentativeText: "streaming",
+          streaming: true,
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop recording" }));
+
+    await waitFor(() => {
+      expect(streamFinishSpy).toHaveBeenCalledWith("stream-1");
+      expect(onTranscript).toHaveBeenCalledWith("Hello streaming world");
+    });
+  });
+
+  it("cancels active stream without emitting transcript on discard", async () => {
+    vi.spyOn(api, "getVoiceStatus").mockResolvedValue(installedStatus);
+    vi.spyOn(api, "voiceStreamStart").mockResolvedValue({
+      streamId: "stream-cancel",
+    });
+    const streamCancelSpy = vi
+      .spyOn(api, "voiceStreamCancel")
+      .mockResolvedValue(undefined);
+
+    const onTranscript = vi.fn();
+    const ref = { current: null as import("./VoiceInputButton").VoiceInputHandle | null };
+    render(
+      <VoiceInputButton
+        ref={ref}
+        sessionId="sess-99"
+        onTranscript={onTranscript}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Stop recording" }),
+      ).toBeInTheDocument();
+    });
+
+    ref.current?.discard();
+
+    await waitFor(() => {
+      expect(streamCancelSpy).toHaveBeenCalledWith("stream-cancel");
+      expect(
+        screen.getByRole("button", { name: "Voice input" }),
+      ).toBeInTheDocument();
+    });
+    expect(onTranscript).not.toHaveBeenCalled();
   });
 
   it("skips download when model is already installed", async () => {

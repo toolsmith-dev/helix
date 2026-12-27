@@ -209,6 +209,8 @@ import type {
   UsageReport,
   UsageTimeframe,
   VoiceModelStatus,
+  VoiceStreamStartResult,
+  VoiceTranscriptPartialEvent,
   VoiceTranscriptionResult,
   WorkspaceFileContent,
   WorktreeCheckpoint,
@@ -2334,6 +2336,45 @@ export const transcribeVoiceAudio = (
   sampleRate = 16000,
 ): Promise<VoiceTranscriptionResult> =>
   invoke("voice_transcribe", { audioBase64, sampleRate });
+
+export const voiceTranscribe = transcribeVoiceAudio;
+
+export const VOICE_TRANSCRIPT_PARTIAL_EVENT = "voice-transcript-partial";
+
+export const voiceStreamStart = (
+  sessionId: string,
+  sampleRate = 16000,
+): Promise<VoiceStreamStartResult> =>
+  invoke("voice_stream_start", { sessionId, sampleRate });
+
+export const voiceStreamChunk = (
+  streamId: string,
+  audioBase64: string,
+): Promise<void> =>
+  invoke("voice_stream_chunk", { streamId, audioBase64 });
+
+export const voiceStreamFinish = (
+  streamId: string,
+): Promise<VoiceTranscriptionResult> =>
+  invoke("voice_stream_finish", { streamId });
+
+export const voiceStreamCancel = (streamId: string): Promise<void> =>
+  invoke("voice_stream_cancel", { streamId });
+
+export const voicePrewarm = (): Promise<VoiceModelStatus> =>
+  invoke("voice_prewarm");
+
+export const onVoiceTranscriptPartial = (
+  handler: (event: VoiceTranscriptPartialEvent) => void,
+): Promise<() => void> =>
+  backendListen<VoiceTranscriptPartialEvent>(
+    VOICE_TRANSCRIPT_PARTIAL_EVENT,
+    (event) => {
+      if (event.payload) {
+        handler(event.payload);
+      }
+    },
+  );
 
 export const resetMicrophonePermission = async (
   allow = true,

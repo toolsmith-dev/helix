@@ -5607,6 +5607,42 @@ async fn dispatch_command_tail(
                 service::voice_transcribe(&state.acp_manager, audio_base64, sample_rate).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "voice_stream_start" => {
+            let session_id = str_arg(args, "sessionId")?;
+            let sample_rate = args
+                .get("sampleRate")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as u32)
+                .unwrap_or(helix_core::voice::VOICE_SAMPLE_RATE_HZ);
+            let res = service::voice_stream_start(
+                &state.acp_manager,
+                session_id,
+                sample_rate,
+                state.event_sink.clone(),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "voice_stream_chunk" => {
+            let stream_id = str_arg(args, "streamId")?;
+            let audio_base64 = str_arg(args, "audioBase64")?;
+            service::voice_stream_chunk(&state.acp_manager, stream_id, audio_base64).await?;
+            Ok(Value::Null)
+        }
+        "voice_stream_finish" => {
+            let stream_id = str_arg(args, "streamId")?;
+            let res = service::voice_stream_finish(&state.acp_manager, stream_id).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "voice_stream_cancel" => {
+            let stream_id = str_arg(args, "streamId")?;
+            service::voice_stream_cancel(&state.acp_manager, stream_id).await?;
+            Ok(Value::Null)
+        }
+        "voice_prewarm" => {
+            let res = service::voice_prewarm(&state.acp_manager).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "get_project_devin_config" => {
             let res =
                 service::get_project_devin_config(db, str_arg(args, "projectId")?).await?;

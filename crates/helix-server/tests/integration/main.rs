@@ -37,6 +37,7 @@ mod storage_rpc_tests;
 mod teamwork_remote_dispatch_tests;
 mod teamwork_rpc_tests;
 mod ui_preferences_rpc_tests;
+mod voice_streaming_rpc_tests;
 mod webhook_automations_http_tests;
 mod worker_capabilities_tests;
 mod worker_security_identity_server_tests;

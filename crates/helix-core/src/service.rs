@@ -21482,6 +21482,49 @@ pub async fn voice_transcribe(
         .await
 }
 
+pub async fn voice_stream_start(
+    manager: &AcpSessionManager,
+    session_id: String,
+    sample_rate: u32,
+    sink: Arc<dyn EventSink>,
+) -> Result<crate::voice::VoiceStreamStartResult, String> {
+    manager
+        .voice_manager
+        .start_stream(session_id, sample_rate, sink)
+        .await
+}
+
+pub async fn voice_stream_chunk(
+    manager: &AcpSessionManager,
+    stream_id: String,
+    audio_base64: String,
+) -> Result<(), String> {
+    manager
+        .voice_manager
+        .push_stream_chunk_base64(&stream_id, &audio_base64)
+        .await
+}
+
+pub async fn voice_stream_finish(
+    manager: &AcpSessionManager,
+    stream_id: String,
+) -> Result<crate::voice::VoiceTranscriptionResult, String> {
+    manager.voice_manager.finish_stream(&stream_id).await
+}
+
+pub async fn voice_stream_cancel(
+    manager: &AcpSessionManager,
+    stream_id: String,
+) -> Result<(), String> {
+    manager.voice_manager.cancel_stream(&stream_id).await
+}
+
+pub async fn voice_prewarm(
+    manager: &AcpSessionManager,
+) -> Result<crate::voice::VoiceModelStatus, String> {
+    manager.voice_manager.prewarm().await
+}
+
 // ---------------------------------------------------------------------------
 // Devin Cloud (project defaults, org resources, session status & lifecycle)
 // ---------------------------------------------------------------------------

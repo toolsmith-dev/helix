@@ -2399,6 +2399,18 @@ export interface VoiceTranscriptionResult {
   durationMs: number;
 }
 
+export interface VoiceStreamStartResult {
+  streamId: string;
+}
+
+export interface VoiceTranscriptPartialEvent {
+  sessionId: string;
+  streamId: string;
+  revision: number;
+  committed: string;
+  tentative: string;
+}
+
 export interface ProjectDevinConfig {
   projectId: string;
   orgId: string;
