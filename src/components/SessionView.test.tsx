@@ -7800,7 +7800,13 @@ describe("SessionView", () => {
       });
 
       try {
-        render(<SessionView session={baseSession} onBack={vi.fn()} />);
+        render(
+          <SessionView
+            session={baseSession}
+            onBack={vi.fn()}
+            settings={{ ...DEFAULT_SETTINGS, voiceLiveStreaming: true }}
+          />,
+        );
         const textarea = (await screen.findByRole(
           "textbox",
         )) as HTMLTextAreaElement;
