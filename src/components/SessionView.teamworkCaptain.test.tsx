@@ -1357,6 +1357,262 @@ describe("SessionView (teamwork & captain)", () => {
         screen.getByTestId("readonly-child-session-footer"),
       ).toBeInTheDocument();
     });
+
+    it("hides Restore Checkpoint, inline rename, Fork, Quote, and Remember while keeping Copy and inspection controls in read-only child sessions", async () => {
+      const user = userEvent.setup();
+      const childSession: Session = {
+        ...baseSession,
+        id: "s-captain-child-ro",
+        title: "Captain Child: Fix auth",
+        parent_session_id: "s-captain-parent",
+        worktree_path: "/repos/helix/.helix-worktrees/fix-auth",
+        worktree_branch: "helix/fix-auth",
+      };
+
+      const checkpoint = {
+        id: "cp-child-turn-1",
+        sessionId: childSession.id,
+        turnId: "turn-1",
+        messageId: "msg-child-user-1",
+        worktreePath: "/repos/helix/.helix-worktrees/fix-auth",
+        repoRoot: "/repos/helix",
+        gitRef: "refs/helix/checkpoints/s-captain-child-ro/turn-1",
+        commitSha: "abcdef1234567890",
+        headSha: "1111111111111111",
+        treeSha: "2222222222222222",
+        promptPreview: "Fix auth regression",
+        changedFilesCount: 2,
+        createdAt: "2026-12-27T10:00:00Z",
+      };
+
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "msg-child-user-1",
+          session_id: childSession.id,
+          role: "user",
+          content: "Fix auth regression",
+          attachments: "[]",
+          created_at: "2026-12-27T10:00:00Z",
+        },
+        {
+          id: "msg-child-asst-1",
+          session_id: childSession.id,
+          role: "assistant",
+          content: "Patched token refresh and verified tests.",
+          created_at: "2026-12-27T10:01:00Z",
+        },
+      ]);
+      vi.mocked(api.listWorktreeCheckpoints).mockResolvedValue([checkpoint]);
+
+      render(
+        <SessionView
+          session={childSession}
+          onBack={vi.fn()}
+          onOpenSession={vi.fn()}
+          inDrawer={true}
+        />,
+      );
+
+      expect(
+        await screen.findByText("Patched token refresh and verified tests."),
+      ).toBeInTheDocument();
+      await waitFor(() => {
+        expect(api.listWorktreeCheckpoints).toHaveBeenCalledWith(childSession.id);
+      });
+
+      // Mutating & composer-dependent controls are hidden
+      expect(
+        screen.queryByTestId("timeline-restore-checkpoint-btn"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Rename chat" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Fork from here" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Quote message" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Remember message" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Create git worktree" }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+
+      // Double-clicking the session title must not open an inline rename input
+      await user.dblClick(
+        screen.getByRole("heading", { name: "Captain Child: Fix auth" }),
+      );
+      expect(screen.queryByLabelText("Rename chat")).not.toBeInTheDocument();
+
+      // Pure inspection controls remain intact
+      expect(
+        screen.getByRole("button", { name: "Copy message" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByTestId("readonly-child-session-footer"),
+      ).toBeInTheDocument();
+    });
+
+    it("also hides mutating controls when explicit readOnly={true} prop is passed on a standalone session", async () => {
+      const user = userEvent.setup();
+      const standaloneSession: Session = {
+        ...baseSession,
+        id: "s-explicit-ro",
+        title: "Inspectable Standalone Session",
+        worktree_path: "/repos/helix/.helix-worktrees/ro-check",
+        worktree_branch: "helix/ro-check",
+      };
+
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "msg-ro-user-1",
+          session_id: standaloneSession.id,
+          role: "user",
+          content: "Audit endpoints",
+          attachments: "[]",
+          created_at: "2026-12-27T11:00:00Z",
+        },
+        {
+          id: "msg-ro-asst-1",
+          session_id: standaloneSession.id,
+          role: "assistant",
+          content: "Completed audit of all endpoints.",
+          created_at: "2026-12-27T11:01:00Z",
+        },
+      ]);
+      vi.mocked(api.listWorktreeCheckpoints).mockResolvedValue([
+        {
+          id: "cp-ro-1",
+          sessionId: standaloneSession.id,
+          turnId: "turn-1",
+          messageId: "msg-ro-user-1",
+          worktreePath: "/repos/helix/.helix-worktrees/ro-check",
+          repoRoot: "/repos/helix",
+          gitRef: "refs/helix/checkpoints/s-explicit-ro/turn-1",
+          commitSha: "fedcba0987654321",
+          headSha: "1111111111111111",
+          treeSha: "2222222222222222",
+          promptPreview: "Audit endpoints",
+          changedFilesCount: 1,
+          createdAt: "2026-12-27T11:00:00Z",
+        },
+      ]);
+
+      render(
+        <SessionView
+          session={standaloneSession}
+          readOnly={true}
+          onBack={vi.fn()}
+        />,
+      );
+
+      expect(
+        await screen.findByText("Completed audit of all endpoints."),
+      ).toBeInTheDocument();
+      await waitFor(() => {
+        expect(api.listWorktreeCheckpoints).toHaveBeenCalledWith(
+          standaloneSession.id,
+        );
+      });
+
+      expect(
+        screen.queryByTestId("timeline-restore-checkpoint-btn"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Rename chat" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Fork from here" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Quote message" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Remember message" }),
+      ).not.toBeInTheDocument();
+      await user.dblClick(screen.getByText("Inspectable Standalone Session"));
+      expect(screen.queryByLabelText("Rename chat")).not.toBeInTheDocument();
+
+      // Copy stays available
+      expect(
+        screen.getByRole("button", { name: "Copy message" }),
+      ).toBeInTheDocument();
+    });
+
+    it("retains Restore Checkpoint, inline rename, Fork, Quote, Remember, and Copy on normal editable sessions", async () => {
+      const editableSession: Session = {
+        ...baseSession,
+        id: "s-editable-normal",
+        title: "Editable Session",
+        worktree_path: "/repos/helix/.helix-worktrees/editable",
+        worktree_branch: "helix/editable",
+      };
+
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "msg-ed-user-1",
+          session_id: editableSession.id,
+          role: "user",
+          content: "Implement feature",
+          attachments: "[]",
+          created_at: "2026-12-27T12:00:00Z",
+        },
+        {
+          id: "msg-ed-asst-1",
+          session_id: editableSession.id,
+          role: "assistant",
+          content: "Feature implemented.",
+          created_at: "2026-12-27T12:01:00Z",
+        },
+      ]);
+      vi.mocked(api.listWorktreeCheckpoints).mockResolvedValue([
+        {
+          id: "cp-ed-1",
+          sessionId: editableSession.id,
+          turnId: "turn-1",
+          messageId: "msg-ed-user-1",
+          worktreePath: "/repos/helix/.helix-worktrees/editable",
+          repoRoot: "/repos/helix",
+          gitRef: "refs/helix/checkpoints/s-editable-normal/turn-1",
+          commitSha: "1234567890abcdef",
+          headSha: "1111111111111111",
+          treeSha: "2222222222222222",
+          promptPreview: "Implement feature",
+          changedFilesCount: 1,
+          createdAt: "2026-12-27T12:00:00Z",
+        },
+      ]);
+
+      render(
+        <SessionView
+          session={editableSession}
+          onBack={vi.fn()}
+        />,
+      );
+
+      expect(await screen.findByText("Feature implemented.")).toBeInTheDocument();
+      expect(
+        await screen.findByTestId("timeline-restore-checkpoint-btn"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Rename chat" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Fork from here" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Quote message" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Remember message" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Copy message" }),
+      ).toBeInTheDocument();
+    });
   });
 
   describe("Captain subagent composer chip and TTL cleanup", () => {
