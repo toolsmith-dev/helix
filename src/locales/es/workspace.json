@@ -1,0 +1,170 @@
+{
+  "screen": {
+    "status": {
+      "connected": "Conectado",
+      "connecting": "Conectando",
+      "error": "Error",
+      "disconnected": "Desconectado"
+    },
+    "controls": {
+      "takeControl": "Tomar el control",
+      "takeControlTitle": "Cambiar a control interactivo (ratón y teclado)",
+      "viewOnly": "Solo lectura",
+      "viewOnlyTitle": "Volver al modo de solo lectura",
+      "fit": "Ajustar",
+      "nativeScale": "1:1",
+      "fitEnabledTitle": "Ajustar a la ventana activado (haz clic para píxeles nativos 1:1)",
+      "nativeScaleTitle": "Píxeles nativos 1:1 (haz clic para ajustar a la ventana)",
+      "reconnect": "Reconectar",
+      "reconnectTitle": "Reconectar a la pantalla virtual",
+      "stop": "Detener",
+      "stopTitle": "Detener pantalla virtual",
+      "starting": "Iniciando...",
+      "startingDisplay": "Iniciando pantalla...",
+      "startScreen": "Iniciar pantalla",
+      "enterFullscreen": "Entrar en pantalla completa",
+      "exitFullscreen": "Salir de pantalla completa",
+      "fullscreen": "Pantalla completa",
+      "retry": "Reintentar",
+      "checkAgain": "Comprobar de nuevo"
+    },
+    "banners": {
+      "interactiveControl": "Control interactivo activo — haz clic o escribe en la pantalla para controlar la visualización de esta sesión.",
+      "switchToViewOnly": "Cambiar a solo lectura"
+    },
+    "states": {
+      "checkingStatus": "Comprobando estado de la pantalla virtual...",
+      "unavailableTitle": "Pantalla virtual no disponible",
+      "unavailableDescription": "Las pantallas virtuales aisladas requieren un host Linux o un worker remoto Linux con helix-space instalado.",
+      "readyTitle": "Pantalla virtual aislada lista",
+      "readyDescription": "Inicia una pantalla X11 dedicada para esta sesión para ver o controlar aplicaciones GUI y navegadores.",
+      "readyDescriptionOnWorker": "Inicia una pantalla X11 dedicada para esta sesión para ver o controlar aplicaciones GUI y navegadores en {{worker}}.",
+      "canvasViewOnlyAria": "Pantalla virtual (solo lectura)",
+      "canvasInteractiveAria": "Pantalla virtual (control interactivo)",
+      "connectingTo": "Conectando a {{target}}...",
+      "virtualDisplay": "pantalla virtual",
+      "streamError": "Error en la transmisión de pantalla"
+    }
+  },
+  "browser": {
+    "controls": {
+      "backAria": "Atrás en el navegador",
+      "backTitle": "Atrás",
+      "forwardAria": "Adelante en el navegador",
+      "forwardTitle": "Adelante",
+      "reloadAria": "Recargar navegador",
+      "reloadTitle": "Recargar",
+      "urlAria": "URL del navegador",
+      "urlPlaceholder": "Busca o introduce una URL (ej. google.com)",
+      "go": "Ir",
+      "inspectElement": "Inspeccionar elemento para comentar",
+      "addScreenshot": "Añadir captura de pantalla a la conversación",
+      "openExternal": "Abrir en navegador externo",
+      "closeBrowser": "Cerrar navegador",
+      "scrollUpAria": "Desplazar navegador hacia arriba",
+      "scrollUpTitle": "Desplazar página hacia arriba",
+      "scrollDownAria": "Desplazar navegador hacia abajo",
+      "scrollDownTitle": "Desplazar página hacia abajo",
+      "signInAria": "Inicio de sesión manual en el navegador",
+      "signInTitle": "Abrir una ventana real de Chrome/Edge con el perfil de Helix para iniciar sesión (guarda cookies)",
+      "signIn": "Iniciar sesión"
+    },
+    "messages": {
+      "pickElementHint": "Haz clic en cualquier elemento de la página para añadir un comentario (Esc para cancelar).",
+      "nativeEmptyHint": "Introduce una URL arriba para abrir un navegador aislado Edge WebView2 para este chat (admite SSO nativo de Windows / Device PRT).",
+      "viewportAlt": "Área visible del navegador",
+      "thinking": "Pensando…",
+      "interactHint": "Haz clic para interactuar, desplázate para moverte y escribe en campos activos. Las cookies e inicios de sesión se conservan tras reiniciar.",
+      "emptyState": "Aún no se ha cargado ninguna página. Introduce una URL arriba o pide a un agente que abra una web.",
+      "actionLog": "Registro de acciones ({{count}})"
+    }
+  },
+  "files": {
+    "explorerAria": "Explorador de archivos del espacio de trabajo",
+    "tabs": {
+      "files": "Archivos",
+      "closeFileAria": "Cerrar {{name}}"
+    },
+    "toolbar": {
+      "filesystemSourceAria": "Origen del sistema de archivos",
+      "remote": "Remoto",
+      "local": "Local",
+      "parentDirectoryAria": "Directorio superior",
+      "upTo": "Subir a {{path}}",
+      "atRoot": "En la raíz",
+      "remoteHomeAria": "Directorio personal remoto",
+      "goTo": "Ir a {{path}}",
+      "defaultDirectory": "Directorio predeterminado",
+      "remotePathAria": "Ruta de directorio remoto",
+      "refreshRemoteAria": "Actualizar archivos remotos",
+      "filterRemoteAria": "Filtrar directorio remoto",
+      "filterRemotePlaceholder": "Filtrar carpeta actual...",
+      "filterWorkspaceAria": "Filtrar archivos del espacio de trabajo",
+      "filterWorkspacePlaceholder": "Filtrar archivos por ruta...",
+      "refreshWorkspaceAria": "Actualizar archivos del espacio de trabajo",
+      "modifiedByTeam": "{{count}} modificados por el equipo",
+      "remoteWorkerTitle": "Worker remoto: {{name}}",
+      "remoteWorkerTitleWithDir": "Worker remoto: {{name}} · {{dir}}"
+    },
+    "tree": {
+      "copyPathAria": "Copiar ruta {{path}}",
+      "copyRelativePathTitle": "Copiar ruta relativa",
+      "symlink": "enlace simbólico",
+      "ignoredBySearch": "ignorado por búsqueda",
+      "symlinkedFolderAria": "Carpeta de enlace simbólico",
+      "symlinkedFileAria": "Archivo de enlace simbólico",
+      "emptyFolder": "Carpeta vacía"
+    },
+    "empty": {
+      "noMatchingRemote": "No hay entradas coincidentes en esta carpeta.",
+      "emptyRemoteDir": "Este directorio remoto está vacío.",
+      "searchingWorkspace": "Buscando en el espacio de trabajo...",
+      "noMatchingFiles": "No hay archivos coincidentes en el espacio de trabajo.",
+      "noFilesInWorkspace": "No se encontraron archivos en este espacio de trabajo."
+    },
+    "viewer": {
+      "backToFilesAria": "Volver a archivos",
+      "updated": "Actualizado",
+      "synced": "Sincronizado",
+      "formatted": "Formateado",
+      "table": "Tabla",
+      "preview": "Vista previa",
+      "raw": "Sin formato",
+      "code": "Código",
+      "reloadFileAria": "Recargar archivo desde el disco",
+      "findInFileAria": "Buscar en el archivo",
+      "findInFileTitle": "Buscar en el archivo (Ctrl+F)",
+      "findInFilePlaceholder": "Buscar en el archivo...",
+      "copyFileContentAria": "Copiar contenido del archivo",
+      "fileActionsAria": "Acciones de archivo",
+      "fileActionsMenuAria": "Menú de acciones de archivo",
+      "searchMatches": "{{current}} de {{total}}",
+      "noResults": "Sin resultados",
+      "previousMatchAria": "Coincidencia anterior",
+      "nextMatchAria": "Coincidencia siguiente",
+      "closeSearchAria": "Cerrar búsqueda en archivo",
+      "readingFile": "Leyendo archivo…",
+      "binaryPreviewUnavailable": "Archivo binario ({{size}} bytes) — vista previa no disponible.",
+      "fileTruncated": "Archivo truncado a 512 KB (total {{size}} bytes).",
+      "htmlScriptsDisabled": "Los scripts están desactivados en la vista previa HTML integrada por seguridad.",
+      "openInExternalBrowser": "Abrir en navegador externo",
+      "fileSelectionActionsAria": "Acciones de selección de archivo",
+      "quote": "Citar"
+    },
+    "contextMenu": {
+      "tabActionsAria": "Acciones de pestaña de archivo",
+      "workspaceFileActionsAria": "Acciones de archivo del espacio de trabajo",
+      "open": "Abrir",
+      "copyContent": "Copiar contenido",
+      "copyImage": "Copiar imagen",
+      "downloadFile": "Descargar archivo",
+      "copyPath": "Copiar ruta",
+      "search": "Buscar",
+      "showInFileExplorer": "Mostrar en el explorador de archivos",
+      "close": "Cerrar",
+      "closeOtherTabs": "Cerrar otras pestañas",
+      "closeTabsToRight": "Cerrar pestañas a la derecha",
+      "closeAllTabs": "Cerrar todas las pestañas"
+    }
+  }
+}

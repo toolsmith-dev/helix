@@ -1,0 +1,36 @@
+{
+  "actions": {
+    "save": "Enregistrer",
+    "cancel": "Annuler",
+    "close": "Fermer",
+    "delete": "Supprimer",
+    "confirm": "Confirmer",
+    "copy": "Copier",
+    "copied": "Copié",
+    "retry": "Réessayer",
+    "clear": "Effacer",
+    "reset": "Réinitialiser",
+    "edit": "Modifier",
+    "add": "Ajouter",
+    "new": "Nouveau",
+    "open": "Ouvrir",
+    "back": "Retour",
+    "more": "Plus",
+    "done": "Terminé",
+    "install": "Installer"
+  },
+  "states": {
+    "loading": "Chargement…",
+    "searching": "Recherche…",
+    "saving": "Enregistrement…",
+    "running": "En cours",
+    "allChangesSaved": "Toutes les modifications enregistrées"
+  },
+  "search": {
+    "placeholder": "Rechercher…"
+  },
+  "app": {
+    "name": "Helix",
+    "version": "Version {{version}}"
+  }
+}

@@ -1,0 +1,117 @@
+{
+  "header": {
+    "projectScopedCaptain": "Projekt-Captain",
+    "workspaceWideCaptain": "Workspace-Captain",
+    "doubleClickToRename": "{{label}} — Doppelklick zum Umbenennen",
+    "workstreams": "Workstreams",
+    "toggleWorkstreams": "Aktive Workstreams umschalten",
+    "plan": "Plan",
+    "plans": "Pläne",
+    "togglePlanDrawer": "Plan-Bereich umschalten",
+    "internalLog": "Internes Protokoll",
+    "toggleInternalLog": "Internes Captain-Protokoll umschalten",
+    "queuedCount": "{{count}} eingereiht",
+    "queuedTooltip": "Eingereiht · wartet auf Ressourcen"
+  },
+  "emptyState": {
+    "workspaceCoordinator": "Dein Workspace-Koordinator. Bitte mich darum, Aufgaben zu planen, auf Projekte aufzuteilen und parallele Agents zu starten.",
+    "projectCoordinatorBefore": "Dein Koordinator für",
+    "projectCoordinatorDefaultProject": "dieses Projekt",
+    "projectCoordinatorAfter": ". Ich kann Änderungen planen, parallele Branches ausführen und Teilaufgaben für dich überwachen.",
+    "footerHint": "Ich starte isolierte Workstreams (jeweils auf einem eigenen Branch) und melde mich hier zurück.",
+    "prompts": {
+      "parallelBugfixes": "Parallele Bugfixes ausführen",
+      "needsAttention": "Prüfen, was meine Aufmerksamkeit braucht",
+      "planFeature": "Feature planen & in Aufgaben aufteilen",
+      "reviewPrs": "Offene PRs & CI prüfen"
+    }
+  },
+  "statusBar": {
+    "thinking": "Captain arbeitet…",
+    "delegating": "Delegiert an Workstreams…",
+    "waitingOnChildren_one": "Überwacht {{count}} aktiven Workstream…",
+    "waitingOnChildren_other": "Überwacht {{count}} aktive Workstreams…",
+    "awaitingUser": "Wartet auf deine Eingabe",
+    "ready": "Captain ist bereit",
+    "loopGuardPaused": "Autonome Hintergrund-Updates wurden nach {{count}} Durchläufen ohne Benutzereingabe pausiert. Sende eine Nachricht, um die Captain-Überwachung fortzusetzen.",
+    "toggleActiveWorkstreams": "Aktive Workstreams umschalten",
+    "workstreamCount_one": "{{count}} Workstream",
+    "workstreamCount_other": "{{count}} Workstreams",
+    "log": "Protokoll"
+  },
+  "workstreams": {
+    "title": "Aktive Workstreams",
+    "refresh": "Workstreams aktualisieren",
+    "close": "Workstreams-Bereich schließen",
+    "clearCompleted": "Abgeschlossene leeren",
+    "completed": "Abgeschlossen ({{count}})",
+    "projectCaptain": "Projekt-Captain",
+    "emptyNoActiveWithArchived": "Keine aktiven Workstreams. Abgeschlossene Workstreams sind unten archiviert.",
+    "emptyNoneYet": "Noch keine aktiven Workstreams. Bitte Captain um eine Aufgabe, und er delegiert sie hierher.",
+    "status": {
+      "queuedWaiting": "Eingereiht · wartet auf Ressourcen",
+      "running": "Läuft",
+      "needsApproval": "Freigabe erforderlich",
+      "needsYou": "Wartet auf dich",
+      "ready": "Bereit",
+      "merged": "Gemergt",
+      "failed": "Fehlgeschlagen",
+      "idle": "Inaktiv"
+    },
+    "summaryCounts": {
+      "needsYou": "{{count}} warten auf dich",
+      "running": "{{count}} aktiv",
+      "ready": "{{count}} bereit",
+      "failed": "{{count}} fehlgeschlagen",
+      "merged": "{{count}} gemergt",
+      "idle": "{{count}} inaktiv",
+      "queued": "{{count}} eingereiht"
+    },
+    "teamwork": {
+      "progress": "Teamwork {{progress}}",
+      "planning": "Teamwork plant",
+      "running": "Teamwork läuft",
+      "synthesizing": "Teamwork fasst zusammen",
+      "awaitingApproval": "Teamwork wartet auf Freigabe",
+      "failed": "Teamwork fehlgeschlagen",
+      "blocked": "Teamwork blockiert",
+      "paused": "Teamwork pausiert",
+      "completed": "Teamwork fertig",
+      "cancelled": "Teamwork abgebrochen",
+      "other": "Teamwork {{status}}",
+      "tooltipWithCounts": "Teamwork ({{status}}) — {{completed}}/{{total}} Aufgaben abgeschlossen",
+      "tooltip": "Teamwork ({{status}})"
+    },
+    "nested": {
+      "activeOfTotal": "{{active}} aktiv / {{total}} Workstreams",
+      "active_one": "{{count}} aktiver Workstream",
+      "active_other": "{{count}} aktive Workstreams",
+      "zeroActive_one": "0 aktiv · {{count}} Workstream",
+      "zeroActive_other": "0 aktiv · {{count}} Workstreams",
+      "none": "0 aktive Workstreams",
+      "tooltip": "{{active}} aktiv von {{total}} verschachtelten Workstreams"
+    },
+    "actions": {
+      "forceStart": "Sofort starten",
+      "forceStartAria": "Workstream {{title}} sofort starten",
+      "forceStartTitle": "Sofort starten und lokale Ressourcen-Warteschlange umgehen",
+      "cancel": "Abbrechen",
+      "cancelQueuedAria": "Eingereihten Workstream {{title}} abbrechen",
+      "cancelQueuedTitle": "Eingereihten Workstream abbrechen",
+      "stop": "Stoppen",
+      "cancelAria": "Workstream {{title}} abbrechen",
+      "stopTitle": "Workstream stoppen",
+      "dismiss": "Ausblenden",
+      "dismissAria": "Workstream {{title}} ausblenden",
+      "dismissTitle": "Workstream ausblenden",
+      "restore": "Wiederherstellen",
+      "restoreAria": "Workstream {{title}} wiederherstellen",
+      "restoreTitle": "In aktive Workstreams wiederherstellen",
+      "open": "Öffnen",
+      "openProjectCaptainAria": "Projekt-Captain {{title}} öffnen",
+      "openWorkstreamAria": "Workstream {{title}} öffnen",
+      "openProjectCaptainTitle": "Projekt-Captain-Sitzung öffnen",
+      "openWorkstreamTitle": "Workstream-Sitzung öffnen"
+    }
+  }
+}

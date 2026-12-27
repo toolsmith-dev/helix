@@ -1,0 +1,45 @@
+{
+  "composer": {
+    "placeholder": "Écrivez un message...",
+    "placeholderWorking": "En cours…",
+    "placeholderWorkingQueue": "En cours… écrivez un message pour le mettre en file d'attente",
+    "placeholderWorkingBtw": "En cours… tapez /btw <question> pour une question parallèle",
+    "placeholderWorkingHelixBtw": "En cours… tapez /helix:btw <question> pour une question parallèle",
+    "placeholderReplyTo": "Répondre à {{title}}...",
+    "placeholderTeamworkOrchestrator": "Écrire à l'orchestrateur (ex. relancer la QA, ajuster les tâches, vérifier l'avancement)...",
+    "placeholderTeamworkNote": "Publier une note à l'équipe active...",
+    "placeholderCaptainTeamwork": "Décrivez un objectif à orchestrer par Captain avec Teamwork d'agents...",
+    "placeholderTeamworkFollowUp": "Poursuivre avec l'équipe (ou désactiver Teamwork pour un chat rapide)...",
+    "placeholderTeamworkTask": "Décrivez une tâche complexe à coordonner en équipe...",
+    "placeholderAfterTeamwork": "Posez une question de suivi (ou activez le mode Équipe pour une nouvelle exécution)...",
+    "clearMessage": "Effacer le message",
+    "send": "Envoyer",
+    "steer": "Orienter",
+    "launchTeam": "Lancer l'équipe",
+    "queueMessage": "Mettre en file",
+    "connectingToAgent": "Connexion à l'agent…",
+    "stopGeneration": "Arrêter la génération",
+    "stoppingGeneration": "Arrêt de la génération",
+    "stopping": "Arrêt…",
+    "attachFiles": "Joindre des fichiers",
+    "attachFilesNoVision": "Joindre des fichiers (cet agent ne prend pas en charge la vision d'images native)",
+    "expandComposer": "Agrandir l'éditeur",
+    "collapseComposer": "Réduire l'éditeur",
+    "clearDraftToCollapse": "Effacez le brouillon pour réduire l'éditeur",
+    "askBtw": "Demander BTW",
+    "askSideQuestion": "Poser une question parallèle",
+    "captainTeamworkTooltip": "Demander à Captain d'orchestrer ce message avec Teamwork d'agents (préréglage d'équipe facultatif).",
+    "voiceDictation": "Dictée vocale"
+  },
+  "emptyState": {
+    "startConversation": "Démarrer une conversation",
+    "askAnything": "Posez une question ou décrivez une tâche pour commencer."
+  },
+  "sidePanel": {
+    "back": "Retour",
+    "backToChat": "Retour au chat",
+    "backToChatAria": "Retour au chat",
+    "toggleSidePanel": "Basculer le panneau latéral",
+    "collapseSidePanel": "Réduire le panneau latéral"
+  }
+}

@@ -1,0 +1,150 @@
+{
+  "header": {
+    "title": "Centro de Control",
+    "viewGroupAria": "Vista del Centro de Control",
+    "board": "Tablero",
+    "list": "Lista",
+    "projects": "Proyectos",
+    "taskPrefix": "Cola de",
+    "queueSuffix": "tareas",
+    "queuesPaused": "Colas en pausa",
+    "toggleProjectFilters": "Alternar filtros de proyectos",
+    "toggleTaskFilters": "Alternar filtros de cola de tareas",
+    "refresh": "Actualizar",
+    "refreshAria": "Actualizar Centro de Control",
+    "newProject": "Nuevo proyecto",
+    "dismissError": "Descartar error"
+  },
+  "needsYou": {
+    "title": "Te necesita ({{count}})",
+    "ariaLabel": "Te necesita",
+    "subtitle": "Permisos, preguntas, revisiones y alertas",
+    "openInbox": "Abrir bandeja de entrada"
+  },
+  "emptyState": {
+    "welcomeTitle": "Bienvenido al Centro de Control de Helix",
+    "welcomeDescription": "Crea un proyecto para supervisar agentes activos, colas de tareas y revisiones desde un solo lugar, o entra directamente en un chat.",
+    "quickChatTitle": "Nuevo chat rápido",
+    "quickChatDesc": "Chatea uno a uno con {{agent}} en un único panel enfocado.",
+    "defaultAgentFallback": "tu agente predeterminado",
+    "orchestrateTeamTitle": "Orquestar un equipo",
+    "orchestrateTeamDesc": "Divide el trabajo en tareas y ejecuta un equipo multiagente en paralelo.",
+    "workspaceProjectsTitle": "Espacio de trabajo y proyectos",
+    "workspaceProjectsDesc": "Salta a un proyecto, cambia de chat o ejecuta comandos desde cualquier lugar.",
+    "agentStatus_one": "{{agent}} listo · {{count}} agente configurado · {{backend}}",
+    "agentStatus_other": "{{agent}} listo · {{count}} agentes configurados · {{backend}}",
+    "agentFallback": "Agente",
+    "manageServers": "Gestionar servidores",
+    "pullRequests": "Pull Requests"
+  },
+  "projects": {
+    "filterPlaceholder": "Filtrar proyectos...",
+    "filterAria": "Filtrar proyectos",
+    "filterByGroupAria": "Filtrar por grupo",
+    "groupOptionName": "Grupo",
+    "cardsView": "Tarjetas",
+    "cardsViewAria": "Vista de tarjetas",
+    "tableView": "Tabla",
+    "tableViewAria": "Vista de tabla",
+    "noMatches": "Ningún proyecto coincide con el filtro actual.",
+    "sections": {
+      "needsAttention": "Requiere atención",
+      "busy": "Ocupados",
+      "idle": "Inactivos",
+      "pausedArchived": "En pausa / Archivados"
+    }
+  },
+  "taskQueue": {
+    "filters": {
+      "active": "Activas",
+      "needsReview": "Requiere revisión",
+      "running": "En ejecución",
+      "queued": "En cola",
+      "all": "Todas"
+    },
+    "filterByProjectAria": "Filtrar tareas por proyecto",
+    "filterByProjectMobileAria": "Filtrar tareas por proyecto (móvil)",
+    "projectOptionName": "Proyecto",
+    "resumeAllQueues": "Reanudar todas las colas",
+    "pauseAllQueues": "Pausar todas las colas",
+    "resumeAllQueuesTitle": "Reanudar la asignación automática de colas de tareas en todos los proyectos activos",
+    "pauseAllQueuesTitle": "Pausar sin pérdida la asignación automática de colas en todos los proyectos (las tareas en curso terminan normalmente)",
+    "emptyTitle": "No hay tareas en esta vista",
+    "emptyDescription": "Usa Encolado rápido en cualquier tarjeta de proyecto para añadir tareas en segundo plano.",
+    "session": "Sesión",
+    "hideDiff": "Ocultar diff",
+    "reviewDiff": "Revisar diff"
+  },
+  "kanban": {
+    "boardAria": "Tablero Kanban de flujos de trabajo",
+    "mobileTabsAria": "Columnas del Kanban",
+    "columns": {
+      "queued": "En cola",
+      "inProgress": "En progreso",
+      "ready": "Listo",
+      "done": "Completado"
+    },
+    "empty": {
+      "queued": "No hay flujos de trabajo ni tareas en cola.",
+      "inProgress": "No hay sesiones activas ni ejecuciones de Teamwork.",
+      "ready": "Nada pendiente de revisión o aprobación.",
+      "doneFiltered": "Ningún elemento completado coincide con el filtro actual.",
+      "doneDefault": "Los flujos de trabajo completados, fusionados y descartados aparecen aquí."
+    },
+    "filters": {
+      "allProjects": "Todos los proyectos",
+      "filterByProjectAria": "Filtrar flujos completados por proyecto",
+      "filterTimeframeAria": "Filtrar periodo de completados",
+      "timeframe24h": "24h",
+      "timeframe7d": "7d",
+      "timeframeAll": "Todo"
+    },
+    "badges": {
+      "merged": "Fusionado",
+      "done": "Completado",
+      "dismissed": "Descartado",
+      "dismissedFailed": "Descartado (Fallido)",
+      "running": "En ejecución",
+      "question": "Pregunta",
+      "needsYou": "Te necesita",
+      "ready": "Listo",
+      "failed": "Fallido",
+      "inProgress": "En progreso",
+      "inReview": "En revisión",
+      "queued": "En cola",
+      "needsReview": "Requiere revisión",
+      "runningTask": "Tarea en ejecución",
+      "queuedTask": "Tarea en cola"
+    },
+    "card": {
+      "workspace": "Espacio de trabajo",
+      "updated": "Actualizado",
+      "openPr": "Abrir PR",
+      "openPrTooltip": "Abrir Pull Request en el navegador",
+      "openPrNumberTooltip": "Abrir Pull Request #{{number}} en el navegador",
+      "openWorkstreamTitle": "Abrir sesión del flujo de trabajo",
+      "openTaskTitle": "Abrir sesión de la tarea",
+      "openTaskQueueTitle": "Abrir cola de tareas",
+      "open": "Abrir",
+      "queue": "Cola",
+      "restore": "Restaurar",
+      "restoreAria": "Restaurar {{title}}",
+      "restoreTitle": "Restaurar a flujos de trabajo activos",
+      "dismiss": "Descartar",
+      "dismissAria": "Descartar {{title}}",
+      "dismissTitle": "Descartar de flujos activos (conserva el historial completo del chat)"
+    }
+  },
+  "simpleDrawer": {
+    "backToInbox": "Volver a la bandeja",
+    "backToPrs": "Volver a PRs",
+    "backToIssues": "Volver a Issues",
+    "backToMissionControl": "Volver al Centro de Control",
+    "backToCaptain": "Volver a Captain",
+    "backToTarget": "Volver a {{target}}",
+    "projectFallback": "Proyecto",
+    "openInAdvanced": "Abrir en Avanzado",
+    "openInAdvancedTitle": "Cambiar a Modo Avanzado y abrir esto en una pestaña completa",
+    "closeDrawerAria": "Cerrar panel"
+  }
+}

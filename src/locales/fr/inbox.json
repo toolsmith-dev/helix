@@ -1,0 +1,129 @@
+{
+  "header": {
+    "title": "Boîte de réception",
+    "sectionsAriaLabel": "Sections de la boîte de réception",
+    "tabs": {
+      "actionNeeded": "Action requise",
+      "notifications": "Notifications"
+    },
+    "keyboardHints": {
+      "navigate": "Naviguer",
+      "jump": "Ouvrir",
+      "quickApprove": "Approbation rapide",
+      "reply": "Répondre"
+    },
+    "toggleFiltersAriaLabel": "Afficher/masquer les filtres de la boîte de réception",
+    "refreshAriaLabel": "Actualiser la boîte de réception",
+    "refresh": "Actualiser"
+  },
+  "filters": {
+    "allProjects": "Tous les projets",
+    "searchPlaceholder": "Filtrer la boîte de réception...",
+    "searchAriaLabel": "Filtrer la boîte de réception",
+    "projectAriaLabel": "Filtrer la boîte de réception par projet",
+    "projectOptionName": "Projet",
+    "unreadOnly": "Non lues uniquement",
+    "markAllRead": "Tout marquer comme lu",
+    "dismissAll": "Tout ignorer",
+    "clearFilters": "Effacer les filtres"
+  },
+  "errors": {
+    "dismissAriaLabel": "Fermer l'erreur"
+  },
+  "actionNeeded": {
+    "loading": "Chargement des éléments de la boîte de réception…",
+    "filteredEmptyTitle": "Aucun élément correspondant",
+    "filteredEmptyDescription_one": "{{count}} action masquée par vos filtres actuels.",
+    "filteredEmptyDescription_other": "{{count}} actions masquées par vos filtres actuels.",
+    "emptyTitle": "Tout est à jour",
+    "emptyDescription": "Aucune autorisation en attente, question, tâche Teamwork bloquée ou revue ne nécessite votre attention pour le moment.",
+    "viewUnreadNotifications_one": "Voir {{count}} notification non lue",
+    "viewUnreadNotifications_other": "Voir {{count}} notifications non lues"
+  },
+  "snoozed": {
+    "sectionTitle": "Sessions reportées ({{count}})",
+    "sectionHint": "En sourdine jusqu'à l'échéance (se réveille sur autorisation bloquante)",
+    "until": "Jusqu'à {{time}}",
+    "tomorrow": "Demain {{time}}",
+    "open": "Ouvrir",
+    "unsnooze": "Réactiver"
+  },
+  "notifications": {
+    "loading": "Chargement des notifications…",
+    "filteredEmptyTitle": "Aucune notification correspondante",
+    "emptyTitle": "Aucune notification",
+    "emptyUnreadDescription": "Vous n'avez aucune notification non lue.",
+    "emptyFilteredDescription": "Essayez d'effacer votre recherche ou votre filtre de projet.",
+    "emptyDefaultDescription": "Les mises à jour d'agents, exécutions d'automatisations et alertes apparaîtront ici.",
+    "unreadAriaLabel": "Non lue",
+    "badges": {
+      "milestone": "Jalon",
+      "actionNeeded": "Action requise",
+      "info": "Info"
+    },
+    "jumpToCaptain": "Aller à Captain",
+    "jump": "Ouvrir",
+    "markAsReadAriaLabel": "Marquer {{title}} comme lue",
+    "markAsReadTitle": "Marquer comme lue",
+    "dismissAriaLabel": "Ignorer {{title}}",
+    "dismissTitle": "Ignorer la notification",
+    "replyToCaptainPlaceholder": "Répondre à Captain...",
+    "replyToSessionPlaceholder": "Réponse rapide à la session...",
+    "replyAriaLabel": "Répondre à la notification {{title}}",
+    "reply": "Répondre"
+  },
+  "card": {
+    "kinds": {
+      "permission": "Autorisation",
+      "question": "Question",
+      "error": "Erreur",
+      "review": "Revue",
+      "milestone": "Jalon",
+      "agentAlert": "Alerte d'agent"
+    },
+    "fallback": {
+      "toolPermissionRequested": "Autorisation d'outil demandée",
+      "branchNeedsReview": "{{branch}} · Revue requise",
+      "needsReview": "Revue requise"
+    },
+    "quickChat": "Chat rapide",
+    "workstreamWithTitle": "Flux de travail : {{title}}",
+    "workstream": "Flux de travail",
+    "actions": {
+      "jumpToCaptain": "Aller à Captain",
+      "jump": "Ouvrir",
+      "quickApprove": "Approbation rapide",
+      "allowOnce": "Autoriser une fois",
+      "allowSession": "Autoriser pour la session",
+      "denyAriaLabel": "Refuser {{tool}}",
+      "approveAndMerge": "Approuver et fusionner",
+      "retry": "Réessayer",
+      "resume": "Reprendre",
+      "snoozeAriaLabel": "Reporter {{title}}",
+      "snoozeTitle": "Reporter la session",
+      "snoozePresetsAriaLabel": "Options de report",
+      "snooze15m": "15 minutes",
+      "snooze1h": "1 heure",
+      "snoozeTomorrow": "Demain (9h00)",
+      "customSnoozeAriaLabel": "Heure de report personnalisée",
+      "customSnoozeFutureError": "Choisissez une heure future",
+      "setCustomSnooze": "Définir un report personnalisé",
+      "dismissAriaLabel": "Ignorer {{title}}",
+      "dismissTitle": "Ignorer",
+      "archiveDismissTitle": "Archiver / Ignorer"
+    },
+    "questions": {
+      "multiWaiting": "{{count}} questions en attente de réponse",
+      "answerInChat": "Répondre dans le chat",
+      "answerPlaceholder": "Saisissez votre réponse...",
+      "answerAriaLabel": "Répondre à la question pour {{target}}",
+      "answer": "Répondre"
+    },
+    "reply": {
+      "captainPlaceholder": "Répondre à Captain...",
+      "agentPlaceholder": "Réponse rapide à l'agent...",
+      "ariaLabel": "Répondre à {{title}}",
+      "submit": "Répondre"
+    }
+  }
+}

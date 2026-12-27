@@ -1,0 +1,150 @@
+{
+  "header": {
+    "title": "Mission Control",
+    "viewGroupAria": "Mission-Control-Ansicht",
+    "board": "Board",
+    "list": "Liste",
+    "projects": "Projekte",
+    "taskPrefix": "Aufgaben-",
+    "queueSuffix": "Warteschlange",
+    "queuesPaused": "Warteschlangen pausiert",
+    "toggleProjectFilters": "Projektfilter umschalten",
+    "toggleTaskFilters": "Aufgabenfilter umschalten",
+    "refresh": "Aktualisieren",
+    "refreshAria": "Mission Control aktualisieren",
+    "newProject": "Neues Projekt",
+    "dismissError": "Fehler ausblenden"
+  },
+  "needsYou": {
+    "title": "Wartet auf dich ({{count}})",
+    "ariaLabel": "Wartet auf dich",
+    "subtitle": "Berechtigungen, Fragen, Reviews & Hinweise",
+    "openInbox": "Posteingang öffnen"
+  },
+  "emptyState": {
+    "welcomeTitle": "Willkommen bei Helix Mission Control",
+    "welcomeDescription": "Erstelle ein Projekt, um aktive Agents, Aufgaben-Warteschlangen und Reviews zentral zu überwachen, oder starte direkt einen Chat.",
+    "quickChatTitle": "Neuer Schnellchat",
+    "quickChatDesc": "Chatte direkt mit {{agent}} in einer fokussierten Einzelansicht.",
+    "defaultAgentFallback": "deinem Standard-Agent",
+    "orchestrateTeamTitle": "Team orchestrieren",
+    "orchestrateTeamDesc": "Teile Arbeit in Aufgaben auf und führe ein Multi-Agent-Team parallel aus.",
+    "workspaceProjectsTitle": "Arbeitsbereich & Projekte",
+    "workspaceProjectsDesc": "Springe zu einem Projekt, wechsle Chats oder führe Befehle von überall aus.",
+    "agentStatus_one": "{{agent}} bereit · {{count}} Agent konfiguriert · {{backend}}",
+    "agentStatus_other": "{{agent}} bereit · {{count}} Agents konfiguriert · {{backend}}",
+    "agentFallback": "Agent",
+    "manageServers": "Server verwalten",
+    "pullRequests": "Pull Requests"
+  },
+  "projects": {
+    "filterPlaceholder": "Projekte filtern...",
+    "filterAria": "Projekte filtern",
+    "filterByGroupAria": "Nach Gruppe filtern",
+    "groupOptionName": "Gruppe",
+    "cardsView": "Karten",
+    "cardsViewAria": "Kartenansicht",
+    "tableView": "Tabelle",
+    "tableViewAria": "Tabellenansicht",
+    "noMatches": "Keine Projekte entsprechen dem aktuellen Filter.",
+    "sections": {
+      "needsAttention": "Aufmerksamkeit erforderlich",
+      "busy": "Aktiv",
+      "idle": "Inaktiv",
+      "pausedArchived": "Pausiert / Archiviert"
+    }
+  },
+  "taskQueue": {
+    "filters": {
+      "active": "Aktiv",
+      "needsReview": "Review nötig",
+      "running": "Läuft",
+      "queued": "Eingereiht",
+      "all": "Alle"
+    },
+    "filterByProjectAria": "Aufgaben nach Projekt filtern",
+    "filterByProjectMobileAria": "Aufgaben nach Projekt filtern (mobil)",
+    "projectOptionName": "Projekt",
+    "resumeAllQueues": "Alle Warteschlangen fortsetzen",
+    "pauseAllQueues": "Alle Warteschlangen pausieren",
+    "resumeAllQueuesTitle": "Automatisches Übernehmen aus der Aufgaben-Warteschlange in allen aktiven Projekten fortsetzen",
+    "pauseAllQueuesTitle": "Automatisches Übernehmen in allen Projekten pausieren (laufende Aufgaben werden sauber beendet)",
+    "emptyTitle": "Keine Aufgaben in dieser Ansicht",
+    "emptyDescription": "Nutze „Schnell einreihen“ auf einer Projektkarte, um Hintergrundaufgaben hinzuzufügen.",
+    "session": "Sitzung",
+    "hideDiff": "Diff ausblenden",
+    "reviewDiff": "Diff prüfen"
+  },
+  "kanban": {
+    "boardAria": "Workstreams-Kanban-Board",
+    "mobileTabsAria": "Kanban-Spalten",
+    "columns": {
+      "queued": "Eingereiht",
+      "inProgress": "In Arbeit",
+      "ready": "Bereit",
+      "done": "Erledigt"
+    },
+    "empty": {
+      "queued": "Keine eingereihten Workstreams oder Aufgaben.",
+      "inProgress": "Keine aktiven Sitzungen oder Teamwork-Läufe.",
+      "ready": "Nichts wartet auf Review oder Freigabe.",
+      "doneFiltered": "Keine abgeschlossenen Elemente entsprechen dem aktuellen Filter.",
+      "doneDefault": "Abgeschlossene, gemergte und ausgeblendete Workstreams erscheinen hier."
+    },
+    "filters": {
+      "allProjects": "Alle Projekte",
+      "filterByProjectAria": "Erledigte Workstreams nach Projekt filtern",
+      "filterTimeframeAria": "Zeitraum für Erledigte filtern",
+      "timeframe24h": "24 Std.",
+      "timeframe7d": "7 Tage",
+      "timeframeAll": "Alle"
+    },
+    "badges": {
+      "merged": "Gemergt",
+      "done": "Erledigt",
+      "dismissed": "Ausgeblendet",
+      "dismissedFailed": "Ausgeblendet (Fehlgeschlagen)",
+      "running": "Läuft",
+      "question": "Frage",
+      "needsYou": "Wartet auf dich",
+      "ready": "Bereit",
+      "failed": "Fehlgeschlagen",
+      "inProgress": "In Arbeit",
+      "inReview": "Im Review",
+      "queued": "Eingereiht",
+      "needsReview": "Review nötig",
+      "runningTask": "Laufende Aufgabe",
+      "queuedTask": "Eingereihte Aufgabe"
+    },
+    "card": {
+      "workspace": "Arbeitsbereich",
+      "updated": "Aktualisiert",
+      "openPr": "PR öffnen",
+      "openPrTooltip": "Pull Request im Browser öffnen",
+      "openPrNumberTooltip": "Pull Request #{{number}} im Browser öffnen",
+      "openWorkstreamTitle": "Workstream-Sitzung öffnen",
+      "openTaskTitle": "Aufgaben-Sitzung öffnen",
+      "openTaskQueueTitle": "Aufgaben-Warteschlange öffnen",
+      "open": "Öffnen",
+      "queue": "Warteschlange",
+      "restore": "Wiederherstellen",
+      "restoreAria": "{{title}} wiederherstellen",
+      "restoreTitle": "In aktive Workstreams wiederherstellen",
+      "dismiss": "Ausblenden",
+      "dismissAria": "{{title}} ausblenden",
+      "dismissTitle": "Aus aktiven Workstreams ausblenden (gesamter Chatverlauf bleibt erhalten)"
+    }
+  },
+  "simpleDrawer": {
+    "backToInbox": "Zurück zum Posteingang",
+    "backToPrs": "Zurück zu PRs",
+    "backToIssues": "Zurück zu Issues",
+    "backToMissionControl": "Zurück zu Mission Control",
+    "backToCaptain": "Zurück zu Captain",
+    "backToTarget": "Zurück zu {{target}}",
+    "projectFallback": "Projekt",
+    "openInAdvanced": "In Erweitert öffnen",
+    "openInAdvancedTitle": "Zum Erweiterten Modus wechseln und in einem vollständigen Tab öffnen",
+    "closeDrawerAria": "Bereich schließen"
+  }
+}

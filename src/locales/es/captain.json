@@ -1,0 +1,117 @@
+{
+  "header": {
+    "projectScopedCaptain": "Captain del proyecto",
+    "workspaceWideCaptain": "Captain del espacio de trabajo",
+    "doubleClickToRename": "{{label}} — Haz doble clic para renombrar",
+    "workstreams": "Flujos de trabajo",
+    "toggleWorkstreams": "Alternar flujos de trabajo activos",
+    "plan": "Plan",
+    "plans": "Planes",
+    "togglePlanDrawer": "Alternar panel de planes",
+    "internalLog": "Registro interno",
+    "toggleInternalLog": "Alternar registro interno de Captain",
+    "queuedCount": "{{count}} en cola",
+    "queuedTooltip": "En cola · esperando recursos"
+  },
+  "emptyState": {
+    "workspaceCoordinator": "Tu coordinador del espacio de trabajo. Pídeme planificar, dividir trabajo entre proyectos y lanzar agentes en paralelo.",
+    "projectCoordinatorBefore": "Tu coordinador para",
+    "projectCoordinatorDefaultProject": "este proyecto",
+    "projectCoordinatorAfter": ". Puedo planificar cambios, ejecutar ramas en paralelo y supervisar subtareas por ti.",
+    "footerHint": "Crearé flujos de trabajo aislados (cada uno en su propia rama) y te informaré aquí.",
+    "prompts": {
+      "parallelBugfixes": "Ejecutar correcciones en paralelo",
+      "needsAttention": "Revisar qué requiere mi atención",
+      "planFeature": "Planificar una funcionalidad y dividirla en tareas",
+      "reviewPrs": "Revisar PRs abiertos y CI"
+    }
+  },
+  "statusBar": {
+    "thinking": "Captain está trabajando…",
+    "delegating": "Delegando a flujos de trabajo…",
+    "waitingOnChildren_one": "Supervisando {{count}} flujo de trabajo activo…",
+    "waitingOnChildren_other": "Supervisando {{count}} flujos de trabajo activos…",
+    "awaitingUser": "Esperando tu respuesta",
+    "ready": "Captain está listo",
+    "loopGuardPaused": "Actualizaciones autónomas en segundo plano pausadas tras {{count}} activaciones sin intervención del usuario. Envía cualquier mensaje para reanudar la supervisión de Captain.",
+    "toggleActiveWorkstreams": "Alternar flujos de trabajo activos",
+    "workstreamCount_one": "{{count}} flujo de trabajo",
+    "workstreamCount_other": "{{count}} flujos de trabajo",
+    "log": "Registro"
+  },
+  "workstreams": {
+    "title": "Flujos de trabajo activos",
+    "refresh": "Actualizar flujos de trabajo",
+    "close": "Cerrar panel de flujos de trabajo",
+    "clearCompleted": "Limpiar completados",
+    "completed": "Completados ({{count}})",
+    "projectCaptain": "Captain del proyecto",
+    "emptyNoActiveWithArchived": "No hay flujos de trabajo activos. Los completados se archivan abajo.",
+    "emptyNoneYet": "Aún no hay flujos de trabajo activos. Pide a Captain que aborde una tarea y la delegará aquí.",
+    "status": {
+      "queuedWaiting": "En cola · esperando recursos",
+      "running": "En ejecución",
+      "needsApproval": "Requiere aprobación",
+      "needsYou": "Te necesita",
+      "ready": "Listo",
+      "merged": "Fusionado",
+      "failed": "Fallido",
+      "idle": "Inactivo"
+    },
+    "summaryCounts": {
+      "needsYou": "{{count}} te necesitan",
+      "running": "{{count}} en ejecución",
+      "ready": "{{count}} listos",
+      "failed": "{{count}} fallidos",
+      "merged": "{{count}} fusionados",
+      "idle": "{{count}} inactivos",
+      "queued": "{{count}} en cola"
+    },
+    "teamwork": {
+      "progress": "Teamwork {{progress}}",
+      "planning": "Teamwork planificando",
+      "running": "Teamwork en ejecución",
+      "synthesizing": "Teamwork sintetizando",
+      "awaitingApproval": "Teamwork esperando aprobación",
+      "failed": "Teamwork fallido",
+      "blocked": "Teamwork bloqueado",
+      "paused": "Teamwork en pausa",
+      "completed": "Teamwork completado",
+      "cancelled": "Teamwork cancelado",
+      "other": "Teamwork {{status}}",
+      "tooltipWithCounts": "Teamwork ({{status}}) — {{completed}}/{{total}} tareas completadas",
+      "tooltip": "Teamwork ({{status}})"
+    },
+    "nested": {
+      "activeOfTotal": "{{active}} activos / {{total}} flujos de trabajo",
+      "active_one": "{{count}} flujo de trabajo activo",
+      "active_other": "{{count}} flujos de trabajo activos",
+      "zeroActive_one": "0 activos · {{count}} flujo de trabajo",
+      "zeroActive_other": "0 activos · {{count}} flujos de trabajo",
+      "none": "0 flujos de trabajo activos",
+      "tooltip": "{{active}} activos de {{total}} flujos de trabajo anidados"
+    },
+    "actions": {
+      "forceStart": "Forzar inicio",
+      "forceStartAria": "Forzar inicio del flujo de trabajo {{title}}",
+      "forceStartTitle": "Iniciar de inmediato, omitiendo la cola local de recursos",
+      "cancel": "Cancelar",
+      "cancelQueuedAria": "Cancelar flujo de trabajo en cola {{title}}",
+      "cancelQueuedTitle": "Cancelar flujo de trabajo en cola",
+      "stop": "Detener",
+      "cancelAria": "Cancelar flujo de trabajo {{title}}",
+      "stopTitle": "Detener flujo de trabajo",
+      "dismiss": "Descartar",
+      "dismissAria": "Descartar flujo de trabajo {{title}}",
+      "dismissTitle": "Descartar flujo de trabajo",
+      "restore": "Restaurar",
+      "restoreAria": "Restaurar flujo de trabajo {{title}}",
+      "restoreTitle": "Restaurar a flujos de trabajo activos",
+      "open": "Abrir",
+      "openProjectCaptainAria": "Abrir Captain del proyecto {{title}}",
+      "openWorkstreamAria": "Abrir flujo de trabajo {{title}}",
+      "openProjectCaptainTitle": "Abrir sesión de Captain del proyecto",
+      "openWorkstreamTitle": "Abrir sesión del flujo de trabajo"
+    }
+  }
+}

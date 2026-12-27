@@ -1,0 +1,45 @@
+{
+  "composer": {
+    "placeholder": "Nachricht eingeben...",
+    "placeholderWorking": "Arbeitet…",
+    "placeholderWorkingQueue": "Arbeitet… Nachricht eingeben, um sie einzureihen",
+    "placeholderWorkingBtw": "Arbeitet… /btw <Frage> für eine Nebenfrage eingeben",
+    "placeholderWorkingHelixBtw": "Arbeitet… /helix:btw <Frage> für eine Nebenfrage eingeben",
+    "placeholderReplyTo": "Auf {{title}} antworten...",
+    "placeholderTeamworkOrchestrator": "Nachricht an den Orchestrator (z. B. QA neu starten, Aufgaben anpassen, Fortschritt prüfen)...",
+    "placeholderTeamworkNote": "Notiz an das aktive Team senden...",
+    "placeholderCaptainTeamwork": "Beschreibe ein Ziel für Captain mit Agent-Teamwork...",
+    "placeholderTeamworkFollowUp": "Mit dem Team weitermachen (oder Teamwork für einen Schnellchat deaktivieren)...",
+    "placeholderTeamworkTask": "Beschreibe eine komplexe Aufgabe für das Team...",
+    "placeholderAfterTeamwork": "Folgefrage stellen (oder Team-Modus für einen neuen Durchlauf aktivieren)...",
+    "clearMessage": "Nachricht leeren",
+    "send": "Senden",
+    "steer": "Steuern",
+    "launchTeam": "Team starten",
+    "queueMessage": "Nachricht einreihen",
+    "connectingToAgent": "Verbindung zum Agent wird hergestellt…",
+    "stopGeneration": "Generierung stoppen",
+    "stoppingGeneration": "Generierung wird gestoppt",
+    "stopping": "Wird gestoppt…",
+    "attachFiles": "Dateien anhängen",
+    "attachFilesNoVision": "Dateien anhängen (dieser Agent unterstützt keine native Bilderkennung)",
+    "expandComposer": "Eingabefeld erweitern",
+    "collapseComposer": "Eingabefeld minimieren",
+    "clearDraftToCollapse": "Entwurf leeren, um das Eingabefeld zu minimieren",
+    "askBtw": "BTW fragen",
+    "askSideQuestion": "Nebenfrage stellen",
+    "captainTeamworkTooltip": "Captain bitten, diese Nachricht mit Agent-Teamwork zu orchestrieren (optionales Team-Preset).",
+    "voiceDictation": "Sprachdiktat"
+  },
+  "emptyState": {
+    "startConversation": "Unterhaltung starten",
+    "askAnything": "Stelle eine Frage oder beschreibe eine Aufgabe, um loszulegen."
+  },
+  "sidePanel": {
+    "back": "Zurück",
+    "backToChat": "Zurück zum Chat",
+    "backToChatAria": "Zurück zum Chat",
+    "toggleSidePanel": "Seitenpanel umschalten",
+    "collapseSidePanel": "Seitenpanel einklappen"
+  }
+}

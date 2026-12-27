@@ -1,0 +1,408 @@
+{
+  "pullRequests": {
+    "header": {
+      "title": "Pull Requests",
+      "newPr": "Neuer PR",
+      "toggleFiltersAriaLabel": "Pull-Request-Filter umschalten",
+      "switchToCompactAriaLabel": "Zur kompakten Ansicht wechseln",
+      "switchToComfortableAriaLabel": "Zur komfortablen Ansicht wechseln",
+      "compactDensityTitle": "Kompakte Zeilendichte",
+      "comfortableDensityTitle": "Komfortable Zeilendichte",
+      "refreshAriaLabel": "Alle Pull Requests aktualisieren",
+      "refreshTitle": "Aktualisieren (r)",
+      "keyboardShortcutsAriaLabel": "Tastenkürzel",
+      "keyboardShortcutsTitle": "Tastenkürzel: j/k navigieren · Enter Vorschau · o in Tab öffnen · / suchen · r aktualisieren · Esc Vorschau schließen",
+      "settingsAriaLabel": "Einstellungen für Quellcodeverwaltung"
+    },
+    "connectedRepos": {
+      "ariaLabel": "Verbundene Repositories",
+      "linkRepoAriaLabel": "Repository verknüpfen",
+      "linkRepoTitle": "GitHub- oder Azure-DevOps-Repository verknüpfen ({{count}} nicht verknüpft)",
+      "link": "Verknüpfen",
+      "unlinkedProjectsAriaLabel": "Nicht verknüpfte Projekte",
+      "linkProjectTitle": "Projekt-Repository verknüpfen",
+      "filterProjectsPlaceholder": "Projekte filtern...",
+      "filterUnlinkedAriaLabel": "Nicht verknüpfte Projekte filtern",
+      "noMatchingProjects": "Keine passenden Projekte"
+    },
+    "queues": {
+      "ariaLabel": "Pull-Request-Triage-Warteschlangen",
+      "needsAction": "Aktion erforderlich",
+      "toReview": "Zu prüfen",
+      "myPrs": "Meine PRs",
+      "readyToMerge": "Bereit zum Mergen",
+      "allOpen": "Alle offenen",
+      "closed": "Geschlossen",
+      "all": "Alle",
+      "mergedDone": "Gemergt (Erledigt)"
+    },
+    "triageBuckets": {
+      "action_required": "Aktion erforderlich",
+      "ready_to_merge": "Bereit zum Mergen",
+      "in_review": "Im Review",
+      "draft": "Entwürfe",
+      "merged": "Gemergt (Erledigt)",
+      "closed": "Geschlossen"
+    },
+    "filters": {
+      "searchAriaLabel": "Pull Requests durchsuchen",
+      "searchPlaceholder": "Titel, #Nummer, Branch, Autor, Label suchen… (/)",
+      "clearSearchAriaLabel": "Suche leeren",
+      "sortAriaLabel": "Pull Requests sortieren",
+      "sortOptionName": "Sortieren",
+      "sort": {
+        "triage": "Triage-Priorität",
+        "updated": "Zuletzt aktualisiert",
+        "newest": "Zuletzt erstellt",
+        "oldest": "Älteste / Inaktiv",
+        "smallestDiff": "Kleinster Diff",
+        "mostDiscussed": "Meistdiskutiert"
+      },
+      "groupAriaLabel": "PRs gruppieren nach",
+      "groupOptionName": "Gruppieren nach",
+      "group": {
+        "triage": "Nach Triage-Status",
+        "flat": "Flache Liste",
+        "project": "Nach Projekt",
+        "author": "Nach Autor",
+        "provider": "Nach Anbieter"
+      },
+      "filtersButton": "Filter",
+      "clearFilters": "Filter zurücksetzen",
+      "stateAriaLabel": "PR-Statusfilter",
+      "stateOptionName": "Status",
+      "states": {
+        "open": "Offen",
+        "merged": "Gemergt",
+        "closed": "Geschlossen",
+        "all": "Alle Status"
+      },
+      "projectAriaLabel": "PR-Projektfilter",
+      "projectOptionName": "Projekt",
+      "allProjects": "Alle Projekte",
+      "providerAriaLabel": "PR-Anbieterfilter",
+      "providerOptionName": "Anbieter",
+      "allProviders": "Alle Anbieter",
+      "ciAriaLabel": "CI-Statusfilter",
+      "ciOptionName": "CI-Status",
+      "ci": {
+        "all": "Alle CI",
+        "failing": "CI fehlgeschlagen",
+        "pending": "CI ausstehend",
+        "passing": "CI erfolgreich"
+      },
+      "reviewAriaLabel": "Review-Statusfilter",
+      "reviewOptionName": "Review",
+      "review": {
+        "all": "Alle Reviews",
+        "approved": "Freigegeben",
+        "changesRequested": "Änderungen angefordert",
+        "pending": "Review ausstehend"
+      },
+      "authorAriaLabel": "Autorenfilter",
+      "authorOptionName": "Autor",
+      "allAuthors": "Alle Autoren",
+      "labelAriaLabel": "Label-Filter",
+      "labelOptionName": "Label",
+      "allLabels": "Alle Labels",
+      "unknownAuthor": "Unbekannter Autor"
+    },
+    "states": {
+      "someProjectsFailed": "Einige Projekte konnten Pull Requests nicht laden ({{count}})",
+      "settingsButton": "Einstellungen",
+      "loading": "Pull Requests aus Projekten werden geladen…",
+      "emptyUnconfiguredTitle": "Verbinde ein Repository, um Pull Requests zu triagieren",
+      "emptyUnconfiguredDescription": "Verknüpfe deine Helix-Projekte mit GitHub oder Azure DevOps, um Diffs zu prüfen, CI-Checks zu überwachen und isolierte Agent-Worktrees direkt aus PRs zu starten.",
+      "yourProjects": "Deine Helix-Projekte:",
+      "linkRepo": "Repo verknüpfen",
+      "configureSourceControl": "Quellcodeverwaltung konfigurieren",
+      "emptyNeedsAction": "Alles erledigt — nichts erfordert sofortige Aktion!",
+      "emptyReadyToMerge": "Derzeit sind keine Pull Requests bereit zum Mergen.",
+      "emptyFiltered": "Keine Pull Requests entsprechen den aktuellen Filtern."
+    },
+    "row": {
+      "yours": "Deiner",
+      "staleTitle": "Seit mehr als 7 Tagen ohne Updates offen",
+      "stale": "Inaktiv",
+      "linkedSessionsTitle_one": "{{count}} verknüpfte Helix-Agent-Sitzung",
+      "linkedSessionsTitle_other": "{{count}} verknüpfte Helix-Agent-Sitzungen",
+      "linkedSessions_one": "{{count}} Sitzung",
+      "linkedSessions_other": "{{count}} Sitzungen",
+      "commentsTitle": "{{count}} Kommentare",
+      "openInTabAriaLabel": "PR #{{number}} in Tab öffnen",
+      "openInTabTitle": "In Tab öffnen (o)"
+    },
+    "pagination": {
+      "moreAvailablePrefix": "Weitere Pull Requests verfügbar in",
+      "repositoryCount_one": "{{count}} Repository",
+      "repositoryCount_other": "{{count}} Repositories",
+      "loadMore": "Mehr laden"
+    },
+    "preview": {
+      "closePreview": "Vorschau schließen",
+      "fallbackProjectName": "Projekt"
+    }
+  },
+  "issues": {
+    "header": {
+      "titleShort": "Issues",
+      "titleSuffix": " & Work Items",
+      "projectCount_one": "{{count}} Projekt",
+      "projectCount_other": "{{count}} Projekte",
+      "toggleFiltersAriaLabel": "Issue-Filter umschalten",
+      "refreshAriaLabel": "Issues aktualisieren",
+      "refreshTitle": "Issues aktualisieren (r)",
+      "newIssue": "Neues Issue"
+    },
+    "queues": {
+      "ariaLabel": "Issue-Triage-Warteschlangen",
+      "assigned_to_me": {
+        "label": "Mir zugewiesen",
+        "description": "Offene Issues, die dir zugewiesen sind"
+      },
+      "unassigned": {
+        "label": "Nicht zugewiesen",
+        "description": "Offene Issues ohne Zuständigen"
+      },
+      "in_progress": {
+        "label": "In Arbeit",
+        "description": "Issues, die aktiv bearbeitet werden"
+      },
+      "all_open": {
+        "label": "Alle offenen",
+        "description": "Alle offenen und aktiven Issues"
+      },
+      "closed": {
+        "label": "Geschlossen / Erledigt",
+        "description": "Gelöste oder geschlossene Issues"
+      }
+    },
+    "triageBuckets": {
+      "assigned_to_me": "Mir zugewiesen",
+      "in_progress": "In Arbeit",
+      "unassigned": "Nicht zugewiesen",
+      "other_open": "Weitere offene",
+      "closed": "Geschlossen / Erledigt"
+    },
+    "filters": {
+      "searchPlaceholder": "Issues suchen… (/)",
+      "clearSearchAriaLabel": "Suche leeren",
+      "projectAriaLabel": "Nach Projekt filtern",
+      "projectOptionName": "Projekt",
+      "allProjects": "Alle Projekte",
+      "providerAriaLabel": "Nach Anbieter filtern",
+      "providerOptionName": "Anbieter",
+      "allProviders": "Alle Anbieter",
+      "sortAriaLabel": "Issues sortieren",
+      "sortOptionName": "Sortieren",
+      "sort": {
+        "triage": "Sortierung: Triage",
+        "updated": "Zuletzt aktualisiert",
+        "newest": "Neueste",
+        "oldest": "Älteste",
+        "mostDiscussed": "Meistdiskutiert"
+      },
+      "groupAriaLabel": "Issues gruppieren",
+      "groupOptionName": "Gruppieren",
+      "group": {
+        "triage": "Gruppe: Triage",
+        "flat": "Flache Liste",
+        "project": "Projekt",
+        "state": "Status",
+        "assignee": "Zuständig",
+        "provider": "Anbieter",
+        "type": "Work-Item-Typ"
+      },
+      "filtersButton": "Filter",
+      "switchToComfortableAriaLabel": "Zur komfortablen Ansicht wechseln",
+      "switchToCompactAriaLabel": "Zur kompakten Ansicht wechseln",
+      "comfortableDensityTitle": "Komfortable Dichte",
+      "compactDensityTitle": "Kompakte Dichte",
+      "clearButton": "Zurücksetzen",
+      "stateAriaLabel": "Nach Status filtern",
+      "stateOptionName": "Status",
+      "states": {
+        "open": "Offen",
+        "inProgress": "In Arbeit",
+        "closed": "Geschlossen",
+        "all": "Alle Status"
+      },
+      "assigneeAriaLabel": "Nach Zuständigem filtern",
+      "assigneeOptionName": "Zuständig",
+      "allAssignees": "Alle Zuständigen",
+      "assignedToMe": "Mir zugewiesen",
+      "unassigned": "Nicht zugewiesen",
+      "authorAriaLabel": "Nach Autor filtern",
+      "authorOptionName": "Autor",
+      "allAuthors": "Alle Autoren",
+      "labelAriaLabel": "Nach Label filtern",
+      "labelOptionName": "Label",
+      "allLabels": "Alle Labels",
+      "typeAriaLabel": "Nach Work-Item-Typ filtern",
+      "typeOptionName": "Typ",
+      "allTypes": "Alle Typen",
+      "otherGroup": "Sonstige",
+      "fallbackIssueType": "Issue",
+      "flatGroupTitle": "Issues ({{count}})"
+    },
+    "states": {
+      "dismissNotificationAriaLabel": "Benachrichtigung ausblenden",
+      "openSettings": "Quellcodeverwaltung öffnen",
+      "someProjectsFailed": "Einige Projekte konnten Issues nicht laden ({{count}})",
+      "loading": "Issues aus Projekten werden geladen…",
+      "emptyUnconfiguredTitle": "Keine Projekte mit Quellcodeverwaltung verknüpft",
+      "emptyUnconfiguredDescription": "Konfiguriere GitHub-, Azure-DevOps- oder GitLab-Verknüpfungen für deine Projekte, um Issues hier zu durchsuchen und zu triagieren.",
+      "settingsButton": "Einstellungen für Quellcodeverwaltung",
+      "emptyFiltered": "Keine Issues entsprechen den aktuellen Filtern.",
+      "clearFilters": "Filter zurücksetzen",
+      "loadMore": "Mehr Issues laden",
+      "unlinkedProjects_one": "{{count}} Projekt ist mit keinem Issue-Tracker verknüpft ({{projects}}).",
+      "unlinkedProjects_other": "{{count}} Projekte sind mit keinem Issue-Tracker verknüpft ({{projects}})."
+    },
+    "row": {
+      "sessions_one": "{{count}} Sitzung",
+      "sessions_other": "{{count}} Sitzungen",
+      "sendToPlanner": "An Planer senden",
+      "plan": "Planen",
+      "sendToCaptainAriaLabel": "{{key}} an Captain senden",
+      "startChatAriaLabel": "Chat für {{key}} starten",
+      "sendToCaptainTitle": "An Captain senden (an Eingabe anhängen)",
+      "startChatTitle": "Chat starten (Entwurf vorausfüllen)",
+      "queueTaskAriaLabel": "Aufgabe für {{key}} einreihen",
+      "queueTaskTitle": "Aufgabe einreihen",
+      "openInTabAriaLabel": "{{key}} in Tab öffnen",
+      "openInTabTitle": "In Tab öffnen"
+    },
+    "toasts": {
+      "failedToStartChat": "Chat konnte nicht gestartet werden: {{error}}",
+      "queuedTask": "Aufgabe eingereiht: „{{title}}“"
+    },
+    "preview": {
+      "closePreview": "Vorschau schließen"
+    }
+  },
+  "diffReview": {
+    "emptyDefault": "Noch keine Dateiänderungen erfasst. Klicke im Chat auf „Prüfen“ in einer Karte für geänderte Dateien.",
+    "refreshGitDiffAriaLabel": "Git-Diff aktualisieren",
+    "refreshDiff": "Diff aktualisieren",
+    "summary": {
+      "filesChanged_one": "{{count}} Datei geändert",
+      "filesChanged_other": "{{count}} Dateien geändert",
+      "viewedAriaLabel": "{{viewed}} von {{total}} Dateien geprüft",
+      "viewedCount": "Geprüft {{viewed}} / {{total}}",
+      "checkpointsButton": "Checkpoints ({{count}})",
+      "jumpToFile": "Zu Datei springen",
+      "expandAllTitle": "Alle Dateien ausklappen",
+      "collapseAllTitle": "Alle Dateien einklappen",
+      "expandAll": "Alle ausklappen",
+      "collapseAll": "Alle einklappen"
+    },
+    "checkpoints": {
+      "titleWithCount": "Worktree-Checkpoints ({{count}})",
+      "ariaLabel": "Worktree-Checkpoints",
+      "perTurnTitle": "Worktree-Checkpoints pro Schritt",
+      "saveSnapshot": "Snapshot speichern",
+      "saving": "Wird gespeichert…",
+      "snapshot": "Snapshot",
+      "defaultLabel": "Worktree-Checkpoint",
+      "filesCount": "{{count}} Dateien",
+      "restore": "Checkpoint wiederherstellen"
+    },
+    "fileIndex": {
+      "ariaLabel": "Index geänderter Dateien",
+      "filterAriaLabel": "Geänderte Dateien filtern",
+      "filterPlaceholder": "{{count}} geänderte Dateien filtern…",
+      "clearFilterAriaLabel": "Dateifilter leeren",
+      "noMatch": "Keine geänderten Dateien entsprechen „{{query}}“."
+    },
+    "omission": {
+      "prunedBanner": "Der rohe Diff-Text dieses Snapshots wurde zum Sparen von Speicherplatz gekürzt. Dateipfade und +/- Zeilenzahlen bleiben erhalten.",
+      "badges": {
+        "lockfileTitle": "Diff für Lockfile oder generierte Datei übersprungen",
+        "lockfile": "Lockfile",
+        "truncatedTitle": "Diff wurde aufgrund von Speicherlimits gekürzt",
+        "truncated": "Gekürzt",
+        "binaryTitle": "Binärdatei — Text-Diff nicht verfügbar",
+        "binary": "Binär",
+        "tooLargeTitle": "Datei überschreitet das Diff-Größenlimit",
+        "tooLarge": "Zu groß",
+        "skippedTitle": "Diff-Vorschau übersprungen",
+        "skipped": "Übersprungen",
+        "prunedTitle": "Roher Diff-Text wurde zum Sparen von Speicherplatz entfernt",
+        "pruned": "Bereinigt"
+      },
+      "messages": {
+        "pruned": "Diff zum Sparen von Speicherplatz entfernt — Dateipfad und +/- Zeilenzahlen bleiben erhalten.",
+        "lockfile": "Diff für Lockfile oder generierte Datei übersprungen, um den Sitzungsverlauf schlank zu halten.",
+        "truncated": "Diff ausgelassen, da dieser Snapshot das Speicherlimit überschritten hat.",
+        "binary": "Binärdatei — Text-Diff-Vorschau ist nicht verfügbar.",
+        "tooLarge": "Datei zu groß — Diff-Vorschau übersprungen.",
+        "skipped": "Diff-Vorschau übersprungen.",
+        "noPreview": "Keine Diff-Vorschau verfügbar.",
+        "truncatedFooter": "Diff gekürzt, um im Speicherlimit zu bleiben — nur der Anfang dieses Datei-Diffs wurde gespeichert."
+      }
+    },
+    "commit": {
+      "messagePlaceholder": "Commit-Nachricht...",
+      "generateAriaLabel": "Commit-Nachricht generieren",
+      "generateTitle": "Commit-Nachricht mit KI aus dem aktuellen Diff generieren",
+      "generating": "Wird generiert…",
+      "generate": "Generieren",
+      "committing": "Commit läuft…",
+      "commit": "Committen",
+      "committed": "Committed {{sha}}",
+      "createPrTitle": "Branch pushen und Pull Request erstellen",
+      "creatingPr": "PR wird erstellt…",
+      "pushAndPr": "Push & PR"
+    },
+    "prActions": {
+      "fixFailingChecksTitle": "Fehlgeschlagene CI-Checks & Logs abrufen und Agent um Behebung bitten",
+      "fixFailingChecks": "Fehlgeschlagene Checks beheben",
+      "addressReviewCommentsTitle": "Ungelöste PR-Review-Threads abrufen und an den Agent senden",
+      "addressReviewComments": "PR-Review-Kommentare bearbeiten",
+      "dismissStatusAriaLabel": "Status ausblenden"
+    },
+    "fileRow": {
+      "draftNotesTitle_one": "{{count}} Entwurfs-Review-Notiz",
+      "draftNotesTitle_other": "{{count}} Entwurfs-Review-Notizen",
+      "unresolvedCommentsTitle": "{{unresolved}} ungelöst von {{total}} Kommentaren",
+      "reviewCommentsTitle_one": "{{count}} Review-Kommentar",
+      "reviewCommentsTitle_other": "{{count}} Review-Kommentare",
+      "openComments": "{{count}} offen",
+      "renamed": "Umbenannt",
+      "revertedFile": "{{path}} zurückgesetzt",
+      "confirm": "Bestätigen",
+      "cancel": "Abbrechen",
+      "revertFileAriaLabel": "Datei {{path}} zurücksetzen",
+      "revertFileTitle": "Alle Änderungen in {{path}} verwerfen",
+      "revert": "Zurücksetzen",
+      "markViewedAriaLabel": "{{path}} als geprüft markieren",
+      "viewed": "Geprüft"
+    },
+    "hunk": {
+      "addNoteAriaLabel": "Notiz zu {{path}} {{side}} Zeile {{line}} hinzufügen",
+      "addNoteTitle": "Klicken für eine Review-Notiz (Umschalt+Klick für Zeilenbereich)",
+      "revertedHunk": "Abschnitt in {{path}} zurückgesetzt",
+      "revertHunkAriaLabel": "Abschnitt {{index}} in {{path}} zurücksetzen",
+      "revertHunkTitle": "Diesen Abschnitt verwerfen",
+      "revertHunk": "Abschnitt zurücksetzen"
+    },
+    "notes": {
+      "editNoteAriaLabel": "Notiz zu {{path}} {{range}} bearbeiten",
+      "edit": "Bearbeiten",
+      "deleteNoteAriaLabel": "Notiz zu {{path}} {{range}} löschen",
+      "delete": "Löschen",
+      "expandRangeHint": "Umschalt+Klick auf eine weitere Zeile, um den Bereich zu erweitern",
+      "editorAriaLabel": "Diff-Review-Notiz",
+      "editorPlaceholder": "Feedback für den Agent zu dieser Zeile eingeben...",
+      "updateNote": "Notiz aktualisieren",
+      "addNote": "Notiz hinzufügen",
+      "reviewNotesCount_one": "{{count}} Review-Notiz",
+      "reviewNotesCount_other": "{{count}} Review-Notizen",
+      "hide": "Ausblenden",
+      "clearAll": "Alle leeren",
+      "sendNotesToAgent": "Notizen an Agent senden",
+      "removeNoteAriaLabel": "Notiz zu {{path}} entfernen"
+    }
+  }
+}

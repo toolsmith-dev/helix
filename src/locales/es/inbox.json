@@ -1,0 +1,129 @@
+{
+  "header": {
+    "title": "Bandeja de entrada",
+    "sectionsAriaLabel": "Secciones de la bandeja de entrada",
+    "tabs": {
+      "actionNeeded": "Acción requerida",
+      "notifications": "Notificaciones"
+    },
+    "keyboardHints": {
+      "navigate": "Navegar",
+      "jump": "Ir",
+      "quickApprove": "Aprobar rápido",
+      "reply": "Responder"
+    },
+    "toggleFiltersAriaLabel": "Alternar filtros de la bandeja de entrada",
+    "refreshAriaLabel": "Actualizar bandeja de entrada",
+    "refresh": "Actualizar"
+  },
+  "filters": {
+    "allProjects": "Todos los proyectos",
+    "searchPlaceholder": "Filtrar bandeja de entrada...",
+    "searchAriaLabel": "Filtrar bandeja de entrada",
+    "projectAriaLabel": "Filtrar bandeja de entrada por proyecto",
+    "projectOptionName": "Proyecto",
+    "unreadOnly": "Solo no leídas",
+    "markAllRead": "Marcar todo como leído",
+    "dismissAll": "Descartar todo",
+    "clearFilters": "Limpiar filtros"
+  },
+  "errors": {
+    "dismissAriaLabel": "Descartar error"
+  },
+  "actionNeeded": {
+    "loading": "Cargando elementos de la bandeja…",
+    "filteredEmptyTitle": "Sin elementos coincidentes",
+    "filteredEmptyDescription_one": "{{count}} elemento pendiente oculto por los filtros actuales.",
+    "filteredEmptyDescription_other": "{{count}} elementos pendientes ocultos por los filtros actuales.",
+    "emptyTitle": "Todo al día",
+    "emptyDescription": "No hay permisos pendientes, preguntas, tareas bloqueadas de Teamwork ni revisiones que requieran tu atención ahora mismo.",
+    "viewUnreadNotifications_one": "Ver {{count}} notificación sin leer",
+    "viewUnreadNotifications_other": "Ver {{count}} notificaciones sin leer"
+  },
+  "snoozed": {
+    "sectionTitle": "Sesiones pospuestas ({{count}})",
+    "sectionHint": "Silenciadas hasta la hora prevista (se reactivan ante permisos bloqueantes)",
+    "until": "Hasta {{time}}",
+    "tomorrow": "Mañana {{time}}",
+    "open": "Abrir",
+    "unsnooze": "Reactivar"
+  },
+  "notifications": {
+    "loading": "Cargando notificaciones…",
+    "filteredEmptyTitle": "Sin notificaciones coincidentes",
+    "emptyTitle": "Sin notificaciones",
+    "emptyUnreadDescription": "No tienes notificaciones sin leer.",
+    "emptyFilteredDescription": "Prueba a limpiar la búsqueda o el filtro de proyecto.",
+    "emptyDefaultDescription": "Las actualizaciones de agentes, ejecuciones de automatizaciones y alertas aparecerán aquí.",
+    "unreadAriaLabel": "No leída",
+    "badges": {
+      "milestone": "Hito",
+      "actionNeeded": "Acción requerida",
+      "info": "Info"
+    },
+    "jumpToCaptain": "Ir a Captain",
+    "jump": "Ir",
+    "markAsReadAriaLabel": "Marcar {{title}} como leída",
+    "markAsReadTitle": "Marcar como leída",
+    "dismissAriaLabel": "Descartar {{title}}",
+    "dismissTitle": "Descartar notificación",
+    "replyToCaptainPlaceholder": "Responder a Captain...",
+    "replyToSessionPlaceholder": "Respuesta rápida a la sesión...",
+    "replyAriaLabel": "Responder a la notificación {{title}}",
+    "reply": "Responder"
+  },
+  "card": {
+    "kinds": {
+      "permission": "Permiso",
+      "question": "Pregunta",
+      "error": "Error",
+      "review": "Revisión",
+      "milestone": "Hito",
+      "agentAlert": "Alerta de agente"
+    },
+    "fallback": {
+      "toolPermissionRequested": "Permiso de herramienta solicitado",
+      "branchNeedsReview": "{{branch}} · Requiere revisión",
+      "needsReview": "Requiere revisión"
+    },
+    "quickChat": "Chat rápido",
+    "workstreamWithTitle": "Flujo de trabajo: {{title}}",
+    "workstream": "Flujo de trabajo",
+    "actions": {
+      "jumpToCaptain": "Ir a Captain",
+      "jump": "Ir",
+      "quickApprove": "Aprobar rápido",
+      "allowOnce": "Permitir una vez",
+      "allowSession": "Permitir en esta sesión",
+      "denyAriaLabel": "Denegar {{tool}}",
+      "approveAndMerge": "Aprobar y fusionar",
+      "retry": "Reintentar",
+      "resume": "Reanudar",
+      "snoozeAriaLabel": "Posponer {{title}}",
+      "snoozeTitle": "Posponer sesión",
+      "snoozePresetsAriaLabel": "Opciones para posponer",
+      "snooze15m": "15 minutos",
+      "snooze1h": "1 hora",
+      "snoozeTomorrow": "Mañana (9:00)",
+      "customSnoozeAriaLabel": "Hora personalizada para posponer",
+      "customSnoozeFutureError": "Elige una hora futura",
+      "setCustomSnooze": "Definir hora personalizada",
+      "dismissAriaLabel": "Descartar {{title}}",
+      "dismissTitle": "Descartar",
+      "archiveDismissTitle": "Archivar / Descartar"
+    },
+    "questions": {
+      "multiWaiting": "{{count}} preguntas esperando respuesta",
+      "answerInChat": "Responder en el chat",
+      "answerPlaceholder": "Escribe tu respuesta...",
+      "answerAriaLabel": "Responder pregunta para {{target}}",
+      "answer": "Responder"
+    },
+    "reply": {
+      "captainPlaceholder": "Responder a Captain...",
+      "agentPlaceholder": "Respuesta rápida al agente...",
+      "ariaLabel": "Responder a {{title}}",
+      "submit": "Responder"
+    }
+  }
+}

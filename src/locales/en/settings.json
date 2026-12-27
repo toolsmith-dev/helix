@@ -108,7 +108,10 @@
       "options": {
         "auto": "Auto (System)",
         "en": "English",
-        "zh-CN": "简体中文 (Preview)"
+        "zh-CN": "简体中文",
+        "es": "Español",
+        "de": "Deutsch",
+        "fr": "Français"
       }
     }
   },
