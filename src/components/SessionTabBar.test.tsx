@@ -387,6 +387,8 @@ describe("SessionTabBar", () => {
     expect(closeBtn.className).toContain("w-6");
 
     const header = screen.getByTestId("session-tab-strip").closest("header");
+    expect(header?.className).toContain("hidden");
+    expect(header?.className).toContain("md:flex");
     expect(header?.className).toContain("h-8");
     expect(header?.className).toContain("md:h-9");
     expect(closeBtn.className).toContain("opacity-70");

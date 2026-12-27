@@ -176,16 +176,17 @@ describe("TitleBar", () => {
     );
 
     const bar = screen.getByTestId("title-bar");
-    expect(bar.className).toContain("h-10");
+    expect(bar.className).toContain("h-11");
+    expect(bar.className).toContain("md:h-10");
 
     const toggleBtn = screen.getByRole("button", { name: "Toggle sidebar" });
-    expect(toggleBtn.className).toContain("h-8");
-    expect(toggleBtn.className).toContain("w-8");
+    expect(toggleBtn.className).toContain("h-10");
+    expect(toggleBtn.className).toContain("w-10");
     expect(toggleBtn.className).toContain("md:h-7");
 
     const paletteBtn = screen.getByRole("button", { name: "Command palette" });
-    expect(paletteBtn.className).toContain("h-8");
-    expect(paletteBtn.className).toContain("w-8");
+    expect(paletteBtn.className).toContain("h-10");
+    expect(paletteBtn.className).toContain("w-10");
     expect(paletteBtn.className).toContain("md:w-[280px]");
     expect(paletteBtn).toHaveTextContent("Search projects, chats, or commands…");
     const labelSpan = screen.getByText("Search projects, chats, or commands…");
@@ -482,7 +483,7 @@ describe("TitleBar", () => {
 
     // Mobile button is shown on < sm while desktop segmented pill is shown on sm+
     expect(mobileToggle.className).toContain("sm:hidden");
-    expect(mobileToggle.className).toContain("h-8");
+    expect(mobileToggle.className).toContain("h-10");
     expect(desktopToggle.className).toContain("hidden");
     expect(desktopToggle.className).toContain("sm:inline-flex");
 
@@ -541,7 +542,7 @@ describe("TitleBar", () => {
     );
 
     const installBtn = screen.getByRole("button", { name: "Install Helix app" });
-    expect(installBtn.className).toContain("w-8");
+    expect(installBtn.className).toContain("w-10");
     expect(installBtn.className).toContain("sm:w-auto");
     expect(installBtn.querySelector("span")?.className).toContain("hidden");
     expect(installBtn.querySelector("span")?.className).toContain("sm:inline");
@@ -583,7 +584,7 @@ describe("TitleBar", () => {
 
     const paletteBtn = screen.getByRole("button", { name: "Command palette" });
     expect(columns[1]).toContainElement(paletteBtn);
-    expect(paletteBtn.className).toContain("w-8");
+    expect(paletteBtn.className).toContain("w-10");
     expect(paletteBtn.className).toContain("md:w-[280px]");
     expect(paletteBtn.className).toContain("lg:w-[380px]");
     expect(paletteBtn.className).toContain("xl:w-[420px]");
@@ -612,5 +613,62 @@ describe("TitleBar", () => {
     });
     // Native title is stashed while AppTooltipLayer displays its tooltip
     expect(paletteBtn).not.toHaveAttribute("title");
+  });
+
+  it("renders a mobile-only current-tab trigger in Advanced Mode with clamped count and hides it in Simple Mode", async () => {
+    const user = userEvent.setup();
+    const onOpenMobileTabSwitcher = vi.fn();
+
+    const { rerender } = render(
+      <TitleBar
+        uiMode="advanced"
+        mobileActiveTabLabel="Workspace Captain"
+        mobileOpenTabCount={4}
+        onOpenMobileTabSwitcher={onOpenMobileTabSwitcher}
+        onToggleSidebar={vi.fn()}
+        onOpenCommandPalette={vi.fn()}
+      />,
+    );
+
+    const trigger = screen.getByTestId("mobile-current-tab-trigger");
+    expect(trigger.className).toContain("md:hidden");
+    expect(trigger.className).toContain("h-10");
+    expect(trigger).toHaveTextContent("Workspace Captain");
+    expect(screen.getByTestId("mobile-current-tab-count")).toHaveTextContent(
+      "4",
+    );
+
+    await user.click(trigger);
+    expect(onOpenMobileTabSwitcher).toHaveBeenCalledTimes(1);
+
+    // Clamps count > 99 to 99+
+    rerender(
+      <TitleBar
+        uiMode="advanced"
+        mobileActiveTabLabel="Workspace Captain"
+        mobileOpenTabCount={125}
+        onOpenMobileTabSwitcher={onOpenMobileTabSwitcher}
+        onToggleSidebar={vi.fn()}
+        onOpenCommandPalette={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("mobile-current-tab-count")).toHaveTextContent(
+      "99+",
+    );
+
+    // Hidden in Simple Mode
+    rerender(
+      <TitleBar
+        uiMode="simple"
+        mobileActiveTabLabel="Workspace Captain"
+        mobileOpenTabCount={4}
+        onOpenMobileTabSwitcher={onOpenMobileTabSwitcher}
+        onToggleSidebar={vi.fn()}
+        onOpenCommandPalette={vi.fn()}
+      />,
+    );
+    expect(
+      screen.queryByTestId("mobile-current-tab-trigger"),
+    ).not.toBeInTheDocument();
   });
 });

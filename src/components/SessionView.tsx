@@ -8081,7 +8081,7 @@ export default function SessionView({
                   });
                 }}
                 className={cn(
-                  "inline-flex items-center gap-1 sm:gap-1.5 h-7 px-1.5 sm:px-2 rounded-md border text-xs font-medium transition-colors cursor-pointer shrink-0",
+                  "inline-flex items-center gap-1 sm:gap-1.5 h-8 sm:h-7 px-2 rounded-md border text-xs font-medium transition-colors cursor-pointer shrink-0",
                   showCaptainWorkstreams
                     ? "border-primary/40 bg-primary/15 text-primary"
                     : "border-border/80 bg-muted/40 hover:bg-accent text-foreground/85 hover:text-foreground",
@@ -8137,7 +8137,7 @@ export default function SessionView({
                   });
                 }}
                 className={cn(
-                  "inline-flex items-center gap-1 sm:gap-1.5 h-7 px-1.5 sm:px-2 rounded-md border text-xs font-medium transition-colors cursor-pointer shrink-0",
+                  "inline-flex items-center gap-1 sm:gap-1.5 h-8 sm:h-7 px-2 rounded-md border text-xs font-medium transition-colors cursor-pointer shrink-0",
                   showCaptainPlanDrawer
                     ? "border-primary/40 bg-primary/15 text-primary"
                     : "border-border/80 bg-muted/40 hover:bg-accent text-foreground/85 hover:text-foreground",
@@ -8323,7 +8323,7 @@ export default function SessionView({
                 aria-expanded={showHeaderOverflowMenu}
                 title="More actions"
                 onClick={() => setShowHeaderOverflowMenu((v) => !v)}
-                className="h-7 w-7 md:h-6 md:w-6 relative"
+                className="h-8 w-8 md:h-6 md:w-6 relative"
               >
                 <MoreHorizontal className="h-3.5 w-3.5" />
                 {(browserState.isOpen || activeTerminalCount > 0) && (
@@ -10887,14 +10887,14 @@ export default function SessionView({
         className={cn(
           "bg-background helix-glass-canvas shrink-0",
           isReadOnlyChildSession
-            ? "border-t border-border/50 px-3 sm:px-6 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+            ? "border-t border-border/50 px-3 sm:px-6 py-2"
             : isInactiveTile
               ? "px-2 py-1.5"
               : isMobileCompactComposer
-                ? "px-2.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+                ? "px-2.5 pt-1.5 pb-2"
                 : compact
                   ? "px-3 py-2"
-                  : "px-2.5 sm:px-6 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:py-3",
+                  : "px-2.5 sm:px-6 pt-2 pb-2 sm:py-3",
           isCenteredEmptyChat && "mb-auto pb-8",
         )}
       >

@@ -742,7 +742,7 @@ export default function ProjectDetail({
           </div>
 
           {/* Live Quick-Config Pill Strip */}
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1">
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
             <div className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/80 bg-card/50 px-2 py-0.5 text-[11px]">
               <Bot className="h-3 w-3 text-muted-foreground shrink-0" />
               <label

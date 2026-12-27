@@ -2655,4 +2655,43 @@ describe("ProjectSidebar", () => {
     expect(screen.queryByText("Idle Alpha Captain")).not.toBeInTheDocument();
     expect(screen.getByTestId("sidebar-captains-count")).toHaveTextContent("1");
   });
+
+  it("renders mobile drawer close button and mobile session overflow menu trigger", async () => {
+    const user = userEvent.setup();
+    const onCloseMobileDrawer = vi.fn();
+
+    render(
+      <ProjectSidebar
+        projects={sampleProjects}
+        sessionsByProject={sampleSessions}
+        standaloneSessions={[]}
+        selectedProjectId="p1"
+        openSessionIds={["s1"]}
+        focusedSessionId="s1"
+        sessionActivity={{}}
+        onSelectProject={vi.fn()}
+        onCreateProject={vi.fn()}
+        onCreateSession={vi.fn()}
+        onCreateStandaloneSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSession={vi.fn()}
+        onRenameSession={vi.fn()}
+        onOpenBackends={vi.fn()}
+        activeBackendLabel="Local"
+        darkMode={true}
+        onToggleDarkMode={vi.fn()}
+        onCloseMobileDrawer={onCloseMobileDrawer}
+      />,
+    );
+
+    const closeBtn = screen.getByTestId("mobile-sidebar-close");
+    await user.click(closeBtn);
+    expect(onCloseMobileDrawer).toHaveBeenCalledTimes(1);
+
+    // Switch to Recent view so session rows render immediately
+    await user.click(screen.getByRole("button", { name: "Recent" }));
+    const moreBtn = screen.getByTestId("sidebar-mobile-more-s1");
+    await user.click(moreBtn);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+  });
 });
