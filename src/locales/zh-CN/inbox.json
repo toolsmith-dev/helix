@@ -1,0 +1,129 @@
+{
+  "header": {
+    "title": "收件箱",
+    "sectionsAriaLabel": "收件箱分区",
+    "tabs": {
+      "actionNeeded": "待处理",
+      "notifications": "通知"
+    },
+    "keyboardHints": {
+      "navigate": "导航",
+      "jump": "跳转",
+      "quickApprove": "快速批准",
+      "reply": "回复"
+    },
+    "toggleFiltersAriaLabel": "切换收件箱筛选",
+    "refreshAriaLabel": "刷新收件箱",
+    "refresh": "刷新"
+  },
+  "filters": {
+    "allProjects": "全部项目",
+    "searchPlaceholder": "筛选收件箱...",
+    "searchAriaLabel": "筛选收件箱",
+    "projectAriaLabel": "按项目筛选收件箱",
+    "projectOptionName": "项目",
+    "unreadOnly": "仅看未读",
+    "markAllRead": "全部标为已读",
+    "dismissAll": "全部忽略",
+    "clearFilters": "清除筛选"
+  },
+  "errors": {
+    "dismissAriaLabel": "关闭错误提示"
+  },
+  "actionNeeded": {
+    "loading": "正在加载收件箱条目…",
+    "filteredEmptyTitle": "没有匹配的条目",
+    "filteredEmptyDescription_one": "当前筛选条件隐藏了 {{count}} 个待处理条目。",
+    "filteredEmptyDescription_other": "当前筛选条件隐藏了 {{count}} 个待处理条目。",
+    "emptyTitle": "全部处理完毕",
+    "emptyDescription": "目前没有待处理的权限请求、提问、受阻的协作任务或评审需要关注。",
+    "viewUnreadNotifications_one": "查看 {{count}} 条未读通知",
+    "viewUnreadNotifications_other": "查看 {{count}} 条未读通知"
+  },
+  "snoozed": {
+    "sectionTitle": "已延后会话 ({{count}})",
+    "sectionHint": "到期前静音（遇到阻塞性权限请求时唤醒）",
+    "until": "截至 {{time}}",
+    "tomorrow": "明天 {{time}}",
+    "open": "打开",
+    "unsnooze": "取消延后"
+  },
+  "notifications": {
+    "loading": "正在加载通知…",
+    "filteredEmptyTitle": "没有匹配的通知",
+    "emptyTitle": "暂无通知",
+    "emptyUnreadDescription": "您没有未读通知。",
+    "emptyFilteredDescription": "请尝试清除搜索条件或项目筛选。",
+    "emptyDefaultDescription": "智能体动态、自动化运行结果与提醒将显示在这里。",
+    "unreadAriaLabel": "未读",
+    "badges": {
+      "milestone": "里程碑",
+      "actionNeeded": "待处理",
+      "info": "信息"
+    },
+    "jumpToCaptain": "跳转到领航员",
+    "jump": "跳转",
+    "markAsReadAriaLabel": "将 {{title}} 标为已读",
+    "markAsReadTitle": "标为已读",
+    "dismissAriaLabel": "忽略 {{title}}",
+    "dismissTitle": "忽略通知",
+    "replyToCaptainPlaceholder": "回复领航员...",
+    "replyToSessionPlaceholder": "快速回复会话...",
+    "replyAriaLabel": "回复通知 {{title}}",
+    "reply": "回复"
+  },
+  "card": {
+    "kinds": {
+      "permission": "权限",
+      "question": "提问",
+      "error": "错误",
+      "review": "评审",
+      "milestone": "里程碑",
+      "agentAlert": "智能体提醒"
+    },
+    "fallback": {
+      "toolPermissionRequested": "请求工具权限",
+      "branchNeedsReview": "{{branch}} · 待评审",
+      "needsReview": "待评审"
+    },
+    "quickChat": "快速对话",
+    "workstreamWithTitle": "工作流：{{title}}",
+    "workstream": "工作流",
+    "actions": {
+      "jumpToCaptain": "跳转到领航员",
+      "jump": "跳转",
+      "quickApprove": "快速批准",
+      "allowOnce": "仅允许一次",
+      "allowSession": "本会话允许",
+      "denyAriaLabel": "拒绝 {{tool}}",
+      "approveAndMerge": "批准并合并",
+      "retry": "重试",
+      "resume": "恢复",
+      "snoozeAriaLabel": "延后 {{title}}",
+      "snoozeTitle": "延后会话",
+      "snoozePresetsAriaLabel": "延后预设",
+      "snooze15m": "15 分钟",
+      "snooze1h": "1 小时",
+      "snoozeTomorrow": "明天 (上午 9:00)",
+      "customSnoozeAriaLabel": "自定义延后时间",
+      "customSnoozeFutureError": "请选择一个将来的时间",
+      "setCustomSnooze": "设置自定义延后",
+      "dismissAriaLabel": "忽略 {{title}}",
+      "dismissTitle": "忽略",
+      "archiveDismissTitle": "归档 / 忽略"
+    },
+    "questions": {
+      "multiWaiting": "{{count}} 个问题等待回复",
+      "answerInChat": "在对话中回复",
+      "answerPlaceholder": "输入您的回复...",
+      "answerAriaLabel": "回复 {{target}} 的问题",
+      "answer": "回复"
+    },
+    "reply": {
+      "captainPlaceholder": "回复领航员...",
+      "agentPlaceholder": "快速回复智能体...",
+      "ariaLabel": "回复 {{title}}",
+      "submit": "回复"
+    }
+  }
+}

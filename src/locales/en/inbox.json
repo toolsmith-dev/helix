@@ -1,0 +1,129 @@
+{
+  "header": {
+    "title": "Inbox",
+    "sectionsAriaLabel": "Inbox sections",
+    "tabs": {
+      "actionNeeded": "Action Needed",
+      "notifications": "Notifications"
+    },
+    "keyboardHints": {
+      "navigate": "Navigate",
+      "jump": "Jump",
+      "quickApprove": "Quick Approve",
+      "reply": "Reply"
+    },
+    "toggleFiltersAriaLabel": "Toggle inbox filters",
+    "refreshAriaLabel": "Refresh Inbox",
+    "refresh": "Refresh"
+  },
+  "filters": {
+    "allProjects": "All Projects",
+    "searchPlaceholder": "Filter inbox...",
+    "searchAriaLabel": "Filter inbox",
+    "projectAriaLabel": "Filter inbox by project",
+    "projectOptionName": "Project",
+    "unreadOnly": "Unread only",
+    "markAllRead": "Mark all read",
+    "dismissAll": "Dismiss all",
+    "clearFilters": "Clear filters"
+  },
+  "errors": {
+    "dismissAriaLabel": "Dismiss error"
+  },
+  "actionNeeded": {
+    "loading": "Loading inbox items…",
+    "filteredEmptyTitle": "No matching items",
+    "filteredEmptyDescription_one": "{{count}} action item hidden by your current filters.",
+    "filteredEmptyDescription_other": "{{count}} action items hidden by your current filters.",
+    "emptyTitle": "All caught up",
+    "emptyDescription": "No pending permissions, questions, blocked teamwork tasks, or reviews need your attention right now.",
+    "viewUnreadNotifications_one": "View {{count}} unread notification",
+    "viewUnreadNotifications_other": "View {{count}} unread notifications"
+  },
+  "snoozed": {
+    "sectionTitle": "Snoozed Sessions ({{count}})",
+    "sectionHint": "Muted until due (wakes on blocking permission)",
+    "until": "Until {{time}}",
+    "tomorrow": "Tomorrow {{time}}",
+    "open": "Open",
+    "unsnooze": "Unsnooze"
+  },
+  "notifications": {
+    "loading": "Loading notifications…",
+    "filteredEmptyTitle": "No matching notifications",
+    "emptyTitle": "No notifications",
+    "emptyUnreadDescription": "You have no unread notifications.",
+    "emptyFilteredDescription": "Try clearing your search or project filter.",
+    "emptyDefaultDescription": "Agent updates, automation runs, and alerts will appear here.",
+    "unreadAriaLabel": "Unread",
+    "badges": {
+      "milestone": "Milestone",
+      "actionNeeded": "Action Needed",
+      "info": "Info"
+    },
+    "jumpToCaptain": "Jump to Captain",
+    "jump": "Jump",
+    "markAsReadAriaLabel": "Mark {{title}} as read",
+    "markAsReadTitle": "Mark as read",
+    "dismissAriaLabel": "Dismiss {{title}}",
+    "dismissTitle": "Dismiss notification",
+    "replyToCaptainPlaceholder": "Reply to Captain...",
+    "replyToSessionPlaceholder": "Quick reply to session...",
+    "replyAriaLabel": "Reply to notification {{title}}",
+    "reply": "Reply"
+  },
+  "card": {
+    "kinds": {
+      "permission": "Permission",
+      "question": "Question",
+      "error": "Error",
+      "review": "Review",
+      "milestone": "Milestone",
+      "agentAlert": "Agent Alert"
+    },
+    "fallback": {
+      "toolPermissionRequested": "Tool permission requested",
+      "branchNeedsReview": "{{branch}} · Needs review",
+      "needsReview": "Needs review"
+    },
+    "quickChat": "Quick Chat",
+    "workstreamWithTitle": "Workstream: {{title}}",
+    "workstream": "Workstream",
+    "actions": {
+      "jumpToCaptain": "Jump to Captain",
+      "jump": "Jump",
+      "quickApprove": "Quick Approve",
+      "allowOnce": "Allow Once",
+      "allowSession": "Allow Session",
+      "denyAriaLabel": "Deny {{tool}}",
+      "approveAndMerge": "Approve & Merge",
+      "retry": "Retry",
+      "resume": "Resume",
+      "snoozeAriaLabel": "Snooze {{title}}",
+      "snoozeTitle": "Snooze session",
+      "snoozePresetsAriaLabel": "Snooze presets",
+      "snooze15m": "15 minutes",
+      "snooze1h": "1 hour",
+      "snoozeTomorrow": "Tomorrow (9:00 AM)",
+      "customSnoozeAriaLabel": "Custom snooze time",
+      "customSnoozeFutureError": "Choose a future time",
+      "setCustomSnooze": "Set Custom Snooze",
+      "dismissAriaLabel": "Dismiss {{title}}",
+      "dismissTitle": "Dismiss",
+      "archiveDismissTitle": "Archive / Dismiss"
+    },
+    "questions": {
+      "multiWaiting": "{{count}} questions waiting for answers",
+      "answerInChat": "Answer in chat",
+      "answerPlaceholder": "Type your answer...",
+      "answerAriaLabel": "Answer question for {{target}}",
+      "answer": "Answer"
+    },
+    "reply": {
+      "captainPlaceholder": "Reply to Captain...",
+      "agentPlaceholder": "Quick reply to agent...",
+      "ariaLabel": "Reply to {{title}}",
+      "submit": "Reply"
+    }
+  }
+}

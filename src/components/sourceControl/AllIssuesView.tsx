@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -148,6 +149,7 @@ export default function AllIssuesView({
   onSendToPlanner,
   onTaskQueued,
 }: AllIssuesViewProps) {
+  const { t } = useTranslation("git");
   const [items, setItems] = useState<CrossProjectIssueItem[]>([]);
   const [errors, setErrors] = useState<CrossProjectIssueError[]>([]);
   const [linkedProjects, setLinkedProjects] = useState<
@@ -475,12 +477,12 @@ export default function AllIssuesView({
     for (const p of projects) map.set(p.id, p.name);
     for (const lp of linkedProjects) map.set(lp.projectId, lp.projectName);
     return [
-      { value: "all", name: "All projects" },
+      { value: "all", name: t("issues.filters.allProjects") },
       ...Array.from(map.entries())
         .sort((a, b) => a[1].localeCompare(b[1]))
         .map(([value, name]) => ({ value, name })),
     ];
-  }, [projects, linkedProjects]);
+  }, [projects, linkedProjects, t]);
 
   const assigneeChoices = useMemo(() => {
     const map = new Map<string, string>();
@@ -500,14 +502,14 @@ export default function AllIssuesView({
       map.set(assigneeFilter, assigneeFilter);
     }
     return [
-      { value: "all", name: "All assignees" },
-      { value: "me", name: "Assigned to me" },
-      { value: "unassigned", name: "Unassigned" },
+      { value: "all", name: t("issues.filters.allAssignees") },
+      { value: "me", name: t("issues.filters.assignedToMe") },
+      { value: "unassigned", name: t("issues.filters.unassigned") },
       ...Array.from(map.entries())
         .sort((a, b) => a[1].localeCompare(b[1]))
         .map(([value, name]) => ({ value, name })),
     ];
-  }, [items, assigneeFilter]);
+  }, [items, assigneeFilter, t]);
 
   const authorChoices = useMemo(() => {
     const map = new Map<string, string>();
@@ -521,12 +523,12 @@ export default function AllIssuesView({
       map.set(authorFilter, authorFilter);
     }
     return [
-      { value: "all", name: "All authors" },
+      { value: "all", name: t("issues.filters.allAuthors") },
       ...Array.from(map.entries())
         .sort((a, b) => a[1].localeCompare(b[1]))
         .map(([value, name]) => ({ value, name })),
     ];
-  }, [items, authorFilter]);
+  }, [items, authorFilter, t]);
 
   const labelChoices = useMemo(() => {
     const set = new Set<string>();
@@ -537,12 +539,12 @@ export default function AllIssuesView({
     }
     if (labelFilter !== "all") set.add(labelFilter);
     return [
-      { value: "all", name: "All labels" },
+      { value: "all", name: t("issues.filters.allLabels") },
       ...Array.from(set)
         .sort((a, b) => a.localeCompare(b))
         .map((name) => ({ value: name, name })),
     ];
-  }, [items, labelFilter]);
+  }, [items, labelFilter, t]);
 
   const typeChoices = useMemo(() => {
     const set = new Set<string>();
@@ -551,12 +553,12 @@ export default function AllIssuesView({
     }
     if (typeFilter !== "all") set.add(typeFilter);
     return [
-      { value: "all", name: "All types" },
+      { value: "all", name: t("issues.filters.allTypes") },
       ...Array.from(set)
         .sort((a, b) => a.localeCompare(b))
         .map((name) => ({ value: name, name })),
     ];
-  }, [items, typeFilter]);
+  }, [items, typeFilter, t]);
 
   // Queue counts (computed from loaded items)
   const queueCounts = useMemo(() => {
@@ -605,7 +607,9 @@ export default function AllIssuesView({
       return [
         {
           id: "all",
-          label: `Issues (${filteredItems.length})`,
+          label: t("issues.filters.flatGroupTitle", {
+            count: filteredItems.length,
+          }),
           toneClass: "text-muted-foreground",
           items: filteredItems,
         },
@@ -620,7 +624,7 @@ export default function AllIssuesView({
     if (groupMode === "triage") {
       for (const bucketId of ISSUE_TRIAGE_BUCKET_ORDER) {
         buckets.set(bucketId, {
-          label: ISSUE_TRIAGE_BUCKET_META[bucketId].label,
+          label: t(`issues.triageBuckets.${bucketId}`),
           toneClass: ISSUE_TRIAGE_BUCKET_META[bucketId].toneClass,
           items: [],
         });
@@ -637,7 +641,7 @@ export default function AllIssuesView({
 
     for (const item of filteredItems) {
       let key = "other";
-      let label = "Other";
+      let label = t("issues.filters.otherGroup");
       if (groupMode === "project") {
         key = item.projectId;
         label = item.projectName;
@@ -647,13 +651,16 @@ export default function AllIssuesView({
       } else if (groupMode === "assignee") {
         const first = item.issue.assignees[0];
         key = first ? first.login : "__unassigned__";
-        label = first ? first.displayName || first.login : "Unassigned";
+        label = first
+          ? first.displayName || first.login
+          : t("issues.filters.unassigned");
       } else if (groupMode === "provider") {
         key = item.issue.provider;
         label = providerDisplayLabel(item.issue.provider);
       } else if (groupMode === "type") {
         key = item.issue.workItemType || "__issue__";
-        label = item.issue.workItemType || "Issue";
+        label =
+          item.issue.workItemType || t("issues.filters.fallbackIssueType");
       }
       let bucket = buckets.get(key);
       if (!bucket) {
@@ -666,7 +673,7 @@ export default function AllIssuesView({
     return Array.from(buckets.entries())
       .sort((a, b) => a[1].label.localeCompare(b[1].label))
       .map(([id, data]) => ({ id, ...data }));
-  }, [filteredItems, groupMode]);
+  }, [filteredItems, groupMode, t]);
 
   const orderedVisibleItems = useMemo(
     () =>
@@ -709,7 +716,9 @@ export default function AllIssuesView({
       notifySessionSourceControlLinksChanged(session.id);
       onSessionCreated?.(session.id);
     } catch (err) {
-      setToastMessage(`Failed to start chat: ${String(err)}`);
+      setToastMessage(
+        t("issues.toasts.failedToStartChat", { error: String(err) }),
+      );
     } finally {
       setBusyRowKey(null);
     }
@@ -843,11 +852,14 @@ export default function AllIssuesView({
           <div className="flex items-center gap-1.5 md:gap-2 min-w-0">
             <CircleDot className="h-4 w-4 text-primary shrink-0" />
             <h1 className="text-sm font-semibold text-foreground truncate">
-              Issues<span className="hidden md:inline"> &amp; Work Items</span>
+              {t("issues.header.titleShort")}
+              <span className="hidden md:inline">
+                {t("issues.header.titleSuffix")}
+              </span>
             </h1>
             {configuredCount > 0 && (
               <Badge variant="secondary" className="text-[10px] font-normal shrink-0">
-                {configuredCount} project{configuredCount === 1 ? "" : "s"}
+                {t("issues.header.projectCount", { count: configuredCount })}
               </Badge>
             )}
           </div>
@@ -904,7 +916,7 @@ export default function AllIssuesView({
               variant={mobileToolbarOpen || filtersActive ? "secondary" : "outline"}
               size="sm"
               data-testid="issues-mobile-filters-toggle"
-              aria-label="Toggle issue filters"
+              aria-label={t("issues.header.toggleFiltersAriaLabel")}
               aria-expanded={mobileToolbarOpen}
               onClick={() => setMobileToolbarOpen((v) => !v)}
               className="md:hidden h-7 px-2 relative"
@@ -924,8 +936,8 @@ export default function AllIssuesView({
               size="sm"
               onClick={() => void loadAll(true, 1, false)}
               disabled={loading}
-              aria-label="Refresh issues"
-              title="Refresh issues (r)"
+              aria-label={t("issues.header.refreshAriaLabel")}
+              title={t("issues.header.refreshTitle")}
               className="h-7 md:h-8 px-2 md:px-2.5"
             >
               <RefreshCw
@@ -938,11 +950,13 @@ export default function AllIssuesView({
                 type="button"
                 size="sm"
                 onClick={() => setShowCreateModal(true)}
-                aria-label="New Issue"
+                aria-label={t("issues.header.newIssue")}
                 className="h-7 md:h-8 px-2 md:px-2.5 text-xs"
               >
                 <Plus className="h-3.5 w-3.5 md:mr-1" />
-                <span className="hidden md:inline">New Issue</span>
+                <span className="hidden md:inline">
+                  {t("issues.header.newIssue")}
+                </span>
               </Button>
             )}
           </div>
@@ -951,7 +965,7 @@ export default function AllIssuesView({
         {/* 5 Smart Triage Queue Tabs */}
         <div
           role="tablist"
-          aria-label="Issue triage queues"
+          aria-label={t("issues.queues.ariaLabel")}
           className="flex items-center gap-1 md:gap-1.5 flex-nowrap overflow-x-auto no-scrollbar md:flex-wrap"
         >
           {ISSUE_SMART_QUEUES.map((q) => {
@@ -963,7 +977,7 @@ export default function AllIssuesView({
                 type="button"
                 role="tab"
                 aria-selected={active}
-                title={q.description}
+                title={t(`issues.queues.${q.id}.description`)}
                 onClick={() => handleSelectQueue(q.id)}
                 className={cn(
                   "inline-flex items-center gap-1.5 h-7 px-2 md:px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0",
@@ -972,7 +986,7 @@ export default function AllIssuesView({
                     : "text-muted-foreground hover:text-foreground hover:bg-muted/70 border border-transparent",
                 )}
               >
-                <span>{q.label}</span>
+                <span>{t(`issues.queues.${q.id}.label`)}</span>
                 {count > 0 && (
                   <span
                     className={cn(
@@ -1002,7 +1016,7 @@ export default function AllIssuesView({
             <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
             <Input
               ref={searchInputRef}
-              placeholder="Search issues… (/)"
+              placeholder={t("issues.filters.searchPlaceholder")}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="h-8 pl-8 pr-7 text-xs"
@@ -1010,7 +1024,7 @@ export default function AllIssuesView({
             {search && (
               <button
                 type="button"
-                aria-label="Clear search"
+                aria-label={t("issues.filters.clearSearchAriaLabel")}
                 onClick={() => setSearch("")}
                 className="absolute right-2 top-2 text-muted-foreground hover:text-foreground"
               >
@@ -1021,8 +1035,8 @@ export default function AllIssuesView({
 
           <div className="w-40">
             <SearchableConfigSelect
-              ariaLabel="Filter by project"
-              optionName="Project"
+              ariaLabel={t("issues.filters.projectAriaLabel")}
+              optionName={t("issues.filters.projectOptionName")}
               value={projectFilter}
               onChange={(val) => setProjectFilter(val)}
               variant="compact"
@@ -1033,8 +1047,8 @@ export default function AllIssuesView({
 
           <div className="w-32">
             <SearchableConfigSelect
-              ariaLabel="Filter by provider"
-              optionName="Provider"
+              ariaLabel={t("issues.filters.providerAriaLabel")}
+              optionName={t("issues.filters.providerOptionName")}
               value={providerFilter}
               onChange={(val) =>
                 setProviderFilter(val as "all" | SourceControlProviderKind)
@@ -1042,7 +1056,7 @@ export default function AllIssuesView({
               variant="compact"
               triggerClassName="h-8 text-xs"
               choices={[
-                { value: "all", name: "All providers" },
+                { value: "all", name: t("issues.filters.allProviders") },
                 { value: "github", name: "GitHub" },
                 { value: "azure_devops", name: "Azure DevOps" },
                 { value: "gitlab", name: "GitLab" },
@@ -1052,38 +1066,41 @@ export default function AllIssuesView({
 
           <div className="w-36">
             <SearchableConfigSelect
-              ariaLabel="Sort issues"
-              optionName="Sort"
+              ariaLabel={t("issues.filters.sortAriaLabel")}
+              optionName={t("issues.filters.sortOptionName")}
               value={sortMode}
               onChange={(val) => setSortMode(val as IssueFilterSortMode)}
               variant="compact"
               triggerClassName="h-8 text-xs"
               choices={[
-                { value: "triage", name: "Sort: Triage" },
-                { value: "updated", name: "Recently updated" },
-                { value: "newest", name: "Newest" },
-                { value: "oldest", name: "Oldest" },
-                { value: "most_discussed", name: "Most discussed" },
+                { value: "triage", name: t("issues.filters.sort.triage") },
+                { value: "updated", name: t("issues.filters.sort.updated") },
+                { value: "newest", name: t("issues.filters.sort.newest") },
+                { value: "oldest", name: t("issues.filters.sort.oldest") },
+                {
+                  value: "most_discussed",
+                  name: t("issues.filters.sort.mostDiscussed"),
+                },
               ]}
             />
           </div>
 
           <div className="w-32">
             <SearchableConfigSelect
-              ariaLabel="Group issues"
-              optionName="Group"
+              ariaLabel={t("issues.filters.groupAriaLabel")}
+              optionName={t("issues.filters.groupOptionName")}
               value={groupMode}
               onChange={(val) => setGroupMode(val as IssueFilterGroupMode)}
               variant="compact"
               triggerClassName="h-8 text-xs"
               choices={[
-                { value: "triage", name: "Group: Triage" },
-                { value: "flat", name: "Flat list" },
-                { value: "project", name: "Project" },
-                { value: "state", name: "State" },
-                { value: "assignee", name: "Assignee" },
-                { value: "provider", name: "Provider" },
-                { value: "type", name: "Work Item Type" },
+                { value: "triage", name: t("issues.filters.group.triage") },
+                { value: "flat", name: t("issues.filters.group.flat") },
+                { value: "project", name: t("issues.filters.group.project") },
+                { value: "state", name: t("issues.filters.group.state") },
+                { value: "assignee", name: t("issues.filters.group.assignee") },
+                { value: "provider", name: t("issues.filters.group.provider") },
+                { value: "type", name: t("issues.filters.group.type") },
               ]}
             />
           </div>
@@ -1096,7 +1113,7 @@ export default function AllIssuesView({
             className="h-8 px-2.5 text-xs gap-1"
           >
             <Filter className="h-3.5 w-3.5" />
-            Filters
+            {t("issues.filters.filtersButton")}
           </Button>
 
           <Button
@@ -1105,13 +1122,13 @@ export default function AllIssuesView({
             size="sm"
             aria-label={
               density === "compact"
-                ? "Switch to comfortable density"
-                : "Switch to compact density"
+                ? t("issues.filters.switchToComfortableAriaLabel")
+                : t("issues.filters.switchToCompactAriaLabel")
             }
             title={
               density === "compact"
-                ? "Comfortable density"
-                : "Compact density"
+                ? t("issues.filters.comfortableDensityTitle")
+                : t("issues.filters.compactDensityTitle")
             }
             onClick={() =>
               setDensity((d) => (d === "compact" ? "comfortable" : "compact"))
@@ -1137,7 +1154,7 @@ export default function AllIssuesView({
               className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground gap-1"
             >
               <FilterX className="h-3.5 w-3.5" />
-              Clear
+              {t("issues.filters.clearButton")}
             </Button>
           )}
         </div>
@@ -1152,8 +1169,8 @@ export default function AllIssuesView({
           >
             <div className="w-32">
               <SearchableConfigSelect
-                ariaLabel="Filter by state"
-                optionName="State"
+                ariaLabel={t("issues.filters.stateAriaLabel")}
+                optionName={t("issues.filters.stateOptionName")}
                 value={stateFilter}
                 onChange={(val) =>
                   setStateFilter(val as IssueFilterStateValue)
@@ -1161,17 +1178,20 @@ export default function AllIssuesView({
                 variant="compact"
                 triggerClassName="h-8 text-xs"
                 choices={[
-                  { value: "open", name: "Open" },
-                  { value: "in_progress", name: "In Progress" },
-                  { value: "closed", name: "Closed" },
-                  { value: "all", name: "All states" },
+                  { value: "open", name: t("issues.filters.states.open") },
+                  {
+                    value: "in_progress",
+                    name: t("issues.filters.states.inProgress"),
+                  },
+                  { value: "closed", name: t("issues.filters.states.closed") },
+                  { value: "all", name: t("issues.filters.states.all") },
                 ]}
               />
             </div>
             <div className="w-40">
               <SearchableConfigSelect
-                ariaLabel="Filter by assignee"
-                optionName="Assignee"
+                ariaLabel={t("issues.filters.assigneeAriaLabel")}
+                optionName={t("issues.filters.assigneeOptionName")}
                 value={assigneeFilter}
                 onChange={(val) => setAssigneeFilter(val)}
                 variant="compact"
@@ -1181,8 +1201,8 @@ export default function AllIssuesView({
             </div>
             <div className="w-40">
               <SearchableConfigSelect
-                ariaLabel="Filter by author"
-                optionName="Author"
+                ariaLabel={t("issues.filters.authorAriaLabel")}
+                optionName={t("issues.filters.authorOptionName")}
                 value={authorFilter}
                 onChange={(val) => setAuthorFilter(val)}
                 variant="compact"
@@ -1192,8 +1212,8 @@ export default function AllIssuesView({
             </div>
             <div className="w-36">
               <SearchableConfigSelect
-                ariaLabel="Filter by label"
-                optionName="Label"
+                ariaLabel={t("issues.filters.labelAriaLabel")}
+                optionName={t("issues.filters.labelOptionName")}
                 value={labelFilter}
                 onChange={(val) => setLabelFilter(val)}
                 variant="compact"
@@ -1203,8 +1223,8 @@ export default function AllIssuesView({
             </div>
             <div className="w-36">
               <SearchableConfigSelect
-                ariaLabel="Filter by work item type"
-                optionName="Type"
+                ariaLabel={t("issues.filters.typeAriaLabel")}
+                optionName={t("issues.filters.typeOptionName")}
                 value={typeFilter}
                 onChange={(val) => setTypeFilter(val)}
                 variant="compact"
@@ -1236,7 +1256,7 @@ export default function AllIssuesView({
               <span>{toastMessage}</span>
               <button
                 type="button"
-                aria-label="Dismiss notification"
+                aria-label={t("issues.states.dismissNotificationAriaLabel")}
                 onClick={() => setToastMessage(null)}
                 className="text-muted-foreground hover:text-foreground"
               >
@@ -1256,7 +1276,7 @@ export default function AllIssuesView({
                   onClick={onOpenSettings}
                 >
                   <Settings className="h-3.5 w-3.5 mr-1" />
-                  Open Source Control Settings
+                  {t("issues.states.openSettings")}
                 </Button>
               )}
             </div>
@@ -1266,7 +1286,9 @@ export default function AllIssuesView({
             <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs space-y-1">
               <div className="font-medium text-amber-700 dark:text-amber-400 flex items-center gap-1.5">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                Some projects failed to load issues ({errors.length})
+                {t("issues.states.someProjectsFailed", {
+                  count: errors.length,
+                })}
               </div>
               {errors.map((err) => (
                 <div
@@ -1285,17 +1307,16 @@ export default function AllIssuesView({
           {loading && items.length === 0 ? (
             <div className="flex items-center gap-2 py-12 justify-center text-xs text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" />
-              Loading issues across projects…
+              {t("issues.states.loading")}
             </div>
           ) : configuredCount === 0 && !loading && !fatalError ? (
             <div className="rounded-lg border border-dashed border-border p-10 text-center space-y-2">
               <CircleDot className="h-7 w-7 mx-auto text-muted-foreground/50" />
               <div className="text-sm font-medium text-foreground">
-                No projects linked to Source Control
+                {t("issues.states.emptyUnconfiguredTitle")}
               </div>
               <p className="text-xs text-muted-foreground max-w-md mx-auto">
-                Configure GitHub, Azure DevOps, or GitLab bindings on your
-                projects to browse and triage issues here.
+                {t("issues.states.emptyUnconfiguredDescription")}
               </p>
               {onOpenSettings && (
                 <Button
@@ -1305,14 +1326,14 @@ export default function AllIssuesView({
                   onClick={onOpenSettings}
                 >
                   <Settings className="h-3.5 w-3.5 mr-1" />
-                  Source Control Settings
+                  {t("issues.states.settingsButton")}
                 </Button>
               )}
             </div>
           ) : filteredItems.length === 0 && !loading ? (
             <div className="rounded-lg border border-dashed border-border p-10 text-center space-y-2 text-xs text-muted-foreground">
               <CircleDot className="h-6 w-6 mx-auto opacity-50" />
-              <div>No issues match the current filters.</div>
+              <div>{t("issues.states.emptyFiltered")}</div>
               {filtersActive && (
                 <Button
                   type="button"
@@ -1323,7 +1344,7 @@ export default function AllIssuesView({
                     setActivePresetId(null);
                   }}
                 >
-                  Clear Filters
+                  {t("issues.states.clearFilters")}
                 </Button>
               )}
             </div>
@@ -1473,8 +1494,9 @@ export default function AllIssuesView({
                                         variant="secondary"
                                         className="text-[10px] px-1.5 py-0 h-4"
                                       >
-                                        {sessionCount} session
-                                        {sessionCount === 1 ? "" : "s"}
+                                        {t("issues.row.sessions", {
+                                          count: sessionCount,
+                                        })}
                                       </Badge>
                                     )}
                                     {item.issue.labels
@@ -1501,14 +1523,14 @@ export default function AllIssuesView({
                                     size="sm"
                                     disabled={isBusy}
                                     data-testid={`issue-send-to-planner-${item.projectId}-${item.issue.key}`}
-                                    aria-label="Send to Planner"
-                                    title="Send to Planner"
+                                    aria-label={t("issues.row.sendToPlanner")}
+                                    title={t("issues.row.sendToPlanner")}
                                     onClick={() => handleRowSendToPlanner(item)}
                                     className="h-6 px-1.5 text-[11px]"
                                   >
                                     <Compass className="h-3 w-3 shrink-0" />
                                     <span className="hidden sm:inline ml-1">
-                                      Plan
+                                      {t("issues.row.plan")}
                                     </span>
                                   </Button>
                                 )}
@@ -1519,13 +1541,17 @@ export default function AllIssuesView({
                                   disabled={isBusy}
                                   aria-label={
                                     onSendToCaptain
-                                      ? `Send ${item.issue.displayKey} to Captain`
-                                      : `Start chat for ${item.issue.displayKey}`
+                                      ? t("issues.row.sendToCaptainAriaLabel", {
+                                          key: item.issue.displayKey,
+                                        })
+                                      : t("issues.row.startChatAriaLabel", {
+                                          key: item.issue.displayKey,
+                                        })
                                   }
                                   title={
                                     onSendToCaptain
-                                      ? "Send to Captain (appends to composer)"
-                                      : "Start Chat (pre-fills composer draft)"
+                                      ? t("issues.row.sendToCaptainTitle")
+                                      : t("issues.row.startChatTitle")
                                   }
                                   onClick={() => void handleRowStartChat(item)}
                                   className="h-6 px-1.5 text-[11px]"
@@ -1541,8 +1567,10 @@ export default function AllIssuesView({
                                   variant="ghost"
                                   size="sm"
                                   disabled={isBusy}
-                                  aria-label={`Queue task for ${item.issue.displayKey}`}
-                                  title="Queue Task"
+                                  aria-label={t("issues.row.queueTaskAriaLabel", {
+                                    key: item.issue.displayKey,
+                                  })}
+                                  title={t("issues.row.queueTaskTitle")}
                                   onClick={() => void handleRowQueueTask(item)}
                                   className="h-6 px-1.5 text-[11px]"
                                 >
@@ -1553,8 +1581,11 @@ export default function AllIssuesView({
                                     type="button"
                                     variant="ghost"
                                     size="sm"
-                                    aria-label={`Open ${item.issue.displayKey} in tab`}
-                                    title="Open in Tab"
+                                    aria-label={t(
+                                      "issues.row.openInTabAriaLabel",
+                                      { key: item.issue.displayKey },
+                                    )}
+                                    title={t("issues.row.openInTabTitle")}
                                     onClick={() =>
                                       onOpenIssueTab({
                                         projectId: item.projectId,
@@ -1590,17 +1621,19 @@ export default function AllIssuesView({
                     {loadingMore && (
                       <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
                     )}
-                    Load More Issues
+                    {t("issues.states.loadMore")}
                   </Button>
                 </div>
               )}
 
               {unlinkedProjects.length > 0 && (
                 <div className="text-[11px] text-muted-foreground pt-2">
-                  {unlinkedProjects.length} project
-                  {unlinkedProjects.length === 1 ? " is" : "s are"} not linked
-                  to an issue tracker (
-                  {unlinkedProjects.map((u) => u.projectName).join(", ")}).
+                  {t("issues.states.unlinkedProjects", {
+                    count: unlinkedProjects.length,
+                    projects: unlinkedProjects
+                      .map((u) => u.projectName)
+                      .join(", "),
+                  })}
                 </div>
               )}
             </div>
@@ -1620,7 +1653,7 @@ export default function AllIssuesView({
               issueScope={previewItem.issueScope}
               issueKey={previewItem.issue.key}
               onBack={() => setPreviewKey(null)}
-              backLabel="Close Preview"
+              backLabel={t("issues.preview.closePreview")}
               onOpenInTab={
                 onOpenIssueTab
                   ? (summary) =>
@@ -1697,7 +1730,9 @@ export default function AllIssuesView({
         target={queueTaskTarget}
         onClose={() => setQueueTaskTarget(null)}
         onQueued={(task, pid) => {
-          setToastMessage(`Queued task "${task.title}"`);
+          setToastMessage(
+            t("issues.toasts.queuedTask", { title: task.title }),
+          );
           onTaskQueued?.(pid, task.id);
         }}
       />

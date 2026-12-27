@@ -5,6 +5,8 @@ import type chat from "../locales/en/chat.json";
 import type captain from "../locales/en/captain.json";
 import type teamwork from "../locales/en/teamwork.json";
 import type missionControl from "../locales/en/missionControl.json";
+import type inbox from "../locales/en/inbox.json";
+import type git from "../locales/en/git.json";
 
 export interface I18nResources {
   common: typeof common;
@@ -14,6 +16,8 @@ export interface I18nResources {
   captain: typeof captain;
   teamwork: typeof teamwork;
   missionControl: typeof missionControl;
+  inbox: typeof inbox;
+  git: typeof git;
 }
 
 export type I18nNamespace = keyof I18nResources;
