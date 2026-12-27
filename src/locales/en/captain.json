@@ -1,0 +1,117 @@
+{
+  "header": {
+    "projectScopedCaptain": "Project-Scoped Captain",
+    "workspaceWideCaptain": "Workspace-Wide Captain",
+    "doubleClickToRename": "{{label}} — Double-click to rename",
+    "workstreams": "Workstreams",
+    "toggleWorkstreams": "Toggle Active Workstreams",
+    "plan": "Plan",
+    "plans": "Plans",
+    "togglePlanDrawer": "Toggle Plan Drawer",
+    "internalLog": "Internal Log",
+    "toggleInternalLog": "Toggle Captain Internal Log",
+    "queuedCount": "{{count}} queued",
+    "queuedTooltip": "Queued · waiting for resources"
+  },
+  "emptyState": {
+    "workspaceCoordinator": "Your workspace coordinator. Ask me to plan, split work across projects, and spin up parallel agents.",
+    "projectCoordinatorBefore": "Your coordinator for",
+    "projectCoordinatorDefaultProject": "this project",
+    "projectCoordinatorAfter": ". I can plan changes, run parallel branches, and monitor sub-tasks for you.",
+    "footerHint": "I'll spawn isolated workstreams (each on its own branch) and report back here.",
+    "prompts": {
+      "parallelBugfixes": "Run parallel bugfixes",
+      "needsAttention": "Check what needs my attention",
+      "planFeature": "Plan a feature & split into tasks",
+      "reviewPrs": "Review open PRs & CI"
+    }
+  },
+  "statusBar": {
+    "thinking": "Captain is working…",
+    "delegating": "Delegating to workstreams…",
+    "waitingOnChildren_one": "Monitoring {{count}} active workstream…",
+    "waitingOnChildren_other": "Monitoring {{count}} active workstreams…",
+    "awaitingUser": "Waiting for your input",
+    "ready": "Captain is ready",
+    "loopGuardPaused": "Autonomous background updates paused after {{count}} wakeups without user input. Send any message to resume Captain monitoring.",
+    "toggleActiveWorkstreams": "Toggle active workstreams",
+    "workstreamCount_one": "{{count}} workstream",
+    "workstreamCount_other": "{{count}} workstreams",
+    "log": "Log"
+  },
+  "workstreams": {
+    "title": "Active Workstreams",
+    "refresh": "Refresh workstreams",
+    "close": "Close workstreams drawer",
+    "clearCompleted": "Clear completed",
+    "completed": "Completed ({{count}})",
+    "projectCaptain": "Project Captain",
+    "emptyNoActiveWithArchived": "No active workstreams. Completed workstreams are archived below.",
+    "emptyNoneYet": "No active workstreams yet. Ask Captain to tackle a task and it will delegate here.",
+    "status": {
+      "queuedWaiting": "Queued · waiting for resources",
+      "running": "Running",
+      "needsApproval": "Needs approval",
+      "needsYou": "Needs you",
+      "ready": "Ready",
+      "merged": "Merged",
+      "failed": "Failed",
+      "idle": "Idle"
+    },
+    "summaryCounts": {
+      "needsYou": "{{count}} needs you",
+      "running": "{{count}} running",
+      "ready": "{{count}} ready",
+      "failed": "{{count}} failed",
+      "merged": "{{count}} merged",
+      "idle": "{{count}} idle",
+      "queued": "{{count}} queued"
+    },
+    "teamwork": {
+      "progress": "Teamwork {{progress}}",
+      "planning": "Teamwork planning",
+      "running": "Teamwork running",
+      "synthesizing": "Teamwork synthesizing",
+      "awaitingApproval": "Teamwork awaiting approval",
+      "failed": "Teamwork failed",
+      "blocked": "Teamwork blocked",
+      "paused": "Teamwork paused",
+      "completed": "Teamwork done",
+      "cancelled": "Teamwork cancelled",
+      "other": "Teamwork {{status}}",
+      "tooltipWithCounts": "Teamwork ({{status}}) — {{completed}}/{{total}} tasks completed",
+      "tooltip": "Teamwork ({{status}})"
+    },
+    "nested": {
+      "activeOfTotal": "{{active}} active / {{total}} workstreams",
+      "active_one": "{{count}} active workstream",
+      "active_other": "{{count}} active workstreams",
+      "zeroActive_one": "0 active · {{count}} workstream",
+      "zeroActive_other": "0 active · {{count}} workstreams",
+      "none": "0 active workstreams",
+      "tooltip": "{{active}} active of {{total}} nested workstreams"
+    },
+    "actions": {
+      "forceStart": "Force Start",
+      "forceStartAria": "Force start workstream {{title}}",
+      "forceStartTitle": "Start immediately, bypassing the local resource queue",
+      "cancel": "Cancel",
+      "cancelQueuedAria": "Cancel queued workstream {{title}}",
+      "cancelQueuedTitle": "Cancel queued workstream",
+      "stop": "Stop",
+      "cancelAria": "Cancel workstream {{title}}",
+      "stopTitle": "Stop workstream",
+      "dismiss": "Dismiss",
+      "dismissAria": "Dismiss workstream {{title}}",
+      "dismissTitle": "Dismiss workstream",
+      "restore": "Restore",
+      "restoreAria": "Restore workstream {{title}}",
+      "restoreTitle": "Restore to active workstreams",
+      "open": "Open",
+      "openProjectCaptainAria": "Open Project Captain {{title}}",
+      "openWorkstreamAria": "Open workstream {{title}}",
+      "openProjectCaptainTitle": "Open Project Captain session",
+      "openWorkstreamTitle": "Open workstream session"
+    }
+  }
+}

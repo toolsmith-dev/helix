@@ -6,11 +6,17 @@ import enCommon from "../locales/en/common.json";
 import enNavigation from "../locales/en/navigation.json";
 import enSettings from "../locales/en/settings.json";
 import enChat from "../locales/en/chat.json";
+import enCaptain from "../locales/en/captain.json";
+import enTeamwork from "../locales/en/teamwork.json";
+import enMissionControl from "../locales/en/missionControl.json";
 
 import zhCNCommon from "../locales/zh-CN/common.json";
 import zhCNNavigation from "../locales/zh-CN/navigation.json";
 import zhCNSettings from "../locales/zh-CN/settings.json";
 import zhCNChat from "../locales/zh-CN/chat.json";
+import zhCNCaptain from "../locales/zh-CN/captain.json";
+import zhCNTeamwork from "../locales/zh-CN/teamwork.json";
+import zhCNMissionControl from "../locales/zh-CN/missionControl.json";
 
 import type { I18nNamespace } from "./types";
 
@@ -27,6 +33,9 @@ export const I18N_NAMESPACES: readonly I18nNamespace[] = [
   "navigation",
   "settings",
   "chat",
+  "captain",
+  "teamwork",
+  "missionControl",
 ] as const;
 
 export const resources = {
@@ -35,12 +44,18 @@ export const resources = {
     navigation: enNavigation,
     settings: enSettings,
     chat: enChat,
+    captain: enCaptain,
+    teamwork: enTeamwork,
+    missionControl: enMissionControl,
   },
   "zh-CN": {
     common: zhCNCommon,
     navigation: zhCNNavigation,
     settings: zhCNSettings,
     chat: zhCNChat,
+    captain: zhCNCaptain,
+    teamwork: zhCNTeamwork,
+    missionControl: zhCNMissionControl,
   },
 } as const;
 

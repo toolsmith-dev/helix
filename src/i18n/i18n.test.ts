@@ -49,7 +49,17 @@ describe("i18n foundation", () => {
     await setLanguagePreference("en");
   });
 
-  it("loads all namespaces for en and zh-CN with valid zh-CN subset and matching placeholders", () => {
+  it("loads all namespaces for en and zh-CN with full key parity and matching placeholders", () => {
+    expect(I18N_NAMESPACES).toEqual([
+      "common",
+      "navigation",
+      "settings",
+      "chat",
+      "captain",
+      "teamwork",
+      "missionControl",
+    ]);
+
     for (const ns of I18N_NAMESPACES) {
       const enCatalog = resources.en[ns] as unknown as JsonObject;
       const zhCatalog = resources["zh-CN"][ns] as unknown as JsonObject;
@@ -60,17 +70,28 @@ describe("i18n foundation", () => {
       expect(enEntries.size).toBeGreaterThan(0);
       expect(zhEntries.size).toBeGreaterThan(0);
 
-      for (const [key, zhValue] of zhEntries.entries()) {
+      for (const [key, enValue] of enEntries.entries()) {
         expect(
-          enEntries.has(key),
-          `zh-CN/${ns}.json contains unknown key "${key}" not present in en/${ns}.json`,
+          zhEntries.has(key),
+          `zh-CN/${ns}.json is missing key "${key}" present in en/${ns}.json`,
         ).toBe(true);
 
-        const enValue = enEntries.get(key)!;
+        const zhValue = zhEntries.get(key)!;
+        expect(
+          zhValue.trim().length,
+          `zh-CN/${ns}.json has empty translation for "${key}"`,
+        ).toBeGreaterThan(0);
         expect(
           extractPlaceholders(zhValue),
           `Placeholder mismatch for ${ns}:${key} (en: "${enValue}", zh-CN: "${zhValue}")`,
         ).toEqual(extractPlaceholders(enValue));
+      }
+
+      for (const [key] of zhEntries.entries()) {
+        expect(
+          enEntries.has(key),
+          `zh-CN/${ns}.json contains unknown key "${key}" not present in en/${ns}.json`,
+        ).toBe(true);
       }
     }
   });
@@ -100,6 +121,9 @@ describe("i18n foundation", () => {
     expect(loadLanguagePreference()).toBe("zh-CN");
     expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe("zh-CN");
     expect(i18n.t("settings:title")).toBe("设置");
+    expect(i18n.t("captain:workstreams.title")).toBe("活跃工作流");
+    expect(i18n.t("teamwork:presetModal.titleCreate")).toBe("新建团队预设");
+    expect(i18n.t("missionControl:header.title")).toBe("任务控制台");
 
     const resolvedAutoZh = await setLanguagePreference("auto", "zh-CN");
     expect(resolvedAutoZh).toBe("zh-CN");

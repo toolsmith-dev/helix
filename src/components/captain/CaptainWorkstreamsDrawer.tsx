@@ -1,4 +1,6 @@
 import { Fragment, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import {
   AlertCircle,
   Archive,
@@ -87,7 +89,10 @@ export function resolveWorkstreamState(
   return "idle";
 }
 
-function getTeamworkBadgeMeta(ws: CaptainWorkstreamSummary): {
+function getTeamworkBadgeMeta(
+  ws: CaptainWorkstreamSummary,
+  t: TFunction<"captain">,
+): {
   label: string;
   title: string;
   className: string;
@@ -110,61 +115,93 @@ function getTeamworkBadgeMeta(ws: CaptainWorkstreamSummary): {
 
   switch (normalized) {
     case "planning":
-      label = progress ? `Teamwork ${progress}` : "Teamwork planning";
+      label = progress
+        ? t("workstreams.teamwork.progress", { progress })
+        : t("workstreams.teamwork.planning");
       className =
         "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/25";
       break;
     case "running":
-      label = progress ? `Teamwork ${progress}` : "Teamwork running";
+      label = progress
+        ? t("workstreams.teamwork.progress", { progress })
+        : t("workstreams.teamwork.running");
       className =
         "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/25";
       break;
     case "synthesizing":
-      label = progress ? `Teamwork ${progress}` : "Teamwork synthesizing";
+      label = progress
+        ? t("workstreams.teamwork.progress", { progress })
+        : t("workstreams.teamwork.synthesizing");
       className =
         "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/25";
       break;
     case "awaiting_approval":
-      label = progress ? `Teamwork ${progress}` : "Teamwork awaiting approval";
+      label = progress
+        ? t("workstreams.teamwork.progress", { progress })
+        : t("workstreams.teamwork.awaitingApproval");
       className =
         "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25";
       break;
     case "failed":
+      label = progress
+        ? t("workstreams.teamwork.progress", { progress })
+        : t("workstreams.teamwork.failed");
+      className =
+        "bg-red-500/10 text-red-700 dark:text-red-300 border-red-500/25";
+      break;
     case "blocked":
-      label = progress ? `Teamwork ${progress}` : `Teamwork ${normalized}`;
+      label = progress
+        ? t("workstreams.teamwork.progress", { progress })
+        : t("workstreams.teamwork.blocked");
       className =
         "bg-red-500/10 text-red-700 dark:text-red-300 border-red-500/25";
       break;
     case "paused":
-      label = progress ? `Teamwork ${progress}` : "Teamwork paused";
+      label = progress
+        ? t("workstreams.teamwork.progress", { progress })
+        : t("workstreams.teamwork.paused");
       className =
         "bg-muted/70 text-muted-foreground border-border/70";
       break;
     case "completed":
-      label = progress ? `Teamwork ${progress}` : "Teamwork done";
+      label = progress
+        ? t("workstreams.teamwork.progress", { progress })
+        : t("workstreams.teamwork.completed");
       className =
         "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25";
       break;
     case "cancelled":
-      label = progress ? `Teamwork ${progress}` : "Teamwork cancelled";
+      label = progress
+        ? t("workstreams.teamwork.progress", { progress })
+        : t("workstreams.teamwork.cancelled");
       className =
         "bg-muted/70 text-muted-foreground border-border/70";
       break;
     default:
-      label = progress ? `Teamwork ${progress}` : `Teamwork ${normalized}`;
+      label = progress
+        ? t("workstreams.teamwork.progress", { progress })
+        : t("workstreams.teamwork.other", { status: normalized });
       className =
         "bg-muted/70 text-muted-foreground border-border/70";
       break;
   }
 
+  const statusText = normalized.replace(/_/g, " ");
   const title = hasTaskCounts
-    ? `Teamwork (${normalized.replace(/_/g, " ")}) — ${completed}/${ws.teamworkTotalTasks} tasks completed`
-    : `Teamwork (${normalized.replace(/_/g, " ")})`;
+    ? t("workstreams.teamwork.tooltipWithCounts", {
+        status: statusText,
+        completed,
+        total: ws.teamworkTotalTasks,
+      })
+    : t("workstreams.teamwork.tooltip", { status: statusText });
 
   return { label, title, className };
 }
 
-function getWorkstreamStatusMeta(ws: CaptainWorkstreamSummary): {
+function getWorkstreamStatusMeta(
+  ws: CaptainWorkstreamSummary,
+  t: TFunction<"captain">,
+): {
   state: CaptainWorkstreamState;
   label: string;
   className: string;
@@ -174,7 +211,7 @@ function getWorkstreamStatusMeta(ws: CaptainWorkstreamSummary): {
   if (ws.isQueued && !ws.hasPendingPermission && !ws.hasPendingQuestion) {
     return {
       state: "idle",
-      label: "Queued · waiting for resources",
+      label: t("workstreams.status.queuedWaiting"),
       className:
         "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
       Icon: Clock,
@@ -186,7 +223,7 @@ function getWorkstreamStatusMeta(ws: CaptainWorkstreamSummary): {
     case "running":
       return {
         state,
-        label: "Running",
+        label: t("workstreams.status.running"),
         className:
           "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30",
         Icon: Loader2,
@@ -199,7 +236,9 @@ function getWorkstreamStatusMeta(ws: CaptainWorkstreamSummary): {
         !ws.hasPendingPermission;
       return {
         state,
-        label: isTeamworkApproval ? "Needs approval" : "Needs you",
+        label: isTeamworkApproval
+          ? t("workstreams.status.needsApproval")
+          : t("workstreams.status.needsYou"),
         className:
           "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
         Icon: ws.hasPendingQuestion && !ws.hasPendingPermission
@@ -210,7 +249,7 @@ function getWorkstreamStatusMeta(ws: CaptainWorkstreamSummary): {
     case "ready":
       return {
         state,
-        label: "Ready",
+        label: t("workstreams.status.ready"),
         className:
           "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
         Icon: CheckCircle2,
@@ -218,7 +257,7 @@ function getWorkstreamStatusMeta(ws: CaptainWorkstreamSummary): {
     case "merged":
       return {
         state,
-        label: "Merged",
+        label: t("workstreams.status.merged"),
         className:
           "bg-emerald-500/10 text-emerald-700/80 dark:text-emerald-400/80 border-emerald-500/20",
         Icon: GitMerge,
@@ -226,7 +265,7 @@ function getWorkstreamStatusMeta(ws: CaptainWorkstreamSummary): {
     case "failed":
       return {
         state,
-        label: "Failed",
+        label: t("workstreams.status.failed"),
         className:
           "bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30",
         Icon: AlertCircle,
@@ -235,7 +274,7 @@ function getWorkstreamStatusMeta(ws: CaptainWorkstreamSummary): {
     default:
       return {
         state: "idle",
-        label: "Idle",
+        label: t("workstreams.status.idle"),
         className: "bg-muted text-muted-foreground border-border/70",
         Icon: CircleDot,
       };
@@ -245,21 +284,21 @@ function getWorkstreamStatusMeta(ws: CaptainWorkstreamSummary): {
 function formatNestedWorkstreamLabel(
   activeCount: number,
   totalCount: number,
+  t: TFunction<"captain">,
 ): string {
   if (activeCount > 0 && totalCount > activeCount) {
-    return `${activeCount} active / ${totalCount} workstreams`;
+    return t("workstreams.nested.activeOfTotal", {
+      active: activeCount,
+      total: totalCount,
+    });
   }
   if (activeCount > 0) {
-    return activeCount === 1
-      ? "1 active workstream"
-      : `${activeCount} active workstreams`;
+    return t("workstreams.nested.active", { count: activeCount });
   }
   if (totalCount > 0) {
-    return totalCount === 1
-      ? "0 active · 1 workstream"
-      : `0 active · ${totalCount} workstreams`;
+    return t("workstreams.nested.zeroActive", { count: totalCount });
   }
-  return "0 active workstreams";
+  return t("workstreams.nested.none");
 }
 
 export default function CaptainWorkstreamsDrawer({
@@ -274,6 +313,7 @@ export default function CaptainWorkstreamsDrawer({
   onRefresh,
   onClose,
 }: CaptainWorkstreamsDrawerProps) {
+  const { t } = useTranslation("captain");
   const [showCompleted, setShowCompleted] = useState(false);
 
   useEffect(() => {
@@ -319,49 +359,61 @@ export default function CaptainWorkstreamsDrawer({
   if (stateCounts.needs_you > 0) {
     headerStateSegments.push({
       key: "needs_you",
-      text: `${stateCounts.needs_you} needs you`,
+      text: t("workstreams.summaryCounts.needsYou", {
+        count: stateCounts.needs_you,
+      }),
       className: "text-amber-700 dark:text-amber-300 font-medium",
     });
   }
   if (stateCounts.running > 0) {
     headerStateSegments.push({
       key: "running",
-      text: `${stateCounts.running} running`,
+      text: t("workstreams.summaryCounts.running", {
+        count: stateCounts.running,
+      }),
       className: "text-cyan-700 dark:text-cyan-300 font-medium",
     });
   }
   if (stateCounts.ready > 0) {
     headerStateSegments.push({
       key: "ready",
-      text: `${stateCounts.ready} ready`,
+      text: t("workstreams.summaryCounts.ready", {
+        count: stateCounts.ready,
+      }),
       className: "text-emerald-700 dark:text-emerald-300 font-medium",
     });
   }
   if (stateCounts.failed > 0) {
     headerStateSegments.push({
       key: "failed",
-      text: `${stateCounts.failed} failed`,
+      text: t("workstreams.summaryCounts.failed", {
+        count: stateCounts.failed,
+      }),
       className: "text-red-700 dark:text-red-300 font-medium",
     });
   }
   if (stateCounts.merged > 0) {
     headerStateSegments.push({
       key: "merged",
-      text: `${stateCounts.merged} merged`,
+      text: t("workstreams.summaryCounts.merged", {
+        count: stateCounts.merged,
+      }),
       className: "text-emerald-700/80 dark:text-emerald-400/80 font-medium",
     });
   }
   if (stateCounts.idle > 0) {
     headerStateSegments.push({
       key: "idle",
-      text: `${stateCounts.idle} idle`,
+      text: t("workstreams.summaryCounts.idle", {
+        count: stateCounts.idle,
+      }),
       className: "text-muted-foreground",
     });
   }
 
   const renderCard = (ws: CaptainWorkstreamSummary, isDismissed: boolean) => {
-    const status = getWorkstreamStatusMeta(ws);
-    const teamworkBadge = getTeamworkBadgeMeta(ws);
+    const status = getWorkstreamStatusMeta(ws, t);
+    const teamworkBadge = getTeamworkBadgeMeta(ws, t);
     const StatusIcon = status.Icon;
     const isRunning = !ws.isQueued && (status.state === "running" || ws.isRunning);
     const isProjectCaptain = Boolean(ws.isProjectCaptain);
@@ -443,7 +495,7 @@ export default function CaptainWorkstreamsDrawer({
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-indigo-500/30 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[10px] font-medium"
               >
                 <Compass className="h-2.5 w-2.5 shrink-0" />
-                <span>Project Captain</span>
+                <span>{t("workstreams.projectCaptain")}</span>
               </span>
             )}
             {ws.isQueued && typeof ws.queuePosition === "number" && (
@@ -481,7 +533,10 @@ export default function CaptainWorkstreamsDrawer({
             {isProjectCaptain && (
               <span
                 data-testid={`captain-workstream-nested-count-${ws.sessionId}`}
-                title={`${nestedActiveCount} active of ${nestedTotalCount} nested workstreams`}
+                title={t("workstreams.nested.tooltip", {
+                  active: nestedActiveCount,
+                  total: nestedTotalCount,
+                })}
                 className={cn(
                   "inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] tabular-nums",
                   nestedActiveCount > 0
@@ -494,6 +549,7 @@ export default function CaptainWorkstreamsDrawer({
                   {formatNestedWorkstreamLabel(
                     nestedActiveCount,
                     nestedTotalCount,
+                    t,
                   )}
                 </span>
               </span>
@@ -549,12 +605,14 @@ export default function CaptainWorkstreamsDrawer({
                   e.stopPropagation();
                   onForceStartWorkstream(ws.sessionId);
                 }}
-                aria-label={`Force start workstream ${ws.title}`}
-                title="Start immediately, bypassing the local resource queue"
+                aria-label={t("workstreams.actions.forceStartAria", {
+                  title: ws.title,
+                })}
+                title={t("workstreams.actions.forceStartTitle")}
                 className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2 py-1 rounded-md border border-primary/35 bg-primary/10 hover:bg-primary/20 text-primary text-[11px] font-medium transition-colors cursor-pointer"
               >
                 <Play className="h-2.5 w-2.5 fill-current shrink-0" />
-                <span>Force Start</span>
+                <span>{t("workstreams.actions.forceStart")}</span>
               </button>
             )}
             {!isDismissed && ws.isQueued && onCancelWorkstream && (
@@ -565,12 +623,14 @@ export default function CaptainWorkstreamsDrawer({
                   e.stopPropagation();
                   onCancelWorkstream(ws.sessionId);
                 }}
-                aria-label={`Cancel queued workstream ${ws.title}`}
-                title="Cancel queued workstream"
+                aria-label={t("workstreams.actions.cancelQueuedAria", {
+                  title: ws.title,
+                })}
+                title={t("workstreams.actions.cancelQueuedTitle")}
                 className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2 py-1 rounded-md border border-destructive/30 bg-destructive/10 hover:bg-destructive/20 text-destructive text-[11px] font-medium transition-colors cursor-pointer"
               >
                 <X className="h-2.5 w-2.5 shrink-0" />
-                <span>Cancel</span>
+                <span>{t("workstreams.actions.cancel")}</span>
               </button>
             )}
             {!isDismissed && !ws.isQueued && isRunning && onCancelWorkstream && (
@@ -580,12 +640,14 @@ export default function CaptainWorkstreamsDrawer({
                   e.stopPropagation();
                   onCancelWorkstream(ws.sessionId);
                 }}
-                aria-label={`Cancel workstream ${ws.title}`}
-                title="Stop workstream"
+                aria-label={t("workstreams.actions.cancelAria", {
+                  title: ws.title,
+                })}
+                title={t("workstreams.actions.stopTitle")}
                 className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2 py-1 rounded-md border border-destructive/30 bg-destructive/10 hover:bg-destructive/20 text-destructive text-[11px] font-medium transition-colors cursor-pointer"
               >
                 <Square className="h-2.5 w-2.5 fill-current shrink-0" />
-                <span>Stop</span>
+                <span>{t("workstreams.actions.stop")}</span>
               </button>
             )}
             {!isDismissed && !ws.isQueued && !isRunning && onDismissWorkstream && (
@@ -595,8 +657,10 @@ export default function CaptainWorkstreamsDrawer({
                   e.stopPropagation();
                   onDismissWorkstream(ws.sessionId);
                 }}
-                aria-label={`Dismiss workstream ${ws.title}`}
-                title="Dismiss workstream"
+                aria-label={t("workstreams.actions.dismissAria", {
+                  title: ws.title,
+                })}
+                title={t("workstreams.actions.dismissTitle")}
                 data-testid={`captain-workstream-dismiss-${ws.sessionId}`}
                 className={cn(
                   "inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2 py-1 rounded-md border text-[11px] font-medium transition-all cursor-pointer",
@@ -606,7 +670,7 @@ export default function CaptainWorkstreamsDrawer({
                 )}
               >
                 <Archive className="h-3 w-3 shrink-0" />
-                <span>Dismiss</span>
+                <span>{t("workstreams.actions.dismiss")}</span>
               </button>
             )}
             {isDismissed && onRestoreWorkstream && (
@@ -616,13 +680,15 @@ export default function CaptainWorkstreamsDrawer({
                   e.stopPropagation();
                   onRestoreWorkstream(ws.sessionId);
                 }}
-                aria-label={`Restore workstream ${ws.title}`}
-                title="Restore to active workstreams"
+                aria-label={t("workstreams.actions.restoreAria", {
+                  title: ws.title,
+                })}
+                title={t("workstreams.actions.restoreTitle")}
                 data-testid={`captain-workstream-restore-${ws.sessionId}`}
                 className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2 py-1 rounded-md border border-border/80 bg-muted/40 hover:bg-accent text-muted-foreground hover:text-foreground text-[11px] font-medium transition-colors cursor-pointer"
               >
                 <RotateCcw className="h-2.5 w-2.5 shrink-0" />
-                <span>Restore</span>
+                <span>{t("workstreams.actions.restore")}</span>
               </button>
             )}
             {!hasLeftActions && <span aria-hidden="true" />}
@@ -636,17 +702,21 @@ export default function CaptainWorkstreamsDrawer({
             }}
             aria-label={
               isProjectCaptain
-                ? `Open Project Captain ${ws.title}`
-                : `Open workstream ${ws.title}`
+                ? t("workstreams.actions.openProjectCaptainAria", {
+                    title: ws.title,
+                  })
+                : t("workstreams.actions.openWorkstreamAria", {
+                    title: ws.title,
+                  })
             }
             title={
               isProjectCaptain
-                ? "Open Project Captain session"
-                : "Open workstream session"
+                ? t("workstreams.actions.openProjectCaptainTitle")
+                : t("workstreams.actions.openWorkstreamTitle")
             }
             className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2.5 py-1 rounded-md border border-border/80 bg-muted/50 hover:bg-accent text-foreground text-[11px] font-medium transition-colors cursor-pointer shrink-0 ml-auto"
           >
-            <span>Open</span>
+            <span>{t("workstreams.actions.open")}</span>
             <ArrowUpRight className="h-3 w-3 shrink-0" />
           </button>
         </div>
@@ -668,7 +738,7 @@ export default function CaptainWorkstreamsDrawer({
         className="fixed inset-0 z-[44] bg-black/50 backdrop-blur-[2px] md:hidden"
       />
       <aside
-        aria-label="Active Workstreams"
+        aria-label={t("workstreams.title")}
         data-testid="captain-workstreams-drawer"
         className={cn(
           "fixed inset-y-0 right-0 z-[45] flex flex-col w-[min(92vw,380px)] max-w-full h-dvh",
@@ -684,7 +754,7 @@ export default function CaptainWorkstreamsDrawer({
             <div className="flex items-center gap-2 min-w-0">
               <GitFork className="h-3.5 w-3.5 text-primary shrink-0" />
               <h3 className="text-xs font-semibold text-foreground tracking-tight truncate">
-                Active Workstreams
+                {t("workstreams.title")}
               </h3>
               <span
                 data-testid="captain-workstreams-active-count"
@@ -699,8 +769,8 @@ export default function CaptainWorkstreamsDrawer({
                 <button
                   type="button"
                   onClick={onRefresh}
-                  aria-label="Refresh workstreams"
-                  title="Refresh workstreams"
+                  aria-label={t("workstreams.refresh")}
+                  title={t("workstreams.refresh")}
                   disabled={loading}
                   className="inline-flex items-center justify-center h-8 w-8 md:h-7 md:w-7 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
                 >
@@ -713,8 +783,8 @@ export default function CaptainWorkstreamsDrawer({
                 <button
                   type="button"
                   onClick={onClose}
-                  aria-label="Close workstreams drawer"
-                  title="Close workstreams drawer"
+                  aria-label={t("workstreams.close")}
+                  title={t("workstreams.close")}
                   className="inline-flex items-center justify-center h-8 w-8 md:h-7 md:w-7 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                 >
                   <X className="h-4 w-4 md:h-3.5 md:w-3.5" />
@@ -751,7 +821,9 @@ export default function CaptainWorkstreamsDrawer({
                     data-testid="captain-workstreams-queued-count"
                     className="text-[11px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium tabular-nums shrink-0"
                   >
-                    {queuedCount} queued
+                    {t("workstreams.summaryCounts.queued", {
+                      count: queuedCount,
+                    })}
                   </span>
                 )}
               </div>
@@ -764,7 +836,7 @@ export default function CaptainWorkstreamsDrawer({
                   data-testid="captain-workstreams-clear-completed"
                   className="shrink-0 px-2 py-0.5 rounded-md border border-border/70 bg-muted/40 text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                 >
-                  Clear completed
+                  {t("workstreams.clearCompleted")}
                 </button>
               )}
             </div>
@@ -776,8 +848,8 @@ export default function CaptainWorkstreamsDrawer({
             <div className="rounded-lg border border-dashed border-border/80 bg-muted/20 px-3.5 py-5 text-center">
               <p className="text-xs text-muted-foreground leading-relaxed">
                 {dismissedWorkstreams.length > 0
-                  ? "No active workstreams. Completed workstreams are archived below."
-                  : "No active workstreams yet. Ask Captain to tackle a task and it will delegate here."}
+                  ? t("workstreams.emptyNoActiveWithArchived")
+                  : t("workstreams.emptyNoneYet")}
               </p>
             </div>
           ) : (
@@ -803,7 +875,11 @@ export default function CaptainWorkstreamsDrawer({
                 ) : (
                   <ChevronRight className="h-3.5 w-3.5 shrink-0" />
                 )}
-                <span>Completed ({dismissedWorkstreams.length})</span>
+                <span>
+                  {t("workstreams.completed", {
+                    count: dismissedWorkstreams.length,
+                  })}
+                </span>
               </button>
               {showCompleted && (
                 <div

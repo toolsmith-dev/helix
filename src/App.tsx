@@ -1,4 +1,5 @@
 import { startTransition, useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
@@ -291,6 +292,7 @@ function writeLastNewChatProjectId(projectId: string | null) {
 }
 
 function App() {
+  const { t } = useTranslation("missionControl");
   const [projects, setProjects] = useState<Project[]>([]);
   const [sessionsByProject, setSessionsByProject] = useState<
     Record<string, Session[]>
@@ -2110,11 +2112,11 @@ function App() {
   };
 
   const getSimpleRootBackLabel = (): string => {
-    if (simpleShowInbox) return "Back to Inbox";
-    if (focusedPrTabId) return "Back to PRs";
-    if (focusedIssueTabId) return "Back to Issues";
-    if (showMissionControl) return "Back to Mission Control";
-    return "Back to Captain";
+    if (simpleShowInbox) return t("simpleDrawer.backToInbox");
+    if (focusedPrTabId) return t("simpleDrawer.backToPrs");
+    if (focusedIssueTabId) return t("simpleDrawer.backToIssues");
+    if (showMissionControl) return t("simpleDrawer.backToMissionControl");
+    return t("simpleDrawer.backToCaptain");
   };
 
   const getNextSimpleBackLabel = (
@@ -2126,8 +2128,9 @@ function App() {
     if (!prevTop) return getSimpleRootBackLabel();
     if (prevTop.kind === "project") {
       const pname =
-        projects.find((p) => p.id === prevTop.projectId)?.name ?? "Project";
-      return `Back to ${pname}`;
+        projects.find((p) => p.id === prevTop.projectId)?.name ??
+        t("simpleDrawer.projectFallback");
+      return t("simpleDrawer.backToTarget", { target: pname });
     }
     return `Back to ${prevTop.session.title || "Session"}`;
   };
@@ -6841,7 +6844,7 @@ function App() {
                     <button
                       type="button"
                       data-testid="simple-overlay-open-advanced"
-                      title="Switch to Advanced Mode and open this in a full tab"
+                      title={t("simpleDrawer.openInAdvancedTitle")}
                       onClick={() => {
                         const entry = topSimpleOverlay;
                         setSimpleOverlayStack([]);
@@ -6868,12 +6871,12 @@ function App() {
                       }}
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-accent text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                     >
-                      <span>Open in Advanced</span>
+                      <span>{t("simpleDrawer.openInAdvanced")}</span>
                       <ArrowUpRight className="h-3 w-3" />
                     </button>
                     <button
                       type="button"
-                      aria-label="Close drawer"
+                      aria-label={t("simpleDrawer.closeDrawerAria")}
                       onClick={() => setSimpleOverlayStack([])}
                       className="p-1 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                     >

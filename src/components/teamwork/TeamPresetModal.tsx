@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   AlertCircle,
   ArrowDown,
@@ -175,7 +176,7 @@ export default function TeamPresetModal({
   initialPreset = null,
   initialConfig = null,
   initialExpandedRoleIdx = null,
-  createSubmitLabel = "Save Team",
+  createSubmitLabel,
   agents,
   workerNodes = EMPTY_WORKER_NODES,
   projectId = null,
@@ -185,6 +186,7 @@ export default function TeamPresetModal({
   onDelete,
   onClose,
 }: TeamPresetModalProps) {
+  const { t } = useTranslation(["teamwork", "common"]);
   const titleId = useId();
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const isMountedRef = useRef(true);
@@ -853,20 +855,20 @@ export default function TeamPresetModal({
 
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setNameError("Team name is required.");
+      setNameError(t("teamwork:presetModal.validation.nameRequired"));
       nameInputRef.current?.focus();
       return;
     }
 
     const activeCount = roles.filter((r) => r.enabled !== false).length;
     if (activeCount === 0) {
-      setFormError("Enable at least one team member.");
+      setFormError(t("teamwork:presetModal.validation.atLeastOneMember"));
       return;
     }
 
     const emptyLabelIdx = roles.findIndex((r) => !r.label.trim());
     if (emptyLabelIdx >= 0) {
-      setFormError("Every team member needs a role name.");
+      setFormError(t("teamwork:presetModal.validation.roleNameRequired"));
       setExpandedRoleIdx(emptyLabelIdx);
       return;
     }
@@ -913,7 +915,7 @@ export default function TeamPresetModal({
       setFormError(
         err instanceof Error
           ? err.message
-          : String(err || "Failed to save team preset"),
+          : String(err || t("teamwork:presetModal.validation.saveFailed")),
       );
     } finally {
       if (isMountedRef.current) {
@@ -938,7 +940,7 @@ export default function TeamPresetModal({
       setFormError(
         err instanceof Error
           ? err.message
-          : String(err || "Failed to delete team preset"),
+          : String(err || t("teamwork:presetModal.validation.deleteFailed")),
       );
       setConfirmingDelete(false);
     } finally {
@@ -956,10 +958,10 @@ export default function TeamPresetModal({
       : activeRolesCount * (1 + Math.max(0, maxRetries));
 
   const primarySaveLabel = isBuiltIn
-    ? "Save as Custom Copy"
+    ? t("teamwork:presetModal.actions.saveAsCustomCopy")
     : mode === "edit"
-      ? "Save Changes"
-      : createSubmitLabel;
+      ? t("teamwork:presetModal.actions.saveChanges")
+      : (createSubmitLabel ?? t("teamwork:presetModal.actions.saveTeam"));
 
   const modalContent = (
     <div
@@ -989,10 +991,10 @@ export default function TeamPresetModal({
                   className="text-sm font-semibold text-foreground truncate"
                 >
                   {isBuiltIn
-                    ? "Customize Built-in Team"
+                    ? t("teamwork:presetModal.titleCustomizeBuiltIn")
                     : mode === "edit"
-                      ? "Edit Team Preset"
-                      : "Create Team Preset"}
+                      ? t("teamwork:presetModal.titleEdit")
+                      : t("teamwork:presetModal.titleCreate")}
                 </h2>
                 {mode === "edit" && (
                   <span
@@ -1003,22 +1005,24 @@ export default function TeamPresetModal({
                         : "border-border bg-muted/60 text-muted-foreground",
                     )}
                   >
-                    {isBuiltIn ? "Built-in" : "Custom"}
+                    {isBuiltIn
+                      ? t("teamwork:presetModal.badgeBuiltIn")
+                      : t("teamwork:presetModal.badgeCustom")}
                   </span>
                 )}
               </div>
               <p className="text-[11px] text-muted-foreground truncate">
                 {isBuiltIn
-                  ? "Built-in presets stay intact — saving creates your own custom copy."
+                  ? t("teamwork:presetModal.subtitleBuiltIn")
                   : mode === "edit"
-                    ? "Review or refine this custom team. Nothing is saved until you click Save Changes."
-                    : "Draft with AI or configure manually, then save to reuse in Captain and chats."}
+                    ? t("teamwork:presetModal.subtitleEdit")
+                    : t("teamwork:presetModal.subtitleCreate")}
               </p>
             </div>
           </div>
           <button
             type="button"
-            aria-label="Close team preset modal"
+            aria-label={t("teamwork:presetModal.closeAria")}
             disabled={saving || deleting}
             onClick={onClose}
             className="shrink-0 h-9 w-9 sm:h-8 sm:w-8 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
@@ -1049,31 +1053,31 @@ export default function TeamPresetModal({
                 role="alert"
                 className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed"
               >
-                Hermes Remote HTTP Gateway does not support Teamwork MCP tools
-                and cannot be used in a team. Select a local or SSH ACP agent
-                for each role.
+                {t("teamwork:presetModal.hermesWarning")}
               </div>
             )}
 
             {/* 1. Prominent Build with AI Prompt Bar */}
             <section
-              aria-label="Build with AI"
+              aria-label={t("teamwork:presetModal.buildWithAi.title")}
               className="rounded-xl border border-violet-500/30 bg-violet-500/[0.06] dark:bg-violet-500/[0.08] p-3.5 space-y-2.5"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Sparkles className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400 shrink-0" />
                   <span className="text-xs font-semibold text-foreground">
-                    Build with AI
+                    {t("teamwork:presetModal.buildWithAi.title")}
                   </span>
                   <span className="text-[11px] text-muted-foreground hidden sm:inline">
-                    — drafts the fields below without auto-saving
+                    {t("teamwork:presetModal.buildWithAi.subtitle")}
                   </span>
                 </div>
                 {agents.length > 1 && (
                   <SearchableConfigSelect
-                    ariaLabel="Agent for AI team builder"
-                    optionName="AI Drafter"
+                    ariaLabel={t("teamwork:presetModal.buildWithAi.agentAria")}
+                    optionName={t(
+                      "teamwork:presetModal.buildWithAi.agentOptionName",
+                    )}
                     choices={agents.map((a) => ({
                       value: a.id,
                       name: a.name,
@@ -1089,11 +1093,11 @@ export default function TeamPresetModal({
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                 <input
                   type="text"
-                  aria-label="Describe the team you want"
+                  aria-label={t("teamwork:presetModal.buildWithAi.inputAria")}
                   placeholder={
                     mode === "edit"
-                      ? "Describe how to update this team (e.g., 'add a security reviewer')..."
-                      : "Describe the team you want (e.g., 'frontend dev + code reviewer + QA tester')..."
+                      ? t("teamwork:presetModal.buildWithAi.placeholderEdit")
+                      : t("teamwork:presetModal.buildWithAi.placeholderCreate")
                   }
                   value={aiGoalPrompt}
                   onChange={(e) => {
@@ -1118,12 +1122,12 @@ export default function TeamPresetModal({
                   {generatingTeam ? (
                     <>
                       <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
-                      Generating…
+                      {t("teamwork:presetModal.buildWithAi.generating")}
                     </>
                   ) : (
                     <>
                       <Sparkles className="h-3.5 w-3.5 mr-1.5" />
-                      Generate
+                      {t("teamwork:presetModal.buildWithAi.generate")}
                     </>
                   )}
                 </Button>
@@ -1131,24 +1135,39 @@ export default function TeamPresetModal({
 
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[10px] text-muted-foreground mr-0.5">
-                  Try:
+                  {t("teamwork:presetModal.buildWithAi.tryLabel")}
                 </span>
                 {[
                   {
-                    label: "Full-Stack Feature",
-                    text: "Full-stack web feature team: planner, backend & frontend implementer, automated QA tester, and code reviewer.",
+                    key: "fullStack",
+                    label: t(
+                      "teamwork:presetModal.buildWithAi.starters.fullStackLabel",
+                    ),
+                    text: t(
+                      "teamwork:presetModal.buildWithAi.starters.fullStackText",
+                    ),
                   },
                   {
-                    label: "Refactor & Audit",
-                    text: "Refactor and audit team focused on reliability, performance, test coverage, and security edge cases.",
+                    key: "refactor",
+                    label: t(
+                      "teamwork:presetModal.buildWithAi.starters.refactorLabel",
+                    ),
+                    text: t(
+                      "teamwork:presetModal.buildWithAi.starters.refactorText",
+                    ),
                   },
                   {
-                    label: "UI + Accessibility",
-                    text: "Frontend developer, visual polish reviewer, and accessibility QA tester.",
+                    key: "uiAccessibility",
+                    label: t(
+                      "teamwork:presetModal.buildWithAi.starters.uiAccessibilityLabel",
+                    ),
+                    text: t(
+                      "teamwork:presetModal.buildWithAi.starters.uiAccessibilityText",
+                    ),
                   },
                 ].map((starter) => (
                   <button
-                    key={starter.label}
+                    key={starter.key}
                     type="button"
                     onClick={() => setAiGoalPrompt(starter.text)}
                     className="px-2 py-0.5 rounded-full border border-border/80 bg-background/80 hover:bg-accent text-[10px] text-muted-foreground hover:text-foreground transition-colors"
@@ -1175,7 +1194,7 @@ export default function TeamPresetModal({
                   <span className="inline-flex items-center gap-1.5 min-w-0">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                     <span>
-                      Draft applied below — review or tweak, then click{" "}
+                      {t("teamwork:presetModal.buildWithAi.draftAppliedPrefix")}{" "}
                       <strong>{primarySaveLabel}</strong>.
                     </span>
                   </span>
@@ -1186,7 +1205,7 @@ export default function TeamPresetModal({
                       className="inline-flex items-center gap-1 text-[11px] font-medium underline hover:opacity-80 shrink-0"
                     >
                       <RotateCcw className="h-3 w-3" />
-                      Undo draft
+                      {t("teamwork:presetModal.buildWithAi.undoDraft")}
                     </button>
                   )}
                 </div>
@@ -1194,9 +1213,12 @@ export default function TeamPresetModal({
             </section>
 
             {/* 2. Team Details */}
-            <section aria-label="Team Details" className="space-y-3">
+            <section
+              aria-label={t("teamwork:presetModal.details.title")}
+              className="space-y-3"
+            >
               <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Team Details
+                {t("teamwork:presetModal.details.title")}
               </h3>
 
               <div className="rounded-xl border border-border bg-card/30 p-3.5 space-y-3">
@@ -1205,13 +1227,14 @@ export default function TeamPresetModal({
                     htmlFor="team-preset-name"
                     className="text-xs font-medium text-foreground"
                   >
-                    Team Name <span className="text-destructive">*</span>
+                    {t("teamwork:presetModal.details.nameLabel")}{" "}
+                    <span className="text-destructive">*</span>
                   </label>
                   <input
                     ref={nameInputRef}
                     id="team-preset-name"
                     type="text"
-                    placeholder="e.g., Full-Stack Feature Squad"
+                    placeholder={t("teamwork:presetModal.details.namePlaceholder")}
                     value={name}
                     onChange={(e) => {
                       setName(e.target.value);
@@ -1235,15 +1258,17 @@ export default function TeamPresetModal({
                     htmlFor="team-preset-description"
                     className="text-xs font-medium text-foreground"
                   >
-                    Description &amp; Strategy{" "}
+                    {t("teamwork:presetModal.details.descriptionLabel")}{" "}
                     <span className="font-normal text-muted-foreground">
-                      (optional)
+                      {t("teamwork:presetModal.details.optional")}
                     </span>
                   </label>
                   <textarea
                     id="team-preset-description"
                     rows={2}
-                    placeholder="When should this team be used, and how should members coordinate?"
+                    placeholder={t(
+                      "teamwork:presetModal.details.descriptionPlaceholder",
+                    )}
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
                     className="w-full px-3 py-2 rounded-lg border border-input bg-background text-xs text-foreground placeholder:text-muted-foreground resize-none focus:outline-none focus:ring-2 focus:ring-violet-500/40"
@@ -1253,14 +1278,19 @@ export default function TeamPresetModal({
             </section>
 
             {/* 3. Members */}
-            <section aria-label="Team Members" className="space-y-2.5">
+            <section
+              aria-label={t("teamwork:presetModal.members.sectionAria")}
+              className="space-y-2.5"
+            >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    Members
+                    {t("teamwork:presetModal.members.title")}
                   </h3>
                   <span className="px-2 py-0.5 rounded-full bg-muted text-muted-foreground text-[10px] font-medium tabular-nums">
-                    {activeRolesCount} active
+                    {t("teamwork:presetModal.members.activeCount", {
+                      count: activeRolesCount,
+                    })}
                   </span>
                 </div>
                 <Button
@@ -1271,7 +1301,7 @@ export default function TeamPresetModal({
                   className="h-7 px-2.5 text-[11px]"
                 >
                   <Plus className="h-3 w-3 mr-1" />
-                  Add Member
+                  {t("teamwork:presetModal.members.addMember")}
                 </Button>
               </div>
 
@@ -1340,11 +1370,11 @@ export default function TeamPresetModal({
                       ? (remoteAgents.find(
                           (a) => a.id === role.agentConnectionId,
                         )?.name ?? role.agentConnectionId)
-                      : "Worker default agent"
+                      : t("teamwork:presetModal.members.workerDefaultAgent")
                     : (agents.find(
                         (a) =>
                           a.id === (role.agentConnectionId || defaultAgentId),
-                      )?.name ?? "Default agent");
+                      )?.name ?? t("teamwork:presetModal.members.defaultAgent"));
 
                   const remoteDefaultModelName =
                     modelOpt?.options.find(
@@ -1361,18 +1391,28 @@ export default function TeamPresetModal({
 
                   const inheritModelLabel = isRemoteTarget
                     ? remoteDefaultModelName
-                      ? `Worker default (${remoteDefaultModelName})`
-                      : "Worker default model"
+                      ? t(
+                          "teamwork:presetModal.members.workerDefaultModelWithName",
+                          { name: remoteDefaultModelName },
+                        )
+                      : t("teamwork:presetModal.members.workerDefaultModel")
                     : sessionModelName
-                      ? `Inherits (${sessionModelName})`
-                      : "Inherits session model";
+                      ? t("teamwork:presetModal.members.inheritsModelWithName", {
+                          name: sessionModelName,
+                        })
+                      : t("teamwork:presetModal.members.inheritsSessionModel");
                   const inheritThoughtLabel = isRemoteTarget
                     ? remoteDefaultThoughtName
-                      ? `Worker default (${remoteDefaultThoughtName})`
-                      : "Worker default thinking"
+                      ? t(
+                          "teamwork:presetModal.members.workerDefaultModelWithName",
+                          { name: remoteDefaultThoughtName },
+                        )
+                      : t("teamwork:presetModal.members.workerDefaultThinking")
                     : sessionThinkingName
-                      ? `Inherits (${sessionThinkingName})`
-                      : "Inherits thinking";
+                      ? t("teamwork:presetModal.members.inheritsModelWithName", {
+                          name: sessionThinkingName,
+                        })
+                      : t("teamwork:presetModal.members.inheritsThinking");
 
                   const modelLabel =
                     modelOpt?.options.find((o) => o.value === modelValue)
@@ -1413,7 +1453,16 @@ export default function TeamPresetModal({
                         <button
                           type="button"
                           aria-expanded={isExpanded}
-                          aria-label={`Configure ${role.label || `Role ${idx + 1}`} role`}
+                          aria-label={t(
+                            "teamwork:presetModal.members.configureRoleAria",
+                            {
+                              role:
+                                role.label ||
+                                t("teamwork:presetModal.members.roleFallback", {
+                                  index: idx + 1,
+                                }),
+                            },
+                          )}
                           onClick={() =>
                             setExpandedRoleIdx(isExpanded ? null : idx)
                           }
@@ -1431,7 +1480,11 @@ export default function TeamPresetModal({
                               </span>
                               <div className="min-w-0">
                                 <div className="text-xs font-semibold text-foreground truncate">
-                                  {role.label || `Role ${idx + 1}`}
+                                  {role.label ||
+                                    t(
+                                      "teamwork:presetModal.members.roleFallback",
+                                      { index: idx + 1 },
+                                    )}
                                 </div>
                                 <div className="text-[11px] text-muted-foreground truncate">
                                   {agentName} · {modelLabel}
@@ -1442,7 +1495,10 @@ export default function TeamPresetModal({
                             <div className="flex items-center gap-1.5 shrink-0">
                               {thoughtValue ? (
                                 <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full border border-border bg-muted/60 text-[10px] text-muted-foreground font-medium truncate max-w-[110px]">
-                                  Thinking: {thoughtLabel}
+                                  {t(
+                                    "teamwork:presetModal.members.thinkingBadge",
+                                    { level: thoughtLabel },
+                                  )}
                                 </span>
                               ) : null}
                               {isExpanded ? (
@@ -1463,7 +1519,7 @@ export default function TeamPresetModal({
                               <div className="flex flex-wrap items-center gap-1 pt-0.5">
                                 {!isRoleEnabled && (
                                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground text-[10px] font-medium">
-                                    Skipped
+                                    {t("teamwork:presetModal.members.skipped")}
                                   </span>
                                 )}
                                 {role.targetNodeId && (() => {
@@ -1475,7 +1531,9 @@ export default function TeamPresetModal({
                                       <Server className="h-2.5 w-2.5 shrink-0" />
                                       {node
                                         ? `${node.name}${node.os ? ` · ${node.os}` : ""}`
-                                        : "Remote Node"}
+                                        : t(
+                                            "teamwork:presetModal.members.remoteNode",
+                                          )}
                                     </span>
                                   );
                                 })()}
@@ -1504,13 +1562,17 @@ export default function TeamPresetModal({
                               ? (role.agentConnectionId ?? "")
                               : "";
                           const agentEmptyOptionLabel = isRemoteTarget
-                            ? "Worker default agent"
+                            ? t("teamwork:presetModal.members.workerDefaultAgent")
                             : defaultAgentId &&
                                 !teamworkSupportedAgents.some(
                                   (a) => a.id === defaultAgentId,
                                 )
-                              ? "Select a supported agent…"
-                              : "Session default agent";
+                              ? t(
+                                  "teamwork:presetModal.members.selectSupportedAgent",
+                                )
+                              : t(
+                                  "teamwork:presetModal.members.sessionDefaultAgent",
+                                );
 
                           const handleAgentChange = (val: string) => {
                             const nextAgentId = val || null;
@@ -1557,11 +1619,16 @@ export default function TeamPresetModal({
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                 <div className="space-y-1">
                                   <label className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">
-                                    Role Name
+                                    {t(
+                                      "teamwork:presetModal.members.roleNameLabel",
+                                    )}
                                   </label>
                                   <input
                                     type="text"
-                                    aria-label={`Role name ${idx + 1}`}
+                                    aria-label={t(
+                                      "teamwork:presetModal.members.roleNameAria",
+                                      { index: idx + 1 },
+                                    )}
                                     value={role.label}
                                     onChange={(e) =>
                                       updateRole(idx, {
@@ -1577,11 +1644,16 @@ export default function TeamPresetModal({
 
                                 <div className="space-y-1">
                                   <label className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">
-                                    Agent
+                                    {t("teamwork:presetModal.members.agentLabel")}
                                   </label>
                                   <SearchableConfigSelect
-                                    ariaLabel={`Agent for ${role.label}`}
-                                    optionName="Agent"
+                                    ariaLabel={t(
+                                      "teamwork:presetModal.members.agentAria",
+                                      { role: role.label },
+                                    )}
+                                    optionName={t(
+                                      "teamwork:presetModal.members.agentLabel",
+                                    )}
                                     choices={agentChoices}
                                     value={agentSelectValue}
                                     emptyOptionLabel={agentEmptyOptionLabel}
@@ -1595,11 +1667,18 @@ export default function TeamPresetModal({
                               {showExecutionTarget && (
                                 <div className="space-y-1.5">
                                   <label className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">
-                                    Execution Target
+                                    {t(
+                                      "teamwork:presetModal.members.executionTargetLabel",
+                                    )}
                                   </label>
                                   <SearchableConfigSelect
-                                    ariaLabel={`Execution target for ${role.label}`}
-                                    optionName="Execution Target"
+                                    ariaLabel={t(
+                                      "teamwork:presetModal.members.executionTargetAria",
+                                      { role: role.label },
+                                    )}
+                                    optionName={t(
+                                      "teamwork:presetModal.members.executionTargetLabel",
+                                    )}
                                     choices={workerNodes
                                       .filter((n) => n.enabled)
                                       .map((n) => ({
@@ -1609,7 +1688,9 @@ export default function TeamPresetModal({
                                           : n.name,
                                       }))}
                                     value={role.targetNodeId ?? ""}
-                                    emptyOptionLabel="Execution Target: Local"
+                                    emptyOptionLabel={t(
+                                      "teamwork:presetModal.members.executionTargetLocal",
+                                    )}
                                     variant="compact"
                                     triggerClassName="w-full h-8 px-2.5 text-xs"
                                     onChange={handleExecutionTargetChange}
@@ -1617,21 +1698,25 @@ export default function TeamPresetModal({
 
                                   {isRemoteTarget && !targetNode && (
                                     <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-700 dark:text-amber-300">
-                                      Selected worker node is no longer
-                                      available.
+                                      {t(
+                                        "teamwork:presetModal.members.workerUnavailableNode",
+                                      )}
                                     </div>
                                   )}
                                   {isContainerProfile && (
                                     <div className="text-[10px] text-muted-foreground">
-                                      Container worker uses its default agent;
-                                      enter a model override below if needed.
+                                      {t(
+                                        "teamwork:presetModal.members.containerWorkerHint",
+                                      )}
                                     </div>
                                   )}
                                   {isProbingNode && (
                                     <div className="inline-flex items-center gap-1.5 text-[10px] text-muted-foreground">
                                       <Loader2 className="h-3 w-3 animate-spin shrink-0" />
                                       <span>
-                                        Probing worker node capabilities…
+                                        {t(
+                                          "teamwork:presetModal.members.probingWorker",
+                                        )}
                                       </span>
                                     </div>
                                   )}
@@ -1643,7 +1728,10 @@ export default function TeamPresetModal({
                                         className="flex items-center justify-between gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-700 dark:text-amber-300"
                                       >
                                         <span className="min-w-0 break-words">
-                                          Worker unavailable: {nodeProbeError}
+                                          {t(
+                                            "teamwork:presetModal.members.workerUnavailableError",
+                                            { error: nodeProbeError },
+                                          )}
                                         </span>
                                         <button
                                           type="button"
@@ -1652,7 +1740,7 @@ export default function TeamPresetModal({
                                           }
                                           className="shrink-0 underline font-medium"
                                         >
-                                          Retry
+                                          {t("common:actions.retry")}
                                         </button>
                                       </div>
                                     )}
@@ -1665,8 +1753,10 @@ export default function TeamPresetModal({
                                         className="flex items-center justify-between gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-700 dark:text-amber-300"
                                       >
                                         <span className="min-w-0 break-words">
-                                          Could not load remote models:{" "}
-                                          {remoteAgentError}
+                                          {t(
+                                            "teamwork:presetModal.members.remoteModelsError",
+                                            { error: remoteAgentError },
+                                          )}
                                         </span>
                                         <button
                                           type="button"
@@ -1677,7 +1767,7 @@ export default function TeamPresetModal({
                                           }
                                           className="shrink-0 underline font-medium"
                                         >
-                                          Retry
+                                          {t("common:actions.retry")}
                                         </button>
                                       </div>
                                     )}
@@ -1687,12 +1777,18 @@ export default function TeamPresetModal({
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                 <div className="space-y-1">
                                   <label className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">
-                                    Model
+                                    {t("teamwork:presetModal.members.modelLabel")}
                                   </label>
                                   {modelOpt && modelOpt.options.length > 0 ? (
                                     <SearchableConfigSelect
-                                      ariaLabel={`Model for ${role.label}`}
-                                      optionName={modelOpt.name || "Model"}
+                                      ariaLabel={t(
+                                        "teamwork:presetModal.members.modelAria",
+                                        { role: role.label },
+                                      )}
+                                      optionName={
+                                        modelOpt.name ||
+                                        t("teamwork:presetModal.members.modelLabel")
+                                      }
                                       optionId={modelOpt.id}
                                       optionCategory={
                                         modelOpt.category ?? "model"
@@ -1712,10 +1808,15 @@ export default function TeamPresetModal({
                                       type="text"
                                       placeholder={
                                         isProbing
-                                          ? "Loading models…"
+                                          ? t(
+                                              "teamwork:presetModal.members.loadingModels",
+                                            )
                                           : inheritModelLabel
                                       }
-                                      aria-label={`Model for ${role.label}`}
+                                      aria-label={t(
+                                        "teamwork:presetModal.members.modelAria",
+                                        { role: role.label },
+                                      )}
                                       value={modelValue}
                                       onChange={(e) =>
                                         setConfigOpt(modelKey, e.target.value)
@@ -1727,14 +1828,24 @@ export default function TeamPresetModal({
 
                                 <div className="space-y-1">
                                   <label className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">
-                                    Thinking Level
+                                    {t(
+                                      "teamwork:presetModal.members.thinkingLevelLabel",
+                                    )}
                                   </label>
                                   <SearchableConfigSelect
-                                    ariaLabel={`Thinking level for ${role.label}`}
-                                    optionName="Thinking level"
+                                    ariaLabel={t(
+                                      "teamwork:presetModal.members.thinkingLevelAria",
+                                      { role: role.label },
+                                    )}
+                                    optionName={t(
+                                      "teamwork:presetModal.members.thinkingLevelOptionName",
+                                    )}
                                     choices={thinkingChoices.map((choice) => ({
                                       value: choice.value,
-                                      name: `Thinking: ${choice.name}`,
+                                      name: t(
+                                        "teamwork:presetModal.members.thinkingBadge",
+                                        { level: choice.name },
+                                      ),
                                     }))}
                                     value={thoughtValue}
                                     emptyOptionLabel={inheritThoughtLabel}
@@ -1749,12 +1860,19 @@ export default function TeamPresetModal({
 
                               <div className="space-y-1">
                                 <label className="text-[10px] font-medium text-muted-foreground uppercase tracking-wider">
-                                  Instructions
+                                  {t(
+                                    "teamwork:presetModal.members.instructionsLabel",
+                                  )}
                                 </label>
                                 <textarea
                                   rows={2}
-                                  placeholder="Role instructions..."
-                                  aria-label={`Instructions for ${role.label}`}
+                                  placeholder={t(
+                                    "teamwork:presetModal.members.instructionsPlaceholder",
+                                  )}
+                                  aria-label={t(
+                                    "teamwork:presetModal.members.instructionsAria",
+                                    { role: role.label },
+                                  )}
                                   value={role.instructions}
                                   onChange={(e) =>
                                     updateRole(idx, {
@@ -1771,7 +1889,10 @@ export default function TeamPresetModal({
                                     type="button"
                                     role="switch"
                                     aria-checked={isRoleEnabled}
-                                    aria-label={`Include ${role.label} role in team`}
+                                    aria-label={t(
+                                      "teamwork:presetModal.members.includeRoleAria",
+                                      { role: role.label },
+                                    )}
                                     onClick={() =>
                                       updateRole(idx, {
                                         enabled: !isRoleEnabled,
@@ -1802,16 +1923,23 @@ export default function TeamPresetModal({
                                     )}
                                   >
                                     {isRoleEnabled
-                                      ? "Include in team"
-                                      : "Skipped"}
+                                      ? t(
+                                          "teamwork:presetModal.members.includeInTeam",
+                                        )
+                                      : t("teamwork:presetModal.members.skipped")}
                                   </span>
                                 </label>
 
                                 <div className="flex items-center gap-1">
                                   <button
                                     type="button"
-                                    aria-label={`Move ${role.label} up`}
-                                    title="Move up"
+                                    aria-label={t(
+                                      "teamwork:presetModal.members.moveUpAria",
+                                      { role: role.label },
+                                    )}
+                                    title={t(
+                                      "teamwork:presetModal.members.moveUp",
+                                    )}
                                     disabled={idx === 0}
                                     onClick={() => reorderRoles(idx, idx - 1)}
                                     className="p-1.5 rounded text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
@@ -1820,8 +1948,13 @@ export default function TeamPresetModal({
                                   </button>
                                   <button
                                     type="button"
-                                    aria-label={`Move ${role.label} down`}
-                                    title="Move down"
+                                    aria-label={t(
+                                      "teamwork:presetModal.members.moveDownAria",
+                                      { role: role.label },
+                                    )}
+                                    title={t(
+                                      "teamwork:presetModal.members.moveDown",
+                                    )}
                                     disabled={idx === roles.length - 1}
                                     onClick={() => reorderRoles(idx, idx + 1)}
                                     className="p-1.5 rounded text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
@@ -1830,13 +1963,18 @@ export default function TeamPresetModal({
                                   </button>
                                   <button
                                     type="button"
-                                    aria-label={`Remove ${role.label}`}
+                                    aria-label={t(
+                                      "teamwork:presetModal.members.removeAria",
+                                      { role: role.label },
+                                    )}
                                     disabled={roles.length <= 1}
                                     onClick={() => removeMember(idx)}
                                     className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                                   >
                                     <Trash2 className="h-3.5 w-3.5" />
-                                    <span>Remove</span>
+                                    <span>
+                                      {t("teamwork:presetModal.members.remove")}
+                                    </span>
                                   </button>
                                 </div>
                               </div>
@@ -1852,7 +1990,7 @@ export default function TeamPresetModal({
 
             {/* 4. Collapsible Execution Guardrails */}
             <section
-              aria-label="Execution Guardrails"
+              aria-label={t("teamwork:presetModal.guardrails.title")}
               className="rounded-xl border border-border bg-card/30 overflow-hidden"
             >
               <button
@@ -1864,12 +2002,16 @@ export default function TeamPresetModal({
                 <div className="flex items-center gap-2 min-w-0">
                   <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                   <span className="text-xs font-semibold text-foreground shrink-0">
-                    Execution Guardrails
+                    {t("teamwork:presetModal.guardrails.title")}
                   </span>
                   <span className="text-[11px] text-muted-foreground truncate tabular-nums">
-                    {maxParallelWorkers} parallel ·{" "}
-                    {maxRetries < 0 ? "∞" : maxRetries} retries ·{" "}
-                    {!autoRunPlan ? "Plan approval" : "Auto-run"}
+                    {t("teamwork:presetModal.guardrails.summary", {
+                      parallel: maxParallelWorkers,
+                      retries: maxRetries < 0 ? "∞" : maxRetries,
+                      mode: !autoRunPlan
+                        ? t("teamwork:presetModal.guardrails.modePlanApproval")
+                        : t("teamwork:presetModal.guardrails.modeAutoRun"),
+                    })}
                   </span>
                 </div>
                 {showGuardrails ? (
@@ -1884,20 +2026,32 @@ export default function TeamPresetModal({
                   <div className="flex justify-end">
                     <span className="px-2 py-0.5 rounded-full border border-border bg-muted/50 text-[10px] text-muted-foreground tabular-nums">
                       {maxRetries < 0
-                        ? `~${minMult}x+ token usage · Unlimited retries`
-                        : `~${minMult}x–${maxMult}x token usage · Max ${maxRetries} retries`}
+                        ? t(
+                            "teamwork:presetModal.guardrails.tokenUsageUnlimited",
+                            { min: minMult },
+                          )
+                        : t(
+                            "teamwork:presetModal.guardrails.tokenUsageBounded",
+                            {
+                              min: minMult,
+                              max: maxMult,
+                              retries: maxRetries,
+                            },
+                          )}
                     </span>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="flex flex-col gap-1.5">
                       <span className="text-[11px] text-muted-foreground">
-                        Max parallel workers
+                        {t("teamwork:presetModal.guardrails.maxParallelWorkers")}
                       </span>
                       <div className="inline-flex items-center justify-between rounded-md border border-input bg-background h-8">
                         <button
                           type="button"
-                          aria-label="Decrease max parallel workers"
+                          aria-label={t(
+                            "teamwork:presetModal.guardrails.decreaseParallelAria",
+                          )}
                           onClick={() =>
                             setMaxParallelWorkers((v) => Math.max(1, v - 1))
                           }
@@ -1910,7 +2064,9 @@ export default function TeamPresetModal({
                         </span>
                         <button
                           type="button"
-                          aria-label="Increase max parallel workers"
+                          aria-label={t(
+                            "teamwork:presetModal.guardrails.increaseParallelAria",
+                          )}
                           onClick={() =>
                             setMaxParallelWorkers((v) => Math.min(8, v + 1))
                           }
@@ -1924,12 +2080,14 @@ export default function TeamPresetModal({
                     <div className="flex flex-col gap-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] text-muted-foreground">
-                          Max rework retries
+                          {t("teamwork:presetModal.guardrails.maxReworkRetries")}
                         </span>
                         <button
                           type="button"
                           aria-pressed={maxRetries < 0}
-                          aria-label="Toggle unlimited retries"
+                          aria-label={t(
+                            "teamwork:presetModal.guardrails.toggleUnlimitedAria",
+                          )}
                           onClick={() => setMaxRetries((v) => (v < 0 ? 10 : -1))}
                           className={cn(
                             "px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors",
@@ -1938,13 +2096,15 @@ export default function TeamPresetModal({
                               : "border-border text-muted-foreground hover:text-foreground",
                           )}
                         >
-                          ∞ Unlimited
+                          {t("teamwork:presetModal.guardrails.unlimited")}
                         </button>
                       </div>
                       <div className="inline-flex items-center justify-between rounded-md border border-input bg-background h-8">
                         <button
                           type="button"
-                          aria-label="Decrease max rework retries"
+                          aria-label={t(
+                            "teamwork:presetModal.guardrails.decreaseRetriesAria",
+                          )}
                           disabled={maxRetries < 0}
                           onClick={() =>
                             setMaxRetries((v) => Math.max(0, v - 1))
@@ -1958,7 +2118,9 @@ export default function TeamPresetModal({
                         </span>
                         <button
                           type="button"
-                          aria-label="Increase max rework retries"
+                          aria-label={t(
+                            "teamwork:presetModal.guardrails.increaseRetriesAria",
+                          )}
                           onClick={() =>
                             setMaxRetries((v) =>
                               v < 0 ? 10 : Math.min(50, v + 1),
@@ -1975,13 +2137,17 @@ export default function TeamPresetModal({
                   <div className="space-y-2 pt-1">
                     <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
                       <span className="text-[11px] text-muted-foreground">
-                        Pause for Plan Approval before starting workers
+                        {t(
+                          "teamwork:presetModal.guardrails.pauseForPlanApproval",
+                        )}
                       </span>
                       <button
                         type="button"
                         role="switch"
                         aria-checked={!autoRunPlan}
-                        aria-label="Pause for Plan Approval before starting workers"
+                        aria-label={t(
+                          "teamwork:presetModal.guardrails.pauseForPlanApproval",
+                        )}
                         onClick={() => setAutoRunPlan((v) => !v)}
                         className={cn(
                           "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors",
@@ -1999,13 +2165,15 @@ export default function TeamPresetModal({
 
                     <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
                       <span className="text-[11px] text-muted-foreground">
-                        Auto-approve worker tool calls after Plan Approval
+                        {t("teamwork:presetModal.guardrails.autoApproveWorkers")}
                       </span>
                       <button
                         type="button"
                         role="switch"
                         aria-checked={autoApproveWorkers}
-                        aria-label="Auto-approve worker tool calls after Plan Approval"
+                        aria-label={t(
+                          "teamwork:presetModal.guardrails.autoApproveWorkers",
+                        )}
                         onClick={() => setAutoApproveWorkers((v) => !v)}
                         className={cn(
                           "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors",
@@ -2027,13 +2195,15 @@ export default function TeamPresetModal({
 
                     <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
                       <span className="text-[11px] text-muted-foreground">
-                        Auto-merge clean worktrees between stages
+                        {t("teamwork:presetModal.guardrails.autoMergeWorktrees")}
                       </span>
                       <button
                         type="button"
                         role="switch"
                         aria-checked={autoMergeWorktrees}
-                        aria-label="Auto-merge clean worktrees between stages"
+                        aria-label={t(
+                          "teamwork:presetModal.guardrails.autoMergeWorktrees",
+                        )}
                         onClick={() => setAutoMergeWorktrees((v) => !v)}
                         className={cn(
                           "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors",
@@ -2077,7 +2247,7 @@ export default function TeamPresetModal({
                       ) : (
                         <Trash2 className="h-3.5 w-3.5 mr-1" />
                       )}
-                      Confirm Delete
+                      {t("teamwork:presetModal.actions.confirmDelete")}
                     </Button>
                     <Button
                       type="button"
@@ -2087,7 +2257,7 @@ export default function TeamPresetModal({
                       onClick={() => setConfirmingDelete(false)}
                       className="h-8 px-2 text-xs"
                     >
-                      Keep
+                      {t("teamwork:presetModal.actions.keep")}
                     </Button>
                   </div>
                 ) : (
@@ -2100,7 +2270,7 @@ export default function TeamPresetModal({
                     className="h-8 px-2.5 text-xs text-destructive hover:text-destructive hover:bg-destructive/10"
                   >
                     <Trash2 className="h-3.5 w-3.5 mr-1" />
-                    Delete
+                    {t("teamwork:presetModal.actions.delete")}
                   </Button>
                 )
               )}
@@ -2115,7 +2285,7 @@ export default function TeamPresetModal({
                 onClick={onClose}
                 className="h-9 sm:h-8 px-3 text-xs"
               >
-                Cancel
+                {t("teamwork:presetModal.actions.cancel")}
               </Button>
               <Button
                 type="submit"
@@ -2126,7 +2296,7 @@ export default function TeamPresetModal({
                 {saving ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
-                    Saving…
+                    {t("teamwork:presetModal.actions.saving")}
                   </>
                 ) : (
                   <>

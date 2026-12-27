@@ -1,0 +1,150 @@
+{
+  "header": {
+    "title": "Mission Control",
+    "viewGroupAria": "Mission Control view",
+    "board": "Board",
+    "list": "List",
+    "projects": "Projects",
+    "taskPrefix": "Task",
+    "queueSuffix": "Queue",
+    "queuesPaused": "Queues Paused",
+    "toggleProjectFilters": "Toggle project filters",
+    "toggleTaskFilters": "Toggle task queue filters",
+    "refresh": "Refresh",
+    "refreshAria": "Refresh Mission Control",
+    "newProject": "New Project",
+    "dismissError": "Dismiss error"
+  },
+  "needsYou": {
+    "title": "Needs You ({{count}})",
+    "ariaLabel": "Needs You",
+    "subtitle": "Permissions, questions, reviews & alerts",
+    "openInbox": "Open Inbox"
+  },
+  "emptyState": {
+    "welcomeTitle": "Welcome to Helix Mission Control",
+    "welcomeDescription": "Create a project to monitor active agents, task queues, and reviews from one place, or jump right into a chat.",
+    "quickChatTitle": "New Quick Chat",
+    "quickChatDesc": "Chat one-on-one with {{agent}} in a focused single pane.",
+    "defaultAgentFallback": "your default agent",
+    "orchestrateTeamTitle": "Orchestrate a Team",
+    "orchestrateTeamDesc": "Break work into tasks and run a multi-agent team in parallel.",
+    "workspaceProjectsTitle": "Workspace & Projects",
+    "workspaceProjectsDesc": "Jump to a project, switch chats, or run commands from anywhere.",
+    "agentStatus_one": "{{agent}} ready · {{count}} agent configured · {{backend}}",
+    "agentStatus_other": "{{agent}} ready · {{count}} agents configured · {{backend}}",
+    "agentFallback": "Agent",
+    "manageServers": "Manage servers",
+    "pullRequests": "Pull Requests"
+  },
+  "projects": {
+    "filterPlaceholder": "Filter projects...",
+    "filterAria": "Filter projects",
+    "filterByGroupAria": "Filter by group",
+    "groupOptionName": "Group",
+    "cardsView": "Cards",
+    "cardsViewAria": "Cards view",
+    "tableView": "Table",
+    "tableViewAria": "Table view",
+    "noMatches": "No projects match the current filter.",
+    "sections": {
+      "needsAttention": "Needs Attention",
+      "busy": "Busy",
+      "idle": "Idle",
+      "pausedArchived": "Paused / Archived"
+    }
+  },
+  "taskQueue": {
+    "filters": {
+      "active": "Active",
+      "needsReview": "Needs Review",
+      "running": "Running",
+      "queued": "Queued",
+      "all": "All"
+    },
+    "filterByProjectAria": "Filter tasks by project",
+    "filterByProjectMobileAria": "Filter tasks by project (mobile)",
+    "projectOptionName": "Project",
+    "resumeAllQueues": "Resume All Queues",
+    "pauseAllQueues": "Pause All Queues",
+    "resumeAllQueuesTitle": "Resume automatic task queue claiming across all active projects",
+    "pauseAllQueuesTitle": "Non-destructively pause automatic task queue claiming across all projects (running tasks finish cleanly)",
+    "emptyTitle": "No tasks in this view",
+    "emptyDescription": "Use Quick Enqueue on any project card to add background tasks.",
+    "session": "Session",
+    "hideDiff": "Hide Diff",
+    "reviewDiff": "Review Diff"
+  },
+  "kanban": {
+    "boardAria": "Workstreams Kanban Board",
+    "mobileTabsAria": "Kanban columns",
+    "columns": {
+      "queued": "Queued",
+      "inProgress": "In Progress",
+      "ready": "Ready",
+      "done": "Done"
+    },
+    "empty": {
+      "queued": "No queued workstreams or tasks.",
+      "inProgress": "No active sessions or Teamwork runs.",
+      "ready": "Nothing waiting for review or approval.",
+      "doneFiltered": "No completed items match the current filter.",
+      "doneDefault": "Completed, merged, and dismissed workstreams appear here."
+    },
+    "filters": {
+      "allProjects": "All Projects",
+      "filterByProjectAria": "Filter done workstreams by project",
+      "filterTimeframeAria": "Filter done timeframe",
+      "timeframe24h": "24h",
+      "timeframe7d": "7d",
+      "timeframeAll": "All"
+    },
+    "badges": {
+      "merged": "Merged",
+      "done": "Done",
+      "dismissed": "Dismissed",
+      "dismissedFailed": "Dismissed (Failed)",
+      "running": "Running",
+      "question": "Question",
+      "needsYou": "Needs you",
+      "ready": "Ready",
+      "failed": "Failed",
+      "inProgress": "In Progress",
+      "inReview": "In Review",
+      "queued": "Queued",
+      "needsReview": "Needs Review",
+      "runningTask": "Running Task",
+      "queuedTask": "Queued Task"
+    },
+    "card": {
+      "workspace": "Workspace",
+      "updated": "Updated",
+      "openPr": "Open PR",
+      "openPrTooltip": "Open Pull Request in browser",
+      "openPrNumberTooltip": "Open Pull Request #{{number}} in browser",
+      "openWorkstreamTitle": "Open workstream session",
+      "openTaskTitle": "Open task session",
+      "openTaskQueueTitle": "Open task queue",
+      "open": "Open",
+      "queue": "Queue",
+      "restore": "Restore",
+      "restoreAria": "Restore {{title}}",
+      "restoreTitle": "Restore back to active workstreams",
+      "dismiss": "Dismiss",
+      "dismissAria": "Dismiss {{title}}",
+      "dismissTitle": "Dismiss from active workstreams (keeps full chat history)"
+    }
+  },
+  "simpleDrawer": {
+    "backToInbox": "Back to Inbox",
+    "backToPrs": "Back to PRs",
+    "backToIssues": "Back to Issues",
+    "backToMissionControl": "Back to Mission Control",
+    "backToCaptain": "Back to Captain",
+    "backToTarget": "Back to {{target}}",
+    "projectFallback": "Project",
+    "openInAdvanced": "Open in Advanced",
+    "openInAdvancedTitle": "Switch to Advanced Mode and open this in a full tab",
+    "closeDrawerAria": "Close drawer"
+  }
+}

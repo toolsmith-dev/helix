@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   Check,
   ChevronDown,
@@ -113,8 +114,10 @@ export default function TeamworkComposerControl({
   onEditTeam,
   onCreateNewTeam,
   disabled = false,
-  tooltipText = "Coordinate work and progress across agents with a shared task board for better results on complex tasks, with correspondingly higher token costs.",
+  tooltipText,
 }: TeamworkComposerControlProps) {
+  const { t } = useTranslation("teamwork");
+  const resolvedTooltipText = tooltipText ?? t("composer.defaultTooltip");
   const [showTooltip, setShowTooltip] = useState(false);
   const [internalMenuOpen, setInternalMenuOpen] = useState(false);
 
@@ -147,7 +150,7 @@ export default function TeamworkComposerControl({
           type="button"
           role="switch"
           aria-checked={false}
-          aria-label="Enable agent teamwork"
+          aria-label={t("composer.enableAria")}
           disabled={disabled}
           onMouseEnter={() => setShowTooltip(true)}
           onMouseLeave={() => setShowTooltip(false)}
@@ -170,7 +173,7 @@ export default function TeamworkComposerControl({
             type="button"
             role="switch"
             aria-checked={true}
-            aria-label="Enable agent teamwork"
+            aria-label={t("composer.enableAria")}
             disabled={disabled}
             onMouseEnter={() => setShowTooltip(true)}
             onMouseLeave={() => setShowTooltip(false)}
@@ -186,7 +189,7 @@ export default function TeamworkComposerControl({
             )}
           >
             <Users className="h-3 w-3 shrink-0" />
-            <span>Teamwork</span>
+            <span>{t("composer.label")}</span>
           </button>
           {(onSelectPreset || onEditTeam || onCreateNewTeam || onToggleSetup) && (
             <button
@@ -204,7 +207,7 @@ export default function TeamworkComposerControl({
                   ? isMenuOpen
                   : setupOpen
               }
-              aria-label="Configure team setup"
+              aria-label={t("composer.configureAria")}
               className="inline-flex items-center gap-1 px-1.5 py-1 border-l border-violet-500/30 hover:bg-violet-500/20 transition-colors text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50"
             >
               <span className="truncate max-w-[110px] whitespace-nowrap inline-flex items-center gap-1">
@@ -213,10 +216,10 @@ export default function TeamworkComposerControl({
                 ) : isAutoRoles ? (
                   <>
                     <Sparkles className="h-2.5 w-2.5 shrink-0" />
-                    <span>Auto</span>
+                    <span>{t("composer.auto")}</span>
                   </>
                 ) : (
-                  `${enabledRolesCount} roles`
+                  t("composer.rolesCount", { count: enabledRolesCount })
                 )}
               </span>
               {isMenuOpen ? (
@@ -232,13 +235,13 @@ export default function TeamworkComposerControl({
       {enabled && isMenuOpen && (
         <div
           role="menu"
-          aria-label="Team preset menu"
+          aria-label={t("composer.menuAria")}
           className="absolute bottom-full left-0 mb-2 w-64 rounded-xl border border-border bg-card text-card-foreground shadow-xl z-50 p-1.5 space-y-1 text-xs"
         >
           {onSelectAuto && (
             <>
               <div className="px-2 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Built-in
+                {t("composer.builtIn")}
               </div>
               <button
                 type="button"
@@ -257,9 +260,9 @@ export default function TeamworkComposerControl({
                 <span className="min-w-0 flex items-center gap-1.5">
                   <Sparkles className="h-3.5 w-3.5 text-violet-500 dark:text-violet-400 shrink-0" />
                   <span className="flex flex-col min-w-0">
-                    <span className="truncate">Auto</span>
+                    <span className="truncate">{t("composer.auto")}</span>
                     <span className="text-[10px] font-normal text-muted-foreground truncate">
-                      Generate roles for prompt
+                      {t("composer.autoSubtitle")}
                     </span>
                   </span>
                 </span>
@@ -271,11 +274,11 @@ export default function TeamworkComposerControl({
             </>
           )}
           <div className="px-2 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-            Custom Teams
+            {t("composer.customTeams")}
           </div>
           {presets.length === 0 ? (
             <div className="px-2 py-1.5 text-[11px] text-muted-foreground">
-              No custom teams yet.
+              {t("composer.noCustomTeams")}
             </div>
           ) : (
             <div className="max-h-48 overflow-y-auto space-y-0.5">
@@ -309,14 +312,14 @@ export default function TeamworkComposerControl({
                         <span className="truncate">{preset.name}</span>
                         {isBuiltIn && (
                           <span className="px-1 py-0.2 rounded bg-sky-500/15 text-sky-600 dark:text-sky-300 text-[9px] font-medium shrink-0">
-                            Built-in
+                            {t("composer.builtIn")}
                           </span>
                         )}
                       </span>
                       <span className="inline-flex items-center gap-1.5 shrink-0">
                         {roleCount > 0 && (
                           <span className="text-[10px] text-muted-foreground">
-                            {roleCount} roles
+                            {t("composer.rolesCount", { count: roleCount })}
                           </span>
                         )}
                         {isSelected && (
@@ -327,8 +330,12 @@ export default function TeamworkComposerControl({
                     {isBuiltIn && (onDuplicatePreset || onEditPreset) ? (
                       <button
                         type="button"
-                        aria-label={`Duplicate ${preset.name}`}
-                        title={`Duplicate & customize ${preset.name}`}
+                        aria-label={t("composer.duplicateAria", {
+                          name: preset.name,
+                        })}
+                        title={t("composer.duplicateTitle", {
+                          name: preset.name,
+                        })}
                         onClick={(e) => {
                           e.stopPropagation();
                           setMenuOpen(false);
@@ -343,8 +350,12 @@ export default function TeamworkComposerControl({
                       onEditPreset && (
                         <button
                           type="button"
-                          aria-label={`Edit ${preset.name}`}
-                          title={`Edit ${preset.name}`}
+                          aria-label={t("composer.editAria", {
+                            name: preset.name,
+                          })}
+                          title={t("composer.editTitle", {
+                            name: preset.name,
+                          })}
                           onClick={(e) => {
                             e.stopPropagation();
                             setMenuOpen(false);
@@ -381,7 +392,7 @@ export default function TeamworkComposerControl({
                   className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-accent transition-colors text-foreground"
                 >
                   <Settings2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                  <span>Edit team &amp; guardrails…</span>
+                  <span>{t("composer.editTeamAndGuardrails")}</span>
                 </button>
               )}
 
@@ -400,7 +411,7 @@ export default function TeamworkComposerControl({
                   className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-accent transition-colors text-primary font-medium"
                 >
                   <Plus className="h-3.5 w-3.5 shrink-0" />
-                  <span>Create New Team</span>
+                  <span>{t("composer.createNewTeam")}</span>
                 </button>
               )}
             </>
@@ -413,7 +424,7 @@ export default function TeamworkComposerControl({
           role="tooltip"
           className="absolute bottom-full right-0 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 mb-2 w-64 max-w-[min(16rem,calc(100vw-2rem))] rounded-lg bg-popover text-popover-foreground px-3 py-2 text-[11px] leading-relaxed shadow-xl border border-border z-50 pointer-events-none"
         >
-          {tooltipText}
+          {resolvedTooltipText}
         </div>
       )}
     </div>
