@@ -5714,3 +5714,40 @@ pub async fn list_connector_statuses(
 ) -> Result<Vec<helix_core::connectors::ConnectorStatus>, String> {
     acp_manager.connector_manager.list_statuses(&db).await
 }
+
+#[tauri::command]
+pub async fn screen_get_status(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<helix_core::desktop::ScreenStatus, String> {
+    service::screen_get_status(&db, &acp_manager, &session_id).await
+}
+
+#[tauri::command]
+pub async fn screen_start(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    resolution: Option<String>,
+) -> Result<helix_core::desktop::ScreenStatus, String> {
+    service::screen_start(&db, &acp_manager, &session_id, resolution).await
+}
+
+#[tauri::command]
+pub async fn screen_stop(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<helix_core::desktop::ScreenStatus, String> {
+    service::screen_stop(&db, &acp_manager, &session_id).await
+}
+
+#[tauri::command]
+pub async fn screen_get_ws_url(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<helix_core::desktop::ScreenWsConnectionInfo, String> {
+    service::screen_get_ws_url(&db, &acp_manager, &session_id).await
+}

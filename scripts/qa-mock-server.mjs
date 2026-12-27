@@ -2103,6 +2103,7 @@ server.on("upgrade", (req, socket) => {
       `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
   );
   if (isScreenWs) {
+    socket.on("error", () => {});
     handleMockScreenWs(socket);
     return;
   }

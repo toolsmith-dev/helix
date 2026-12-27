@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub mod project_sync;
+mod screen;
 pub mod service_mgr;
 pub mod updater;
 
@@ -336,6 +337,7 @@ fn build_api_router(state: Arc<ServerState>) -> Router {
             get(teamwork_run_bundle),
         )
         .merge(project_sync::project_sync_routes())
+        .merge(screen::screen_routes())
         .with_state(state)
         .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024))
         .layer(CorsLayer::permissive())
@@ -1050,13 +1052,13 @@ async fn worker_cancel_task(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct WsAuthQuery {
+pub(crate) struct WsAuthQuery {
     #[serde(default)]
-    ticket: Option<String>,
+    pub(crate) ticket: Option<String>,
     #[serde(default)]
-    token: Option<String>,
+    pub(crate) token: Option<String>,
     #[serde(default)]
-    device_id: Option<String>,
+    pub(crate) device_id: Option<String>,
 }
 
 async fn ws_events(
@@ -6054,6 +6056,27 @@ async fn dispatch_command_tail(
         }
         "list_connector_statuses" => {
             let res = acp.connector_manager.list_statuses(db).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "screen_get_status" => {
+            let session_id = str_arg(args, "sessionId")?;
+            let res = service::screen_get_status(db, acp, &session_id).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "screen_start" => {
+            let session_id = str_arg(args, "sessionId")?;
+            let resolution = opt_str_arg(args, "resolution");
+            let res = service::screen_start(db, acp, &session_id, resolution).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "screen_stop" => {
+            let session_id = str_arg(args, "sessionId")?;
+            let res = service::screen_stop(db, acp, &session_id).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "screen_get_ws_url" => {
+            let session_id = str_arg(args, "sessionId")?;
+            let res = service::screen_get_ws_url(db, acp, &session_id).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         other => Err(format!("Unknown RPC command: {}", other)),
