@@ -34,5 +34,12 @@
   "emptyState": {
     "startConversation": "Start a conversation",
     "askAnything": "Ask anything or describe a task to get started."
+  },
+  "sidePanel": {
+    "back": "Back",
+    "backToChat": "Back to Chat",
+    "backToChatAria": "Back to chat",
+    "toggleSidePanel": "Toggle side panel",
+    "collapseSidePanel": "Collapse side panel"
   }
 }

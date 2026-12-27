@@ -8542,8 +8542,8 @@ export default function SessionView({
               type="button"
               variant="secondary"
               size="icon"
-              aria-label="Toggle side panel"
-              title="Back to chat"
+              aria-label={t("sidePanel.toggleSidePanel")}
+              title={t("sidePanel.backToChat")}
               onClick={() => setShowSidePanel(false)}
               className="h-7 w-7 text-foreground shrink-0"
             >
@@ -13280,7 +13280,7 @@ export default function SessionView({
             <div className="flex items-center justify-between gap-2 px-2.5 md:px-3 py-2 border-b border-border text-xs shrink-0">
               <button
                 type="button"
-                aria-label="Back to chat"
+                aria-label={t("sidePanel.backToChatAria")}
                 onClick={() => setShowSidePanel(false)}
                 className={cn(
                   useOverlaySidePanel ? "inline-flex" : "md:hidden inline-flex",
@@ -13288,7 +13288,11 @@ export default function SessionView({
                 )}
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                <span>{useOverlaySidePanel && !isMobileViewport ? "Back to Chat" : "Back"}</span>
+                <span>
+                  {useOverlaySidePanel && !isMobileViewport
+                    ? t("sidePanel.backToChat")
+                    : t("sidePanel.back")}
+                </span>
               </button>
               <div className="flex items-center gap-1 overflow-x-auto no-scrollbar whitespace-nowrap min-w-0 flex-1">
                 {openSidePanelTabs.map((tabId) => {
@@ -13393,8 +13397,8 @@ export default function SessionView({
                 <button
                   type="button"
                   onClick={() => setShowSidePanel(false)}
-                  aria-label="Collapse side panel"
-                  title="Collapse side panel"
+                  aria-label={t("sidePanel.collapseSidePanel")}
+                  title={t("sidePanel.collapseSidePanel")}
                   className="h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
                 >
                   <PanelRightClose className="h-4 w-4 md:h-3.5 md:w-3.5" />
