@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import {
   AlertCircle,
   Archive,
@@ -276,6 +276,18 @@ export default function CaptainWorkstreamsDrawer({
 }: CaptainWorkstreamsDrawerProps) {
   const [showCompleted, setShowCompleted] = useState(false);
 
+  useEffect(() => {
+    if (!onClose) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
   const activeWorkstreams = workstreams.filter((w) => !w.dismissedAt);
   const dismissedWorkstreams = workstreams.filter((w) =>
     Boolean(w.dismissedAt),
@@ -360,6 +372,11 @@ export default function CaptainWorkstreamsDrawer({
     );
     const alwaysShowDismiss =
       !ws.isQueued && (status.state === "ready" || status.state === "merged");
+    const hasLeftActions =
+      (!isDismissed && ws.isQueued && Boolean(onForceStartWorkstream || onCancelWorkstream)) ||
+      (!isDismissed && !ws.isQueued && isRunning && Boolean(onCancelWorkstream)) ||
+      (!isDismissed && !ws.isQueued && !isRunning && Boolean(onDismissWorkstream)) ||
+      (isDismissed && Boolean(onRestoreWorkstream));
     const previewText = ws.lastMessagePreview
       ? stripMarkdown(ws.lastMessagePreview)
       : "";
@@ -372,227 +389,128 @@ export default function CaptainWorkstreamsDrawer({
         data-project-captain={isProjectCaptain ? "true" : undefined}
         data-dismissed={isDismissed ? "true" : undefined}
         className={cn(
-          "group rounded-lg border p-2.5 space-y-1.5 transition-colors",
+          "group rounded-xl border p-2.5 space-y-1.5 transition-colors min-w-0",
           isProjectCaptain && !isDismissed
-            ? "border-indigo-500/35 bg-indigo-500/[0.04] dark:bg-indigo-500/[0.06] hover:border-indigo-500/55"
-            : "border-border/80 bg-background/80 hover:border-primary/40",
-          isDismissed && "opacity-75 hover:opacity-100 bg-background/50",
+            ? "border-indigo-500/35 bg-indigo-500/[0.05] dark:bg-indigo-500/[0.08] hover:border-indigo-500/55"
+            : "border-border/80 bg-background/90 hover:border-primary/40 shadow-2xs",
+          isDismissed && "opacity-80 hover:opacity-100 bg-muted/30",
         )}
       >
-        <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenSession(ws.sessionId);
-              }}
-              className="text-xs font-semibold text-foreground hover:text-primary text-left truncate block w-full cursor-pointer"
-              title={ws.title}
-            >
-              {ws.title}
-            </button>
-            <div className="flex flex-wrap items-center gap-1.5 mt-1">
-              {isProjectCaptain && (
-                <span
-                  data-testid={`captain-workstream-project-captain-badge-${ws.sessionId}`}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-indigo-500/30 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[10px] font-medium"
-                >
-                  <Compass className="h-2.5 w-2.5 shrink-0" />
-                  <span>Project Captain</span>
-                </span>
-              )}
-              <span
-                className={cn(
-                  "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-medium",
-                  status.className,
-                )}
-                title={
-                  ws.isQueued && ws.queueReasonDetail
-                    ? ws.queueReasonDetail
-                    : undefined
-                }
-              >
-                <StatusIcon
-                  className={cn(
-                    "h-2.5 w-2.5 shrink-0",
-                    status.spin && "animate-spin",
-                  )}
-                />
-                {status.label}
-              </span>
-              {ws.isQueued && typeof ws.queuePosition === "number" && (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-muted/70 text-[10px] font-mono text-muted-foreground tabular-nums">
-                  #{ws.queuePosition}
-                </span>
-              )}
-              {teamworkBadge && (
-                <span
-                  data-testid={`captain-workstream-teamwork-${ws.sessionId}`}
-                  title={teamworkBadge.title}
-                  className={cn(
-                    "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-medium tabular-nums",
-                    teamworkBadge.className,
-                  )}
-                >
-                  <Users className="h-2.5 w-2.5 shrink-0" />
-                  <span>{teamworkBadge.label}</span>
-                </span>
-              )}
-              {ws.projectName && (
-                <span
-                  data-testid={`captain-workstream-project-pill-${ws.sessionId}`}
-                  className={cn(
-                    "inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] max-w-[130px] truncate",
-                    isProjectCaptain
-                      ? "bg-muted/80 text-foreground/80 border border-border/60 font-medium"
-                      : "bg-muted/70 text-muted-foreground",
-                  )}
-                >
-                  <FolderGit2 className="h-2.5 w-2.5 shrink-0" />
-                  <span className="truncate">{ws.projectName}</span>
-                </span>
-              )}
-              {isProjectCaptain && (
-                <span
-                  data-testid={`captain-workstream-nested-count-${ws.sessionId}`}
-                  title={`${nestedActiveCount} active of ${nestedTotalCount} nested workstreams`}
-                  className={cn(
-                    "inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] tabular-nums",
-                    nestedActiveCount > 0
-                      ? "border-cyan-500/25 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 font-medium"
-                      : "border-border/60 bg-muted/60 text-muted-foreground",
-                  )}
-                >
-                  <GitFork className="h-2.5 w-2.5 shrink-0" />
-                  <span>
-                    {formatNestedWorkstreamLabel(
-                      nestedActiveCount,
-                      nestedTotalCount,
-                    )}
-                  </span>
-                </span>
-              )}
-              {ws.worktreeBranch && (
-                <span
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-muted/70 font-mono text-[10px] text-muted-foreground max-w-[150px] truncate"
-                  title={ws.worktreeBranch}
-                >
-                  <GitBranch className="h-2.5 w-2.5 shrink-0" />
-                  <span className="truncate">{ws.worktreeBranch}</span>
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1 shrink-0">
-            {!isDismissed && ws.isQueued && onForceStartWorkstream && (
-              <button
-                type="button"
-                data-testid={`captain-workstream-force-start-${ws.sessionId}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onForceStartWorkstream(ws.sessionId);
-                }}
-                aria-label={`Force start workstream ${ws.title}`}
-                title="Start immediately, bypassing the local resource queue"
-                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md border border-primary/35 bg-primary/10 hover:bg-primary/20 text-primary text-[11px] font-medium transition-colors cursor-pointer"
-              >
-                <Play className="h-2.5 w-2.5 fill-current" />
-                <span>Force Start</span>
-              </button>
+        {/* Row 1: Title + Status pill */}
+        <div className="flex items-start justify-between gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenSession(ws.sessionId);
+            }}
+            className="text-[13px] font-semibold leading-snug text-foreground hover:text-primary text-left truncate block min-w-0 flex-1 cursor-pointer"
+            title={ws.title}
+          >
+            {ws.title}
+          </button>
+          <span
+            className={cn(
+              "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-medium shrink-0 whitespace-nowrap",
+              status.className,
             )}
-            {!isDismissed && ws.isQueued && onCancelWorkstream && (
-              <button
-                type="button"
-                data-testid={`captain-workstream-cancel-${ws.sessionId}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onCancelWorkstream(ws.sessionId);
-                }}
-                aria-label={`Cancel queued workstream ${ws.title}`}
-                title="Cancel queued workstream"
-                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md border border-destructive/30 bg-destructive/10 hover:bg-destructive/20 text-destructive text-[11px] font-medium transition-colors cursor-pointer"
-              >
-                <X className="h-2.5 w-2.5" />
-                <span>Cancel</span>
-              </button>
-            )}
-            {!isDismissed && !ws.isQueued && isRunning && onCancelWorkstream && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onCancelWorkstream(ws.sessionId);
-                }}
-                aria-label={`Cancel workstream ${ws.title}`}
-                title="Stop workstream"
-                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md border border-destructive/30 bg-destructive/10 hover:bg-destructive/20 text-destructive text-[11px] font-medium transition-colors cursor-pointer"
-              >
-                <Square className="h-2.5 w-2.5 fill-current" />
-                <span>Stop</span>
-              </button>
-            )}
-            {!isDismissed && !ws.isQueued && !isRunning && onDismissWorkstream && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDismissWorkstream(ws.sessionId);
-                }}
-                aria-label={`Dismiss workstream ${ws.title}`}
-                title="Dismiss workstream"
-                data-testid={`captain-workstream-dismiss-${ws.sessionId}`}
-                className={cn(
-                  "p-1 rounded-md border border-transparent hover:border-border/80 hover:bg-accent text-muted-foreground hover:text-foreground transition-all cursor-pointer",
-                  alwaysShowDismiss
-                    ? "opacity-100"
-                    : "opacity-0 group-hover:opacity-100 focus:opacity-100 focus-visible:opacity-100",
-                )}
-              >
-                <Archive className="h-3 w-3" />
-              </button>
-            )}
-            {isDismissed && onRestoreWorkstream && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onRestoreWorkstream(ws.sessionId);
-                }}
-                aria-label={`Restore workstream ${ws.title}`}
-                title="Restore to active workstreams"
-                data-testid={`captain-workstream-restore-${ws.sessionId}`}
-                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md border border-border/80 bg-muted/40 hover:bg-accent text-muted-foreground hover:text-foreground text-[11px] font-medium transition-colors cursor-pointer"
-              >
-                <RotateCcw className="h-2.5 w-2.5" />
-                <span>Restore</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenSession(ws.sessionId);
-              }}
-              aria-label={
-                isProjectCaptain
-                  ? `Open Project Captain ${ws.title}`
-                  : `Open workstream ${ws.title}`
-              }
-              title={
-                isProjectCaptain
-                  ? "Open Project Captain session"
-                  : "Open workstream session"
-              }
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border/80 bg-muted/50 hover:bg-accent text-foreground text-[11px] font-medium transition-colors cursor-pointer"
-            >
-              <span>Open</span>
-              <ArrowUpRight className="h-3 w-3" />
-            </button>
-          </div>
+            title={
+              ws.isQueued && ws.queueReasonDetail
+                ? ws.queueReasonDetail
+                : undefined
+            }
+          >
+            <StatusIcon
+              className={cn(
+                "h-2.5 w-2.5 shrink-0",
+                status.spin && "animate-spin",
+              )}
+            />
+            {status.label}
+          </span>
         </div>
 
+        {/* Row 2: Metadata badges */}
+        {(isProjectCaptain ||
+          (ws.isQueued && typeof ws.queuePosition === "number") ||
+          teamworkBadge ||
+          ws.projectName ||
+          ws.worktreeBranch) && (
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            {isProjectCaptain && (
+              <span
+                data-testid={`captain-workstream-project-captain-badge-${ws.sessionId}`}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-indigo-500/30 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[10px] font-medium"
+              >
+                <Compass className="h-2.5 w-2.5 shrink-0" />
+                <span>Project Captain</span>
+              </span>
+            )}
+            {ws.isQueued && typeof ws.queuePosition === "number" && (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-muted text-[10px] font-mono text-muted-foreground tabular-nums">
+                #{ws.queuePosition}
+              </span>
+            )}
+            {teamworkBadge && (
+              <span
+                data-testid={`captain-workstream-teamwork-${ws.sessionId}`}
+                title={teamworkBadge.title}
+                className={cn(
+                  "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-medium tabular-nums",
+                  teamworkBadge.className,
+                )}
+              >
+                <Users className="h-2.5 w-2.5 shrink-0" />
+                <span>{teamworkBadge.label}</span>
+              </span>
+            )}
+            {ws.projectName && (
+              <span
+                data-testid={`captain-workstream-project-pill-${ws.sessionId}`}
+                className={cn(
+                  "inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] max-w-[140px] truncate",
+                  isProjectCaptain
+                    ? "bg-muted/80 text-foreground/85 border border-border/60 font-medium"
+                    : "bg-muted/70 text-muted-foreground",
+                )}
+              >
+                <FolderGit2 className="h-2.5 w-2.5 shrink-0" />
+                <span className="truncate">{ws.projectName}</span>
+              </span>
+            )}
+            {isProjectCaptain && (
+              <span
+                data-testid={`captain-workstream-nested-count-${ws.sessionId}`}
+                title={`${nestedActiveCount} active of ${nestedTotalCount} nested workstreams`}
+                className={cn(
+                  "inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] tabular-nums",
+                  nestedActiveCount > 0
+                    ? "border-cyan-500/25 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 font-medium"
+                    : "border-border/60 bg-muted/60 text-muted-foreground",
+                )}
+              >
+                <GitFork className="h-2.5 w-2.5 shrink-0" />
+                <span>
+                  {formatNestedWorkstreamLabel(
+                    nestedActiveCount,
+                    nestedTotalCount,
+                  )}
+                </span>
+              </span>
+            )}
+            {ws.worktreeBranch && (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-muted/70 font-mono text-[10px] text-muted-foreground max-w-[175px] truncate"
+                title={ws.worktreeBranch}
+              >
+                <GitBranch className="h-2.5 w-2.5 shrink-0" />
+                <span className="truncate">{ws.worktreeBranch}</span>
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Row 3: Queue detail or message preview */}
         {ws.isQueued && (ws.queueReasonDetail || ws.workerNodeName) && (
           <div
             data-testid={`captain-workstream-queue-reason-${ws.sessionId}`}
@@ -615,139 +533,290 @@ export default function CaptainWorkstreamsDrawer({
         )}
 
         {previewText ? (
-          <p className="text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
+          <p className="text-[11.5px] text-muted-foreground line-clamp-2 leading-relaxed break-words">
             {previewText}
           </p>
         ) : null}
+
+        {/* Row 4: Action bar */}
+        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-border/50">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            {!isDismissed && ws.isQueued && onForceStartWorkstream && (
+              <button
+                type="button"
+                data-testid={`captain-workstream-force-start-${ws.sessionId}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onForceStartWorkstream(ws.sessionId);
+                }}
+                aria-label={`Force start workstream ${ws.title}`}
+                title="Start immediately, bypassing the local resource queue"
+                className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2 py-1 rounded-md border border-primary/35 bg-primary/10 hover:bg-primary/20 text-primary text-[11px] font-medium transition-colors cursor-pointer"
+              >
+                <Play className="h-2.5 w-2.5 fill-current shrink-0" />
+                <span>Force Start</span>
+              </button>
+            )}
+            {!isDismissed && ws.isQueued && onCancelWorkstream && (
+              <button
+                type="button"
+                data-testid={`captain-workstream-cancel-${ws.sessionId}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCancelWorkstream(ws.sessionId);
+                }}
+                aria-label={`Cancel queued workstream ${ws.title}`}
+                title="Cancel queued workstream"
+                className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2 py-1 rounded-md border border-destructive/30 bg-destructive/10 hover:bg-destructive/20 text-destructive text-[11px] font-medium transition-colors cursor-pointer"
+              >
+                <X className="h-2.5 w-2.5 shrink-0" />
+                <span>Cancel</span>
+              </button>
+            )}
+            {!isDismissed && !ws.isQueued && isRunning && onCancelWorkstream && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCancelWorkstream(ws.sessionId);
+                }}
+                aria-label={`Cancel workstream ${ws.title}`}
+                title="Stop workstream"
+                className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2 py-1 rounded-md border border-destructive/30 bg-destructive/10 hover:bg-destructive/20 text-destructive text-[11px] font-medium transition-colors cursor-pointer"
+              >
+                <Square className="h-2.5 w-2.5 fill-current shrink-0" />
+                <span>Stop</span>
+              </button>
+            )}
+            {!isDismissed && !ws.isQueued && !isRunning && onDismissWorkstream && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDismissWorkstream(ws.sessionId);
+                }}
+                aria-label={`Dismiss workstream ${ws.title}`}
+                title="Dismiss workstream"
+                data-testid={`captain-workstream-dismiss-${ws.sessionId}`}
+                className={cn(
+                  "inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2 py-1 rounded-md border text-[11px] font-medium transition-all cursor-pointer",
+                  alwaysShowDismiss
+                    ? "opacity-100 border-border/70 bg-muted/40 hover:bg-accent text-muted-foreground hover:text-foreground"
+                    : "md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100 md:focus-visible:opacity-100 border-transparent hover:border-border/70 hover:bg-accent text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Archive className="h-3 w-3 shrink-0" />
+                <span>Dismiss</span>
+              </button>
+            )}
+            {isDismissed && onRestoreWorkstream && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRestoreWorkstream(ws.sessionId);
+                }}
+                aria-label={`Restore workstream ${ws.title}`}
+                title="Restore to active workstreams"
+                data-testid={`captain-workstream-restore-${ws.sessionId}`}
+                className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2 py-1 rounded-md border border-border/80 bg-muted/40 hover:bg-accent text-muted-foreground hover:text-foreground text-[11px] font-medium transition-colors cursor-pointer"
+              >
+                <RotateCcw className="h-2.5 w-2.5 shrink-0" />
+                <span>Restore</span>
+              </button>
+            )}
+            {!hasLeftActions && <span aria-hidden="true" />}
+          </div>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenSession(ws.sessionId);
+            }}
+            aria-label={
+              isProjectCaptain
+                ? `Open Project Captain ${ws.title}`
+                : `Open workstream ${ws.title}`
+            }
+            title={
+              isProjectCaptain
+                ? "Open Project Captain session"
+                : "Open workstream session"
+            }
+            className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2.5 py-1 rounded-md border border-border/80 bg-muted/50 hover:bg-accent text-foreground text-[11px] font-medium transition-colors cursor-pointer shrink-0 ml-auto"
+          >
+            <span>Open</span>
+            <ArrowUpRight className="h-3 w-3 shrink-0" />
+          </button>
+        </div>
       </div>
     );
   };
 
+  const hasSummaryRow =
+    headerStateSegments.length > 0 ||
+    queuedCount > 0 ||
+    (clearableCompletedCount > 0 && Boolean(onClearCompleted));
+
   return (
-    <section
-      aria-label="Active Workstreams"
-      data-testid="captain-workstreams-drawer"
-      className="border-b border-border bg-card/70 backdrop-blur-sm"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 sm:px-4 py-2 border-b border-border/60">
-        <div className="flex items-center gap-x-2 gap-y-1 min-w-0 flex-wrap">
-          <GitFork className="h-3.5 w-3.5 text-primary shrink-0" />
-          <h3 className="text-xs font-semibold text-foreground shrink-0">
-            Active Workstreams
-          </h3>
-          <span
-            data-testid="captain-workstreams-active-count"
-            className="text-[11px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground tabular-nums shrink-0"
-          >
-            {activeWorkstreams.length}
-          </span>
-          {headerStateSegments.length > 0 && (
-            <span
-              data-testid="captain-workstreams-header-counts"
-              className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums"
-            >
-              {headerStateSegments.map((seg, idx) => (
-                <Fragment key={seg.key}>
-                  {idx > 0 && (
-                    <span className="text-muted-foreground/60" aria-hidden="true">
-                      ·
-                    </span>
-                  )}
-                  <span className={seg.className}>{seg.text}</span>
-                </Fragment>
-              ))}
-            </span>
-          )}
-          {queuedCount > 0 && (
-            <span
-              data-testid="captain-workstreams-queued-count"
-              className="text-[11px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium tabular-nums shrink-0"
-            >
-              {queuedCount} queued
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1 shrink-0 ml-auto">
-          {clearableCompletedCount > 0 && onClearCompleted && (
-            <button
-              type="button"
-              onClick={onClearCompleted}
-              disabled={loading}
-              data-testid="captain-workstreams-clear-completed"
-              className="px-2 py-1 rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
-            >
-              Clear completed
-            </button>
-          )}
-          {onRefresh && (
-            <button
-              type="button"
-              onClick={onRefresh}
-              aria-label="Refresh workstreams"
-              title="Refresh workstreams"
-              disabled={loading}
-              className="p-1 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw
-                className={cn("h-3.5 w-3.5", loading && "animate-spin")}
-              />
-            </button>
-          )}
-          {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close workstreams drawer"
-              title="Close workstreams drawer"
-              className="p-1 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="max-h-72 overflow-y-auto px-4 py-2.5 space-y-2.5">
-        {activeWorkstreams.length === 0 ? (
-          <p className="text-xs text-muted-foreground py-2">
-            {dismissedWorkstreams.length > 0
-              ? "No active workstreams. Completed workstreams are archived below."
-              : "No active workstreams yet. Ask Captain to tackle a task and it will delegate here."}
-          </p>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {activeWorkstreams.map((ws) => renderCard(ws, false))}
-          </div>
+    <>
+      <div
+        data-testid="captain-workstreams-backdrop"
+        aria-hidden="true"
+        onClick={() => onClose?.()}
+        className="fixed inset-0 z-[44] bg-black/50 backdrop-blur-[2px] md:hidden"
+      />
+      <aside
+        aria-label="Active Workstreams"
+        data-testid="captain-workstreams-drawer"
+        className={cn(
+          "fixed inset-y-0 right-0 z-[45] flex flex-col w-[min(92vw,380px)] max-w-full h-dvh",
+          "pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pr-[env(safe-area-inset-right)]",
+          "bg-card text-foreground border-l border-border shadow-2xl",
+          "md:static md:inset-auto md:z-auto md:h-full md:w-[368px] lg:w-[388px] xl:w-[400px] md:max-w-[42vw] md:shrink-0",
+          "md:pt-0 md:pb-0 md:pr-0 md:shadow-none md:bg-card/80 md:backdrop-blur-sm",
+          "min-w-0 overflow-hidden",
         )}
-
-        {dismissedWorkstreams.length > 0 && (
-          <div className="pt-1 border-t border-border/60">
-            <button
-              type="button"
-              onClick={() => setShowCompleted((v) => !v)}
-              aria-expanded={showCompleted}
-              data-testid="captain-workstreams-completed-toggle"
-              className="inline-flex items-center gap-1.5 py-1 text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-            >
-              {showCompleted ? (
-                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-              )}
-              <span>Completed ({dismissedWorkstreams.length})</span>
-            </button>
-            {showCompleted && (
-              <div
-                data-testid="captain-workstreams-completed-list"
-                className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2"
+      >
+        <div className="shrink-0 border-b border-border/70 bg-card/90">
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <GitFork className="h-3.5 w-3.5 text-primary shrink-0" />
+              <h3 className="text-xs font-semibold text-foreground tracking-tight truncate">
+                Active Workstreams
+              </h3>
+              <span
+                data-testid="captain-workstreams-active-count"
+                className="text-[11px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground font-medium tabular-nums shrink-0"
               >
-                {dismissedWorkstreams.map((ws) => renderCard(ws, true))}
-              </div>
-            )}
+                {activeWorkstreams.length}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              {onRefresh && (
+                <button
+                  type="button"
+                  onClick={onRefresh}
+                  aria-label="Refresh workstreams"
+                  title="Refresh workstreams"
+                  disabled={loading}
+                  className="inline-flex items-center justify-center h-8 w-8 md:h-7 md:w-7 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={cn("h-3.5 w-3.5", loading && "animate-spin")}
+                  />
+                </button>
+              )}
+              {onClose && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Close workstreams drawer"
+                  title="Close workstreams drawer"
+                  className="inline-flex items-center justify-center h-8 w-8 md:h-7 md:w-7 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                >
+                  <X className="h-4 w-4 md:h-3.5 md:w-3.5" />
+                </button>
+              )}
+            </div>
           </div>
-        )}
-      </div>
-    </section>
+
+          {hasSummaryRow && (
+            <div className="flex items-start justify-between gap-2 px-3.5 pb-2.5 -mt-0.5">
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0 flex-1">
+                {headerStateSegments.length > 0 && (
+                  <span
+                    data-testid="captain-workstreams-header-counts"
+                    className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums"
+                  >
+                    {headerStateSegments.map((seg, idx) => (
+                      <Fragment key={seg.key}>
+                        {idx > 0 && (
+                          <span
+                            className="text-muted-foreground/60"
+                            aria-hidden="true"
+                          >
+                            ·
+                          </span>
+                        )}
+                        <span className={seg.className}>{seg.text}</span>
+                      </Fragment>
+                    ))}
+                  </span>
+                )}
+                {queuedCount > 0 && (
+                  <span
+                    data-testid="captain-workstreams-queued-count"
+                    className="text-[11px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium tabular-nums shrink-0"
+                  >
+                    {queuedCount} queued
+                  </span>
+                )}
+              </div>
+
+              {clearableCompletedCount > 0 && onClearCompleted && (
+                <button
+                  type="button"
+                  onClick={onClearCompleted}
+                  disabled={loading}
+                  data-testid="captain-workstreams-clear-completed"
+                  className="shrink-0 px-2 py-0.5 rounded-md border border-border/70 bg-muted/40 text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  Clear completed
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 space-y-2.5">
+          {activeWorkstreams.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-border/80 bg-muted/20 px-3.5 py-5 text-center">
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                {dismissedWorkstreams.length > 0
+                  ? "No active workstreams. Completed workstreams are archived below."
+                  : "No active workstreams yet. Ask Captain to tackle a task and it will delegate here."}
+              </p>
+            </div>
+          ) : (
+            <div
+              data-testid="captain-workstreams-active-list"
+              className="flex flex-col gap-2.5"
+            >
+              {activeWorkstreams.map((ws) => renderCard(ws, false))}
+            </div>
+          )}
+
+          {dismissedWorkstreams.length > 0 && (
+            <div className="pt-2 border-t border-border/60">
+              <button
+                type="button"
+                onClick={() => setShowCompleted((v) => !v)}
+                aria-expanded={showCompleted}
+                data-testid="captain-workstreams-completed-toggle"
+                className="w-full inline-flex items-center gap-1.5 py-1.5 px-1 rounded-md text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-accent/50 transition-colors cursor-pointer"
+              >
+                {showCompleted ? (
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>Completed ({dismissedWorkstreams.length})</span>
+              </button>
+              {showCompleted && (
+                <div
+                  data-testid="captain-workstreams-completed-list"
+                  className="flex flex-col gap-2.5 mt-2"
+                >
+                  {dismissedWorkstreams.map((ws) => renderCard(ws, true))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </aside>
+    </>
   );
 }

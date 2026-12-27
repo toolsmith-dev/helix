@@ -8855,27 +8855,6 @@ export default function SessionView({
       </div>
       )}
 
-      {isCaptainSession && !isPlanningDrawer && showCaptainWorkstreams && (
-        <CaptainWorkstreamsDrawer
-          workstreams={captainWorkstreams}
-          loading={captainWorkstreamsLoading}
-          onOpenSession={(wsId) => onOpenSession?.(wsId)}
-          onCancelWorkstream={(wsId) => void handleCancelCaptainWorkstream(wsId)}
-          onDismissWorkstream={(wsId) =>
-            void handleDismissCaptainWorkstream(wsId)
-          }
-          onRestoreWorkstream={(wsId) =>
-            void handleRestoreCaptainWorkstream(wsId)
-          }
-          onClearCompleted={() => void handleClearCompletedCaptainWorkstreams()}
-          onForceStartWorkstream={(wsId) =>
-            void handleForceStartCaptainWorkstream(wsId)
-          }
-          onRefresh={() => void refreshCaptainWorkstreams()}
-          onClose={() => setShowCaptainWorkstreams(false)}
-        />
-      )}
-
       {isCaptainSession && !isPlanningDrawer && showCaptainPlanDrawer && (
         <CaptainPlanDrawer
           captainSession={session}
@@ -13781,6 +13760,27 @@ export default function SessionView({
             )}
           </aside>
           </>
+        )}
+
+        {isCaptainSession && !isPlanningDrawer && showCaptainWorkstreams && (
+          <CaptainWorkstreamsDrawer
+            workstreams={captainWorkstreams}
+            loading={captainWorkstreamsLoading}
+            onOpenSession={(wsId) => onOpenSession?.(wsId)}
+            onCancelWorkstream={(wsId) => void handleCancelCaptainWorkstream(wsId)}
+            onDismissWorkstream={(wsId) =>
+              void handleDismissCaptainWorkstream(wsId)
+            }
+            onRestoreWorkstream={(wsId) =>
+              void handleRestoreCaptainWorkstream(wsId)
+            }
+            onClearCompleted={() => void handleClearCompletedCaptainWorkstreams()}
+            onForceStartWorkstream={(wsId) =>
+              void handleForceStartCaptainWorkstream(wsId)
+            }
+            onRefresh={() => void refreshCaptainWorkstreams()}
+            onClose={() => setShowCaptainWorkstreams(false)}
+          />
         )}
 
         {showTeamworkDrawer && activeTeamworkRun && (
