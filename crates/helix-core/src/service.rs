@@ -12406,6 +12406,14 @@ pub async fn detect_installed_agents(
     Ok(crate::acp::discovery::detect_installed_agents(&existing).await)
 }
 
+pub async fn check_agent_runtime_prereqs() -> crate::acp::discovery::AgentRuntimePrereqs {
+    crate::acp::discovery::check_agent_runtime_prereqs().await
+}
+
+pub async fn install_nodejs_runtime() -> crate::acp::discovery::InstallNodejsResult {
+    crate::acp::discovery::install_nodejs_runtime().await
+}
+
 pub async fn check_acp_provider_updates(
     db: &Db,
     preset_ids: Option<Vec<String>>,

@@ -2706,6 +2706,14 @@ async fn dispatch_command_core(
             let res = service::detect_installed_agents(db).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "check_agent_runtime_prereqs" => {
+            let res = service::check_agent_runtime_prereqs().await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "install_nodejs_runtime" => {
+            let res = service::install_nodejs_runtime().await;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "check_acp_provider_updates" => {
             let preset_ids: Option<Vec<String>> = opt_json_arg(args, "presetIds")?;
             let res = service::check_acp_provider_updates(db, preset_ids).await?;

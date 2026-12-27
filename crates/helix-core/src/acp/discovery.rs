@@ -1,14 +1,19 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+#[cfg(not(windows))]
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
+#[cfg(not(windows))]
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 #[cfg(not(windows))]
 use crate::acp::transports::default_posix_search_dirs;
-use crate::acp::transports::resolve_command_in_dirs;
+#[cfg(windows)]
+use crate::acp::transports::default_windows_search_dirs;
+use crate::acp::transports::{expand_windows_env_vars, resolve_command_in_dirs};
 use crate::models::AgentConnection;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -53,35 +58,23 @@ pub fn platform_extra_tool_dirs() -> Vec<PathBuf> {
 
     #[cfg(windows)]
     {
+        dirs.extend(default_windows_search_dirs(|key| std::env::var(key).ok()));
         if let Some(appdata) = std::env::var_os("APPDATA") {
             let appdata = PathBuf::from(appdata);
-            dirs.push(appdata.join("npm"));
             dirs.push(appdata.join("pnpm"));
         }
         if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
             let local_app = PathBuf::from(local_app);
             dirs.push(local_app.join("pnpm"));
             dirs.push(local_app.join("Yarn").join("bin"));
-            dirs.push(local_app.join("Programs").join("opencode"));
             dirs.push(local_app.join("Programs").join("hermes"));
             dirs.push(local_app.join("Programs").join("Antigravity").join("bin"));
             dirs.push(local_app.join("jcode").join("bin"));
-            dirs.push(local_app.join("Volta").join("bin"));
             dirs.push(local_app.join("fnm_multishells"));
         }
         if let Some(profile) = std::env::var_os("USERPROFILE") {
             let home = PathBuf::from(profile);
-            dirs.push(home.join(".opencode").join("bin"));
-            dirs.push(home.join(".bun").join("bin"));
-            dirs.push(home.join(".local").join("bin"));
-            dirs.push(home.join(".cargo").join("bin"));
-            dirs.push(home.join(".volta").join("bin"));
             dirs.push(home.join(".antigravity").join("bin"));
-            dirs.push(home.join("scoop").join("shims"));
-            dirs.push(home.join("AppData").join("Roaming").join("npm"));
-        }
-        if let Some(pf) = std::env::var_os("ProgramFiles") {
-            dirs.push(PathBuf::from(pf).join("nodejs"));
         }
     }
 
@@ -102,80 +95,242 @@ pub fn platform_extra_tool_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// Probe the user's shell / OS registry PATH once per process so GUI apps and
-/// headless services see tools installed in user profiles (e.g., `omp`, `agy`, `bun`, `nvm`).
-fn probe_shell_path_dirs() -> Vec<PathBuf> {
-    static CACHED: OnceLock<Vec<PathBuf>> = OnceLock::new();
-    CACHED
-        .get_or_init(|| {
-            #[cfg(windows)]
+/// Pure, cross-platform testable parser that merges Windows User (`HKCU\Environment`) and
+/// Machine (`HKLM\...\Environment`) registry `Path` strings, expanding `%ENVVAR%` tokens
+/// and deduplicating entries case-insensitively.
+pub fn parse_and_expand_registry_paths<F>(
+    user_path: Option<&str>,
+    machine_path: Option<&str>,
+    env_lookup: F,
+) -> Vec<PathBuf>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let mut dirs = Vec::new();
+    let mut seen = HashSet::new();
+
+    for raw in [user_path, machine_path].into_iter().flatten() {
+        for segment in raw.split(';') {
+            let trimmed = segment.trim().trim_matches('"').trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let expanded = expand_windows_env_vars(trimmed, &env_lookup);
+            let cleaned = expanded.trim().trim_matches('"').trim();
+            if cleaned.is_empty() {
+                continue;
+            }
+            let key = cleaned.to_ascii_lowercase();
+            if seen.insert(key) {
+                dirs.push(PathBuf::from(cleaned));
+            }
+        }
+    }
+
+    dirs
+}
+
+#[cfg(windows)]
+mod win_reg_path {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    type HKEY = *mut std::ffi::c_void;
+    const HKEY_CURRENT_USER: HKEY = 0x8000_0001usize as HKEY;
+    const HKEY_LOCAL_MACHINE: HKEY = 0x8000_0002usize as HKEY;
+    const KEY_READ: u32 = 0x0002_0019;
+    const REG_SZ: u32 = 1;
+    const REG_EXPAND_SZ: u32 = 2;
+    const ERROR_SUCCESS: i32 = 0;
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegOpenKeyExW(
+            h_key: HKEY,
+            lp_sub_key: *const u16,
+            ul_options: u32,
+            sam_desired: u32,
+            phk_result: *mut HKEY,
+        ) -> i32;
+        fn RegQueryValueExW(
+            h_key: HKEY,
+            lp_value_name: *const u16,
+            lp_reserved: *mut u32,
+            lp_type: *mut u32,
+            lp_data: *mut u8,
+            lpcb_data: *mut u32,
+        ) -> i32;
+        fn RegCloseKey(h_key: HKEY) -> i32;
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    fn read_reg_string(root: HKEY, subkey: &str, value_name: &str) -> Option<String> {
+        let subkey_w = to_wide(subkey);
+        let value_w = to_wide(value_name);
+        let mut hkey: HKEY = std::ptr::null_mut();
+
+        unsafe {
+            if RegOpenKeyExW(root, subkey_w.as_ptr(), 0, KEY_READ, &mut hkey) != ERROR_SUCCESS {
+                return None;
+            }
+            let mut value_type: u32 = 0;
+            let mut byte_len: u32 = 0;
+            let status = RegQueryValueExW(
+                hkey,
+                value_w.as_ptr(),
+                std::ptr::null_mut(),
+                &mut value_type,
+                std::ptr::null_mut(),
+                &mut byte_len,
+            );
+            if status != ERROR_SUCCESS
+                || byte_len == 0
+                || (value_type != REG_SZ && value_type != REG_EXPAND_SZ)
             {
-                let mut cmd = std::process::Command::new("powershell.exe");
-                cmd.args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    "(@([Environment]::GetEnvironmentVariable('PATH','User'),[Environment]::GetEnvironmentVariable('PATH','Machine')) | Where-Object { $_ }) -join ';'",
-                ]);
-                use std::os::windows::process::CommandExt;
-                const CREATE_NO_WINDOW: u32 = 0x08000000;
-                cmd.creation_flags(CREATE_NO_WINDOW);
-                cmd.stdin(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-                if let Ok(out) = cmd.output() {
-                    if out.status.success() {
-                        let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                        if !raw.is_empty() {
-                            return std::env::split_paths(&raw)
-                                .filter(|p| !p.as_os_str().is_empty())
-                                .collect();
-                        }
-                    }
-                }
-                Vec::new()
+                RegCloseKey(hkey);
+                return None;
             }
 
-            #[cfg(not(windows))]
-            {
-                let shell = std::env::var("SHELL")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| {
-                        if cfg!(target_os = "macos") {
-                            "/bin/zsh".to_string()
-                        } else {
-                            "/bin/bash".to_string()
-                        }
-                    });
-                let start_marker = "__HELIX_PATH_START__";
-                let end_marker = "__HELIX_PATH_END__";
-                let script = format!(
-                    "printf '%s\\n%s\\n%s\\n' '{}' \"$PATH\" '{}'",
-                    start_marker, end_marker
-                );
-                let mut cmd = std::process::Command::new(&shell);
-                cmd.args(["-lc", &script])
-                    .stdin(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-                if let Ok(out) = cmd.output() {
-                    if out.status.success() {
-                        let raw = String::from_utf8_lossy(&out.stdout);
-                        if let Some(after_start) = raw.split(start_marker).nth(1) {
-                            if let Some(val) = after_start.split(end_marker).next() {
-                                let trimmed = val.trim();
-                                if !trimmed.is_empty() {
-                                    return std::env::split_paths(trimmed)
-                                        .filter(|p| !p.as_os_str().is_empty())
-                                        .collect();
-                                }
-                            }
-                        }
-                    }
+            let mut buf = vec![0u8; byte_len as usize];
+            let status2 = RegQueryValueExW(
+                hkey,
+                value_w.as_ptr(),
+                std::ptr::null_mut(),
+                &mut value_type,
+                buf.as_mut_ptr(),
+                &mut byte_len,
+            );
+            RegCloseKey(hkey);
+            if status2 != ERROR_SUCCESS {
+                return None;
+            }
+
+            let u16_len = (byte_len as usize) / 2;
+            let mut wide = Vec::with_capacity(u16_len);
+            for chunk in buf[..u16_len * 2].chunks_exact(2) {
+                wide.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+            }
+            while wide.last() == Some(&0) {
+                wide.pop();
+            }
+            Some(OsString::from_wide(&wide).to_string_lossy().to_string())
+        }
+    }
+
+    pub fn read_windows_registry_paths() -> (Option<String>, Option<String>) {
+        let user = read_reg_string(HKEY_CURRENT_USER, "Environment", "Path");
+        let machine = read_reg_string(
+            HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+            "Path",
+        );
+        (user, machine)
+    }
+}
+
+#[cfg(not(windows))]
+fn shell_path_cache() -> &'static RwLock<Option<(Instant, Vec<PathBuf>)>> {
+    static CACHED: OnceLock<RwLock<Option<(Instant, Vec<PathBuf>)>>> = OnceLock::new();
+    CACHED.get_or_init(|| RwLock::new(None))
+}
+
+/// Clear any cached shell PATH probe results (e.g. right after installing Node.js).
+pub fn invalidate_shell_path_cache() {
+    #[cfg(not(windows))]
+    {
+        if let Ok(mut guard) = shell_path_cache().write() {
+            *guard = None;
+        }
+    }
+}
+
+/// Probe the user's OS registry / login shell PATH so GUI apps and headless services see
+/// tools installed in user profiles or installed while Helix is already running.
+fn probe_shell_path_dirs() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        let (user_path, machine_path) = win_reg_path::read_windows_registry_paths();
+        let env_snapshot: Vec<(String, String)> = std::env::vars().collect();
+        parse_and_expand_registry_paths(
+            user_path.as_deref(),
+            machine_path.as_deref(),
+            |name| {
+                env_snapshot
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v.clone())
+            },
+        )
+    }
+
+    #[cfg(not(windows))]
+    {
+        const CACHE_TTL: Duration = Duration::from_secs(15);
+        if let Ok(guard) = shell_path_cache().read() {
+            if let Some((captured_at, ref dirs)) = *guard {
+                if captured_at.elapsed() < CACHE_TTL {
+                    return dirs.clone();
                 }
+            }
+        }
+
+        let shell = std::env::var("SHELL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                if cfg!(target_os = "macos") {
+                    "/bin/zsh".to_string()
+                } else {
+                    "/bin/bash".to_string()
+                }
+            });
+        let start_marker = "__HELIX_PATH_START__";
+        let end_marker = "__HELIX_PATH_END__";
+        let script = format!(
+            "printf '%s\\n%s\\n%s\\n' '{}' \"$PATH\" '{}'",
+            start_marker, end_marker
+        );
+        let mut cmd = std::process::Command::new(&shell);
+        cmd.args(["-lc", &script])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let probed = if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                let raw = String::from_utf8_lossy(&out.stdout);
+                if let Some(after_start) = raw.split(start_marker).nth(1) {
+                    if let Some(val) = after_start.split(end_marker).next() {
+                        let trimmed = val.trim();
+                        if !trimmed.is_empty() {
+                            std::env::split_paths(trimmed)
+                                .filter(|p| !p.as_os_str().is_empty())
+                                .collect()
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    Vec::new()
+                }
+            } else {
                 Vec::new()
             }
-        })
-        .clone()
+        } else {
+            Vec::new()
+        };
+
+        if let Ok(mut guard) = shell_path_cache().write() {
+            *guard = Some((Instant::now(), probed.clone()));
+        }
+        probed
+    }
 }
 
 /// Build the full deduplicated list of directories to search for CLI executables.
@@ -765,4 +920,375 @@ pub async fn detect_installed_agents(existing: &[AgentConnection]) -> Vec<Detect
         }
     }
     results
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRuntimePrereqs {
+    /// `"windows"` | `"macos"` | `"linux"`
+    pub os: String,
+    pub node_installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_version: Option<String>,
+    pub npx_installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub npx_path: Option<String>,
+    /// `"winget"` on Windows, `"brew"` on macOS, or `None`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_manager: Option<String>,
+    pub can_auto_install_node: bool,
+    /// Suggested manual install command for copy-paste UX
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_command: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallNodejsResult {
+    pub ok: bool,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_path: Option<String>,
+    pub needs_restart: bool,
+}
+
+/// Detect whether an agent spawn/test error indicates a missing runtime executable
+/// such as `npx`, `node`, `npm`, `bun`, or `uvx`.
+pub fn detect_missing_runtime_from_error(err: &str) -> Option<&'static str> {
+    let lower = err.to_ascii_lowercase();
+    let looks_missing = lower.contains("program not found")
+        || lower.contains("no such file or directory")
+        || lower.contains("cannot find the file")
+        || lower.contains("os error 2")
+        || lower.contains("enoent")
+        || lower.contains("not recognized as an internal or external command");
+    if !looks_missing {
+        return None;
+    }
+
+    // Prefer extracting the command quoted in `failed to spawn agent command '<cmd>'`
+    if let Some(after) = lower.split("failed to spawn agent command '").nth(1) {
+        if let Some(cmd_raw) = after.split('\'').next() {
+            let stem = normalized_command_stem(cmd_raw);
+            return match stem.as_str() {
+                "npx" => Some("npx"),
+                "node" => Some("node"),
+                "npm" => Some("npm"),
+                "bun" | "bunx" => Some("bun"),
+                "uvx" | "uv" => Some("uvx"),
+                _ => None,
+            };
+        }
+    }
+
+    for runtime in ["npx", "node", "npm", "bunx", "bun", "uvx"] {
+        let quoted_single = format!("'{}'", runtime);
+        let quoted_double = format!("\"{}\"", runtime);
+        let backticked = format!("`{}`", runtime);
+        if lower.contains(&quoted_single)
+            || lower.contains(&quoted_double)
+            || lower.contains(&backticked)
+        {
+            return Some(match runtime {
+                "bunx" => "bun",
+                other => other,
+            });
+        }
+    }
+
+    None
+}
+
+fn current_os_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    }
+}
+
+/// Check whether Node.js / `npx` and a supported system package manager (`winget` / `brew`)
+/// are available on this machine, refreshing OS PATH / registry lookups first.
+pub async fn check_agent_runtime_prereqs() -> AgentRuntimePrereqs {
+    let (os, node_path, npx_path, package_manager, install_command) =
+        tokio::task::spawn_blocking(|| {
+            invalidate_shell_path_cache();
+            let os = current_os_name().to_string();
+            let node_path =
+                resolve_executable_path("node").map(|p| p.to_string_lossy().to_string());
+            let npx_path =
+                resolve_executable_path("npx").map(|p| p.to_string_lossy().to_string());
+
+            let (package_manager, install_command) = if cfg!(target_os = "windows") {
+                let has_winget = resolve_executable_path("winget").is_some();
+                (
+                    has_winget.then(|| "winget".to_string()),
+                    Some("winget install OpenJS.NodeJS.LTS".to_string()),
+                )
+            } else if cfg!(target_os = "macos") {
+                let has_brew = resolve_executable_path("brew").is_some();
+                (
+                    has_brew.then(|| "brew".to_string()),
+                    Some("brew install node".to_string()),
+                )
+            } else {
+                (None, None)
+            };
+
+            (os, node_path, npx_path, package_manager, install_command)
+        })
+        .await
+        .unwrap_or_else(|_| (current_os_name().to_string(), None, None, None, None));
+
+    let node_version = match node_path.as_deref() {
+        Some(path) => probe_cli_version(path).await,
+        None => None,
+    };
+
+    let can_auto_install_node = package_manager.is_some();
+
+    AgentRuntimePrereqs {
+        os,
+        node_installed: node_path.is_some(),
+        node_path,
+        node_version,
+        npx_installed: npx_path.is_some(),
+        npx_path,
+        package_manager,
+        can_auto_install_node,
+        install_command,
+    }
+}
+
+/// Explicitly user-triggered 1-click Node.js LTS installer using `winget` (Windows)
+/// or `brew` (macOS). Refreshes PATH after installation so callers can immediately re-test.
+pub async fn install_nodejs_runtime() -> InstallNodejsResult {
+    #[cfg(target_os = "windows")]
+    {
+        let winget_path = tokio::task::spawn_blocking(|| {
+            invalidate_shell_path_cache();
+            resolve_executable_path("winget")
+        })
+        .await
+        .ok()
+        .flatten();
+
+        let Some(winget) = winget_path else {
+            return InstallNodejsResult {
+                ok: false,
+                message: "Windows Package Manager (winget) is not available on this machine. Please download Node.js LTS from nodejs.org.".to_string(),
+                installed_path: None,
+                needs_restart: false,
+            };
+        };
+
+        let mut cmd = Command::new(&winget);
+        cmd.args([
+            "install",
+            "--id",
+            "OpenJS.NodeJS.LTS",
+            "-e",
+            "--accept-package-agreements",
+            "--accept-source-agreements",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let output = match tokio::time::timeout(Duration::from_secs(300), cmd.output()).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(e)) => {
+                return InstallNodejsResult {
+                    ok: false,
+                    message: format!("Failed to launch winget: {}", e),
+                    installed_path: None,
+                    needs_restart: false,
+                };
+            }
+            Err(_) => {
+                return InstallNodejsResult {
+                    ok: false,
+                    message: "Node.js installation timed out after 5 minutes. You can complete installation manually or download Node.js LTS from nodejs.org.".to_string(),
+                    installed_path: None,
+                    needs_restart: false,
+                };
+            }
+        };
+
+        // Refresh Registry/PATH lookup immediately after winget completes
+        let installed_path = tokio::task::spawn_blocking(|| {
+            invalidate_shell_path_cache();
+            resolve_executable_path("npx")
+                .or_else(|| resolve_executable_path("node"))
+                .map(|p| p.to_string_lossy().to_string())
+        })
+        .await
+        .ok()
+        .flatten();
+
+        if output.status.success() {
+            if let Some(path) = installed_path {
+                return InstallNodejsResult {
+                    ok: true,
+                    message: "Node.js LTS installed successfully.".to_string(),
+                    installed_path: Some(path),
+                    needs_restart: false,
+                };
+            }
+            return InstallNodejsResult {
+                ok: true,
+                message: "Node.js LTS installation completed, but npx was not detected in PATH yet. Restart Helix if re-testing still fails.".to_string(),
+                installed_path: None,
+                needs_restart: true,
+            };
+        }
+
+        // winget returns non-zero (e.g. APPINSTALLER_CLI_ERROR_PACKAGE_ALREADY_INSTALLED)
+        // when Node.js LTS is already installed; if npx is now resolvable, treat as success.
+        if let Some(path) = installed_path {
+            return InstallNodejsResult {
+                ok: true,
+                message: "Node.js LTS is installed and ready.".to_string(),
+                installed_path: Some(path),
+                needs_restart: false,
+            };
+        }
+
+        let stderr_text = String::from_utf8_lossy(&output.stderr);
+        let stdout_text = String::from_utf8_lossy(&output.stdout);
+        let detail = stderr_text
+            .lines()
+            .chain(stdout_text.lines())
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .last()
+            .unwrap_or("winget exited with an error");
+
+        InstallNodejsResult {
+            ok: false,
+            message: format!("Could not install Node.js LTS via winget: {}", detail),
+            installed_path: None,
+            needs_restart: false,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let (brew_path, enriched_path) = tokio::task::spawn_blocking(|| {
+            invalidate_shell_path_cache();
+            (
+                resolve_executable_path("brew"),
+                crate::acp::transports::enriched_process_path(None),
+            )
+        })
+        .await
+        .unwrap_or((None, None));
+
+        let Some(brew) = brew_path else {
+            return InstallNodejsResult {
+                ok: false,
+                message: "Homebrew (brew) is not available on this machine. Please download Node.js LTS from nodejs.org.".to_string(),
+                installed_path: None,
+                needs_restart: false,
+            };
+        };
+
+        let mut cmd = Command::new(&brew);
+        cmd.args(["install", "node"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if let Some(path) = enriched_path {
+            cmd.env("PATH", path);
+        }
+
+        let output = match tokio::time::timeout(Duration::from_secs(300), cmd.output()).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(e)) => {
+                return InstallNodejsResult {
+                    ok: false,
+                    message: format!("Failed to launch Homebrew: {}", e),
+                    installed_path: None,
+                    needs_restart: false,
+                };
+            }
+            Err(_) => {
+                return InstallNodejsResult {
+                    ok: false,
+                    message: "Node.js installation timed out after 5 minutes. You can install manually via `brew install node` or nodejs.org.".to_string(),
+                    installed_path: None,
+                    needs_restart: false,
+                };
+            }
+        };
+
+        let installed_path = tokio::task::spawn_blocking(|| {
+            invalidate_shell_path_cache();
+            resolve_executable_path("npx")
+                .or_else(|| resolve_executable_path("node"))
+                .map(|p| p.to_string_lossy().to_string())
+        })
+        .await
+        .ok()
+        .flatten();
+
+        if output.status.success() {
+            if let Some(path) = installed_path {
+                return InstallNodejsResult {
+                    ok: true,
+                    message: "Node.js installed successfully via Homebrew.".to_string(),
+                    installed_path: Some(path),
+                    needs_restart: false,
+                };
+            }
+            return InstallNodejsResult {
+                ok: true,
+                message: "Node.js installation completed, but npx was not detected in PATH yet. Restart Helix if re-testing still fails.".to_string(),
+                installed_path: None,
+                needs_restart: true,
+            };
+        }
+
+        if let Some(path) = installed_path {
+            return InstallNodejsResult {
+                ok: true,
+                message: "Node.js is installed and ready.".to_string(),
+                installed_path: Some(path),
+                needs_restart: false,
+            };
+        }
+
+        let stderr_text = String::from_utf8_lossy(&output.stderr);
+        let stdout_text = String::from_utf8_lossy(&output.stdout);
+        let detail = stderr_text
+            .lines()
+            .chain(stdout_text.lines())
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .last()
+            .unwrap_or("brew exited with an error");
+
+        InstallNodejsResult {
+            ok: false,
+            message: format!("Could not install Node.js via Homebrew: {}", detail),
+            installed_path: None,
+            needs_restart: false,
+        }
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        InstallNodejsResult {
+            ok: false,
+            message: "One-click Node.js installation is supported on Windows (winget) and macOS (Homebrew). Please install Node.js LTS from nodejs.org or your system package manager.".to_string(),
+            installed_path: None,
+            needs_restart: false,
+        }
+    }
 }

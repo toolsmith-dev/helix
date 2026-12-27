@@ -3,7 +3,8 @@ use std::path::PathBuf;
 
 use chrono::Utc;
 use helix_core::acp::discovery::{
-    is_preset_already_configured, resolve_executable_in_dirs, BulkAgentSpec,
+    check_agent_runtime_prereqs, detect_missing_runtime_from_error, is_preset_already_configured,
+    parse_and_expand_registry_paths, resolve_executable_in_dirs, BulkAgentSpec,
 };
 use helix_core::db::init_db_at;
 use helix_core::models::AgentConnection;
@@ -212,4 +213,80 @@ async fn bulk_create_agent_connections_persists_full_paths_and_sets_default() {
     assert_eq!(all.len(), 2);
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parse_and_expand_registry_paths_merges_expands_and_deduplicates_case_insensitively() {
+    let user = Some(r#"%USERPROFILE%\.volta\bin;"C:\Program Files\nodejs";"#);
+    let machine = Some(r"%SystemRoot%\System32;c:\program files\nodejs;%APPDATA%\npm");
+
+    let dirs = parse_and_expand_registry_paths(user, machine, |k| match k {
+        "USERPROFILE" => Some(r"C:\Users\alice".to_string()),
+        "SystemRoot" => Some(r"C:\Windows".to_string()),
+        "APPDATA" => Some(r"C:\Users\alice\AppData\Roaming".to_string()),
+        _ => None,
+    });
+
+    assert_eq!(
+        dirs,
+        vec![
+            PathBuf::from(r"C:\Users\alice\.volta\bin"),
+            PathBuf::from(r"C:\Program Files\nodejs"),
+            PathBuf::from(r"C:\Windows\System32"),
+            PathBuf::from(r"C:\Users\alice\AppData\Roaming\npm"),
+        ]
+    );
+}
+
+#[test]
+fn detect_missing_runtime_from_error_identifies_missing_runtimes() {
+    assert_eq!(
+        detect_missing_runtime_from_error(
+            "agent error: failed to spawn agent command 'npx': program not found"
+        ),
+        Some("npx")
+    );
+    assert_eq!(
+        detect_missing_runtime_from_error(
+            "failed to spawn agent command 'C:\\Program Files\\nodejs\\npx.cmd': The system cannot find the file specified. (os error 2)"
+        ),
+        Some("npx")
+    );
+    assert_eq!(
+        detect_missing_runtime_from_error(
+            "failed to spawn agent command 'node': No such file or directory (os error 2)"
+        ),
+        Some("node")
+    );
+    assert_eq!(
+        detect_missing_runtime_from_error(
+            "failed to spawn agent command 'bunx': program not found"
+        ),
+        Some("bun")
+    );
+    assert_eq!(
+        detect_missing_runtime_from_error(
+            "failed to spawn agent command 'uvx': program not found"
+        ),
+        Some("uvx")
+    );
+    assert_eq!(
+        detect_missing_runtime_from_error(
+            "failed to spawn agent command 'agy': program not found"
+        ),
+        None
+    );
+    assert_eq!(
+        detect_missing_runtime_from_error("HTTP 401 unauthorized"),
+        None
+    );
+}
+
+#[tokio::test]
+async fn check_agent_runtime_prereqs_reports_valid_os() {
+    let prereqs = check_agent_runtime_prereqs().await;
+    assert!(matches!(prereqs.os.as_str(), "windows" | "macos" | "linux"));
+    if prereqs.npx_installed {
+        assert!(prereqs.npx_path.is_some());
+    }
 }
