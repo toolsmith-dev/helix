@@ -41,5 +41,45 @@
     "backToChatAria": "返回对话",
     "toggleSidePanel": "切换侧边栏",
     "collapseSidePanel": "收起侧边栏"
+  },
+  "messageActions": {
+    "saveToMemory": "保存到记忆",
+    "savingToMemory": "正在保存到记忆…",
+    "savedToMemory": "已保存到记忆",
+    "quoteMessage": "引用消息",
+    "startSideChat": "发起侧边提问",
+    "forkFromHere": "从此处分支对话",
+    "forking": "正在分支…",
+    "copyMessage": "复制消息",
+    "copied": "已复制！"
+  },
+  "navigation": {
+    "jumpToLatestAria": "跳转到最新消息",
+    "jumpToLatest": "跳至最新",
+    "newMessages": "有新消息"
+  },
+  "telemetry": {
+    "turns_one": "{{count}} 轮",
+    "turns_other": "{{count}} 轮",
+    "steps_one": "{{count}} 步",
+    "steps_other": "{{count}} 步",
+    "tokensCompact": "{{tokens}} tok",
+    "tpsCompact": "{{tps}} tok/s",
+    "cacheHitPercent": "缓存命中 {{pct}}%",
+    "contextPercent": "上下文 {{pct}}%",
+    "sessionStatistics": "会话统计",
+    "llmTime": "模型耗时",
+    "toolTime": "工具耗时",
+    "avgTtft": "平均首字延迟 (TTFT)",
+    "tps": "每秒生成 Token 数 (TPS)",
+    "tokensInOut": "Token 用量（输入 / 输出）",
+    "cacheHit": "缓存命中率",
+    "orchestratorAndTeamTokens": "编排器 {{orchestrator}} tok · 团队 {{team}} tok",
+    "devinSessionSize": "Devin 会话规格",
+    "devinAcusConsumed": "Devin 已消耗 ACU",
+    "devinMode": "Devin 模式",
+    "devinMessages": "Devin 消息数（用户 / 智能体）",
+    "devinInsightsTooltip": "Devin Cloud 会话规格与已消耗的自主计算单元",
+    "devinSizeBadge": "规格 {{size}}"
   }
 }

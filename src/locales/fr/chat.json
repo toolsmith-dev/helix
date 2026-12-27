@@ -41,5 +41,45 @@
     "backToChatAria": "Retour au chat",
     "toggleSidePanel": "Basculer le panneau latéral",
     "collapseSidePanel": "Réduire le panneau latéral"
+  },
+  "messageActions": {
+    "saveToMemory": "Enregistrer en mémoire",
+    "savingToMemory": "Enregistrement en mémoire…",
+    "savedToMemory": "Enregistré en mémoire",
+    "quoteMessage": "Citer le message",
+    "startSideChat": "Démarrer une discussion annexe",
+    "forkFromHere": "Dupliquer à partir d'ici",
+    "forking": "Duplication…",
+    "copyMessage": "Copier le message",
+    "copied": "Copié !"
+  },
+  "navigation": {
+    "jumpToLatestAria": "Aller aux derniers messages",
+    "jumpToLatest": "Aller aux derniers",
+    "newMessages": "Nouveaux messages"
+  },
+  "telemetry": {
+    "turns_one": "{{count}} tour",
+    "turns_other": "{{count}} tours",
+    "steps_one": "{{count}} étape",
+    "steps_other": "{{count}} étapes",
+    "tokensCompact": "{{tokens}} jetons",
+    "tpsCompact": "{{tps}} jetons/s",
+    "cacheHitPercent": "Cache {{pct}} %",
+    "contextPercent": "Contexte {{pct}} %",
+    "sessionStatistics": "Statistiques de session",
+    "llmTime": "Temps LLM",
+    "toolTime": "Temps d'outils",
+    "avgTtft": "Temps moyen avant premier jeton (TTFT)",
+    "tps": "Jetons par seconde (TPS)",
+    "tokensInOut": "Jetons (entrée / sortie)",
+    "cacheHit": "Taux de cache",
+    "orchestratorAndTeamTokens": "Orchestrateur {{orchestrator}} jetons · Équipe {{team}} jetons",
+    "devinSessionSize": "Taille de session Devin",
+    "devinAcusConsumed": "ACU Devin consommés",
+    "devinMode": "Mode Devin",
+    "devinMessages": "Messages Devin (utilisateur / agent)",
+    "devinInsightsTooltip": "Taille de session Devin Cloud et unités de calcul consommées",
+    "devinSizeBadge": "Taille {{size}}"
   }
 }

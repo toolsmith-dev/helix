@@ -177,5 +177,35 @@
     "dispatchToMultiple": "Dispatch to {{count}} remote workers",
     "dispatchToRemote": "Dispatch to remote worker",
     "launchDelegatedSession": "Launch delegated session"
+  },
+  "backends": {
+    "title": "Backends & Paired Devices",
+    "subtitle": "Switch between local and remote Helix servers or manage paired devices.",
+    "addServer": "Add Server",
+    "closeAria": "Close backends modal",
+    "availableBackends": "Available Backends",
+    "configuredCount": "{{count}} configured",
+    "localThisMachine": "Local (This machine)",
+    "localDescription": "Embedded Tauri SQLite & local ACP processes",
+    "active": "Active",
+    "switch": "Switch",
+    "noRemoteServers": "No remote Helix servers paired yet.",
+    "pairModal": {
+      "title": "Pair Remote Server",
+      "subtitle": "Connect to a headless Helix server using a pairing code.",
+      "pairing": "Pairing…",
+      "pairAndConnect": "Pair & Connect"
+    },
+    "editModal": {
+      "title": "Edit Remote Server",
+      "subtitle": "Update the server URL or display label for this remote backend."
+    },
+    "remoteAccess": {
+      "title": "Remote Access (This Machine)",
+      "stopped": "Stopped",
+      "description": "Serve the Helix web UI & API directly from this desktop app for browser or mobile access.",
+      "configureAria": "Configure remote access",
+      "configure": "Configure"
+    }
   }
 }

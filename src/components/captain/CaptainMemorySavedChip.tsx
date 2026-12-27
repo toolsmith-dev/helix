@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Brain, ChevronDown, ChevronRight, RotateCcw, Check } from "lucide-react";
 import type { CaptainMemorySavedEvent } from "../../types";
 
@@ -26,6 +27,7 @@ export function CaptainMemorySavedChip({
   undoneIds,
   undoingIds,
 }: CaptainMemorySavedChipProps) {
+  const { t } = useTranslation("captain");
   const [expanded, setExpanded] = useState(false);
 
   if (group.items.length === 0) return null;
@@ -43,11 +45,15 @@ export function CaptainMemorySavedChip({
       >
         <Brain className="w-3 h-3 shrink-0 opacity-70" />
         {isUndone ? (
-          <span className="italic opacity-75">Removed from memory</span>
+          <span className="italic opacity-75">
+            {t("memorySaved.removedFromMemory")}
+          </span>
         ) : (
           <>
             <span className="truncate max-w-[540px]" title={item.content}>
-              <span className="text-foreground/80">Saved to memory:</span>{" "}
+              <span className="text-foreground/80">
+                {t("memorySaved.savedToMemoryLabel")}
+              </span>{" "}
               {summarizeMemoryText(item.content)}
             </span>
             <span aria-hidden="true" className="opacity-50">
@@ -61,7 +67,7 @@ export function CaptainMemorySavedChip({
               data-testid={`captain-memory-undo-${item.memoryId}`}
             >
               <RotateCcw className="w-2.5 h-2.5" />
-              {isUndoing ? "Removing…" : "Undo"}
+              {isUndoing ? t("memorySaved.removing") : t("memorySaved.undo")}
             </button>
           </>
         )}
@@ -84,14 +90,17 @@ export function CaptainMemorySavedChip({
         <Brain className="w-3 h-3 shrink-0 opacity-70" />
         {remainingCount === 0 ? (
           <span className="italic opacity-75">
-            Removed {totalCount} items from memory
+            {t("memorySaved.removedItemsCount", { count: totalCount })}
           </span>
         ) : (
           <>
             <span className="text-foreground/80">
               {remainingCount === totalCount
-                ? `Saved ${totalCount} items to memory`
-                : `Saved ${remainingCount} of ${totalCount} items to memory`}
+                ? t("memorySaved.savedItemsCount", { count: totalCount })
+                : t("memorySaved.savedRemainingOfTotal", {
+                    remaining: remainingCount,
+                    total: totalCount,
+                  })}
             </span>
             <span aria-hidden="true" className="opacity-50">
               ·
@@ -106,12 +115,12 @@ export function CaptainMemorySavedChip({
               {expanded ? (
                 <>
                   <ChevronDown className="w-3 h-3" />
-                  Hide
+                  {t("memorySaved.hide")}
                 </>
               ) : (
                 <>
                   <ChevronRight className="w-3 h-3" />
-                  View
+                  {t("memorySaved.view")}
                 </>
               )}
             </button>
@@ -144,7 +153,7 @@ export function CaptainMemorySavedChip({
                 {isUndone ? (
                   <span className="inline-flex items-center gap-0.5 text-[10.5px] text-muted-foreground opacity-70 shrink-0">
                     <Check className="w-2.5 h-2.5" />
-                    Removed
+                    {t("memorySaved.removed")}
                   </span>
                 ) : (
                   <button
@@ -154,7 +163,7 @@ export function CaptainMemorySavedChip({
                     className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground hover:text-foreground underline underline-offset-2 decoration-border hover:decoration-foreground transition-colors disabled:opacity-50 shrink-0"
                     data-testid={`captain-memory-undo-${item.memoryId}`}
                   >
-                    {isUndoing ? "Removing…" : "Undo"}
+                    {isUndoing ? t("memorySaved.removing") : t("memorySaved.undo")}
                   </button>
                 )}
               </div>

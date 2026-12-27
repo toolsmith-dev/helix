@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   Check,
@@ -62,6 +63,7 @@ export default function BackendSwitcherPanel({
   onClose,
   onBackendChanged,
 }: BackendSwitcherPanelProps) {
+  const { t } = useTranslation(["modals", "common"]);
   const [remotes, setRemotes] = useState<RemoteBackend[]>(() =>
     listRemoteBackends(),
   );
@@ -551,10 +553,10 @@ export default function BackendSwitcherPanel({
                 </div>
                 <div className="min-w-0">
                   <h3 className="text-sm font-semibold text-foreground">
-                    Pair Remote Server
+                    {t("modals:backends.pairModal.title")}
                   </h3>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Connect to a headless Helix server using a pairing code.
+                    {t("modals:backends.pairModal.subtitle")}
                   </p>
                 </div>
               </div>
@@ -650,10 +652,12 @@ export default function BackendSwitcherPanel({
                 size="sm"
                 onClick={closeAddModal}
               >
-                Cancel
+                {t("common:actions.cancel")}
               </Button>
               <Button type="submit" size="sm" disabled={isPairing}>
-                {isPairing ? "Pairing…" : "Pair & Connect"}
+                {isPairing
+                  ? t("modals:backends.pairModal.pairing")
+                  : t("modals:backends.pairModal.pairAndConnect")}
               </Button>
             </div>
           </form>
@@ -684,11 +688,10 @@ export default function BackendSwitcherPanel({
                 </div>
                 <div className="min-w-0">
                   <h3 className="text-sm font-semibold text-foreground">
-                    Edit Remote Server
+                    {t("modals:backends.editModal.title")}
                   </h3>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Update the server URL or display label for this remote
-                    backend.
+                    {t("modals:backends.editModal.subtitle")}
                   </p>
                 </div>
               </div>
@@ -1051,11 +1054,10 @@ export default function BackendSwitcherPanel({
             </div>
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-semibold text-foreground truncate">
-                Backends &amp; Paired Devices
+                {t("modals:backends.title")}
               </h2>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Switch between local and remote Helix servers or manage paired
-                devices.
+                {t("modals:backends.subtitle")}
               </p>
             </div>
           </div>
@@ -1070,14 +1072,14 @@ export default function BackendSwitcherPanel({
               className="h-8 gap-1.5 text-xs"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>Add Server</span>
+              <span>{t("modals:backends.addServer")}</span>
             </Button>
             <Button
               type="button"
               variant="ghost"
               size="icon"
               onClick={onClose}
-              aria-label="Close backends modal"
+              aria-label={t("modals:backends.closeAria")}
               className="h-8 w-8 shrink-0"
             >
               <X className="h-4 w-4" />
@@ -1161,10 +1163,12 @@ export default function BackendSwitcherPanel({
           <section className="space-y-2.5">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Available Backends
+                {t("modals:backends.availableBackends")}
               </h3>
               <span className="text-[11px] text-muted-foreground">
-                {(isTauriEnv() ? 1 : 0) + remotes.length} configured
+                {t("modals:backends.configuredCount", {
+                  count: (isTauriEnv() ? 1 : 0) + remotes.length,
+                })}
               </span>
             </div>
 
@@ -1184,7 +1188,7 @@ export default function BackendSwitcherPanel({
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-medium text-sm truncate">
-                          Local (This machine)
+                          {t("modals:backends.localThisMachine")}
                         </span>
                         {formatVersionBadge(localVersion) && (
                           <Badge
@@ -1196,12 +1200,12 @@ export default function BackendSwitcherPanel({
                         )}
                         {activeId === "local" && (
                           <Badge variant="default" className="text-[10px] h-4.5">
-                            Active
+                            {t("modals:backends.active")}
                           </Badge>
                         )}
                       </div>
                       <div className="text-xs text-muted-foreground truncate">
-                        Embedded Tauri SQLite &amp; local ACP processes
+                        {t("modals:backends.localDescription")}
                       </div>
                     </div>
                   </div>
@@ -1213,7 +1217,9 @@ export default function BackendSwitcherPanel({
                     disabled={activeId === "local"}
                     className="h-7 px-3 text-xs shrink-0"
                   >
-                    {activeId === "local" ? "Active" : "Switch"}
+                    {activeId === "local"
+                      ? t("modals:backends.active")
+                      : t("modals:backends.switch")}
                   </Button>
                 </div>
               )}
@@ -1281,7 +1287,7 @@ export default function BackendSwitcherPanel({
                               variant="default"
                               className="text-[10px] h-4.5"
                             >
-                              Active
+                              {t("modals:backends.active")}
                             </Badge>
                           )}
                         </div>
@@ -1309,7 +1315,9 @@ export default function BackendSwitcherPanel({
                         }
                         className="h-7 px-3 text-xs"
                       >
-                        {activeId === r.id ? "Active" : "Switch"}
+                        {activeId === r.id
+                          ? t("modals:backends.active")
+                          : t("modals:backends.switch")}
                       </Button>
                       <Button
                         type="button"
@@ -1345,7 +1353,7 @@ export default function BackendSwitcherPanel({
               {!isTauriEnv() && remotes.length === 0 && (
                 <div className="p-6 rounded-lg border border-dashed border-border text-center space-y-2">
                   <p className="text-xs text-muted-foreground">
-                    No remote Helix servers paired yet.
+                    {t("modals:backends.noRemoteServers")}
                   </p>
                   <Button
                     type="button"
@@ -1358,7 +1366,7 @@ export default function BackendSwitcherPanel({
                     className="gap-1.5 text-xs"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    Pair Remote Server
+                    {t("modals:backends.pairModal.title")}
                   </Button>
                 </div>
               )}
@@ -1372,7 +1380,7 @@ export default function BackendSwitcherPanel({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                      Remote Access (This Machine)
+                      {t("modals:backends.remoteAccess.title")}
                     </h3>
                     <span
                       className={`px-2 py-0.5 text-[10px] rounded-full font-medium ${
@@ -1381,12 +1389,13 @@ export default function BackendSwitcherPanel({
                           : "bg-muted text-muted-foreground"
                       }`}
                     >
-                      {embeddedStatus?.running ? "Running" : "Stopped"}
+                      {embeddedStatus?.running
+                        ? t("common:states.running")
+                        : t("modals:backends.remoteAccess.stopped")}
                     </span>
                   </div>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    Serve the Helix web UI &amp; API directly from this desktop
-                    app for browser or mobile access.
+                    {t("modals:backends.remoteAccess.description")}
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -1394,12 +1403,14 @@ export default function BackendSwitcherPanel({
                     type="button"
                     variant="outline"
                     size="sm"
-                    aria-label="Configure remote access"
+                    aria-label={t("modals:backends.remoteAccess.configureAria")}
                     onClick={() => setIsEmbeddedConfigOpen(true)}
                     className="h-7 px-2.5 text-xs gap-1"
                   >
                     <Settings2 className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Configure</span>
+                    <span className="hidden sm:inline">
+                      {t("modals:backends.remoteAccess.configure")}
+                    </span>
                   </Button>
                   <button
                     type="button"

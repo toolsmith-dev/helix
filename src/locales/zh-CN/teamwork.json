@@ -146,5 +146,58 @@
       "cancel": "取消",
       "saving": "保存中…"
     }
+  },
+  "missionCard": {
+    "ariaLabel": "智能体团队协作任务",
+    "title": "智能体团队协作",
+    "status": {
+      "planning": "规划中",
+      "awaiting_approval": "待审批",
+      "running": "运行中",
+      "synthesizing": "汇总中",
+      "completed": "已完成",
+      "paused": "已暂停",
+      "failed": "失败",
+      "cancelled": "已取消"
+    },
+    "remoteTeamwork": "远程团队协作",
+    "remoteWorker": "远程工作节点",
+    "tasksProgress": "{{done}}/{{total}} 项任务",
+    "reworks_one": "{{count}} 次返工",
+    "reworks_other": "{{count}} 次返工",
+    "openDag": "打开 DAG",
+    "openBoard": "打开看板",
+    "closeBoard": "关闭看板",
+    "pausedMergeConflict": "Worktree 合并冲突",
+    "pausedInterrupted": "团队协作会话已中断",
+    "pausedGeneric": "团队协作运行已暂停",
+    "clickResumeHint": "点击“继续”以运行剩余任务。",
+    "resume": "继续",
+    "resuming": "正在继续…",
+    "resumeFailedHint": "点击“继续”以重试失败或受阻的任务并恢复本次运行。",
+    "analyzingGoal": "正在分析目标并设计任务计划…",
+    "planReadyForReview": "计划已就绪，等待审阅（{{count}} 项任务）",
+    "refinePlan": "调整计划",
+    "approveAndRun": "批准并运行",
+    "deliverables": "交付物",
+    "merged": "已合并",
+    "branchesMerged": "已合并 {{count}} 个分支",
+    "resolving": "正在解决…",
+    "resolveMerge": "解决并合并",
+    "merging": "正在合并…",
+    "mergeBranch": "合并分支"
+  },
+  "drawer": {
+    "ariaLabel": "团队协作抽屉",
+    "title": "团队协作看板",
+    "closeAria": "关闭团队协作抽屉",
+    "tabsAria": "团队协作看板标签页",
+    "tabs": {
+      "tasks": "任务（{{count}}）",
+      "workers": "执行者（{{count}}）",
+      "feed": "动态（{{count}}）"
+    },
+    "noWorkersTitle": "暂无执行者会话",
+    "noWorkersDescription": "规划器向团队分派任务后，执行者将显示在此处。"
   }
 }

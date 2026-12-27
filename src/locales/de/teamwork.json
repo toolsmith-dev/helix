@@ -146,5 +146,58 @@
       "cancel": "Abbrechen",
       "saving": "Wird gespeichert…"
     }
+  },
+  "missionCard": {
+    "ariaLabel": "Agent-Teamwork-Mission",
+    "title": "Agent-Teamwork",
+    "status": {
+      "planning": "Planung",
+      "awaiting_approval": "Wartet auf Genehmigung",
+      "running": "läuft",
+      "synthesizing": "Zusammenführung",
+      "completed": "abgeschlossen",
+      "paused": "pausiert",
+      "failed": "fehlgeschlagen",
+      "cancelled": "abgebrochen"
+    },
+    "remoteTeamwork": "Remote-Teamwork",
+    "remoteWorker": "Remote-Worker",
+    "tasksProgress": "{{done}}/{{total}} Aufgaben",
+    "reworks_one": "{{count}} Nacharbeit",
+    "reworks_other": "{{count}} Nacharbeiten",
+    "openDag": "DAG öffnen",
+    "openBoard": "Board öffnen",
+    "closeBoard": "Board schließen",
+    "pausedMergeConflict": "Worktree-Merge-Konflikt",
+    "pausedInterrupted": "Teamwork-Sitzung unterbrochen",
+    "pausedGeneric": "Teamwork-Ausführung pausiert",
+    "clickResumeHint": "Klicke auf Fortsetzen, um die verbleibenden Aufgaben auszuführen.",
+    "resume": "Fortsetzen",
+    "resuming": "Wird fortgesetzt…",
+    "resumeFailedHint": "Fortsetzen, um fehlgeschlagene oder blockierte Aufgaben erneut zu versuchen.",
+    "analyzingGoal": "Ziel wird analysiert & Aufgabenplan erstellt…",
+    "planReadyForReview": "Plan zur Prüfung bereit ({{count}} Aufgaben)",
+    "refinePlan": "Plan verfeinern",
+    "approveAndRun": "Genehmigen & starten",
+    "deliverables": "Ergebnisse",
+    "merged": "Gemergt",
+    "branchesMerged": "{{count}} Branches gemergt",
+    "resolving": "Wird gelöst...",
+    "resolveMerge": "Lösen / Mergen",
+    "merging": "Wird gemergt...",
+    "mergeBranch": "Branch mergen"
+  },
+  "drawer": {
+    "ariaLabel": "Teamwork-Seitenleiste",
+    "title": "Teamwork-Board",
+    "closeAria": "Teamwork-Seitenleiste schließen",
+    "tabsAria": "Teamwork-Board-Tabs",
+    "tabs": {
+      "tasks": "Aufgaben ({{count}})",
+      "workers": "Worker ({{count}})",
+      "feed": "Feed ({{count}})"
+    },
+    "noWorkersTitle": "Noch keine Worker-Sitzungen",
+    "noWorkersDescription": "Worker erscheinen hier, sobald der Planer Aufgaben an das Team verteilt."
   }
 }

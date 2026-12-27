@@ -146,5 +146,58 @@
       "cancel": "Cancel",
       "saving": "Saving…"
     }
+  },
+  "missionCard": {
+    "ariaLabel": "Agent teamwork mission",
+    "title": "Agent Teamwork",
+    "status": {
+      "planning": "planning",
+      "awaiting_approval": "awaiting approval",
+      "running": "running",
+      "synthesizing": "synthesizing",
+      "completed": "completed",
+      "paused": "paused",
+      "failed": "failed",
+      "cancelled": "cancelled"
+    },
+    "remoteTeamwork": "Remote Teamwork",
+    "remoteWorker": "Remote Worker",
+    "tasksProgress": "{{done}}/{{total}} tasks",
+    "reworks_one": "{{count}} rework",
+    "reworks_other": "{{count}} reworks",
+    "openDag": "Open DAG",
+    "openBoard": "Open Board",
+    "closeBoard": "Close Board",
+    "pausedMergeConflict": "Worktree merge conflict",
+    "pausedInterrupted": "Teamwork session interrupted",
+    "pausedGeneric": "Teamwork run paused",
+    "clickResumeHint": "Click Resume to continue running remaining tasks.",
+    "resume": "Resume",
+    "resuming": "Resuming…",
+    "resumeFailedHint": "Resume to retry failed or blocked tasks and continue this run.",
+    "analyzingGoal": "Analyzing goal & designing task plan…",
+    "planReadyForReview": "Plan ready for review ({{count}} tasks)",
+    "refinePlan": "Refine Plan",
+    "approveAndRun": "Approve & Run",
+    "deliverables": "Deliverables",
+    "merged": "Merged",
+    "branchesMerged": "{{count}} branches merged",
+    "resolving": "Resolving...",
+    "resolveMerge": "Resolve / Merge",
+    "merging": "Merging...",
+    "mergeBranch": "Merge Branch"
+  },
+  "drawer": {
+    "ariaLabel": "Teamwork drawer",
+    "title": "Teamwork Board",
+    "closeAria": "Close teamwork drawer",
+    "tabsAria": "Teamwork board tabs",
+    "tabs": {
+      "tasks": "Tasks ({{count}})",
+      "workers": "Workers ({{count}})",
+      "feed": "Feed ({{count}})"
+    },
+    "noWorkersTitle": "No worker sessions yet",
+    "noWorkersDescription": "Workers appear here once the Planner dispatches tasks to the team."
   }
 }

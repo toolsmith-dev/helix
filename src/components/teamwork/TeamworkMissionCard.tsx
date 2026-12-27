@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -129,6 +130,7 @@ export default function TeamworkMissionCard({
   mergingTaskIds,
   mergeErrorsByTaskId,
 }: TeamworkMissionCardProps) {
+  const { t } = useTranslation(["teamwork", "common"]);
   const { isMerging, getMergeError, triggerMerge } = useWorktreeMergeState({
     onMergeWorktree,
     mergingTaskIds,
@@ -212,13 +214,13 @@ export default function TeamworkMissionCard({
   return (
     <div
       className="rounded-xl border border-border/80 bg-card/70 p-3 text-xs space-y-2.5"
-      aria-label="Agent teamwork mission"
+      aria-label={t("teamwork:missionCard.ariaLabel")}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <Users className="h-4 w-4 text-violet-400 shrink-0" />
           <span className="font-semibold text-foreground truncate">
-            Agent Teamwork
+            {t("teamwork:missionCard.title")}
           </span>
           <span
             className={cn(
@@ -226,7 +228,9 @@ export default function TeamworkMissionCard({
               STATUS_BADGE[run.status] ?? STATUS_BADGE.running,
             )}
           >
-            {run.status.replace("_", " ")}
+            {t(`teamwork:missionCard.status.${run.status}`, {
+              defaultValue: run.status.replace("_", " "),
+            })}
           </span>
           {(run.remote_run_id || run.worker_node_id) && (
             <span
@@ -240,19 +244,24 @@ export default function TeamworkMissionCard({
             >
               <Server className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
               <span>
-                {run.remote_run_id ? "Remote Teamwork" : "Remote Worker"}
+                {run.remote_run_id
+                  ? t("teamwork:missionCard.remoteTeamwork")
+                  : t("teamwork:missionCard.remoteWorker")}
               </span>
             </span>
           )}
           {total > 0 && (
             <span className="text-[11px] text-muted-foreground tabular-nums">
-              {doneCount}/{total} tasks
+              {t("teamwork:missionCard.tasksProgress", {
+                done: doneCount,
+                total,
+              })}
             </span>
           )}
           {totalReworks > 0 && (
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[10px] font-medium tabular-nums">
               <RotateCcw className="h-2.5 w-2.5" />
-              {totalReworks} {totalReworks === 1 ? "rework" : "reworks"}
+              {t("teamwork:missionCard.reworks", { count: totalReworks })}
             </span>
           )}
           {runDuration ? (
@@ -310,7 +319,7 @@ export default function TeamworkMissionCard({
               onClick={onOpenDag}
             >
               <GitFork className="h-3 w-3 mr-1" />
-              Open DAG
+              {t("teamwork:missionCard.openDag")}
             </Button>
           )}
           <Button
@@ -326,7 +335,9 @@ export default function TeamworkMissionCard({
             onClick={onOpenBoard}
           >
             <LayoutGrid className="h-3 w-3 mr-1" />
-            {isBoardOpen ? "Close Board" : "Open Board"}
+            {isBoardOpen
+              ? t("teamwork:missionCard.closeBoard")
+              : t("teamwork:missionCard.openBoard")}
           </Button>
           {isActive && (
             <Button
@@ -337,7 +348,7 @@ export default function TeamworkMissionCard({
               onClick={() => onCancel(run.id)}
             >
               <Square className="h-3 w-3 mr-1" />
-              Cancel
+              {t("common:actions.cancel")}
             </Button>
           )}
         </div>
@@ -381,14 +392,13 @@ export default function TeamworkMissionCard({
               <div className="min-w-0 space-y-0.5">
                 <div className="font-medium text-amber-200">
                   {isPausedByMergeConflict
-                    ? "Worktree merge conflict"
+                    ? t("teamwork:missionCard.pausedMergeConflict")
                     : isInterruptedByRestart
-                      ? "Teamwork session interrupted"
-                      : "Teamwork run paused"}
+                      ? t("teamwork:missionCard.pausedInterrupted")
+                      : t("teamwork:missionCard.pausedGeneric")}
                 </div>
                 <p className="text-[11px] text-amber-300/90 leading-relaxed">
-                  {run.error ||
-                    "Click Resume to continue running remaining tasks."}
+                  {run.error || t("teamwork:missionCard.clickResumeHint")}
                 </p>
               </div>
             </div>
@@ -401,7 +411,7 @@ export default function TeamworkMissionCard({
                 onClick={() => onCancel(run.id)}
               >
                 <Square className="h-3 w-3 mr-1" />
-                Cancel
+                {t("common:actions.cancel")}
               </Button>
               {onResume && (
                 <Button
@@ -416,7 +426,9 @@ export default function TeamworkMissionCard({
                   ) : (
                     <Play className="h-3 w-3 mr-1" />
                   )}
-                  {resuming ? "Resuming…" : "Resume"}
+                  {resuming
+                    ? t("teamwork:missionCard.resuming")
+                    : t("teamwork:missionCard.resume")}
                 </Button>
               )}
             </div>
@@ -427,7 +439,7 @@ export default function TeamworkMissionCard({
       {run.status === "failed" && onResume && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-500/25 bg-red-500/5 px-2.5 py-2">
           <span className="text-[11px] text-muted-foreground">
-            Resume to retry failed or blocked tasks and continue this run.
+            {t("teamwork:missionCard.resumeFailedHint")}
           </span>
           <Button
             type="button"
@@ -442,7 +454,9 @@ export default function TeamworkMissionCard({
             ) : (
               <RotateCcw className="h-3 w-3 mr-1" />
             )}
-            {resuming ? "Resuming…" : "Resume"}
+            {resuming
+              ? t("teamwork:missionCard.resuming")
+              : t("teamwork:missionCard.resume")}
           </Button>
         </div>
       )}
@@ -453,7 +467,7 @@ export default function TeamworkMissionCard({
             <Loader2 className="h-3 w-3 animate-spin shrink-0" />
             <span className="truncate">
               {plannerLivePreview?.activeToolTitle ||
-                "Analyzing goal & designing task plan…"}
+                t("teamwork:missionCard.analyzingGoal")}
             </span>
           </div>
           {(plannerLivePreview?.streamingText ||
@@ -494,7 +508,9 @@ export default function TeamworkMissionCard({
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium text-foreground">
-              Plan ready for review ({tasks.length} tasks)
+              {t("teamwork:missionCard.planReadyForReview", {
+                count: tasks.length,
+              })}
             </span>
             <div className="flex items-center gap-1.5">
               <Button
@@ -504,7 +520,7 @@ export default function TeamworkMissionCard({
                 className="h-7 px-2 text-[11px]"
                 onClick={() => onCancel(run.id)}
               >
-                Cancel
+                {t("common:actions.cancel")}
               </Button>
               {onRefinePlan && (
                 <Button
@@ -515,7 +531,7 @@ export default function TeamworkMissionCard({
                   onClick={() => setShowRefineInput((v) => !v)}
                 >
                   <MessageSquare className="h-3 w-3 mr-1" />
-                  Refine Plan
+                  {t("teamwork:missionCard.refinePlan")}
                 </Button>
               )}
               <Button
@@ -525,7 +541,7 @@ export default function TeamworkMissionCard({
                 onClick={() => onApprove(run.id)}
               >
                 <Play className="h-3 w-3 mr-1" />
-                Approve &amp; Run
+                {t("teamwork:missionCard.approveAndRun")}
               </Button>
             </div>
           </div>
@@ -608,7 +624,7 @@ export default function TeamworkMissionCard({
           aria-label="Deliverable files"
         >
           <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-            Deliverables
+            {t("teamwork:missionCard.deliverables")}
           </span>
           <span className="text-[10px] text-muted-foreground/70 tabular-nums mr-1">
             ({artifacts.length})
@@ -647,8 +663,10 @@ export default function TeamworkMissionCard({
               >
                 <CheckCircle2 className="h-3 w-3" />
                 {worktreeTasks.length === 1
-                  ? "Merged"
-                  : `${worktreeTasks.length} branches merged`}
+                  ? t("teamwork:missionCard.merged")
+                  : t("teamwork:missionCard.branchesMerged", {
+                      count: worktreeTasks.length,
+                    })}
               </span>
             </div>
           ) : (
@@ -658,12 +676,12 @@ export default function TeamworkMissionCard({
                   role="alert"
                   className="rounded-lg border border-red-500/35 bg-red-500/10 p-2 space-y-1.5"
                 >
-                  {conflictedWorktreeTasks.map((t) => {
-                    const merging = isMerging(t.id);
-                    const mergeError = getMergeError(t.id);
+                  {conflictedWorktreeTasks.map((task) => {
+                    const merging = isMerging(task.id);
+                    const mergeError = getMergeError(task.id);
                     return (
                       <div
-                        key={t.id}
+                        key={task.id}
                         className="flex flex-wrap items-start justify-between gap-2 text-[11px]"
                       >
                         <div className="flex items-start gap-1.5 min-w-0 flex-1">
@@ -671,16 +689,16 @@ export default function TeamworkMissionCard({
                           <div className="min-w-0 space-y-0.5">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-semibold text-red-200">
-                                Merge conflict ({t.task_key})
+                                Merge conflict ({task.task_key})
                               </span>
                               <span className="font-mono text-[10px] text-red-300/90">
-                                {t.worktree_branch}
+                                {task.worktree_branch}
                               </span>
                             </div>
                             <p className="text-[11px] text-red-300/90 leading-snug">
-                              {t.worktree_merge_error}
+                              {task.worktree_merge_error}
                             </p>
-                            {mergeError && mergeError !== t.worktree_merge_error && (
+                            {mergeError && mergeError !== task.worktree_merge_error && (
                               <p
                                 data-testid="worktree-merge-error"
                                 className="text-[11px] text-red-200 font-medium leading-snug"
@@ -696,14 +714,16 @@ export default function TeamworkMissionCard({
                           variant="outline"
                           disabled={merging}
                           className="h-6 px-2 text-[10px] shrink-0 border-red-500/45 bg-red-500/15 text-red-200 hover:bg-red-500/25"
-                          onClick={() => void triggerMerge(t.id)}
+                          onClick={() => void triggerMerge(task.id)}
                         >
                           {merging ? (
                             <Loader2 className="h-2.5 w-2.5 mr-1 animate-spin" />
                           ) : (
                             <GitMerge className="h-2.5 w-2.5 mr-1" />
                           )}
-                          {merging ? "Resolving..." : "Resolve / Merge"}
+                          {merging
+                            ? t("teamwork:missionCard.resolving")
+                            : t("teamwork:missionCard.resolveMerge")}
                         </Button>
                       </div>
                     );
@@ -715,16 +735,16 @@ export default function TeamworkMissionCard({
                 mergedWorktreeTasks.length > 0) && (
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    {cleanUnmergedWorktreeTasks.map((t) => {
-                      const merging = isMerging(t.id);
+                    {cleanUnmergedWorktreeTasks.map((task) => {
+                      const merging = isMerging(task.id);
                       return (
                         <div
-                          key={t.id}
+                          key={task.id}
                           className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/70 px-2 py-1 text-[11px]"
                         >
                           <GitBranch className="h-3 w-3 text-muted-foreground" />
                           <span className="font-mono text-[10px]">
-                            {t.worktree_branch}
+                            {task.worktree_branch}
                           </span>
                           <Button
                             type="button"
@@ -732,32 +752,35 @@ export default function TeamworkMissionCard({
                             variant="secondary"
                             disabled={merging}
                             className="h-5 px-1.5 text-[10px]"
-                            onClick={() => void triggerMerge(t.id)}
+                            onClick={() => void triggerMerge(task.id)}
                           >
                             {merging ? (
                               <Loader2 className="h-2.5 w-2.5 mr-1 animate-spin" />
                             ) : (
                               <GitMerge className="h-2.5 w-2.5 mr-1" />
                             )}
-                            {merging ? "Merging..." : "Merge Branch"}
+                            {merging
+                              ? t("teamwork:missionCard.merging")
+                              : t("teamwork:missionCard.mergeBranch")}
                           </Button>
                         </div>
                       );
                     })}
-                    {mergedWorktreeTasks.map((t) => (
+                    {mergedWorktreeTasks.map((task) => (
                       <div
-                        key={t.id}
+                        key={task.id}
                         className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-background/40 px-2 py-1 text-[11px]"
                       >
                         <GitBranch className="h-3 w-3 text-muted-foreground/70" />
                         <span className="font-mono text-[10px] text-muted-foreground">
-                          {t.worktree_branch}
+                          {task.worktree_branch}
                         </span>
                         <span
                           data-testid="worktree-merged-badge"
                           className="inline-flex items-center gap-0.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-500 font-medium"
                         >
-                          <CheckCircle2 className="h-2.5 w-2.5" /> Merged
+                          <CheckCircle2 className="h-2.5 w-2.5" />{" "}
+                          {t("teamwork:missionCard.merged")}
                         </span>
                       </div>
                     ))}

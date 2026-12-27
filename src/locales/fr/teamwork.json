@@ -146,5 +146,58 @@
       "cancel": "Annuler",
       "saving": "Enregistrement…"
     }
+  },
+  "missionCard": {
+    "ariaLabel": "Mission de travail d'équipe d'agents",
+    "title": "Travail d'équipe d'agents",
+    "status": {
+      "planning": "planification",
+      "awaiting_approval": "en attente d'approbation",
+      "running": "en cours",
+      "synthesizing": "synthèse",
+      "completed": "terminé",
+      "paused": "en pause",
+      "failed": "échoué",
+      "cancelled": "annulé"
+    },
+    "remoteTeamwork": "Équipe distante",
+    "remoteWorker": "Worker distant",
+    "tasksProgress": "{{done}}/{{total}} tâches",
+    "reworks_one": "{{count}} reprise",
+    "reworks_other": "{{count}} reprises",
+    "openDag": "Ouvrir le DAG",
+    "openBoard": "Ouvrir le tableau",
+    "closeBoard": "Fermer le tableau",
+    "pausedMergeConflict": "Conflit de fusion de worktree",
+    "pausedInterrupted": "Session de travail d'équipe interrompue",
+    "pausedGeneric": "Exécution d'équipe en pause",
+    "clickResumeHint": "Cliquez sur Reprendre pour poursuivre les tâches restantes.",
+    "resume": "Reprendre",
+    "resuming": "Reprise…",
+    "resumeFailedHint": "Reprenez pour réessayer les tâches échouées ou bloquées et poursuivre cette exécution.",
+    "analyzingGoal": "Analyse de l'objectif et conception du plan de tâches…",
+    "planReadyForReview": "Plan prêt pour révision ({{count}} tâches)",
+    "refinePlan": "Affiner le plan",
+    "approveAndRun": "Approuver et lancer",
+    "deliverables": "Livrables",
+    "merged": "Fusionné",
+    "branchesMerged": "{{count}} branches fusionnées",
+    "resolving": "Résolution...",
+    "resolveMerge": "Résoudre / Fusionner",
+    "merging": "Fusion...",
+    "mergeBranch": "Fusionner la branche"
+  },
+  "drawer": {
+    "ariaLabel": "Panneau de travail d'équipe",
+    "title": "Tableau d'équipe",
+    "closeAria": "Fermer le panneau de travail d'équipe",
+    "tabsAria": "Onglets du tableau d'équipe",
+    "tabs": {
+      "tasks": "Tâches ({{count}})",
+      "workers": "Workers ({{count}})",
+      "feed": "Fil ({{count}})"
+    },
+    "noWorkersTitle": "Aucune session worker pour le moment",
+    "noWorkersDescription": "Les workers apparaissent ici une fois que le planificateur attribue des tâches à l'équipe."
   }
 }

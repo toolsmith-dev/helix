@@ -113,5 +113,119 @@
       "openProjectCaptainTitle": "Projekt-Captain-Sitzung öffnen",
       "openWorkstreamTitle": "Workstream-Sitzung öffnen"
     }
+  },
+  "messageCard": {
+    "kinds": {
+      "update": "Update",
+      "milestone": "Meilenstein",
+      "summary": "Zusammenfassung",
+      "alert": "Warnung",
+      "loop_guard": "Autonome Updates pausiert",
+      "fallback": "Captain",
+      "question": "Frage"
+    },
+    "acknowledge": "Bestätigen",
+    "acknowledging": "Wird bestätigt…",
+    "acknowledged": "Bestätigt",
+    "acknowledgeTooltip": "Bestätigen und verknüpfte Posteingangs-Benachrichtigung löschen",
+    "workstreamsLabel": "Workstreams:",
+    "sessionFallback": "Sitzung {{id}}",
+    "suggestedQuickReplies": "Vorgeschlagene Schnellantworten"
+  },
+  "scopePicker": {
+    "newCaptain": "Neuer Captain",
+    "workspace": "Arbeitsbereich",
+    "allProjects": "Alle Projekte"
+  },
+  "internalLog": {
+    "title": "Captain-Internes Protokoll",
+    "refreshAria": "Internes Protokoll aktualisieren",
+    "filters": {
+      "all": "Alle",
+      "tools": "Werkzeuge",
+      "thoughts": "Gedanken",
+      "wakeups": "Weckrufe",
+      "raw": "Rohtext"
+    },
+    "emptyTitle": "Noch keine internen Protokolleinträge",
+    "emptyDescription": "Verborgene Gedanken, Werkzeugaufrufe und autonome Weckrufe von Captain erscheinen hier bei der Inspektion der internen Schleife."
+  },
+  "memorySaved": {
+    "removedFromMemory": "Aus dem Speicher entfernt",
+    "savedToMemoryLabel": "Im Speicher gesichert:",
+    "removing": "Wird entfernt…",
+    "undo": "Rückgängig",
+    "removedItemsCount": "{{count}} Einträge aus dem Speicher entfernt",
+    "savedItemsCount": "{{count}} Einträge im Speicher gesichert",
+    "savedRemainingOfTotal": "{{remaining}} von {{total}} Einträgen im Speicher gesichert",
+    "hide": "Ausblenden",
+    "view": "Anzeigen",
+    "removed": "Entfernt"
+  },
+  "planDrawer": {
+    "ariaLabel": "Captain-Planungsleiste",
+    "title": "Planen & Brainstormen",
+    "newPlan": "Neuer Plan",
+    "closeAria": "Planungsleiste schließen",
+    "closeTitle": "Planungsleiste schließen (Esc)",
+    "planningDraftsAria": "Planungsentwürfe",
+    "deletePlanAria": "Plan {{title}} löschen",
+    "deletePlanTitle": "Planungsentwurf löschen",
+    "isolatedBadge": "Isolierte schreibgeschützte Planung",
+    "startDraftTitle": "Planungsentwurf starten",
+    "startDraftDescription": "Erkunde die Codebasis und verfeinere deinen Plan hier, ohne Captain zu wecken oder einen Workstream-Platz zu belegen.",
+    "targetProject": "Zielprojekt",
+    "targetProjectAria": "Zielprojekt",
+    "projectOptionName": "Projekt",
+    "workspaceNoProject": "Arbeitsbereich (kein bestimmtes Projekt)",
+    "selectProjectPlaceholder": "Projekt zum Erkunden auswählen...",
+    "targetProjectHint": "Wähle aus, welche Projekt-Codebasis der Planer schreibgeschützt untersuchen soll.",
+    "projectContext": "Projektkontext:",
+    "currentProject": "Aktuelles Projekt",
+    "starterMode": "Startmodus",
+    "starterModeAria": "Planungs-Startmodus",
+    "modes": {
+      "grill_me": {
+        "label": "Grill Me",
+        "description": "Intensives Frage-und-Antwort-Interview, um deine Idee zu prüfen und alle Entscheidungen vorab festzulegen.",
+        "placeholder": "Beschreibe das Feature, Refactoring oder Problem, das geprüft werden soll..."
+      },
+      "draft_spec": {
+        "label": "Spezifikation / Plan entwerfen",
+        "description": "Erkunde die Codebasis (schreibgeschützt) und erarbeite gemeinsam einen konkreten Umsetzungsplan.",
+        "placeholder": "Beschreibe, was du planen oder spezifizieren möchtest (z. B. Architektur, API, UI-Ablauf)..."
+      },
+      "freeform": {
+        "label": "Freies Brainstorming",
+        "description": "Offenes Planungs-Notizbuch für Ideen, Architektur oder Erkundungen.",
+        "placeholder": "Notiere eine Idee, Frage oder einen Bereich der Codebasis zum Erkunden..."
+      }
+    },
+    "topicLabel": "Was möchtest du planen?",
+    "loadingDrafts": "Entwürfe werden geladen…",
+    "ctrlEnterHint": "Strg+Eingabe drücken, um die Planung zu starten",
+    "starting": "Wird gestartet…",
+    "startPlanning": "Planung starten",
+    "readOnlyIsolated": "Schreibgeschützt · Isoliert",
+    "planningSessionReady": "Planungssitzung bereit.",
+    "readyToHandoff": "Bereit zur Übergabe an Captain",
+    "distillsLatest": "Fasst die neueste Planungsantwort zusammen",
+    "distillsLatestForProject": "Fasst die neueste Planungsantwort für {{project}} zusammen",
+    "insertIntoComposer": "In Eingabefeld einfügen",
+    "sendToCaptain": "An Captain senden"
+  },
+  "wakeups": {
+    "wakeup": "Weckruf",
+    "wakeups": "Weckrufe",
+    "popoverAria": "Geplante Captain-Weckrufe",
+    "title": "Geplante Weckrufe",
+    "subtitleConditional": "Nicht blockierende Timer · Lokale Vorprüfungen verbrauchen 0 Token",
+    "subtitleDefault": "Nicht blockierende Timer · Captain bleibt bis zur Fälligkeit inaktiv",
+    "closeAria": "Geplante Weckrufe schließen",
+    "everyInterval": "Alle {{interval}}",
+    "firedCount": "{{count}} ausgelöst",
+    "preCheck": "Vorprüfung {{progress}}",
+    "wakeOn": "Wecken bei {{label}}",
+    "cancelling": "Wird abgebrochen…"
   }
 }

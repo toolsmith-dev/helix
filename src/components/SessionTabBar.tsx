@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   Bot,
   Check,
@@ -186,6 +187,7 @@ export default function SessionTabBar({
   onNewTab,
   isCreatingSession = false,
 }: SessionTabBarProps) {
+  const { t } = useTranslation(["navigation", "common"]);
   const [hoveredTab, setHoveredTab] = useState<HoveredTabState | null>(null);
   const captainDisplayTitles = useMemo(
     () => disambiguateCaptainTabTitles(openSessions),
@@ -757,14 +759,14 @@ export default function SessionTabBar({
       null;
     const mode = act?.mode ?? null;
     const statusLabel = act?.hasPendingPermission
-      ? "Waiting for permission"
+      ? t("navigation:tabBar.status.waitingPermission")
       : act?.isLoading
-        ? "Running"
+        ? t("navigation:tabBar.status.running")
         : act?.completionState === "error"
-          ? "Finished with error"
+          ? t("navigation:tabBar.status.finishedWithError")
           : act?.completionState === "finished"
-            ? "Finished"
-            : "Idle";
+            ? t("navigation:tabBar.status.finished")
+            : t("navigation:tabBar.status.idle");
     const statusTone = act?.hasPendingPermission
       ? "bg-amber-500/15 text-amber-400 border-amber-500/30"
       : act?.isLoading
@@ -833,13 +835,13 @@ export default function SessionTabBar({
     ? {
         key: "permission" as const,
         className: "bg-amber-500 animate-pulse",
-        label: "Waiting for permission",
+        label: t("navigation:tabBar.status.waitingPermission"),
       }
     : hasAnyError
       ? {
           key: "error" as const,
           className: cn("bg-rose-500", hasAnyErrorPulsing && "animate-pulse"),
-          label: "Finished with error",
+          label: t("navigation:tabBar.status.finishedWithError"),
         }
       : hasAnyFinished
         ? {
@@ -848,13 +850,13 @@ export default function SessionTabBar({
               "bg-emerald-500",
               hasAnyFinishedPulsing && "animate-pulse",
             ),
-            label: "Finished",
+            label: t("navigation:tabBar.status.finished"),
           }
         : hasAnyLoading
           ? {
               key: "running" as const,
               className: "bg-primary animate-pulse",
-              label: "Running",
+              label: t("navigation:tabBar.status.running"),
             }
           : null;
 
@@ -917,8 +919,8 @@ export default function SessionTabBar({
         {canScrollLeft && (
           <button
             type="button"
-            aria-label="Scroll tabs left"
-            title="Scroll tabs left"
+            aria-label={t("navigation:tabBar.scrollLeft")}
+            title={t("navigation:tabBar.scrollLeft")}
             onClick={() => scrollTabsBy(-1)}
             className="hidden md:flex h-full px-1.5 items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/40 border-r border-border/50 border-b border-border transition-colors shrink-0"
           >
@@ -940,7 +942,7 @@ export default function SessionTabBar({
               key="workspace:mission-control"
               data-workspace-tab-id="mission-control"
               data-testid="tab-mission-control"
-              title="Mission Control"
+              title={t("navigation:views.missionControl")}
               onMouseDown={(e) => {
                 if (e.button === 1) {
                   e.preventDefault();
@@ -985,7 +987,7 @@ export default function SessionTabBar({
                 }}
                 className="h-full flex items-center flex-1 min-w-0 text-left cursor-pointer"
               >
-                <span className="truncate">Mission Control</span>
+                <span className="truncate">{t("navigation:views.missionControl")}</span>
               </button>
               {missionControlBadgeCount > 0 && (
                 <span
@@ -1021,7 +1023,7 @@ export default function SessionTabBar({
               key="workspace:inbox"
               data-workspace-tab-id="inbox"
               data-testid="tab-inbox"
-              title="Inbox"
+              title={t("navigation:views.inbox")}
               onMouseDown={(e) => {
                 if (e.button === 1) {
                   e.preventDefault();
@@ -1064,7 +1066,7 @@ export default function SessionTabBar({
                 }}
                 className="h-full flex items-center flex-1 min-w-0 text-left cursor-pointer"
               >
-                <span className="truncate">Inbox</span>
+                <span className="truncate">{t("navigation:views.inbox")}</span>
               </button>
               {inboxBadgeCount > 0 && (
                 <span
@@ -1238,19 +1240,19 @@ export default function SessionTabBar({
                   const tabStatus = act?.hasPendingPermission
                     ? {
                         key: "permission",
-                        label: "Waiting for permission",
+                        label: t("navigation:tabBar.status.waitingPermission"),
                         className: "bg-amber-500 animate-pulse",
                       }
                     : act?.isLoading
                       ? {
                           key: "running",
-                          label: "Running",
+                          label: t("navigation:tabBar.status.running"),
                           className: "bg-primary animate-pulse",
                         }
                       : act?.completionState === "error"
                         ? {
                             key: "error",
-                            label: "Finished with error",
+                            label: t("navigation:tabBar.status.finishedWithError"),
                             className: cn(
                               "bg-rose-500",
                               isCompletionPulsing(act) && "animate-pulse",
@@ -1259,7 +1261,7 @@ export default function SessionTabBar({
                         : act?.completionState === "finished"
                           ? {
                               key: "finished",
-                              label: "Finished",
+                              label: t("navigation:tabBar.status.finished"),
                               className: cn(
                                 "bg-emerald-500",
                                 isCompletionPulsing(act) && "animate-pulse",
@@ -1285,7 +1287,7 @@ export default function SessionTabBar({
                       <span
                         aria-hidden="true"
                         data-testid={`tab-visible-dot-${s.id}`}
-                        title="Visible in split/grid pane"
+                        title={t("navigation:tabBar.visibleInPane")}
                         className="h-1.5 w-1.5 rounded-full shrink-0 bg-primary/50"
                       />
                     );
@@ -1362,7 +1364,7 @@ export default function SessionTabBar({
               focusedProjectTabId === project.id;
             const tooltipTitle = project.working_dir
               ? `${project.name} · ${project.working_dir}`
-              : `${project.name} · Project settings`;
+              : `${project.name} · ${t("navigation:tabBar.projectSettings")}`;
             return (
               <div
                 key={`project:${project.id}`}
@@ -1454,11 +1456,11 @@ export default function SessionTabBar({
                       : "text-emerald-500";
             const tooltipTitle =
               tab.kind === "inbox"
-                ? "All Pull Requests"
+                ? t("navigation:tabBar.allPullRequests")
                 : `${tab.projectName ? `${tab.projectName} · ` : ""}PR #${tab.prNumber}: ${tab.title}`;
             const label =
               tab.kind === "inbox"
-                ? tab.title
+                ? t("navigation:views.pullRequests")
                 : `#${tab.prNumber} ${tab.title}`;
             return (
               <div
@@ -1544,11 +1546,11 @@ export default function SessionTabBar({
                     : "text-emerald-500";
             const label =
               tab.kind === "inbox"
-                ? "Issues & Work Items"
+                ? t("navigation:views.issuesAndWorkItems")
                 : `${tab.displayKey || `#${tab.issueKey}`} ${tab.title}`;
             const tooltipTitle =
               tab.kind === "inbox"
-                ? "All Issues & Work Items"
+                ? t("navigation:tabBar.allIssuesAndWorkItems")
                 : `${tab.projectName ? `${tab.projectName} · ` : ""}${label}`;
             return (
               <div
@@ -1622,8 +1624,8 @@ export default function SessionTabBar({
         {canScrollRight && (
           <button
             type="button"
-            aria-label="Scroll tabs right"
-            title="Scroll tabs right"
+            aria-label={t("navigation:tabBar.scrollRight")}
+            title={t("navigation:tabBar.scrollRight")}
             onClick={() => scrollTabsBy(1)}
             className="hidden md:flex h-full px-1.5 items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/40 border-l border-border/50 border-b border-border transition-colors shrink-0"
           >
@@ -1634,8 +1636,8 @@ export default function SessionTabBar({
         {onNewTab && (
           <button
             type="button"
-            aria-label="New chat tab"
-            title="New chat"
+            aria-label={t("navigation:tabBar.newChatTab")}
+            title={t("navigation:sidebar.newChat")}
             disabled={isCreatingSession}
             onClick={onNewTab}
             className="h-full px-2 md:px-2.5 flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-background/40 border-b border-border transition-colors shrink-0 disabled:opacity-50 disabled:pointer-events-none"
@@ -1648,10 +1650,12 @@ export default function SessionTabBar({
           <button
             ref={allTabsButtonRef}
             type="button"
-            aria-label="Show all open tabs"
+            aria-label={t("navigation:tabBar.showAllOpenTabs")}
             aria-expanded={Boolean(allTabsMenuPos)}
             aria-haspopup="dialog"
-            title={`All open tabs (${totalOpenTabCount})`}
+            title={t("navigation:tabBar.allOpenTabsCount", {
+              count: totalOpenTabCount,
+            })}
             onClick={() => {
               setHoveredTab(null);
               setContextMenu(null);
@@ -1741,12 +1745,16 @@ export default function SessionTabBar({
               ) : hoveredSession.session_kind === "captain" ? (
                 <>
                   <Compass className="h-3 w-3 shrink-0 text-primary" />
-                  <span className="truncate text-foreground/90">Workspace</span>
+                  <span className="truncate text-foreground/90">
+                    {t("navigation:simpleMode.workspace")}
+                  </span>
                 </>
               ) : (
                 <>
                   <Sparkles className="h-3 w-3 shrink-0" />
-                  <span className="truncate text-foreground/90">Quick chat</span>
+                  <span className="truncate text-foreground/90">
+                    {t("navigation:tabBar.quickChat")}
+                  </span>
                 </>
               )}
             </div>
@@ -1908,7 +1916,7 @@ export default function SessionTabBar({
             <div
               ref={contextMenuRef}
               role="menu"
-              aria-label="Tab actions"
+              aria-label={t("navigation:tabBar.tabActions")}
               style={{ left: contextMenu.x, top: contextMenu.y }}
               className="fixed z-50 min-w-[180px] rounded-lg border border-border bg-card text-card-foreground shadow-xl py-1 text-xs"
             >
@@ -1922,7 +1930,9 @@ export default function SessionTabBar({
                   }}
                   className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors"
                 >
-                  {isTargetPinned ? "Unpin chat" : "Pin chat"}
+                  {isTargetPinned
+                    ? t("navigation:sidebar.contextMenu.unpinChat")
+                    : t("navigation:sidebar.contextMenu.pinChat")}
                 </button>
               )}
               {onOpenProjectSettings && targetSession?.project_id && (
@@ -1935,7 +1945,7 @@ export default function SessionTabBar({
                   }}
                   className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors"
                 >
-                  Open project settings
+                  {t("navigation:tabBar.openProjectSettings")}
                 </button>
               )}
               {detachAction && (
@@ -1949,7 +1959,7 @@ export default function SessionTabBar({
                   }}
                   className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors"
                 >
-                  Pop out to window
+                  {t("navigation:tabBar.popOutToWindow")}
                 </button>
               )}
               {hasTopActions && (
@@ -1965,7 +1975,7 @@ export default function SessionTabBar({
                 }}
                 className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors disabled:opacity-40 disabled:pointer-events-none"
               >
-                Close
+                {t("common:actions.close")}
               </button>
               <button
                 type="button"
@@ -1977,7 +1987,7 @@ export default function SessionTabBar({
                 }}
                 className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors disabled:opacity-40 disabled:pointer-events-none"
               >
-                Close other tabs
+                {t("navigation:tabBar.closeOtherTabs")}
               </button>
               <button
                 type="button"
@@ -1989,7 +1999,7 @@ export default function SessionTabBar({
                 }}
                 className="w-full text-left px-3 py-1.5 hover:bg-accent hover:text-accent-foreground transition-colors disabled:opacity-40 disabled:pointer-events-none"
               >
-                Close tabs to the right
+                {t("navigation:tabBar.closeTabsToRight")}
               </button>
               <div className="my-1 border-t border-border" />
               <button
@@ -2002,7 +2012,7 @@ export default function SessionTabBar({
                 }}
                 className="w-full text-left px-3 py-1.5 text-destructive hover:bg-destructive/10 transition-colors disabled:opacity-40 disabled:pointer-events-none"
               >
-                Close all tabs
+                {t("navigation:tabBar.closeAllTabs")}
               </button>
             </div>
           );
@@ -2012,7 +2022,7 @@ export default function SessionTabBar({
         <div
           ref={allTabsMenuRef}
           role="dialog"
-          aria-label="All open tabs"
+          aria-label={t("navigation:tabBar.allOpenTabs")}
           style={{ right: allTabsMenuPos.right, top: allTabsMenuPos.top }}
           className="fixed z-50 w-80 max-w-[calc(100vw-16px)] rounded-lg border border-border bg-card text-card-foreground shadow-xl overflow-hidden text-xs"
         >
@@ -2023,8 +2033,8 @@ export default function SessionTabBar({
               type="text"
               value={allTabsQuery}
               onChange={(e) => setAllTabsQuery(e.target.value)}
-              placeholder="Filter open tabs…"
-              aria-label="Filter open tabs"
+              placeholder={t("navigation:tabBar.filterOpenTabsPlaceholder")}
+              aria-label={t("navigation:tabBar.filterOpenTabsAria")}
               className="w-full bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
             />
           </div>
@@ -2034,7 +2044,7 @@ export default function SessionTabBar({
             filteredOpenSessions.length === 0 &&
             filteredOpenProjectTabs.length === 0 ? (
               <div className="px-3 py-4 text-center text-muted-foreground">
-                No matching tabs
+                {t("navigation:tabBar.noMatchingTabs")}
               </div>
             ) : (
               <>
@@ -2060,7 +2070,7 @@ export default function SessionTabBar({
                         <LayoutDashboard className="h-3 w-3 text-primary" />
                       </span>
                       <span className="min-w-0 flex-1 flex items-center gap-1.5">
-                        <span className="truncate">Mission Control</span>
+                        <span className="truncate">{t("navigation:views.missionControl")}</span>
                         {missionControlBadgeCount > 0 && (
                           <span className="px-1.5 py-0.25 rounded-full text-[10px] leading-tight font-semibold tabular-nums bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 shrink-0">
                             {missionControlBadgeCount > 99
@@ -2107,7 +2117,7 @@ export default function SessionTabBar({
                         <Inbox className="h-3 w-3 text-primary" />
                       </span>
                       <span className="min-w-0 flex-1 flex items-center gap-1.5">
-                        <span className="truncate">Inbox</span>
+                        <span className="truncate">{t("navigation:views.inbox")}</span>
                         {inboxBadgeCount > 0 && (
                           <span className="px-1.5 py-0.25 rounded-full text-[10px] leading-tight font-semibold tabular-nums bg-primary/15 text-primary border border-primary/30 shrink-0">
                             {inboxBadgeCount > 99 ? "99+" : inboxBadgeCount}
@@ -2222,8 +2232,8 @@ export default function SessionTabBar({
                           {proj
                             ? proj.name
                             : s.session_kind === "captain"
-                              ? "Workspace"
-                              : "Quick chat"}
+                              ? t("navigation:simpleMode.workspace")
+                              : t("navigation:tabBar.quickChat")}
                         </span>
                       </span>
                     </button>
@@ -2272,7 +2282,7 @@ export default function SessionTabBar({
                         <span className="min-w-0 flex-1">
                           <span className="block truncate">{project.name}</span>
                           <span className="block truncate text-[11px] text-muted-foreground font-normal">
-                            Project settings
+                            {t("navigation:tabBar.projectSettings")}
                           </span>
                         </span>
                       </button>
@@ -2310,7 +2320,7 @@ export default function SessionTabBar({
                 }}
                 className="text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:pointer-events-none transition-colors"
               >
-                Close other tabs
+                {t("navigation:tabBar.closeOtherTabs")}
               </button>
               <button
                 type="button"
@@ -2321,7 +2331,7 @@ export default function SessionTabBar({
                 }}
                 className="text-[11px] text-destructive hover:underline transition-colors"
               >
-                Close all
+                {t("navigation:tabBar.closeAll")}
               </button>
             </div>
           )}

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import { AlertTriangle, Loader2, Repeat, Terminal, Timer, X } from "lucide-react";
 import type { CaptainWakeup } from "../../types";
 import { cn } from "../../lib/utils";
@@ -114,6 +115,7 @@ export default function CaptainWakeupsPill({
   onCancel,
   className,
 }: CaptainWakeupsPillProps) {
+  const { t } = useTranslation(["captain", "common"]);
   const [open, setOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [cancellingIds, setCancellingIds] = useState<Set<string>>(
@@ -255,7 +257,7 @@ export default function CaptainWakeupsPill({
           aria-hidden="true"
         />
         <span className="hidden sm:inline">
-          {count === 1 ? "Wakeup" : "Wakeups"}
+          {count === 1 ? t("captain:wakeups.wakeup") : t("captain:wakeups.wakeups")}
         </span>
         {count > 1 ? (
           <span
@@ -291,7 +293,7 @@ export default function CaptainWakeupsPill({
           <div
             ref={popoverRef}
             role="dialog"
-            aria-label="Scheduled Captain wakeups"
+            aria-label={t("captain:wakeups.popoverAria")}
             data-testid="captain-wakeups-popover"
             style={{
               position: "fixed",
@@ -310,21 +312,21 @@ export default function CaptainWakeupsPill({
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                 <Timer className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                <span>Scheduled wakeups</span>
+                <span>{t("captain:wakeups.title")}</span>
                 <span className="tabular-nums text-[10.5px] font-medium px-1.5 py-0 rounded-full bg-muted text-muted-foreground">
                   {count}
                 </span>
               </div>
               <p className="text-[11px] text-muted-foreground mt-0.5">
                 {conditionalCount > 0
-                  ? "Non-blocking timers · Local pre-checks run at 0 tokens"
-                  : "Non-blocking timers · Captain stays idle until due"}
+                  ? t("captain:wakeups.subtitleConditional")
+                  : t("captain:wakeups.subtitleDefault")}
               </p>
             </div>
             <button
               type="button"
               onClick={() => setOpen(false)}
-              aria-label="Close scheduled wakeups"
+              aria-label={t("captain:wakeups.closeAria")}
               className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer shrink-0"
             >
               <X className="h-3.5 w-3.5" />
@@ -382,11 +384,13 @@ export default function CaptainWakeupsPill({
                         >
                           <Repeat className="h-2.5 w-2.5 shrink-0" />
                           <span>
-                            Every {formatIntervalCompact(wakeup.intervalSeconds!)}
+                            {t("captain:wakeups.everyInterval", {
+                              interval: formatIntervalCompact(wakeup.intervalSeconds!),
+                            })}
                             {typeof wakeup.maxFires === "number"
                               ? ` (${wakeup.fireCount}/${wakeup.maxFires})`
                               : wakeup.fireCount > 0
-                                ? ` (${wakeup.fireCount} fired)`
+                                ? ` (${t("captain:wakeups.firedCount", { count: wakeup.fireCount })})`
                                 : ""}
                           </span>
                         </span>
@@ -411,14 +415,18 @@ export default function CaptainWakeupsPill({
                               className="h-2.5 w-2.5 shrink-0"
                               aria-hidden="true"
                             />
-                            <span>Pre-check {checkProgress}</span>
+                            <span>
+                              {t("captain:wakeups.preCheck", {
+                                progress: checkProgress,
+                              })}
+                            </span>
                           </span>
                           {wakeOnLabel && (
                             <span
                               data-testid={`captain-wakeup-wakeon-${wakeup.id}`}
                               className="inline-flex items-center px-1.5 py-0 rounded bg-muted text-foreground/80 border border-border/70"
                             >
-                              Wake on {wakeOnLabel}
+                              {t("captain:wakeups.wakeOn", { label: wakeOnLabel })}
                             </span>
                           )}
                           {showLastDiagnostic && hasLastExit && (
@@ -470,10 +478,10 @@ export default function CaptainWakeupsPill({
                     {isCancelling ? (
                       <>
                         <Loader2 className="h-3 w-3 animate-spin" />
-                        <span>Cancelling…</span>
+                        <span>{t("captain:wakeups.cancelling")}</span>
                       </>
                     ) : (
-                      <span>Cancel</span>
+                      <span>{t("common:actions.cancel")}</span>
                     )}
                   </button>
                 </li>

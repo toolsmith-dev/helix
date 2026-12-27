@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   ArrowUpRight,
   ClipboardList,
@@ -219,6 +220,7 @@ export default function CaptainPlanDrawer({
   onPrefillConsumed,
   renderPlanningSession,
 }: CaptainPlanDrawerProps) {
+  const { t } = useTranslation("captain");
   const isWorkspaceCaptain = !captainSession.project_id;
   const [activePlanId, setActivePlanId] = useState<string | null>(
     () => plans[0]?.id ?? null,
@@ -529,7 +531,7 @@ export default function CaptainPlanDrawer({
       <aside
         role="dialog"
         aria-modal="true"
-        aria-label="Captain Plan Drawer"
+        aria-label={t("planDrawer.ariaLabel")}
         data-testid="captain-plan-drawer"
         className="relative z-10 w-full sm:w-[560px] lg:w-[640px] max-w-full h-full flex flex-col bg-card text-card-foreground border-l border-border shadow-2xl overflow-hidden"
       >
@@ -539,7 +541,7 @@ export default function CaptainPlanDrawer({
             <div className="flex items-center gap-2 min-w-0">
               <ClipboardList className="h-4 w-4 text-primary shrink-0" />
               <h2 className="text-sm font-semibold text-foreground truncate">
-                Plan &amp; Brainstorm
+                {t("planDrawer.title")}
               </h2>
               <span
                 data-testid="captain-plan-drawer-count"
@@ -565,13 +567,13 @@ export default function CaptainPlanDrawer({
                 )}
               >
                 <Plus className="h-3.5 w-3.5 shrink-0" />
-                <span>New Plan</span>
+                <span>{t("planDrawer.newPlan")}</span>
               </button>
               <button
                 type="button"
                 data-testid="captain-plan-close-btn"
-                aria-label="Close plan drawer"
-                title="Close plan drawer (Esc)"
+                aria-label={t("planDrawer.closeAria")}
+                title={t("planDrawer.closeTitle")}
                 onClick={onClose}
                 className="p-1.5 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
               >
@@ -586,7 +588,7 @@ export default function CaptainPlanDrawer({
               data-testid="captain-plan-draft-bar"
               className="flex items-center gap-1.5 px-3 sm:px-4 pb-2 sm:pb-2.5 overflow-x-auto no-scrollbar"
               role="tablist"
-              aria-label="Planning drafts"
+              aria-label={t("planDrawer.planningDraftsAria")}
             >
               {plans.map((plan) => {
                 const isSelected = !showNewPlanView && activePlanId === plan.id;
@@ -632,8 +634,8 @@ export default function CaptainPlanDrawer({
                     <button
                       type="button"
                       data-testid={`captain-plan-delete-${plan.id}`}
-                      aria-label={`Delete plan ${plan.title}`}
-                      title="Delete planning draft"
+                      aria-label={t("planDrawer.deletePlanAria", { title: plan.title })}
+                      title={t("planDrawer.deletePlanTitle")}
                       disabled={Boolean(deletingPlanId)}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -680,14 +682,13 @@ export default function CaptainPlanDrawer({
             <div className="space-y-1">
               <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-primary/10 text-primary text-[11px] font-medium">
                 <Sparkles className="h-3 w-3" />
-                <span>Isolated read-only planning</span>
+                <span>{t("planDrawer.isolatedBadge")}</span>
               </div>
               <h3 className="text-sm font-semibold text-foreground">
-                Start a planning draft
+                {t("planDrawer.startDraftTitle")}
               </h3>
               <p className="text-xs text-muted-foreground leading-relaxed">
-                Explore the codebase and refine your plan here without waking up
-                Captain or using an execution workstream slot.
+                {t("planDrawer.startDraftDescription")}
               </p>
             </div>
 
@@ -699,27 +700,26 @@ export default function CaptainPlanDrawer({
                   className="text-xs font-medium text-foreground flex items-center gap-1.5"
                 >
                   <FolderGit2 className="h-3.5 w-3.5 text-muted-foreground" />
-                  <span>Target Project</span>
+                  <span>{t("planDrawer.targetProject")}</span>
                 </label>
                 <SearchableConfigSelect
                   id="captain-plan-project-select"
-                  ariaLabel="Target project"
-                  optionName="Project"
+                  ariaLabel={t("planDrawer.targetProjectAria")}
+                  optionName={t("planDrawer.projectOptionName")}
                   choices={projectChoices}
                   value={selectedProjectId}
                   onChange={setSelectedProjectId}
-                  emptyOptionLabel="Workspace (no specific project)"
-                  placeholder="Select a project to explore..."
+                  emptyOptionLabel={t("planDrawer.workspaceNoProject")}
+                  placeholder={t("planDrawer.selectProjectPlaceholder")}
                   variant="form"
                 />
                 <p className="text-[11px] text-muted-foreground">
-                  Choose which project&apos;s codebase the planner should
-                  inspect (read-only).
+                  {t("planDrawer.targetProjectHint")}
                 </p>
               </div>
             ) : (
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span>Project context:</span>
+                <span>{t("planDrawer.projectContext")}</span>
                 <span
                   data-testid="captain-plan-locked-project"
                   className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-border/80 bg-muted/50 text-foreground font-medium"
@@ -728,7 +728,7 @@ export default function CaptainPlanDrawer({
                   <span>
                     {currentProjectName ??
                       projectById.get(captainSession.project_id ?? "")?.name ??
-                      "Current project"}
+                      t("planDrawer.currentProject")}
                   </span>
                 </span>
               </div>
@@ -737,12 +737,12 @@ export default function CaptainPlanDrawer({
             {/* Starter Mode Cards */}
             <div className="space-y-1.5">
               <span className="text-xs font-medium text-foreground block">
-                Starter Mode
+                {t("planDrawer.starterMode")}
               </span>
               <div
                 className="grid grid-cols-1 gap-2"
                 role="radiogroup"
-                aria-label="Planning starter mode"
+                aria-label={t("planDrawer.starterModeAria")}
               >
                 {PLANNING_STARTER_MODES.map((mode) => {
                   const isActive = selectedMode === mode.id;
@@ -775,7 +775,9 @@ export default function CaptainPlanDrawer({
                           )}
                         />
                         <span className="text-xs font-semibold text-foreground">
-                          {mode.label}
+                          {t(`planDrawer.modes.${mode.id}.label`, {
+                            defaultValue: mode.label,
+                          })}
                         </span>
                         {mode.badge && (
                           <span className="px-1.5 py-0.5 rounded bg-muted font-mono text-[10px] text-muted-foreground">
@@ -784,7 +786,9 @@ export default function CaptainPlanDrawer({
                         )}
                       </div>
                       <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">
-                        {mode.description}
+                        {t(`planDrawer.modes.${mode.id}.description`, {
+                          defaultValue: mode.description,
+                        })}
                       </p>
                     </button>
                   );
@@ -798,7 +802,7 @@ export default function CaptainPlanDrawer({
                 htmlFor="captain-plan-topic-input"
                 className="text-xs font-medium text-foreground block"
               >
-                What do you want to plan?
+                {t("planDrawer.topicLabel")}
               </label>
               <textarea
                 ref={topicInputRef}
@@ -813,14 +817,16 @@ export default function CaptainPlanDrawer({
                     void handleStartPlanning();
                   }
                 }}
-                placeholder={selectedModeMeta.placeholder}
+                placeholder={t(`planDrawer.modes.${selectedModeMeta.id}.placeholder`, {
+                  defaultValue: selectedModeMeta.placeholder,
+                })}
                 className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring resize-y min-h-[96px]"
               />
               <div className="flex items-center justify-between gap-2 pt-1">
                 <span className="text-[11px] text-muted-foreground">
                   {loading
-                    ? "Loading drafts…"
-                    : "Press Ctrl+Enter to start planning"}
+                    ? t("planDrawer.loadingDrafts")
+                    : t("planDrawer.ctrlEnterHint")}
                 </span>
                 <button
                   type="button"
@@ -834,7 +840,11 @@ export default function CaptainPlanDrawer({
                   ) : (
                     <Sparkles className="h-3.5 w-3.5" />
                   )}
-                  <span>{creating ? "Starting…" : "Start Planning"}</span>
+                  <span>
+                    {creating
+                      ? t("planDrawer.starting")
+                      : t("planDrawer.startPlanning")}
+                  </span>
                 </button>
               </div>
             </div>
@@ -859,7 +869,7 @@ export default function CaptainPlanDrawer({
                 )}
               </div>
               <span className="shrink-0 text-[10px] text-muted-foreground/80 hidden sm:inline">
-                Read-only · Isolated
+                {t("planDrawer.readOnlyIsolated")}
               </span>
             </div>
 
@@ -885,7 +895,7 @@ export default function CaptainPlanDrawer({
                 })
               ) : (
                 <div className="flex-1 flex items-center justify-center p-6 text-xs text-muted-foreground">
-                  Planning session ready.
+                  {t("planDrawer.planningSessionReady")}
                 </div>
               )}
             </div>
@@ -898,13 +908,14 @@ export default function CaptainPlanDrawer({
               >
                 <div className="hidden sm:block min-w-0 flex-1">
                   <p className="text-xs font-medium text-foreground truncate">
-                    Ready to hand off to Captain
+                    {t("planDrawer.readyToHandoff")}
                   </p>
                   <p className="text-[11px] text-muted-foreground truncate">
-                    Distills the latest plan response
                     {activePlanProjectName
-                      ? ` for ${activePlanProjectName}`
-                      : ""}
+                      ? t("planDrawer.distillsLatestForProject", {
+                          project: activePlanProjectName,
+                        })
+                      : t("planDrawer.distillsLatest")}
                   </p>
                 </div>
                 <div className="flex items-center justify-end gap-2 w-full sm:w-auto shrink-0">
@@ -915,7 +926,7 @@ export default function CaptainPlanDrawer({
                     className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-md border border-border bg-background hover:bg-accent text-foreground text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <FileEdit className="h-3.5 w-3.5 shrink-0" />
-                    <span>Insert into Composer</span>
+                    <span>{t("planDrawer.insertIntoComposer")}</span>
                   </button>
                   <button
                     type="button"
@@ -923,7 +934,7 @@ export default function CaptainPlanDrawer({
                     onClick={() => handleHandoff("send")}
                     className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-md bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    <span>Send to Captain</span>
+                    <span>{t("planDrawer.sendToCaptain")}</span>
                     <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
                   </button>
                 </div>

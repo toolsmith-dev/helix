@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -206,6 +207,7 @@ export default function CaptainMessageCard({
   isCaptainRunning = false,
   hasSubsequentUserReply = false,
 }: CaptainMessageCardProps) {
+  const { t } = useTranslation("captain");
   const metadata = useMemo(
     () => parseCaptainMessageMetadata(message.metadata_json),
     [message.metadata_json],
@@ -324,7 +326,7 @@ export default function CaptainMessageCard({
               )}
             >
               <KindIcon className="h-3 w-3 shrink-0" />
-              {style.label}
+              {t(`messageCard.kinds.${kind}`, { defaultValue: style.label })}
             </span>
             {metadata?.title && (
               <h4 className="text-sm font-semibold text-foreground leading-snug">
@@ -340,7 +342,7 @@ export default function CaptainMessageCard({
                   data-testid="captain-message-acknowledge-btn"
                   disabled={isAcknowledging || !onAcknowledgeNotification}
                   onClick={handleAcknowledge}
-                  title="Acknowledge and clear linked Inbox notification"
+                  title={t("messageCard.acknowledgeTooltip")}
                   className={cn(
                     "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium border shadow-sm transition-all cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 disabled:opacity-60 disabled:cursor-wait",
                     kind === "alert"
@@ -351,7 +353,11 @@ export default function CaptainMessageCard({
                   {isAcknowledging && (
                     <Loader2 className="h-3 w-3 animate-spin shrink-0" />
                   )}
-                  <span>{isAcknowledging ? "Acknowledging…" : "Acknowledge"}</span>
+                  <span>
+                    {isAcknowledging
+                      ? t("messageCard.acknowledging")
+                      : t("messageCard.acknowledge")}
+                  </span>
                 </button>
               ) : (
                 <span
@@ -359,7 +365,7 @@ export default function CaptainMessageCard({
                   className="inline-flex items-center gap-1 px-1.5 py-0.5 text-xs font-medium text-muted-foreground/85 select-none"
                 >
                   <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                  <span>Acknowledged</span>
+                  <span>{t("messageCard.acknowledged")}</span>
                 </span>
               )}
             </div>
@@ -384,11 +390,13 @@ export default function CaptainMessageCard({
           className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/50"
         >
           <span className="text-[11px] text-muted-foreground mr-0.5">
-            Workstreams:
+            {t("messageCard.workstreamsLabel")}
           </span>
           {relatedIds.map((wsId) => {
             const ws = workstreamById.get(wsId);
-            const label = ws?.title || `Session ${wsId.slice(0, 8)}`;
+            const label =
+              ws?.title ||
+              t("messageCard.sessionFallback", { id: wsId.slice(0, 8) });
             return (
               <button
                 key={wsId}
@@ -422,7 +430,7 @@ export default function CaptainMessageCard({
         <div
           data-testid="captain-suggested-actions"
           role="group"
-          aria-label="Suggested quick replies"
+          aria-label={t("messageCard.suggestedQuickReplies")}
           className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-border/50"
         >
           {suggestedActions.map((action, idx) => {

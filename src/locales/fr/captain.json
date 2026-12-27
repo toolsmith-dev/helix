@@ -113,5 +113,119 @@
       "openProjectCaptainTitle": "Ouvrir la session Captain du projet",
       "openWorkstreamTitle": "Ouvrir la session du flux de travail"
     }
+  },
+  "messageCard": {
+    "kinds": {
+      "update": "Mise à jour",
+      "milestone": "Jalon",
+      "summary": "Résumé",
+      "alert": "Alerte",
+      "loop_guard": "Mises à jour autonomes en pause",
+      "fallback": "Captain",
+      "question": "Question"
+    },
+    "acknowledge": "Acquitter",
+    "acknowledging": "Acquittement…",
+    "acknowledged": "Acquitté",
+    "acknowledgeTooltip": "Acquitter et effacer la notification associée dans la boîte de réception",
+    "workstreamsLabel": "Flux de travail :",
+    "sessionFallback": "Session {{id}}",
+    "suggestedQuickReplies": "Réponses rapides suggérées"
+  },
+  "scopePicker": {
+    "newCaptain": "Nouveau Captain",
+    "workspace": "Espace de travail",
+    "allProjects": "Tous les projets"
+  },
+  "internalLog": {
+    "title": "Journal interne de Captain",
+    "refreshAria": "Actualiser le journal interne",
+    "filters": {
+      "all": "Tous",
+      "tools": "Outils",
+      "thoughts": "Réflexions",
+      "wakeups": "Réveils",
+      "raw": "Texte brut"
+    },
+    "emptyTitle": "Aucune entrée de trace interne pour le moment",
+    "emptyDescription": "Les réflexions cachées, appels d'outils et réveils autonomes de Captain apparaissent ici lors de l'inspection de la boucle interne."
+  },
+  "memorySaved": {
+    "removedFromMemory": "Supprimé de la mémoire",
+    "savedToMemoryLabel": "Enregistré en mémoire :",
+    "removing": "Suppression…",
+    "undo": "Annuler",
+    "removedItemsCount": "{{count}} éléments supprimés de la mémoire",
+    "savedItemsCount": "{{count}} éléments enregistrés en mémoire",
+    "savedRemainingOfTotal": "{{remaining}} sur {{total}} éléments enregistrés en mémoire",
+    "hide": "Masquer",
+    "view": "Afficher",
+    "removed": "Supprimé"
+  },
+  "planDrawer": {
+    "ariaLabel": "Panneau de planification Captain",
+    "title": "Planifier et réfléchir",
+    "newPlan": "Nouveau plan",
+    "closeAria": "Fermer le panneau de planification",
+    "closeTitle": "Fermer le panneau de planification (Échap)",
+    "planningDraftsAria": "Brouillons de planification",
+    "deletePlanAria": "Supprimer le plan {{title}}",
+    "deletePlanTitle": "Supprimer le brouillon de planification",
+    "isolatedBadge": "Planification isolée en lecture seule",
+    "startDraftTitle": "Démarrer un brouillon de planification",
+    "startDraftDescription": "Explorez le code et affinez votre plan ici sans réveiller Captain ni utiliser d'emplacement de flux de travail.",
+    "targetProject": "Projet cible",
+    "targetProjectAria": "Projet cible",
+    "projectOptionName": "Projet",
+    "workspaceNoProject": "Espace de travail (aucun projet spécifique)",
+    "selectProjectPlaceholder": "Sélectionnez un projet à explorer...",
+    "targetProjectHint": "Choisissez la base de code du projet que le planificateur doit inspecter (lecture seule).",
+    "projectContext": "Contexte du projet :",
+    "currentProject": "Projet actuel",
+    "starterMode": "Mode de démarrage",
+    "starterModeAria": "Mode de démarrage de planification",
+    "modes": {
+      "grill_me": {
+        "label": "Questionnez-moi",
+        "description": "Entretien Q&R approfondi pour éprouver votre idée et verrouiller chaque décision avant de coder.",
+        "placeholder": "Décrivez la fonctionnalité, la refactorisation ou le problème à évaluer..."
+      },
+      "draft_spec": {
+        "label": "Rédiger une spécification / un plan",
+        "description": "Explorez le code (lecture seule) et élaborez un plan d'implémentation concret.",
+        "placeholder": "Décrivez ce que vous souhaitez planifier ou spécifier (ex. architecture, API, parcours UI)..."
+      },
+      "freeform": {
+        "label": "Brainstorming libre",
+        "description": "Espace de réflexion libre pour les idées, l'architecture ou l'exploration.",
+        "placeholder": "Notez une idée, une question ou une zone du code à explorer..."
+      }
+    },
+    "topicLabel": "Que souhaitez-vous planifier ?",
+    "loadingDrafts": "Chargement des brouillons…",
+    "ctrlEnterHint": "Appuyez sur Ctrl+Entrée pour démarrer la planification",
+    "starting": "Démarrage…",
+    "startPlanning": "Démarrer la planification",
+    "readOnlyIsolated": "Lecture seule · Isolé",
+    "planningSessionReady": "Session de planification prête.",
+    "readyToHandoff": "Prêt à transmettre à Captain",
+    "distillsLatest": "Synthétise la dernière réponse du plan",
+    "distillsLatestForProject": "Synthétise la dernière réponse du plan pour {{project}}",
+    "insertIntoComposer": "Insérer dans la zone de saisie",
+    "sendToCaptain": "Envoyer à Captain"
+  },
+  "wakeups": {
+    "wakeup": "Réveil",
+    "wakeups": "Réveils",
+    "popoverAria": "Réveils Captain planifiés",
+    "title": "Réveils planifiés",
+    "subtitleConditional": "Minuteurs non bloquants · Pré-vérifications locales à 0 jeton",
+    "subtitleDefault": "Minuteurs non bloquants · Captain reste inactif jusqu'à l'échéance",
+    "closeAria": "Fermer les réveils planifiés",
+    "everyInterval": "Toutes les {{interval}}",
+    "firedCount": "{{count}} déclenchés",
+    "preCheck": "Pré-vérification {{progress}}",
+    "wakeOn": "Réveil sur {{label}}",
+    "cancelling": "Annulation…"
   }
 }

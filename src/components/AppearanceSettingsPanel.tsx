@@ -199,6 +199,7 @@ function ThemePresetRadiogroup({
   selectedId,
   onSelect,
 }: ThemePresetRadiogroupProps) {
+  const { t } = useTranslation("settings");
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const selectedIndex = Math.max(
     0,
@@ -208,7 +209,7 @@ function ThemePresetRadiogroup({
   return (
     <div
       role="radiogroup"
-      aria-label="Theme preset"
+      aria-label={t("appearance.theme.presetAria")}
       onKeyDown={(event) =>
         navigateRadioGroup(event, presets.length, selectedIndex, (index) => {
           onSelect(presets[index]);
@@ -290,6 +291,7 @@ function AccentSwatchRadiogroup({
   systemPrefersDark,
   onSelect,
 }: AccentSwatchRadiogroupProps) {
+  const { t } = useTranslation("settings");
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const selectedIndex = Math.max(
     0,
@@ -302,7 +304,7 @@ function AccentSwatchRadiogroup({
   return (
     <div
       role="radiogroup"
-      aria-label="Accent color"
+      aria-label={t("appearance.accentColor.title")}
       onKeyDown={(event) =>
         navigateRadioGroup(
           event,
@@ -536,7 +538,10 @@ export default function AppearanceSettingsPanel({
       if ("savedPath" in result) {
         // Local/Tauri backend: file was saved to disk.
         setExportMessage(
-          `Exported ${customThemes.length} custom theme(s) to ${result.savedPath}`,
+          t("appearance.customThemes.exportedCountToPath", {
+            count: customThemes.length,
+            path: result.savedPath,
+          }),
         );
       } else {
         // Remote/web backend: themes returned as array, trigger client-side Blob download.
@@ -562,7 +567,10 @@ export default function AppearanceSettingsPanel({
         link.remove();
         setTimeout(() => URL.revokeObjectURL(url), 60_000);
         setExportMessage(
-          `Exported ${themes.length} custom theme(s) to helix-custom-themes.json`,
+          t("appearance.customThemes.exportedCountToPath", {
+            count: themes.length,
+            path: "helix-custom-themes.json",
+          }),
         );
       }
     } catch (err) {
@@ -592,7 +600,10 @@ export default function AppearanceSettingsPanel({
         );
         const result = await exportSingleCustomTheme(theme.name, payload);
         setExportMessage(
-          `Exported "${theme.name}" to ${result.savedPath}`,
+          t("appearance.customThemes.exportedSingleToPath", {
+            name: theme.name,
+            path: result.savedPath,
+          }),
         );
       } else {
         // Remote/web backend: client-side Blob download.
@@ -614,7 +625,9 @@ export default function AppearanceSettingsPanel({
         link.click();
         link.remove();
         setTimeout(() => URL.revokeObjectURL(url), 60_000);
-        setExportMessage(`Exported "${theme.name}".`);
+        setExportMessage(
+          t("appearance.customThemes.exportedSingle", { name: theme.name }),
+        );
       }
     } catch (err) {
       setExportError(
@@ -652,7 +665,7 @@ export default function AppearanceSettingsPanel({
       });
       const themes = preview.themes;
       if (themes.length === 0) {
-        setImportError("No importable themes found in the selected file.");
+        setImportError(t("appearance.customThemes.noImportableThemes"));
         return;
       }
       // Pre-select all themes by default
@@ -695,7 +708,9 @@ export default function AppearanceSettingsPanel({
     try {
       const toImport = importPreview.filter((t) => selectedImportIds.has(t.id));
       await importCustomThemes(toImport);
-      setImportMessage(`Imported ${toImport.length} custom theme(s).`);
+      setImportMessage(
+        t("appearance.customThemes.importedCount", { count: toImport.length }),
+      );
     } catch (err) {
       setImportError(
         err instanceof Error ? err.message : String(err),
@@ -953,7 +968,9 @@ export default function AppearanceSettingsPanel({
                     <button
                       type="button"
                       aria-pressed={selected}
-                      aria-label={`Select custom theme ${theme.name}`}
+                      aria-label={t("appearance.customThemes.selectAria", {
+                        name: theme.name,
+                      })}
                       onClick={() => handleSelectCustomTheme(theme)}
                       className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
                     >
@@ -983,7 +1000,7 @@ export default function AppearanceSettingsPanel({
                           </span>
                           {selected && (
                             <span
-                              aria-label="Active custom theme"
+                              aria-label={t("appearance.customThemes.activeAria")}
                               className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground"
                             >
                               <Check className="h-2.5 w-2.5" aria-hidden="true" />
@@ -1001,8 +1018,12 @@ export default function AppearanceSettingsPanel({
                         type="button"
                         variant="ghost"
                         size="icon"
-                        aria-label={`Edit ${theme.name}`}
-                        title={`Edit ${theme.name}`}
+                        aria-label={t("appearance.customThemes.editAria", {
+                          name: theme.name,
+                        })}
+                        title={t("appearance.customThemes.editAria", {
+                          name: theme.name,
+                        })}
                         onClick={(e) => {
                           e.stopPropagation();
                           openEditCustomTheme(theme);
@@ -1015,8 +1036,12 @@ export default function AppearanceSettingsPanel({
                         type="button"
                         variant="ghost"
                         size="icon"
-                        aria-label={`Duplicate ${theme.name}`}
-                        title={`Duplicate ${theme.name}`}
+                        aria-label={t("appearance.customThemes.duplicateAria", {
+                          name: theme.name,
+                        })}
+                        title={t("appearance.customThemes.duplicateAria", {
+                          name: theme.name,
+                        })}
                         disabled={atCustomThemeLimit}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1030,8 +1055,12 @@ export default function AppearanceSettingsPanel({
                         type="button"
                         variant="ghost"
                         size="icon"
-                        aria-label={`Export ${theme.name}`}
-                        title={`Export ${theme.name}`}
+                        aria-label={t("appearance.customThemes.exportAria", {
+                          name: theme.name,
+                        })}
+                        title={t("appearance.customThemes.exportAria", {
+                          name: theme.name,
+                        })}
                         disabled={exporting}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1045,8 +1074,12 @@ export default function AppearanceSettingsPanel({
                         type="button"
                         variant="ghost"
                         size="icon"
-                        aria-label={`Delete ${theme.name}`}
-                        title={`Delete ${theme.name}`}
+                        aria-label={t("appearance.customThemes.deleteAria", {
+                          name: theme.name,
+                        })}
+                        title={t("appearance.customThemes.deleteAria", {
+                          name: theme.name,
+                        })}
                         onClick={(e) => {
                           e.stopPropagation();
                           handleDeleteClick(theme);
@@ -1208,7 +1241,7 @@ export default function AppearanceSettingsPanel({
             className="fixed inset-0 z-[60] flex items-center justify-center"
             role="dialog"
             aria-modal="true"
-            aria-label="Import custom themes"
+            aria-label={t("appearance.customThemes.importModalTitle")}
             onKeyDown={(e) => {
               if (e.key === "Escape") setImportDialogOpen(false);
             }}
@@ -1219,19 +1252,23 @@ export default function AppearanceSettingsPanel({
             />
             <div className="relative mx-4 w-full max-w-md rounded-lg border border-border bg-background p-6 shadow-xl">
               <div className="mb-4 flex items-center justify-between">
-                <h3 className="text-sm font-semibold">Import custom themes</h3>
+                <h3 className="text-sm font-semibold">
+                  {t("appearance.customThemes.importModalTitle")}
+                </h3>
                 <button
                   type="button"
                   onClick={() => setImportDialogOpen(false)}
                   className="rounded-sm p-1.5 text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <span className="sr-only">Close</span>
+                  <span className="sr-only">{t("footer.close")}</span>
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
               <p className="mb-4 text-xs text-muted-foreground">
-                Select which themes to import ({selectedImportIds.size} of{" "}
-                {importPreview.length} selected):
+                {t("appearance.customThemes.importModalCount", {
+                  selected: selectedImportIds.size,
+                  total: importPreview.length,
+                })}
               </p>
               <div className="mb-4">
                 <button
@@ -1240,8 +1277,8 @@ export default function AppearanceSettingsPanel({
                   className="flex items-center gap-1.5 text-xs text-primary hover:underline"
                 >
                   {selectedImportIds.size >= importPreview.length
-                    ? "Deselect all"
-                    : "Select all"}
+                    ? t("appearance.customThemes.deselectAll")
+                    : t("appearance.customThemes.selectAll")}
                 </button>
               </div>
               <div className="mb-4 max-h-60 space-y-1.5 overflow-y-auto">
@@ -1298,7 +1335,7 @@ export default function AppearanceSettingsPanel({
                   onClick={() => setImportDialogOpen(false)}
                   className="rounded-md px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent"
                 >
-                  Cancel
+                  {t("appearance.customThemes.cancel")}
                 </button>
                 <button
                   type="button"
@@ -1306,7 +1343,9 @@ export default function AppearanceSettingsPanel({
                   disabled={selectedImportIds.size === 0 || importing}
                   className="rounded-md bg-primary/10 px-3 py-1.5 text-xs text-primary hover:bg-primary/20 disabled:opacity-50"
                 >
-                  {importing ? "Importing…" : "Import selected"}
+                  {importing
+                    ? t("appearance.customThemes.importing")
+                    : t("appearance.customThemes.importSelected")}
                 </button>
               </div>
             </div>
@@ -1324,6 +1363,7 @@ interface PolarityPillSwitchProps {
 
 /** Dark/Light preset filter shown in System mode (keeps cards to 5–6). */
 function PolarityPillSwitch({ value, onChange }: PolarityPillSwitchProps) {
+  const { t } = useTranslation("settings");
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const options: ThemePolarity[] = ["dark", "light"];
   const selectedIndex = options.indexOf(value);
@@ -1331,7 +1371,7 @@ function PolarityPillSwitch({ value, onChange }: PolarityPillSwitchProps) {
   return (
     <div
       role="radiogroup"
-      aria-label="Theme polarity"
+      aria-label={t("appearance.theme.polarityAria")}
       onKeyDown={(event) =>
         navigateRadioGroup(event, options.length, selectedIndex, (index) => {
           onChange(options[index]);
@@ -1361,7 +1401,9 @@ function PolarityPillSwitch({ value, onChange }: PolarityPillSwitchProps) {
                 : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground",
             )}
           >
-            {polarity === "dark" ? "Dark theme" : "Light theme"}
+            {polarity === "dark"
+              ? t("appearance.theme.darkTheme")
+              : t("appearance.theme.lightTheme")}
           </button>
         );
       })}
