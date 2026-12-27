@@ -980,6 +980,51 @@ describe("CaptainWorkstreamsDrawer", () => {
     );
     expect(onOpenSession).toHaveBeenCalledWith("pc-web");
   });
+
+  it("renders as a docked right-side panel on desktop and a mobile slide-over drawer with backdrop and Escape close", () => {
+    const onClose = vi.fn();
+
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={sampleWorkstreams}
+        onOpenSession={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    const drawer = screen.getByTestId("captain-workstreams-drawer");
+    expect(drawer.tagName).toBe("ASIDE");
+    // Desktop docked right-panel layout
+    expect(drawer.className).toContain("md:static");
+    expect(drawer.className).toContain("md:shrink-0");
+    expect(drawer.className).toContain("border-l");
+    // Mobile overlay drawer + bottom safe-area inset
+    expect(drawer.className).toContain("fixed");
+    expect(drawer.className).toContain("inset-y-0");
+    expect(drawer.className).toContain("right-0");
+    expect(drawer.className).toContain("pb-[env(safe-area-inset-bottom)]");
+
+    // Vertical stack list inside the right panel
+    const activeList = screen.getByTestId("captain-workstreams-active-list");
+    expect(activeList.className).toContain("flex-col");
+
+    // Mobile backdrop scrim closes drawer on tap
+    const backdrop = screen.getByTestId("captain-workstreams-backdrop");
+    expect(backdrop.className).toContain("fixed");
+    expect(backdrop.className).toContain("md:hidden");
+    fireEvent.click(backdrop);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Escape key closes drawer
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(2);
+
+    // Close X button closes drawer
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close workstreams drawer" }),
+    );
+    expect(onClose).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe("CaptainStatusBar queued workstreams chip", () => {
