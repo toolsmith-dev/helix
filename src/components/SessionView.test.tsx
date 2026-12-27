@@ -10993,7 +10993,7 @@ describe("SessionView", () => {
         "Captain Strike Team",
       );
       await user.click(
-        within(dialog).getByRole("button", { name: /create team/i }),
+        within(dialog).getByRole("button", { name: /save & select/i }),
       );
 
       await waitFor(() => {
@@ -11092,7 +11092,7 @@ describe("SessionView", () => {
         "Normal Chat Squad",
       );
       await user.click(
-        within(dialog).getByRole("button", { name: /create team/i }),
+        within(dialog).getByRole("button", { name: /save & select/i }),
       );
 
       await waitFor(() => {

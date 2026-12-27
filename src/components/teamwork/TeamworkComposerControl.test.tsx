@@ -296,4 +296,51 @@ describe("TeamworkComposerControl", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /create new team/i }));
     expect(onCreateNewTeam).toHaveBeenCalledTimes(1);
   });
+
+  it("shows Duplicate button for built-in presets and Edit button for custom presets", () => {
+    const onEditPreset = vi.fn();
+    const onDuplicatePreset = vi.fn();
+    const builtInPreset = {
+      id: "builtin:standard",
+      name: "Standard Squad",
+      description: "Default built-in",
+      roles_json: JSON.stringify(buildDefaultTeamRoles("a1")),
+      max_parallel_workers: 3,
+      max_retries: 10,
+      auto_run_plan: false,
+      auto_approve_workers: true,
+      is_default: true,
+      created_at: "",
+      updated_at: "",
+    };
+
+    render(
+      <TeamworkComposerControl
+        enabled={true}
+        onToggleEnabled={vi.fn()}
+        config={{
+          presetId: null,
+          roles: buildDefaultTeamRoles("a1"),
+          maxParallelWorkers: 3,
+          maxRetries: 10,
+          autoRunPlan: false,
+          autoApproveWorkers: true,
+          autoRoles: true,
+        }}
+        presets={[builtInPreset]}
+        onSelectAuto={vi.fn()}
+        onSelectPreset={vi.fn()}
+        onEditPreset={onEditPreset}
+        onDuplicatePreset={onDuplicatePreset}
+        onCreateNewTeam={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /configure team setup/i }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /duplicate standard squad/i }),
+    );
+    expect(onDuplicatePreset).toHaveBeenCalledWith(builtInPreset);
+    expect(onEditPreset).not.toHaveBeenCalled();
+  });
 });

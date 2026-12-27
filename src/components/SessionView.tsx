@@ -12567,9 +12567,14 @@ export default function SessionView({
               onEditPreset={(preset) => {
                 openEditTeamPresetModal(preset);
               }}
-              onEditTeam={
-                isCaptainSession ? undefined : () => openCurrentTeamModal()
-              }
+              onDuplicatePreset={(preset) => {
+                setTeamPresetModalState({
+                  mode: "create",
+                  preset,
+                  seedConfig: null,
+                  initialExpandedRoleIdx: null,
+                });
+              }}
               onCreateNewTeam={() => {
                 openCreateTeamPresetModal();
               }}
@@ -14481,6 +14486,7 @@ export default function SessionView({
         initialExpandedRoleIdx={
           teamPresetModalState?.initialExpandedRoleIdx ?? null
         }
+        createSubmitLabel="Save & Select"
         agents={agentConnections}
         workerNodes={workerNodes}
         projectId={session.project_id ?? null}

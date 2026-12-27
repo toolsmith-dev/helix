@@ -4,13 +4,17 @@ import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   Loader2,
   Minus,
   Plus,
+  RotateCcw,
   Save,
   Server,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Users,
@@ -52,6 +56,13 @@ const FALLBACK_THINKING_LEVELS: ConfigOptionChoice[] = [
   { value: "medium", name: "Medium" },
   { value: "high", name: "High" },
 ];
+
+export function isBuiltInTeamPreset(preset?: TeamPreset | null): boolean {
+  if (!preset) return false;
+  return Boolean(
+    preset.is_default || preset.id.toLowerCase().startsWith("builtin:"),
+  );
+}
 
 function isLiveProbeableWorkerNode(
   node?: WorkerNode | null,
@@ -126,12 +137,25 @@ function parsePresetRoles(
   return fallbackRoles;
 }
 
+interface DraftSnapshot {
+  name: string;
+  description: string;
+  roles: TeamRoleConfig[];
+  maxParallelWorkers: number;
+  maxRetries: number;
+  autoRunPlan: boolean;
+  autoApproveWorkers: boolean;
+  autoMergeWorktrees: boolean;
+}
+
 export interface TeamPresetModalProps {
   open: boolean;
   mode: "create" | "edit";
   initialPreset?: TeamPreset | null;
   initialConfig?: TeamworkDraftConfig | null;
   initialExpandedRoleIdx?: number | null;
+  /** Optional custom label for the primary save button in create mode (e.g. "Save & Select"). */
+  createSubmitLabel?: string;
   agents: AgentConnection[];
   workerNodes?: WorkerNode[];
   projectId?: string | null;
@@ -151,6 +175,7 @@ export default function TeamPresetModal({
   initialPreset = null,
   initialConfig = null,
   initialExpandedRoleIdx = null,
+  createSubmitLabel = "Save Team",
   agents,
   workerNodes = EMPTY_WORKER_NODES,
   projectId = null,
@@ -164,6 +189,8 @@ export default function TeamPresetModal({
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const isMountedRef = useRef(true);
 
+  const isBuiltIn = mode === "edit" && isBuiltInTeamPreset(initialPreset);
+
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [roles, setRoles] = useState<TeamRoleConfig[]>([]);
@@ -173,6 +200,7 @@ export default function TeamPresetModal({
   const [autoApproveWorkers, setAutoApproveWorkers] = useState(true);
   const [autoMergeWorktrees, setAutoMergeWorktrees] = useState(true);
   const [expandedRoleIdx, setExpandedRoleIdx] = useState<number | null>(null);
+  const [showGuardrails, setShowGuardrails] = useState(false);
 
   const [nameError, setNameError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -180,13 +208,17 @@ export default function TeamPresetModal({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  const [showAiBuilder, setShowAiBuilder] = useState(false);
+  // Build with AI state
   const [aiGoalPrompt, setAiGoalPrompt] = useState("");
   const [aiAgentId, setAiAgentId] = useState(
     () => defaultAgentId ?? agents[0]?.id ?? "",
   );
   const [generatingTeam, setGeneratingTeam] = useState(false);
   const [aiGenerateError, setAiGenerateError] = useState<string | null>(null);
+  const [aiDraftApplied, setAiDraftApplied] = useState(false);
+  const [preAiSnapshot, setPreAiSnapshot] = useState<DraftSnapshot | null>(
+    null,
+  );
 
   const [probedByAgent, setProbedByAgent] = useState<
     Record<string, SessionConfigOption[]>
@@ -244,8 +276,12 @@ export default function TeamPresetModal({
           }))
         : buildDefaultTeamRoles(defaultAgentId ?? agents[0]?.id ?? null);
 
-    if (mode === "edit" && initialPreset) {
-      setName(initialPreset.name);
+    if (initialPreset) {
+      const copySuffix =
+        mode === "create" && !initialPreset.name.endsWith("(Copy)")
+          ? " (Copy)"
+          : "";
+      setName(`${initialPreset.name}${copySuffix}`);
       setDescription(initialPreset.description ?? "");
       setRoles(parsePresetRoles(initialPreset, fallbackRoles));
       setMaxParallelWorkers(initialPreset.max_parallel_workers ?? 3);
@@ -269,20 +305,17 @@ export default function TeamPresetModal({
     }
 
     setExpandedRoleIdx(initialExpandedRoleIdx ?? null);
+    setShowGuardrails(false);
     setNameError(null);
     setFormError(null);
     setSaving(false);
     setConfirmingDelete(false);
     setDeleting(false);
-    setShowAiBuilder(false);
     setAiGoalPrompt("");
     setAiGenerateError(null);
+    setAiDraftApplied(false);
+    setPreAiSnapshot(null);
     setAiAgentId(defaultAgentId ?? agents[0]?.id ?? "");
-
-    const raf = requestAnimationFrame(() => {
-      nameInputRef.current?.focus();
-    });
-    return () => cancelAnimationFrame(raf);
   }, [open, mode, initialPreset?.id]);
 
   // Escape key handler
@@ -737,12 +770,26 @@ export default function TeamPresetModal({
     }
   };
 
-  const handleGenerateTeam = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
+  const handleGenerateTeam = async () => {
     const desc = aiGoalPrompt.trim();
     if (!desc || generatingTeam) return;
     setGeneratingTeam(true);
     setAiGenerateError(null);
+
+    const snapshot: DraftSnapshot = {
+      name,
+      description,
+      roles: roles.map((r) => ({
+        ...r,
+        configOptions: { ...(r.configOptions ?? {}) },
+      })),
+      maxParallelWorkers,
+      maxRetries,
+      autoRunPlan,
+      autoApproveWorkers,
+      autoMergeWorktrees,
+    };
+
     try {
       const generated = await generateTeamPreset({
         description: desc,
@@ -758,6 +805,7 @@ export default function TeamPresetModal({
         },
         currentPresetName: name.trim() || initialPreset?.name || null,
       });
+      setPreAiSnapshot(snapshot);
       if (generated.name?.trim()) {
         setName(generated.name.trim());
         setNameError(null);
@@ -774,7 +822,7 @@ export default function TeamPresetModal({
       setAutoApproveWorkers(generated.autoApproveWorkers);
       setAutoMergeWorktrees(generated.autoMergeWorktrees ?? true);
       setExpandedRoleIdx(null);
-      setShowAiBuilder(false);
+      setAiDraftApplied(true);
     } catch (err) {
       setAiGenerateError(
         err instanceof Error
@@ -786,8 +834,21 @@ export default function TeamPresetModal({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleUndoAiDraft = () => {
+    if (!preAiSnapshot) return;
+    setName(preAiSnapshot.name);
+    setDescription(preAiSnapshot.description);
+    setRoles(preAiSnapshot.roles);
+    setMaxParallelWorkers(preAiSnapshot.maxParallelWorkers);
+    setMaxRetries(preAiSnapshot.maxRetries);
+    setAutoRunPlan(preAiSnapshot.autoRunPlan);
+    setAutoApproveWorkers(preAiSnapshot.autoApproveWorkers);
+    setAutoMergeWorktrees(preAiSnapshot.autoMergeWorktrees);
+    setAiDraftApplied(false);
+    setPreAiSnapshot(null);
+  };
+
+  const savePreset = async (saveAsCopy: boolean) => {
     if (saving || deleting) return;
 
     const trimmedName = name.trim();
@@ -827,6 +888,11 @@ export default function TeamPresetModal({
         };
       });
 
+      const targetExistingId =
+        mode === "edit" && !saveAsCopy && !isBuiltIn
+          ? (initialPreset?.id ?? null)
+          : null;
+
       await onSave(
         {
           name: trimmedName,
@@ -838,9 +904,9 @@ export default function TeamPresetModal({
           autoRunPlan,
           autoApproveWorkers,
           autoMergeWorktrees,
-          isDefault: initialPreset?.is_default ?? false,
+          isDefault: false,
         },
-        mode === "edit" ? (initialPreset?.id ?? null) : null,
+        targetExistingId,
       );
       onClose();
     } catch (err) {
@@ -856,8 +922,13 @@ export default function TeamPresetModal({
     }
   };
 
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await savePreset(isBuiltIn);
+  };
+
   const handleDelete = async () => {
-    if (!onDelete || !initialPreset || deleting || saving) return;
+    if (!onDelete || !initialPreset || isBuiltIn || deleting || saving) return;
     setDeleting(true);
     setFormError(null);
     try {
@@ -884,6 +955,12 @@ export default function TeamPresetModal({
       ? activeRolesCount
       : activeRolesCount * (1 + Math.max(0, maxRetries));
 
+  const primarySaveLabel = isBuiltIn
+    ? "Save as Custom Copy"
+    : mode === "edit"
+      ? "Save Changes"
+      : createSubmitLabel;
+
   const modalContent = (
     <div
       data-testid="team-preset-modal-backdrop"
@@ -906,16 +983,36 @@ export default function TeamPresetModal({
               <Users className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <h2
-                id={titleId}
-                className="text-sm font-semibold text-foreground truncate"
-              >
-                {mode === "edit" ? "Edit Team Preset" : "Create Team Preset"}
-              </h2>
+              <div className="flex items-center gap-2">
+                <h2
+                  id={titleId}
+                  className="text-sm font-semibold text-foreground truncate"
+                >
+                  {isBuiltIn
+                    ? "Customize Built-in Team"
+                    : mode === "edit"
+                      ? "Edit Team Preset"
+                      : "Create Team Preset"}
+                </h2>
+                {mode === "edit" && (
+                  <span
+                    className={cn(
+                      "px-1.5 py-0.5 rounded text-[10px] font-medium border shrink-0",
+                      isBuiltIn
+                        ? "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                        : "border-border bg-muted/60 text-muted-foreground",
+                    )}
+                  >
+                    {isBuiltIn ? "Built-in" : "Custom"}
+                  </span>
+                )}
+              </div>
               <p className="text-[11px] text-muted-foreground truncate">
-                {mode === "edit"
-                  ? "Update roles, models, and guardrails for this team."
-                  : "Define a reusable multi-agent team for Captain and chat runs."}
+                {isBuiltIn
+                  ? "Built-in presets stay intact — saving creates your own custom copy."
+                  : mode === "edit"
+                    ? "Review or refine this custom team. Nothing is saved until you click Save Changes."
+                    : "Draft with AI or configure manually, then save to reuse in Captain and chats."}
               </p>
             </div>
           </div>
@@ -958,193 +1055,210 @@ export default function TeamPresetModal({
               </div>
             )}
 
-            {/* Team Identity */}
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor="team-preset-name"
-                  className="text-xs font-semibold text-foreground"
-                >
-                  Team Name <span className="text-destructive">*</span>
-                </label>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={showAiBuilder ? "secondary" : "outline"}
-                  aria-expanded={showAiBuilder}
-                  onClick={() => {
-                    setShowAiBuilder((v) => !v);
-                    setAiGenerateError(null);
-                  }}
-                  className="h-7 px-2.5 text-[11px]"
-                >
-                  <Sparkles className="h-3 w-3 mr-1 text-violet-500 dark:text-violet-400" />
-                  Build with AI
-                </Button>
-              </div>
-
-              <div className="space-y-1">
-                <input
-                  ref={nameInputRef}
-                  id="team-preset-name"
-                  type="text"
-                  placeholder="e.g., Full-Stack Feature Squad"
-                  value={name}
-                  onChange={(e) => {
-                    setName(e.target.value);
-                    if (nameError) setNameError(null);
-                  }}
-                  aria-invalid={Boolean(nameError)}
-                  className={cn(
-                    "w-full h-9 px-3 rounded-lg border bg-background text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-violet-500/40",
-                    nameError ? "border-destructive" : "border-input",
-                  )}
-                />
-                {nameError && (
-                  <p role="alert" className="text-[11px] text-destructive">
-                    {nameError}
-                  </p>
+            {/* 1. Prominent Build with AI Prompt Bar */}
+            <section
+              aria-label="Build with AI"
+              className="rounded-xl border border-violet-500/30 bg-violet-500/[0.06] dark:bg-violet-500/[0.08] p-3.5 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Sparkles className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400 shrink-0" />
+                  <span className="text-xs font-semibold text-foreground">
+                    Build with AI
+                  </span>
+                  <span className="text-[11px] text-muted-foreground hidden sm:inline">
+                    — drafts the fields below without auto-saving
+                  </span>
+                </div>
+                {agents.length > 1 && (
+                  <SearchableConfigSelect
+                    ariaLabel="Agent for AI team builder"
+                    optionName="AI Drafter"
+                    choices={agents.map((a) => ({
+                      value: a.id,
+                      name: a.name,
+                    }))}
+                    value={aiAgentId}
+                    variant="compact"
+                    triggerClassName="h-7 px-2 text-[11px] max-w-[160px]"
+                    onChange={setAiAgentId}
+                  />
                 )}
               </div>
 
-              <div className="space-y-1">
-                <label
-                  htmlFor="team-preset-description"
-                  className="text-xs font-medium text-muted-foreground"
-                >
-                  Description &amp; Strategy{" "}
-                  <span className="font-normal text-muted-foreground/70">
-                    (optional)
-                  </span>
-                </label>
-                <textarea
-                  id="team-preset-description"
-                  rows={2}
-                  placeholder="When should this team be used, and how should members coordinate?"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-input bg-background text-xs text-foreground placeholder:text-muted-foreground resize-none focus:outline-none focus:ring-2 focus:ring-violet-500/40"
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <input
+                  type="text"
+                  aria-label="Describe the team you want"
+                  placeholder={
+                    mode === "edit"
+                      ? "Describe how to update this team (e.g., 'add a security reviewer')..."
+                      : "Describe the team you want (e.g., 'frontend dev + code reviewer + QA tester')..."
+                  }
+                  value={aiGoalPrompt}
+                  onChange={(e) => {
+                    setAiGoalPrompt(e.target.value);
+                    if (aiGenerateError) setAiGenerateError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleGenerateTeam();
+                    }
+                  }}
+                  className="w-full sm:flex-1 min-w-0 h-9 shrink-0 px-3 rounded-lg border border-border bg-background text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-violet-500/40"
                 />
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={generatingTeam || !aiGoalPrompt.trim()}
+                  onClick={() => void handleGenerateTeam()}
+                  className="h-9 px-3.5 text-xs shrink-0"
+                >
+                  {generatingTeam ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                      Generating…
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-3.5 w-3.5 mr-1.5" />
+                      Generate
+                    </>
+                  )}
+                </Button>
               </div>
 
-              {showAiBuilder && (
-                <div className="rounded-xl border border-violet-500/30 bg-violet-500/5 p-3 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                      <Sparkles className="h-3.5 w-3.5 text-violet-500 dark:text-violet-400" />
-                      Generate team from workflow description
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Close AI team builder"
-                      onClick={() => setShowAiBuilder(false)}
-                      className="text-muted-foreground hover:text-foreground p-1 rounded"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] text-muted-foreground mr-0.5">
+                  Try:
+                </span>
+                {[
+                  {
+                    label: "Full-Stack Feature",
+                    text: "Full-stack web feature team: planner, backend & frontend implementer, automated QA tester, and code reviewer.",
+                  },
+                  {
+                    label: "Refactor & Audit",
+                    text: "Refactor and audit team focused on reliability, performance, test coverage, and security edge cases.",
+                  },
+                  {
+                    label: "UI + Accessibility",
+                    text: "Frontend developer, visual polish reviewer, and accessibility QA tester.",
+                  },
+                ].map((starter) => (
+                  <button
+                    key={starter.label}
+                    type="button"
+                    onClick={() => setAiGoalPrompt(starter.text)}
+                    className="px-2 py-0.5 rounded-full border border-border/80 bg-background/80 hover:bg-accent text-[10px] text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    {starter.label}
+                  </button>
+                ))}
+              </div>
 
-                  <textarea
-                    rows={2}
-                    aria-label="Describe what you are building"
-                    placeholder="Describe your workflow (e.g., backend API + React UI + security reviewer + QA tester)..."
-                    value={aiGoalPrompt}
-                    onChange={(e) => setAiGoalPrompt(e.target.value)}
-                    onKeyDown={(e) => {
-                      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-                        e.preventDefault();
-                        void handleGenerateTeam();
-                      }
-                    }}
-                    className="w-full p-2.5 rounded-lg border border-border bg-background text-xs text-foreground resize-none focus:outline-none focus:ring-2 focus:ring-violet-500/40"
-                  />
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {[
-                      {
-                        label: "Full-Stack Feature",
-                        text: "I am building a full-stack web feature with backend API, frontend UI, automated tests, and code review.",
-                      },
-                      {
-                        label: "Refactor & Audit",
-                        text: "I want to refactor and audit an existing codebase for reliability, performance, test coverage, and edge cases.",
-                      },
-                      {
-                        label: "Game Dev",
-                        text: "I am building a game and want a pipeline covering game architecture, gameplay systems, UI/audio polish, and playtest QA.",
-                      },
-                    ].map((starter) => (
-                      <button
-                        key={starter.label}
-                        type="button"
-                        onClick={() => setAiGoalPrompt(starter.text)}
-                        className="px-2 py-0.5 rounded-full border border-border bg-background hover:bg-accent text-[11px] text-muted-foreground hover:text-foreground transition-colors"
-                      >
-                        {starter.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  {aiGenerateError && (
-                    <div
-                      role="alert"
-                      className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive"
-                    >
-                      {aiGenerateError}
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    {agents.length > 1 ? (
-                      <SearchableConfigSelect
-                        ariaLabel="Agent for AI team builder"
-                        optionName="Agent"
-                        choices={agents.map((a) => ({
-                          value: a.id,
-                          name: a.name,
-                        }))}
-                        value={aiAgentId}
-                        variant="compact"
-                        triggerClassName="min-w-0 flex-1 h-8 px-2 text-xs"
-                        onChange={setAiAgentId}
-                      />
-                    ) : (
-                      <span className="text-[11px] text-muted-foreground">
-                        Ctrl+Enter to generate
-                      </span>
-                    )}
-
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="h-8 px-3 text-xs shrink-0"
-                      disabled={generatingTeam || !aiGoalPrompt.trim()}
-                      onClick={() => void handleGenerateTeam()}
-                    >
-                      {generatingTeam ? (
-                        <>
-                          <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
-                          Designing…
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles className="h-3.5 w-3.5 mr-1.5" />
-                          Generate Team
-                        </>
-                      )}
-                    </Button>
-                  </div>
+              {aiGenerateError && (
+                <div
+                  role="alert"
+                  className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive"
+                >
+                  {aiGenerateError}
                 </div>
               )}
-            </div>
 
-            {/* Team Members / Role Roster */}
-            <div className="space-y-2.5">
+              {aiDraftApplied && (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300"
+                >
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      Draft applied below — review or tweak, then click{" "}
+                      <strong>{primarySaveLabel}</strong>.
+                    </span>
+                  </span>
+                  {preAiSnapshot && (
+                    <button
+                      type="button"
+                      onClick={handleUndoAiDraft}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium underline hover:opacity-80 shrink-0"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      Undo draft
+                    </button>
+                  )}
+                </div>
+              )}
+            </section>
+
+            {/* 2. Team Details */}
+            <section aria-label="Team Details" className="space-y-3">
+              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Team Details
+              </h3>
+
+              <div className="rounded-xl border border-border bg-card/30 p-3.5 space-y-3">
+                <div className="space-y-1">
+                  <label
+                    htmlFor="team-preset-name"
+                    className="text-xs font-medium text-foreground"
+                  >
+                    Team Name <span className="text-destructive">*</span>
+                  </label>
+                  <input
+                    ref={nameInputRef}
+                    id="team-preset-name"
+                    type="text"
+                    placeholder="e.g., Full-Stack Feature Squad"
+                    value={name}
+                    onChange={(e) => {
+                      setName(e.target.value);
+                      if (nameError) setNameError(null);
+                    }}
+                    aria-invalid={Boolean(nameError)}
+                    className={cn(
+                      "w-full h-9 px-3 rounded-lg border bg-background text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-violet-500/40",
+                      nameError ? "border-destructive" : "border-input",
+                    )}
+                  />
+                  {nameError && (
+                    <p role="alert" className="text-[11px] text-destructive">
+                      {nameError}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor="team-preset-description"
+                    className="text-xs font-medium text-foreground"
+                  >
+                    Description &amp; Strategy{" "}
+                    <span className="font-normal text-muted-foreground">
+                      (optional)
+                    </span>
+                  </label>
+                  <textarea
+                    id="team-preset-description"
+                    rows={2}
+                    placeholder="When should this team be used, and how should members coordinate?"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-input bg-background text-xs text-foreground placeholder:text-muted-foreground resize-none focus:outline-none focus:ring-2 focus:ring-violet-500/40"
+                  />
+                </div>
+              </div>
+            </section>
+
+            {/* 3. Members */}
+            <section aria-label="Team Members" className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-xs font-semibold text-foreground">
-                    Team Members
-                  </span>
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Members
+                  </h3>
                   <span className="px-2 py-0.5 rounded-full bg-muted text-muted-foreground text-[10px] font-medium tabular-nums">
                     {activeRolesCount} active
                   </span>
@@ -1160,10 +1274,6 @@ export default function TeamPresetModal({
                   Add Member
                 </Button>
               </div>
-              <p className="text-[11px] text-muted-foreground">
-                Order guides handoffs; Planner parallelizes independent tasks.
-                Click any member to configure agent, model, or instructions.
-              </p>
 
               <div className="relative pl-4 space-y-2">
                 <div
@@ -1738,190 +1848,220 @@ export default function TeamPresetModal({
                   );
                 })}
               </div>
-            </div>
+            </section>
 
-            {/* Execution Guardrails */}
-            <div className="rounded-xl border border-border bg-card/40 p-3.5 space-y-3 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-foreground">
-                  Execution Guardrails
-                </span>
-                <span className="px-2 py-0.5 rounded-full border border-border bg-muted/50 text-[10px] text-muted-foreground tabular-nums">
-                  {maxRetries < 0
-                    ? `~${minMult}x+ token usage · Unlimited retries`
-                    : `~${minMult}x–${maxMult}x token usage · Max ${maxRetries} retries`}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-[11px] text-muted-foreground">
-                    Max parallel workers
+            {/* 4. Collapsible Execution Guardrails */}
+            <section
+              aria-label="Execution Guardrails"
+              className="rounded-xl border border-border bg-card/30 overflow-hidden"
+            >
+              <button
+                type="button"
+                aria-expanded={showGuardrails}
+                onClick={() => setShowGuardrails((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-muted/30 transition-colors"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                  <span className="text-xs font-semibold text-foreground shrink-0">
+                    Execution Guardrails
                   </span>
-                  <div className="inline-flex items-center justify-between rounded-md border border-input bg-background h-8">
-                    <button
-                      type="button"
-                      aria-label="Decrease max parallel workers"
-                      onClick={() =>
-                        setMaxParallelWorkers((v) => Math.max(1, v - 1))
-                      }
-                      className="h-full w-8 flex items-center justify-center text-muted-foreground hover:text-foreground"
-                    >
-                      <Minus className="h-3.5 w-3.5" />
-                    </button>
-                    <span className="text-center font-mono text-xs tabular-nums">
-                      {maxParallelWorkers}
+                  <span className="text-[11px] text-muted-foreground truncate tabular-nums">
+                    {maxParallelWorkers} parallel ·{" "}
+                    {maxRetries < 0 ? "∞" : maxRetries} retries ·{" "}
+                    {!autoRunPlan ? "Plan approval" : "Auto-run"}
+                  </span>
+                </div>
+                {showGuardrails ? (
+                  <ChevronUp className="h-4 w-4 text-muted-foreground shrink-0" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 text-muted-foreground shrink-0" />
+                )}
+              </button>
+
+              {showGuardrails && (
+                <div className="px-3.5 pb-3.5 pt-2.5 border-t border-border/60 space-y-3 text-xs">
+                  <div className="flex justify-end">
+                    <span className="px-2 py-0.5 rounded-full border border-border bg-muted/50 text-[10px] text-muted-foreground tabular-nums">
+                      {maxRetries < 0
+                        ? `~${minMult}x+ token usage · Unlimited retries`
+                        : `~${minMult}x–${maxMult}x token usage · Max ${maxRetries} retries`}
                     </span>
-                    <button
-                      type="button"
-                      aria-label="Increase max parallel workers"
-                      onClick={() =>
-                        setMaxParallelWorkers((v) => Math.min(8, v + 1))
-                      }
-                      className="h-full w-8 flex items-center justify-center text-muted-foreground hover:text-foreground"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-[11px] text-muted-foreground">
+                        Max parallel workers
+                      </span>
+                      <div className="inline-flex items-center justify-between rounded-md border border-input bg-background h-8">
+                        <button
+                          type="button"
+                          aria-label="Decrease max parallel workers"
+                          onClick={() =>
+                            setMaxParallelWorkers((v) => Math.max(1, v - 1))
+                          }
+                          className="h-full w-8 flex items-center justify-center text-muted-foreground hover:text-foreground"
+                        >
+                          <Minus className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="text-center font-mono text-xs tabular-nums">
+                          {maxParallelWorkers}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Increase max parallel workers"
+                          onClick={() =>
+                            setMaxParallelWorkers((v) => Math.min(8, v + 1))
+                          }
+                          className="h-full w-8 flex items-center justify-center text-muted-foreground hover:text-foreground"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-muted-foreground">
+                          Max rework retries
+                        </span>
+                        <button
+                          type="button"
+                          aria-pressed={maxRetries < 0}
+                          aria-label="Toggle unlimited retries"
+                          onClick={() => setMaxRetries((v) => (v < 0 ? 10 : -1))}
+                          className={cn(
+                            "px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors",
+                            maxRetries < 0
+                              ? "bg-primary/15 text-primary border-primary/40"
+                              : "border-border text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          ∞ Unlimited
+                        </button>
+                      </div>
+                      <div className="inline-flex items-center justify-between rounded-md border border-input bg-background h-8">
+                        <button
+                          type="button"
+                          aria-label="Decrease max rework retries"
+                          disabled={maxRetries < 0}
+                          onClick={() =>
+                            setMaxRetries((v) => Math.max(0, v - 1))
+                          }
+                          className="h-full w-8 flex items-center justify-center text-muted-foreground hover:text-foreground disabled:opacity-40"
+                        >
+                          <Minus className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="text-center font-mono text-xs tabular-nums">
+                          {maxRetries < 0 ? "∞" : maxRetries}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Increase max rework retries"
+                          onClick={() =>
+                            setMaxRetries((v) =>
+                              v < 0 ? 10 : Math.min(50, v + 1),
+                            )
+                          }
+                          className="h-full w-8 flex items-center justify-center text-muted-foreground hover:text-foreground"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 pt-1">
+                    <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
+                      <span className="text-[11px] text-muted-foreground">
+                        Pause for Plan Approval before starting workers
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={!autoRunPlan}
+                        aria-label="Pause for Plan Approval before starting workers"
+                        onClick={() => setAutoRunPlan((v) => !v)}
+                        className={cn(
+                          "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors",
+                          !autoRunPlan ? "bg-primary" : "bg-muted-foreground/30",
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "inline-block h-3 w-3 transform rounded-full bg-white transition-transform",
+                            !autoRunPlan ? "translate-x-3.5" : "translate-x-0.5",
+                          )}
+                        />
+                      </button>
+                    </label>
+
+                    <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
+                      <span className="text-[11px] text-muted-foreground">
+                        Auto-approve worker tool calls after Plan Approval
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={autoApproveWorkers}
+                        aria-label="Auto-approve worker tool calls after Plan Approval"
+                        onClick={() => setAutoApproveWorkers((v) => !v)}
+                        className={cn(
+                          "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors",
+                          autoApproveWorkers
+                            ? "bg-primary"
+                            : "bg-muted-foreground/30",
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "inline-block h-3 w-3 transform rounded-full bg-white transition-transform",
+                            autoApproveWorkers
+                              ? "translate-x-3.5"
+                              : "translate-x-0.5",
+                          )}
+                        />
+                      </button>
+                    </label>
+
+                    <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
+                      <span className="text-[11px] text-muted-foreground">
+                        Auto-merge clean worktrees between stages
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={autoMergeWorktrees}
+                        aria-label="Auto-merge clean worktrees between stages"
+                        onClick={() => setAutoMergeWorktrees((v) => !v)}
+                        className={cn(
+                          "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors",
+                          autoMergeWorktrees
+                            ? "bg-primary"
+                            : "bg-muted-foreground/30",
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "inline-block h-3 w-3 transform rounded-full bg-white transition-transform",
+                            autoMergeWorktrees
+                              ? "translate-x-3.5"
+                              : "translate-x-0.5",
+                          )}
+                        />
+                      </button>
+                    </label>
                   </div>
                 </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-muted-foreground">
-                      Max rework retries
-                    </span>
-                    <button
-                      type="button"
-                      aria-pressed={maxRetries < 0}
-                      aria-label="Toggle unlimited retries"
-                      onClick={() => setMaxRetries((v) => (v < 0 ? 10 : -1))}
-                      className={cn(
-                        "px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors",
-                        maxRetries < 0
-                          ? "bg-primary/15 text-primary border-primary/40"
-                          : "border-border text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      ∞ Unlimited
-                    </button>
-                  </div>
-                  <div className="inline-flex items-center justify-between rounded-md border border-input bg-background h-8">
-                    <button
-                      type="button"
-                      aria-label="Decrease max rework retries"
-                      disabled={maxRetries < 0}
-                      onClick={() => setMaxRetries((v) => Math.max(0, v - 1))}
-                      className="h-full w-8 flex items-center justify-center text-muted-foreground hover:text-foreground disabled:opacity-40"
-                    >
-                      <Minus className="h-3.5 w-3.5" />
-                    </button>
-                    <span className="text-center font-mono text-xs tabular-nums">
-                      {maxRetries < 0 ? "∞" : maxRetries}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Increase max rework retries"
-                      onClick={() =>
-                        setMaxRetries((v) =>
-                          v < 0 ? 10 : Math.min(50, v + 1),
-                        )
-                      }
-                      className="h-full w-8 flex items-center justify-center text-muted-foreground hover:text-foreground"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="space-y-2 pt-1">
-                <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
-                  <span className="text-[11px] text-muted-foreground">
-                    Pause for Plan Approval before starting workers
-                  </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={!autoRunPlan}
-                    aria-label="Pause for Plan Approval before starting workers"
-                    onClick={() => setAutoRunPlan((v) => !v)}
-                    className={cn(
-                      "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors",
-                      !autoRunPlan ? "bg-primary" : "bg-muted-foreground/30",
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        "inline-block h-3 w-3 transform rounded-full bg-white transition-transform",
-                        !autoRunPlan ? "translate-x-3.5" : "translate-x-0.5",
-                      )}
-                    />
-                  </button>
-                </label>
-
-                <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
-                  <span className="text-[11px] text-muted-foreground">
-                    Auto-approve worker tool calls after Plan Approval
-                  </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={autoApproveWorkers}
-                    aria-label="Auto-approve worker tool calls after Plan Approval"
-                    onClick={() => setAutoApproveWorkers((v) => !v)}
-                    className={cn(
-                      "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors",
-                      autoApproveWorkers
-                        ? "bg-primary"
-                        : "bg-muted-foreground/30",
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        "inline-block h-3 w-3 transform rounded-full bg-white transition-transform",
-                        autoApproveWorkers
-                          ? "translate-x-3.5"
-                          : "translate-x-0.5",
-                      )}
-                    />
-                  </button>
-                </label>
-
-                <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
-                  <span className="text-[11px] text-muted-foreground">
-                    Auto-merge clean worktrees between stages
-                  </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={autoMergeWorktrees}
-                    aria-label="Auto-merge clean worktrees between stages"
-                    onClick={() => setAutoMergeWorktrees((v) => !v)}
-                    className={cn(
-                      "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors",
-                      autoMergeWorktrees
-                        ? "bg-primary"
-                        : "bg-muted-foreground/30",
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        "inline-block h-3 w-3 transform rounded-full bg-white transition-transform",
-                        autoMergeWorktrees
-                          ? "translate-x-3.5"
-                          : "translate-x-0.5",
-                      )}
-                    />
-                  </button>
-                </label>
-              </div>
-            </div>
+              )}
+            </section>
           </div>
 
           {/* Sticky Footer */}
           <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3 border-t border-border bg-card/60">
             <div className="flex items-center gap-2">
-              {mode === "edit" && initialPreset && onDelete && (
+              {mode === "edit" && initialPreset && !isBuiltIn && onDelete && (
                 confirmingDelete ? (
                   <div className="flex items-center gap-1.5">
                     <Button
@@ -1990,8 +2130,12 @@ export default function TeamPresetModal({
                   </>
                 ) : (
                   <>
-                    <Save className="h-3.5 w-3.5 mr-1.5" />
-                    {mode === "edit" ? "Save Changes" : "Create Team"}
+                    {isBuiltIn ? (
+                      <Copy className="h-3.5 w-3.5 mr-1.5" />
+                    ) : (
+                      <Save className="h-3.5 w-3.5 mr-1.5" />
+                    )}
+                    {primarySaveLabel}
                   </>
                 )}
               </Button>

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { generateTeamPreset } from "../../api";
 import TeamPresetModal from "./TeamPresetModal";
 import type { AgentConnection, TeamPreset } from "../../types";
 
@@ -99,7 +100,7 @@ describe("TeamPresetModal", () => {
     ).toBeInTheDocument();
 
     // Submit empty -> validation error
-    await user.click(screen.getByRole("button", { name: /create team/i }));
+    await user.click(screen.getByRole("button", { name: /save team/i }));
     expect(screen.getByText(/team name is required/i)).toBeInTheDocument();
     expect(onSave).not.toHaveBeenCalled();
 
@@ -126,7 +127,7 @@ describe("TeamPresetModal", () => {
     });
 
     // Submit
-    await user.click(screen.getByRole("button", { name: /create team/i }));
+    await user.click(screen.getByRole("button", { name: /save team/i }));
 
     await waitFor(() => {
       expect(onSave).toHaveBeenCalledTimes(1);
@@ -268,10 +269,117 @@ describe("TeamPresetModal", () => {
       />,
     );
 
-    await user.type(screen.getByLabelText(/team name/i), "QA Squad");
-    await user.click(screen.getByRole("button", { name: /create team/i }));
+    fireEvent.change(screen.getByLabelText(/team name/i), {
+      target: { value: "QA Squad" },
+    });
+    await user.click(screen.getByRole("button", { name: /save team/i }));
 
     expect(await screen.findByText(/database locked/i)).toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("drafts form fields via the top Build with AI bar without auto-saving and supports Undo draft", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn();
+    vi.mocked(generateTeamPreset).mockResolvedValueOnce({
+      name: "AI Frontend Squad",
+      description: "Frontend dev + reviewer + QA",
+      roles: [
+        {
+          role: "implementer",
+          label: "Frontend Dev",
+          agentConnectionId: "agent-1",
+          configOptions: {},
+          instructions: "Build React UI",
+          enabled: true,
+        },
+        {
+          role: "reviewer",
+          label: "Code Reviewer",
+          agentConnectionId: "agent-2",
+          configOptions: {},
+          instructions: "Check accessibility and bugs",
+          enabled: true,
+        },
+      ],
+      maxParallelWorkers: 2,
+      maxRetries: 4,
+      autoRunPlan: false,
+      autoApproveWorkers: true,
+      autoMergeWorktrees: true,
+    });
+
+    render(
+      <TeamPresetModal
+        open={true}
+        mode="create"
+        createSubmitLabel="Save & Select"
+        agents={mockAgents}
+        defaultAgentId="agent-1"
+        onSave={onSave}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const aiInput = screen.getByLabelText(/describe the team you want/i);
+    fireEvent.change(aiInput, {
+      target: { value: "frontend dev + code reviewer + QA tester" },
+    });
+    await user.click(screen.getByRole("button", { name: /^generate$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/team name/i)).toHaveValue(
+        "AI Frontend Squad",
+      );
+    });
+    expect(screen.getByText(/draft applied below/i)).toBeInTheDocument();
+    expect(onSave).not.toHaveBeenCalled();
+
+    // Undo restores previous blank draft
+    await user.click(screen.getByRole("button", { name: /undo draft/i }));
+    expect(screen.getByLabelText(/team name/i)).toHaveValue("");
+    expect(screen.queryByText(/draft applied below/i)).not.toBeInTheDocument();
+  });
+
+  it("treats built-in presets as copy-on-save and hides Delete", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue({
+      ...existingPreset,
+      id: "preset-copy",
+      is_default: false,
+    });
+    const builtInPreset: TeamPreset = {
+      ...existingPreset,
+      id: "builtin:default",
+      name: "Standard Squad",
+      is_default: true,
+    };
+
+    render(
+      <TeamPresetModal
+        open={true}
+        mode="edit"
+        initialPreset={builtInPreset}
+        agents={mockAgents}
+        onSave={onSave}
+        onDelete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByRole("dialog", { name: /customize built-in team/i }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^delete$/i })).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: /save as custom copy/i }),
+    );
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "Standard Squad", isDefault: false }),
+        null,
+      );
+    });
   });
 });
