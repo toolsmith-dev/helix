@@ -1,0 +1,1892 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { listen } from "@tauri-apps/api/event";
+import SessionView from "./SessionView";
+import { DEFAULT_SETTINGS } from "../settings";
+import * as api from "../api";
+import type { Message, Session } from "../types";
+import { baseSession, resetSessionViewMocks } from "./sessionViewTestHelpers";
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(),
+}));
+
+vi.mock("../backend", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../backend")>();
+  return {
+    ...actual,
+    isTauriEnv: vi.fn(() => true),
+    getActiveBackendId: () => "local",
+    getActiveRemoteBackend: () => null,
+  };
+});
+
+vi.mock("../api", async () => {
+  const { createSessionViewApiMock } = await import("./sessionViewTestHelpers");
+  return createSessionViewApiMock();
+});
+
+describe("SessionView (teamwork & captain)", () => {
+  beforeEach(() => {
+    resetSessionViewMocks(api, listen);
+  });
+
+  it("shows Team Board toggle in header toolbar only for teamwork sessions and toggles Teamwork drawer", async () => {
+    const user = userEvent.setup();
+
+    // Normal session without teamwork run: no Team Board button
+    const listeners: Record<string, (e: { payload: any }) => void> = {};
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners[eventName] = cb as (e: { payload: any }) => void;
+      return () => {};
+    });
+
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([]);
+    const { unmount } = render(
+      <SessionView session={baseSession} onBack={vi.fn()} />,
+    );
+    await waitFor(() => {
+      expect(api.listTeamworkRunsForSession).toHaveBeenCalledWith("s1");
+    });
+    expect(
+      screen.queryByRole("button", { name: "Team Board" }),
+    ).not.toBeInTheDocument();
+    unmount();
+
+    // Teamwork session: Team Board button appears in header toolbar and toggles drawer
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([
+      {
+        id: "tw-run-1",
+        session_id: "s1",
+        preset_id: null,
+        goal_prompt: "Build app",
+        status: "completed",
+        config_json: "{}",
+        error: null,
+        created_at: "2026-12-14T00:00:00Z",
+        updated_at: "2026-12-14T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValueOnce({
+      run: {
+        id: "tw-run-1",
+        session_id: "s1",
+        preset_id: null,
+        goal_prompt: "Build app",
+        status: "completed",
+        config_json: "{}",
+        error: null,
+        created_at: "2026-12-14T00:00:00Z",
+        updated_at: "2026-12-14T00:00:00Z",
+      },
+      tasks: [],
+      notes: [],
+      stats: {
+        runId: "tw-run-1",
+        totalTurns: 1,
+        totalSteps: 1,
+        inputTokens: 100,
+        outputTokens: 50,
+        cachedReadTokens: 0,
+        totalTokens: 150,
+        totalLlmMs: 500,
+        totalToolMs: 0,
+        plannerTokens: 150,
+        byTask: {},
+      },
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const teamBoardBtn = await screen.findByRole("button", {
+      name: "Team Board",
+    });
+    // Below lg the text label collapses to icon-only so the title keeps width
+    expect(teamBoardBtn.textContent?.trim()).toBe("");
+    expect(
+      screen.queryByRole("complementary", { name: "Teamwork drawer" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(teamBoardBtn);
+    expect(
+      screen.getByRole("complementary", { name: "Teamwork drawer" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Close teamwork board" }),
+    ).toBeInTheDocument();
+
+    await user.click(teamBoardBtn);
+    expect(
+      screen.queryByRole("complementary", { name: "Teamwork drawer" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("resumes an interrupted teamwork run from MissionCard and refreshes snapshot state", async () => {
+    const user = userEvent.setup();
+    const pausedRun = {
+      id: "tw-run-paused",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Build resilient teamwork",
+      status: "paused" as const,
+      config_json: "{}",
+      error: "Interrupted by app close or restart. Click Resume to continue.",
+      created_at: "2026-12-14T00:00:00Z",
+      updated_at: "2026-12-14T00:05:00Z",
+    };
+    const runningRun = {
+      ...pausedRun,
+      status: "running" as const,
+      error: null,
+      updated_at: "2026-12-14T00:06:00Z",
+    };
+
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([pausedRun]);
+    vi.mocked(api.getTeamworkRunSnapshot)
+      .mockResolvedValueOnce({
+        run: pausedRun,
+        tasks: [],
+        notes: [],
+      })
+      .mockResolvedValueOnce({
+        run: runningRun,
+        tasks: [],
+        notes: [],
+      });
+    vi.mocked(api.resumeTeamworkRun).mockResolvedValueOnce(runningRun);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    expect(
+      await screen.findByText("Teamwork session interrupted"),
+    ).toBeInTheDocument();
+
+    const resumeBtn = screen.getByRole("button", { name: /^resume$/i });
+    await user.click(resumeBtn);
+
+    await waitFor(() => {
+      expect(api.resumeTeamworkRun).toHaveBeenCalledWith("tw-run-paused");
+    });
+    await waitFor(() => {
+      expect(api.getTeamworkRunSnapshot).toHaveBeenCalledTimes(2);
+    });
+    expect(await screen.findByText("running")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Teamwork session interrupted"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("opens TeamPresetModal from empty state and sends follow-up questions as normal chat after completion", async () => {
+    const user = userEvent.setup();
+    const planningRun = {
+      id: "run-new",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Build timer app",
+      status: "planning" as const,
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-14T18:00:00Z",
+      updated_at: "2026-12-14T18:00:00Z",
+    };
+
+    const listeners: Record<string, (e: { payload: any }) => void> = {};
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners[eventName] = cb as (e: { payload: any }) => void;
+      return () => {};
+    });
+
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([]);
+    vi.mocked(api.startTeamworkRun).mockResolvedValueOnce(planningRun);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Antigravity",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "",
+      },
+    ]);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    // Enable Team mode from empty state -> opens shared TeamPresetModal (no left sidebar)
+    const teamToggle = await screen.findByRole("button", { name: /team/i });
+    await user.click(teamToggle);
+    expect(
+      screen.getByRole("dialog", { name: /create team preset/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("complementary", { name: /team setup & guardrails/i }),
+    ).not.toBeInTheDocument();
+
+    // Close modal to launch with default/auto team
+    await user.click(screen.getByRole("button", { name: /^cancel$/i }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Context-aware submit CTA for a new team run
+    expect(
+      screen.getByRole("button", { name: "Launch Team" }),
+    ).toBeInTheDocument();
+
+    // Submitting a goal starts teamwork run
+    const composer = screen.getByPlaceholderText(
+      /describe a complex task for the team/i,
+    );
+    await user.type(composer, "Build timer app{Enter}");
+
+    await waitFor(() => {
+      expect(api.startTeamworkRun).toHaveBeenCalledTimes(1);
+    });
+
+    // Simulate teamwork:run_updated -> completed
+    act(() => {
+      listeners["teamwork:run_updated"]?.({
+        payload: { ...planningRun, status: "completed" },
+      });
+    });
+
+    // Composer disarms Team mode so follow-up question goes to normal orchestrator chat
+    const followUpInput = await screen.findByPlaceholderText(
+      /Ask a follow-up question/i,
+    );
+    expect(
+      screen.getByRole("button", { name: "Team Board" }),
+    ).toBeInTheDocument();
+
+    await user.type(followUpInput, "How do I run the tests?{Enter}");
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        "s1",
+        "How do I run the tests?",
+        undefined,
+      );
+    });
+    expect(api.startTeamworkRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("prompts for confirmation before overwriting an existing teamwork run when Team mode is on", async () => {
+    const user = userEvent.setup();
+    const awaitingRun = {
+      id: "run-await",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Initial goal",
+      status: "awaiting_approval" as const,
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-14T18:00:00Z",
+      updated_at: "2026-12-14T18:00:00Z",
+    };
+
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([
+      awaitingRun,
+    ]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValueOnce({
+      run: awaitingRun,
+      tasks: [],
+      notes: [],
+    });
+    vi.mocked(api.refineTeamworkPlan).mockResolvedValueOnce(awaitingRun);
+    vi.mocked(api.cancelTeamworkRun).mockResolvedValueOnce({
+      ...awaitingRun,
+      status: "cancelled",
+    });
+    vi.mocked(api.startTeamworkRun).mockResolvedValueOnce({
+      ...awaitingRun,
+      id: "run-2",
+      status: "planning",
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const composer = await screen.findByPlaceholderText(/follow up with team/i);
+    await user.type(composer, "Split T1 into two tasks{Enter}");
+
+    // Confirmation dialog appears instead of immediately calling startTeamworkRun
+    expect(api.startTeamworkRun).not.toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog", {
+      name: "Confirm new teamwork run",
+    });
+    expect(dialog).toBeInTheDocument();
+
+    // Cancel restores the typed text in the composer
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.queryByRole("dialog", { name: "Confirm new teamwork run" }),
+    ).not.toBeInTheDocument();
+    expect(composer).toHaveValue("Split T1 into two tasks");
+
+    // Submit again and click Refine Current Plan
+    await user.type(composer, "{Enter}");
+    const dialog2 = screen.getByRole("dialog", {
+      name: "Confirm new teamwork run",
+    });
+    await user.click(
+      within(dialog2).getByRole("button", { name: "Refine Current Plan" }),
+    );
+    await waitFor(() => {
+      expect(api.refineTeamworkPlan).toHaveBeenCalledWith(
+        "run-await",
+        "Split T1 into two tasks",
+      );
+    });
+    expect(api.startTeamworkRun).not.toHaveBeenCalled();
+
+    // Submit a new goal and confirm Start New Run
+    await user.type(composer, "Start fresh goal{Enter}");
+    const dialog3 = screen.getByRole("dialog", {
+      name: "Confirm new teamwork run",
+    });
+    await user.click(
+      within(dialog3).getByRole("button", { name: "Start New Run" }),
+    );
+    await waitFor(() => {
+      expect(api.cancelTeamworkRun).toHaveBeenCalledWith("run-await");
+      expect(api.startTeamworkRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: "s1",
+          goalPrompt: "Start fresh goal",
+        }),
+      );
+    });
+  });
+
+  it("dismisses the teamwork run confirmation modal with Escape and restores composer text", async () => {
+    const user = userEvent.setup();
+    const awaitingRun = {
+      id: "run-await",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Initial goal",
+      status: "awaiting_approval" as const,
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-14T18:00:00Z",
+      updated_at: "2026-12-14T18:00:00Z",
+    };
+
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([
+      awaitingRun,
+    ]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValueOnce({
+      run: awaitingRun,
+      tasks: [],
+      notes: [],
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const composer = await screen.findByPlaceholderText(/follow up with team/i);
+    await user.type(composer, "Replace the plan{Enter}");
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Confirm new teamwork run",
+    });
+    expect(dialog).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("dialog", { name: "Confirm new teamwork run" }),
+    ).not.toBeInTheDocument();
+    expect(composer).toHaveValue("Replace the plan");
+    expect(api.startTeamworkRun).not.toHaveBeenCalled();
+  });
+
+  it("exposes Chat and Execution Graph as tabs with aria-selected state", async () => {
+    const user = userEvent.setup();
+
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([
+      {
+        id: "tw-run-1",
+        session_id: "s1",
+        preset_id: null,
+        goal_prompt: "Build app",
+        status: "completed",
+        config_json: "{}",
+        error: null,
+        created_at: "2026-12-14T00:00:00Z",
+        updated_at: "2026-12-14T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValueOnce({
+      run: {
+        id: "tw-run-1",
+        session_id: "s1",
+        preset_id: null,
+        goal_prompt: "Build app",
+        status: "completed",
+        config_json: "{}",
+        error: null,
+        created_at: "2026-12-14T00:00:00Z",
+        updated_at: "2026-12-14T00:00:00Z",
+      },
+      tasks: [],
+      notes: [],
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const tablist = await screen.findByRole("tablist", {
+      name: "Session views",
+    });
+    const dagTab = await within(tablist).findByRole("tab", {
+      name: /^(execution )?graph$/i,
+    });
+    expect(within(tablist).getAllByRole("tab")).toHaveLength(2);
+
+    const chatTab = within(tablist).getByRole("tab", { name: /^chat$/i });
+    expect(chatTab).toHaveAttribute("aria-selected", "true");
+    expect(dagTab).toHaveAttribute("aria-selected", "false");
+
+    await user.click(dagTab);
+    expect(dagTab).toHaveAttribute("aria-selected", "true");
+    expect(chatTab).toHaveAttribute("aria-selected", "false");
+  });
+
+  it("remembers selected Chat / Execution Graph view per session when switching tabs", async () => {
+    const user = userEvent.setup();
+
+    const makeTeamworkRun = (id: string, sessionId: string) => ({
+      id,
+      session_id: sessionId,
+      preset_id: null,
+      goal_prompt: "Build app",
+      status: "running" as const,
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-14T00:00:00Z",
+      updated_at: "2026-12-14T00:00:00Z",
+    });
+
+    const runS1 = makeTeamworkRun("tw-run-s1", "s1");
+    const runS2 = makeTeamworkRun("tw-run-s2", "s2");
+
+    vi.mocked(api.listTeamworkRunsForSession).mockImplementation(async (sid) => {
+      if (sid === "s1") return [runS1];
+      if (sid === "s2") return [runS2];
+      return [];
+    });
+    vi.mocked(api.getTeamworkRunSnapshot).mockImplementation(async (runId) => ({
+      run: runId === "tw-run-s2" ? runS2 : runS1,
+      tasks: [],
+      notes: [],
+    }));
+
+    const otherSession = {
+      ...baseSession,
+      id: "s2",
+      title: "Other Teamwork Session",
+    };
+
+    try {
+      // Mount session s1 and switch to Execution Graph
+      const firstMount = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+      const firstTablist = await screen.findByRole("tablist", {
+        name: "Session views",
+      });
+      const firstDagTab = await within(firstTablist).findByRole("tab", {
+        name: /^(execution )?graph$/i,
+      });
+      const firstChatTab = within(firstTablist).getByRole("tab", {
+        name: /^chat$/i,
+      });
+      expect(firstChatTab).toHaveAttribute("aria-selected", "true");
+
+      await user.click(firstDagTab);
+      expect(firstDagTab).toHaveAttribute("aria-selected", "true");
+      expect(firstChatTab).toHaveAttribute("aria-selected", "false");
+
+      // Switch away to session s2 (unmount/remount) — s2 should default to Chat
+      firstMount.unmount();
+      const secondMount = render(
+        <SessionView session={otherSession} onBack={vi.fn()} />,
+      );
+      const secondTablist = await screen.findByRole("tablist", {
+        name: "Session views",
+      });
+      expect(
+        within(secondTablist).getByRole("tab", { name: /^chat$/i }),
+      ).toHaveAttribute("aria-selected", "true");
+      expect(
+        within(secondTablist).getByRole("tab", { name: /^(execution )?graph$/i }),
+      ).toHaveAttribute("aria-selected", "false");
+
+      // Switch back to session s1 — Execution Graph should be remembered
+      secondMount.unmount();
+      const thirdMount = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+      const thirdTablist = await screen.findByRole("tablist", {
+        name: "Session views",
+      });
+      const thirdDagTab = within(thirdTablist).getByRole("tab", {
+        name: /^(execution )?graph$/i,
+      });
+      const thirdChatTab = within(thirdTablist).getByRole("tab", {
+        name: /^chat$/i,
+      });
+      expect(thirdDagTab).toHaveAttribute("aria-selected", "true");
+      expect(thirdChatTab).toHaveAttribute("aria-selected", "false");
+
+      // In-place session prop switch to s2 and back to s1 also preserves each tab
+      thirdMount.rerender(
+        <SessionView session={otherSession} onBack={vi.fn()} />,
+      );
+      await waitFor(() => {
+        const tablist = screen.getByRole("tablist", { name: "Session views" });
+        expect(
+          within(tablist).getByRole("tab", { name: /^chat$/i }),
+        ).toHaveAttribute("aria-selected", "true");
+      });
+
+      thirdMount.rerender(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+      await waitFor(() => {
+        const tablist = screen.getByRole("tablist", { name: "Session views" });
+        expect(
+          within(tablist).getByRole("tab", { name: /^(execution )?graph$/i }),
+        ).toHaveAttribute("aria-selected", "true");
+      });
+
+      // Switching s1 back to Chat is also remembered on remount
+      await user.click(
+        within(screen.getByRole("tablist", { name: "Session views" })).getByRole(
+          "tab",
+          { name: /^chat$/i },
+        ),
+      );
+      thirdMount.unmount();
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+      const fourthTablist = await screen.findByRole("tablist", {
+        name: "Session views",
+      });
+      expect(
+        within(fourthTablist).getByRole("tab", { name: /^chat$/i }),
+      ).toHaveAttribute("aria-selected", "true");
+      expect(
+        within(fourthTablist).getByRole("tab", { name: /^(execution )?graph$/i }),
+      ).toHaveAttribute("aria-selected", "false");
+    } finally {
+      vi.mocked(api.listTeamworkRunsForSession).mockReset();
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([]);
+      vi.mocked(api.getTeamworkRunSnapshot).mockReset();
+    }
+  });
+
+  it("switches to the DAG view and closes the board drawer when clicking Open DAG on TeamworkMissionCard", async () => {
+    const user = userEvent.setup();
+
+    const completedRun = {
+      id: "tw-run-open-dag",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Build app",
+      status: "completed" as const,
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-14T00:00:00Z",
+      updated_at: "2026-12-14T00:00:00Z",
+    };
+
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([
+      completedRun,
+    ]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValueOnce({
+      run: completedRun,
+      tasks: [],
+      notes: [],
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const openBoardBtn = await screen.findByRole("button", {
+      name: /open board/i,
+    });
+    await user.click(openBoardBtn);
+    expect(
+      await screen.findByRole("complementary", { name: "Teamwork drawer" }),
+    ).toBeInTheDocument();
+
+    const openDagBtn = screen.getByRole("button", { name: /open dag/i });
+    await user.click(openDagBtn);
+
+    const tablist = screen.getByRole("tablist", { name: "Session views" });
+    const dagTab = within(tablist).getByRole("tab", {
+      name: /^(execution )?graph$/i,
+    });
+    const chatTab = within(tablist).getByRole("tab", { name: /^chat$/i });
+    expect(dagTab).toHaveAttribute("aria-selected", "true");
+    expect(chatTab).toHaveAttribute("aria-selected", "false");
+    expect(
+      screen.queryByRole("complementary", { name: "Teamwork drawer" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("scrolls chat to the bottom when submitting a Teamwork prompt with existing history", async () => {
+    const user = userEvent.setup();
+
+    vi.mocked(api.listMessagesForSession).mockResolvedValueOnce([
+      {
+        id: "m-hist-1",
+        session_id: "s1",
+        role: "user",
+        content: "Earlier question",
+        created_at: "2026-12-14T00:00:00Z",
+      },
+      {
+        id: "m-hist-2",
+        session_id: "s1",
+        role: "assistant",
+        content: "Earlier answer",
+        created_at: "2026-12-14T00:01:00Z",
+      },
+    ]);
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([]);
+    vi.mocked(api.startTeamworkRun).mockResolvedValueOnce({
+      id: "tw-run-scroll",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Plan and build feature",
+      status: "planning",
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-14T00:02:00Z",
+      updated_at: "2026-12-14T00:02:00Z",
+    });
+
+    render(
+      <SessionView
+        session={baseSession}
+        initialTeamwork={true}
+        onBack={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Earlier answer")).toBeInTheDocument();
+
+    const readingCol = screen.getByTestId("reading-column");
+    const viewport = readingCol.parentElement?.parentElement as HTMLDivElement;
+    let currentScrollTop = 100;
+    Object.defineProperty(viewport, "scrollHeight", {
+      value: 1800,
+      configurable: true,
+    });
+    Object.defineProperty(viewport, "clientHeight", {
+      value: 500,
+      configurable: true,
+    });
+    Object.defineProperty(viewport, "scrollTop", {
+      get: () => currentScrollTop,
+      set: (val: number) => {
+        currentScrollTop = val;
+      },
+      configurable: true,
+    });
+    fireEvent.scroll(viewport);
+    expect(currentScrollTop).toBe(100);
+
+    const composer = screen.getByPlaceholderText(
+      "Describe a complex task for the team to coordinate on...",
+    );
+    await user.type(composer, "Plan and build feature");
+    await user.click(screen.getByRole("button", { name: "Launch Team" }));
+
+    expect(
+      await screen.findByLabelText("Agent teamwork mission"),
+    ).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(currentScrollTop).toBe(1800);
+    });
+  });
+
+  it("switches from DAG view back to Chat and scrolls to the bottom when submitting a prompt", async () => {
+    const user = userEvent.setup();
+
+    const runningRun = {
+      id: "tw-run-dag-switch",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Build app",
+      status: "running" as const,
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-14T00:00:00Z",
+      updated_at: "2026-12-14T00:00:00Z",
+    };
+
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-dag-1",
+        session_id: "s1",
+        role: "user",
+        content: "Initial prompt",
+        created_at: "2026-12-14T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([
+      runningRun,
+    ]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValueOnce({
+      run: runningRun,
+      tasks: [],
+      notes: [],
+    });
+    vi.mocked(api.createMessage).mockResolvedValueOnce({
+      id: "m-dag-2",
+      session_id: "s1",
+      role: "user",
+      content: "Check status from DAG",
+      created_at: "2026-12-14T00:02:00Z",
+    });
+    vi.mocked(api.sendPrompt).mockResolvedValueOnce(undefined);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const tablist = await screen.findByRole("tablist", {
+      name: "Session views",
+    });
+    const dagTab = within(tablist).getByRole("tab", {
+      name: /^(execution )?graph$/i,
+    });
+    const chatTab = within(tablist).getByRole("tab", { name: /^chat$/i });
+
+    await user.click(dagTab);
+    expect(dagTab).toHaveAttribute("aria-selected", "true");
+    expect(chatTab).toHaveAttribute("aria-selected", "false");
+
+    const scrollIntoViewSpy = vi.spyOn(
+      window.HTMLElement.prototype,
+      "scrollIntoView",
+    );
+
+    try {
+      const composer = screen.getByPlaceholderText(/message|goal|prompt/i);
+      await user.type(composer, "Check status from DAG");
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => {
+        expect(chatTab).toHaveAttribute("aria-selected", "true");
+        expect(dagTab).toHaveAttribute("aria-selected", "false");
+      });
+
+      await waitFor(() => {
+        expect(scrollIntoViewSpy).toHaveBeenCalledWith({ behavior: "auto" });
+      });
+    } finally {
+      scrollIntoViewSpy.mockRestore();
+    }
+  });
+
+  it("invokes onTeamworkStarted when submitting the first teamwork prompt", async () => {
+    const user = userEvent.setup();
+    const onTeamworkStarted = vi.fn();
+    vi.mocked(api.startTeamworkRun).mockResolvedValueOnce({
+      id: "tw-1",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Build feature",
+      status: "planning",
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-15T00:00:00Z",
+      updated_at: "2026-12-15T00:00:00Z",
+    });
+
+    render(
+      <SessionView
+        session={baseSession}
+        onBack={vi.fn()}
+        initialTeamwork={true}
+        onTeamworkStarted={onTeamworkStarted}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("complementary", { name: /team setup & guardrails/i }),
+    ).not.toBeInTheDocument();
+
+    await user.type(
+      screen.getByPlaceholderText(
+        "Describe a complex task for the team to coordinate on...",
+      ),
+      "Build feature",
+    );
+    await user.click(screen.getByRole("button", { name: "Launch Team" }));
+
+    expect(onTeamworkStarted).toHaveBeenCalledTimes(1);
+  });
+
+  it("routes main chat messages to sendPrompt (live orchestrator) when teamwork run is running", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+    const runningRun = {
+      id: "run-live",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Build and test app",
+      status: "running" as const,
+      config_json: "{}",
+      error: null,
+      created_at: "2026-12-15T00:00:00Z",
+      updated_at: "2026-12-15T00:00:00Z",
+    };
+    vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([runningRun]);
+    vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValueOnce({
+      run: runningRun,
+      tasks: [],
+      notes: [],
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(api.connectAcpSession).toHaveBeenCalled();
+    });
+
+    const composer = await screen.findByPlaceholderText(
+      "Message the orchestrator (e.g. restart QA, adjust tasks, check progress)...",
+    );
+    await user.type(composer, "Hey get QA step to start again{Enter}");
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        "s1",
+        "Hey get QA step to start again",
+        undefined,
+      );
+    });
+    expect(api.addTeamworkNote).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("dialog", { name: "Confirm new teamwork run" }),
+    ).not.toBeInTheDocument();
+  });
+
+  describe("Teamwork overall run wall-clock duration in main chat area", () => {
+    it("surfaces live overall run duration in the main chat header/status bar, freezes on completion, and restores across tab switches, reload, and reconnect", async () => {
+      const listeners = new Map<string, (event: { payload: unknown }) => void>();
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        listeners.set(eventName, cb as (event: { payload: unknown }) => void);
+        return () => {
+          listeners.delete(eventName);
+        };
+      });
+
+      const baseNowMs = Date.now();
+      const startedAtIso = new Date(baseNowMs - 65_000).toISOString();
+      const activeRun = {
+        id: "tw-dur-1",
+        session_id: "s1",
+        preset_id: null,
+        goal_prompt: "Surface teamwork durations",
+        status: "running" as const,
+        config_json: "{}",
+        error: null,
+        started_at: startedAtIso,
+        completed_at: null,
+        created_at: startedAtIso,
+        updated_at: startedAtIso,
+      };
+      const sampleTask = {
+        id: "task-1",
+        run_id: "tw-dur-1",
+        task_key: "T1",
+        title: "Implement timers",
+        description: "",
+        acceptance_criteria: "",
+        assigned_role: "frontend",
+        agent_connection_id: null,
+        depends_on_json: "[]",
+        status: "in_progress" as const,
+        use_worktree: false,
+        worker_session_id: null,
+        worktree_branch: null,
+        worktree_merged: false,
+        retry_count: 0,
+        max_retries: 2,
+        result_summary: null,
+        rework_feedback: null,
+        position: 0,
+        started_at: startedAtIso,
+        completed_at: null,
+        created_at: startedAtIso,
+        updated_at: startedAtIso,
+      };
+
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([activeRun]);
+      vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+        run: activeRun,
+        tasks: [sampleTask],
+        notes: [],
+      });
+
+      const { unmount } = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+
+      const headerBadge = await screen.findByTestId(
+        "session-teamwork-run-duration",
+      );
+      expect(headerBadge).toHaveAttribute("data-live", "true");
+      expect(headerBadge.textContent).toMatch(/1m 0[5-9]s/);
+
+      const missionDuration = screen.getByTestId("mission-run-duration");
+      expect(missionDuration).toHaveAttribute("data-live", "true");
+
+      // Switch to Execution Graph tab and back to Chat tab: header duration stays accurate
+      fireEvent.click(screen.getByRole("tab", { name: /execution graph/i }));
+      expect(
+        screen.getByTestId("session-teamwork-run-duration"),
+      ).toHaveAttribute("data-live", "true");
+      fireEvent.click(screen.getByRole("tab", { name: /^chat$/i }));
+      expect(
+        screen.getByTestId("session-teamwork-run-duration"),
+      ).toHaveAttribute("data-live", "true");
+
+      // Simulate teamwork:run_updated transitioning to completed with persisted completed_at
+      const completedAtIso = new Date(
+        Date.parse(startedAtIso) + 135_000,
+      ).toISOString();
+      const completedRun = {
+        ...activeRun,
+        status: "completed" as const,
+        completed_at: completedAtIso,
+        updated_at: completedAtIso,
+      };
+
+      await act(async () => {
+        listeners.get("teamwork:run_updated")?.({ payload: completedRun });
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("session-teamwork-run-duration"),
+        ).toHaveAttribute("data-live", "false");
+      });
+      expect(
+        screen.getByTestId("session-teamwork-run-duration"),
+      ).toHaveTextContent("2m 15s");
+      expect(screen.getByTestId("mission-run-duration")).toHaveAttribute(
+        "data-live",
+        "false",
+      );
+      expect(screen.getByTestId("mission-run-duration")).toHaveTextContent(
+        "2m 15s",
+      );
+
+      // Simulate reload (unmount + remount) with persisted timestamps from backend
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([completedRun]);
+      vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+        run: completedRun,
+        tasks: [{ ...sampleTask, status: "completed", completed_at: completedAtIso }],
+        notes: [],
+      });
+
+      unmount();
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const restoredBadge = await screen.findByTestId(
+        "session-teamwork-run-duration",
+      );
+      expect(restoredBadge).toHaveAttribute("data-live", "false");
+      expect(restoredBadge).toHaveTextContent("2m 15s");
+
+      // Simulate remote worker reconnect updating run snapshot with latest timestamps
+      const updatedCompletedAtIso = new Date(
+        Date.parse(startedAtIso) + 185_000,
+      ).toISOString();
+      const reconnectedRun = {
+        ...completedRun,
+        completed_at: updatedCompletedAtIso,
+        updated_at: updatedCompletedAtIso,
+      };
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([
+        reconnectedRun,
+      ]);
+      vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+        run: reconnectedRun,
+        tasks: [
+          {
+            ...sampleTask,
+            status: "completed",
+            completed_at: updatedCompletedAtIso,
+          },
+        ],
+        notes: [],
+      });
+
+      await act(async () => {
+        listeners.get("ws-reconnected")?.({ payload: null });
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("session-teamwork-run-duration"),
+        ).toHaveTextContent("3m 05s");
+      });
+      expect(screen.getByTestId("mission-run-duration")).toHaveTextContent(
+        "3m 05s",
+      );
+    });
+
+    it("does not render the teamwork duration badge for normal non-teamwork sessions", async () => {
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValueOnce([]);
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(api.listTeamworkRunsForSession).toHaveBeenCalledWith("s1");
+      });
+
+      expect(
+        screen.queryByTestId("session-teamwork-run-duration"),
+      ).not.toBeInTheDocument();
+    });
+
+    it("renders the initial prompt as a user bubble in Chat for historical runs without duplicating persisted messages", async () => {
+      const historicalRun = {
+        id: "run-hist-prompt",
+        session_id: "s1",
+        preset_id: null,
+        goal_prompt: "Audit database indexes and optimize slow queries",
+        status: "completed" as const,
+        config_json: JSON.stringify({ roles: [] }),
+        error: null,
+        started_at: "2026-12-24T10:00:00Z",
+        completed_at: "2026-12-24T10:05:00Z",
+        created_at: "2026-12-24T10:00:00Z",
+        updated_at: "2026-12-24T10:05:00Z",
+      };
+
+      // Case 1: historical run with only assistant reply in messages -> fallback user bubble appears
+      vi.mocked(api.listTeamworkRunsForSession).mockResolvedValue([
+        historicalRun,
+      ]);
+      vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+        run: historicalRun,
+        tasks: [],
+        notes: [],
+      });
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "m-plan",
+          session_id: "s1",
+          role: "assistant",
+          content: "Created index audit plan.",
+          created_at: "2026-12-24T10:01:00Z",
+        },
+      ]);
+
+      const { unmount } = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+
+      await waitFor(() => {
+        expect(
+          document.querySelector('[data-message-id="teamwork-goal-run-hist-prompt"]'),
+        ).toBeInTheDocument();
+      });
+      const fallbackBubble = document.querySelector(
+        '[data-message-id="teamwork-goal-run-hist-prompt"]',
+      ) as HTMLElement;
+      expect(fallbackBubble).toHaveTextContent(
+        "Audit database indexes and optimize slow queries",
+      );
+
+      unmount();
+
+      // Case 2: persisted user message exists -> no duplicate synthetic bubble
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "m-user-persisted",
+          session_id: "s1",
+          role: "user",
+          content: "Audit database indexes and optimize slow queries",
+          created_at: "2026-12-24T10:00:00Z",
+        },
+        {
+          id: "m-plan",
+          session_id: "s1",
+          role: "assistant",
+          content: "Created index audit plan.",
+          created_at: "2026-12-24T10:01:00Z",
+        },
+      ]);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(
+          document.querySelector('[data-message-id="m-user-persisted"]'),
+        ).toBeInTheDocument();
+      });
+      expect(
+        document.querySelector('[data-message-id="teamwork-goal-run-hist-prompt"]'),
+      ).not.toBeInTheDocument();
+    });
+
+    it("shows Teamwork subtask context banner with breadcrumb and navigates back to parent Teamwork session", async () => {
+      const user = userEvent.setup();
+      const onOpenSession = vi.fn();
+
+      const childSession: Session = {
+        ...baseSession,
+        id: "s-worker-t2",
+        title: "[T2] Update Mission Control UI",
+        parent_session_id: "s-parent-tw",
+      };
+
+      const parentRun = {
+        id: "run-parent-44",
+        session_id: "s-parent-tw",
+        preset_id: null,
+        goal_prompt: "Fix Mission Control Teamwork nesting",
+        status: "running" as const,
+        config_json: JSON.stringify({ roles: [] }),
+        error: null,
+        started_at: "2026-12-24T10:00:00Z",
+        completed_at: null,
+        created_at: "2026-12-24T10:00:00Z",
+        updated_at: "2026-12-24T10:01:00Z",
+      };
+
+      const matchingTask = {
+        id: "task-t2",
+        run_id: "run-parent-44",
+        task_key: "T2",
+        title: "Update Mission Control UI",
+        description: "Nest subtasks under parent session",
+        acceptance_criteria: "Tests pass",
+        assigned_role: "frontend_engineer",
+        agent_connection_id: null,
+        depends_on_json: "[]",
+        status: "in_progress" as const,
+        use_worktree: false,
+        worker_session_id: "s-worker-t2",
+        worktree_branch: null,
+        worktree_merged: false,
+        worktree_merge_error: null,
+        retry_count: 0,
+        max_retries: 2,
+        result_summary: null,
+        rework_feedback: null,
+        position: 1,
+        started_at: "2026-12-24T10:01:00Z",
+        completed_at: null,
+        created_at: "2026-12-24T10:00:00Z",
+        updated_at: "2026-12-24T10:01:00Z",
+      };
+
+      vi.mocked(api.getSession).mockResolvedValue({
+        ...baseSession,
+        id: "s-parent-tw",
+        title: "Ship Mission Control improvements",
+      });
+      vi.mocked(api.listTeamworkRunsForSession).mockImplementation(async (sid) =>
+        sid === "s-parent-tw" ? [parentRun] : [],
+      );
+      vi.mocked(api.getTeamworkRunSnapshot).mockResolvedValue({
+        run: parentRun,
+        tasks: [matchingTask],
+        notes: [],
+      });
+
+      render(
+        <SessionView
+          session={childSession}
+          onBack={vi.fn()}
+          onOpenSession={onOpenSession}
+        />,
+      );
+
+      const banner = await screen.findByTestId("teamwork-child-session-banner");
+      expect(banner).toHaveTextContent("Teamwork Subtask");
+
+      await waitFor(() => {
+        expect(screen.getByTestId("teamwork-child-task-key")).toHaveTextContent(
+          "T2",
+        );
+      });
+      expect(banner).toHaveTextContent("frontend engineer");
+      expect(banner).toHaveTextContent("Ship Mission Control improvements");
+      expect(banner).toHaveTextContent("Update Mission Control UI");
+
+      // Clicking "Back to Parent Teamwork" navigates back to the parent session
+      await user.click(screen.getByTestId("teamwork-back-to-parent-btn"));
+      expect(onOpenSession).toHaveBeenCalledWith("s-parent-tw");
+
+      // Clicking the parent breadcrumb link also navigates to the parent session
+      await user.click(
+        within(banner).getByRole("button", {
+          name: "Ship Mission Control improvements",
+        }),
+      );
+      expect(onOpenSession).toHaveBeenCalledTimes(2);
+      expect(onOpenSession).toHaveBeenLastCalledWith("s-parent-tw");
+    });
+
+    it("does not render Teamwork child session banner for top-level sessions without parent_session_id", async () => {
+      render(
+        <SessionView
+          session={baseSession}
+          onBack={vi.fn()}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(api.listMessagesForSession).toHaveBeenCalled();
+      });
+      expect(
+        screen.queryByTestId("teamwork-child-session-banner"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("readonly-child-session-footer"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByText("What would you like to work on?"),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("textbox")).toBeInTheDocument();
+    });
+
+    it("hides empty-chat prompt and composer on Teamwork child sessions and renders a read-only footer", async () => {
+      const user = userEvent.setup();
+      const onOpenSession = vi.fn();
+
+      const childSession: Session = {
+        ...baseSession,
+        id: "s-worker-t3",
+        title: "[T3] Implement new Telegram slash commands",
+        parent_session_id: "s-parent-tw",
+      };
+
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
+
+      render(
+        <SessionView
+          session={childSession}
+          onBack={vi.fn()}
+          onOpenSession={onOpenSession}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(api.listMessagesForSession).toHaveBeenCalledWith("s-worker-t3");
+      });
+
+      // Top starter prompt and quick chips should not appear
+      expect(
+        screen.queryByText("What would you like to work on?"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("Explain this codebase"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("Coordinate a multi-agent team"),
+      ).not.toBeInTheDocument();
+
+      // Composer input/form should not be rendered
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      expect(document.querySelector("form")).not.toBeInTheDocument();
+
+      // Read-only empty state and slim footer should be shown
+      expect(
+        screen.getByTestId("readonly-child-empty-state"),
+      ).toHaveTextContent("No output recorded yet.");
+      const footer = screen.getByTestId("readonly-child-session-footer");
+      expect(footer).toHaveTextContent("Read-only subtask output");
+
+      // Clicking "parent session" in the read-only footer navigates to parent
+      await user.click(
+        within(footer).getByRole("button", { name: "parent session" }),
+      );
+      expect(onOpenSession).toHaveBeenCalledWith("s-parent-tw");
+    });
+
+    it("displays output messages on a read-only Teamwork child session without Quote action or composer", async () => {
+      const childSession: Session = {
+        ...baseSession,
+        id: "s-worker-t4",
+        title: "[T4] Verify worker output",
+        parent_session_id: "s-parent-tw",
+      };
+
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "msg-worker-1",
+          session_id: "s-worker-t4",
+          role: "assistant",
+          content: "Implemented slash commands and verified all unit tests.",
+          created_at: "2026-12-24T10:02:00Z",
+        },
+      ]);
+
+      render(
+        <SessionView
+          session={childSession}
+          onBack={vi.fn()}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      expect(
+        await screen.findByText(
+          "Implemented slash commands and verified all unit tests.",
+        ),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("readonly-child-empty-state"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("What would you like to work on?"),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Quote message" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByTestId("readonly-child-session-footer"),
+      ).toBeInTheDocument();
+    });
+  });
+
+  describe("Captain subagent composer chip and TTL cleanup", () => {
+    it("hides the 'N subagents' composer chip in Captain sessions while rendering it in standard sessions", async () => {
+      const nowIso = new Date().toISOString();
+      const subagentMessages: Message[] = [
+        {
+          id: "m-sub-1",
+          session_id: "s1",
+          role: "subagent",
+          content: JSON.stringify({
+            sessionId: "sub-recent-1",
+            title: "Image Generator",
+            status: "completed",
+          }),
+          created_at: nowIso,
+        },
+        {
+          id: "m-sub-2",
+          session_id: "s1",
+          role: "subagent",
+          content: JSON.stringify({
+            sessionId: "sub-running-1",
+            title: "Research Worker",
+            status: "running",
+          }),
+          created_at: nowIso,
+        },
+      ];
+
+      vi.mocked(api.listMessagesForSession).mockResolvedValue(subagentMessages);
+
+      // Standard non-Captain session: composer chip MUST be visible
+      const { unmount } = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: /2 subagents/i }),
+        ).toBeInTheDocument();
+      });
+      unmount();
+
+      // Captain session: composer chip MUST be hidden
+      const captainSession: Session = {
+        ...baseSession,
+        id: "captain-sub-1",
+        title: "Captain",
+        session_kind: "captain",
+      };
+      vi.mocked(api.listMessagesForSession).mockResolvedValue(
+        subagentMessages.map((m) => ({ ...m, session_id: captainSession.id })),
+      );
+
+      render(<SessionView session={captainSession} onBack={vi.fn()} />);
+      await screen.findByTestId("session-captain-badge");
+      await waitFor(() => {
+        expect(api.listMessagesForSession).toHaveBeenCalledWith(
+          captainSession.id,
+        );
+      });
+      expect(
+        screen.queryByRole("button", { name: /\d+\s+subagent/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("prunes expired completed subagents in Captain sessions but retains them in standard sessions", async () => {
+      const expiredIso = new Date(Date.now() - 45 * 60 * 1000).toISOString();
+      const recentIso = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+
+      const mixedSubagentMessages: Message[] = [
+        {
+          id: "m-sub-old",
+          session_id: "s-old",
+          role: "subagent",
+          content: JSON.stringify({
+            sessionId: "sub-old-1",
+            title: "Stale Worker",
+            status: "completed",
+          }),
+          created_at: expiredIso,
+        },
+        {
+          id: "m-sub-recent",
+          session_id: "s-old",
+          role: "subagent",
+          content: JSON.stringify({
+            sessionId: "sub-recent-2",
+            title: "Fresh Worker",
+            status: "completed",
+          }),
+          created_at: recentIso,
+        },
+      ];
+
+      // Standard session keeps both old and recent completed subagents (2 subagents)
+      vi.mocked(api.listMessagesForSession).mockResolvedValue(
+        mixedSubagentMessages.map((m) => ({ ...m, session_id: baseSession.id })),
+      );
+      const { unmount } = render(
+        <SessionView session={baseSession} onBack={vi.fn()} />,
+      );
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: /2 subagents/i }),
+        ).toBeInTheDocument();
+      });
+      unmount();
+
+      // Captain session prunes the 45-minute-old completed subagent, keeping only Fresh Worker
+      const captainSession: Session = {
+        ...baseSession,
+        id: "captain-prune-1",
+        title: "Captain",
+        session_kind: "captain",
+      };
+      vi.mocked(api.listMessagesForSession).mockResolvedValue(
+        mixedSubagentMessages.map((m) => ({
+          ...m,
+          session_id: captainSession.id,
+        })),
+      );
+
+      render(<SessionView session={captainSession} onBack={vi.fn()} />);
+      await screen.findByTestId("session-captain-badge");
+      await waitFor(() => {
+        expect(api.listMessagesForSession).toHaveBeenCalledWith(
+          captainSession.id,
+        );
+      });
+
+      // Open the inspector/tools drawer to verify only the non-expired subagent remains
+      const toolsToggle = screen.getByRole("button", {
+        name: "Toggle side panel",
+      });
+      fireEvent.click(toolsToggle);
+
+      await waitFor(() => {
+        expect(screen.getByText("Fresh Worker")).toBeInTheDocument();
+      });
+      expect(screen.queryByText("Stale Worker")).not.toBeInTheDocument();
+    });
+
+    it("renders Teamwork toggle + Team Preset picker in Captain composer (even in Simple Mode), passes executionPreference cleanly, and auto-resets after send", async () => {
+      const user = userEvent.setup();
+      const savedPreset = {
+        id: "preset-fullstack",
+        name: "Full-Stack Squad",
+        description: "Frontend + Backend + QA",
+        roles_json: JSON.stringify([
+          { role: "planner", label: "Planner", enabled: true },
+          { role: "implementer", label: "Implementer", enabled: true },
+          { role: "tester", label: "Tester", enabled: true },
+        ]),
+        max_parallel_workers: 3,
+        max_retries: 4,
+        auto_run_plan: true,
+        auto_approve_workers: true,
+        is_default: false,
+        created_at: "2026-12-27T00:00:00Z",
+        updated_at: "2026-12-27T00:00:00Z",
+      };
+
+      vi.mocked(api.listTeamPresets).mockResolvedValue([savedPreset]);
+      vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+      vi.mocked(api.startTeamworkRun).mockClear();
+
+      const captainSession: Session = {
+        ...baseSession,
+        id: "captain-tw-1",
+        project_id: null,
+        title: "Workspace Captain",
+        session_kind: "captain",
+      };
+
+      render(
+        <SessionView
+          session={captainSession}
+          onBack={vi.fn()}
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+        />,
+      );
+
+      await screen.findByTestId("session-captain-badge");
+
+      // Teamwork toggle is rendered in Captain composer even in Simple Mode, defaulting to Off
+      const toggle = screen.getByRole("switch", {
+        name: /enable agent teamwork/i,
+      });
+      expect(toggle).toHaveAttribute("aria-checked", "false");
+
+      // Toggle Teamwork On -> defaults to Auto, does NOT show local Execution Graph tab bar
+      await user.click(toggle);
+      expect(
+        screen.getByRole("switch", { name: /enable agent teamwork/i }),
+      ).toHaveAttribute("aria-checked", "true");
+      expect(
+        screen.queryByRole("tablist", { name: "Session views" }),
+      ).not.toBeInTheDocument();
+
+      const presetTrigger = screen.getByRole("button", {
+        name: /configure team setup/i,
+      });
+      expect(presetTrigger).toHaveTextContent("Auto");
+
+      // Send a message with default Teamwork (Auto, no preset selected)
+      const textarea = screen.getByPlaceholderText(
+        /describe a goal for captain to run with agent teamwork/i,
+      );
+      fireEvent.change(textarea, {
+        target: { value: "Build the billing dashboard" },
+      });
+      await user.click(screen.getByRole("button", { name: /^send$/i }));
+
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledWith(
+          "captain-tw-1",
+          "Build the billing dashboard",
+          undefined,
+          {
+            requestTeamwork: true,
+            teamPresetId: null,
+            teamPresetName: null,
+          },
+        );
+      });
+      // Must NOT launch a local Teamwork run on the Captain session itself
+      expect(api.startTeamworkRun).not.toHaveBeenCalled();
+      // User's persisted visible chat message stays 100% clean
+      expect(api.createMessage).toHaveBeenCalledWith(
+        "captain-tw-1",
+        "user",
+        "Build the billing dashboard",
+      );
+      // Auto-resets back to Off after send
+      await waitFor(() => {
+        expect(
+          screen.getByRole("switch", { name: /enable agent teamwork/i }),
+        ).toHaveAttribute("aria-checked", "false");
+      });
+
+      // Now toggle On again, pick a specific saved Team Preset, and verify menu hides local-only setup items
+      await user.click(
+        screen.getByRole("switch", { name: /enable agent teamwork/i }),
+      );
+      await user.click(
+        screen.getByRole("button", { name: /configure team setup/i }),
+      );
+      const menu = screen.getByRole("menu", { name: "Team preset menu" });
+      expect(
+        within(menu).queryByRole("menuitem", {
+          name: /edit team & guardrails/i,
+        }),
+      ).not.toBeInTheDocument();
+      expect(
+        within(menu).getByRole("menuitem", { name: /create new team/i }),
+      ).toBeInTheDocument();
+
+      await user.click(
+        within(menu).getByRole("menuitem", { name: /Full-Stack Squad/i }),
+      );
+      expect(
+        screen.getByRole("button", { name: /configure team setup/i }),
+      ).toHaveTextContent("Full-Stack Squad");
+
+      fireEvent.change(textarea, {
+        target: { value: "Refactor auth middleware" },
+      });
+      await user.click(screen.getByRole("button", { name: /^send$/i }));
+
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledWith(
+          "captain-tw-1",
+          "Refactor auth middleware",
+          undefined,
+          {
+            requestTeamwork: true,
+            teamPresetId: "preset-fullstack",
+            teamPresetName: "Full-Stack Squad",
+          },
+        );
+      });
+      expect(api.startTeamworkRun).not.toHaveBeenCalled();
+      await waitFor(() => {
+        expect(
+          screen.getByRole("switch", { name: /enable agent teamwork/i }),
+        ).toHaveAttribute("aria-checked", "false");
+      });
+
+      // Next quick message sends normally without executionPreference
+      fireEvent.change(textarea, { target: { value: "Status check?" } });
+      await user.click(screen.getByRole("button", { name: /^send$/i }));
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledWith(
+          "captain-tw-1",
+          "Status check?",
+          undefined,
+        );
+      });
+    });
+
+    it("opens TeamPresetModal from Captain Teamwork picker, auto-selects created preset, preserves draft, and supports editing presets", async () => {
+      const user = userEvent.setup();
+      const captainSession: Session = {
+        ...baseSession,
+        id: "captain-tw-modal-1",
+        title: "Captain",
+        session_kind: "captain",
+      };
+      const existingPreset = {
+        id: "preset-existing",
+        name: "Core Squad",
+        description: "Existing preset",
+        project_id: "p1",
+        roles_json: JSON.stringify([
+          {
+            role: "planner",
+            label: "Planner",
+            agentConnectionId: "a1",
+            configOptions: {},
+            instructions: "Plan it",
+          },
+        ]),
+        max_parallel_workers: 3,
+        max_retries: 5,
+        auto_run_plan: false,
+        auto_approve_workers: true,
+        auto_merge_worktrees: true,
+        is_default: false,
+        created_at: "2026-12-27T00:00:00Z",
+        updated_at: "2026-12-27T00:00:00Z",
+      };
+      const createdPreset = {
+        ...existingPreset,
+        id: "preset-created-captain",
+        name: "Captain Strike Team",
+        description: "Fast parallel team",
+      };
+      const updatedPreset = {
+        ...existingPreset,
+        name: "Core Squad Renamed",
+      };
+
+      vi.mocked(api.listTeamPresets).mockResolvedValue([existingPreset]);
+      vi.mocked(api.createTeamPreset).mockResolvedValue(createdPreset);
+      vi.mocked(api.updateTeamPreset).mockResolvedValue(updatedPreset);
+
+      render(<SessionView session={captainSession} onBack={vi.fn()} />);
+
+      const textarea = (await screen.findByRole(
+        "textbox",
+      )) as HTMLTextAreaElement;
+      fireEvent.change(textarea, {
+        target: { value: "Keep this Captain draft intact!" },
+      });
+
+      await user.click(
+        screen.getByRole("switch", { name: /enable agent teamwork/i }),
+      );
+      await user.click(
+        screen.getByRole("button", { name: /configure team setup/i }),
+      );
+      const menu = screen.getByRole("menu", { name: "Team preset menu" });
+      await user.click(
+        within(menu).getByRole("menuitem", { name: /create new team/i }),
+      );
+
+      const dialog = screen.getByRole("dialog", {
+        name: /create team preset/i,
+      });
+      await user.type(
+        within(dialog).getByLabelText(/team name/i),
+        "Captain Strike Team",
+      );
+      await user.click(
+        within(dialog).getByRole("button", { name: /save & select/i }),
+      );
+
+      await waitFor(() => {
+        expect(api.createTeamPreset).toHaveBeenCalledTimes(1);
+      });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      // Auto-selected, Teamwork stays ON, and draft text is untouched
+      expect(
+        screen.getByRole("switch", { name: /enable agent teamwork/i }),
+      ).toHaveAttribute("aria-checked", "true");
+      expect(
+        screen.getByRole("button", { name: /configure team setup/i }),
+      ).toHaveTextContent("Captain Strike Team");
+      expect(textarea.value).toBe("Keep this Captain draft intact!");
+
+      // Quick-edit existing preset from picker
+      await user.click(
+        screen.getByRole("button", { name: /configure team setup/i }),
+      );
+      await user.click(
+        screen.getByRole("button", { name: /edit core squad/i }),
+      );
+      const editDialog = screen.getByRole("dialog", {
+        name: /edit team preset/i,
+      });
+      const editNameInput = within(editDialog).getByLabelText(/team name/i);
+      await user.clear(editNameInput);
+      await user.type(editNameInput, "Core Squad Renamed");
+      await user.click(
+        within(editDialog).getByRole("button", { name: /save changes/i }),
+      );
+
+      await waitFor(() => {
+        expect(api.updateTeamPreset).toHaveBeenCalledWith(
+          "preset-existing",
+          expect.objectContaining({ name: "Core Squad Renamed" }),
+        );
+      });
+      expect(textarea.value).toBe("Keep this Captain draft intact!");
+    });
+
+    it("opens TeamPresetModal from normal chat Teamwork picker, auto-selects created preset, and preserves draft", async () => {
+      const user = userEvent.setup();
+      const createdPreset = {
+        id: "preset-normal-1",
+        name: "Normal Chat Squad",
+        description: "Custom team",
+        project_id: "p1",
+        roles_json: JSON.stringify([
+          {
+            role: "planner",
+            label: "Planner",
+            agentConnectionId: "a1",
+            configOptions: {},
+            instructions: "Plan",
+          },
+        ]),
+        max_parallel_workers: 3,
+        max_retries: 10,
+        auto_run_plan: false,
+        auto_approve_workers: true,
+        auto_merge_worktrees: true,
+        is_default: false,
+        created_at: "2026-12-27T00:00:00Z",
+        updated_at: "2026-12-27T00:00:00Z",
+      };
+
+      vi.mocked(api.listTeamPresets).mockResolvedValue([]);
+      vi.mocked(api.createTeamPreset).mockResolvedValue(createdPreset);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const textarea = (await screen.findByRole(
+        "textbox",
+      )) as HTMLTextAreaElement;
+      fireEvent.change(textarea, {
+        target: { value: "Preserve my normal chat draft" },
+      });
+
+      await user.click(
+        screen.getByRole("switch", { name: /enable agent teamwork/i }),
+      );
+      await user.click(
+        screen.getByRole("button", { name: /configure team setup/i }),
+      );
+      const menu = screen.getByRole("menu", { name: "Team preset menu" });
+      await user.click(
+        within(menu).getByRole("menuitem", { name: /create new team/i }),
+      );
+
+      const dialog = screen.getByRole("dialog", {
+        name: /create team preset/i,
+      });
+      await user.type(
+        within(dialog).getByLabelText(/team name/i),
+        "Normal Chat Squad",
+      );
+      await user.click(
+        within(dialog).getByRole("button", { name: /save & select/i }),
+      );
+
+      await waitFor(() => {
+        expect(api.createTeamPreset).toHaveBeenCalledTimes(1);
+      });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("switch", { name: /enable agent teamwork/i }),
+      ).toHaveAttribute("aria-checked", "true");
+      expect(
+        screen.getByRole("button", { name: /configure team setup/i }),
+      ).toHaveTextContent("Normal Chat Squad");
+      expect(textarea.value).toBe("Preserve my normal chat draft");
+    });
+
+    it("keeps normal non-Captain Teamwork launch behavior unchanged when Teamwork toggle is enabled", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.startTeamworkRun).mockClear();
+      vi.mocked(api.sendPrompt).mockClear();
+      vi.mocked(api.startTeamworkRun).mockResolvedValueOnce({
+        id: "tw-normal-1",
+        session_id: baseSession.id,
+        preset_id: null,
+        goal_prompt: "Implement dark mode",
+        status: "planning",
+        config_json: "{}",
+        error: null,
+        created_at: "2026-12-27T00:00:00Z",
+        updated_at: "2026-12-27T00:00:00Z",
+      });
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const toggle = await screen.findByRole("switch", {
+        name: /enable agent teamwork/i,
+      });
+      await user.click(toggle);
+
+      // Normal session still shows local Execution Graph tab strip and Launch Team button
+      expect(
+        screen.getByRole("tablist", { name: "Session views" }),
+      ).toBeInTheDocument();
+
+      const textarea = screen.getByPlaceholderText(
+        /describe a complex task for the team/i,
+      );
+      fireEvent.change(textarea, {
+        target: { value: "Implement dark mode" },
+      });
+      await user.click(screen.getByRole("button", { name: /launch team/i }));
+
+      await waitFor(() => {
+        expect(api.startTeamworkRun).toHaveBeenCalledTimes(1);
+      });
+      expect(api.sendPrompt).not.toHaveBeenCalled();
+    });
+  });
+});
