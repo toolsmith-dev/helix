@@ -11,6 +11,7 @@ mod attachments_tests;
 mod auth_flow_tests;
 mod auth_tests;
 mod automations_and_task_queue_tests;
+mod automations_live_session_and_policy_tests;
 mod azure_devops_regression_tests;
 mod browser_tests;
 mod cancelled_empty_turn_tests;

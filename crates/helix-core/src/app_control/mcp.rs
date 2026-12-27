@@ -978,6 +978,11 @@ pub fn app_control_extended_tool_definitions() -> Value {
                     "agentName": { "type": "string" },
                     "targetNodeId": { "type": "string", "description": "Optional remote worker node ID or name (use 'local' to clear)." },
                     "useWorktree": { "type": "boolean" },
+                    "permissionPolicy": {
+                        "type": "string",
+                        "enum": ["allow-all", "read-only", "deny-all"],
+                        "description": "Headless permission policy enforced during automation runs ('allow-all', 'read-only', or 'deny-all'; defaults to 'read-only' on create)."
+                    },
                     "enabled": { "type": "boolean" }
                 },
                 "required": ["action"]
@@ -2919,6 +2924,7 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "agentName",
                     "targetNodeId",
                     "useWorktree",
+                    "permissionPolicy",
                     "enabled",
                 ],
             )?;
@@ -2940,6 +2946,9 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             let _ = opt_non_empty_str(obj, "agentName")?;
             let _ = opt_non_empty_str(obj, "targetNodeId")?;
             let _ = opt_bool(obj, "useWorktree")?;
+            if let Some(p) = opt_non_empty_str(obj, "permissionPolicy")? {
+                validate_enum(&p, "permissionPolicy", &["allow-all", "read-only", "deny-all"])?;
+            }
             let _ = opt_bool(obj, "enabled")?;
             Ok(Value::Object(obj.clone()))
         }

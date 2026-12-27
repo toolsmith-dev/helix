@@ -166,6 +166,8 @@ pub struct AcpSessionManager {
     pub probed_available_commands: TokioMutex<HashMap<String, Vec<AvailableCommand>>>,
     pub session_agent_ids: TokioMutex<HashMap<String, String>>,
     pub session_config_overrides: TokioMutex<HashMap<String, HashMap<String, String>>>,
+    pub session_working_dir_overrides: TokioMutex<HashMap<String, String>>,
+    pub session_headless_policies: Arc<TokioMutex<HashMap<String, HeadlessPermissionPolicy>>>,
     pub idle_timeout: std::time::Duration,
     pub no_resume_idle_timeout: std::time::Duration,
     pub max_idle_sessions: usize,
@@ -244,6 +246,8 @@ impl Default for AcpSessionManager {
             probed_available_commands: TokioMutex::new(HashMap::new()),
             session_agent_ids: TokioMutex::new(HashMap::new()),
             session_config_overrides: TokioMutex::new(HashMap::new()),
+            session_working_dir_overrides: TokioMutex::new(HashMap::new()),
+            session_headless_policies: Arc::new(TokioMutex::new(HashMap::new())),
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             no_resume_idle_timeout: NO_RESUME_IDLE_TIMEOUT,
             max_idle_sessions: DEFAULT_MAX_IDLE_ACP_SESSIONS,
@@ -1267,6 +1271,8 @@ pub async fn delete_project(
         acp_manager.pty_manager.close_for_session(sid);
         acp_manager.session_allow_all.lock().await.remove(sid);
         acp_manager.session_allowed_tools.lock().await.remove(sid);
+        acp_manager.session_headless_policies.lock().await.remove(sid);
+        acp_manager.session_working_dir_overrides.lock().await.remove(sid);
         acp_manager.session_prompt_locks.lock().await.remove(sid);
         acp_manager.session_config_overrides.lock().await.remove(sid);
         acp_manager.session_agent_ids.lock().await.remove(sid);
@@ -2009,6 +2015,8 @@ pub async fn delete_session_with_events(
         }
         acp_manager.session_allow_all.lock().await.remove(child_id);
         acp_manager.session_allowed_tools.lock().await.remove(child_id);
+        acp_manager.session_headless_policies.lock().await.remove(child_id);
+        acp_manager.session_working_dir_overrides.lock().await.remove(child_id);
         acp_manager.session_prompt_locks.lock().await.remove(child_id);
         acp_manager.session_config_overrides.lock().await.remove(child_id);
         acp_manager.session_agent_ids.lock().await.remove(child_id);
@@ -2037,6 +2045,8 @@ pub async fn delete_session_with_events(
     acp_manager.desktop_manager.destroy_session_if_active(&id).await;
     acp_manager.session_allow_all.lock().await.remove(&id);
     acp_manager.session_allowed_tools.lock().await.remove(&id);
+    acp_manager.session_headless_policies.lock().await.remove(&id);
+    acp_manager.session_working_dir_overrides.lock().await.remove(&id);
     acp_manager.session_prompt_locks.lock().await.remove(&id);
     acp_manager.session_config_overrides.lock().await.remove(&id);
     acp_manager.session_agent_ids.lock().await.remove(&id);
@@ -4776,8 +4786,26 @@ async fn ensure_acp_session(
         Some(pid) => Some(fetch_project(db, pid).await?),
         None => None,
     };
-    let cwd = ensure_session_worktree_for_resume(db, &mut session, project.as_ref(), &agent.config)
-        .await;
+    let cwd = if session
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        ensure_session_worktree_for_resume(db, &mut session, project.as_ref(), &agent.config).await
+    } else if let Some(override_dir) = acp_manager
+        .session_working_dir_overrides
+        .lock()
+        .await
+        .get(session_id)
+        .cloned()
+        .filter(|s| !s.trim().is_empty())
+    {
+        override_dir
+    } else {
+        ensure_session_worktree_for_resume(db, &mut session, project.as_ref(), &agent.config).await
+    };
 
     let console_logs_err = acp_manager.session_console_logs.clone();
     let sid_err = session_id.to_string();
@@ -8764,6 +8792,117 @@ async fn send_prompt_with_captain_policy(
     Ok(completion)
 }
 
+#[derive(Debug, Clone)]
+pub struct ManagedHeadlessPromptOutcome {
+    pub output_text: String,
+    pub cancelled: bool,
+}
+
+/// Runs a prompt through the full managed `AcpSessionManager` session lifecycle
+/// (live `EventSink` streaming, `active_turns` visibility in Mission Control /
+/// Sessions, internal MCP servers such as `helix-notifications` and
+/// `helix-memory`, and message/tool-call persistence) while enforcing a
+/// headless `HeadlessPermissionPolicy` so the turn never hangs waiting for
+/// interactive UI clicks.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_managed_headless_prompt(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: String,
+    content: String,
+    permission_policy: HeadlessPermissionPolicy,
+    working_dir_override: Option<String>,
+    config_overrides: HashMap<String, String>,
+    timeout: std::time::Duration,
+) -> Result<ManagedHeadlessPromptOutcome, String> {
+    acp_manager
+        .session_headless_policies
+        .lock()
+        .await
+        .insert(session_id.clone(), permission_policy);
+
+    if let Some(dir) = working_dir_override
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        acp_manager
+            .session_working_dir_overrides
+            .lock()
+            .await
+            .insert(session_id.clone(), dir);
+    }
+
+    acp_manager
+        .browser_pool
+        .mark_headless_only(&session_id)
+        .await;
+
+    if !config_overrides.is_empty() {
+        acp_manager
+            .session_config_overrides
+            .lock()
+            .await
+            .insert(session_id.clone(), config_overrides.clone());
+        if connect_acp_session(sink.clone(), db, acp_manager, session_id.clone())
+            .await
+            .is_ok()
+        {
+            for (k, v) in &config_overrides {
+                let _ = set_session_config_option(
+                    sink.clone(),
+                    db,
+                    acp_manager,
+                    session_id.clone(),
+                    k.clone(),
+                    v.clone(),
+                )
+                .await;
+            }
+        }
+    }
+
+    let prompt_fut = send_prompt_with_captain_policy(
+        sink.clone(),
+        db,
+        acp_manager,
+        session_id.clone(),
+        content,
+        None,
+        false,
+        crate::captain::CaptainTurnKind::UserInitiated,
+    );
+
+    let result = match tokio::time::timeout(timeout, prompt_fut).await {
+        Ok(Ok(completion)) => Ok(ManagedHeadlessPromptOutcome {
+            output_text: completion.final_content,
+            cancelled: completion.cancelled,
+        }),
+        Ok(Err(err)) => Err(err),
+        Err(_) => {
+            let _ = cancel_prompt_for_session(sink.clone(), Some(db), acp_manager, session_id.clone())
+                .await;
+            Err(format!(
+                "Automation prompt timed out after {}s",
+                timeout.as_secs()
+            ))
+        }
+    };
+
+    acp_manager
+        .session_headless_policies
+        .lock()
+        .await
+        .remove(&session_id);
+    acp_manager
+        .session_working_dir_overrides
+        .lock()
+        .await
+        .remove(&session_id);
+
+    result
+}
+
 /// Sends a prompt directly through the local ACP session, bypassing remote-bound
 /// worker routing (used by local Teamwork coordinator planner/synthesis phases when
 /// falling back to local orchestration for container/ephemeral worker sessions).
@@ -9355,6 +9494,7 @@ async fn send_prompt_inner(
     let pending_perms = acp_manager.pending_permissions.clone();
     let session_allow_all = acp_manager.session_allow_all.clone();
     let session_allowed_tools = acp_manager.session_allowed_tools.clone();
+    let session_headless_policies = acp_manager.session_headless_policies.clone();
     let terminal_manager = acp_manager.terminal_manager.clone();
     let teamwork_bindings = acp_manager.teamwork_session_bindings.clone();
     let default_cwd = cached.working_dir.clone();
@@ -9372,6 +9512,7 @@ async fn send_prompt_inner(
         let pending_perms = pending_perms.clone();
         let session_allow_all = session_allow_all.clone();
         let session_allowed_tools = session_allowed_tools.clone();
+        let session_headless_policies = session_headless_policies.clone();
         let terminal_manager = terminal_manager.clone();
         let teamwork_bindings = teamwork_bindings.clone();
         let default_cwd = default_cwd.clone();
@@ -9485,7 +9626,34 @@ async fn send_prompt_inner(
 
                 let mut auto_reason: Option<&'static str> = None;
                 let mut deny_reason: Option<&'static str> = None;
-                if is_captain_perm
+                let headless_policy_active = session_headless_policies
+                    .lock()
+                    .await
+                    .get(&session_id_perm)
+                    .cloned();
+                if let Some(ref headless_policy) = headless_policy_active {
+                    if headless_policy.allows(kind.as_deref(), &tool_key) {
+                        auto_reason = Some(match headless_policy {
+                            HeadlessPermissionPolicy::AllowAll => "automation policy (allow-all)",
+                            HeadlessPermissionPolicy::ReadOnly => "automation policy (read-only)",
+                            HeadlessPermissionPolicy::AllowTools(_) => {
+                                "automation policy (allow-tools)"
+                            }
+                            HeadlessPermissionPolicy::DenyAll => "automation policy (deny-all)",
+                        });
+                    } else {
+                        deny_reason = Some(match headless_policy {
+                            HeadlessPermissionPolicy::ReadOnly => "automation policy (read-only)",
+                            HeadlessPermissionPolicy::DenyAll => "automation policy (deny-all)",
+                            HeadlessPermissionPolicy::AllowTools(_) => {
+                                "automation policy (allow-tools)"
+                            }
+                            HeadlessPermissionPolicy::AllowAll => "automation policy (allow-all)",
+                        });
+                    }
+                }
+                if headless_policy_active.is_none()
+                    && is_captain_perm
                     && crate::captain::should_auto_approve_captain_helix_mcp_tool(
                         parsed.tool_call.as_ref(),
                         tool_name.as_deref(),
@@ -9494,7 +9662,7 @@ async fn send_prompt_inner(
                 {
                     auto_reason = Some("Captain internal Helix MCP tool");
                 }
-                if auto_reason.is_none() {
+                if headless_policy_active.is_none() && auto_reason.is_none() {
                     if let Some(ref pid) = project_id_perm {
                         if let Ok(Some((policy,))) = query_as::<_, (String,)>(
                             "SELECT permission_policy FROM projects WHERE id = ?",
@@ -9524,7 +9692,7 @@ async fn send_prompt_inner(
                         auto_reason = Some("quick chat policy (allow_all)");
                     }
                 }
-                if auto_reason.is_none() && deny_reason.is_none() {
+                if headless_policy_active.is_none() && auto_reason.is_none() && deny_reason.is_none() {
                     if let Some(conn_policy) =
                         crate::connectors::get_connector_policy_for_session(&db_pool, &session_id_perm)
                             .await
@@ -9568,12 +9736,13 @@ async fn send_prompt_inner(
                         }
                     }));
                 }
-                if auto_reason.is_none()
+                if headless_policy_active.is_none()
+                    && auto_reason.is_none()
                     && session_allow_all.lock().await.contains(&session_id_perm)
                 {
                     auto_reason = Some("session (allow all)");
                 }
-                if auto_reason.is_none() {
+                if headless_policy_active.is_none() && auto_reason.is_none() {
                     let tools = session_allowed_tools.lock().await;
                     if tools
                         .get(&session_id_perm)
@@ -9583,7 +9752,7 @@ async fn send_prompt_inner(
                         auto_reason = Some("session rule");
                     }
                 }
-                if auto_reason.is_none() {
+                if headless_policy_active.is_none() && auto_reason.is_none() {
                     if let Some(ref pid) = project_id_perm {
                         if let Ok(Some(_)) = query_as::<_, (String,)>(
                             "SELECT id FROM permission_rules WHERE scope = 'project' AND project_id = ? AND (tool_name = ? OR tool_name = '*') LIMIT 1",
@@ -9597,7 +9766,7 @@ async fn send_prompt_inner(
                         }
                     }
                 }
-                if auto_reason.is_none() {
+                if headless_policy_active.is_none() && auto_reason.is_none() {
                     if let Ok(Some(_)) = query_as::<_, (String,)>(
                         "SELECT id FROM permission_rules WHERE scope = 'global' AND (tool_name = ? OR tool_name = '*') LIMIT 1",
                     )
@@ -9655,6 +9824,14 @@ async fn send_prompt_inner(
                             "outcome": {
                                 "outcome": "selected",
                                 "optionId": allow_opt_id
+                            }
+                        }));
+                    } else if headless_policy_active.is_some() {
+                        // Never hang waiting for manual permission clicks on a headless session
+                        // if the agent omitted allow options.
+                        return Ok(serde_json::json!({
+                            "outcome": {
+                                "outcome": "cancelled"
                             }
                         }));
                     }
