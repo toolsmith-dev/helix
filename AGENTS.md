@@ -14,21 +14,21 @@
   - Always place Rust tests in separate files under `tests/integration/` (`crates/helix-core/tests/integration/`, `crates/helix-server/tests/integration/`, `src-tauri/tests/integration/`) and register each new module (`mod <name>;`) in that crate's `tests/integration/main.rs` (keeping 1 integration test binary per crate for fast linking).
   - Do **not** add `#[cfg(test)] mod tests` blocks inside main Rust source files.
 - **Visual QA for UI changes**:
-  - Whenever performing QA on frontend/UI changes, **always capture and visually inspect screenshots** (both dark and light themes where relevant) alongside running `npm test` and `npm run build` to verify layout, spacing, contrast, overflow, modal layering, and visual polish.
+  - Whenever performing QA on frontend/UI changes, **always capture and visually inspect screenshots** (both dark and light themes where relevant) alongside running `pnpm test` and `pnpm run build` to verify layout, spacing, contrast, overflow, modal layering, and visual polish.
 - **Verification commands**:
-  - Targeted frontend test (fast iteration — prefer during development): `npx vitest run <path/to/file.test.tsx>`
-  - Full frontend test suite (~90s across 137+ jsdom files — run once before finishing): `npm test`
-  - Frontend typecheck + build: `npm run build`
+  - Targeted frontend test (fast iteration — prefer during development): `pnpm exec vitest run <path/to/file.test.tsx>`
+  - Full frontend test suite (~90s across 137+ jsdom files — run once before finishing): `pnpm test`
+  - Frontend typecheck + build: `pnpm run build`
   - Rust workspace tests: `cargo nextest run --workspace` (preferred if `cargo-nextest` is installed) or `cargo test --workspace`
   - Fast local Rust builds across git worktrees: configure `rustc-wrapper = "sccache"` in `~/.cargo/config.toml` (shares compiled dependencies across worktrees), and optionally use `mold` (Linux) or `lld` (`lld-link` on Windows) for faster linking; `Cargo.toml` already sets `[profile.dev.package."*"] debug = 0`.
 
 ## Running Locally & Visual QA
 - **Fast seeded UI preview (no Rust backend required)**:
-  1. Build the frontend bundle: `npm run build`
-  2. Start the seeded mock RPC + static server: `npm run qa:serve` (serves `dist/` on `http://127.0.0.1:4177` by default; override with `QA_PORT=<port>` or `--port <port>`). It auto-configures `localStorage` (`helix_remote_backends` / `helix_active_backend`) so the app boots immediately with realistic projects, Captain sessions, Active Workstreams, and First-Run Wizard state.
+  1. Build the frontend bundle: `pnpm run build`
+  2. Start the seeded mock RPC + static server: `pnpm run qa:serve` (serves `dist/` on `http://127.0.0.1:4177` by default; override with `QA_PORT=<port>` or `--port <port>`). It auto-configures `localStorage` (`helix_remote_backends` / `helix_active_backend`) so the app boots immediately with realistic projects, Captain sessions, Active Workstreams, and First-Run Wizard state.
   3. Open `http://127.0.0.1:4177` in `helix-browser` (or headless Chrome CDP) and capture + visually inspect screenshots via `read_file`.
-- **Frontend HMR dev server (UI-only edits)**: `npm run dev` (Vite dev server).
-- **Full web app with real Rust backend**: `npm run build` followed by `cargo run -p helix-server -- --static-dir dist --port 4177 --db <temp.db>`.
+- **Frontend HMR dev server (UI-only edits)**: `pnpm run dev` (Vite dev server).
+- **Full web app with real Rust backend**: `pnpm run build` followed by `cargo run -p helix-server -- --static-dir dist --port 4177 --db <temp.db>`.
 - **Windows PowerShell 5.1 shell note**: Do not chain commands with `&&` or `||`; use `; if ($LASTEXITCODE -eq 0) { ... }` instead.
 
 ## Key Frontend Entry Points

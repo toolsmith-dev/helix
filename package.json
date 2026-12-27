@@ -2,6 +2,7 @@
   "name": "helix-acp-harness",
   "private": true,
   "version": "0.1.125",
+  "packageManager": "pnpm@10.34.10",
   "type": "module",
   "scripts": {
     "dev": "vite",

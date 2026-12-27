@@ -14,7 +14,7 @@ const PORT = Number(
 const DIST_DIR = fileURLToPath(new URL("../dist", import.meta.url));
 if (!fs.existsSync(path.join(DIST_DIR, "index.html"))) {
   console.error(
-    `Missing built frontend at ${DIST_DIR}. Run \`npm run build\` before \`npm run qa:serve\`.`,
+    `Missing built frontend at ${DIST_DIR}. Run \`pnpm run build\` before \`pnpm run qa:serve\`.`,
   );
   process.exit(1);
 }
