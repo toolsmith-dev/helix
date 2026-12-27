@@ -1777,4 +1777,34 @@ describe("api Tauri invoke wrappers", () => {
       force: true,
     });
   });
+
+  it("throws when browser popup blocker blocks openSessionWindow or openWorkspaceWindow", async () => {
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    try {
+      await expect(
+        api.openSessionWindow("sess-blocked", "Blocked Chat"),
+      ).rejects.toThrow(/blocked by the browser/i);
+      await expect(
+        api.openWorkspaceWindow(
+          "mission-control",
+          { detachedWorkspace: "mission-control" },
+          "Mission Control",
+        ),
+      ).rejects.toThrow(/blocked by the browser/i);
+
+      openSpy.mockReturnValue({} as Window);
+      await expect(
+        api.openSessionWindow("sess-ok", "Allowed Chat"),
+      ).resolves.toBeUndefined();
+      await expect(
+        api.openWorkspaceWindow(
+          "mission-control",
+          { detachedWorkspace: "mission-control" },
+          "Mission Control",
+        ),
+      ).resolves.toBeUndefined();
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
 });

@@ -136,3 +136,29 @@ fn main_window_configures_bounded_webview2_cache_args() {
         args
     );
 }
+
+#[test]
+fn default_capability_covers_main_session_and_workspace_windows() {
+    let cap: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(manifest_dir().join("capabilities").join("default.json"))
+            .expect("src-tauri/capabilities/default.json must exist"),
+    )
+    .expect("default.json must be valid JSON");
+
+    let windows: Vec<&str> = cap["windows"]
+        .as_array()
+        .expect("capabilities.default.json windows must be an array")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+
+    assert!(windows.contains(&"main"), "default capability must include main");
+    assert!(
+        windows.contains(&"session-*"),
+        "default capability must include session-*"
+    );
+    assert!(
+        windows.contains(&"workspace-*"),
+        "default capability must include workspace-*"
+    );
+}

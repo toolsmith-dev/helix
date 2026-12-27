@@ -190,6 +190,7 @@ import PullRequestDetailView from "./components/sourceControl/PullRequestDetailV
 import SessionView from "./components/SessionView";
 import {
   clearNativeBrowserCacheForSession,
+  clearPendingBrowserTransferOpen,
   isNativeBrowserPanelVisibleForSession,
   markPendingBrowserAutoOpen,
   markPendingBrowserTransferOpen,
@@ -440,6 +441,7 @@ function App() {
   const [isInstallingUpdate, setIsInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<number | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [popoutError, setPopoutError] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [uiPreferencesHydrated, setUiPreferencesHydrated] = useState(false);
   const [manualOnboardingOpen, setManualOnboardingOpen] = useState(false);
@@ -3069,16 +3071,50 @@ function App() {
     }
   };
 
-  const detachSessionToWindow = (session: Session) => {
-    markQuickChatActive(session.id);
+  useEffect(() => {
+    if (!popoutError || typeof window === "undefined") return;
+    const timer = window.setTimeout(() => setPopoutError(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [popoutError]);
+
+  const showPopoutError = useCallback((err: unknown) => {
+    const detail =
+      err instanceof Error
+        ? err.message
+        : typeof err === "string"
+          ? err
+          : "";
+    setPopoutError(
+      detail.trim()
+        ? `Failed to open pop-out window: ${detail.trim()}`
+        : "Failed to open pop-out window.",
+    );
+  }, []);
+
+  const detachSessionToWindow = async (
+    session: Session,
+    options?: { closeSimpleOverlay?: boolean },
+  ): Promise<boolean> => {
     if (isNativeBrowserPanelVisibleForSession(session.id)) {
       markPendingBrowserTransferOpen(session.id);
     }
-    detachedSessionIdsRef.current.add(session.id);
-    void openSessionWindow(session.id, session.title).catch((err) => {
-      detachedSessionIdsRef.current.delete(session.id);
+    try {
+      await openSessionWindow(session.id, session.title);
+    } catch (err) {
+      clearPendingBrowserTransferOpen(session.id);
       console.error("Failed to open detached session window:", err);
-    });
+      showPopoutError(err);
+      return false;
+    }
+    markQuickChatActive(session.id);
+    detachedSessionIdsRef.current.add(session.id);
+    if (options?.closeSimpleOverlay) {
+      setSimpleOverlayStack((prev) =>
+        prev.filter(
+          (item) => !(item.kind === "session" && item.session.id === session.id),
+        ),
+      );
+    }
     setOpenSessions((prev) => {
       const next = prev.filter((s) => s.id !== session.id);
       const { preferredFocusId, shouldReturnToSingle } =
@@ -3096,6 +3132,7 @@ function App() {
       }
       return next;
     });
+    return true;
   };
 
   const reattachHandlerRef = useRef<(sessionId: string) => void>(() => {});
@@ -4724,13 +4761,15 @@ function App() {
     : null;
 
   const detachWorkspaceTabToWindow = useCallback(
-    (target: DetachedWorkspaceParams) => {
+    async (target: DetachedWorkspaceParams): Promise<boolean> => {
       const desc = buildWorkspaceWindowDescriptor(target);
-      void openWorkspaceWindow(desc.windowKey, desc.queryParams, desc.title).catch(
-        (err) => {
-          console.error("Failed to open detached workspace window:", err);
-        },
-      );
+      try {
+        await openWorkspaceWindow(desc.windowKey, desc.queryParams, desc.title);
+      } catch (err) {
+        console.error("Failed to open detached workspace window:", err);
+        showPopoutError(err);
+        return false;
+      }
       if (target.kind === "mission-control") {
         closeMissionControlTab();
       } else if (target.kind === "inbox") {
@@ -4766,6 +4805,7 @@ function App() {
         );
         if (match) closeIssueTab(match.id);
       }
+      return true;
     },
     [
       closeMissionControlTab,
@@ -4774,6 +4814,7 @@ function App() {
       closeIssueTab,
       openPrTabs,
       openIssueTabs,
+      showPopoutError,
     ],
   );
 
@@ -5549,6 +5590,28 @@ function App() {
             </div>
           </div>
         )}
+      {popoutError && (
+        <div
+          role="alert"
+          data-testid="popout-error-toast"
+          className="px-3 py-2 bg-destructive/12 border-b border-destructive/35 text-xs flex items-center justify-between gap-2 shrink-0"
+        >
+          <div className="flex items-center gap-2 min-w-0 text-destructive">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span className="font-medium truncate">{popoutError}</span>
+          </div>
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            aria-label="Dismiss pop-out error"
+            onClick={() => setPopoutError(null)}
+            className="h-6 w-6 text-destructive hover:text-destructive shrink-0"
+          >
+            <X className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      )}
       {availableUpdate && !updateBannerDismissed && (
         <div
           role="status"
@@ -6365,7 +6428,13 @@ function App() {
                           }
                         : undefined
                     }
-                    onDetachWindow={() => detachSessionToWindow(sess)}
+                    onDetachWindow={
+                      isSimpleMode && sess.session_kind === "captain"
+                        ? undefined
+                        : () => {
+                            void detachSessionToWindow(sess);
+                          }
+                    }
                     settings={settings}
                     onUpdateSettings={(patch) =>
                       commitSettings((prev) => ({ ...prev, ...patch }))
@@ -6831,6 +6900,16 @@ function App() {
                       }
                       onOpenAgents={() => openSettings("agents")}
                       onOpenUsageReport={() => setShowUsageReport(true)}
+                      onDetachWindow={
+                        topSimpleOverlay.session.session_kind === "captain"
+                          ? undefined
+                          : () => {
+                              void detachSessionToWindow(
+                                topSimpleOverlay.session,
+                                { closeSimpleOverlay: true },
+                              );
+                            }
+                      }
                       settings={settings}
                       onUpdateSettings={(patch) =>
                         commitSettings((prev) => ({ ...prev, ...patch }))
