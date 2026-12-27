@@ -130,7 +130,7 @@ import {
   getMatchingSettingsTabs,
   groupSettingsSearchMatches,
   searchSettings,
-  sortSettingsTabs,
+  SETTINGS_GROUPS,
   type SettingsSearchItem,
 } from "./settingsSearchIndex";
 
@@ -163,6 +163,7 @@ function normalizeMemoryConfigState(cfg?: Partial<MemoryConfig> | null): MemoryC
 
 export type SettingsTab =
   | "chat"
+  | "captain"
   | "macros"
   | "automations"
   | "skills"
@@ -339,6 +340,7 @@ export default function SettingsModal({
     null,
   );
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const navRef = useRef<HTMLElement | null>(null);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const [perfLogVersion, setPerfLogVersion] = useState(0);
@@ -456,6 +458,12 @@ export default function SettingsModal({
   useEffect(() => {
     setConfirmingResetTab(null);
     setRecordingShortcutId(null);
+    const activeBtn = navRef.current?.querySelector<HTMLElement>(
+      `[data-settings-tab="${activeTab}"]`,
+    );
+    if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
+      activeBtn.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
   }, [activeTab]);
 
   useEffect(() => {
@@ -752,52 +760,81 @@ export default function SettingsModal({
     }
   };
 
-  const allTabs = useMemo(
+  const tabMetaById = useMemo(
     () =>
-      sortSettingsTabs<
+      ({
+        appearance: { id: "appearance", label: "Appearance", icon: Palette },
+        chat: { id: "chat", label: "Chat", icon: MessageSquare },
+        voice: { id: "voice", label: "Voice", icon: Mic },
+        shortcuts: { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
+        agents: { id: "agents", label: "ACP Agents", icon: Bot },
+        captain: { id: "captain", label: "Captain", icon: Compass },
+        automations: {
+          id: "automations",
+          label: "Automations",
+          icon: CalendarClock,
+        },
+        skills: { id: "skills", label: "Skills", icon: Sparkles },
+        macros: { id: "macros", label: "Macros", icon: Zap },
+        source_control: {
+          id: "source_control",
+          label: "Source Control",
+          icon: GitBranch,
+        },
+        worktrees: { id: "worktrees", label: "Worktrees", icon: FolderGit2 },
+        memory: { id: "memory", label: "Memory", icon: Brain },
+        browser: { id: "browser", label: "Browser", icon: Globe },
+        connectors: { id: "connectors", label: "Connectors", icon: Send },
+        worker_nodes: {
+          id: "worker_nodes",
+          label: "Worker Nodes",
+          icon: Server,
+        },
+        secrets: { id: "secrets", label: "Secrets", icon: KeyRound },
+        storage: { id: "storage", label: "Storage", icon: HardDrive },
+        about: { id: "about", label: "About", icon: Info },
+      }) satisfies Record<
+        SettingsTab,
         { id: SettingsTab; label: string; icon: typeof MessageSquare }
-      >([
-        { id: "chat", label: "Chat", icon: MessageSquare },
-        { id: "macros", label: "Macros", icon: Zap },
-        { id: "automations", label: "Automations", icon: CalendarClock },
-        { id: "skills", label: "Skills", icon: Sparkles },
-        ...(isDesktopApp
-          ? [{ id: "voice" as const, label: "Voice", icon: Mic }]
-          : []),
-        { id: "agents", label: "ACP Agents", icon: Bot },
-        { id: "connectors", label: "Connectors", icon: Send },
-        { id: "worker_nodes", label: "Worker Nodes", icon: Server },
-        { id: "secrets", label: "Secrets", icon: KeyRound },
-        { id: "source_control", label: "Source Control", icon: GitBranch },
-        { id: "worktrees", label: "Worktrees", icon: FolderGit2 },
-        { id: "memory", label: "Memory", icon: Brain },
-        { id: "browser", label: "Browser", icon: Globe },
-        { id: "storage", label: "Storage", icon: HardDrive },
-        { id: "appearance", label: "Appearance", icon: Palette },
-        { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
-        { id: "about", label: "About", icon: Info },
-      ]),
-    [isDesktopApp],
+      >,
+    [],
+  );
+
+  const groupedTabs = useMemo(
+    () =>
+      SETTINGS_GROUPS.map((group) => ({
+        id: group.id,
+        label: group.label,
+        tabs: group.tabs
+          .filter((tabId) => isDesktopApp || tabId !== "voice")
+          .map((tabId) => tabMetaById[tabId]),
+      })).filter((group) => group.tabs.length > 0),
+    [isDesktopApp, tabMetaById],
   );
 
   const tabIconById = useMemo(
     () =>
-      Object.fromEntries(allTabs.map((t) => [t.id, t.icon])) as Partial<
-        Record<SettingsTab, typeof MessageSquare>
-      >,
-    [allTabs],
+      Object.fromEntries(
+        Object.values(tabMetaById).map((t) => [t.id, t.icon]),
+      ) as Partial<Record<SettingsTab, typeof MessageSquare>>,
+    [tabMetaById],
   );
 
   const trimmedSearchQuery = searchQuery.trim();
   const isSearching = trimmedSearchQuery.length > 0;
 
-  const visibleTabs = useMemo(() => {
-    if (!isSearching) return allTabs;
+  const visibleGroups = useMemo(() => {
+    if (!isSearching) return groupedTabs;
     const matchingSet = new Set(
       getMatchingSettingsTabs(trimmedSearchQuery, { isDesktopApp }),
     );
-    return allTabs.filter((tab) => matchingSet.has(tab.id));
-  }, [allTabs, isSearching, trimmedSearchQuery, isDesktopApp]);
+    return groupedTabs
+      .map((group) => ({
+        ...group,
+        tabs: group.tabs.filter((tab) => matchingSet.has(tab.id)),
+      }))
+      .filter((group) => group.tabs.length > 0);
+  }, [groupedTabs, isSearching, trimmedSearchQuery, isDesktopApp]);
 
   const searchMatches = useMemo(() => {
     if (!isSearching) return [];
@@ -971,7 +1008,7 @@ export default function SettingsModal({
       aria-modal="true"
       aria-label="Settings"
     >
-      <div className="w-full max-w-3xl h-[92dvh] sm:h-[620px] max-h-[92dvh] sm:max-h-[88dvh] rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col">
+      <div className="w-full max-w-4xl h-[92dvh] sm:h-[640px] max-h-[92dvh] sm:max-h-[88dvh] rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col">
         <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-2.5 px-3 py-2 sm:px-4 sm:py-3 border-b border-border bg-card/60">
           <div className="flex items-center gap-2 shrink-0">
             <Settings className="h-4 w-4 text-primary" />
@@ -1017,43 +1054,67 @@ export default function SettingsModal({
 
         <div className="flex flex-1 min-h-0 flex-col sm:flex-row">
           <nav
+            ref={navRef}
             role="tablist"
             aria-label="Settings sections"
-            className="w-full sm:w-44 shrink-0 border-b sm:border-b-0 sm:border-r border-border bg-muted/20 p-1.5 sm:p-2 flex sm:flex-col gap-1 overflow-x-auto max-sm:no-scrollbar sm:overflow-y-auto sm:overflow-x-hidden sm:min-h-0 whitespace-nowrap"
+            className="w-full sm:w-52 shrink-0 border-b sm:border-b-0 sm:border-r border-border bg-muted/20 p-1.5 sm:p-2 flex sm:flex-col gap-2 sm:gap-3 overflow-x-auto max-sm:no-scrollbar sm:overflow-y-auto sm:overflow-x-hidden sm:min-h-0 whitespace-nowrap"
           >
-            {visibleTabs.length === 0 ? (
+            {visibleGroups.length === 0 ? (
               <div className="px-2.5 py-2 text-[11px] text-muted-foreground whitespace-normal">
                 No matching categories
               </div>
             ) : (
-              visibleTabs.map((tab) => {
-                const Icon = tab.icon;
-                const selected = !isSearching && activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => {
-                      setActiveTab(tab.id);
-                      if (isSearching) {
-                        setSearchQuery("");
-                      }
-                      clearHighlight();
-                    }}
-                    className={cn(
-                      "flex items-center gap-1.5 sm:gap-2 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-md text-xs font-medium transition-colors text-left cursor-pointer border-b-2 sm:border-b-0 sm:border-l-2 shrink-0",
-                      selected
-                        ? "border-primary bg-primary/10 text-foreground rounded-b-none sm:rounded-b-md sm:rounded-l-none"
-                        : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-                    )}
+              visibleGroups.map((group, groupIndex) => (
+                <div
+                  key={group.id}
+                  role="group"
+                  aria-label={group.label}
+                  data-settings-group={group.id}
+                  className={cn(
+                    "flex flex-col gap-1 shrink-0 sm:shrink sm:w-full",
+                    groupIndex > 0 &&
+                      "border-l border-border/60 pl-2 sm:border-l-0 sm:pl-0 sm:border-t sm:border-border/50 sm:pt-2.5",
+                  )}
+                >
+                  <div
+                    aria-hidden="true"
+                    className="px-2 sm:px-2.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/75 select-none"
                   >
-                    <Icon className="h-3.5 w-3.5 shrink-0" />
-                    <span>{tab.label}</span>
-                  </button>
-                );
-              })
+                    {group.label}
+                  </div>
+                  <div className="flex sm:flex-col gap-0.5 sm:gap-0.5">
+                    {group.tabs.map((tab) => {
+                      const Icon = tab.icon;
+                      const selected = !isSearching && activeTab === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          data-settings-tab={tab.id}
+                          aria-selected={selected}
+                          onClick={() => {
+                            setActiveTab(tab.id);
+                            if (isSearching) {
+                              setSearchQuery("");
+                            }
+                            clearHighlight();
+                          }}
+                          className={cn(
+                            "flex items-center gap-1.5 sm:gap-2 px-2.5 py-1.5 sm:px-2.5 sm:py-1.5 rounded-md text-xs font-medium transition-colors text-left cursor-pointer border-b-2 sm:border-b-0 sm:border-l-2 shrink-0",
+                            selected
+                              ? "border-primary bg-primary/10 text-foreground rounded-b-none sm:rounded-b-md sm:rounded-l-none"
+                              : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                          )}
+                        >
+                          <Icon className="h-3.5 w-3.5 shrink-0" />
+                          <span>{tab.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))
             )}
           </nav>
 
@@ -1186,227 +1247,20 @@ export default function SettingsModal({
             {activeTab === "secrets" && <SecretsPanel />}
             {activeTab === "source_control" && <SourceControlSettingsPanel />}
             {activeTab === "worktrees" && (
-              <WorktreeSettingsPanel
-                settings={settings}
-                onUpdateSettings={onUpdateSettings}
-              />
+              <div className="space-y-4">
+                <WorktreeSettingsPanel
+                  settings={settings}
+                  onUpdateSettings={onUpdateSettings}
+                />
+                <WorktreeStorageSection
+                  settings={settings}
+                  onUpdateSettings={onUpdateSettings}
+                />
+              </div>
             )}
-            {activeTab === "storage" && <StorageSettingsPanel />}
-            {activeTab === "macros" && <ChatMacrosSettingsPanel />}
-            {activeTab === "automations" && (
-              <AutomationsPanel
-                onOpenSession={(sid) => {
-                  onClose();
-                  onOpenSession?.(sid);
-                }}
-              />
-            )}
-            {activeTab === "skills" && <AgentSkillsPanel mode="global" />}
-            {activeTab === "voice" && isDesktopApp && (
-              <VoiceSettingsPanel
-                settings={settings}
-                onUpdateSettings={onUpdateSettings}
-              />
-            )}
-            {activeTab === "chat" && (
-              <div className="space-y-2.5">
-                <div
-                  id="setting-workspace-mode"
-                  data-setting-id="setting-workspace-mode"
-                  className="pb-3 border-b border-border/60"
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="text-sm font-semibold text-foreground">
-                        Workspace Mode
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        Choose between Simple (focused Captain chat) and Advanced (multi-tab projects, sidebar, and panes).
-                      </p>
-                    </div>
-                    <div
-                      role="group"
-                      aria-label="Workspace mode"
-                      data-testid="settings-ui-mode-toggle"
-                      className="inline-flex items-center self-start sm:self-auto rounded-lg border border-border bg-muted/50 p-0.5 shrink-0"
-                    >
-                      <button
-                        type="button"
-                        aria-pressed={settings.uiMode === "simple"}
-                        data-testid="settings-ui-mode-simple"
-                        onClick={() => {
-                          if (onChangeUiMode) {
-                            onChangeUiMode("simple");
-                          } else {
-                            onUpdateSettings({ uiMode: "simple" });
-                          }
-                        }}
-                        className={cn(
-                          "px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer",
-                          settings.uiMode === "simple"
-                            ? "bg-primary text-primary-foreground shadow-xs"
-                            : "text-muted-foreground hover:text-foreground",
-                        )}
-                      >
-                        Simple
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={settings.uiMode === "advanced"}
-                        data-testid="settings-ui-mode-advanced"
-                        onClick={() => {
-                          if (onChangeUiMode) {
-                            onChangeUiMode("advanced");
-                          } else {
-                            onUpdateSettings({ uiMode: "advanced" });
-                          }
-                        }}
-                        className={cn(
-                          "px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer",
-                          settings.uiMode === "advanced"
-                            ? "bg-primary text-primary-foreground shadow-xs"
-                            : "text-muted-foreground hover:text-foreground",
-                        )}
-                      >
-                        Advanced
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mb-1">
-                  <h3 className="text-sm font-semibold">Chat Window</h3>
-                  <p className="text-xs text-muted-foreground">
-                    Customize what is displayed in chat sessions.
-                  </p>
-                </div>
-
-                <div className="border-t border-border/60 divide-y divide-border/60">
-                <ToggleRow
-                  id="setting-show-thinking"
-                  label="Show thinking process"
-                  description="Display collapsible agent reasoning blocks while streaming."
-                  checked={settings.showThinking}
-                  onChange={(v) => onUpdateSettings({ showThinking: v })}
-                />
-                <ToggleRow
-                  id="setting-show-tool-calls"
-                  label="Show tool call feedback"
-                  description="Display tool call cards during turns and in chat history."
-                  checked={settings.showToolCalls}
-                  onChange={(v) => onUpdateSettings({ showToolCalls: v })}
-                />
-                <ToggleRow
-                  id="setting-show-file-diffs"
-                  label="Show file diffs"
-                  description="Display per-turn Files changed cards and diff review (works in git repos and plain folders)."
-                  checked={settings.showFileDiffs}
-                  onChange={(v) => onUpdateSettings({ showFileDiffs: v })}
-                />
-                <ToggleRow
-                  id="setting-expand-file-diffs"
-                  label="Expand file diffs by default"
-                  description="Automatically expand file change lists instead of starting collapsed."
-                  checked={settings.expandFileDiffsByDefault}
-                  disabled={!settings.showFileDiffs}
-                  onChange={(v) =>
-                    onUpdateSettings({ expandFileDiffsByDefault: v })
-                  }
-                />
-                <ToggleRow
-                  id="setting-auto-scroll"
-                  label="Auto-scroll chat"
-                  description="Scroll to the latest message automatically as responses stream."
-                  checked={settings.autoScrollChat}
-                  onChange={(v) => onUpdateSettings({ autoScrollChat: v })}
-                />
-                <ToggleRow
-                  id="setting-compact-messages"
-                  label="Compact chat density"
-                  description="Use tighter padding and spacing in chat windows (useful for tiled layouts)."
-                  checked={settings.compactMessages}
-                  onChange={(v) => onUpdateSettings({ compactMessages: v })}
-                />
-                <ToggleRow
-                  id="setting-remember-open-sessions"
-                  label="Remember open sessions"
-                  description="Reopen your previously open chat tabs, tiled layout, and active session when launching Helix."
-                  checked={settings.rememberOpenSessions}
-                  onChange={(v) =>
-                    onUpdateSettings({ rememberOpenSessions: v })
-                  }
-                />
-                <ToggleRow
-                  id="setting-default-use-worktree"
-                  label="Use Git worktree by default for new chats"
-                  description="Start new project chats in an isolated Git worktree by default. Can be overridden per project in Project Settings."
-                  checked={settings.defaultUseWorktree}
-                  onChange={(v) =>
-                    onUpdateSettings({ defaultUseWorktree: v })
-                  }
-                />
-                <ToggleRow
-                  id="setting-chat-worktree-checkpoints"
-                  label="Automatic per-turn worktree checkpoints"
-                  description="Capture lightweight Git snapshots before each prompt in worktree sessions so you can restore working tree state."
-                  checked={settings.worktreeCheckpointsEnabled}
-                  onChange={(v) =>
-                    onUpdateSettings({ worktreeCheckpointsEnabled: v })
-                  }
-                />
-                </div>
-
-                <div className="pt-3 space-y-2 border-t border-border/60">
-                  <div>
-                    <h3 className="text-sm font-semibold">
-                      Sidebar Navigation
-                    </h3>
-                    <p className="text-xs text-muted-foreground">
-                      Choose which workspace views appear at the top of the sidebar. Hidden views remain accessible via keyboard shortcuts or Ctrl+K.
-                    </p>
-                  </div>
-
-                  <div className="divide-y divide-border/60">
-                    <ToggleRow
-                      id="setting-show-sidebar-mission-control"
-                      label="Show Mission Control"
-                      description={`Show Mission Control in the sidebar${settings.workspaceShortcuts.missionControl ? ` (${settings.workspaceShortcuts.missionControl})` : ""}.`}
-                      checked={settings.showSidebarMissionControl}
-                      onChange={(v) =>
-                        onUpdateSettings({ showSidebarMissionControl: v })
-                      }
-                    />
-                    <ToggleRow
-                      id="setting-show-sidebar-inbox"
-                      label="Show Inbox"
-                      description={`Show the Action Needed & Notifications inbox in the sidebar${settings.workspaceShortcuts.inbox ? ` (${settings.workspaceShortcuts.inbox})` : ""}.`}
-                      checked={settings.showSidebarInbox}
-                      onChange={(v) =>
-                        onUpdateSettings({ showSidebarInbox: v })
-                      }
-                    />
-                    <ToggleRow
-                      id="setting-show-sidebar-pull-requests"
-                      label="Show Pull Requests"
-                      description={`Show the Pull Requests inbox in the sidebar${settings.workspaceShortcuts.pullRequests ? ` (${settings.workspaceShortcuts.pullRequests})` : ""}.`}
-                      checked={settings.showSidebarPullRequests}
-                      onChange={(v) =>
-                        onUpdateSettings({ showSidebarPullRequests: v })
-                      }
-                    />
-                    <ToggleRow
-                      id="setting-show-sidebar-issues"
-                      label="Show Issues & Work Items"
-                      description={`Show the Issues & Work Items inbox in the sidebar${settings.workspaceShortcuts.issues ? ` (${settings.workspaceShortcuts.issues})` : ""}.`}
-                      checked={settings.showSidebarIssues}
-                      onChange={(v) =>
-                        onUpdateSettings({ showSidebarIssues: v })
-                      }
-                    />
-                  </div>
-                </div>
-
-                <div className="pt-3 space-y-2 border-t border-border/60">
+            {activeTab === "captain" && (
+              <div className="space-y-4">
+                <div className="space-y-2">
                   <div>
                     <h3 className="text-sm font-semibold flex items-center gap-1.5">
                       <Compass className="h-4 w-4 text-primary" />
@@ -1417,7 +1271,7 @@ export default function SettingsModal({
                     </p>
                   </div>
 
-                  <div className="divide-y divide-border/60">
+                  <div className="border-t border-border/60 divide-y divide-border/60">
                     <ToggleRow
                       id="setting-captain-auto-open-workstreams"
                       label="Auto-expand Active Workstreams drawer"
@@ -1428,7 +1282,10 @@ export default function SettingsModal({
                       }
                     />
 
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3">
+                    <div
+                      data-setting-id="setting-captain-default-scope"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3"
+                    >
                       <div className="min-w-0 space-y-0.5">
                         <label
                           htmlFor="setting-captain-default-scope"
@@ -1720,11 +1577,154 @@ export default function SettingsModal({
                       </div>
                     </div>
                   </div>
+                </div>
+              </div>
+            )}
+            {activeTab === "storage" && <StorageSettingsPanel />}
+            {activeTab === "macros" && <ChatMacrosSettingsPanel />}
+            {activeTab === "automations" && (
+              <AutomationsPanel
+                onOpenSession={(sid) => {
+                  onClose();
+                  onOpenSession?.(sid);
+                }}
+              />
+            )}
+            {activeTab === "skills" && <AgentSkillsPanel mode="global" />}
+            {activeTab === "voice" && isDesktopApp && (
+              <VoiceSettingsPanel
+                settings={settings}
+                onUpdateSettings={onUpdateSettings}
+              />
+            )}
+            {activeTab === "chat" && (
+              <div className="space-y-2.5">
+                <div
+                  id="setting-workspace-mode"
+                  data-setting-id="setting-workspace-mode"
+                  className="pb-3 border-b border-border/60"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-sm font-semibold text-foreground">
+                        Workspace Mode
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        Choose between Simple (focused Captain chat) and Advanced (multi-tab projects, sidebar, and panes).
+                      </p>
+                    </div>
+                    <div
+                      role="group"
+                      aria-label="Workspace mode"
+                      data-testid="settings-ui-mode-toggle"
+                      className="inline-flex items-center self-start sm:self-auto rounded-lg border border-border bg-muted/50 p-0.5 shrink-0"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={settings.uiMode === "simple"}
+                        data-testid="settings-ui-mode-simple"
+                        onClick={() => {
+                          if (onChangeUiMode) {
+                            onChangeUiMode("simple");
+                          } else {
+                            onUpdateSettings({ uiMode: "simple" });
+                          }
+                        }}
+                        className={cn(
+                          "px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer",
+                          settings.uiMode === "simple"
+                            ? "bg-primary text-primary-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        Simple
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={settings.uiMode === "advanced"}
+                        data-testid="settings-ui-mode-advanced"
+                        onClick={() => {
+                          if (onChangeUiMode) {
+                            onChangeUiMode("advanced");
+                          } else {
+                            onUpdateSettings({ uiMode: "advanced" });
+                          }
+                        }}
+                        className={cn(
+                          "px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer",
+                          settings.uiMode === "advanced"
+                            ? "bg-primary text-primary-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        Advanced
+                      </button>
+                    </div>
+                  </div>
+                </div>
 
-                  <WorktreeStorageSection
-                    settings={settings}
-                    onUpdateSettings={onUpdateSettings}
-                  />
+                <div className="mb-1">
+                  <h3 className="text-sm font-semibold">Chat Window</h3>
+                  <p className="text-xs text-muted-foreground">
+                    Customize what is displayed in chat sessions.
+                  </p>
+                </div>
+
+                <div className="border-t border-border/60 divide-y divide-border/60">
+                <ToggleRow
+                  id="setting-show-thinking"
+                  label="Show thinking process"
+                  description="Display collapsible agent reasoning blocks while streaming."
+                  checked={settings.showThinking}
+                  onChange={(v) => onUpdateSettings({ showThinking: v })}
+                />
+                <ToggleRow
+                  id="setting-show-tool-calls"
+                  label="Show tool call feedback"
+                  description="Display tool call cards during turns and in chat history."
+                  checked={settings.showToolCalls}
+                  onChange={(v) => onUpdateSettings({ showToolCalls: v })}
+                />
+                <ToggleRow
+                  id="setting-show-file-diffs"
+                  label="Show file diffs"
+                  description="Display per-turn Files changed cards and diff review (works in git repos and plain folders)."
+                  checked={settings.showFileDiffs}
+                  onChange={(v) => onUpdateSettings({ showFileDiffs: v })}
+                />
+                <ToggleRow
+                  id="setting-expand-file-diffs"
+                  label="Expand file diffs by default"
+                  description="Automatically expand file change lists instead of starting collapsed."
+                  checked={settings.expandFileDiffsByDefault}
+                  disabled={!settings.showFileDiffs}
+                  onChange={(v) =>
+                    onUpdateSettings({ expandFileDiffsByDefault: v })
+                  }
+                />
+                <ToggleRow
+                  id="setting-auto-scroll"
+                  label="Auto-scroll chat"
+                  description="Scroll to the latest message automatically as responses stream."
+                  checked={settings.autoScrollChat}
+                  onChange={(v) => onUpdateSettings({ autoScrollChat: v })}
+                />
+                <ToggleRow
+                  id="setting-compact-messages"
+                  label="Compact chat density"
+                  description="Use tighter padding and spacing in chat windows (useful for tiled layouts)."
+                  checked={settings.compactMessages}
+                  onChange={(v) => onUpdateSettings({ compactMessages: v })}
+                />
+                <ToggleRow
+                  id="setting-remember-open-sessions"
+                  label="Remember open sessions"
+                  description="Reopen your previously open chat tabs, tiled layout, and active session when launching Helix."
+                  checked={settings.rememberOpenSessions}
+                  onChange={(v) =>
+                    onUpdateSettings({ rememberOpenSessions: v })
+                  }
+                />
                 </div>
 
                 <div className="pt-3 space-y-2 border-t border-border/60">
@@ -2862,6 +2862,57 @@ export default function SettingsModal({
                   onSaveCustomTheme={onSaveCustomTheme}
                   onDeleteCustomTheme={onDeleteCustomTheme}
                 />
+
+                <div className="pt-4 space-y-2 border-t border-border/60">
+                  <div>
+                    <h3 className="text-sm font-semibold">
+                      Sidebar Navigation
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      Choose which workspace views appear at the top of the sidebar. Hidden views remain accessible via keyboard shortcuts or Ctrl+K.
+                    </p>
+                  </div>
+
+                  <div className="divide-y divide-border/60">
+                    <ToggleRow
+                      id="setting-show-sidebar-mission-control"
+                      label="Show Mission Control"
+                      description={`Show Mission Control in the sidebar${settings.workspaceShortcuts.missionControl ? ` (${settings.workspaceShortcuts.missionControl})` : ""}.`}
+                      checked={settings.showSidebarMissionControl}
+                      onChange={(v) =>
+                        onUpdateSettings({ showSidebarMissionControl: v })
+                      }
+                    />
+                    <ToggleRow
+                      id="setting-show-sidebar-inbox"
+                      label="Show Inbox"
+                      description={`Show the Action Needed & Notifications inbox in the sidebar${settings.workspaceShortcuts.inbox ? ` (${settings.workspaceShortcuts.inbox})` : ""}.`}
+                      checked={settings.showSidebarInbox}
+                      onChange={(v) =>
+                        onUpdateSettings({ showSidebarInbox: v })
+                      }
+                    />
+                    <ToggleRow
+                      id="setting-show-sidebar-pull-requests"
+                      label="Show Pull Requests"
+                      description={`Show the Pull Requests inbox in the sidebar${settings.workspaceShortcuts.pullRequests ? ` (${settings.workspaceShortcuts.pullRequests})` : ""}.`}
+                      checked={settings.showSidebarPullRequests}
+                      onChange={(v) =>
+                        onUpdateSettings({ showSidebarPullRequests: v })
+                      }
+                    />
+                    <ToggleRow
+                      id="setting-show-sidebar-issues"
+                      label="Show Issues & Work Items"
+                      description={`Show the Issues & Work Items inbox in the sidebar${settings.workspaceShortcuts.issues ? ` (${settings.workspaceShortcuts.issues})` : ""}.`}
+                      checked={settings.showSidebarIssues}
+                      onChange={(v) =>
+                        onUpdateSettings({ showSidebarIssues: v })
+                      }
+                    />
+                  </div>
+                </div>
+
                 <div
                   id="setting-appearance-reset"
                   data-setting-id="setting-appearance-reset"

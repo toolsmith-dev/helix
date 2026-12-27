@@ -1313,7 +1313,7 @@ describe("SettingsModal", () => {
     expect(screen.getByRole("status")).toHaveTextContent(/blocked/i);
   });
 
-  it("toggles defaultUseWorktree in the Chat tab and notes Project Settings override", async () => {
+  it("toggles defaultUseWorktree in the Worktrees tab and notes Project Settings override", async () => {
     const user = userEvent.setup();
     const onUpdateSettings = vi.fn();
 
@@ -1322,6 +1322,7 @@ describe("SettingsModal", () => {
         settings={DEFAULT_SETTINGS}
         appearance={TEST_APPEARANCE}
         systemPrefersDark={true}
+        initialTab="worktrees"
         onUpdateSettings={onUpdateSettings}
         onResetSettings={vi.fn()}
         onUpdateAppearance={vi.fn()}
@@ -1333,7 +1334,7 @@ describe("SettingsModal", () => {
     const worktreeSwitch = screen.getByRole("switch", {
       name: "Use Git worktree by default for new chats",
     });
-    expect(worktreeSwitch).toHaveAttribute("id", "setting-default-use-worktree");
+    expect(worktreeSwitch).toHaveAttribute("id", "setting-worktree-default-new-chats");
     expect(worktreeSwitch).toHaveAttribute("aria-checked", "false");
     expect(
       screen.getByText(/Project Settings/i),
@@ -1347,6 +1348,7 @@ describe("SettingsModal", () => {
         settings={{ ...DEFAULT_SETTINGS, defaultUseWorktree: true }}
         appearance={TEST_APPEARANCE}
         systemPrefersDark={true}
+        initialTab="worktrees"
         onUpdateSettings={onUpdateSettings}
         onResetSettings={vi.fn()}
         onUpdateAppearance={vi.fn()}
@@ -1359,9 +1361,6 @@ describe("SettingsModal", () => {
       name: "Use Git worktree by default for new chats",
     });
     expect(checkedSwitch).toHaveAttribute("aria-checked", "true");
-    expect(
-      screen.getByRole("button", { name: "Reset chat settings" }),
-    ).not.toBeDisabled();
 
     await user.click(checkedSwitch);
     expect(onUpdateSettings).toHaveBeenCalledWith({
@@ -1389,7 +1388,7 @@ describe("SettingsModal", () => {
     expect(nav.className).not.toContain("sm:overflow-visible");
   });
 
-  it("toggles sidebar workspace navigation visibility and records/clears/resets workspace shortcuts", async () => {
+  it("toggles sidebar workspace navigation visibility in Appearance and records/clears/resets workspace shortcuts", async () => {
     const user = userEvent.setup();
     const onUpdateSettings = vi.fn();
     const { rerender } = render(
@@ -1397,6 +1396,7 @@ describe("SettingsModal", () => {
         settings={DEFAULT_SETTINGS}
         appearance={TEST_APPEARANCE}
         systemPrefersDark={true}
+        initialTab="appearance"
         onUpdateSettings={onUpdateSettings}
         onResetSettings={vi.fn()}
         onUpdateAppearance={vi.fn()}
@@ -1491,7 +1491,7 @@ describe("SettingsModal", () => {
     ).toBeInTheDocument();
   });
 
-  it("orders Settings sidebar categories strictly alphabetically (A -> Z) on desktop and web while keeping Chat as default", () => {
+  it("organizes Settings sidebar into 5 logical groups on desktop and web while keeping Chat as default", () => {
     const { rerender } = render(
       <SettingsModal
         settings={DEFAULT_SETTINGS}
@@ -1505,27 +1505,38 @@ describe("SettingsModal", () => {
       />,
     );
 
+    const nav = screen.getByRole("tablist", { name: "Settings sections" });
+    const groupEls = Array.from(nav.querySelectorAll("[data-settings-group]"));
+    expect(groupEls.map((el) => el.getAttribute("aria-label"))).toEqual([
+      "Workspace & UI",
+      "Agents & Orchestration",
+      "Tools & Integrations",
+      "Infrastructure & Security",
+      "System",
+    ]);
+
     const desktopTabLabels = screen
       .getAllByRole("tab")
       .map((el) => el.textContent?.trim());
     expect(desktopTabLabels).toEqual([
-      "About",
-      "ACP Agents",
       "Appearance",
-      "Automations",
-      "Browser",
       "Chat",
-      "Connectors",
-      "Macros",
-      "Memory",
-      "Secrets",
-      "Shortcuts",
-      "Skills",
-      "Source Control",
-      "Storage",
       "Voice",
-      "Worker Nodes",
+      "Shortcuts",
+      "ACP Agents",
+      "Captain",
+      "Automations",
+      "Skills",
+      "Macros",
+      "Source Control",
       "Worktrees",
+      "Memory",
+      "Browser",
+      "Connectors",
+      "Worker Nodes",
+      "Secrets",
+      "Storage",
+      "About",
     ]);
     expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute(
       "aria-selected",
@@ -1550,22 +1561,23 @@ describe("SettingsModal", () => {
         .getAllByRole("tab")
         .map((el) => el.textContent?.trim());
       expect(webTabLabels).toEqual([
-        "About",
-        "ACP Agents",
         "Appearance",
-        "Automations",
-        "Browser",
         "Chat",
-        "Connectors",
-        "Macros",
-        "Memory",
-        "Secrets",
         "Shortcuts",
+        "ACP Agents",
+        "Captain",
+        "Automations",
         "Skills",
+        "Macros",
         "Source Control",
-        "Storage",
-        "Worker Nodes",
         "Worktrees",
+        "Memory",
+        "Browser",
+        "Connectors",
+        "Worker Nodes",
+        "Secrets",
+        "Storage",
+        "About",
       ]);
     } finally {
       vi.mocked(backend.isTauriEnv).mockReturnValue(true);
@@ -1610,7 +1622,7 @@ describe("SettingsModal", () => {
       "aria-selected",
       "true",
     );
-    expect(screen.getAllByRole("tab")).toHaveLength(17);
+    expect(screen.getAllByRole("tab")).toHaveLength(18);
   });
 
   it("searches by individual setting title, description, and keyword and jumps/highlights the matched setting", async () => {
@@ -1659,12 +1671,12 @@ describe("SettingsModal", () => {
       expect(thinkingRow).toHaveAttribute("data-setting-highlighted", "true");
       expect(scrollIntoViewMock).toHaveBeenCalled();
 
-      // Search by description/title ("headless") -> matches About & Browser alphabetically, jumps to Browser tab
+      // Search by description/title ("headless") -> matches Browser & About in IA order, jumps to Browser tab
       scrollIntoViewMock.mockClear();
       await user.type(searchInput, "headless");
       expect(
         screen.getAllByRole("tab").map((el) => el.textContent?.trim()),
-      ).toEqual(["About", "Browser"]);
+      ).toEqual(["Browser", "About"]);
       await user.click(screen.getByRole("button", { name: /Headless mode/i }));
 
       expect(screen.getByRole("tab", { name: "Browser" })).toHaveAttribute(
@@ -1736,7 +1748,7 @@ describe("SettingsModal", () => {
     await user.click(clearButtons[0]);
     expect(searchInput).toHaveValue("");
     expect(screen.queryByText("No settings found")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("tab")).toHaveLength(17);
+    expect(screen.getAllByRole("tab")).toHaveLength(18);
 
     // Pressing Escape when search is non-empty clears search instead of closing modal
     await user.type(searchInput, "worktree");
@@ -1840,13 +1852,14 @@ describe("SettingsModal", () => {
     expect(onUpdateSettings).toHaveBeenCalledWith({ uiMode: "advanced" });
   });
 
-  it("renders Resource Management & Concurrency controls and updates clamped settings", () => {
+  it("renders Resource Management & Concurrency controls in the Captain tab and updates clamped settings", () => {
     const onUpdateSettings = vi.fn();
     const { rerender } = render(
       <SettingsModal
         settings={DEFAULT_SETTINGS}
         appearance={TEST_APPEARANCE}
         systemPrefersDark={true}
+        initialTab="captain"
         onUpdateSettings={onUpdateSettings}
         onResetSettings={vi.fn()}
         onUpdateAppearance={vi.fn()}
@@ -1896,6 +1909,7 @@ describe("SettingsModal", () => {
         }}
         appearance={TEST_APPEARANCE}
         systemPrefersDark={true}
+        initialTab="captain"
         onUpdateSettings={onUpdateSettings}
         onResetSettings={vi.fn()}
         onUpdateAppearance={vi.fn()}
@@ -2018,6 +2032,7 @@ describe("SettingsModal", () => {
           settings={DEFAULT_SETTINGS}
           appearance={TEST_APPEARANCE}
           systemPrefersDark={true}
+          initialTab="worktrees"
           onUpdateSettings={onUpdateSettings}
           onResetSettings={vi.fn()}
           onUpdateAppearance={vi.fn()}
@@ -2124,5 +2139,94 @@ describe("SettingsModal", () => {
     expect(tablist.className).toContain("sm:flex-col");
     expect(tablist.className).toContain("p-1.5");
     expect(tablist.className).toContain("sm:p-2");
+  });
+
+  it("moves Captain Mode to its dedicated tab, Sidebar Navigation to Appearance, Worktrees defaults to Worktrees, and updates search jump targets", async () => {
+    const user = userEvent.setup();
+    const scrollIntoViewMock = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+    try {
+      render(
+        <SettingsModal
+          settings={DEFAULT_SETTINGS}
+          appearance={TEST_APPEARANCE}
+          systemPrefersDark={true}
+          onUpdateSettings={vi.fn()}
+          onResetSettings={vi.fn()}
+          onUpdateAppearance={vi.fn()}
+          onResetAppearance={vi.fn()}
+          onOpenOnboardingWizard={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      // Chat tab no longer includes moved sections
+      expect(screen.queryByText("Sidebar Navigation")).not.toBeInTheDocument();
+      expect(screen.queryByText("Captain Mode")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("switch", {
+          name: "Use Git worktree by default for new chats",
+        }),
+      ).not.toBeInTheDocument();
+
+      const searchInput = screen.getByRole("searchbox", {
+        name: "Search settings",
+      });
+
+      // Searching "mission control" jumps to Appearance -> Sidebar Navigation
+      await user.type(searchInput, "mission control");
+      await user.click(
+        screen.getByRole("button", { name: /Show Mission Control/i }),
+      );
+      expect(screen.getByRole("tab", { name: "Appearance" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(
+        document.querySelector(
+          '[data-setting-id="setting-show-sidebar-mission-control"]',
+        ),
+      ).toHaveAttribute("data-setting-highlighted", "true");
+
+      // Searching "resource guard" jumps to Captain -> Resource Management & Concurrency
+      await user.type(searchInput, "resource guard");
+      await user.click(
+        screen.getByRole("button", { name: /RAM pressure threshold/i }),
+      );
+      expect(screen.getByRole("tab", { name: "Captain" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(screen.getByText("Captain Mode")).toBeInTheDocument();
+      expect(
+        screen.getByTestId("reopen-onboarding-wizard-button"),
+      ).toBeInTheDocument();
+      expect(
+        document.querySelector(
+          '[data-setting-id="setting-resource-guard-max-ram-percent"]',
+        ),
+      ).toHaveAttribute("data-setting-highlighted", "true");
+
+      // Searching "checkpoints" jumps to Worktrees
+      await user.type(searchInput, "checkpoints");
+      await user.click(
+        screen.getByRole("button", {
+          name: /Automatic per-turn worktree checkpoints/i,
+        }),
+      );
+      expect(screen.getByRole("tab", { name: "Worktrees" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(
+        document.querySelector(
+          '[data-setting-id="setting-worktree-checkpoints-enabled"]',
+        ),
+      ).toHaveAttribute("data-setting-highlighted", "true");
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
   });
 });

@@ -6,49 +6,52 @@ import {
   groupSettingsSearchMatches,
   searchSettings,
   SETTINGS_CATEGORIES,
+  SETTINGS_GROUPS,
   SETTINGS_SEARCH_ITEMS,
   sortSettingsTabs,
 } from "./settingsSearchIndex";
 import type { SettingsTab } from "./SettingsModal";
 
-const EXPECTED_ALPHABETICAL_LABELS = [
-  "About",
-  "ACP Agents",
+const EXPECTED_IA_LABELS = [
   "Appearance",
-  "Automations",
-  "Browser",
   "Chat",
-  "Connectors",
-  "Macros",
-  "Memory",
-  "Secrets",
-  "Shortcuts",
-  "Skills",
-  "Source Control",
-  "Storage",
   "Voice",
-  "Worker Nodes",
+  "Shortcuts",
+  "ACP Agents",
+  "Captain",
+  "Automations",
+  "Skills",
+  "Macros",
+  "Source Control",
   "Worktrees",
+  "Memory",
+  "Browser",
+  "Connectors",
+  "Worker Nodes",
+  "Secrets",
+  "Storage",
+  "About",
 ] as const;
 
-const EXPECTED_ALPHABETICAL_IDS: readonly SettingsTab[] = [
-  "about",
-  "agents",
+const EXPECTED_IA_IDS: readonly SettingsTab[] = [
   "appearance",
-  "automations",
-  "browser",
   "chat",
-  "connectors",
-  "macros",
-  "memory",
-  "secrets",
-  "shortcuts",
-  "skills",
-  "source_control",
-  "storage",
   "voice",
-  "worker_nodes",
+  "shortcuts",
+  "agents",
+  "captain",
+  "automations",
+  "skills",
+  "macros",
+  "source_control",
   "worktrees",
+  "memory",
+  "browser",
+  "connectors",
+  "worker_nodes",
+  "secrets",
+  "storage",
+  "about",
 ];
 
 describe("settingsSearchIndex", () => {
@@ -82,13 +85,19 @@ describe("settingsSearchIndex", () => {
       expect(input.map((t) => t.id)).toEqual(snapshot);
     });
 
-    it("exports all 17 Settings categories strictly sorted alphabetically", () => {
+    it("exports all 18 Settings categories across the 5 logical IA groups", () => {
+      expect(SETTINGS_GROUPS.map((g) => g.label)).toEqual([
+        "Workspace & UI",
+        "Agents & Orchestration",
+        "Tools & Integrations",
+        "Infrastructure & Security",
+        "System",
+      ]);
+      expect(SETTINGS_GROUPS.flatMap((g) => g.tabs)).toEqual(EXPECTED_IA_IDS);
       expect(SETTINGS_CATEGORIES.map((c) => c.label)).toEqual(
-        EXPECTED_ALPHABETICAL_LABELS,
+        EXPECTED_IA_LABELS,
       );
-      expect(SETTINGS_CATEGORIES.map((c) => c.id)).toEqual(
-        EXPECTED_ALPHABETICAL_IDS,
-      );
+      expect(SETTINGS_CATEGORIES.map((c) => c.id)).toEqual(EXPECTED_IA_IDS);
     });
   });
 
@@ -107,7 +116,7 @@ describe("settingsSearchIndex", () => {
         }
       }
 
-      for (const tab of EXPECTED_ALPHABETICAL_IDS) {
+      for (const tab of EXPECTED_IA_IDS) {
         const hasCategory = SETTINGS_SEARCH_ITEMS.some(
           (i) => i.tab === tab && i.kind === "category",
         );
@@ -136,7 +145,13 @@ describe("settingsSearchIndex", () => {
       ["workspace mode", "chat", "setting-workspace-mode"],
       ["thinking", "chat", "setting-show-thinking"],
       ["diff", "chat", "setting-show-file-diffs"],
+      ["sidebar", "appearance", "setting-show-sidebar-mission-control"],
+      ["mission control", "appearance", "setting-show-sidebar-mission-control"],
+      ["captain", "captain", "setting-captain-auto-open-workstreams"],
+      ["resource guard", "captain", "setting-resource-guard-max-ram-percent"],
       ["worktree", "worktrees", "setting-worktree-checkpoints-enabled"],
+      ["checkpoints", "worktrees", "setting-worktree-checkpoints-enabled"],
+      ["about", "about", "setting-about-info"],
       ["voice", "voice", "helix-voice-mic-select"],
       ["theme", "appearance", "setting-appearance-theme-preset"],
       ["mcp", "browser", "setting-browser-enabled"],
@@ -210,18 +225,18 @@ describe("settingsSearchIndex", () => {
   });
 
   describe("getMatchingSettingsTabs", () => {
-    it("returns all visible tabs in alphabetical order when query is empty", () => {
+    it("returns all visible tabs in canonical IA order when query is empty", () => {
       expect(getMatchingSettingsTabs("", { isDesktopApp: true })).toEqual(
-        EXPECTED_ALPHABETICAL_IDS,
+        EXPECTED_IA_IDS,
       );
       expect(getMatchingSettingsTabs("   ", { isDesktopApp: false })).toEqual(
-        EXPECTED_ALPHABETICAL_IDS.filter((id) => id !== "voice"),
+        EXPECTED_IA_IDS.filter((id) => id !== "voice"),
       );
     });
 
-    it("returns only matching tabs in alphabetical order for a query", () => {
+    it("returns only matching tabs in canonical IA order for a query", () => {
       const tabs = getMatchingSettingsTabs("worktree", { isDesktopApp: true });
-      expect(tabs).toEqual(["chat", "worktrees"]);
+      expect(tabs).toEqual(["captain", "worktrees"]);
     });
   });
 });
