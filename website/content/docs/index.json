@@ -107,7 +107,9 @@
       "order": 9,
       "readingTime": "7 min read",
       "file": "website/content/docs/linux-worker-and-virtual-displays.md",
-      "media": []
+      "media": [
+        "media/linux-worker-architecture.svg"
+      ]
     },
     {
       "slug": "workspace-memory-mcp-browser",

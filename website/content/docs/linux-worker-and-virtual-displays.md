@@ -8,30 +8,7 @@ Spin up a turnkey **Helix Remote Worker** on any fresh **Ubuntu 22.04 / 24.04 / 
 
 A Helix Linux Worker combines four clean, self-contained layers so multiple AI coding and testing agents can work in parallel without interfering with each other:
 
-```text
-  Helix Desktop / Web / Mobile PWA (Coordinator)
-        │  Authenticated HTTPS + WebSocket (/api/sessions/{id}/screen/ws)
-        │  Zero extra open ports — works over Tailscale, Cloudflare Tunnel & LAN
-        ▼
-  ┌─────────────────────────────────────────────────────────────────────┐
-  │  Linux Worker Host (Proxmox VM / LXC / VPS / Docker)               │
-  │                                                                     │
-  │  ┌──────────────────────────┐    ┌───────────────────────────────┐  │
-  │  │ helix-server (:7878)     │───▶│ ACP Coding Agents             │  │
-  │  │ Authenticated WS RFB     │    │ claude · codex · opencode     │  │
-  │  │ proxy + helix-desktop MCP│    │ omp · gemini · agy            │  │
-  │  └────────────┬─────────────┘    └──────────────┬────────────────┘  │
-  │               │ loopback ws://127.0.0.1:608x    │ helix-desktop MCP │
-  │               ▼                                 ▼                   │
-  │  ┌──────────────────────────────┐  ┌─────────────────────────────┐  │
-  │  │ Session A  (DISPLAY=:11)     │  │ Session B  (DISPLAY=:12)    │  │
-  │  │ Xvnc :11 + Openbox           │  │ Xvnc :12 + Openbox          │  │
-  │  │ Independent mouse & keyboard │  │ Independent mouse & keyboard│  │
-  │  │ Chromium / Playwright / GUI  │  │ Chromium / Playwright / GUI │  │
-  │  │ Local websockify (127.0.0.1) │  │ Local websockify (127.0.0.1)│  │
-  │  └──────────────────────────────┘  └─────────────────────────────┘  │
-  └─────────────────────────────────────────────────────────────────────┘
-```
+![Helix Linux Worker and Isolated Virtual Displays architecture](media/linux-worker-architecture.svg "Helix Linux Worker architecture: authenticated WebSocket RFB proxy, preinstalled ACP coding agents, and per-session isolated Xvnc virtual displays")
 
 1. **Base Toolchain & `helix-server` (`systemd`)**: The bootstrap script installs `git`, `build-essential`, `jq`, `ripgrep`, `tmux`, `gh`, Node.js 22, and Python 3 + `uv`, then downloads `helix-server` + `dist/` to `/opt/helix-server` and registers `helix-server.service` (with a systemd drop-in so `/usr/local/bin`, `~/.local/bin`, `~/.bun/bin`, and `~/.cargo/bin` are always in `PATH`). Inside containers without `systemd`, service registration is skipped cleanly.
 2. **Preinstalled ACP Coding Agents**: Choose which ACP agents to install (`claude`, `codex`, `opencode`, `omp`, `gemini`, `agy`, `all`, or `none`). By default, all six (`claude,codex,opencode,omp,gemini,agy`) are installed—including `bun` automatically whenever `omp` is selected—and Helix auto-detects them when you probe the worker node.

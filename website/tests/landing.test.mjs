@@ -147,6 +147,33 @@ test('all ACP agent SVG assets exist in website/public/agents and website/dist/a
   }
 });
 
+test('linux worker docs page embeds the SVG architecture diagram instead of ASCII art', () => {
+  const pubSvg = path.join(websiteRoot, 'public', 'media', 'linux-worker-architecture.svg');
+  const distSvg = path.join(websiteRoot, 'dist', 'media', 'linux-worker-architecture.svg');
+  const docHtmlPath = path.join(
+    websiteRoot,
+    'dist',
+    'docs',
+    'linux-worker-and-virtual-displays',
+    'index.html'
+  );
+
+  assert.ok(fs.existsSync(pubSvg), 'Missing public linux-worker-architecture.svg');
+  assert.ok(fs.existsSync(distSvg), 'Missing built dist linux-worker-architecture.svg');
+  assert.ok(fs.existsSync(docHtmlPath), 'Missing prerendered linux-worker-and-virtual-displays/index.html');
+
+  const docHtml = fs.readFileSync(docHtmlPath, 'utf-8');
+  assert.ok(
+    docHtml.includes('/helix/media/linux-worker-architecture.svg'),
+    'Linux worker doc should reference /helix/media/linux-worker-architecture.svg'
+  );
+  assert.equal(
+    docHtml.includes('┌────────────────'),
+    false,
+    'Linux worker doc should not contain the legacy ASCII architecture diagram'
+  );
+});
+
 test('prerendered landing page HTML includes orbital ACP agents, interactive sections, and videos', () => {
   assert.ok(fs.existsSync(distHtmlPath), 'website/dist/index.html must exist (run npm run build)');
   const html = fs.readFileSync(distHtmlPath, 'utf-8');
