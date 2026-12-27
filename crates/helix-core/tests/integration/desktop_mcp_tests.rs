@@ -7,6 +7,7 @@ use base64::Engine as _;
 use helix_core::captain::should_auto_approve_captain_helix_mcp_tool;
 use helix_core::desktop::mcp::DesktopMcpServer;
 use helix_core::desktop::{
+    apply_isolated_x11_env_to_command, build_isolated_x11_env, build_launch_app_shell_script,
     normalize_key_combo, parse_wmctrl_output, sanitize_space_session_id,
     scroll_delta_to_x11_clicks, validate_resolution, DesktopBackend, DesktopManager,
     DesktopSpaceInfo, ExecOutput,
@@ -684,6 +685,184 @@ async fn desktop_lifecycle_teardown_on_session_delete_and_idle_gc() {
     assert_eq!(destroyed, 1);
     assert!(!desktop_manager.get_screen_status(&sess_b.id).await.active);
     assert!(!backend.gc_calls.lock().await.is_empty());
+
+    let _ = std::fs::remove_dir_all(&shot_dir);
+}
+
+#[test]
+fn isolated_x11_env_strips_wayland_and_forces_x11_toolkits() {
+    let host_env = vec![
+        ("HOME", "/home/worker"),
+        ("PATH", "/usr/local/bin:/usr/bin"),
+        ("DISPLAY", ":0"),
+        ("WAYLAND_DISPLAY", "wayland-0"),
+        ("WAYLAND_SOCKET", "12"),
+        ("XAUTHORITY", "/run/user/1000/.mutter-Xwaylandauth.ABC123"),
+        ("XDG_SESSION_TYPE", "wayland"),
+        ("GDK_BACKEND", "wayland"),
+        ("QT_QPA_PLATFORM", "wayland"),
+        ("SDL_VIDEODRIVER", "wayland"),
+        ("ELECTRON_OZONE_PLATFORM_HINT", "auto"),
+        ("MOZ_ENABLE_WAYLAND", "1"),
+        ("CLUTTER_BACKEND", "wayland"),
+    ];
+
+    let sanitized = build_isolated_x11_env(host_env.clone(), Some(":11"), None);
+
+    // Wayland and host Xauthority variables must be stripped.
+    assert!(!sanitized.contains_key("WAYLAND_DISPLAY"));
+    assert!(!sanitized.contains_key("WAYLAND_SOCKET"));
+    assert!(!sanitized.contains_key("XAUTHORITY"));
+
+    // Isolated display and X11 toolkit overrides must be forced.
+    assert_eq!(sanitized.get("DISPLAY").map(String::as_str), Some(":11"));
+    assert_eq!(
+        sanitized.get("XDG_SESSION_TYPE").map(String::as_str),
+        Some("x11")
+    );
+    assert_eq!(sanitized.get("GDK_BACKEND").map(String::as_str), Some("x11"));
+    assert_eq!(
+        sanitized.get("QT_QPA_PLATFORM").map(String::as_str),
+        Some("xcb")
+    );
+    assert_eq!(
+        sanitized.get("SDL_VIDEODRIVER").map(String::as_str),
+        Some("x11")
+    );
+    assert_eq!(
+        sanitized
+            .get("ELECTRON_OZONE_PLATFORM_HINT")
+            .map(String::as_str),
+        Some("x11")
+    );
+    assert_eq!(
+        sanitized.get("MOZ_ENABLE_WAYLAND").map(String::as_str),
+        Some("0")
+    );
+    assert_eq!(
+        sanitized.get("CLUTTER_BACKEND").map(String::as_str),
+        Some("x11")
+    );
+
+    // Unrelated host env vars remain intact.
+    assert_eq!(
+        sanitized.get("HOME").map(String::as_str),
+        Some("/home/worker")
+    );
+    assert_eq!(
+        sanitized.get("PATH").map(String::as_str),
+        Some("/usr/local/bin:/usr/bin")
+    );
+
+    // Explicitly scoped space XAUTHORITY is preserved when supplied.
+    let scoped = build_isolated_x11_env(host_env, Some(":12"), Some("/tmp/helix-space-12.xauth"));
+    assert_eq!(scoped.get("DISPLAY").map(String::as_str), Some(":12"));
+    assert_eq!(
+        scoped.get("XAUTHORITY").map(String::as_str),
+        Some("/tmp/helix-space-12.xauth")
+    );
+    assert!(!scoped.contains_key("WAYLAND_DISPLAY"));
+    assert!(!scoped.contains_key("WAYLAND_SOCKET"));
+}
+
+#[test]
+fn apply_isolated_x11_env_to_command_configures_removals_and_overrides() {
+    let mut cmd = tokio::process::Command::new("helix-space");
+    apply_isolated_x11_env_to_command(&mut cmd, Some(":11"), None);
+
+    let envs: HashMap<String, Option<String>> = cmd
+        .as_std()
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.map(|val| val.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+
+    assert_eq!(envs.get("WAYLAND_DISPLAY"), Some(&None));
+    assert_eq!(envs.get("WAYLAND_SOCKET"), Some(&None));
+    assert_eq!(envs.get("XAUTHORITY"), Some(&None));
+    assert_eq!(envs.get("DISPLAY"), Some(&Some(":11".to_string())));
+    assert_eq!(envs.get("XDG_SESSION_TYPE"), Some(&Some("x11".to_string())));
+    assert_eq!(envs.get("GDK_BACKEND"), Some(&Some("x11".to_string())));
+    assert_eq!(envs.get("QT_QPA_PLATFORM"), Some(&Some("xcb".to_string())));
+    assert_eq!(envs.get("SDL_VIDEODRIVER"), Some(&Some("x11".to_string())));
+    assert_eq!(
+        envs.get("ELECTRON_OZONE_PLATFORM_HINT"),
+        Some(&Some("x11".to_string()))
+    );
+    assert_eq!(envs.get("MOZ_ENABLE_WAYLAND"), Some(&Some("0".to_string())));
+    assert_eq!(envs.get("CLUTTER_BACKEND"), Some(&Some("x11".to_string())));
+
+    let mut scoped_cmd = tokio::process::Command::new("helix-space");
+    apply_isolated_x11_env_to_command(&mut scoped_cmd, Some(":14"), Some("/tmp/space-14.xauth"));
+    let scoped_envs: HashMap<String, Option<String>> = scoped_cmd
+        .as_std()
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.map(|val| val.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        scoped_envs.get("XAUTHORITY"),
+        Some(&Some("/tmp/space-14.xauth".to_string()))
+    );
+    assert_eq!(scoped_envs.get("DISPLAY"), Some(&Some(":14".to_string())));
+}
+
+#[tokio::test]
+async fn desktop_launch_app_sanitizes_wayland_env_in_exec_script() {
+    let script = build_launch_app_shell_script(":11");
+    for expected in [
+        "unset WAYLAND_DISPLAY WAYLAND_SOCKET",
+        "unset XAUTHORITY",
+        "export DISPLAY=':11'",
+        "export XDG_SESSION_TYPE=x11",
+        "export GDK_BACKEND=x11",
+        "export QT_QPA_PLATFORM=xcb",
+        "export SDL_VIDEODRIVER=x11",
+        "export ELECTRON_OZONE_PLATFORM_HINT=x11",
+        "export MOZ_ENABLE_WAYLAND=0",
+        "export CLUTTER_BACKEND=x11",
+        "nohup \"$@\"",
+    ] {
+        assert!(
+            script.contains(expected),
+            "launch_app script missing '{}': {}",
+            expected,
+            script
+        );
+    }
+
+    let backend = MockDesktopBackend::new(true);
+    let shot_dir = unique_temp_dir("launch-env");
+    let manager = DesktopManager::new(backend.clone(), shot_dir.clone());
+    let res = manager
+        .launch_app(
+            "wayland-sess",
+            "xfce4-terminal",
+            &["--title".to_string(), "isolated".to_string()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(res["display"], ":11");
+
+    let execs = backend.exec_calls.lock().await;
+    let launch_exec = execs
+        .iter()
+        .find(|e| e.command == "sh" && e.args.get(3).map(String::as_str) == Some("xfce4-terminal"))
+        .expect("expected launch_app exec_in_space call");
+    let passed_script = &launch_exec.args[1];
+    assert!(passed_script.contains("unset WAYLAND_DISPLAY WAYLAND_SOCKET"));
+    assert!(passed_script.contains("export DISPLAY=':11'"));
+    assert!(passed_script.contains("export GDK_BACKEND=x11"));
+    assert!(passed_script.contains("export QT_QPA_PLATFORM=xcb"));
+    assert!(passed_script.contains("export ELECTRON_OZONE_PLATFORM_HINT=x11"));
 
     let _ = std::fs::remove_dir_all(&shot_dir);
 }

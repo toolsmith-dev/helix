@@ -407,6 +407,32 @@ allocate_display_num() {
   die "no free virtual displays available in range :${MIN_DISPLAY}..:${MAX_DISPLAY}"
 }
 
+# Sanitize Wayland / host-X11 environment variables so GTK, Qt, Electron,
+# Chromium, Firefox, SDL, and Clutter apps connect strictly to the isolated
+# virtual X11 display rather than leaking to a host Wayland compositor.
+apply_x11_isolation_env() {
+  local disp="$1"
+  local sid="${2:-}"
+  unset WAYLAND_DISPLAY WAYLAND_SOCKET
+  if [[ -n "${HELIX_SPACE_XAUTHORITY:-}" ]]; then
+    export XAUTHORITY="$HELIX_SPACE_XAUTHORITY"
+  else
+    unset XAUTHORITY
+  fi
+  export DISPLAY="$disp"
+  export XDG_SESSION_TYPE="x11"
+  export GDK_BACKEND="x11"
+  export QT_QPA_PLATFORM="xcb"
+  export SDL_VIDEODRIVER="x11"
+  export ELECTRON_OZONE_PLATFORM_HINT="x11"
+  export MOZ_ENABLE_WAYLAND="0"
+  export CLUTTER_BACKEND="x11"
+  export HELIX_SPACE_DISPLAY="$disp"
+  if [[ -n "$sid" ]]; then
+    export HELIX_SPACE_SESSION="$sid"
+  fi
+}
+
 cmd_create() {
   local sid=""
   local resolution="$DEFAULT_RESOLUTION"
@@ -533,7 +559,10 @@ cmd_create() {
   # Start Openbox window manager if available.
   local wm_pid=""
   if command -v openbox >/dev/null 2>&1; then
-    DISPLAY="$disp" openbox >"$log_dir/openbox.log" 2>&1 &
+    (
+      apply_x11_isolation_env "$disp" "$sid"
+      exec openbox
+    ) >"$log_dir/openbox.log" 2>&1 &
     wm_pid=$!
   fi
 
@@ -661,10 +690,7 @@ cmd_exec() {
   fi
 
   touch_last_used "$sfile"
-  export DISPLAY="$disp"
-  export HELIX_SPACE_SESSION="$sid"
-  export HELIX_SPACE_DISPLAY="$disp"
-  unset XAUTHORITY
+  apply_x11_isolation_env "$disp" "$sid"
   exec "$@"
 }
 

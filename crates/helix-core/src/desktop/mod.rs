@@ -19,6 +19,127 @@ use uuid::Uuid;
 pub const DEFAULT_DESKTOP_IDLE_MINUTES: u64 = 30;
 pub const DEFAULT_GC_INTERVAL: Duration = Duration::from_secs(300);
 
+/// Host environment variables stripped when launching processes inside an
+/// isolated `helix-space` virtual X11 display so GUI toolkits cannot leak onto
+/// a host Wayland compositor or host Xauthority cookie.
+pub const X11_ISOLATION_UNSET_VARS: &[&str] = &[
+    "WAYLAND_DISPLAY",
+    "WAYLAND_SOCKET",
+    "XAUTHORITY",
+];
+
+/// Toolkit environment overrides forced inside an isolated `helix-space`
+/// virtual X11 display (`DISPLAY=:N`).
+pub const X11_ISOLATION_ENV_VARS: &[(&str, &str)] = &[
+    ("XDG_SESSION_TYPE", "x11"),
+    ("GDK_BACKEND", "x11"),
+    ("QT_QPA_PLATFORM", "xcb"),
+    ("SDL_VIDEODRIVER", "x11"),
+    ("ELECTRON_OZONE_PLATFORM_HINT", "x11"),
+    ("MOZ_ENABLE_WAYLAND", "0"),
+    ("CLUTTER_BACKEND", "x11"),
+];
+
+/// Builds a sanitized environment map for running GUI processes inside an
+/// isolated `helix-space` virtual X11 display.
+///
+/// - Strips `WAYLAND_DISPLAY`, `WAYLAND_SOCKET`, and host `XAUTHORITY`.
+/// - Preserves `XAUTHORITY` only if `space_xauthority` is explicitly provided.
+/// - Forces X11 toolkit backends (`XDG_SESSION_TYPE`, `GDK_BACKEND`,
+///   `QT_QPA_PLATFORM`, `SDL_VIDEODRIVER`, `ELECTRON_OZONE_PLATFORM_HINT`,
+///   `MOZ_ENABLE_WAYLAND`, `CLUTTER_BACKEND`).
+/// - Sets `DISPLAY` when `display` is provided.
+pub fn build_isolated_x11_env<I, K, V>(
+    base_env: I,
+    display: Option<&str>,
+    space_xauthority: Option<&str>,
+) -> HashMap<String, String>
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: Into<String>,
+    V: Into<String>,
+{
+    let mut env: HashMap<String, String> = base_env
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+
+    for key in X11_ISOLATION_UNSET_VARS {
+        env.remove(*key);
+    }
+
+    if let Some(xauth) = space_xauthority.map(str::trim).filter(|s| !s.is_empty()) {
+        env.insert("XAUTHORITY".to_string(), xauth.to_string());
+    }
+
+    for (key, val) in X11_ISOLATION_ENV_VARS {
+        env.insert((*key).to_string(), (*val).to_string());
+    }
+
+    if let Some(disp) = display.map(str::trim).filter(|s| !s.is_empty()) {
+        env.insert("DISPLAY".to_string(), disp.to_string());
+    }
+
+    env
+}
+
+/// Applies the isolated X11 environment sanitization directly to a
+/// `tokio::process::Command` before spawning `helix-space` or a GUI process.
+pub fn apply_isolated_x11_env_to_command(
+    cmd: &mut Command,
+    display: Option<&str>,
+    space_xauthority: Option<&str>,
+) {
+    for key in X11_ISOLATION_UNSET_VARS {
+        cmd.env_remove(key);
+    }
+
+    let resolved_xauth = space_xauthority
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("HELIX_SPACE_XAUTHORITY")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        });
+    if let Some(xauth) = resolved_xauth {
+        cmd.env("XAUTHORITY", xauth);
+    }
+
+    for (key, val) in X11_ISOLATION_ENV_VARS {
+        cmd.env(key, val);
+    }
+
+    if let Some(disp) = display.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.env("DISPLAY", disp);
+    }
+}
+
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
+/// Builds the POSIX `sh -c` launch snippet used by `desktop_launch_app` so the
+/// detached application always runs with sanitized X11-only env vars targeting
+/// `display`, even on Wayland hosts or older `helix-space` installations.
+pub fn build_launch_app_shell_script(display: &str) -> String {
+    let mut parts = vec![
+        "unset WAYLAND_DISPLAY WAYLAND_SOCKET".to_string(),
+        r#"if [ -n "${HELIX_SPACE_XAUTHORITY:-}" ]; then export XAUTHORITY="$HELIX_SPACE_XAUTHORITY"; else unset XAUTHORITY; fi"#.to_string(),
+    ];
+    let trimmed_disp = display.trim();
+    if !trimmed_disp.is_empty() {
+        parts.push(format!("export DISPLAY={}", shell_single_quote(trimmed_disp)));
+    }
+    for (key, val) in X11_ISOLATION_ENV_VARS {
+        parts.push(format!("export {}={}", key, val));
+    }
+    parts.push(r#"nohup "$@" >/dev/null 2>&1 </dev/null & echo $!"#.to_string());
+    parts.join("; ")
+}
+
 /// Shared status payload returned by `/api/sessions/{id}/screen`, `/api/rpc/screen_*`,
 /// and Tauri `screen_*` commands.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -444,6 +565,7 @@ impl DesktopBackend for HelixSpaceCliBackend {
     ) -> Result<DesktopSpaceInfo, String> {
         let bin = self.resolve_bin().ok_or_else(setup_hint_message)?;
         let mut cmd = Command::new(&bin);
+        apply_isolated_x11_env_to_command(&mut cmd, None, None);
         cmd.arg("create")
             .arg(space_id)
             .arg("--bind")
@@ -502,7 +624,9 @@ impl DesktopBackend for HelixSpaceCliBackend {
         args: &[String],
     ) -> Result<ExecOutput, String> {
         let bin = self.resolve_bin().ok_or_else(setup_hint_message)?;
-        let output = Command::new(&bin)
+        let mut cmd = Command::new(&bin);
+        apply_isolated_x11_env_to_command(&mut cmd, None, None);
+        let output = cmd
             .arg("exec")
             .arg(space_id)
             .arg("--")
@@ -1286,7 +1410,7 @@ cat "$OUT""#,
 
         let mut sh_args = vec![
             "-c".to_string(),
-            r#"nohup "$@" >/dev/null 2>&1 </dev/null & echo $!"#.to_string(),
+            build_launch_app_shell_script(&info.display),
             "--".to_string(),
             trimmed_cmd.to_string(),
         ];
