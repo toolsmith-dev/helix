@@ -4857,6 +4857,31 @@ export default function SessionView({
     el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
   }, [input, isInactiveTile, isMobileCompactComposer]);
 
+  const handleClearComposerText = useCallback(() => {
+    resetPromptHistoryNavigation();
+    if (isMobileViewport && !isInactiveTile) {
+      setIsMobileComposerExpanded(true);
+    }
+    setInput("");
+    setComposerCursor(0);
+    setMentionDismissed(false);
+    setSlashDismissed(false);
+    setMacroDismissed(false);
+    setSkillDismissed(false);
+    const el = composerInputRef.current;
+    if (el) {
+      el.style.height = "auto";
+      if (!isMobileViewport) {
+        el.focus();
+      }
+    }
+  }, [
+    isInactiveTile,
+    isMobileViewport,
+    resetPromptHistoryNavigation,
+    setInput,
+  ]);
+
   type SendOverride =
     | string
     | {
@@ -12100,7 +12125,10 @@ export default function SessionView({
               composerInputRef.current?.focus();
             }}
             className={cn(
-              "flex items-center gap-2 cursor-text",
+              "flex gap-2 cursor-text",
+              isInactiveTile || isMobileCompactComposer
+                ? "items-center"
+                : "items-start",
               isInactiveTile
                 ? "px-2.5 py-1.5"
                 : isMobileCompactComposer
@@ -12207,6 +12235,25 @@ export default function SessionView({
                 }
               }}
             />
+            {input.length > 0 && !isConnectingAgent && (
+              <button
+                type="button"
+                aria-label="Clear message"
+                title="Clear message"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleClearComposerText();
+                }}
+                className={cn(
+                  "inline-flex items-center justify-center rounded-full shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/80 active:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 transition-colors",
+                  isInactiveTile
+                    ? "h-7 w-7"
+                    : "min-h-[32px] min-w-[32px] h-8 w-8 -mr-1 -my-1",
+                )}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
             {isMobileCompactComposer &&
               (isLoading ? (
                 <Button
