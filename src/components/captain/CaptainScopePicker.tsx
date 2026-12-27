@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { ArrowLeft, Compass } from "lucide-react";
 import type { Project } from "../../types";
 
@@ -28,6 +29,7 @@ export default function CaptainScopePicker({
   onBack,
   testIdPrefix = "captain-scope",
 }: CaptainScopePickerProps) {
+  const { t } = useTranslation(["captain", "common"]);
   return (
     <div data-testid={`${testIdPrefix}-scope-picker`}>
       <div className="px-2.5 py-1 flex items-center justify-between border-b border-border/60 mb-1">
@@ -40,15 +42,15 @@ export default function CaptainScopePicker({
               className="inline-flex items-center gap-1 px-1.5 py-1 lg:px-1 lg:py-0.5 rounded text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors cursor-pointer"
             >
               <ArrowLeft className="h-3 w-3" />
-              <span>Back</span>
+              <span>{t("common:actions.back")}</span>
             </button>
             <span className="text-[11px] font-medium text-muted-foreground pr-1">
-              New Captain
+              {t("captain:scopePicker.newCaptain")}
             </span>
           </>
         ) : (
           <span className="text-[11px] font-medium text-muted-foreground px-0.5">
-            New Captain
+            {t("captain:scopePicker.newCaptain")}
           </span>
         )}
       </div>
@@ -66,10 +68,10 @@ export default function CaptainScopePicker({
           </span>
           <span className="min-w-0">
             <span className="block font-medium text-foreground truncate">
-              Workspace
+              {t("captain:scopePicker.workspace")}
             </span>
             <span className="block text-[10px] text-muted-foreground truncate">
-              All projects
+              {t("captain:scopePicker.allProjects")}
             </span>
           </span>
         </button>

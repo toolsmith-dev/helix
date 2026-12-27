@@ -177,5 +177,35 @@
     "dispatchToMultiple": "An {{count}} Remote-Worker senden",
     "dispatchToRemote": "An Remote-Worker senden",
     "launchDelegatedSession": "Delegierte Sitzung starten"
+  },
+  "backends": {
+    "title": "Backends & gekoppelte Geräte",
+    "subtitle": "Wechsle zwischen lokalen und entfernten Helix-Servern oder verwalte gekoppelte Geräte.",
+    "addServer": "Server hinzufügen",
+    "closeAria": "Backends-Dialog schließen",
+    "availableBackends": "Verfügbare Backends",
+    "configuredCount": "{{count}} konfiguriert",
+    "localThisMachine": "Lokal (Dieser Rechner)",
+    "localDescription": "Integrierte Tauri-SQLite-Datenbank & lokale ACP-Prozesse",
+    "active": "Aktiv",
+    "switch": "Wechseln",
+    "noRemoteServers": "Noch keine entfernten Helix-Server gekoppelt.",
+    "pairModal": {
+      "title": "Entfernten Server koppeln",
+      "subtitle": "Mit einem Kopplungscode mit einem Headless-Helix-Server verbinden.",
+      "pairing": "Wird gekoppelt…",
+      "pairAndConnect": "Koppeln & verbinden"
+    },
+    "editModal": {
+      "title": "Entfernten Server bearbeiten",
+      "subtitle": "Aktualisiere die Server-URL oder den Anzeigenamen für dieses entfernte Backend."
+    },
+    "remoteAccess": {
+      "title": "Fernzugriff (Dieser Rechner)",
+      "stopped": "Gestoppt",
+      "description": "Stelle die Helix-Weboberfläche und API direkt aus dieser Desktop-App für Browser- oder Mobilzugriff bereit.",
+      "configureAria": "Fernzugriff konfigurieren",
+      "configure": "Konfigurieren"
+    }
   }
 }

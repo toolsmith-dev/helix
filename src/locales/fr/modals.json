@@ -177,5 +177,35 @@
     "dispatchToMultiple": "Envoyer à {{count}} workers distants",
     "dispatchToRemote": "Envoyer au worker distant",
     "launchDelegatedSession": "Lancer la session déléguée"
+  },
+  "backends": {
+    "title": "Serveurs et appareils associés",
+    "subtitle": "Basculez entre les serveurs Helix locaux et distants ou gérez les appareils associés.",
+    "addServer": "Ajouter un serveur",
+    "closeAria": "Fermer la fenêtre des serveurs",
+    "availableBackends": "Serveurs disponibles",
+    "configuredCount": "{{count}} configuré(s)",
+    "localThisMachine": "Local (Cette machine)",
+    "localDescription": "SQLite Tauri intégré et processus ACP locaux",
+    "active": "Actif",
+    "switch": "Basculer",
+    "noRemoteServers": "Aucun serveur Helix distant associé pour le moment.",
+    "pairModal": {
+      "title": "Associer un serveur distant",
+      "subtitle": "Connectez-vous à un serveur Helix sans interface à l'aide d'un code d'association.",
+      "pairing": "Association…",
+      "pairAndConnect": "Associer et connecter"
+    },
+    "editModal": {
+      "title": "Modifier le serveur distant",
+      "subtitle": "Mettez à jour l'URL du serveur ou le libellé de ce serveur distant."
+    },
+    "remoteAccess": {
+      "title": "Accès distant (Cette machine)",
+      "stopped": "Arrêté",
+      "description": "Servez l'interface web et l'API Helix directement depuis cette application de bureau pour un accès navigateur ou mobile.",
+      "configureAria": "Configurer l'accès distant",
+      "configure": "Configurer"
+    }
   }
 }

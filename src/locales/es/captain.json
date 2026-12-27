@@ -113,5 +113,119 @@
       "openProjectCaptainTitle": "Abrir sesión de Captain del proyecto",
       "openWorkstreamTitle": "Abrir sesión del flujo de trabajo"
     }
+  },
+  "messageCard": {
+    "kinds": {
+      "update": "Actualización",
+      "milestone": "Hito",
+      "summary": "Resumen",
+      "alert": "Alerta",
+      "loop_guard": "Actualizaciones autónomas pausadas",
+      "fallback": "Capitán",
+      "question": "Pregunta"
+    },
+    "acknowledge": "Confirmar",
+    "acknowledging": "Confirmando…",
+    "acknowledged": "Confirmado",
+    "acknowledgeTooltip": "Confirmar y borrar la notificación vinculada en la bandeja de entrada",
+    "workstreamsLabel": "Flujos de trabajo:",
+    "sessionFallback": "Sesión {{id}}",
+    "suggestedQuickReplies": "Respuestas rápidas sugeridas"
+  },
+  "scopePicker": {
+    "newCaptain": "Nuevo Capitán",
+    "workspace": "Espacio de trabajo",
+    "allProjects": "Todos los proyectos"
+  },
+  "internalLog": {
+    "title": "Registro interno de Capitán",
+    "refreshAria": "Actualizar registro interno",
+    "filters": {
+      "all": "Todos",
+      "tools": "Herramientas",
+      "thoughts": "Pensamientos",
+      "wakeups": "Activaciones",
+      "raw": "Texto sin formato"
+    },
+    "emptyTitle": "Aún no hay entradas de seguimiento interno",
+    "emptyDescription": "El razonamiento interno, las llamadas a herramientas y las activaciones autónomas de Capitán aparecen aquí al inspeccionar el bucle interno."
+  },
+  "memorySaved": {
+    "removedFromMemory": "Eliminado de la memoria",
+    "savedToMemoryLabel": "Guardado en memoria:",
+    "removing": "Eliminando…",
+    "undo": "Deshacer",
+    "removedItemsCount": "Se eliminaron {{count}} elementos de la memoria",
+    "savedItemsCount": "Se guardaron {{count}} elementos en la memoria",
+    "savedRemainingOfTotal": "Se guardaron {{remaining}} de {{total}} elementos en la memoria",
+    "hide": "Ocultar",
+    "view": "Ver",
+    "removed": "Eliminado"
+  },
+  "planDrawer": {
+    "ariaLabel": "Panel de planificación de Capitán",
+    "title": "Planificar e idear",
+    "newPlan": "Nuevo plan",
+    "closeAria": "Cerrar panel de planificación",
+    "closeTitle": "Cerrar panel de planificación (Esc)",
+    "planningDraftsAria": "Borradores de planificación",
+    "deletePlanAria": "Eliminar plan {{title}}",
+    "deletePlanTitle": "Eliminar borrador de planificación",
+    "isolatedBadge": "Planificación aislada de solo lectura",
+    "startDraftTitle": "Iniciar un borrador de planificación",
+    "startDraftDescription": "Explora el código y refina tu plan aquí sin despertar a Capitán ni ocupar una ranura de flujo de trabajo.",
+    "targetProject": "Proyecto objetivo",
+    "targetProjectAria": "Proyecto objetivo",
+    "projectOptionName": "Proyecto",
+    "workspaceNoProject": "Espacio de trabajo (sin proyecto específico)",
+    "selectProjectPlaceholder": "Selecciona un proyecto para explorar...",
+    "targetProjectHint": "Elige qué base de código del proyecto debe inspeccionar el planificador (solo lectura).",
+    "projectContext": "Contexto del proyecto:",
+    "currentProject": "Proyecto actual",
+    "starterMode": "Modo inicial",
+    "starterModeAria": "Modo inicial de planificación",
+    "modes": {
+      "grill_me": {
+        "label": "Interrógame",
+        "description": "Entrevista de preguntas y respuestas para poner a prueba tu idea y definir cada decisión antes de construir.",
+        "placeholder": "Describe la funcionalidad, refactorización o problema que quieres evaluar..."
+      },
+      "draft_spec": {
+        "label": "Redactar especificación / plan",
+        "description": "Explora el código (solo lectura) y colabora en un plan de implementación concreto.",
+        "placeholder": "Describe qué quieres planificar o especificar (ej. arquitectura, API, flujo de UI)..."
+      },
+      "freeform": {
+        "label": "Lluvia de ideas libre",
+        "description": "Bloc de notas abierto para ideas, arquitectura o exploración.",
+        "placeholder": "Anota una idea, pregunta o área del código para explorar..."
+      }
+    },
+    "topicLabel": "¿Qué quieres planificar?",
+    "loadingDrafts": "Cargando borradores…",
+    "ctrlEnterHint": "Pulsa Ctrl+Enter para empezar a planificar",
+    "starting": "Iniciando…",
+    "startPlanning": "Empezar a planificar",
+    "readOnlyIsolated": "Solo lectura · Aislado",
+    "planningSessionReady": "Sesión de planificación lista.",
+    "readyToHandoff": "Listo para entregar a Capitán",
+    "distillsLatest": "Resume la última respuesta del plan",
+    "distillsLatestForProject": "Resume la última respuesta del plan para {{project}}",
+    "insertIntoComposer": "Insertar en el editor",
+    "sendToCaptain": "Enviar a Capitán"
+  },
+  "wakeups": {
+    "wakeup": "Activación",
+    "wakeups": "Activaciones",
+    "popoverAria": "Activaciones programadas de Capitán",
+    "title": "Activaciones programadas",
+    "subtitleConditional": "Temporizadores no bloqueantes · Comprobaciones locales con 0 tokens",
+    "subtitleDefault": "Temporizadores no bloqueantes · Capitán permanece inactivo hasta la hora",
+    "closeAria": "Cerrar activaciones programadas",
+    "everyInterval": "Cada {{interval}}",
+    "firedCount": "{{count}} ejecutadas",
+    "preCheck": "Preverificación {{progress}}",
+    "wakeOn": "Activar al {{label}}",
+    "cancelling": "Cancelando…"
   }
 }

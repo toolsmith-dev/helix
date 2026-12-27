@@ -113,5 +113,119 @@
       "openProjectCaptainTitle": "打开项目 Captain 会话",
       "openWorkstreamTitle": "打开工作流会话"
     }
+  },
+  "messageCard": {
+    "kinds": {
+      "update": "更新",
+      "milestone": "里程碑",
+      "summary": "摘要",
+      "alert": "警报",
+      "loop_guard": "自主更新已暂停",
+      "fallback": "领航员",
+      "question": "提问"
+    },
+    "acknowledge": "确认",
+    "acknowledging": "正在确认…",
+    "acknowledged": "已确认",
+    "acknowledgeTooltip": "确认并清除关联的收件箱通知",
+    "workstreamsLabel": "工作流：",
+    "sessionFallback": "会话 {{id}}",
+    "suggestedQuickReplies": "建议的快速回复"
+  },
+  "scopePicker": {
+    "newCaptain": "新建领航员",
+    "workspace": "工作区",
+    "allProjects": "所有项目"
+  },
+  "internalLog": {
+    "title": "领航员内部日志",
+    "refreshAria": "刷新内部日志",
+    "filters": {
+      "all": "全部",
+      "tools": "工具",
+      "thoughts": "思考",
+      "wakeups": "唤醒",
+      "raw": "原始文本"
+    },
+    "emptyTitle": "暂无内部跟踪记录",
+    "emptyDescription": "检查内部循环时，领航员的隐藏思考、工具调用和自主唤醒会显示在此处。"
+  },
+  "memorySaved": {
+    "removedFromMemory": "已从记忆中移除",
+    "savedToMemoryLabel": "已保存到记忆：",
+    "removing": "正在移除…",
+    "undo": "撤销",
+    "removedItemsCount": "已从记忆中移除 {{count}} 条记录",
+    "savedItemsCount": "已保存 {{count}} 条记录到记忆",
+    "savedRemainingOfTotal": "已保存 {{remaining}}/{{total}} 条记录到记忆",
+    "hide": "隐藏",
+    "view": "查看",
+    "removed": "已移除"
+  },
+  "planDrawer": {
+    "ariaLabel": "领航员规划抽屉",
+    "title": "规划与头脑风暴",
+    "newPlan": "新建规划",
+    "closeAria": "关闭规划抽屉",
+    "closeTitle": "关闭规划抽屉 (Esc)",
+    "planningDraftsAria": "规划草稿",
+    "deletePlanAria": "删除规划 {{title}}",
+    "deletePlanTitle": "删除规划草稿",
+    "isolatedBadge": "隔离的只读规划",
+    "startDraftTitle": "开始规划草稿",
+    "startDraftDescription": "在此处探索代码库并完善你的计划，不会唤醒领航员，也不会占用执行工作流名额。",
+    "targetProject": "目标项目",
+    "targetProjectAria": "目标项目",
+    "projectOptionName": "项目",
+    "workspaceNoProject": "工作区（不限定具体项目）",
+    "selectProjectPlaceholder": "选择要探索的项目…",
+    "targetProjectHint": "选择规划器应检查哪个项目的代码库（只读）。",
+    "projectContext": "项目上下文：",
+    "currentProject": "当前项目",
+    "starterMode": "启动模式",
+    "starterModeAria": "规划启动模式",
+    "modes": {
+      "grill_me": {
+        "label": "深度拷问",
+        "description": "通过深入问答压力测试你的想法，在动手编码前敲定每一项决策。",
+        "placeholder": "描述你想接受压力测试的功能、重构或问题…"
+      },
+      "draft_spec": {
+        "label": "起草规格 / 计划",
+        "description": "只读探索代码库，协作制定具体的实施方案。",
+        "placeholder": "描述你想规划或编写规格的内容（如架构、API、界面流程）…"
+      },
+      "freeform": {
+        "label": "自由头脑风暴",
+        "description": "开放式规划草稿区，用于梳理想法、架构或探索。",
+        "placeholder": "记下想法、问题或想要探索的代码区域…"
+      }
+    },
+    "topicLabel": "你想规划什么？",
+    "loadingDrafts": "正在加载草稿…",
+    "ctrlEnterHint": "按 Ctrl+Enter 开始规划",
+    "starting": "正在启动…",
+    "startPlanning": "开始规划",
+    "readOnlyIsolated": "只读 · 隔离",
+    "planningSessionReady": "规划会话已就绪。",
+    "readyToHandoff": "准备移交给领航员",
+    "distillsLatest": "提炼最新的规划回复",
+    "distillsLatestForProject": "提炼 {{project}} 的最新规划回复",
+    "insertIntoComposer": "插入输入框",
+    "sendToCaptain": "发送给领航员"
+  },
+  "wakeups": {
+    "wakeup": "定时唤醒",
+    "wakeups": "定时唤醒",
+    "popoverAria": "领航员定时唤醒列表",
+    "title": "已安排的唤醒",
+    "subtitleConditional": "非阻塞计时器 · 本地预检消耗 0 Token",
+    "subtitleDefault": "非阻塞计时器 · 领航员在到期前保持空闲",
+    "closeAria": "关闭定时唤醒弹窗",
+    "everyInterval": "每 {{interval}}",
+    "firedCount": "已触发 {{count}} 次",
+    "preCheck": "预检 {{progress}}",
+    "wakeOn": "唤醒条件：{{label}}",
+    "cancelling": "正在取消…"
   }
 }

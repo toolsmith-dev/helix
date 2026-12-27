@@ -63,7 +63,10 @@
     },
     "theme": {
       "title": "Tema",
-      "presetAria": "Tema predefinido"
+      "presetAria": "Tema predefinido",
+      "polarityAria": "Polaridad del tema",
+      "darkTheme": "Tema oscuro",
+      "lightTheme": "Tema claro"
     },
     "customThemes": {
       "title": "Temas personalizados ({{count}})",
@@ -75,7 +78,24 @@
       "createCustomTheme": "Crear tema personalizado",
       "confirmDeleteMessage": "Activo actualmente. Al eliminarlo volverás a {{fallback}}.",
       "confirmDelete": "Confirmar eliminación",
-      "cancel": "Cancelar"
+      "cancel": "Cancelar",
+      "selectAria": "Seleccionar tema personalizado {{name}}",
+      "activeAria": "Tema personalizado activo",
+      "editAria": "Editar {{name}}",
+      "duplicateAria": "Duplicar {{name}}",
+      "exportAria": "Exportar {{name}}",
+      "deleteAria": "Eliminar {{name}}",
+      "importModalTitle": "Importar temas personalizados",
+      "importModalCount": "Selecciona qué temas importar ({{selected}} de {{total}} seleccionados):",
+      "selectAll": "Seleccionar todo",
+      "deselectAll": "Deseleccionar todo",
+      "importing": "Importando…",
+      "importSelected": "Importar seleccionados",
+      "noImportableThemes": "No se encontraron temas importables en el archivo seleccionado.",
+      "importedCount": "Se importaron {{count}} tema(s) personalizado(s).",
+      "exportedCountToPath": "Se exportaron {{count}} tema(s) personalizado(s) a {{path}}",
+      "exportedSingleToPath": "Se exportó \"{{name}}\" a {{path}}",
+      "exportedSingle": "Se exportó \"{{name}}\"."
     },
     "accentColor": {
       "title": "Color de acento",
@@ -103,7 +123,7 @@
       "title": "Idioma",
       "description": "Elige el idioma de visualización para la interfaz de Helix.",
       "ariaLabel": "Idioma de la interfaz",
-      "hint": "Las traducciones se actualizan continuamente; las secciones sin traducir recurren automáticamente al inglés.",
+      "hint": "Los cambios se aplican de inmediato en toda la interfaz.",
       "detected": "Detectado del sistema: {{language}}",
       "options": {
         "auto": "Automático (Sistema)",
@@ -113,6 +133,29 @@
         "de": "Deutsch",
         "fr": "Français"
       }
+    },
+    "sidebarNavigation": {
+      "title": "Navegación de la barra lateral",
+      "description": "Elige qué vistas del espacio de trabajo aparecen en la parte superior de la barra lateral. Las vistas ocultas siguen accesibles mediante atajos de teclado o Ctrl+K.",
+      "showMissionControlLabel": "Mostrar Centro de Misión",
+      "showMissionControlDescription": "Mostrar el Centro de Misión en la barra lateral.",
+      "showMissionControlDescriptionWithShortcut": "Mostrar el Centro de Misión en la barra lateral ({{shortcut}}).",
+      "showInboxLabel": "Mostrar Bandeja de entrada",
+      "showInboxDescription": "Mostrar la bandeja de entrada de Acción necesaria y Notificaciones en la barra lateral.",
+      "showInboxDescriptionWithShortcut": "Mostrar la bandeja de entrada de Acción necesaria y Notificaciones en la barra lateral ({{shortcut}}).",
+      "showPullRequestsLabel": "Mostrar Pull Requests",
+      "showPullRequestsDescription": "Mostrar la bandeja de Pull Requests en la barra lateral.",
+      "showPullRequestsDescriptionWithShortcut": "Mostrar la bandeja de Pull Requests en la barra lateral ({{shortcut}}).",
+      "showIssuesLabel": "Mostrar Issues y elementos de trabajo",
+      "showIssuesDescription": "Mostrar la bandeja de Issues y elementos de trabajo en la barra lateral.",
+      "showIssuesDescriptionWithShortcut": "Mostrar la bandeja de Issues y elementos de trabajo en la barra lateral ({{shortcut}})."
+    },
+    "reset": {
+      "title": "Restablecer apariencia",
+      "description": "Restaura el modo de color, el tema, el color de acento, el tamaño de fuente y el radio de esquinas a sus valores predeterminados.",
+      "confirmPrompt": "¿Restablecer apariencia?",
+      "confirmButton": "Confirmar restablecimiento",
+      "button": "Restablecer apariencia"
     }
   },
   "chat": {
@@ -145,7 +188,18 @@
       "title": "Alertas de sonido y notificaciones",
       "description": "Reproduce avisos de audio sutiles o notificaciones de escritorio cuando los agentes terminan, encuentran errores o requieren aprobación.",
       "enableSoundLabel": "Activar alertas de sonido",
-      "enableSoundDescription": "Reproduce tonos sintetizados con Web Audio para eventos de sesión."
+      "enableSoundDescription": "Reproduce tonos sintetizados con Web Audio para eventos de sesión.",
+      "previewTitle": "Probar sonidos",
+      "previewDescription": "Prueba cada tono de alerta con el ajuste preestablecido y el volumen seleccionados.",
+      "previewFinishedAria": "Probar sonido de finalización",
+      "previewErrorAria": "Probar sonido de error",
+      "previewPermissionAria": "Probar sonido de permiso"
+    },
+    "reset": {
+      "title": "Restablecer ajustes de chat",
+      "description": "Restaura los controles de visualización del chat y el comportamiento de las sesiones a sus valores predeterminados. No afecta a otras pestañas.",
+      "confirmPrompt": "¿Restablecer ajustes de chat?",
+      "button": "Restablecer ajustes de chat"
     }
   },
   "captain": {
@@ -167,7 +221,8 @@
     "resourceManagementTitle": "Gestión de recursos y concurrencia",
     "resourceManagementDescription": "Limita los flujos de trabajo locales de Captain y ejecuciones de Teamwork simultáneas, y encola nuevos lanzamientos cuando la memoria o CPU estén bajo presión.",
     "maxConcurrentWorkstreamsLabel": "Máximo de flujos de trabajo locales simultáneos",
-    "maxConcurrentWorkstreamsDescription": "Máximo de flujos de trabajo locales permitidos a la vez (1–12). Las ejecuciones extra se encolan en orden FIFO hasta liberar un espacio."
+    "maxConcurrentWorkstreamsDescription": "Máximo de flujos de trabajo locales permitidos a la vez (1–12). Las ejecuciones extra se encolan en orden FIFO hasta liberar un espacio.",
+    "resetToDefault": "Restablecer valor predeterminado"
   },
   "shortcuts": {
     "workspaceTitle": "Atajos de navegación del espacio de trabajo",
@@ -339,5 +394,31 @@
     "addMacro": "Añadir macro",
     "loading": "Cargando macros...",
     "addFirstMacro": "Añade tu primera macro"
+  },
+  "skills": {
+    "globalTitle": "Habilidades globales de agente",
+    "projectTitle": "Habilidades de agente (SKILL.md)",
+    "globalDescription": "Gestiona paquetes reutilizables SKILL.md de agentskills.io en ~/.agents/skills/ y directorios de proveedores. Invoca habilidades habilitadas con $skill-name en el chat.",
+    "projectDescription": "Paquetes SKILL.md del proyecto y globales heredados detectados. Las nuevas habilidades del proyecto se guardan en .agents/skills/ y funcionan en todos los agentes ACP.",
+    "refreshAria": "Actualizar habilidades",
+    "refresh": "Actualizar",
+    "addSkill": "Añadir habilidad",
+    "addSkillTitle": "Añadir habilidad de agente",
+    "editSkillTitle": "Editar /{{name}}",
+    "viewSkillTitle": "Ver /{{name}}",
+    "configureWorkingDirTitle": "Configura un directorio de trabajo del proyecto para añadir habilidades del proyecto",
+    "includeCatalogTitle": "Incluir catálogo de habilidades en nuevas sesiones",
+    "discoveredSkills": "Habilidades detectadas ({{count}})",
+    "scanning": "Escaneando directorios de habilidades...",
+    "emptyDescription": "Aún no se han detectado habilidades de agente. Crea un paquete portátil SKILL.md para compartir flujos de trabajo con Claude, Codex, Gemini y otros agentes ACP.",
+    "addFirstSkill": "Añade tu primera habilidad",
+    "scopeProject": "Proyecto",
+    "scopeGlobal": "Global",
+    "readOnly": "Solo lectura",
+    "shadowed": "Reemplazada",
+    "shadowedByTitle": "Reemplazada por {{source}}",
+    "manualOnly": "Solo manual",
+    "manualOnlyTitle": "Solo se invoca explícitamente mediante $skill-name",
+    "noDescription": "Sin descripción."
   }
 }

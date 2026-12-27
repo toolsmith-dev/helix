@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   ChevronDown,
@@ -106,6 +107,7 @@ export default function AgentSkillsPanel({
   projectId,
   workingDir,
 }: AgentSkillsPanelProps) {
+  const { t } = useTranslation(["settings", "common"]);
   const effectiveProjectId = mode === "project" ? (projectId ?? null) : null;
   const hasWorkingDir = Boolean(workingDir?.trim());
   const canCreateInMode = mode === "global" || hasWorkingDir;
@@ -373,10 +375,10 @@ export default function AgentSkillsPanel({
 
   const modalTitle =
     modalMode === "create"
-      ? "Add Agent Skill"
+      ? t("settings:skills.addSkillTitle")
       : modalMode === "edit"
-        ? `Edit /${originalName ?? name}`
-        : `View /${viewedSkill?.name ?? name}`;
+        ? t("settings:skills.editSkillTitle", { name: originalName ?? name })
+        : t("settings:skills.viewSkillTitle", { name: viewedSkill?.name ?? name });
 
   const modalStorageHint =
     modalScope === "project"
@@ -392,13 +394,15 @@ export default function AgentSkillsPanel({
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-violet-600 dark:text-violet-400 shrink-0" />
             <h4 className="text-sm font-medium text-foreground">
-              {mode === "project" ? "Agent Skills (SKILL.md)" : "Global Agent Skills"}
+              {mode === "project"
+                ? t("settings:skills.projectTitle")
+                : t("settings:skills.globalTitle")}
             </h4>
           </div>
           <p className="text-xs text-muted-foreground">
             {mode === "project"
-              ? "Discovered project and inherited global SKILL.md packages. New project skills are saved to .agents/skills/ and work across ACP agents."
-              : "Manage reusable agentskills.io SKILL.md packages across ~/.agents/skills/ and vendor skill directories. Invoke enabled skills with $skill-name in chat."}
+              ? t("settings:skills.projectDescription")
+              : t("settings:skills.globalDescription")}
           </p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -408,10 +412,10 @@ export default function AgentSkillsPanel({
             variant="outline"
             onClick={() => void load()}
             disabled={loading}
-            aria-label="Refresh skills"
+            aria-label={t("settings:skills.refreshAria")}
           >
             <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
-            <span className="hidden sm:inline">Refresh</span>
+            <span className="hidden sm:inline">{t("settings:skills.refresh")}</span>
           </Button>
           <Button
             type="button"
@@ -420,12 +424,12 @@ export default function AgentSkillsPanel({
             disabled={!canCreateInMode}
             title={
               !canCreateInMode
-                ? "Configure a project working directory to add project skills"
+                ? t("settings:skills.configureWorkingDirTitle")
                 : undefined
             }
           >
             <Plus className="h-3.5 w-3.5" />
-            Add Skill
+            {t("settings:skills.addSkill")}
           </Button>
         </div>
       </div>
@@ -434,7 +438,7 @@ export default function AgentSkillsPanel({
         <div className="rounded-lg border border-border/70 bg-background/60 p-3 flex items-start justify-between gap-3">
           <div className="space-y-0.5 min-w-0">
             <div className="text-xs font-medium text-foreground">
-              Include skills catalog in new sessions
+              {t("settings:skills.includeCatalogTitle")}
             </div>
             <p className="text-[11px] text-muted-foreground leading-relaxed">
               When enabled, Helix prepends a lightweight{" "}
@@ -453,7 +457,7 @@ export default function AgentSkillsPanel({
             type="button"
             role="switch"
             aria-checked={catalogInjectionEnabled}
-            aria-label="Include skills catalog in new sessions"
+            aria-label={t("settings:skills.includeCatalogTitle")}
             disabled={togglingCatalogInjection}
             onClick={() => void handleToggleCatalogInjection()}
             className={cn(
@@ -496,28 +500,23 @@ export default function AgentSkillsPanel({
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
           <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Discovered Skills ({skills.length})
+            {t("settings:skills.discoveredSkills", { count: skills.length })}
           </h4>
         </div>
 
         {loading ? (
           <div className="text-xs text-muted-foreground py-6 text-center">
-            Scanning skill directories...
+            {t("settings:skills.scanning")}
           </div>
         ) : skills.length === 0 ? (
           <div className="py-8 px-4 text-center space-y-2.5 rounded-lg border border-dashed border-border/70">
             <p className="text-xs text-muted-foreground">
-              No Agent Skills discovered yet. Create a portable{" "}
-              <code className="font-mono text-[11px] bg-muted px-1 py-0.5 rounded">
-                SKILL.md
-              </code>{" "}
-              package to share workflows with Claude, Codex, Gemini, and other
-              ACP agents.
+              {t("settings:skills.emptyDescription")}
             </p>
             {canCreateInMode && (
               <Button type="button" size="sm" onClick={openAddModal}>
                 <Plus className="h-3.5 w-3.5" />
-                Add your first skill
+                {t("settings:skills.addFirstSkill")}
               </Button>
             )}
           </div>
@@ -550,7 +549,9 @@ export default function AgentSkillsPanel({
                           variant="outline"
                           className="text-[10px] px-1.5 py-0"
                         >
-                          {skill.scope === "project" ? "Project" : "Global"}
+                          {skill.scope === "project"
+                            ? t("settings:skills.scopeProject")
+                            : t("settings:skills.scopeGlobal")}
                         </Badge>
                         <Badge
                           variant="secondary"
@@ -563,25 +564,27 @@ export default function AgentSkillsPanel({
                             variant="outline"
                             className="text-[10px] px-1.5 py-0 text-muted-foreground"
                           >
-                            Read-only
+                            {t("settings:skills.readOnly")}
                           </Badge>
                         )}
                         {skill.shadowedBy && (
                           <Badge
                             variant="outline"
                             className="text-[10px] px-1.5 py-0 border-amber-500/40 text-amber-700 dark:text-amber-300"
-                            title={`Shadowed by ${skill.shadowedBy}`}
+                            title={t("settings:skills.shadowedByTitle", {
+                              source: skill.shadowedBy,
+                            })}
                           >
-                            Shadowed
+                            {t("settings:skills.shadowed")}
                           </Badge>
                         )}
                         {skill.disableModelInvocation && (
                           <Badge
                             variant="outline"
                             className="text-[10px] px-1.5 py-0 text-muted-foreground"
-                            title="Only invoked explicitly via $skill-name"
+                            title={t("settings:skills.manualOnlyTitle")}
                           >
-                            Manual only
+                            {t("settings:skills.manualOnly")}
                           </Badge>
                         )}
                       </div>
@@ -592,7 +595,7 @@ export default function AgentSkillsPanel({
                         </p>
                       ) : (
                         <p className="text-xs text-muted-foreground italic">
-                          No description provided.
+                          {t("settings:skills.noDescription")}
                         </p>
                       )}
 

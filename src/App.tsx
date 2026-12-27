@@ -292,7 +292,7 @@ function writeLastNewChatProjectId(projectId: string | null) {
 }
 
 function App() {
-  const { t } = useTranslation("missionControl");
+  const { t } = useTranslation(["missionControl", "navigation", "common"]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [sessionsByProject, setSessionsByProject] = useState<
     Record<string, Session[]>
@@ -4067,7 +4067,9 @@ function App() {
   const activeRemoteUrlValidation = activeRemote
     ? validateServerUrl(activeRemote.url)
     : null;
-  const activeBackendLabel = activeRemote ? activeRemote.name : "Local";
+  const activeBackendLabel = activeRemote
+    ? activeRemote.name
+    : t("navigation:sidebar.localBackend");
 
   const visibleSessions: Session[] = (() => {
     if (openSessions.length === 0) return [];
@@ -5495,25 +5497,29 @@ function App() {
         mobileActiveTabLabel={(() => {
           if (isSimpleMode) return undefined;
           if (openMissionControlTab && isMissionControlActive) {
-            return "Mission Control";
+            return t("navigation:views.missionControl");
           }
-          if (openInboxTab && showInbox) return "Inbox";
+          if (openInboxTab && showInbox) return t("navigation:views.inbox");
           if (focusedPrTabId) {
-            return (
-              openPrTabs.find((t) => t.id === focusedPrTabId)?.title ??
-              "Pull Requests"
-            );
+            const prTab = openPrTabs.find((tab) => tab.id === focusedPrTabId);
+            if (!prTab || prTab.kind === "inbox") {
+              return t("navigation:views.pullRequests");
+            }
+            return prTab.title;
           }
           if (focusedIssueTabId) {
-            return (
-              openIssueTabs.find((t) => t.id === focusedIssueTabId)?.title ??
-              "Issues"
+            const issueTab = openIssueTabs.find(
+              (tab) => tab.id === focusedIssueTabId,
             );
+            if (!issueTab || issueTab.kind === "inbox") {
+              return t("navigation:views.issues");
+            }
+            return issueTab.title;
           }
           if (focusedProjectTabId) {
             return (
               openProjectTabs.find((p) => p.id === focusedProjectTabId)?.name ??
-              "Project"
+              t("navigation:simpleMode.project")
             );
           }
           const focusedSession = openSessions.find(

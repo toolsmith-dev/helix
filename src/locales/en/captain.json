@@ -113,5 +113,119 @@
       "openProjectCaptainTitle": "Open Project Captain session",
       "openWorkstreamTitle": "Open workstream session"
     }
+  },
+  "messageCard": {
+    "kinds": {
+      "update": "Update",
+      "milestone": "Milestone",
+      "summary": "Summary",
+      "alert": "Alert",
+      "loop_guard": "Autonomous Updates Paused",
+      "fallback": "Captain",
+      "question": "Question"
+    },
+    "acknowledge": "Acknowledge",
+    "acknowledging": "Acknowledging…",
+    "acknowledged": "Acknowledged",
+    "acknowledgeTooltip": "Acknowledge and clear linked Inbox notification",
+    "workstreamsLabel": "Workstreams:",
+    "sessionFallback": "Session {{id}}",
+    "suggestedQuickReplies": "Suggested quick replies"
+  },
+  "scopePicker": {
+    "newCaptain": "New Captain",
+    "workspace": "Workspace",
+    "allProjects": "All projects"
+  },
+  "internalLog": {
+    "title": "Captain Internal Log",
+    "refreshAria": "Refresh internal log",
+    "filters": {
+      "all": "All",
+      "tools": "Tools",
+      "thoughts": "Thoughts",
+      "wakeups": "Wakeups",
+      "raw": "Raw Text"
+    },
+    "emptyTitle": "No internal trace entries yet",
+    "emptyDescription": "Captain's hidden thinking, tool calls, and autonomous wakeups appear here when inspecting the internal loop."
+  },
+  "memorySaved": {
+    "removedFromMemory": "Removed from memory",
+    "savedToMemoryLabel": "Saved to memory:",
+    "removing": "Removing…",
+    "undo": "Undo",
+    "removedItemsCount": "Removed {{count}} items from memory",
+    "savedItemsCount": "Saved {{count}} items to memory",
+    "savedRemainingOfTotal": "Saved {{remaining}} of {{total}} items to memory",
+    "hide": "Hide",
+    "view": "View",
+    "removed": "Removed"
+  },
+  "planDrawer": {
+    "ariaLabel": "Captain Plan Drawer",
+    "title": "Plan & Brainstorm",
+    "newPlan": "New Plan",
+    "closeAria": "Close plan drawer",
+    "closeTitle": "Close plan drawer (Esc)",
+    "planningDraftsAria": "Planning drafts",
+    "deletePlanAria": "Delete plan {{title}}",
+    "deletePlanTitle": "Delete planning draft",
+    "isolatedBadge": "Isolated read-only planning",
+    "startDraftTitle": "Start a planning draft",
+    "startDraftDescription": "Explore the codebase and refine your plan here without waking up Captain or using an execution workstream slot.",
+    "targetProject": "Target Project",
+    "targetProjectAria": "Target project",
+    "projectOptionName": "Project",
+    "workspaceNoProject": "Workspace (no specific project)",
+    "selectProjectPlaceholder": "Select a project to explore...",
+    "targetProjectHint": "Choose which project's codebase the planner should inspect (read-only).",
+    "projectContext": "Project context:",
+    "currentProject": "Current project",
+    "starterMode": "Starter Mode",
+    "starterModeAria": "Planning starter mode",
+    "modes": {
+      "grill_me": {
+        "label": "Grill Me",
+        "description": "Relentless Q&A interview to stress-test your idea and lock down every decision before building.",
+        "placeholder": "Describe the feature, refactor, or problem you want stress-tested..."
+      },
+      "draft_spec": {
+        "label": "Draft Spec / Plan",
+        "description": "Explore the codebase (read-only) and collaborate on a concrete implementation plan.",
+        "placeholder": "Describe what you want to plan or specify (e.g. architecture, API, UI flow)..."
+      },
+      "freeform": {
+        "label": "Freeform Brainstorm",
+        "description": "Open planning scratchpad for ideas, architecture, or exploration.",
+        "placeholder": "Jot down an idea, question, or area of the codebase to explore..."
+      }
+    },
+    "topicLabel": "What do you want to plan?",
+    "loadingDrafts": "Loading drafts…",
+    "ctrlEnterHint": "Press Ctrl+Enter to start planning",
+    "starting": "Starting…",
+    "startPlanning": "Start Planning",
+    "readOnlyIsolated": "Read-only · Isolated",
+    "planningSessionReady": "Planning session ready.",
+    "readyToHandoff": "Ready to hand off to Captain",
+    "distillsLatest": "Distills the latest plan response",
+    "distillsLatestForProject": "Distills the latest plan response for {{project}}",
+    "insertIntoComposer": "Insert into Composer",
+    "sendToCaptain": "Send to Captain"
+  },
+  "wakeups": {
+    "wakeup": "Wakeup",
+    "wakeups": "Wakeups",
+    "popoverAria": "Scheduled Captain wakeups",
+    "title": "Scheduled wakeups",
+    "subtitleConditional": "Non-blocking timers · Local pre-checks run at 0 tokens",
+    "subtitleDefault": "Non-blocking timers · Captain stays idle until due",
+    "closeAria": "Close scheduled wakeups",
+    "everyInterval": "Every {{interval}}",
+    "firedCount": "{{count}} fired",
+    "preCheck": "Pre-check {{progress}}",
+    "wakeOn": "Wake on {{label}}",
+    "cancelling": "Cancelling…"
   }
 }

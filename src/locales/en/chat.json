@@ -41,5 +41,45 @@
     "backToChatAria": "Back to chat",
     "toggleSidePanel": "Toggle side panel",
     "collapseSidePanel": "Collapse side panel"
+  },
+  "messageActions": {
+    "saveToMemory": "Save to memory",
+    "savingToMemory": "Saving to memory…",
+    "savedToMemory": "Saved to memory",
+    "quoteMessage": "Quote message",
+    "startSideChat": "Start side chat",
+    "forkFromHere": "Fork from here",
+    "forking": "Forking…",
+    "copyMessage": "Copy message",
+    "copied": "Copied!"
+  },
+  "navigation": {
+    "jumpToLatestAria": "Jump to latest messages",
+    "jumpToLatest": "Jump to latest",
+    "newMessages": "New messages"
+  },
+  "telemetry": {
+    "turns_one": "{{count}} turn",
+    "turns_other": "{{count}} turns",
+    "steps_one": "{{count}} step",
+    "steps_other": "{{count}} steps",
+    "tokensCompact": "{{tokens}} tok",
+    "tpsCompact": "{{tps}} tok/s",
+    "cacheHitPercent": "Cache hit {{pct}}%",
+    "contextPercent": "Context {{pct}}%",
+    "sessionStatistics": "Session statistics",
+    "llmTime": "LLM time",
+    "toolTime": "Tool time",
+    "avgTtft": "Avg time to first token (TTFT)",
+    "tps": "Tokens per second (TPS)",
+    "tokensInOut": "Tokens (in / out)",
+    "cacheHit": "Cache hit",
+    "orchestratorAndTeamTokens": "Orchestrator {{orchestrator}} tok · Team {{team}} tok",
+    "devinSessionSize": "Devin session size",
+    "devinAcusConsumed": "Devin ACUs consumed",
+    "devinMode": "Devin mode",
+    "devinMessages": "Devin messages (user / agent)",
+    "devinInsightsTooltip": "Devin Cloud session size & Autonomous Compute Units consumed",
+    "devinSizeBadge": "Size {{size}}"
   }
 }

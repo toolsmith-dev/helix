@@ -10518,41 +10518,41 @@ export default function SessionView({
                       )}
                       <span role="tooltip" className={tooltipClass}>
                         {rememberingMessageId === msg.id
-                          ? "Saving to memory…"
+                          ? t("messageActions.savingToMemory")
                           : rememberedMessageId === msg.id
-                            ? "Saved to memory"
-                            : "Save to memory"}
+                            ? t("messageActions.savedToMemory")
+                            : t("messageActions.saveToMemory")}
                       </span>
                     </button>
                     {!isReadOnlyChildSession && (
                       <button
                         type="button"
-                        aria-label="Quote message"
+                        aria-label={t("messageActions.quoteMessage")}
                         onClick={() => handleQuoteSelection(msg.content)}
                         className="relative group/tip p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
                       >
                         <Quote className="h-3.5 w-3.5" />
                         <span role="tooltip" className={tooltipClass}>
-                          Quote message
+                          {t("messageActions.quoteMessage")}
                         </span>
                       </button>
                     )}
                     {onBtwQuestion && (
                       <button
                         type="button"
-                        aria-label="Start side chat"
+                        aria-label={t("messageActions.startSideChat")}
                         onClick={() => handleSideQuestionSelection(msg.content)}
                         className="relative group/tip p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
                       >
                         <MessageSquarePlus className="h-3.5 w-3.5" />
                         <span role="tooltip" className={tooltipClass}>
-                          Start side chat
+                          {t("messageActions.startSideChat")}
                         </span>
                       </button>
                     )}
                     <button
                       type="button"
-                      aria-label="Fork from here"
+                      aria-label={t("messageActions.forkFromHere")}
                       disabled={isLoading || forkingMessageId !== null}
                       onClick={() => void handleForkFromMessage(msg.id)}
                       className="relative group/tip p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
@@ -10564,13 +10564,13 @@ export default function SessionView({
                       )}
                       <span role="tooltip" className={tooltipClass}>
                         {forkingMessageId === msg.id
-                          ? "Forking…"
-                          : "Fork from here"}
+                          ? t("messageActions.forking")
+                          : t("messageActions.forkFromHere")}
                       </span>
                     </button>
                     <button
                       type="button"
-                      aria-label="Copy message"
+                      aria-label={t("messageActions.copyMessage")}
                       onClick={() => {
                         if (navigator.clipboard) {
                           navigator.clipboard.writeText(msg.content).catch(() => {});
@@ -10586,7 +10586,9 @@ export default function SessionView({
                         <Copy className="h-3.5 w-3.5" />
                       )}
                       <span role="tooltip" className={tooltipClass}>
-                        {copiedMessageId === msg.id ? "Copied!" : "Copy message"}
+                        {copiedMessageId === msg.id
+                          ? t("messageActions.copied")
+                          : t("messageActions.copyMessage")}
                       </span>
                     </button>
                   </>
@@ -11155,7 +11157,7 @@ export default function SessionView({
             <div className="pointer-events-none absolute -top-12 left-1/2 -translate-x-1/2 z-20 flex justify-center">
               <button
                 type="button"
-                aria-label="Jump to latest messages"
+                aria-label={t("navigation.jumpToLatestAria")}
                 onClick={handleJumpToLatest}
                 className={cn(
                   "pointer-events-auto inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium shadow-lg backdrop-blur-md transition-all cursor-pointer",
@@ -11165,7 +11167,11 @@ export default function SessionView({
                 )}
               >
                 <ArrowDown className="h-3.5 w-3.5" />
-                <span>{hasUnreadBelow ? "New messages" : "Jump to latest"}</span>
+                <span>
+                  {hasUnreadBelow
+                    ? t("navigation.newMessages")
+                    : t("navigation.jumpToLatest")}
+                </span>
               </button>
             </div>
           )}
@@ -12759,19 +12765,29 @@ export default function SessionView({
                       const parts: string[] = [];
                       if (turns > 0 || steps > 0) {
                         parts.push(
-                          `${turns} ${turns === 1 ? "turn" : "turns"} ${steps} ${steps === 1 ? "step" : "steps"}`,
+                          `${t("telemetry.turns", { count: turns })} ${t("telemetry.steps", { count: steps })}`,
                         );
                       }
                       if (totalTokens > 0) {
                         parts.push(
-                          `${formatCompactTokens(totalTokens)} tok`,
+                          t("telemetry.tokensCompact", {
+                            tokens: formatCompactTokens(totalTokens),
+                          }),
                         );
                       }
                       if (derived.cacheHitPercent !== null) {
-                        parts.push(`Cache hit ${derived.cacheHitPercent}%`);
+                        parts.push(
+                          t("telemetry.cacheHitPercent", {
+                            pct: derived.cacheHitPercent,
+                          }),
+                        );
                       }
                       if (derived.contextPercent !== null) {
-                        parts.push(`Context ${derived.contextPercent}%`);
+                        parts.push(
+                          t("telemetry.contextPercent", {
+                            pct: derived.contextPercent,
+                          }),
+                        );
                       }
                       return parts.length > 0 ? parts.join(" · ") : null;
                     })()
@@ -12930,8 +12946,8 @@ export default function SessionView({
                 hasDevinInsights;
               if (!hasStats && (isReadOnlyChildSession || !selectedAgentId)) return null;
               const derived = computeDerivedStats(sessionStats);
-              const turnsLabel = `${turns} ${turns === 1 ? "turn" : "turns"}`;
-              const stepsLabel = `${steps} ${steps === 1 ? "step" : "steps"}`;
+              const turnsLabel = t("telemetry.turns", { count: turns });
+              const stepsLabel = t("telemetry.steps", { count: steps });
               return (
                 <div
                   data-testid="session-telemetry-bar"
@@ -12941,7 +12957,7 @@ export default function SessionView({
                   <div className="relative">
                     <button
                       type="button"
-                      aria-label="Session statistics"
+                      aria-label={t("telemetry.sessionStatistics")}
                       onClick={() =>
                         setOpenMenu((prev) =>
                           prev === "stats" ? null : "stats",
@@ -12952,7 +12968,9 @@ export default function SessionView({
                       <Gauge className="h-3 w-3 text-muted-foreground" />
                       <span>
                         {turnsLabel} {stepsLabel}
-                        {derived.tps !== null ? ` · ${derived.tps} tok/s` : ""}
+                        {derived.tps !== null
+                          ? ` · ${t("telemetry.tpsCompact", { tps: derived.tps })}`
+                          : ""}
                       </span>
                     </button>
 
@@ -12961,7 +12979,7 @@ export default function SessionView({
                         <div className="flex items-center justify-between pb-1.5 border-b border-border/70">
                           <span className="inline-flex items-center gap-1.5 font-semibold">
                             <Gauge className="h-3.5 w-3.5 text-muted-foreground" />
-                            Session statistics
+                            {t("telemetry.sessionStatistics")}
                           </span>
                           <span className="font-semibold">
                             {turnsLabel} {stepsLabel}
@@ -12970,7 +12988,7 @@ export default function SessionView({
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between">
                             <span className="text-muted-foreground">
-                              LLM time
+                              {t("telemetry.llmTime")}
                             </span>
                             <span className="font-mono">
                               {formatStatDuration(sessionStats.llmMs)}
@@ -12978,7 +12996,7 @@ export default function SessionView({
                           </div>
                           <div className="flex items-center justify-between">
                             <span className="text-muted-foreground">
-                              Tool time
+                              {t("telemetry.toolTime")}
                             </span>
                             <span className="font-mono">
                               {formatStatDuration(sessionStats.toolMs)}
@@ -12987,7 +13005,7 @@ export default function SessionView({
                           {derived.avgTtftMs !== null && (
                             <div className="flex items-center justify-between">
                               <span className="text-muted-foreground">
-                                Avg time to first token (TTFT)
+                                {t("telemetry.avgTtft")}
                               </span>
                               <span className="font-mono">
                                 {formatStatDuration(derived.avgTtftMs)}
@@ -12997,17 +13015,17 @@ export default function SessionView({
                           {derived.tps !== null && (
                             <div className="flex items-center justify-between">
                               <span className="text-muted-foreground">
-                                Tokens per second (TPS)
+                                {t("telemetry.tps")}
                               </span>
                               <span className="font-mono">
-                                {derived.tps} tok/s
+                                {t("telemetry.tpsCompact", { tps: derived.tps })}
                               </span>
                             </div>
                           )}
                           {sessionStats.totalTokens > 0 && (
                             <div className="flex items-center justify-between">
                               <span className="text-muted-foreground">
-                                Tokens (in / out)
+                                {t("telemetry.tokensInOut")}
                               </span>
                               <span className="font-mono">
                                 {formatCompactTokens(sessionStats.inputTokens)} /{" "}
@@ -13018,7 +13036,7 @@ export default function SessionView({
                           {derived.cacheHitPercent !== null && (
                             <div className="flex items-center justify-between">
                               <span className="text-muted-foreground">
-                                Cache hit
+                                {t("telemetry.cacheHit")}
                               </span>
                               <span className="font-mono">
                                 {derived.cacheHitPercent}%
@@ -13030,7 +13048,7 @@ export default function SessionView({
                               {devinSessionInfo?.sessionSize && (
                                 <div className="flex items-center justify-between">
                                   <span className="text-muted-foreground">
-                                    Devin session size
+                                    {t("telemetry.devinSessionSize")}
                                   </span>
                                   <span className="font-mono uppercase font-medium">
                                     {devinSessionInfo.sessionSize}
@@ -13041,7 +13059,7 @@ export default function SessionView({
                                 "number" && (
                                 <div className="flex items-center justify-between">
                                   <span className="text-muted-foreground">
-                                    Devin ACUs consumed
+                                    {t("telemetry.devinAcusConsumed")}
                                   </span>
                                   <span className="font-mono">
                                     {devinSessionInfo.acusConsumed.toFixed(2)}{" "}
@@ -13052,7 +13070,7 @@ export default function SessionView({
                               {devinSessionInfo?.devinMode && (
                                 <div className="flex items-center justify-between">
                                   <span className="text-muted-foreground">
-                                    Devin mode
+                                    {t("telemetry.devinMode")}
                                   </span>
                                   <span className="font-mono capitalize">
                                     {devinSessionInfo.devinMode}
@@ -13064,7 +13082,7 @@ export default function SessionView({
                                 devinSessionInfo.numUserMessages > 0 && (
                                   <div className="flex items-center justify-between">
                                     <span className="text-muted-foreground">
-                                      Devin messages (user / agent)
+                                      {t("telemetry.devinMessages")}
                                     </span>
                                     <span className="font-mono">
                                       {devinSessionInfo.numUserMessages} /{" "}
@@ -13085,11 +13103,22 @@ export default function SessionView({
                       <Database className="h-3 w-3 opacity-70" />
                       <span>
                         {teamworkStats && teamworkStats.totalTokens > 0
-                          ? `Orchestrator ${formatCompactTokens(sessionStats.totalTokens)} tok · Team ${formatCompactTokens(teamworkStats.totalTokens)} tok`
-                          : `${formatCompactTokens(sessionStats.totalTokens)} tok`}
+                          ? t("telemetry.orchestratorAndTeamTokens", {
+                              orchestrator: formatCompactTokens(
+                                sessionStats.totalTokens,
+                              ),
+                              team: formatCompactTokens(
+                                teamworkStats.totalTokens,
+                              ),
+                            })
+                          : t("telemetry.tokensCompact", {
+                              tokens: formatCompactTokens(
+                                sessionStats.totalTokens,
+                              ),
+                            })}
                         {derived.cacheHitPercent !== null && (
                           <span className="hidden sm:inline">
-                            {` · Cache hit ${derived.cacheHitPercent}%`}
+                            {` · ${t("telemetry.cacheHitPercent", { pct: derived.cacheHitPercent })}`}
                           </span>
                         )}
                       </span>
@@ -13099,11 +13128,13 @@ export default function SessionView({
                   {hasDevinInsights && (
                     <span
                       className="inline-flex items-center gap-1.5 font-mono"
-                      title="Devin Cloud session size & Autonomous Compute Units consumed"
+                      title={t("telemetry.devinInsightsTooltip")}
                     >
                       {devinSessionInfo?.sessionSize && (
                         <span className="px-1.5 py-0.5 rounded bg-muted/60 text-foreground/90 uppercase font-medium">
-                          Size {devinSessionInfo.sessionSize}
+                          {t("telemetry.devinSizeBadge", {
+                            size: devinSessionInfo.sessionSize,
+                          })}
                         </span>
                       )}
                       {typeof devinSessionInfo?.acusConsumed === "number" && (

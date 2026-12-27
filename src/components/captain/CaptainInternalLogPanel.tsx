@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   Bell,
   Brain,
@@ -141,6 +142,7 @@ export default function CaptainInternalLogPanel({
   loading = false,
   onRefresh,
 }: CaptainInternalLogPanelProps) {
+  const { t } = useTranslation("captain");
   const [filter, setFilter] = useState<TraceFilter>("all");
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
@@ -192,7 +194,7 @@ export default function CaptainInternalLogPanel({
         <div className="flex items-center gap-1.5 min-w-0">
           <Terminal className="h-3.5 w-3.5 text-primary shrink-0" />
           <span className="text-xs font-semibold truncate">
-            Captain Internal Log
+            {t("internalLog.title")}
           </span>
           <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground tabular-nums">
             {filtered.length}
@@ -202,8 +204,8 @@ export default function CaptainInternalLogPanel({
           <button
             type="button"
             onClick={onRefresh}
-            aria-label="Refresh internal log"
-            title="Refresh internal log"
+            aria-label={t("internalLog.refreshAria")}
+            title={t("internalLog.refreshAria")}
             disabled={loading}
             className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
           >
@@ -228,7 +230,7 @@ export default function CaptainInternalLogPanel({
                 : "bg-muted/60 text-muted-foreground hover:text-foreground border border-transparent",
             )}
           >
-            {chip.label}
+            {t(`internalLog.filters.${chip.id}`, { defaultValue: chip.label })}
           </button>
         ))}
       </div>
@@ -237,11 +239,10 @@ export default function CaptainInternalLogPanel({
         {filtered.length === 0 ? (
           <div className="text-center py-8 px-4 space-y-1">
             <p className="text-xs font-medium text-muted-foreground">
-              No internal trace entries yet
+              {t("internalLog.emptyTitle")}
             </p>
             <p className="text-[11px] text-muted-foreground/80">
-              Captain&apos;s hidden thinking, tool calls, and autonomous wakeups
-              appear here when inspecting the internal loop.
+              {t("internalLog.emptyDescription")}
             </p>
           </div>
         ) : (

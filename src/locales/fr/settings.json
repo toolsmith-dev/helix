@@ -63,7 +63,10 @@
     },
     "theme": {
       "title": "Thème",
-      "presetAria": "Thème prédéfini"
+      "presetAria": "Thème prédéfini",
+      "polarityAria": "Polarité du thème",
+      "darkTheme": "Thème sombre",
+      "lightTheme": "Thème clair"
     },
     "customThemes": {
       "title": "Thèmes personnalisés ({{count}})",
@@ -75,7 +78,24 @@
       "createCustomTheme": "Créer un thème personnalisé",
       "confirmDeleteMessage": "Actuellement actif. La suppression reviendra à {{fallback}}.",
       "confirmDelete": "Confirmer la suppression",
-      "cancel": "Annuler"
+      "cancel": "Annuler",
+      "selectAria": "Sélectionner le thème personnalisé {{name}}",
+      "activeAria": "Thème personnalisé actif",
+      "editAria": "Modifier {{name}}",
+      "duplicateAria": "Dupliquer {{name}}",
+      "exportAria": "Exporter {{name}}",
+      "deleteAria": "Supprimer {{name}}",
+      "importModalTitle": "Importer des thèmes personnalisés",
+      "importModalCount": "Sélectionnez les thèmes à importer ({{selected}} sur {{total}} sélectionnés) :",
+      "selectAll": "Tout sélectionner",
+      "deselectAll": "Tout désélectionner",
+      "importing": "Importation…",
+      "importSelected": "Importer la sélection",
+      "noImportableThemes": "Aucun thème importable trouvé dans le fichier sélectionné.",
+      "importedCount": "{{count}} thème(s) personnalisé(s) importé(s).",
+      "exportedCountToPath": "{{count}} thème(s) personnalisé(s) exporté(s) vers {{path}}",
+      "exportedSingleToPath": "« {{name}} » exporté vers {{path}}",
+      "exportedSingle": "« {{name}} » exporté."
     },
     "accentColor": {
       "title": "Couleur d'accentuation",
@@ -103,7 +123,7 @@
       "title": "Langue",
       "description": "Choisissez la langue d'affichage de l'interface Helix.",
       "ariaLabel": "Langue de l'interface",
-      "hint": "Les traductions sont enrichies en continu — les sections non traduites basculent automatiquement en anglais.",
+      "hint": "Les modifications s'appliquent immédiatement à toute l'interface.",
       "detected": "Détectée par le système : {{language}}",
       "options": {
         "auto": "Automatique (Système)",
@@ -113,6 +133,29 @@
         "de": "Deutsch",
         "fr": "Français"
       }
+    },
+    "sidebarNavigation": {
+      "title": "Navigation de la barre latérale",
+      "description": "Choisissez les vues d'espace de travail affichées en haut de la barre latérale. Les vues masquées restent accessibles via les raccourcis clavier ou Ctrl+K.",
+      "showMissionControlLabel": "Afficher le Centre de mission",
+      "showMissionControlDescription": "Afficher le Centre de mission dans la barre latérale.",
+      "showMissionControlDescriptionWithShortcut": "Afficher le Centre de mission dans la barre latérale ({{shortcut}}).",
+      "showInboxLabel": "Afficher la Boîte de réception",
+      "showInboxDescription": "Afficher la boîte de réception Actions requises et Notifications dans la barre latérale.",
+      "showInboxDescriptionWithShortcut": "Afficher la boîte de réception Actions requises et Notifications dans la barre latérale ({{shortcut}}).",
+      "showPullRequestsLabel": "Afficher les Pull Requests",
+      "showPullRequestsDescription": "Afficher la boîte de réception des Pull Requests dans la barre latérale.",
+      "showPullRequestsDescriptionWithShortcut": "Afficher la boîte de réception des Pull Requests dans la barre latérale ({{shortcut}}).",
+      "showIssuesLabel": "Afficher les Tickets et éléments de travail",
+      "showIssuesDescription": "Afficher la boîte de réception des Tickets et éléments de travail dans la barre latérale.",
+      "showIssuesDescriptionWithShortcut": "Afficher la boîte de réception des Tickets et éléments de travail dans la barre latérale ({{shortcut}})."
+    },
+    "reset": {
+      "title": "Réinitialiser l'apparence",
+      "description": "Restaurer le mode couleur, le thème, la couleur d'accentuation, la taille de police et le rayon des coins par défaut.",
+      "confirmPrompt": "Réinitialiser l'apparence ?",
+      "confirmButton": "Confirmer la réinitialisation",
+      "button": "Réinitialiser l'apparence"
     }
   },
   "chat": {
@@ -145,7 +188,18 @@
       "title": "Alertes sonores et notifications",
       "description": "Joue de discrets signaux sonores ou affiche des notifications système lorsque les agents terminent, rencontrent une erreur ou demandent une approbation.",
       "enableSoundLabel": "Activer les alertes sonores",
-      "enableSoundDescription": "Joue des signaux Web Audio synthétisés pour les événements de session."
+      "enableSoundDescription": "Joue des signaux Web Audio synthétisés pour les événements de session.",
+      "previewTitle": "Tester les sons",
+      "previewDescription": "Testez chaque tonalité d'alerte avec le préréglage et le volume sélectionnés.",
+      "previewFinishedAria": "Tester le son de fin",
+      "previewErrorAria": "Tester le son d'erreur",
+      "previewPermissionAria": "Tester le son d'autorisation"
+    },
+    "reset": {
+      "title": "Réinitialiser les paramètres de discussion",
+      "description": "Restaurer les options d'affichage du chat et le comportement des sessions par défaut. Les autres onglets ne sont pas affectés.",
+      "confirmPrompt": "Réinitialiser les paramètres de discussion ?",
+      "button": "Réinitialiser les paramètres de discussion"
     }
   },
   "captain": {
@@ -167,7 +221,8 @@
     "resourceManagementTitle": "Gestion des ressources et concurrence",
     "resourceManagementDescription": "Limitez les flux de travail locaux Captain et exécutions Teamwork simultanés, et mettez en file les lancements supplémentaires lorsque la mémoire ou le CPU sont sollicités.",
     "maxConcurrentWorkstreamsLabel": "Flux de travail locaux simultanés max",
-    "maxConcurrentWorkstreamsDescription": "Nombre maximal de flux de travail locaux exécutés en même temps (1–12). Les exécutions supplémentaires attendent en FIFO qu'un créneau se libère."
+    "maxConcurrentWorkstreamsDescription": "Nombre maximal de flux de travail locaux exécutés en même temps (1–12). Les exécutions supplémentaires attendent en FIFO qu'un créneau se libère.",
+    "resetToDefault": "Réinitialiser par défaut"
   },
   "shortcuts": {
     "workspaceTitle": "Raccourcis de navigation de l'espace de travail",
@@ -339,5 +394,31 @@
     "addMacro": "Ajouter une macro",
     "loading": "Chargement des macros...",
     "addFirstMacro": "Ajouter votre première macro"
+  },
+  "skills": {
+    "globalTitle": "Compétences d'agent globales",
+    "projectTitle": "Compétences d'agent (SKILL.md)",
+    "globalDescription": "Gérez les paquets réutilisables agentskills.io SKILL.md dans ~/.agents/skills/ et les répertoires fournisseurs. Invoquez les compétences activées avec $skill-name dans le chat.",
+    "projectDescription": "Paquets SKILL.md du projet et globaux hérités découverts. Les nouvelles compétences du projet sont enregistrées dans .agents/skills/ et fonctionnent avec tous les agents ACP.",
+    "refreshAria": "Actualiser les compétences",
+    "refresh": "Actualiser",
+    "addSkill": "Ajouter une compétence",
+    "addSkillTitle": "Ajouter une compétence d'agent",
+    "editSkillTitle": "Modifier /{{name}}",
+    "viewSkillTitle": "Afficher /{{name}}",
+    "configureWorkingDirTitle": "Configurez un répertoire de travail de projet pour ajouter des compétences de projet",
+    "includeCatalogTitle": "Inclure le catalogue de compétences dans les nouvelles sessions",
+    "discoveredSkills": "Compétences découvertes ({{count}})",
+    "scanning": "Analyse des répertoires de compétences...",
+    "emptyDescription": "Aucune compétence d'agent découverte pour le moment. Créez un paquet portable SKILL.md pour partager des workflows avec Claude, Codex, Gemini et d'autres agents ACP.",
+    "addFirstSkill": "Ajouter votre première compétence",
+    "scopeProject": "Projet",
+    "scopeGlobal": "Global",
+    "readOnly": "Lecture seule",
+    "shadowed": "Masquée",
+    "shadowedByTitle": "Masquée par {{source}}",
+    "manualOnly": "Manuel uniquement",
+    "manualOnlyTitle": "Invoquée uniquement de façon explicite via $skill-name",
+    "noDescription": "Aucune description fournie."
   }
 }

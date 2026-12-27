@@ -63,7 +63,10 @@
     },
     "theme": {
       "title": "Theme",
-      "presetAria": "Theme preset"
+      "presetAria": "Theme preset",
+      "polarityAria": "Theme polarity",
+      "darkTheme": "Dark theme",
+      "lightTheme": "Light theme"
     },
     "customThemes": {
       "title": "Custom themes ({{count}})",
@@ -75,7 +78,24 @@
       "createCustomTheme": "Create custom theme",
       "confirmDeleteMessage": "Currently active. Deleting will revert to {{fallback}}.",
       "confirmDelete": "Confirm delete",
-      "cancel": "Cancel"
+      "cancel": "Cancel",
+      "selectAria": "Select custom theme {{name}}",
+      "activeAria": "Active custom theme",
+      "editAria": "Edit {{name}}",
+      "duplicateAria": "Duplicate {{name}}",
+      "exportAria": "Export {{name}}",
+      "deleteAria": "Delete {{name}}",
+      "importModalTitle": "Import custom themes",
+      "importModalCount": "Select which themes to import ({{selected}} of {{total}} selected):",
+      "selectAll": "Select all",
+      "deselectAll": "Deselect all",
+      "importing": "Importing…",
+      "importSelected": "Import selected",
+      "noImportableThemes": "No importable themes found in the selected file.",
+      "importedCount": "Imported {{count}} custom theme(s).",
+      "exportedCountToPath": "Exported {{count}} custom theme(s) to {{path}}",
+      "exportedSingleToPath": "Exported \"{{name}}\" to {{path}}",
+      "exportedSingle": "Exported \"{{name}}\"."
     },
     "accentColor": {
       "title": "Accent color",
@@ -103,7 +123,7 @@
       "title": "Language",
       "description": "Choose the display language for the Helix interface.",
       "ariaLabel": "Interface language",
-      "hint": "Translations are being rolled out incrementally — untranslated sections automatically fall back to English.",
+      "hint": "Changes apply immediately across the interface.",
       "detected": "System detected: {{language}}",
       "options": {
         "auto": "Auto (System)",
@@ -113,6 +133,29 @@
         "de": "Deutsch",
         "fr": "Français"
       }
+    },
+    "sidebarNavigation": {
+      "title": "Sidebar Navigation",
+      "description": "Choose which workspace views appear at the top of the sidebar. Hidden views remain accessible via keyboard shortcuts or Ctrl+K.",
+      "showMissionControlLabel": "Show Mission Control",
+      "showMissionControlDescription": "Show Mission Control in the sidebar.",
+      "showMissionControlDescriptionWithShortcut": "Show Mission Control in the sidebar ({{shortcut}}).",
+      "showInboxLabel": "Show Inbox",
+      "showInboxDescription": "Show the Action Needed & Notifications inbox in the sidebar.",
+      "showInboxDescriptionWithShortcut": "Show the Action Needed & Notifications inbox in the sidebar ({{shortcut}}).",
+      "showPullRequestsLabel": "Show Pull Requests",
+      "showPullRequestsDescription": "Show the Pull Requests inbox in the sidebar.",
+      "showPullRequestsDescriptionWithShortcut": "Show the Pull Requests inbox in the sidebar ({{shortcut}}).",
+      "showIssuesLabel": "Show Issues & Work Items",
+      "showIssuesDescription": "Show the Issues & Work Items inbox in the sidebar.",
+      "showIssuesDescriptionWithShortcut": "Show the Issues & Work Items inbox in the sidebar ({{shortcut}})."
+    },
+    "reset": {
+      "title": "Reset Appearance",
+      "description": "Restore color mode, theme preset, accent color, font size, and corner radius to defaults.",
+      "confirmPrompt": "Reset appearance?",
+      "confirmButton": "Confirm reset",
+      "button": "Reset appearance"
     }
   },
   "chat": {
@@ -145,7 +188,18 @@
       "title": "Sound Alerts & Notifications",
       "description": "Play subtle audio cues or desktop notifications when agents finish, hit errors, or need approval.",
       "enableSoundLabel": "Enable sound alerts",
-      "enableSoundDescription": "Play synthesized Web Audio cues for session events."
+      "enableSoundDescription": "Play synthesized Web Audio cues for session events.",
+      "previewTitle": "Preview sounds",
+      "previewDescription": "Test each alert tone using your selected preset and volume.",
+      "previewFinishedAria": "Preview finished sound",
+      "previewErrorAria": "Preview error sound",
+      "previewPermissionAria": "Preview permission sound"
+    },
+    "reset": {
+      "title": "Reset Chat Settings",
+      "description": "Restore chat display toggles and session behavior to defaults. Other tabs are not affected.",
+      "confirmPrompt": "Reset chat settings?",
+      "button": "Reset chat settings"
     }
   },
   "captain": {
@@ -167,7 +221,8 @@
     "resourceManagementTitle": "Resource Management & Concurrency",
     "resourceManagementDescription": "Limit simultaneous local Captain workstreams and Teamwork runs, and queue additional local launches when host memory or CPU is under pressure.",
     "maxConcurrentWorkstreamsLabel": "Max concurrent local workstreams",
-    "maxConcurrentWorkstreamsDescription": "Maximum local workstreams allowed to run at once (1–12). Extra local runs queue FIFO until a slot frees up."
+    "maxConcurrentWorkstreamsDescription": "Maximum local workstreams allowed to run at once (1–12). Extra local runs queue FIFO until a slot frees up.",
+    "resetToDefault": "Reset to Default"
   },
   "shortcuts": {
     "workspaceTitle": "Workspace Navigation Shortcuts",
@@ -339,5 +394,31 @@
     "addMacro": "Add Macro",
     "loading": "Loading macros...",
     "addFirstMacro": "Add your first macro"
+  },
+  "skills": {
+    "globalTitle": "Global Agent Skills",
+    "projectTitle": "Agent Skills (SKILL.md)",
+    "globalDescription": "Manage reusable agentskills.io SKILL.md packages across ~/.agents/skills/ and vendor skill directories. Invoke enabled skills with $skill-name in chat.",
+    "projectDescription": "Discovered project and inherited global SKILL.md packages. New project skills are saved to .agents/skills/ and work across ACP agents.",
+    "refreshAria": "Refresh skills",
+    "refresh": "Refresh",
+    "addSkill": "Add Skill",
+    "addSkillTitle": "Add Agent Skill",
+    "editSkillTitle": "Edit /{{name}}",
+    "viewSkillTitle": "View /{{name}}",
+    "configureWorkingDirTitle": "Configure a project working directory to add project skills",
+    "includeCatalogTitle": "Include skills catalog in new sessions",
+    "discoveredSkills": "Discovered Skills ({{count}})",
+    "scanning": "Scanning skill directories...",
+    "emptyDescription": "No Agent Skills discovered yet. Create a portable SKILL.md package to share workflows with Claude, Codex, Gemini, and other ACP agents.",
+    "addFirstSkill": "Add your first skill",
+    "scopeProject": "Project",
+    "scopeGlobal": "Global",
+    "readOnly": "Read-only",
+    "shadowed": "Shadowed",
+    "shadowedByTitle": "Shadowed by {{source}}",
+    "manualOnly": "Manual only",
+    "manualOnlyTitle": "Only invoked explicitly via $skill-name",
+    "noDescription": "No description provided."
   }
 }

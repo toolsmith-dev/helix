@@ -177,5 +177,35 @@
     "dispatchToMultiple": "Enviar a {{count}} workers remotos",
     "dispatchToRemote": "Enviar a worker remoto",
     "launchDelegatedSession": "Lanzar sesión delegada"
+  },
+  "backends": {
+    "title": "Backends y dispositivos vinculados",
+    "subtitle": "Cambia entre servidores Helix locales y remotos o gestiona los dispositivos vinculados.",
+    "addServer": "Añadir servidor",
+    "closeAria": "Cerrar ventana de backends",
+    "availableBackends": "Backends disponibles",
+    "configuredCount": "{{count}} configurados",
+    "localThisMachine": "Local (Esta máquina)",
+    "localDescription": "SQLite integrado de Tauri y procesos ACP locales",
+    "active": "Activo",
+    "switch": "Cambiar",
+    "noRemoteServers": "Aún no hay servidores Helix remotos vinculados.",
+    "pairModal": {
+      "title": "Vincular servidor remoto",
+      "subtitle": "Conéctate a un servidor Helix sin interfaz mediante un código de vinculación.",
+      "pairing": "Vinculando…",
+      "pairAndConnect": "Vincular y conectar"
+    },
+    "editModal": {
+      "title": "Editar servidor remoto",
+      "subtitle": "Actualiza la URL del servidor o la etiqueta de este backend remoto."
+    },
+    "remoteAccess": {
+      "title": "Acceso remoto (Esta máquina)",
+      "stopped": "Detenido",
+      "description": "Sirve la interfaz web y la API de Helix directamente desde esta aplicación de escritorio para acceder desde navegador o móvil.",
+      "configureAria": "Configurar acceso remoto",
+      "configure": "Configurar"
+    }
   }
 }

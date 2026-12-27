@@ -249,8 +249,8 @@ export default function SimpleModeBar({
                 data-unread-kind={otherUnreadKind}
                 aria-label={
                   otherUnreadKind === "milestone"
-                    ? "Another Captain thread has an unread milestone"
-                    : "Another Captain thread has unread updates"
+                    ? t("navigation:simpleMode.otherThreadUnreadMilestone")
+                    : t("navigation:simpleMode.otherThreadUnreadUpdates")
                 }
                 className={cn(
                   "h-2 w-2 rounded-full shrink-0",
@@ -272,7 +272,9 @@ export default function SimpleModeBar({
             <div
               role="menu"
               aria-label={
-                pickerMode === "new" ? "New Captain scope" : "Captain threads"
+                pickerMode === "new"
+                  ? t("navigation:simpleMode.newCaptainScope")
+                  : t("navigation:simpleMode.captainThreadsAria")
               }
               data-testid="simple-captain-switcher-menu"
               className="absolute left-0 top-full mt-1.5 w-72 max-w-[calc(100vw-1.25rem)] sm:max-w-[calc(100vw-1.5rem)] rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 z-50 text-xs"
@@ -327,12 +329,16 @@ export default function SimpleModeBar({
                           ? projectNameById.get(sess.project_id)
                           : undefined;
                         const scopeLabel = sess.project_id
-                          ? (projName ?? "Project")
-                          : "Workspace";
+                          ? (projName ?? t("navigation:simpleMode.project"))
+                          : t("navigation:simpleMode.workspace");
                         const rowTitle =
                           disambiguatedTitles.get(sess.id) ??
                           (sess.title.trim() ||
-                            (projName ? `${projName} Captain` : "Workspace Captain"));
+                            (projName
+                              ? t("navigation:simpleMode.projectCaptain", {
+                                  project: projName,
+                                })
+                              : t("navigation:simpleMode.workspaceCaptain")));
                         const relTime = formatCompactRelativeTime(
                           sess.updated_at || sess.created_at,
                         );
@@ -373,8 +379,8 @@ export default function SimpleModeBar({
                                   data-unread-kind={unreadKind}
                                   aria-label={
                                     unreadKind === "milestone"
-                                      ? "Unread milestone"
-                                      : "Unread update"
+                                      ? t("navigation:simpleMode.unreadMilestone")
+                                      : t("navigation:simpleMode.unreadUpdate")
                                   }
                                   className={cn(
                                     "h-2 w-2 rounded-full shrink-0",
@@ -387,7 +393,7 @@ export default function SimpleModeBar({
                               {isRunning && (
                                 <span
                                   className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"
-                                  aria-label="Running"
+                                  aria-label={t("common:states.running")}
                                 />
                               )}
                               {isSelected && (
@@ -447,8 +453,8 @@ export default function SimpleModeBar({
                       data-unread-kind={anyUnreadKind}
                       aria-label={
                         anyUnreadKind === "milestone"
-                          ? "Unread Captain milestone"
-                          : "Unread Captain update"
+                          ? t("navigation:simpleMode.unreadCaptainMilestone")
+                          : t("navigation:simpleMode.unreadCaptainUpdate")
                       }
                       className={cn(
                         "h-1.5 w-1.5 rounded-full shrink-0",
@@ -656,8 +662,8 @@ export function SimpleModeBottomNav({
                     data-unread-kind={unreadCaptainKind}
                     aria-label={
                       unreadCaptainKind === "milestone"
-                        ? "Unread Captain milestone"
-                        : "Unread Captain update"
+                        ? t("simpleMode.unreadCaptainMilestone")
+                        : t("simpleMode.unreadCaptainUpdate")
                     }
                     className={cn(
                       "absolute -top-0.5 -right-1 h-2 w-2 rounded-full ring-2 ring-card",

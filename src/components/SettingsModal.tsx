@@ -1883,10 +1883,10 @@ export default function SettingsModal({
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3">
                       <div className="min-w-0 space-y-0.5">
                         <span className="block text-sm font-medium text-foreground">
-                          Preview sounds
+                          {t("settings:chat.alerts.previewTitle")}
                         </span>
                         <p className="text-xs text-muted-foreground">
-                          Test each alert tone using your selected preset and volume.
+                          {t("settings:chat.alerts.previewDescription")}
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5 flex-wrap shrink-0">
@@ -1894,7 +1894,7 @@ export default function SettingsModal({
                           type="button"
                           variant="outline"
                           size="xs"
-                          aria-label="Preview finished sound"
+                          aria-label={t("settings:chat.alerts.previewFinishedAria")}
                           onClick={() =>
                             playSoundAlert("finished", {
                               preset: settings.soundAlertPreset,
@@ -1910,7 +1910,7 @@ export default function SettingsModal({
                           type="button"
                           variant="outline"
                           size="xs"
-                          aria-label="Preview error sound"
+                          aria-label={t("settings:chat.alerts.previewErrorAria")}
                           onClick={() =>
                             playSoundAlert("error", {
                               preset: settings.soundAlertPreset,
@@ -1926,7 +1926,7 @@ export default function SettingsModal({
                           type="button"
                           variant="outline"
                           size="xs"
-                          aria-label="Preview permission sound"
+                          aria-label={t("settings:chat.alerts.previewPermissionAria")}
                           onClick={() =>
                             playSoundAlert("permission", {
                               preset: settings.soundAlertPreset,
@@ -2201,15 +2201,17 @@ export default function SettingsModal({
                   className="pt-3 border-t border-border/60 flex flex-wrap items-center justify-between gap-3"
                 >
                   <div className="min-w-0">
-                    <h3 className="text-sm font-semibold">Reset Chat Settings</h3>
+                    <h3 className="text-sm font-semibold">
+                      {t("settings:chat.reset.title")}
+                    </h3>
                     <p className="text-xs text-muted-foreground">
-                      Restore chat display toggles and session behavior to defaults. Other tabs are not affected.
+                      {t("settings:chat.reset.description")}
                     </p>
                   </div>
                   {confirmingResetTab === "chat" && !chatSettingsAtDefaults ? (
                     <div className="flex items-center gap-2 shrink-0">
                       <span className="text-xs text-muted-foreground">
-                        Reset chat settings?
+                        {t("settings:chat.reset.confirmPrompt")}
                       </span>
                       <Button
                         type="button"
@@ -2220,7 +2222,7 @@ export default function SettingsModal({
                           onResetSettings();
                         }}
                       >
-                        Confirm reset
+                        {t("settings:appearance.reset.confirmButton")}
                       </Button>
                       <Button
                         type="button"
@@ -2228,7 +2230,7 @@ export default function SettingsModal({
                         size="sm"
                         onClick={() => setConfirmingResetTab(null)}
                       >
-                        Cancel
+                        {t("common:actions.cancel")}
                       </Button>
                     </div>
                   ) : (
@@ -2241,7 +2243,7 @@ export default function SettingsModal({
                       className="shrink-0"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
-                      Reset chat settings
+                      {t("settings:chat.reset.button")}
                     </Button>
                   )}
                 </div>
@@ -2956,18 +2958,24 @@ export default function SettingsModal({
                 <div className="pt-4 space-y-2 border-t border-border/60">
                   <div>
                     <h3 className="text-sm font-semibold">
-                      Sidebar Navigation
+                      {t("settings:appearance.sidebarNavigation.title")}
                     </h3>
                     <p className="text-xs text-muted-foreground">
-                      Choose which workspace views appear at the top of the sidebar. Hidden views remain accessible via keyboard shortcuts or Ctrl+K.
+                      {t("settings:appearance.sidebarNavigation.description")}
                     </p>
                   </div>
 
                   <div className="divide-y divide-border/60">
                     <ToggleRow
                       id="setting-show-sidebar-mission-control"
-                      label="Show Mission Control"
-                      description={`Show Mission Control in the sidebar${settings.workspaceShortcuts.missionControl ? ` (${settings.workspaceShortcuts.missionControl})` : ""}.`}
+                      label={t("settings:appearance.sidebarNavigation.showMissionControlLabel")}
+                      description={
+                        settings.workspaceShortcuts.missionControl
+                          ? t("settings:appearance.sidebarNavigation.showMissionControlDescriptionWithShortcut", {
+                              shortcut: settings.workspaceShortcuts.missionControl,
+                            })
+                          : t("settings:appearance.sidebarNavigation.showMissionControlDescription")
+                      }
                       checked={settings.showSidebarMissionControl}
                       onChange={(v) =>
                         onUpdateSettings({ showSidebarMissionControl: v })
@@ -2975,8 +2983,14 @@ export default function SettingsModal({
                     />
                     <ToggleRow
                       id="setting-show-sidebar-inbox"
-                      label="Show Inbox"
-                      description={`Show the Action Needed & Notifications inbox in the sidebar${settings.workspaceShortcuts.inbox ? ` (${settings.workspaceShortcuts.inbox})` : ""}.`}
+                      label={t("settings:appearance.sidebarNavigation.showInboxLabel")}
+                      description={
+                        settings.workspaceShortcuts.inbox
+                          ? t("settings:appearance.sidebarNavigation.showInboxDescriptionWithShortcut", {
+                              shortcut: settings.workspaceShortcuts.inbox,
+                            })
+                          : t("settings:appearance.sidebarNavigation.showInboxDescription")
+                      }
                       checked={settings.showSidebarInbox}
                       onChange={(v) =>
                         onUpdateSettings({ showSidebarInbox: v })
@@ -2984,8 +2998,14 @@ export default function SettingsModal({
                     />
                     <ToggleRow
                       id="setting-show-sidebar-pull-requests"
-                      label="Show Pull Requests"
-                      description={`Show the Pull Requests inbox in the sidebar${settings.workspaceShortcuts.pullRequests ? ` (${settings.workspaceShortcuts.pullRequests})` : ""}.`}
+                      label={t("settings:appearance.sidebarNavigation.showPullRequestsLabel")}
+                      description={
+                        settings.workspaceShortcuts.pullRequests
+                          ? t("settings:appearance.sidebarNavigation.showPullRequestsDescriptionWithShortcut", {
+                              shortcut: settings.workspaceShortcuts.pullRequests,
+                            })
+                          : t("settings:appearance.sidebarNavigation.showPullRequestsDescription")
+                      }
                       checked={settings.showSidebarPullRequests}
                       onChange={(v) =>
                         onUpdateSettings({ showSidebarPullRequests: v })
@@ -2993,8 +3013,14 @@ export default function SettingsModal({
                     />
                     <ToggleRow
                       id="setting-show-sidebar-issues"
-                      label="Show Issues & Work Items"
-                      description={`Show the Issues & Work Items inbox in the sidebar${settings.workspaceShortcuts.issues ? ` (${settings.workspaceShortcuts.issues})` : ""}.`}
+                      label={t("settings:appearance.sidebarNavigation.showIssuesLabel")}
+                      description={
+                        settings.workspaceShortcuts.issues
+                          ? t("settings:appearance.sidebarNavigation.showIssuesDescriptionWithShortcut", {
+                              shortcut: settings.workspaceShortcuts.issues,
+                            })
+                          : t("settings:appearance.sidebarNavigation.showIssuesDescription")
+                      }
                       checked={settings.showSidebarIssues}
                       onChange={(v) =>
                         onUpdateSettings({ showSidebarIssues: v })
@@ -3009,15 +3035,17 @@ export default function SettingsModal({
                   className="pt-3 border-t border-border/60 flex flex-wrap items-center justify-between gap-3"
                 >
                   <div className="min-w-0">
-                    <h3 className="text-sm font-semibold">Reset Appearance</h3>
+                    <h3 className="text-sm font-semibold">
+                      {t("settings:appearance.reset.title")}
+                    </h3>
                     <p className="text-xs text-muted-foreground">
-                      Restore color mode, theme preset, accent color, font size, and corner radius to defaults.
+                      {t("settings:appearance.reset.description")}
                     </p>
                   </div>
                   {confirmingResetTab === "appearance" && !appearanceAtDefaults ? (
                     <div className="flex items-center gap-2 shrink-0">
                       <span className="text-xs text-muted-foreground">
-                        Reset appearance?
+                        {t("settings:appearance.reset.confirmPrompt")}
                       </span>
                       <Button
                         type="button"
@@ -3028,7 +3056,7 @@ export default function SettingsModal({
                           onResetAppearance();
                         }}
                       >
-                        Confirm reset
+                        {t("settings:appearance.reset.confirmButton")}
                       </Button>
                       <Button
                         type="button"
@@ -3036,7 +3064,7 @@ export default function SettingsModal({
                         size="sm"
                         onClick={() => setConfirmingResetTab(null)}
                       >
-                        Cancel
+                        {t("common:actions.cancel")}
                       </Button>
                     </div>
                   ) : (
@@ -3049,7 +3077,7 @@ export default function SettingsModal({
                       className="shrink-0"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
-                      Reset appearance
+                      {t("settings:appearance.reset.button")}
                     </Button>
                   )}
                 </div>
@@ -3564,7 +3592,7 @@ export default function SettingsModal({
                   variant="ghost"
                   onClick={() => setCaptainPromptDraft("")}
                 >
-                  Reset to Default
+                  {t("settings:captain.resetToDefault")}
                 </Button>
                 <div className="flex items-center gap-2">
                   <Button

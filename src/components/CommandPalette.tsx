@@ -372,7 +372,7 @@ export default function CommandPalette({
             {
               id: "action-move-session",
               group: "Actions" as const,
-              label: "Move current chat to project...",
+              label: t("commandPalette.actions.moveCurrentChat"),
               subtitle: activeSession.title,
               icon: "move" as const,
               keywords: [
@@ -396,8 +396,8 @@ export default function CommandPalette({
             {
               id: "action-new-project",
               group: "Actions" as const,
-              label: "New Project",
-              subtitle: "Create or open a workspace project",
+              label: t("titleBar.newProject"),
+              subtitle: t("commandPalette.actions.newProjectSubtitle"),
               icon: "new-project" as const,
               keywords: [
                 "new project",
@@ -416,8 +416,8 @@ export default function CommandPalette({
       {
         id: "action-quick-chat",
         group: "Actions",
-        label: "New quick chat",
-        subtitle: "Start a standalone conversation",
+        label: t("commandPalette.actions.newQuickChat"),
+        subtitle: t("commandPalette.actions.newQuickChatSubtitle"),
         icon: "action",
         onSelect: () => {
           onNewQuickChat();
@@ -429,8 +429,8 @@ export default function CommandPalette({
             {
               id: "action-mission-control",
               group: "Actions" as const,
-              label: "Open Mission Control",
-              subtitle: "Monitor all projects, needs-you items, and task queues",
+              label: t("commandPalette.actions.openMissionControl"),
+              subtitle: t("commandPalette.actions.openMissionControlSubtitle"),
               icon: "action" as const,
               keywords: ["mission", "control", "home", "dashboard", "queue", "overview"],
               onSelect: () => {
@@ -445,8 +445,8 @@ export default function CommandPalette({
             {
               id: "action-inbox",
               group: "Actions" as const,
-              label: "Open Inbox",
-              subtitle: "Action Needed items, notifications, and snoozed sessions",
+              label: t("commandPalette.actions.openInbox"),
+              subtitle: t("commandPalette.actions.openInboxSubtitle"),
               icon: "attention" as const,
               keywords: ["inbox", "notifications", "action", "needed", "alerts", "snooze"],
               onSelect: () => {
@@ -461,8 +461,8 @@ export default function CommandPalette({
             {
               id: "action-pull-requests",
               group: "Actions" as const,
-              label: "Open Pull Requests",
-              subtitle: "Browse pull requests across all projects",
+              label: t("commandPalette.actions.openPullRequests"),
+              subtitle: t("commandPalette.actions.openPullRequestsSubtitle"),
               icon: "action" as const,
               keywords: ["pr", "prs", "pull", "request", "review", "github", "devops", "ado"],
               onSelect: () => {
@@ -477,8 +477,8 @@ export default function CommandPalette({
             {
               id: "action-issues",
               group: "Actions" as const,
-              label: "Open Issues & Work Items",
-              subtitle: "Browse and triage issues across all projects",
+              label: t("commandPalette.actions.openIssues"),
+              subtitle: t("commandPalette.actions.openIssuesSubtitle"),
               icon: "action" as const,
               keywords: ["issue", "issues", "work", "item", "bug", "ticket", "triage", "github", "devops", "ado", "gitlab"],
               onSelect: () => {
@@ -491,8 +491,8 @@ export default function CommandPalette({
       {
         id: "action-agents",
         group: "Actions",
-        label: "Configure ACP Agents",
-        subtitle: "Manage presets and default agent",
+        label: t("commandPalette.actions.configureAgents"),
+        subtitle: t("commandPalette.actions.configureAgentsSubtitle"),
         icon: "action",
         onSelect: () => {
           onOpenAgents();
@@ -502,8 +502,8 @@ export default function CommandPalette({
       {
         id: "action-backends",
         group: "Actions",
-        label: "Switch Server / Backend",
-        subtitle: "Local or remote Helix server",
+        label: t("commandPalette.actions.switchBackend"),
+        subtitle: t("commandPalette.actions.switchBackendSubtitle"),
         icon: "action",
         onSelect: () => {
           onOpenBackends();
@@ -515,8 +515,8 @@ export default function CommandPalette({
             {
               id: "action-memory",
               group: "Actions" as const,
-              label: "Open Memory Explorer",
-              subtitle: "Browse, search, pin, or reflect on memories",
+              label: t("commandPalette.actions.openMemory"),
+              subtitle: t("commandPalette.actions.openMemorySubtitle"),
               icon: "action" as const,
               onSelect: () => {
                 onOpenMemory();
@@ -530,8 +530,8 @@ export default function CommandPalette({
             {
               id: "action-mcp",
               group: "Actions" as const,
-              label: "Configure MCP Servers",
-              subtitle: "Manage global MCP servers and defaults",
+              label: t("commandPalette.actions.configureMcp"),
+              subtitle: t("commandPalette.actions.configureMcpSubtitle"),
               icon: "action" as const,
               onSelect: () => {
                 onOpenMcpServers();
@@ -547,12 +547,12 @@ export default function CommandPalette({
               group: "Actions" as const,
               label:
                 uiMode === "simple"
-                  ? "Switch to Advanced Mode"
-                  : "Switch to Simple Mode",
+                  ? t("commandPalette.actions.switchToAdvanced")
+                  : t("commandPalette.actions.switchToSimple"),
               subtitle:
                 uiMode === "simple"
-                  ? "Show full sidebar, tabs, and multi-pane workspace"
-                  : "Focused single-thread Captain workspace",
+                  ? t("commandPalette.actions.switchToAdvancedSubtitle")
+                  : t("commandPalette.actions.switchToSimpleSubtitle"),
               icon: "action" as const,
               keywords: [
                 "simple mode",
@@ -572,8 +572,8 @@ export default function CommandPalette({
             {
               id: "action-settings",
               group: "Actions" as const,
-              label: "Open Settings",
-              subtitle: "Chat display, memory, browser, and shortcuts",
+              label: t("commandPalette.actions.openSettings"),
+              subtitle: t("commandPalette.actions.openSettingsSubtitle"),
               icon: "action" as const,
               onSelect: () => {
                 onOpenSettings();
@@ -587,8 +587,8 @@ export default function CommandPalette({
             {
               id: "action-appearance",
               group: "Actions" as const,
-              label: "Open Appearance Settings",
-              subtitle: "Themes, accent color, font size, radius",
+              label: t("commandPalette.actions.openAppearance"),
+              subtitle: t("commandPalette.actions.openAppearanceSubtitle"),
               icon: "theme" as const,
               keywords: ["theme", "appearance"],
               onSelect: () => {
@@ -963,7 +963,7 @@ export default function CommandPalette({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Command palette"
+        aria-label={t("commandPalette.ariaLabel")}
         className="w-full max-w-lg max-h-[90dvh] rounded-xl border border-border bg-card text-card-foreground shadow-2xl overflow-hidden flex flex-col"
         onKeyDown={handleKeyDown}
       >
@@ -971,7 +971,7 @@ export default function CommandPalette({
           {mode !== "default" ? (
             <button
               type="button"
-              aria-label="Back to commands"
+              aria-label={t("commandPalette.backToCommands")}
               onClick={() => {
                 setMode("default");
                 setGroupTargetProject(null);
@@ -1005,7 +1005,7 @@ export default function CommandPalette({
           />
           {isSearchingMessages && (
             <Loader2
-              aria-label="Searching messages"
+              aria-label={t("commandPalette.searchingMessages")}
               className="h-3.5 w-3.5 animate-spin text-muted-foreground shrink-0"
             />
           )}
@@ -1014,7 +1014,7 @@ export default function CommandPalette({
           </kbd>
           <button
             type="button"
-            aria-label="Close command palette"
+            aria-label={t("commandPalette.closeAria")}
             onClick={onClose}
             className="sm:hidden h-9 w-9 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent shrink-0"
           >
@@ -1026,18 +1026,21 @@ export default function CommandPalette({
           {items.length === 0 ? (
             <p className="py-6 text-center text-xs text-muted-foreground">
               {mode === "move-session"
-                ? "No other projects available."
-                : "No matching projects, chats, or actions."}
+                ? t("commandPalette.noOtherProjects")
+                : t("commandPalette.noMatches")}
             </p>
           ) : (
             items.map((item, idx) => {
               const prevGroup = idx > 0 ? items[idx - 1]?.group : null;
               const showGroup = item.group !== prevGroup;
+              const groupLabel = t(`commandPalette.groups.${item.group}`, {
+                defaultValue: item.group,
+              });
               return (
                 <div key={item.id}>
                   {showGroup && (
                     <div className="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      {item.group}
+                      {groupLabel}
                     </div>
                   )}
                   <button

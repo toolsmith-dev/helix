@@ -63,7 +63,10 @@
     },
     "theme": {
       "title": "Theme",
-      "presetAria": "Theme-Preset"
+      "presetAria": "Theme-Preset",
+      "polarityAria": "Design-Polarität",
+      "darkTheme": "Dunkles Design",
+      "lightTheme": "Helles Design"
     },
     "customThemes": {
       "title": "Eigene Themes ({{count}})",
@@ -75,7 +78,24 @@
       "createCustomTheme": "Eigenes Theme erstellen",
       "confirmDeleteMessage": "Aktuell aktiv. Beim Löschen wird auf {{fallback}} zurückgesetzt.",
       "confirmDelete": "Löschen bestätigen",
-      "cancel": "Abbrechen"
+      "cancel": "Abbrechen",
+      "selectAria": "Benutzerdefiniertes Design {{name}} auswählen",
+      "activeAria": "Aktives benutzerdefiniertes Design",
+      "editAria": "{{name}} bearbeiten",
+      "duplicateAria": "{{name}} duplizieren",
+      "exportAria": "{{name}} exportieren",
+      "deleteAria": "{{name}} löschen",
+      "importModalTitle": "Benutzerdefinierte Designs importieren",
+      "importModalCount": "Wähle aus, welche Designs importiert werden sollen ({{selected}} von {{total}} ausgewählt):",
+      "selectAll": "Alle auswählen",
+      "deselectAll": "Auswahl aufheben",
+      "importing": "Importieren…",
+      "importSelected": "Ausgewählte importieren",
+      "noImportableThemes": "In der ausgewählten Datei wurden keine importierbaren Designs gefunden.",
+      "importedCount": "{{count}} benutzerdefinierte(s) Design(s) importiert.",
+      "exportedCountToPath": "{{count}} benutzerdefinierte(s) Design(s) nach {{path}} exportiert",
+      "exportedSingleToPath": "„{{name}}“ nach {{path}} exportiert",
+      "exportedSingle": "„{{name}}“ exportiert."
     },
     "accentColor": {
       "title": "Akzentfarbe",
@@ -103,7 +123,7 @@
       "title": "Sprache",
       "description": "Wähle die Anzeigesprache für die Helix-Oberfläche.",
       "ariaLabel": "Oberflächensprache",
-      "hint": "Übersetzungen werden laufend erweitert — nicht übersetzte Bereiche greifen automatisch auf Englisch zurück.",
+      "hint": "Änderungen werden sofort in der gesamten Oberfläche übernommen.",
       "detected": "Vom System erkannt: {{language}}",
       "options": {
         "auto": "Automatisch (System)",
@@ -113,6 +133,29 @@
         "de": "Deutsch",
         "fr": "Français"
       }
+    },
+    "sidebarNavigation": {
+      "title": "Seitenleisten-Navigation",
+      "description": "Wähle aus, welche Arbeitsbereichsansichten oben in der Seitenleiste erscheinen. Ausgeblendete Ansichten bleiben über Tastenkürzel oder Strg+K erreichbar.",
+      "showMissionControlLabel": "Mission Control anzeigen",
+      "showMissionControlDescription": "Mission Control in der Seitenleiste anzeigen.",
+      "showMissionControlDescriptionWithShortcut": "Mission Control in der Seitenleiste anzeigen ({{shortcut}}).",
+      "showInboxLabel": "Posteingang anzeigen",
+      "showInboxDescription": "Den Posteingang für erforderliche Aktionen und Benachrichtigungen in der Seitenleiste anzeigen.",
+      "showInboxDescriptionWithShortcut": "Den Posteingang für erforderliche Aktionen und Benachrichtigungen in der Seitenleiste anzeigen ({{shortcut}}).",
+      "showPullRequestsLabel": "Pull Requests anzeigen",
+      "showPullRequestsDescription": "Den Pull-Requests-Posteingang in der Seitenleiste anzeigen.",
+      "showPullRequestsDescriptionWithShortcut": "Den Pull-Requests-Posteingang in der Seitenleiste anzeigen ({{shortcut}}).",
+      "showIssuesLabel": "Issues & Arbeitselemente anzeigen",
+      "showIssuesDescription": "Den Posteingang für Issues & Arbeitselemente in der Seitenleiste anzeigen.",
+      "showIssuesDescriptionWithShortcut": "Den Posteingang für Issues & Arbeitselemente in der Seitenleiste anzeigen ({{shortcut}})."
+    },
+    "reset": {
+      "title": "Darstellung zurücksetzen",
+      "description": "Farbmodus, Design-Vorlage, Akzentfarbe, Schriftgröße und Eckenradius auf Standardwerte zurücksetzen.",
+      "confirmPrompt": "Darstellung zurücksetzen?",
+      "confirmButton": "Zurücksetzen bestätigen",
+      "button": "Darstellung zurücksetzen"
     }
   },
   "chat": {
@@ -145,7 +188,18 @@
       "title": "Tonhinweise & Benachrichtigungen",
       "description": "Spiele dezente Hinweistöne ab oder zeige Desktop-Benachrichtigungen an, wenn Agents fertig sind, Fehler auftreten oder Freigaben nötig sind.",
       "enableSoundLabel": "Tonhinweise aktivieren",
-      "enableSoundDescription": "Synthetisierte Web-Audio-Signale für Sitzungsereignisse abspielen."
+      "enableSoundDescription": "Synthetisierte Web-Audio-Signale für Sitzungsereignisse abspielen.",
+      "previewTitle": "Töne testen",
+      "previewDescription": "Teste jeden Hinweiston mit der ausgewählten Vorlage und Lautstärke.",
+      "previewFinishedAria": "Abschluss-Ton testen",
+      "previewErrorAria": "Fehler-Ton testen",
+      "previewPermissionAria": "Genehmigungs-Ton testen"
+    },
+    "reset": {
+      "title": "Chat-Einstellungen zurücksetzen",
+      "description": "Chat-Anzeigeoptionen und Sitzungsverhalten auf Standardwerte zurücksetzen. Andere Tabs sind nicht betroffen.",
+      "confirmPrompt": "Chat-Einstellungen zurücksetzen?",
+      "button": "Chat-Einstellungen zurücksetzen"
     }
   },
   "captain": {
@@ -167,7 +221,8 @@
     "resourceManagementTitle": "Ressourcenverwaltung & Parallelität",
     "resourceManagementDescription": "Begrenze gleichzeitige lokale Captain-Workstreams und Teamwork-Läufe und reihe zusätzliche Starts ein, wenn Arbeitsspeicher oder CPU ausgelastet sind.",
     "maxConcurrentWorkstreamsLabel": "Max. gleichzeitige lokale Workstreams",
-    "maxConcurrentWorkstreamsDescription": "Maximale Anzahl gleichzeitig laufender lokaler Workstreams (1–12). Zusätzliche Läufe werden FIFO eingereiht, bis ein Platz frei wird."
+    "maxConcurrentWorkstreamsDescription": "Maximale Anzahl gleichzeitig laufender lokaler Workstreams (1–12). Zusätzliche Läufe werden FIFO eingereiht, bis ein Platz frei wird.",
+    "resetToDefault": "Auf Standard zurücksetzen"
   },
   "shortcuts": {
     "workspaceTitle": "Tastenkürzel für die Arbeitsbereich-Navigation",
@@ -339,5 +394,31 @@
     "addMacro": "Makro hinzufügen",
     "loading": "Makros werden geladen...",
     "addFirstMacro": "Erstes Makro hinzufügen"
+  },
+  "skills": {
+    "globalTitle": "Globale Agent-Skills",
+    "projectTitle": "Agent-Skills (SKILL.md)",
+    "globalDescription": "Verwalte wiederverwendbare agentskills.io SKILL.md-Pakete in ~/.agents/skills/ und Anbieterverzeichnissen. Aktiviere Skills im Chat mit $skill-name.",
+    "projectDescription": "Gefundene Projekt- und geerbte globale SKILL.md-Pakete. Neue Projekt-Skills werden in .agents/skills/ gespeichert und funktionieren mit allen ACP-Agenten.",
+    "refreshAria": "Skills aktualisieren",
+    "refresh": "Aktualisieren",
+    "addSkill": "Skill hinzufügen",
+    "addSkillTitle": "Agent-Skill hinzufügen",
+    "editSkillTitle": "/{{name}} bearbeiten",
+    "viewSkillTitle": "/{{name}} anzeigen",
+    "configureWorkingDirTitle": "Konfiguriere ein Projekt-Arbeitsverzeichnis, um Projekt-Skills hinzuzufügen",
+    "includeCatalogTitle": "Skill-Katalog in neue Sitzungen einbeziehen",
+    "discoveredSkills": "Gefundene Skills ({{count}})",
+    "scanning": "Skill-Verzeichnisse werden durchsucht...",
+    "emptyDescription": "Noch keine Agent-Skills gefunden. Erstelle ein portables SKILL.md-Paket, um Workflows mit Claude, Codex, Gemini und anderen ACP-Agenten zu teilen.",
+    "addFirstSkill": "Ersten Skill hinzufügen",
+    "scopeProject": "Projekt",
+    "scopeGlobal": "Global",
+    "readOnly": "Schreibgeschützt",
+    "shadowed": "Überschattet",
+    "shadowedByTitle": "Überschattet von {{source}}",
+    "manualOnly": "Nur manuell",
+    "manualOnlyTitle": "Wird nur explizit über $skill-name aufgerufen",
+    "noDescription": "Keine Beschreibung angegeben."
   }
 }

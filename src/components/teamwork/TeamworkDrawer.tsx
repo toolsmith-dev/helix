@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -140,6 +141,7 @@ export default function TeamworkDrawer({
   onUpdateRunRoles,
   onSaveRunTeamAsPreset,
 }: TeamworkDrawerProps) {
+  const { t } = useTranslation(["teamwork", "common", "chat"]);
   const [tab, setTab] = useState<DrawerTab>(initialTab);
   useEffect(() => {
     setTab(initialTab);
@@ -324,7 +326,7 @@ export default function TeamworkDrawer({
 
   return (
     <aside
-      aria-label="Teamwork drawer"
+      aria-label={t("teamwork:drawer.ariaLabel")}
       className={cn(
         "bg-background flex flex-col min-h-0 min-w-0",
         embedded
@@ -337,19 +339,21 @@ export default function TeamworkDrawer({
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
-              aria-label="Back to chat"
+              aria-label={t("chat:sidePanel.backToChatAria")}
               onClick={onClose}
               className="md:hidden inline-flex items-center gap-1 h-9 px-2 rounded-md text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors shrink-0"
             >
               <ArrowLeft className="h-4 w-4" />
-              <span>Back</span>
+              <span>{t("common:actions.back")}</span>
             </button>
             <Users className="h-4 w-4 text-violet-400 shrink-0" />
-            <span className="text-xs font-semibold truncate">Teamwork Board</span>
+            <span className="text-xs font-semibold truncate">
+              {t("teamwork:drawer.title")}
+            </span>
           </div>
           <button
             type="button"
-            aria-label="Close teamwork drawer"
+            aria-label={t("teamwork:drawer.closeAria")}
             onClick={onClose}
             className="h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50 shrink-0"
           >
@@ -360,14 +364,14 @@ export default function TeamworkDrawer({
 
       <div
         role="tablist"
-        aria-label="Teamwork board tabs"
+        aria-label={t("teamwork:drawer.tabsAria")}
         className="shrink-0 flex border-b border-border text-xs overflow-x-auto no-scrollbar"
       >
         {(
           [
-            ["board", `Tasks (${tasks.length})`],
-            ["workers", `Workers (${workerTasks.length})`],
-            ["feed", `Feed (${notes.length})`],
+            ["board", t("teamwork:drawer.tabs.tasks", { count: tasks.length })],
+            ["workers", t("teamwork:drawer.tabs.workers", { count: workerTasks.length })],
+            ["feed", t("teamwork:drawer.tabs.feed", { count: notes.length })],
           ] as Array<[DrawerTab, string]>
         ).map(([id, label]) => (
           <button
@@ -394,11 +398,10 @@ export default function TeamworkDrawer({
             <div className="flex flex-col items-center gap-2 text-center py-8 px-3 text-muted-foreground">
               <Users className="h-5 w-5 opacity-40" />
               <p className="text-xs font-medium text-foreground/80">
-                No worker sessions yet
+                {t("teamwork:drawer.noWorkersTitle")}
               </p>
               <p className="text-[11px] max-w-[230px]">
-                Workers appear here once the Planner dispatches tasks to the
-                team.
+                {t("teamwork:drawer.noWorkersDescription")}
               </p>
             </div>
           ) : (

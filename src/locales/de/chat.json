@@ -41,5 +41,45 @@
     "backToChatAria": "Zurück zum Chat",
     "toggleSidePanel": "Seitenpanel umschalten",
     "collapseSidePanel": "Seitenpanel einklappen"
+  },
+  "messageActions": {
+    "saveToMemory": "Im Speicher sichern",
+    "savingToMemory": "Wird im Speicher gesichert…",
+    "savedToMemory": "Im Speicher gesichert",
+    "quoteMessage": "Nachricht zitieren",
+    "startSideChat": "Nebenchat starten",
+    "forkFromHere": "Ab hier verzweigen",
+    "forking": "Wird verzweigt…",
+    "copyMessage": "Nachricht kopieren",
+    "copied": "Kopiert!"
+  },
+  "navigation": {
+    "jumpToLatestAria": "Zu den neuesten Nachrichten springen",
+    "jumpToLatest": "Zum Neuesten springen",
+    "newMessages": "Neue Nachrichten"
+  },
+  "telemetry": {
+    "turns_one": "{{count}} Durchgang",
+    "turns_other": "{{count}} Durchgänge",
+    "steps_one": "{{count}} Schritt",
+    "steps_other": "{{count}} Schritte",
+    "tokensCompact": "{{tokens}} Tok",
+    "tpsCompact": "{{tps}} Tok/s",
+    "cacheHitPercent": "Cache-Treffer {{pct}}%",
+    "contextPercent": "Kontext {{pct}}%",
+    "sessionStatistics": "Sitzungsstatistiken",
+    "llmTime": "LLM-Zeit",
+    "toolTime": "Werkzeugzeit",
+    "avgTtft": "Durchschn. Zeit bis zum ersten Token (TTFT)",
+    "tps": "Token pro Sekunde (TPS)",
+    "tokensInOut": "Token (Eingang / Ausgang)",
+    "cacheHit": "Cache-Treffer",
+    "orchestratorAndTeamTokens": "Orchestrator {{orchestrator}} Tok · Team {{team}} Tok",
+    "devinSessionSize": "Devin-Sitzungsgröße",
+    "devinAcusConsumed": "Verbrauchte Devin-ACUs",
+    "devinMode": "Devin-Modus",
+    "devinMessages": "Devin-Nachrichten (Nutzer / Agent)",
+    "devinInsightsTooltip": "Devin-Cloud-Sitzungsgröße und verbrauchte Autonomous Compute Units",
+    "devinSizeBadge": "Größe {{size}}"
   }
 }

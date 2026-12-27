@@ -385,7 +385,7 @@ export default function ProjectSidebar({
   width,
   onCloseMobileDrawer,
 }: ProjectSidebarProps) {
-  const { t } = useTranslation("navigation");
+  const { t } = useTranslation(["navigation", "common"]);
   const [isCreating, setIsCreating] = useState(false);
   const [selectedTagId, setSelectedTagId] = useState<string | null>(null);
   const [showTagManager, setShowTagManager] = useState(false);
@@ -2083,19 +2083,15 @@ export default function ProjectSidebar({
     const hasFocusedChild = children.some((c) => c.id === focusedSessionId);
     const anyRunning = children.some((c) => sessionActivity[c.id]?.isLoading);
     const isCaptainParent = s.session_kind === "captain";
-    const childNoun = isCaptainParent
-      ? children.length === 1
-        ? "workstream"
-        : "workstreams"
-      : children.length === 1
-        ? "agent run"
-        : "agent runs";
+    const childLabel = isCaptainParent
+      ? t("sidebar.workstreams", { count: children.length })
+      : t("sidebar.agentRuns", { count: children.length });
     return (
       <div className="pl-3 space-y-0.5">
         <button
           type="button"
           aria-expanded={childOpen}
-          aria-label={`${children.length} ${childNoun}`}
+          aria-label={childLabel}
           onClick={() =>
             setExpandedChildGroups((prev) => ({
               ...prev,
@@ -2115,9 +2111,7 @@ export default function ProjectSidebar({
             <ChevronRight className="h-3 w-3" />
           )}
           <Users className="h-2.5 w-2.5 text-violet-400 shrink-0" />
-          <span>
-            {children.length} {childNoun}
-          </span>
+          <span>{childLabel}</span>
           {anyRunning && (
             <Loader2 className="h-2.5 w-2.5 animate-spin text-violet-400" />
           )}
@@ -2147,19 +2141,19 @@ export default function ProjectSidebar({
   const statusOptions = [
     {
       id: "all" as const,
-      label: "All",
+      label: t("sidebar.statusFilter.all"),
       count: totalCount,
       accent: "default" as const,
     },
     {
       id: "working" as const,
-      label: "Working",
+      label: t("sidebar.statusFilter.working"),
       count: workingCount,
       accent: "primary" as const,
     },
     {
       id: "approval" as const,
-      label: "Needs approval",
+      label: t("sidebar.statusFilter.needsApproval"),
       count: approvalCount,
       accent: "amber" as const,
     },
@@ -2231,15 +2225,15 @@ export default function ProjectSidebar({
     <div className="px-3 py-6 text-center space-y-1.5">
       <p className="text-xs text-muted-foreground">
         {statusFilter === "approval"
-          ? "No chats need approval."
-          : "No working chats."}
+          ? t("sidebar.statusFilter.emptyApproval")
+          : t("sidebar.statusFilter.emptyWorking")}
       </p>
       <button
         type="button"
         onClick={() => setStatusFilter("all")}
         className="text-xs font-medium text-primary hover:underline cursor-pointer"
       >
-        Show all
+        {t("sidebar.statusFilter.showAll")}
       </button>
     </div>
   );
@@ -2364,7 +2358,7 @@ export default function ProjectSidebar({
             {project.pinned && (
               <Pin
                 className="h-2.5 w-2.5 text-primary shrink-0 fill-current"
-                aria-label="Pinned project"
+                aria-label={t("sidebar.pinnedProject")}
               />
             )}
             {isPaused && (
@@ -2372,13 +2366,13 @@ export default function ProjectSidebar({
                 data-testid={`project-paused-badge-${project.id}`}
                 className="px-1 py-0 rounded text-[9px] font-medium bg-muted text-muted-foreground border border-border/70 shrink-0"
               >
-                Paused
+                {t("sidebar.paused")}
               </span>
             )}
           </button>
           {isDropTarget ? (
             <span className="text-[10px] font-medium text-primary px-1.5 py-0.5 rounded bg-primary/15 shrink-0">
-              Move here
+              {t("sidebar.moveHere")}
             </span>
           ) : (
             <div className="flex items-center gap-1 shrink-0">
@@ -2396,7 +2390,9 @@ export default function ProjectSidebar({
                     {health.attentionCount > 0 && (
                       <span
                         data-testid={`project-health-attention-${project.id}`}
-                        title={`${health.attentionCount} needing attention`}
+                        title={t("sidebar.projectActions.needingAttention", {
+                          count: health.attentionCount,
+                        })}
                         className="inline-flex items-center gap-0.5 text-amber-500 font-semibold"
                       >
                         <span
@@ -2409,7 +2405,9 @@ export default function ProjectSidebar({
                     {health.runningCount > 0 && (
                       <span
                         data-testid={`project-health-running-${project.id}`}
-                        title={`${health.runningCount} running`}
+                        title={t("sidebar.projectActions.running", {
+                          count: health.runningCount,
+                        })}
                         className="inline-flex items-center gap-0.5 text-primary font-medium"
                       >
                         <Loader2 className="h-2.5 w-2.5 animate-spin" />
@@ -2419,7 +2417,9 @@ export default function ProjectSidebar({
                     {health.queuedCount > 0 && (
                       <span
                         data-testid={`project-health-queued-${project.id}`}
-                        title={`${health.queuedCount} queued`}
+                        title={t("sidebar.projectActions.queued", {
+                          count: health.queuedCount,
+                        })}
                         className="inline-flex items-center gap-0.5 text-muted-foreground"
                       >
                         <ListTodo className="h-2.5 w-2.5" />
@@ -2446,8 +2446,12 @@ export default function ProjectSidebar({
               {onSyncProjectWithWorker && (
                 <button
                   type="button"
-                  aria-label={`Sync ${project.name} with worker`}
-                  title={`Sync ${project.name} with remote worker`}
+                  aria-label={t("sidebar.projectActions.syncWithWorker", {
+                    project: project.name,
+                  })}
+                  title={t("sidebar.projectActions.syncWithRemoteWorker", {
+                    project: project.name,
+                  })}
                   onClick={() => onSyncProjectWithWorker(project)}
                   className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground shrink-0"
                 >
@@ -2457,8 +2461,12 @@ export default function ProjectSidebar({
               {onCreateCaptainSession && (
                 <button
                   type="button"
-                  aria-label={`New Captain in ${project.name}`}
-                  title={`New Captain in ${project.name}`}
+                  aria-label={t("sidebar.projectActions.newCaptainInProject", {
+                    project: project.name,
+                  })}
+                  title={t("sidebar.projectActions.newCaptainInProject", {
+                    project: project.name,
+                  })}
                   disabled={isCreatingSession}
                   onClick={() => onCreateCaptainSession(project.id)}
                   className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-background text-primary/80 hover:text-primary shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
@@ -2468,8 +2476,12 @@ export default function ProjectSidebar({
               )}
               <button
                 type="button"
-                aria-label={`New chat in ${project.name}`}
-                title={`New chat in ${project.name}`}
+                aria-label={t("sidebar.newChatInProject", {
+                  project: project.name,
+                })}
+                title={t("sidebar.newChatInProject", {
+                  project: project.name,
+                })}
                 disabled={isCreatingSession}
                 onClick={() => onCreateSession(project.id)}
                 className="opacity-70 group-hover:opacity-100 p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground shrink-0 disabled:opacity-40 disabled:pointer-events-none"
@@ -2484,7 +2496,7 @@ export default function ProjectSidebar({
           <div className="pl-3 space-y-1">
             {sessions.length === 0 ? (
               <p className="px-2 py-1 text-[11px] text-muted-foreground">
-                No chats
+                {t("sidebar.noChats")}
               </p>
             ) : (
               <>
@@ -2510,8 +2522,10 @@ export default function ProjectSidebar({
                     className="w-full px-2 py-1 rounded text-left text-[11px] text-muted-foreground hover:text-foreground hover:bg-accent/40 transition-colors"
                   >
                     {showAll
-                      ? "Show less"
-                      : `Show ${sessions.length - DEFAULT_SECTION_CAP} more`}
+                      ? t("sidebar.showLess")
+                      : t("sidebar.showMore", {
+                          count: sessions.length - DEFAULT_SECTION_CAP,
+                        })}
                   </button>
                 )}
               </>
@@ -2545,8 +2559,8 @@ export default function ProjectSidebar({
           {onCreateCaptainSession && (
             <button
               type="button"
-              aria-label="New Workspace Captain"
-              title="New Workspace Captain"
+              aria-label={t("sidebar.newWorkspaceCaptain")}
+              title={t("sidebar.newWorkspaceCaptain")}
               disabled={isCreatingSession}
               onClick={() => onCreateCaptainSession(null)}
               className="h-9 w-9 inline-flex items-center justify-center rounded-lg border border-primary/25 bg-primary/10 hover:bg-primary/15 text-primary transition-colors shrink-0 cursor-pointer disabled:opacity-60 disabled:pointer-events-none"
@@ -2556,8 +2570,8 @@ export default function ProjectSidebar({
           )}
           <button
             type="button"
-            aria-label="New project"
-            title="New project"
+            aria-label={t("sidebar.newProject")}
+            title={t("sidebar.newProject")}
             onClick={handleOpenCreateProject}
             className={cn(
               "h-9 w-9 inline-flex items-center justify-center rounded-lg border border-border/80 bg-muted/50 hover:bg-accent text-foreground/75 hover:text-foreground transition-colors shrink-0 cursor-pointer",
@@ -2570,8 +2584,8 @@ export default function ProjectSidebar({
             <button
               type="button"
               data-testid="mobile-sidebar-close"
-              aria-label="Close sidebar"
-              title="Close sidebar"
+              aria-label={t("sidebar.closeSidebar")}
+              title={t("sidebar.closeSidebar")}
               onClick={onCloseMobileDrawer}
               className="md:hidden h-9 w-9 inline-flex items-center justify-center rounded-lg border border-border/80 bg-muted/50 hover:bg-accent text-muted-foreground hover:text-foreground transition-colors shrink-0 cursor-pointer"
             >
@@ -2783,13 +2797,13 @@ export default function ProjectSidebar({
               <button
                 ref={statusTriggerRef}
                 type="button"
-                aria-label="Filter by status"
+                aria-label={t("sidebar.statusFilter.ariaLabel")}
                 title={
                   statusFilter === "approval"
-                    ? "Filter by status: Needs approval"
+                    ? t("sidebar.statusFilter.titleApproval")
                     : statusFilter === "working"
-                      ? "Filter by status: Working"
-                      : "Filter by status"
+                      ? t("sidebar.statusFilter.titleWorking")
+                      : t("sidebar.statusFilter.ariaLabel")
                 }
                 aria-haspopup="menu"
                 aria-expanded={statusMenuOpen}
@@ -2819,10 +2833,10 @@ export default function ProjectSidebar({
                 )}
                 <span className="truncate">
                   {statusFilter === "all"
-                    ? "All"
+                    ? t("sidebar.statusFilter.all")
                     : statusFilter === "working"
-                      ? "Working"
-                      : "Approval"}
+                      ? t("sidebar.statusFilter.working")
+                      : t("sidebar.statusFilter.approval")}
                 </span>
                 {statusFilter === "working" && workingCount > 0 && (
                   <span className="text-[10px] tabular-nums opacity-85 shrink-0">
@@ -2850,7 +2864,7 @@ export default function ProjectSidebar({
               {statusMenuOpen && (
                 <div
                   role="menu"
-                  aria-label="Status filter"
+                  aria-label={t("sidebar.statusFilter.menuAria")}
                   className="absolute right-0 top-full mt-1 z-50 min-w-[172px] rounded-lg border border-border bg-popover p-1 shadow-lg text-popover-foreground"
                 >
                   {statusOptions.map((opt, idx) => {
@@ -2932,8 +2946,8 @@ export default function ProjectSidebar({
             {(onCreateTag || onUpdateTag || onDeleteTag) && (
               <button
                 type="button"
-                aria-label="Manage tags"
-                title="Manage conversation tags"
+                aria-label={t("sidebar.manageTags")}
+                title={t("sidebar.manageConversationTags")}
                 onClick={() => setShowTagManager(true)}
                 className={cn(
                   "h-6 w-6 inline-flex items-center justify-center rounded-md transition-colors shrink-0 cursor-pointer",
@@ -2949,11 +2963,15 @@ export default function ProjectSidebar({
             {viewMode === "grouped" && (
               <button
                 type="button"
-                aria-label={hasAnyExpanded ? "Collapse all" : "Expand all"}
+                aria-label={
+                  hasAnyExpanded
+                    ? t("sidebar.collapseAll")
+                    : t("sidebar.expandAll")
+                }
                 title={
                   hasAnyExpanded
-                    ? "Collapse all projects"
-                    : "Expand all projects"
+                    ? t("sidebar.collapseAllProjects")
+                    : t("sidebar.expandAllProjects")
                 }
                 disabled={isFiltering}
                 onClick={handleToggleCollapseAll}
@@ -2974,18 +2992,18 @@ export default function ProjectSidebar({
           <div
             data-testid="sidebar-tag-filter-bar"
             role="group"
-            aria-label="Filter by tag"
+            aria-label={t("sidebar.filterByTag")}
             className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-0.5"
           >
             {selectedTagId && (
               <button
                 type="button"
-                aria-label="Clear tag filter"
+                aria-label={t("sidebar.clearTagFilter")}
                 onClick={() => setSelectedTagId(null)}
                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-medium border border-border bg-muted/60 text-muted-foreground hover:text-foreground shrink-0 cursor-pointer"
               >
                 <X className="h-2.5 w-2.5" />
-                All
+                {t("sidebar.statusFilter.all")}
               </button>
             )}
             {tags.map((tag) => {
@@ -3072,7 +3090,7 @@ export default function ProjectSidebar({
           <div className="space-y-1 pb-2 border-b border-border/50">
             <button
               type="button"
-              aria-label="Toggle Pinned"
+              aria-label={t("sidebar.togglePinned")}
               onClick={() => setPinnedExpanded((v) => !v)}
               className="w-full flex items-center gap-1.5 rounded-md px-1.5 py-1 text-left hover:bg-accent/50 transition-colors"
             >
@@ -3083,7 +3101,7 @@ export default function ProjectSidebar({
               )}
               <Pin className="h-3 w-3 text-primary shrink-0" />
               <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Pinned
+                {t("sidebar.pinned")}
               </span>
               <span className="ml-auto text-[10px] text-muted-foreground/75 tabular-nums">
                 {pinnedEntries.length}
@@ -3108,7 +3126,7 @@ export default function ProjectSidebar({
               renderEmptyFilterState()
             ) : (
               <p className="p-4 text-center text-xs text-muted-foreground">
-                No chats yet.
+                {t("sidebar.noChatsYet")}
               </p>
             )
           ) : recentEntries.length === 0 ? null : (
@@ -3136,7 +3154,7 @@ export default function ProjectSidebar({
                 <div className="flex items-center gap-1 px-1.5 py-0.5">
                   <button
                     type="button"
-                    aria-label="Toggle Captains"
+                    aria-label={t("sidebar.toggleCaptains")}
                     aria-expanded={isFiltering || captainsExpanded}
                     onClick={() => setCaptainsExpanded((v) => !v)}
                     className="flex-1 min-w-0 flex items-center gap-1.5 rounded-md py-0.5 text-left hover:bg-accent/50 transition-colors cursor-pointer"
@@ -3151,7 +3169,7 @@ export default function ProjectSidebar({
                       aria-hidden="true"
                     />
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Captains
+                      {t("sidebar.captains")}
                     </span>
                     {filteredCaptainEntries.length > 0 && (
                       <span
@@ -3167,8 +3185,8 @@ export default function ProjectSidebar({
                       ref={captainScopeTriggerRef}
                       type="button"
                       data-testid="sidebar-captains-new-btn"
-                      aria-label="New Captain"
-                      title="New Captain"
+                      aria-label={t("sidebar.newCaptain")}
+                      title={t("sidebar.newCaptain")}
                       aria-haspopup={projects.length > 0 ? "menu" : undefined}
                       aria-expanded={
                         projects.length > 0
@@ -3201,11 +3219,11 @@ export default function ProjectSidebar({
                           className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-60 disabled:pointer-events-none"
                         >
                           <Plus className="h-3 w-3" />
-                          <span>Start a Captain</span>
+                          <span>{t("sidebar.startCaptain")}</span>
                         </button>
                       ) : (
                         <p className="text-[11px] text-muted-foreground">
-                          No Captains yet.
+                          {t("sidebar.noCaptainsYet")}
                         </p>
                       )}
                     </div>
@@ -3273,7 +3291,7 @@ export default function ProjectSidebar({
               >
                 <button
                   type="button"
-                  aria-label="Toggle Quick Chats"
+                  aria-label={t("sidebar.toggleQuickChats")}
                   onClick={() => setQuickChatsExpanded((v) => !v)}
                   className="w-full flex items-center gap-1.5 rounded-md px-1.5 py-1 text-left hover:bg-accent/50 transition-colors"
                 >
@@ -3283,11 +3301,11 @@ export default function ProjectSidebar({
                     <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                   )}
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    Quick Chats
+                    {t("views.quickChats")}
                   </span>
                   {dragOverTarget?.type === "quick" ? (
                     <span className="ml-auto text-[10px] font-medium text-primary px-1.5 py-0.5 rounded bg-primary/15">
-                      Move here
+                      {t("sidebar.moveHere")}
                     </span>
                   ) : (
                     filteredQuickChats.length > 0 && (
@@ -3301,7 +3319,7 @@ export default function ProjectSidebar({
                   (filteredQuickChats.length === 0 ? (
                     <div className="px-2 py-1.5 space-y-1">
                       <p className="text-[11px] text-muted-foreground">
-                        One-off chats not tied to a project.
+                        {t("sidebar.quickChatsEmpty")}
                       </p>
                       <button
                         type="button"
@@ -3310,7 +3328,7 @@ export default function ProjectSidebar({
                         className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-60 disabled:pointer-events-none"
                       >
                         <Plus className="h-3 w-3" />
-                        Start a quick chat
+                        {t("sidebar.startQuickChat")}
                       </button>
                     </div>
                   ) : (
@@ -3342,8 +3360,12 @@ export default function ProjectSidebar({
                             className="w-full px-2 py-1 rounded text-left text-[11px] text-muted-foreground hover:text-foreground hover:bg-accent/40 transition-colors"
                           >
                             {showAllBySection["quick"]
-                              ? "Show less"
-                              : `Show ${filteredQuickChats.length - QUICK_CHATS_DEFAULT_CAP} more`}
+                              ? t("sidebar.showLess")
+                              : t("sidebar.showMore", {
+                                  count:
+                                    filteredQuickChats.length -
+                                    QUICK_CHATS_DEFAULT_CAP,
+                                })}
                           </button>
                         )}
                     </div>
@@ -3355,7 +3377,7 @@ export default function ProjectSidebar({
               <div className="space-y-1.5">
                 <div className="flex items-center gap-1.5 px-1.5 py-0.5">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    Projects
+                    {t("views.projects")}
                   </span>
                   {activeProjectCount > 0 && (
                     <span className="text-[10px] text-muted-foreground/75 tabular-nums">
@@ -3366,8 +3388,10 @@ export default function ProjectSidebar({
                     <div ref={sortMenuRef} className="relative">
                       <button
                         type="button"
-                        aria-label="Sort projects"
-                        title={`Sort projects: ${PROJECT_SORT_OPTIONS.find((o) => o.id === projectSortMode)?.label ?? "Activity"}`}
+                        aria-label={t("sidebar.sort.ariaLabel")}
+                        title={t("sidebar.sort.title", {
+                          mode: t(`sidebar.sort.${projectSortMode}`),
+                        })}
                         aria-haspopup="menu"
                         aria-expanded={sortMenuOpen}
                         onClick={() => setSortMenuOpen((v) => !v)}
@@ -3381,7 +3405,7 @@ export default function ProjectSidebar({
                       {sortMenuOpen && (
                         <div
                           role="menu"
-                          aria-label="Project sort order"
+                          aria-label={t("sidebar.sort.menuAria")}
                           className="absolute right-0 top-full mt-1 z-50 w-40 rounded-lg border border-border bg-popover p-1 shadow-lg text-popover-foreground text-xs"
                         >
                           {PROJECT_SORT_OPTIONS.map((opt) => (
@@ -3409,7 +3433,9 @@ export default function ProjectSidebar({
                                     : "opacity-0",
                                 )}
                               />
-                              <span className="truncate">{opt.label}</span>
+                              <span className="truncate">
+                                {t(`sidebar.sort.${opt.id}`)}
+                              </span>
                             </button>
                           ))}
                         </div>
@@ -3418,8 +3444,8 @@ export default function ProjectSidebar({
                     {onOpenPullRemoteProject && (
                       <button
                         type="button"
-                        aria-label="Pull project from worker"
-                        title="Pull project from remote worker"
+                        aria-label={t("sidebar.projectActions.pullFromWorker")}
+                        title={t("sidebar.projectActions.pullFromRemoteWorker")}
                         onClick={onOpenPullRemoteProject}
                         className="p-0.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                       >
@@ -3428,8 +3454,8 @@ export default function ProjectSidebar({
                     )}
                     <button
                       type="button"
-                      aria-label="Add project"
-                      title="New project"
+                      aria-label={t("sidebar.addProject")}
+                      title={t("sidebar.newProject")}
                       onClick={handleOpenCreateProject}
                       className="p-0.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                     >
@@ -3445,11 +3471,10 @@ export default function ProjectSidebar({
                   >
                     <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                       <FolderPlus className="h-3.5 w-3.5 text-primary shrink-0" />
-                      <span>Create a Project</span>
+                      <span>{t("sidebar.createProjectTitle")}</span>
                     </div>
                     <p className="text-[11px] text-muted-foreground leading-relaxed">
-                      Bind a local folder, shared instructions, MCP servers, and
-                      reusable skills across multiple chats.
+                      {t("sidebar.createProjectDescription")}
                     </p>
                   </button>
                 )}
@@ -3522,7 +3547,7 @@ export default function ProjectSidebar({
                         <ChevronRight className="h-3 w-3 shrink-0" />
                       )}
                       <Archive className="h-3 w-3 shrink-0 opacity-75" />
-                      <span>Archived</span>
+                      <span>{t("sidebar.archived")}</span>
                       <span className="ml-auto text-[10px] opacity-75 tabular-nums">
                         {archivedProjectEntries.length}
                       </span>
@@ -3557,7 +3582,7 @@ export default function ProjectSidebar({
                 <ChevronRight className="h-3.5 w-3.5 shrink-0" />
               )}
               <BellOff className="h-3 w-3 shrink-0 opacity-75" />
-              <span>Snoozed</span>
+              <span>{t("sidebar.snoozed")}</span>
               <span className="ml-auto text-[10px] opacity-75 tabular-nums">
                 {snoozedEntries.length}
               </span>
@@ -3589,14 +3614,14 @@ export default function ProjectSidebar({
                       <button
                         type="button"
                         aria-label={`Unsnooze ${session.title}`}
-                        title="Wake now"
+                        title={t("sidebar.wakeNow")}
                         onClick={(e) => {
                           e.stopPropagation();
                           void onUnsnoozeSession(session);
                         }}
                         className="px-1.5 py-0.5 rounded border border-border/70 bg-background/70 hover:bg-accent text-[10px] font-medium text-foreground shrink-0 cursor-pointer"
                       >
-                        Wake
+                        {t("sidebar.wake")}
                       </button>
                     )}
                   </div>
@@ -3621,7 +3646,7 @@ export default function ProjectSidebar({
         >
           <span className="flex items-center gap-2 font-medium text-foreground">
             <span className="h-2 w-2 rounded-full bg-primary animate-pulse" />
-            Working
+            {t("sidebar.working")}
           </span>
           <span className="text-[11px] text-muted-foreground tabular-nums">
             {activeSessions.length} ›
@@ -3634,8 +3659,8 @@ export default function ProjectSidebar({
           <Button
             variant="ghost"
             size="sm"
-            aria-label={`Server: ${activeBackendLabel}`}
-            title={`Server: ${activeBackendLabel}`}
+            aria-label={t("sidebar.serverTooltip", { label: activeBackendLabel })}
+            title={t("sidebar.serverTooltip", { label: activeBackendLabel })}
             className="h-9 md:h-7 flex-1 min-w-0 justify-start gap-1.5 px-2 text-xs hover:bg-accent/60"
             onClick={onOpenBackends}
           >
@@ -3649,8 +3674,8 @@ export default function ProjectSidebar({
               variant="ghost"
               size="icon"
               className="h-9 w-9 md:h-7 md:w-7 shrink-0 text-muted-foreground hover:text-foreground"
-              aria-label="Usage Report"
-              title="Usage & Statistics"
+              aria-label={t("sidebar.usageReport")}
+              title={t("sidebar.usageAndStatistics")}
               onClick={onOpenUsageReport}
             >
               <BarChart3 className="h-4 w-4" />
@@ -3667,8 +3692,8 @@ export default function ProjectSidebar({
                   ? "bg-accent text-foreground"
                   : "text-muted-foreground hover:text-foreground",
               )}
-              aria-label="More"
-              title="More"
+              aria-label={t("common:actions.more")}
+              title={t("common:actions.more")}
               aria-haspopup="menu"
               aria-expanded={moreMenuOpen}
               onClick={() => setMoreMenuOpen((open) => !open)}
@@ -3678,7 +3703,7 @@ export default function ProjectSidebar({
             {moreMenuOpen && (
               <div
                 role="menu"
-                aria-label="More actions"
+                aria-label={t("sidebar.moreActions")}
                 className="absolute bottom-full right-0 mb-1.5 z-50 w-48 rounded-lg border border-border bg-popover p-1 shadow-xl text-popover-foreground text-xs"
               >
                 {onOpenMemory && (
@@ -3692,7 +3717,7 @@ export default function ProjectSidebar({
                     className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
                   >
                     <Brain className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    <span>Memory Explorer</span>
+                    <span>{t("sidebar.memoryExplorer")}</span>
                   </button>
                 )}
                 {onOpenMcpServers && (
@@ -3706,14 +3731,14 @@ export default function ProjectSidebar({
                     className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
                   >
                     <Plug className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    <span>MCP Servers</span>
+                    <span>{t("sidebar.mcpServers")}</span>
                   </button>
                 )}
                 {onOpenImportSessions && (
                   <button
                     type="button"
                     role="menuitem"
-                    title="Import Sessions (Claude Code / Codex / Gemini CLI)"
+                    title={t("sidebar.importSessionsTitle")}
                     onClick={() => {
                       setMoreMenuOpen(false);
                       onOpenImportSessions();
@@ -3721,7 +3746,7 @@ export default function ProjectSidebar({
                     className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
                   >
                     <Download className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    <span>Import Sessions</span>
+                    <span>{t("sidebar.importSessions")}</span>
                   </button>
                 )}
                 {(onOpenMemory || onOpenMcpServers || onOpenImportSessions) && (
@@ -3741,7 +3766,9 @@ export default function ProjectSidebar({
                   ) : (
                     <Moon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                   )}
-                  <span>{darkMode ? "Light mode" : "Dark mode"}</span>
+                  <span>
+                    {darkMode ? t("sidebar.lightMode") : t("sidebar.darkMode")}
+                  </span>
                 </button>
               </div>
             )}
@@ -3751,8 +3778,8 @@ export default function ProjectSidebar({
               variant="ghost"
               size="icon"
               className="h-9 w-9 md:h-7 md:w-7 shrink-0 text-muted-foreground hover:text-foreground"
-              aria-label="Settings"
-              title="Settings (Ctrl+,)"
+              aria-label={t("sidebar.settings")}
+              title={t("sidebar.settingsShortcut")}
               onClick={onOpenSettings}
             >
               <Settings className="h-4 w-4" />
@@ -3787,7 +3814,7 @@ export default function ProjectSidebar({
               <>
                 <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
                   <FolderInput className="h-3 w-3 shrink-0" />
-                  <span>Move to project</span>
+                  <span>{t("sidebar.contextMenu.moveToProject")}</span>
                 </div>
                 <div className="max-h-48 overflow-y-auto space-y-0.5">
                   <button
@@ -3809,7 +3836,7 @@ export default function ProjectSidebar({
                   >
                     <span className="inline-flex items-center gap-2 min-w-0">
                       <MessageSquare className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                      <span className="truncate">Quick Chats</span>
+                      <span className="truncate">{t("views.quickChats")}</span>
                     </span>
                     {contextMenu.session.project_id === null && (
                       <Check className="h-3 w-3 text-primary shrink-0" />
@@ -3874,8 +3901,8 @@ export default function ProjectSidebar({
               <Pin className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
               <span>
                 {pinnedSet.has(contextMenu.session.id)
-                  ? "Unpin chat"
-                  : "Pin chat"}
+                  ? t("sidebar.contextMenu.unpinChat")
+                  : t("sidebar.contextMenu.pinChat")}
               </span>
             </button>
             <button
@@ -3890,7 +3917,7 @@ export default function ProjectSidebar({
               className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
             >
               <Pencil className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-              <span>Rename chat</span>
+              <span>{t("sidebar.contextMenu.renameChat")}</span>
             </button>
             {onToggleSessionTag && (
               <button
@@ -3905,7 +3932,7 @@ export default function ProjectSidebar({
                 className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
               >
                 <TagIcon className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                <span>Manage tags…</span>
+                <span>{t("sidebar.contextMenu.manageTags")}</span>
               </button>
             )}
             <button
@@ -3919,7 +3946,7 @@ export default function ProjectSidebar({
               className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
             >
               <Columns2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-              <span>Open in side-by-side tile</span>
+              <span>{t("sidebar.contextMenu.openInTile")}</span>
             </button>
             {(onSnoozeSession || onUnsnoozeSession) && (
               <>
@@ -3937,7 +3964,7 @@ export default function ProjectSidebar({
                       className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
                     >
                       <Clock className="h-3.5 w-3.5 text-primary shrink-0" />
-                      <span>Unsnooze now</span>
+                      <span>{t("sidebar.contextMenu.unsnoozeNow")}</span>
                     </button>
                   )
                 ) : (
@@ -3945,7 +3972,7 @@ export default function ProjectSidebar({
                     <div className="px-2 py-1 space-y-1">
                       <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
                         <Clock className="h-3 w-3" />
-                        <span>Snooze</span>
+                        <span>{t("sidebar.contextMenu.snooze")}</span>
                       </div>
                       <div className="grid grid-cols-2 gap-1">
                         <button
@@ -3991,7 +4018,7 @@ export default function ProjectSidebar({
                           }}
                           className="rounded px-2 py-1 text-left bg-muted/50 hover:bg-accent text-[11px] cursor-pointer"
                         >
-                          Tomorrow
+                          {t("sidebar.contextMenu.snoozeTomorrow")}
                         </button>
                         <button
                           type="button"
@@ -4003,7 +4030,7 @@ export default function ProjectSidebar({
                           }}
                           className="rounded px-2 py-1 text-left bg-muted/50 hover:bg-accent text-[11px] cursor-pointer"
                         >
-                          Custom…
+                          {t("sidebar.contextMenu.snoozeCustom")}
                         </button>
                       </div>
                     </div>
@@ -4023,7 +4050,7 @@ export default function ProjectSidebar({
               className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-destructive hover:bg-destructive/15 transition-colors cursor-pointer"
             >
               <Trash2 className="h-3.5 w-3.5 shrink-0" />
-              <span>Delete chat</span>
+              <span>{t("sidebar.contextMenu.deleteChat")}</span>
             </button>
           </div>,
           document.body,
@@ -4041,11 +4068,13 @@ export default function ProjectSidebar({
           >
             <div className="flex items-center justify-between gap-2 pb-1 border-b border-border/70">
               <span className="font-semibold text-[11px] truncate">
-                Tags · {tagPopover.session.title}
+                {t("sidebar.tagsPopover.header", {
+                  title: tagPopover.session.title,
+                })}
               </span>
               <button
                 type="button"
-                aria-label="Close tag picker"
+                aria-label={t("sidebar.tagsPopover.closeAria")}
                 onClick={() => setTagPopover(null)}
                 className="p-0.5 rounded text-muted-foreground hover:text-foreground cursor-pointer"
               >
@@ -4055,7 +4084,7 @@ export default function ProjectSidebar({
 
             {tags.length === 0 ? (
               <p className="text-[11px] text-muted-foreground py-1">
-                No tags yet. Create one below.
+                {t("sidebar.tagsPopover.empty")}
               </p>
             ) : (
               <div className="max-h-40 overflow-y-auto space-y-0.5">
@@ -4102,8 +4131,8 @@ export default function ProjectSidebar({
                   <Input
                     value={inlineTagName}
                     onChange={(e) => setInlineTagName(e.target.value)}
-                    placeholder="New tag name..."
-                    aria-label="New tag name"
+                    placeholder={t("sidebar.tagsPopover.newTagPlaceholder")}
+                    aria-label={t("sidebar.tagsPopover.newTagAria")}
                     maxLength={40}
                     className="h-7 text-xs px-2"
                   />
@@ -4150,7 +4179,7 @@ export default function ProjectSidebar({
                 }}
                 className="w-full pt-1.5 border-t border-border/70 text-[11px] text-muted-foreground hover:text-foreground text-left cursor-pointer"
               >
-                Manage all tags…
+                {t("sidebar.tagsPopover.manageAll")}
               </button>
             )}
           </div>,
@@ -4193,7 +4222,7 @@ export default function ProjectSidebar({
               className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
             >
               <EyeOff className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-              <span>Hide from sidebar</span>
+              <span>{t("sidebar.contextMenu.hideFromSidebar")}</span>
             </button>
           </div>,
           document.body,
@@ -4224,12 +4253,12 @@ export default function ProjectSidebar({
                 {projectContextMenu.project.pinned ? (
                   <>
                     <PinOff className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                    <span>Unpin project</span>
+                    <span>{t("sidebar.contextMenu.unpinProject")}</span>
                   </>
                 ) : (
                   <>
                     <Pin className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                    <span>Pin project</span>
+                    <span>{t("sidebar.contextMenu.pinProject")}</span>
                   </>
                 )}
               </button>
@@ -4255,12 +4284,12 @@ export default function ProjectSidebar({
                     {projectContextMenu.project.lifecycle_status === "paused" ? (
                       <>
                         <PlayCircle className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
-                        <span>Resume project</span>
+                        <span>{t("sidebar.contextMenu.resumeProject")}</span>
                       </>
                     ) : (
                       <>
                         <PauseCircle className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-                        <span>Pause project</span>
+                        <span>{t("sidebar.contextMenu.pauseProject")}</span>
                       </>
                     )}
                   </button>
@@ -4282,12 +4311,12 @@ export default function ProjectSidebar({
                   {projectContextMenu.project.lifecycle_status === "archived" ? (
                     <>
                       <ArchiveRestore className="h-3.5 w-3.5 text-primary shrink-0" />
-                      <span>Restore project</span>
+                      <span>{t("sidebar.contextMenu.restoreProject")}</span>
                     </>
                   ) : (
                     <>
                       <Archive className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                      <span>Archive project</span>
+                      <span>{t("sidebar.contextMenu.archiveProject")}</span>
                     </>
                   )}
                 </button>
@@ -4308,7 +4337,7 @@ export default function ProjectSidebar({
                   className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
                 >
                   <FolderInput className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                  <span>Move to Group…</span>
+                  <span>{t("sidebar.contextMenu.moveToGroup")}</span>
                 </button>
               </>
             )}
@@ -4328,13 +4357,13 @@ export default function ProjectSidebar({
             className="fixed z-[65] w-48 rounded-lg border border-border bg-popover p-1.5 shadow-xl text-popover-foreground text-xs space-y-1"
           >
             <div className="px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Snooze chat
+              {t("sidebar.snoozeModal.title")}
             </div>
             {(
               [
-                { id: "15m", label: "15 minutes" },
-                { id: "1h", label: "1 hour" },
-                { id: "tomorrow", label: "Tomorrow (9:00 AM)" },
+                { id: "15m", label: t("sidebar.snoozeModal.minutes15") },
+                { id: "1h", label: t("sidebar.snoozeModal.hour1") },
+                { id: "tomorrow", label: t("sidebar.snoozeModal.tomorrow9am") },
               ] as const
             ).map((preset) => (
               <button
@@ -4362,7 +4391,7 @@ export default function ProjectSidebar({
               className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
             >
               <Clock className="h-3 w-3 text-primary shrink-0" />
-              <span>Custom time…</span>
+              <span>{t("sidebar.snoozeModal.customTime")}</span>
             </button>
           </div>,
           document.body,
@@ -4385,11 +4414,13 @@ export default function ProjectSidebar({
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-foreground">
-                  Snooze &ldquo;{customSnoozeSession.title}&rdquo;
+                  {t("sidebar.snoozeModal.dialogTitle", {
+                    title: customSnoozeSession.title,
+                  })}
                 </h3>
                 <button
                   type="button"
-                  aria-label="Close snooze dialog"
+                  aria-label={t("sidebar.snoozeModal.closeAria")}
                   onClick={() => setCustomSnoozeSession(null)}
                   className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
                 >
@@ -4414,12 +4445,12 @@ export default function ProjectSidebar({
                     htmlFor="custom-snooze-input"
                     className="text-xs font-medium text-muted-foreground"
                   >
-                    Wake up at
+                    {t("sidebar.snoozeModal.wakeUpAt")}
                   </label>
                   <Input
                     id="custom-snooze-input"
                     type="datetime-local"
-                    aria-label="Snooze until"
+                    aria-label={t("sidebar.snoozeModal.snoozeUntil")}
                     value={customSnoozeValue}
                     onChange={(e) => setCustomSnoozeValue(e.target.value)}
                     required
@@ -4432,10 +4463,10 @@ export default function ProjectSidebar({
                     variant="secondary"
                     onClick={() => setCustomSnoozeSession(null)}
                   >
-                    Cancel
+                    {t("common:actions.cancel")}
                   </Button>
                   <Button type="submit" size="sm">
-                    Snooze
+                    {t("sidebar.contextMenu.snooze")}
                   </Button>
                 </div>
               </form>
@@ -4461,11 +4492,11 @@ export default function ProjectSidebar({
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-foreground">
-                  Move &ldquo;{groupModalProject.name}&rdquo; to Group
+                  {t("sidebar.groupModal.title", { name: groupModalProject.name })}
                 </h3>
                 <button
                   type="button"
-                  aria-label="Close group dialog"
+                  aria-label={t("sidebar.groupModal.closeAria")}
                   onClick={() => setGroupModalProject(null)}
                   className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
                 >
@@ -4510,8 +4541,8 @@ export default function ProjectSidebar({
                 <Input
                   value={groupModalInput}
                   onChange={(e) => setGroupModalInput(e.target.value)}
-                  placeholder="Group name (e.g. Work, Side Projects, Infra)"
-                  aria-label="Group name"
+                  placeholder={t("sidebar.groupModal.placeholder")}
+                  aria-label={t("sidebar.groupModal.ariaLabel")}
                   autoFocus
                 />
                 <div className="flex items-center justify-between gap-2">
@@ -4525,7 +4556,7 @@ export default function ProjectSidebar({
                         setGroupModalProject(null);
                       }}
                     >
-                      Remove from group
+                      {t("sidebar.groupModal.removeFromGroup")}
                     </Button>
                   ) : (
                     <span />
@@ -4537,10 +4568,10 @@ export default function ProjectSidebar({
                       variant="secondary"
                       onClick={() => setGroupModalProject(null)}
                     >
-                      Cancel
+                      {t("common:actions.cancel")}
                     </Button>
                     <Button type="submit" size="sm">
-                      Save
+                      {t("common:actions.save")}
                     </Button>
                   </div>
                 </div>

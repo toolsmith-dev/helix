@@ -146,5 +146,58 @@
       "cancel": "Cancelar",
       "saving": "Guardando…"
     }
+  },
+  "missionCard": {
+    "ariaLabel": "Misión de trabajo en equipo de agentes",
+    "title": "Trabajo en equipo de agentes",
+    "status": {
+      "planning": "planificando",
+      "awaiting_approval": "esperando aprobación",
+      "running": "en ejecución",
+      "synthesizing": "sintetizando",
+      "completed": "completado",
+      "paused": "pausado",
+      "failed": "fallido",
+      "cancelled": "cancelado"
+    },
+    "remoteTeamwork": "Equipo remoto",
+    "remoteWorker": "Worker remoto",
+    "tasksProgress": "{{done}}/{{total}} tareas",
+    "reworks_one": "{{count}} retrabajo",
+    "reworks_other": "{{count}} retrabajos",
+    "openDag": "Abrir DAG",
+    "openBoard": "Abrir tablero",
+    "closeBoard": "Cerrar tablero",
+    "pausedMergeConflict": "Conflicto de fusión de worktree",
+    "pausedInterrupted": "Sesión de trabajo en equipo interrumpida",
+    "pausedGeneric": "Ejecución de equipo pausada",
+    "clickResumeHint": "Haz clic en Reanudar para continuar con las tareas restantes.",
+    "resume": "Reanudar",
+    "resuming": "Reanudando…",
+    "resumeFailedHint": "Reanuda para reintentar las tareas fallidas o bloqueadas y continuar esta ejecución.",
+    "analyzingGoal": "Analizando objetivo y diseñando plan de tareas…",
+    "planReadyForReview": "Plan listo para revisión ({{count}} tareas)",
+    "refinePlan": "Refinar plan",
+    "approveAndRun": "Aprobar y ejecutar",
+    "deliverables": "Entregables",
+    "merged": "Fusionado",
+    "branchesMerged": "{{count}} ramas fusionadas",
+    "resolving": "Resolviendo...",
+    "resolveMerge": "Resolver / Fusionar",
+    "merging": "Fusionando...",
+    "mergeBranch": "Fusionar rama"
+  },
+  "drawer": {
+    "ariaLabel": "Panel de trabajo en equipo",
+    "title": "Tablero de equipo",
+    "closeAria": "Cerrar panel de trabajo en equipo",
+    "tabsAria": "Pestañas del tablero de equipo",
+    "tabs": {
+      "tasks": "Tareas ({{count}})",
+      "workers": "Workers ({{count}})",
+      "feed": "Actividad ({{count}})"
+    },
+    "noWorkersTitle": "Aún no hay sesiones de workers",
+    "noWorkersDescription": "Los workers aparecerán aquí una vez que el planificador asigne tareas al equipo."
   }
 }
