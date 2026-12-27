@@ -34,5 +34,12 @@
   "emptyState": {
     "startConversation": "开始对话",
     "askAnything": "输入任何问题或描述任务即可开始。"
+  },
+  "sidePanel": {
+    "back": "返回",
+    "backToChat": "返回对话",
+    "backToChatAria": "返回对话",
+    "toggleSidePanel": "切换侧边栏",
+    "collapseSidePanel": "收起侧边栏"
   }
 }
