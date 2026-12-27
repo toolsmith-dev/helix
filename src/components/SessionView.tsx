@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { useAnchoredPopoverPosition } from "../utils/useAnchoredPopoverPosition";
 import { backendListen as listen, isTauriEnv } from "../backend";
@@ -917,6 +918,7 @@ export default function SessionView({
   onDraftActivity,
   onRegisterControlHandle,
 }: SessionViewProps) {
+  const { t } = useTranslation("chat");
   const activeSettings = settings ?? DEFAULT_SETTINGS;
   const autoOpenBrowserRef = useRef(activeSettings.autoOpenBrowserPanel);
   autoOpenBrowserRef.current = activeSettings.autoOpenBrowserPanel;
@@ -12236,32 +12238,32 @@ export default function SessionView({
               placeholder={
                 isInactiveTile
                   ? isLoading
-                    ? "Working…"
-                    : `Reply to ${title}...`
+                    ? t("composer.placeholderWorking")
+                    : t("composer.placeholderReplyTo", { title })
                   : activeTeamworkRun &&
                       (activeTeamworkRun.status === "running" ||
                         activeTeamworkRun.status === "paused" ||
                         activeTeamworkRun.status === "failed")
-                    ? "Message the orchestrator (e.g. restart QA, adjust tasks, check progress)..."
+                    ? t("composer.placeholderTeamworkOrchestrator")
                     : activeTeamworkRun &&
                         (activeTeamworkRun.status === "planning" ||
                           activeTeamworkRun.status === "synthesizing")
-                      ? "Post a note to the active team..."
+                      ? t("composer.placeholderTeamworkNote")
                     : isLoading && onBtwQuestion
                       ? agentHasBtw
-                        ? "Working… type /helix:btw <question> for a side chat"
-                        : "Working… type /btw <question> for a side chat"
+                        ? t("composer.placeholderWorkingHelixBtw")
+                        : t("composer.placeholderWorkingBtw")
                       : isLoading
-                        ? "Working… type a message to queue it"
+                        ? t("composer.placeholderWorkingQueue")
                       : isCaptainSession && teamworkEnabled
-                        ? "Describe a goal for Captain to run with Agent Teamwork..."
+                        ? t("composer.placeholderCaptainTeamwork")
                       : teamworkEnabled
                         ? activeTeamworkRun
-                          ? "Follow up with team (or toggle teamwork off for quick chat)..."
-                          : "Describe a complex task for the team to coordinate on..."
+                          ? t("composer.placeholderTeamworkFollowUp")
+                          : t("composer.placeholderTeamworkTask")
                         : activeTeamworkRun
-                          ? "Ask a follow-up question (or enable Team mode for a new run)..."
-                          : "Type a message..."
+                          ? t("composer.placeholderAfterTeamwork")
+                          : t("composer.placeholder")
               }
               value={input}
               onChange={(e) => {
@@ -12307,8 +12309,8 @@ export default function SessionView({
             {input.length > 0 && !isConnectingAgent && (
               <button
                 type="button"
-                aria-label="Clear message"
-                title="Clear message"
+                aria-label={t("composer.clearMessage")}
+                title={t("composer.clearMessage")}
                 onClick={(e) => {
                   e.stopPropagation();
                   handleClearComposerText();
@@ -12330,8 +12332,16 @@ export default function SessionView({
                   size="icon"
                   variant="destructive"
                   className="h-8 w-8 rounded-full shrink-0"
-                  aria-label={isStopping ? "Stopping generation" : "Stop generation"}
-                  title={isStopping ? "Stopping…" : "Stop generation"}
+                  aria-label={
+                    isStopping
+                      ? t("composer.stoppingGeneration")
+                      : t("composer.stopGeneration")
+                  }
+                  title={
+                    isStopping
+                      ? t("composer.stopping")
+                      : t("composer.stopGeneration")
+                  }
                   disabled={isStopping}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -12350,8 +12360,8 @@ export default function SessionView({
                   size="icon"
                   variant="ghost"
                   className="h-8 w-8 rounded-full shrink-0 text-muted-foreground hover:text-foreground"
-                  aria-label="Expand composer"
-                  title="Expand composer"
+                  aria-label={t("composer.expandComposer")}
+                  title={t("composer.expandComposer")}
                   onClick={(e) => {
                     e.stopPropagation();
                     setIsMobileComposerExpanded(true);
@@ -12376,8 +12386,12 @@ export default function SessionView({
                   type="submit"
                   size="icon"
                   className="h-7 w-7 rounded-full shrink-0"
-                  aria-label="Send"
-                  title={isConnectingAgent ? "Connecting to agent…" : "Send"}
+                  aria-label={t("composer.send")}
+                  title={
+                    isConnectingAgent
+                      ? t("composer.connectingToAgent")
+                      : t("composer.send")
+                  }
                   disabled={isConnectingAgent}
                 >
                   <ArrowUp className="h-3.5 w-3.5" />
@@ -12392,11 +12406,11 @@ export default function SessionView({
             <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
               <button
                 type="button"
-                aria-label="Attach files"
+                aria-label={t("composer.attachFiles")}
                 title={
                   supportsImages
-                    ? "Attach files"
-                    : "Attach files (this agent does not support native image vision)"
+                    ? t("composer.attachFiles")
+                    : t("composer.attachFilesNoVision")
                 }
                 onClick={() => fileInputRef.current?.click()}
                 className="h-9 w-9 sm:h-auto sm:w-auto sm:p-1.5 inline-flex items-center justify-center rounded-md hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
@@ -12580,7 +12594,7 @@ export default function SessionView({
               }}
               tooltipText={
                 isCaptainSession
-                  ? "Ask Captain to orchestrate this message using Agent Teamwork (optional Team Preset)."
+                  ? t("composer.captainTeamworkTooltip")
                   : undefined
               }
             />
@@ -12591,11 +12605,11 @@ export default function SessionView({
             {isMobileViewport && (
               <button
                 type="button"
-                aria-label="Collapse composer"
+                aria-label={t("composer.collapseComposer")}
                 title={
                   hasComposerDraft
-                    ? "Clear draft to collapse composer"
-                    : "Collapse composer"
+                    ? t("composer.clearDraftToCollapse")
+                    : t("composer.collapseComposer")
                 }
                 disabled={hasComposerDraft}
                 onClick={() => {
@@ -12749,10 +12763,10 @@ export default function SessionView({
                   <Button
                     type="submit"
                     size="xs"
-                    aria-label="Ask side question"
+                    aria-label={t("composer.askSideQuestion")}
                   >
                     <Send className="h-3 w-3" />
-                    Ask BTW
+                    {t("composer.askBtw")}
                   </Button>
                 ) : (
                   Boolean(
@@ -12769,11 +12783,11 @@ export default function SessionView({
                       type="submit"
                       size="icon"
                       className="h-8 w-8 rounded-full shrink-0"
-                      aria-label="Queue message"
+                      aria-label={t("composer.queueMessage")}
                       title={
                         isConnectingAgent
-                          ? "Connecting to agent…"
-                          : "Queue message"
+                          ? t("composer.connectingToAgent")
+                          : t("composer.queueMessage")
                       }
                       disabled={isConnectingAgent}
                     >
@@ -12786,8 +12800,16 @@ export default function SessionView({
                   size="icon"
                   variant="destructive"
                   className="h-8 w-8 rounded-full shrink-0"
-                  aria-label={isStopping ? "Stopping generation" : "Stop generation"}
-                  title={isStopping ? "Stopping…" : "Stop generation"}
+                  aria-label={
+                    isStopping
+                      ? t("composer.stoppingGeneration")
+                      : t("composer.stopGeneration")
+                  }
+                  title={
+                    isStopping
+                      ? t("composer.stopping")
+                      : t("composer.stopGeneration")
+                  }
                   disabled={isStopping}
                   onClick={handleStop}
                 >
@@ -12810,17 +12832,21 @@ export default function SessionView({
                   !isCaptainSession && teamworkEnabled && !activeTeamworkRun,
                 );
                 const sendLabel = isSteering
-                  ? "Steer"
+                  ? t("composer.steer")
                   : isLaunchTeam
-                    ? "Launch Team"
-                    : "Send";
+                    ? t("composer.launchTeam")
+                    : t("composer.send");
                 return (
                   <Button
                     type="submit"
                     size="icon"
                     className="h-8 w-8 rounded-full shrink-0"
                     aria-label={sendLabel}
-                    title={isConnectingAgent ? "Connecting to agent…" : sendLabel}
+                    title={
+                      isConnectingAgent
+                        ? t("composer.connectingToAgent")
+                        : sendLabel
+                    }
                     disabled={
                       isConnectingAgent ||
                       (!input.trim() &&

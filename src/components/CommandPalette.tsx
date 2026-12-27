@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   ArrowLeft,
   Bell,
@@ -166,6 +167,7 @@ export default function CommandPalette({
   attentionShortcutLabel,
   onClose,
 }: CommandPaletteProps) {
+  const { t } = useTranslation("navigation");
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [mode, setMode] = useState<"default" | "move-session" | "move-project-group">("default");
@@ -987,13 +989,15 @@ export default function CommandPalette({
             autoFocus
             aria-label={
               mode === "move-session"
-                ? "Search destination project"
-                : "Search commands, projects, and chats"
+                ? t("commandPalette.moveSessionAriaLabel")
+                : t("commandPalette.searchAriaLabel")
             }
             placeholder={
               mode === "move-session" && activeSession
-                ? `Move "${activeSession.title}" to...`
-                : "Search commands, chats, or message contents..."
+                ? t("commandPalette.moveSessionPlaceholder", {
+                    title: activeSession.title,
+                  })
+                : t("commandPalette.searchPlaceholder")
             }
             className="border-0 shadow-none focus-visible:ring-0 h-9 sm:h-8 px-1 text-base sm:text-sm"
             value={query}

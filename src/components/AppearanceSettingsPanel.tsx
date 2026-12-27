@@ -6,6 +6,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   Check,
@@ -379,6 +380,7 @@ export default function AppearanceSettingsPanel({
   onSaveCustomTheme,
   onDeleteCustomTheme,
 }: AppearanceSettingsPanelProps) {
+  const { t } = useTranslation("settings");
   const resolvedPolarity = resolvePolarity(appearance, systemPrefersDark);
   const [polarityChoice, setPolarityChoice] = useState<ThemePolarity | null>(
     null,
@@ -732,10 +734,9 @@ export default function AppearanceSettingsPanel({
       {/* 1. Header + live mini preview (paints live CSS variables) */}
       <div className="space-y-2.5">
         <div>
-          <h3 className="text-sm font-semibold">Appearance</h3>
+          <h3 className="text-sm font-semibold">{t("appearance.title")}</h3>
           <p className="text-xs text-muted-foreground">
-            Customize color mode, theme palette, accent color, and interface
-            scale.
+            {t("appearance.subtitle")}
           </p>
         </div>
         <div

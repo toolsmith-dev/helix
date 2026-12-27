@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   Bell,
   Check,
@@ -84,6 +85,7 @@ export default function SimpleModeBar({
   onNewCaptainSession,
   onToggleInbox,
 }: SimpleModeBarProps) {
+  const { t } = useTranslation(["navigation", "common"]);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [pickerMode, setPickerMode] = useState<"threads" | "new">("threads");
   const switcherRef = useRef<HTMLDivElement | null>(null);
@@ -123,8 +125,8 @@ export default function SimpleModeBar({
   const triggerLabel = activeSession
     ? (disambiguatedTitles.get(activeSession.id) ??
         activeSession.title?.trim()) ||
-      "Workspace Captain"
-    : "Workspace Captain";
+      t("navigation:simpleMode.workspaceCaptain")
+    : t("navigation:simpleMode.workspaceCaptain");
 
   const closeSwitcher = () => {
     setSwitcherOpen(false);
@@ -164,7 +166,7 @@ export default function SimpleModeBar({
     ? [
         {
           id: "chat",
-          label: "Chat",
+          label: t("navigation:views.chat"),
           testId: "simple-view-chat",
           icon: MessageSquare,
         },
@@ -172,7 +174,7 @@ export default function SimpleModeBar({
           ? [
               {
                 id: "mission_control" as const,
-                label: "Mission Control",
+                label: t("navigation:views.missionControl"),
                 testId: "simple-view-mission-control",
                 icon: LayoutGrid,
               },
@@ -182,7 +184,7 @@ export default function SimpleModeBar({
           ? [
               {
                 id: "inbox" as const,
-                label: "Inbox",
+                label: t("navigation:views.inbox"),
                 testId: "simple-view-inbox",
                 icon: Bell,
                 badge: inboxBadgeCount > 0 ? inboxBadgeCount : undefined,
@@ -193,7 +195,7 @@ export default function SimpleModeBar({
           ? [
               {
                 id: "prs" as const,
-                label: "PRs",
+                label: t("navigation:views.prs"),
                 testId: "simple-view-prs",
                 icon: GitPullRequest,
                 badge: prBadgeCount > 0 ? prBadgeCount : undefined,
@@ -204,7 +206,7 @@ export default function SimpleModeBar({
           ? [
               {
                 id: "issues" as const,
-                label: "Issues",
+                label: t("navigation:views.issues"),
                 testId: "simple-view-issues",
                 icon: CircleDot,
               },
@@ -290,7 +292,7 @@ export default function SimpleModeBar({
                 <>
                   <div className="px-3 py-1 flex items-center justify-between border-b border-border/60 mb-1">
                     <span className="text-[11px] font-medium text-muted-foreground">
-                      Captain Threads
+                      {t("navigation:simpleMode.captainThreads")}
                     </span>
                     <button
                       type="button"
@@ -307,12 +309,12 @@ export default function SimpleModeBar({
                       className="inline-flex items-center gap-1 px-2 py-1 lg:px-1.5 lg:py-0.5 rounded text-[11px] font-medium text-primary hover:bg-primary/10 transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <Plus className="h-3 w-3" />
-                      <span>New</span>
+                      <span>{t("common:actions.new")}</span>
                     </button>
                   </div>
                   {captainSessions.length === 0 ? (
                     <div className="px-3 py-2 text-[11px] text-muted-foreground">
-                      No Captain threads yet.
+                      {t("navigation:simpleMode.noCaptainThreads")}
                     </div>
                   ) : (
                     <div className="max-h-[min(16rem,calc(100dvh-10rem))] overflow-y-auto py-0.5">
@@ -410,7 +412,7 @@ export default function SimpleModeBar({
           className="hidden lg:flex lg:col-span-1 lg:col-start-2 lg:row-start-1 lg:w-auto lg:overflow-visible lg:justify-self-center"
         >
           <nav
-            aria-label="Workspace views"
+            aria-label={t("navigation:simpleMode.workspaceViews")}
             data-testid="simple-view-switcher"
             className="inline-flex items-center mx-auto lg:mx-0 rounded-lg border border-border/60 bg-muted/35 p-0.5 text-xs"
           >
@@ -489,8 +491,10 @@ export default function SimpleModeBar({
             onClick={onToggleInbox}
             title={
               inboxBadgeCount > 0
-                ? `${inboxBadgeCount} item${inboxBadgeCount === 1 ? "" : "s"} needing attention`
-                : "Open Inbox"
+                ? t("navigation:simpleMode.itemsNeedingAttention", {
+                    count: inboxBadgeCount,
+                  })
+                : t("navigation:simpleMode.openInbox")
             }
             className={cn(
               hasNav ? "hidden lg:inline-flex" : "inline-flex",
@@ -503,7 +507,11 @@ export default function SimpleModeBar({
             )}
           >
             <Bell className="h-3.5 w-3.5 shrink-0" />
-            <span>{inboxBadgeCount > 0 ? "Needs Attention" : "Inbox"}</span>
+            <span>
+              {inboxBadgeCount > 0
+                ? t("navigation:simpleMode.needsAttention")
+                : t("navigation:views.inbox")}
+            </span>
             {inboxBadgeCount > 0 && (
               <span
                 data-testid="simple-needs-attention-count"
@@ -544,6 +552,7 @@ export function SimpleModeBottomNav({
   showIssues = true,
   onSelectView,
 }: SimpleModeBottomNavProps) {
+  const { t } = useTranslation("navigation");
   const isOnChatView = !showingInbox && activeView === "chat";
 
   const navItems: Array<{
@@ -555,7 +564,7 @@ export function SimpleModeBottomNav({
   }> = [
     {
       id: "chat",
-      label: "Chat",
+      label: t("views.chat"),
       testId: "simple-bottom-chat",
       icon: MessageSquare,
     },
@@ -563,7 +572,7 @@ export function SimpleModeBottomNav({
       ? [
           {
             id: "mission_control" as const,
-            label: "Board",
+            label: t("views.board"),
             testId: "simple-bottom-mission-control",
             icon: LayoutGrid,
           },
@@ -573,7 +582,7 @@ export function SimpleModeBottomNav({
       ? [
           {
             id: "inbox" as const,
-            label: "Inbox",
+            label: t("views.inbox"),
             testId: "simple-bottom-inbox",
             icon: Bell,
             badge: inboxBadgeCount > 0 ? inboxBadgeCount : undefined,
@@ -584,7 +593,7 @@ export function SimpleModeBottomNav({
       ? [
           {
             id: "prs" as const,
-            label: "PRs",
+            label: t("views.prs"),
             testId: "simple-bottom-prs",
             icon: GitPullRequest,
             badge: prBadgeCount > 0 ? prBadgeCount : undefined,
@@ -595,7 +604,7 @@ export function SimpleModeBottomNav({
       ? [
           {
             id: "issues" as const,
-            label: "Issues",
+            label: t("views.issues"),
             testId: "simple-bottom-issues",
             icon: CircleDot,
           },
@@ -609,7 +618,7 @@ export function SimpleModeBottomNav({
 
   return (
     <nav
-      aria-label="Mobile workspace views"
+      aria-label={t("simpleMode.mobileWorkspaceViews")}
       data-testid="simple-mode-bottom-nav"
       className="lg:hidden shrink-0 border-t border-border/70 bg-card/95 backdrop-blur-sm px-1 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] z-30 select-none"
     >

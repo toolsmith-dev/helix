@@ -7,6 +7,7 @@ import DetachedWorkspaceWindow, {
   parseDetachedWorkspaceParams,
 } from "./components/DetachedWorkspaceWindow";
 import "./index.css";
+import "./i18n";
 import { applyThemeToDocument, loadAppearance, loadCustomThemes } from "./themes";
 import { registerPwaServiceWorker } from "./pwa";
 import { startPerfMonitor } from "./utils/perfMonitor";

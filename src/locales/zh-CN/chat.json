@@ -1,0 +1,38 @@
+{
+  "composer": {
+    "placeholder": "输入消息...",
+    "placeholderWorking": "处理中…",
+    "placeholderWorkingQueue": "处理中… 输入消息以加入队列",
+    "placeholderWorkingBtw": "处理中… 输入 /btw <问题> 开启旁白提问",
+    "placeholderWorkingHelixBtw": "处理中… 输入 /helix:btw <问题> 开启旁白提问",
+    "placeholderReplyTo": "回复 {{title}}...",
+    "placeholderTeamworkOrchestrator": "向编排器发送消息（例如重启 QA、调整任务、查看进度）...",
+    "placeholderTeamworkNote": "向当前团队发送备注...",
+    "placeholderCaptainTeamwork": "描述目标，交由 Captain 通过团队协作执行...",
+    "placeholderTeamworkFollowUp": "继续与团队沟通（或关闭团队协作以进行快速对话）...",
+    "placeholderTeamworkTask": "描述一个需要团队协作完成的复杂任务...",
+    "placeholderAfterTeamwork": "继续提问（或开启团队模式发起新任务）...",
+    "clearMessage": "清空消息",
+    "send": "发送",
+    "steer": "引导",
+    "launchTeam": "启动团队",
+    "queueMessage": "加入发送队列",
+    "connectingToAgent": "正在连接智能体…",
+    "stopGeneration": "停止生成",
+    "stoppingGeneration": "正在停止生成",
+    "stopping": "正在停止…",
+    "attachFiles": "添加附件",
+    "attachFilesNoVision": "添加附件（当前智能体不支持原生图像识别）",
+    "expandComposer": "展开输入框",
+    "collapseComposer": "收起输入框",
+    "clearDraftToCollapse": "清空草稿后可收起输入框",
+    "askBtw": "旁白提问",
+    "askSideQuestion": "发起旁白提问",
+    "captainTeamworkTooltip": "让 Captain 使用智能体团队协作来编排此消息（可选团队预设）。",
+    "voiceDictation": "语音输入"
+  },
+  "emptyState": {
+    "startConversation": "开始对话",
+    "askAnything": "输入任何问题或描述任务即可开始。"
+  }
+}

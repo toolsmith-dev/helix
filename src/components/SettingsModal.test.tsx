@@ -13,6 +13,7 @@ import * as soundAlerts from "../utils/soundAlerts";
 import * as desktopNotifications from "../utils/desktopNotifications";
 
 import * as backend from "../backend";
+import { LANGUAGE_STORAGE_KEY, setLanguagePreference } from "../i18n";
 
 const TEST_APPEARANCE: AppearanceSettings = { ...DEFAULT_APPEARANCE };
 const CUSTOMIZED_APPEARANCE: AppearanceSettings = {
@@ -2227,6 +2228,60 @@ describe("SettingsModal", () => {
       ).toHaveAttribute("data-setting-highlighted", "true");
     } finally {
       HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it("switches interface language live from Settings -> Appearance and updates document lang", async () => {
+    const user = userEvent.setup();
+    window.localStorage.removeItem(LANGUAGE_STORAGE_KEY);
+    await setLanguagePreference("en");
+
+    try {
+      render(
+        <SettingsModal
+          settings={DEFAULT_SETTINGS}
+          appearance={TEST_APPEARANCE}
+          systemPrefersDark={true}
+          initialTab="appearance"
+          onUpdateSettings={vi.fn()}
+          onResetSettings={vi.fn()}
+          onUpdateAppearance={vi.fn()}
+          onResetAppearance={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
+      const languageTrigger = screen.getByLabelText("Interface language");
+      await user.click(languageTrigger);
+      await user.click(
+        screen.getByRole("option", { name: "简体中文 (Preview)" }),
+      );
+
+      await waitFor(() => {
+        expect(screen.getByRole("heading", { name: "设置" })).toBeInTheDocument();
+      });
+      expect(screen.getByRole("tab", { name: "外观" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(screen.getByRole("button", { name: "关闭" })).toBeInTheDocument();
+      expect(screen.getByText("所有更改已保存")).toBeInTheDocument();
+      expect(document.documentElement.lang).toBe("zh-CN");
+      expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe("zh-CN");
+
+      // Switch back to English
+      await user.click(screen.getByLabelText("界面语言"));
+      await user.click(screen.getByRole("option", { name: "English" }));
+
+      await waitFor(() => {
+        expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
+      });
+      expect(document.documentElement.lang).toBe("en");
+      expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe("en");
+    } finally {
+      window.localStorage.removeItem(LANGUAGE_STORAGE_KEY);
+      await setLanguagePreference("en");
     }
   });
 });

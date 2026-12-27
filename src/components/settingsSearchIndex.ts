@@ -115,8 +115,8 @@ const RAW_SETTINGS_CATEGORIES: readonly SettingsTabMeta[] = [
     id: "appearance",
     group: "workspace_ui",
     label: "Appearance",
-    description: "Customize color mode, theme presets, custom themes, accent color, font size, corner radius, and sidebar navigation.",
-    keywords: ["theme", "themes", "dark", "light", "system", "color", "accent", "font", "size", "radius", "ui", "style", "palette", "sidebar", "navigation"],
+    description: "Customize color mode, theme presets, custom themes, accent color, font size, corner radius, language, and sidebar navigation.",
+    keywords: ["theme", "themes", "dark", "light", "system", "color", "accent", "font", "size", "radius", "ui", "style", "palette", "sidebar", "navigation", "language", "locale", "i18n", "chinese", "中文"],
   },
   {
     id: "chat",
@@ -406,6 +406,15 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     description: "Choose Sharp, Default, or Rounded interface corner styling.",
     keywords: ["corner", "radius", "rounded", "sharp", "border", "shape"],
     anchorId: "setting-appearance-corner-radius",
+  }),
+  makeSetting({
+    id: "appearance:language",
+    tab: "appearance",
+    section: "Language",
+    label: "Language",
+    description: "Choose the display language for the Helix interface (Auto, English, or Simplified Chinese preview).",
+    keywords: ["language", "locale", "i18n", "translation", "english", "chinese", "zh-cn", "中文", "简体中文", "语言"],
+    anchorId: "setting-appearance-language",
   }),
   makeSetting({
     id: "appearance:sidebar-mission-control",

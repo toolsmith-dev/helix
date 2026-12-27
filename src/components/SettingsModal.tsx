@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
+import {
+  getLocaleNativeName,
+  resolveSystemLocale,
+  setLanguagePreference,
+  useLanguagePreference,
+  type LanguagePreference,
+} from "../i18n";
 import {
   Bot,
   Brain,
@@ -329,6 +337,9 @@ export default function SettingsModal({
   onUpdateFound,
   onClose,
 }: SettingsModalProps) {
+  const { t } = useTranslation(["settings", "common"]);
+  const languagePreference = useLanguagePreference();
+  const detectedSystemLocale = resolveSystemLocale();
   const isDesktopApp = isTauriEnv();
   const resolveTab = (tab: SettingsTab): SettingsTab =>
     !isDesktopApp && tab === "voice" ? "chat" : tab;
@@ -763,53 +774,53 @@ export default function SettingsModal({
   const tabMetaById = useMemo(
     () =>
       ({
-        appearance: { id: "appearance", label: "Appearance", icon: Palette },
-        chat: { id: "chat", label: "Chat", icon: MessageSquare },
-        voice: { id: "voice", label: "Voice", icon: Mic },
-        shortcuts: { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
-        agents: { id: "agents", label: "ACP Agents", icon: Bot },
-        captain: { id: "captain", label: "Captain", icon: Compass },
+        appearance: { id: "appearance", label: t("settings:tabs.appearance"), icon: Palette },
+        chat: { id: "chat", label: t("settings:tabs.chat"), icon: MessageSquare },
+        voice: { id: "voice", label: t("settings:tabs.voice"), icon: Mic },
+        shortcuts: { id: "shortcuts", label: t("settings:tabs.shortcuts"), icon: Keyboard },
+        agents: { id: "agents", label: t("settings:tabs.agents"), icon: Bot },
+        captain: { id: "captain", label: t("settings:tabs.captain"), icon: Compass },
         automations: {
           id: "automations",
-          label: "Automations",
+          label: t("settings:tabs.automations"),
           icon: CalendarClock,
         },
-        skills: { id: "skills", label: "Skills", icon: Sparkles },
-        macros: { id: "macros", label: "Macros", icon: Zap },
+        skills: { id: "skills", label: t("settings:tabs.skills"), icon: Sparkles },
+        macros: { id: "macros", label: t("settings:tabs.macros"), icon: Zap },
         source_control: {
           id: "source_control",
-          label: "Source Control",
+          label: t("settings:tabs.source_control"),
           icon: GitBranch,
         },
-        worktrees: { id: "worktrees", label: "Worktrees", icon: FolderGit2 },
-        memory: { id: "memory", label: "Memory", icon: Brain },
-        browser: { id: "browser", label: "Browser", icon: Globe },
-        connectors: { id: "connectors", label: "Connectors", icon: Send },
+        worktrees: { id: "worktrees", label: t("settings:tabs.worktrees"), icon: FolderGit2 },
+        memory: { id: "memory", label: t("settings:tabs.memory"), icon: Brain },
+        browser: { id: "browser", label: t("settings:tabs.browser"), icon: Globe },
+        connectors: { id: "connectors", label: t("settings:tabs.connectors"), icon: Send },
         worker_nodes: {
           id: "worker_nodes",
-          label: "Worker Nodes",
+          label: t("settings:tabs.worker_nodes"),
           icon: Server,
         },
-        secrets: { id: "secrets", label: "Secrets", icon: KeyRound },
-        storage: { id: "storage", label: "Storage", icon: HardDrive },
-        about: { id: "about", label: "About", icon: Info },
+        secrets: { id: "secrets", label: t("settings:tabs.secrets"), icon: KeyRound },
+        storage: { id: "storage", label: t("settings:tabs.storage"), icon: HardDrive },
+        about: { id: "about", label: t("settings:tabs.about"), icon: Info },
       }) satisfies Record<
         SettingsTab,
         { id: SettingsTab; label: string; icon: typeof MessageSquare }
       >,
-    [],
+    [t],
   );
 
   const groupedTabs = useMemo(
     () =>
       SETTINGS_GROUPS.map((group) => ({
         id: group.id,
-        label: group.label,
+        label: t(`settings:groups.${group.id}`),
         tabs: group.tabs
           .filter((tabId) => isDesktopApp || tabId !== "voice")
           .map((tabId) => tabMetaById[tabId]),
       })).filter((group) => group.tabs.length > 0),
-    [isDesktopApp, tabMetaById],
+    [isDesktopApp, tabMetaById, t],
   );
 
   const tabIconById = useMemo(
@@ -1006,13 +1017,13 @@ export default function SettingsModal({
       className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-1.5 pt-[max(0.375rem,env(safe-area-inset-top))] pb-[max(0.375rem,env(safe-area-inset-bottom))] sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Settings"
+      aria-label={t("settings:title")}
     >
       <div className="w-full max-w-4xl h-[92dvh] sm:h-[640px] max-h-[92dvh] sm:max-h-[88dvh] rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col">
         <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-2.5 px-3 py-2 sm:px-4 sm:py-3 border-b border-border bg-card/60">
           <div className="flex items-center gap-2 shrink-0">
             <Settings className="h-4 w-4 text-primary" />
-            <h2 className="text-sm font-semibold">Settings</h2>
+            <h2 className="text-sm font-semibold">{t("settings:title")}</h2>
           </div>
           <div className="order-3 sm:order-2 w-full sm:flex-1 sm:max-w-sm relative">
             <Search
@@ -1023,8 +1034,8 @@ export default function SettingsModal({
               ref={searchInputRef}
               type="text"
               role="searchbox"
-              aria-label="Search settings"
-              placeholder="Search settings…"
+              aria-label={t("settings:search.ariaLabel")}
+              placeholder={t("settings:search.placeholder")}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="h-7 sm:h-8 pl-8 pr-8 text-xs bg-background/80"
@@ -1032,7 +1043,7 @@ export default function SettingsModal({
             {searchQuery.length > 0 && (
               <button
                 type="button"
-                aria-label="Clear search"
+                aria-label={t("settings:search.clearAria")}
                 onClick={handleClearSearch}
                 className="absolute right-1.5 top-1/2 -translate-y-1/2 h-6 w-6 rounded inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent cursor-pointer"
               >
@@ -1044,7 +1055,7 @@ export default function SettingsModal({
             type="button"
             variant="ghost"
             size="icon"
-            aria-label="Close settings"
+            aria-label={t("settings:closeAria")}
             onClick={onClose}
             className="order-2 sm:order-3 h-9 w-9 sm:h-7 sm:w-7 shrink-0"
           >
@@ -1056,12 +1067,12 @@ export default function SettingsModal({
           <nav
             ref={navRef}
             role="tablist"
-            aria-label="Settings sections"
+            aria-label={t("settings:sectionsAria")}
             className="w-full sm:w-52 shrink-0 border-b sm:border-b-0 sm:border-r border-border bg-muted/20 p-1.5 sm:p-2 flex sm:flex-col gap-2 sm:gap-3 overflow-x-auto max-sm:no-scrollbar sm:overflow-y-auto sm:overflow-x-hidden sm:min-h-0 whitespace-nowrap"
           >
             {visibleGroups.length === 0 ? (
               <div className="px-2.5 py-2 text-[11px] text-muted-foreground whitespace-normal">
-                No matching categories
+                {t("settings:search.noMatchingCategories")}
               </div>
             ) : (
               visibleGroups.map((group, groupIndex) => (
@@ -1133,10 +1144,10 @@ export default function SettingsModal({
                   </div>
                   <div className="space-y-1 max-w-sm">
                     <p className="text-sm font-medium text-foreground">
-                      No settings found
+                      {t("settings:search.noSettingsFound")}
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      No categories or settings match &ldquo;{trimmedSearchQuery}&rdquo;. Try searching for &ldquo;thinking&rdquo;, &ldquo;diff&rdquo;, &ldquo;theme&rdquo;, &ldquo;worktree&rdquo;, or &ldquo;shortcut&rdquo;.
+                      {t("settings:search.noSettingsMatch", { query: trimmedSearchQuery })}
                     </p>
                   </div>
                   <Button
@@ -1145,29 +1156,28 @@ export default function SettingsModal({
                     size="sm"
                     onClick={handleClearSearch}
                   >
-                    Clear search
+                    {t("settings:search.clearButton")}
                   </Button>
                 </div>
               ) : (
-                <div className="space-y-4" aria-label="Settings search results">
+                <div className="space-y-4" aria-label={t("settings:search.resultsAria")}>
                   <div className="flex items-center justify-between gap-2 pb-1 border-b border-border/60">
                     <p className="text-xs text-muted-foreground">
                       <span className="font-medium text-foreground">
                         {displayResultCount}{" "}
-                        {displayResultCount === 1 ? "result" : "results"}
+                        {t("settings:search.result", { count: displayResultCount })}
                       </span>{" "}
-                      across {groupedSearchResults.length}{" "}
-                      {groupedSearchResults.length === 1
-                        ? "category"
-                        : "categories"}
+                      {t("settings:search.across")} {groupedSearchResults.length}{" "}
+                      {t("settings:search.category", { count: groupedSearchResults.length })}
                     </p>
                     <span className="text-[11px] text-muted-foreground hidden sm:inline">
-                      Press Esc to clear
+                      {t("settings:search.pressEscToClear")}
                     </span>
                   </div>
 
                   {groupedSearchResults.map((group) => {
                     const GroupIcon = tabIconById[group.tab] ?? Settings;
+                    const localizedCategoryLabel = tabMetaById[group.tab]?.label ?? group.categoryLabel;
                     const settingMatches = group.matches.filter(
                       (m) => m.item.kind === "setting",
                     );
@@ -1184,7 +1194,7 @@ export default function SettingsModal({
                               className="h-3.5 w-3.5 text-primary shrink-0"
                               aria-hidden="true"
                             />
-                            <h3>{group.categoryLabel}</h3>
+                            <h3>{localizedCategoryLabel}</h3>
                           </div>
                           <button
                             type="button"
@@ -1193,7 +1203,7 @@ export default function SettingsModal({
                             }
                             className="text-[11px] text-muted-foreground hover:text-primary transition-colors cursor-pointer"
                           >
-                            Open {group.categoryLabel}
+                            {t("settings:search.openCategory", { category: localizedCategoryLabel })}
                           </button>
                         </div>
 
@@ -2863,6 +2873,62 @@ export default function SettingsModal({
                   onDeleteCustomTheme={onDeleteCustomTheme}
                 />
 
+                <div
+                  id="setting-appearance-language"
+                  data-setting-id="setting-appearance-language"
+                  className="pt-4 space-y-2.5 border-t border-border/60"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="min-w-0 space-y-0.5">
+                      <label
+                        htmlFor="appearance-language-select"
+                        className="flex items-center gap-1.5 text-sm font-semibold text-foreground"
+                      >
+                        <Globe className="h-3.5 w-3.5 text-primary shrink-0" aria-hidden="true" />
+                        <span>{t("settings:appearance.language.title")}</span>
+                      </label>
+                      <p className="text-xs text-muted-foreground">
+                        {t("settings:appearance.language.description")}
+                      </p>
+                    </div>
+                    <div className="w-full sm:w-52 shrink-0">
+                      <SearchableConfigSelect
+                        id="appearance-language-select"
+                        ariaLabel={t("settings:appearance.language.ariaLabel")}
+                        optionName={t("settings:appearance.language.title")}
+                        value={languagePreference}
+                        choices={[
+                          {
+                            value: "auto",
+                            name: t("settings:appearance.language.options.auto"),
+                          },
+                          {
+                            value: "en",
+                            name: t("settings:appearance.language.options.en"),
+                          },
+                          {
+                            value: "zh-CN",
+                            name: t("settings:appearance.language.options.zh-CN"),
+                          },
+                        ]}
+                        onChange={(val) => {
+                          void setLanguagePreference(val as LanguagePreference);
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                    <span>{t("settings:appearance.language.hint")}</span>
+                    {languagePreference === "auto" && (
+                      <span className="shrink-0 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-[10px] font-medium text-foreground/80">
+                        {t("settings:appearance.language.detected", {
+                          language: getLocaleNativeName(detectedSystemLocale),
+                        })}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
                 <div className="pt-4 space-y-2 border-t border-border/60">
                   <div>
                     <h3 className="text-sm font-semibold">
@@ -3374,11 +3440,11 @@ export default function SettingsModal({
           <div className="flex items-center gap-3">
             {activeTab !== "shortcuts" && activeTab !== "about" && (
               <span className="text-[11px] text-muted-foreground">
-                All changes saved
+                {t("settings:footer.allChangesSaved")}
               </span>
             )}
             <Button type="button" variant="secondary" size="sm" onClick={onClose}>
-              Close
+              {t("settings:footer.close")}
             </Button>
           </div>
         </div>
