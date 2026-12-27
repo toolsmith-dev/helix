@@ -8,9 +8,19 @@ afterEach(async () => {
   if (i18n.language !== "en") {
     await i18n.changeLanguage("en");
   }
-  applyDocumentLang("en");
+  if (
+    typeof document !== "undefined" &&
+    document.documentElement &&
+    document.documentElement.lang !== "en"
+  ) {
+    applyDocumentLang("en");
+  }
 });
 
-if (!window.HTMLElement.prototype.scrollIntoView) {
+if (
+  typeof window !== "undefined" &&
+  window.HTMLElement &&
+  !window.HTMLElement.prototype.scrollIntoView
+) {
   window.HTMLElement.prototype.scrollIntoView = () => {};
 }

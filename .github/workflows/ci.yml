@@ -42,6 +42,7 @@ jobs:
               - 'pnpm-lock.yaml'
               - 'tsconfig*.json'
               - 'vite.config.*'
+              - 'vitest.config.*'
               - 'index.html'
               - 'scripts/**'
               - '.github/workflows/ci.yml'
