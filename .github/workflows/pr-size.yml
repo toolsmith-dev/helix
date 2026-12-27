@@ -4,9 +4,6 @@ on:
   pull_request_target:
     types: [opened, reopened, synchronize]
 
-permissions:
-  contents: read
-
 jobs:
   label-size:
     name: Label PR size

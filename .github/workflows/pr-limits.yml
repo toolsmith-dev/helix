@@ -17,9 +17,6 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: read
-
 jobs:
   open-limit:
     name: Open PR limit

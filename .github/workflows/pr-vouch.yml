@@ -6,9 +6,6 @@ on:
   issues:
     types: [opened, reopened]
 
-permissions:
-  contents: read
-
 jobs:
   vouch:
     name: Check VOUCHED.td
