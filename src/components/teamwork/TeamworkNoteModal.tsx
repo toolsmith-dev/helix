@@ -13,7 +13,7 @@ import type { TeamworkNote, TeamworkTask } from "../../types";
 import { cn } from "../../lib/utils";
 import MarkdownMessage from "../MarkdownMessage";
 import { Button } from "../ui/button";
-import { getRoleVisualMeta } from "./TeamworkSetupPanel";
+import { getRoleVisualMeta } from "./roleVisualMeta";
 import { formatTaskSpecificationMarkdown } from "./TeamworkTaskModal";
 
 interface TeamworkNoteModalProps {

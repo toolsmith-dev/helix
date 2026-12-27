@@ -106,6 +106,7 @@ import type {
   SwarmMemberSnapshot,
   TeamPreset,
   TeamPresetInput,
+  TeamRoleConfig,
   TeamworkArtifactFile,
   TeamworkNote,
   TeamworkRun,
@@ -139,9 +140,8 @@ import TeamworkMissionCard, {
   computeTeamworkCardInsertIndex,
 } from "./teamwork/TeamworkMissionCard";
 import TeamworkRunDurationBadge from "./teamwork/TeamworkRunDurationBadge";
-import TeamworkSetupPanel, {
-  getRoleVisualMeta,
-} from "./teamwork/TeamworkSetupPanel";
+import TeamPresetModal from "./teamwork/TeamPresetModal";
+import { getRoleVisualMeta } from "./teamwork/roleVisualMeta";
 import { formatWorktreeMergeError } from "./teamwork/useWorktreeMergeState";
 import AgentConnectionPanel from "./AgentConnectionPanel";
 import UnifiedModelPicker from "./UnifiedModelPicker";
@@ -2467,7 +2467,12 @@ export default function SessionView({
     TeamworkArtifactFile[]
   >([]);
   const [showTeamworkDrawer, setShowTeamworkDrawer] = useState(false);
-  const [showTeamworkSetup, setShowTeamworkSetup] = useState(false);
+  const [teamPresetModalState, setTeamPresetModalState] = useState<{
+    mode: "create" | "edit";
+    preset: TeamPreset | null;
+    seedConfig?: TeamworkDraftConfig | null;
+    initialExpandedRoleIdx?: number | null;
+  } | null>(null);
   const [pendingTeamworkGoal, setPendingTeamworkGoal] = useState<string | null>(
     null,
   );
@@ -2483,9 +2488,77 @@ export default function SessionView({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [pendingTeamworkGoal]);
-  const [focusedTeamworkRoleIdx, setFocusedTeamworkRoleIdx] = useState<
-    number | null
-  >(null);
+
+  const applyTeamPresetToConfig = useCallback(
+    (preset: TeamPreset) => {
+      let parsedRoles: TeamRoleConfig[] = buildDefaultTeamRoles(selectedAgentId);
+      try {
+        const arr = JSON.parse(preset.roles_json);
+        if (Array.isArray(arr) && arr.length > 0) {
+          parsedRoles = arr;
+        }
+      } catch {
+        // keep default roles
+      }
+      setTeamworkEnabled(true);
+      setTeamworkConfig({
+        presetId: preset.id,
+        roles: parsedRoles,
+        maxParallelWorkers: preset.max_parallel_workers,
+        maxRetries: preset.max_retries,
+        autoRunPlan: preset.auto_run_plan,
+        autoApproveWorkers: preset.auto_approve_workers,
+        autoMergeWorktrees: preset.auto_merge_worktrees ?? true,
+        autoRoles: false,
+      });
+    },
+    [selectedAgentId],
+  );
+
+  const openCreateTeamPresetModal = useCallback(
+    (
+      seedConfig?: TeamworkDraftConfig | null,
+      initialExpandedRoleIdx?: number | null,
+    ) => {
+      setTeamPresetModalState({
+        mode: "create",
+        preset: null,
+        seedConfig: seedConfig ?? null,
+        initialExpandedRoleIdx: initialExpandedRoleIdx ?? null,
+      });
+    },
+    [],
+  );
+
+  const openEditTeamPresetModal = useCallback(
+    (preset: TeamPreset, initialExpandedRoleIdx?: number | null) => {
+      setTeamPresetModalState({
+        mode: "edit",
+        preset,
+        seedConfig: null,
+        initialExpandedRoleIdx: initialExpandedRoleIdx ?? null,
+      });
+    },
+    [],
+  );
+
+  const openCurrentTeamModal = useCallback(
+    (initialExpandedRoleIdx?: number | null) => {
+      const activePreset =
+        teamPresets.find((p) => p.id === teamworkConfig.presetId) ?? null;
+      if (activePreset) {
+        openEditTeamPresetModal(activePreset, initialExpandedRoleIdx);
+      } else {
+        openCreateTeamPresetModal(teamworkConfig, initialExpandedRoleIdx);
+      }
+    },
+    [
+      teamPresets,
+      teamworkConfig,
+      openEditTeamPresetModal,
+      openCreateTeamPresetModal,
+    ],
+  );
   const teamworkCanvasTabSessionIdRef = useRef(session.id);
   const [teamworkCanvasTab, setTeamworkCanvasTab] = useState<TeamworkCanvasTab>(
     () => getSessionTeamworkCanvasTab(session.id) ?? "chat",
@@ -2807,10 +2880,6 @@ export default function SessionView({
   );
   const [isResizingSidePanel, setIsResizingSidePanel] = useState(false);
   const sidePanelPresence = useAnimatedPresence(showSidePanel, 400);
-  const teamworkSetupPresence = useAnimatedPresence(
-    teamworkEnabled && showTeamworkSetup,
-    400,
-  );
   const [sidePanelWidth, setSidePanelWidth] = useState<number>(() => {
     if (typeof window === "undefined") return 420;
     const saved = Number(localStorage.getItem("helix_side_panel_width"));
@@ -4106,7 +4175,7 @@ export default function SessionView({
         run.status === "cancelled"
       ) {
         setTeamworkEnabled(false);
-        setShowTeamworkSetup(false);
+        setTeamPresetModalState(null);
         loadMessages();
       }
     }).then((fn) => {
@@ -5541,7 +5610,7 @@ export default function SessionView({
     };
 
     const launchTeamworkRun = async (goalPrompt: string) => {
-      setShowTeamworkSetup(false);
+      setTeamPresetModalState(null);
       setTeamworkCanvasTab("chat");
       isNearBottomRef.current = true;
       pendingScrollRestoreRef.current = null;
@@ -5595,7 +5664,7 @@ export default function SessionView({
       setTeamworkTasks([]);
       setTeamworkNotes([]);
       setTeamworkStats(null);
-      setShowTeamworkSetup(false);
+      setTeamPresetModalState(null);
       setTeamworkDrawerTab("board");
       setShowTeamworkDrawer(true);
       void loadMessages();
@@ -5627,7 +5696,7 @@ export default function SessionView({
       } else {
         setTeamworkEnabled(true);
         if (!goalArg) {
-          setShowTeamworkSetup(true);
+          openCurrentTeamModal();
           return;
         }
         if (activeTeamworkRun) {
@@ -6747,7 +6816,7 @@ export default function SessionView({
   const selectSlashCommand = (cmd: SlashCommandItem) => {
     if (cmd.localAction === "team") {
       setTeamworkEnabled(true);
-      setShowTeamworkSetup(true);
+      openCurrentTeamModal();
       let nextCursor = 0;
       if (activeSlashToken) {
         const stripped = stripActiveSlashToken(input, activeSlashToken);
@@ -7601,7 +7670,6 @@ export default function SessionView({
     }
     if (initialTeamwork) {
       setTeamworkEnabled(true);
-      setShowTeamworkSetup(true);
     }
     onConsumeInitialDraft?.();
   }, [session.id, initialQuote, initialParentContext, initialTeamwork]);
@@ -9006,62 +9074,6 @@ export default function SessionView({
       )}
 
       <div className="relative flex-1 flex min-h-0">
-        {teamworkSetupPresence.shouldRender && (
-          <>
-            <button
-              type="button"
-              aria-label="Close team setup"
-              aria-hidden={!(!isCaptainSession && teamworkEnabled && showTeamworkSetup) || undefined}
-              tabIndex={-1}
-              onClick={() => setShowTeamworkSetup(false)}
-              className={cn(
-                "hidden max-xl:block max-xl:absolute max-xl:inset-0 max-xl:z-10 max-xl:bg-black/50 max-xl:cursor-default transition-opacity duration-[380ms] ease-out motion-reduce:transition-none",
-                teamworkSetupPresence.isVisible
-                  ? "opacity-100"
-                  : "opacity-0 pointer-events-none",
-              )}
-            />
-            <TeamworkSetupPanel
-              isOpen={!isCaptainSession && teamworkEnabled && showTeamworkSetup}
-              isVisible={teamworkSetupPresence.isVisible}
-            config={teamworkConfig}
-            onChangeConfig={(next) =>
-              setTeamworkConfig({ ...next, autoRoles: false })
-            }
-            presets={teamPresets}
-            agents={agentConnections}
-            workerNodes={workerNodes}
-            projectId={session.project_id ?? null}
-            defaultAgentId={selectedAgentId}
-            defaultAgentConfigOptions={configOptions}
-            expandedRoleIdx={focusedTeamworkRoleIdx}
-            onExpandedRoleIdxChange={setFocusedTeamworkRoleIdx}
-            onSavePreset={async (
-              input: TeamPresetInput,
-              existingId?: string | null,
-            ) => {
-              const saved = existingId
-                ? await updateTeamPreset(existingId, input)
-                : await createTeamPreset(input);
-              setTeamPresets((prev) => {
-                const idx = prev.findIndex((p) => p.id === saved.id);
-                if (idx >= 0) {
-                  const next = [...prev];
-                  next[idx] = saved;
-                  return next;
-                }
-                return [saved, ...prev];
-              });
-              return saved;
-            }}
-            onDeletePreset={async (id) => {
-              await deleteTeamPreset(id);
-              setTeamPresets((prev) => prev.filter((p) => p.id !== id));
-            }}
-            onClose={() => setShowTeamworkSetup(false)}
-          />
-          </>
-        )}
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
           {!worktreeSetupDismissed && (
             <WorktreeSetupBanner
@@ -9366,21 +9378,14 @@ export default function SessionView({
                     </>
                   )}
                 </h3>
-                {showTeamworkSetup ? (
-                  <p className="text-xs text-muted-foreground">
-                    Roles &amp; guardrails are set on the left — describe your
-                    task below to launch the run.
-                  </p>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setShowTeamworkSetup(true)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-violet-500/40 text-violet-300 hover:bg-violet-500/10 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
-                  >
-                    <Users className="h-3 w-3" />
-                    Configure Team &amp; Roles
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => openCurrentTeamModal()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-violet-500/40 text-violet-600 dark:text-violet-300 hover:bg-violet-500/10 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
+                >
+                  <Users className="h-3 w-3" />
+                  Configure Team &amp; Roles
+                </button>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-1.5">
                 {(() => {
@@ -9389,8 +9394,6 @@ export default function SessionView({
                     .filter(({ r }) => r.enabled !== false);
                   return activeRoles.map(({ r, idx }, pos) => {
                     const meta = getRoleVisualMeta(r.role);
-                    const isFocused =
-                      showTeamworkSetup && focusedTeamworkRoleIdx === idx;
                     return (
                       <span
                         key={`${r.role}-${idx}`}
@@ -9398,16 +9401,8 @@ export default function SessionView({
                       >
                         <button
                           type="button"
-                          onClick={() => {
-                            setShowTeamworkSetup(true);
-                            setFocusedTeamworkRoleIdx(idx);
-                          }}
-                          className={cn(
-                            "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors",
-                            isFocused
-                              ? meta.activePillClass
-                              : "border-border bg-card/70 text-foreground hover:bg-muted/60",
-                          )}
+                          onClick={() => openCurrentTeamModal(idx)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-border bg-card/70 text-foreground hover:bg-muted/60 text-[11px] font-medium transition-colors"
                         >
                           <span
                             aria-hidden="true"
@@ -9519,7 +9514,7 @@ export default function SessionView({
                   type="button"
                   onClick={() => {
                     setTeamworkEnabled(true);
-                    setShowTeamworkSetup(true);
+                    openCurrentTeamModal();
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-violet-500/30 bg-violet-500/5 hover:bg-violet-500/10 text-xs text-muted-foreground hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
                 >
@@ -12546,7 +12541,7 @@ export default function SessionView({
                   }));
                 }
                 if (!next) {
-                  setShowTeamworkSetup(false);
+                  setTeamPresetModalState(null);
                   if (!isCaptainSession) {
                     setTeamworkCanvasTab("chat");
                   }
@@ -12554,13 +12549,7 @@ export default function SessionView({
               }}
               config={teamworkConfig}
               presets={teamPresets}
-              setupOpen={!isCaptainSession && showTeamworkSetup}
               hasExistingRun={!isCaptainSession && Boolean(activeTeamworkRun)}
-              onToggleSetup={
-                isCaptainSession
-                  ? undefined
-                  : () => setShowTeamworkSetup((v) => !v)
-              }
               menuOpen={openMenu === "teamwork"}
               onMenuOpenChange={(open) =>
                 setOpenMenu(open ? "teamwork" : null)
@@ -12573,46 +12562,22 @@ export default function SessionView({
                 }));
               }}
               onSelectPreset={(preset) => {
-                let parsedRoles = teamworkConfig.roles;
-                try {
-                  const arr = JSON.parse(preset.roles_json);
-                  if (Array.isArray(arr) && arr.length > 0) {
-                    parsedRoles = arr;
-                  }
-                } catch {
-                  // keep existing roles
-                }
-                setTeamworkConfig({
-                  presetId: preset.id,
-                  roles: parsedRoles,
-                  maxParallelWorkers: preset.max_parallel_workers,
-                  maxRetries: preset.max_retries,
-                  autoRunPlan: preset.auto_run_plan,
-                  autoApproveWorkers: preset.auto_approve_workers,
-                  autoMergeWorktrees: preset.auto_merge_worktrees ?? true,
-                  autoRoles: false,
+                applyTeamPresetToConfig(preset);
+              }}
+              onEditPreset={(preset) => {
+                openEditTeamPresetModal(preset);
+              }}
+              onDuplicatePreset={(preset) => {
+                setTeamPresetModalState({
+                  mode: "create",
+                  preset,
+                  seedConfig: null,
+                  initialExpandedRoleIdx: null,
                 });
               }}
-              onEditTeam={
-                isCaptainSession ? undefined : () => setShowTeamworkSetup(true)
-              }
-              onCreateNewTeam={
-                isCaptainSession
-                  ? undefined
-                  : () => {
-                      setTeamworkConfig({
-                        presetId: null,
-                        roles: buildDefaultTeamRoles(selectedAgentId),
-                        maxParallelWorkers: 3,
-                        maxRetries: 10,
-                        autoRunPlan: false,
-                        autoApproveWorkers: true,
-                        autoMergeWorktrees: true,
-                        autoRoles: false,
-                      });
-                      setShowTeamworkSetup(true);
-                    }
-              }
+              onCreateNewTeam={() => {
+                openCreateTeamPresetModal();
+              }}
               tooltipText={
                 isCaptainSession
                   ? "Ask Captain to orchestrate this message using Agent Teamwork (optional Team Preset)."
@@ -14336,7 +14301,7 @@ export default function SessionView({
                         goal,
                       );
                       setActiveTeamworkRun(updated);
-                      setShowTeamworkSetup(false);
+                      setTeamPresetModalState(null);
                       setTeamworkDrawerTab("board");
                       setShowTeamworkDrawer(true);
                     } catch (e) {
@@ -14386,7 +14351,7 @@ export default function SessionView({
                     const goal = pendingTeamworkGoal;
                     setPendingTeamworkGoal(null);
                     setTeamworkEnabled(false);
-                    setShowTeamworkSetup(false);
+                    setTeamPresetModalState(null);
                     try {
                       await createMessage(session.id, "user", goal);
                       await loadMessages();
@@ -14439,7 +14404,7 @@ export default function SessionView({
                       ).catch(() => {});
                     }
                     setPendingTeamworkGoal(null);
-                    setShowTeamworkSetup(false);
+                    setTeamPresetModalState(null);
                     onTeamworkStarted?.();
                     const useAutoRoles =
                       Boolean(teamworkConfig.autoRoles) &&
@@ -14496,7 +14461,7 @@ export default function SessionView({
                     setTeamworkTasks([]);
                     setTeamworkNotes([]);
                     setTeamworkStats(null);
-                    setShowTeamworkSetup(false);
+                    setTeamPresetModalState(null);
                     setTeamworkDrawerTab("board");
                     setShowTeamworkDrawer(true);
                     void loadMessages();
@@ -14512,6 +14477,52 @@ export default function SessionView({
           </div>
         </div>
       )}
+
+      <TeamPresetModal
+        open={Boolean(teamPresetModalState)}
+        mode={teamPresetModalState?.mode ?? "create"}
+        initialPreset={teamPresetModalState?.preset ?? null}
+        initialConfig={teamPresetModalState?.seedConfig ?? null}
+        initialExpandedRoleIdx={
+          teamPresetModalState?.initialExpandedRoleIdx ?? null
+        }
+        createSubmitLabel="Save & Select"
+        agents={agentConnections}
+        workerNodes={workerNodes}
+        projectId={session.project_id ?? null}
+        defaultAgentId={selectedAgentId}
+        defaultAgentConfigOptions={configOptions}
+        onSave={async (input: TeamPresetInput, existingId?: string | null) => {
+          const saved = existingId
+            ? await updateTeamPreset(existingId, input)
+            : await createTeamPreset(input);
+          setTeamPresets((prev) => {
+            const idx = prev.findIndex((p) => p.id === saved.id);
+            if (idx >= 0) {
+              const next = [...prev];
+              next[idx] = saved;
+              return next;
+            }
+            return [saved, ...prev];
+          });
+          if (!existingId || teamworkConfig.presetId === saved.id) {
+            applyTeamPresetToConfig(saved);
+          }
+          return saved;
+        }}
+        onDelete={async (id) => {
+          await deleteTeamPreset(id);
+          setTeamPresets((prev) => prev.filter((p) => p.id !== id));
+          if (teamworkConfig.presetId === id) {
+            setTeamworkConfig((prev) => ({
+              ...prev,
+              presetId: null,
+              autoRoles: true,
+            }));
+          }
+        }}
+        onClose={() => setTeamPresetModalState(null)}
+      />
 
       {contextTransferRequest && (
         <ContextTransferModal

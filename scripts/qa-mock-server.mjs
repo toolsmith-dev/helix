@@ -180,6 +180,89 @@ const projects = [
   },
 ];
 
+let teamPresets = [
+  {
+    id: "preset-fullstack",
+    name: "Full-Stack Squad",
+    description: "End-to-end feature delivery with planning, implementation, tests, and review",
+    project_id: "proj-1",
+    roles_json: JSON.stringify([
+      {
+        role: "planner",
+        label: "Planner",
+        agentConnectionId: "agent-claude",
+        configOptions: {},
+        instructions: "Decompose the goal into a clear DAG of tasks.",
+        enabled: true,
+      },
+      {
+        role: "implementer",
+        label: "Implementer",
+        agentConnectionId: "agent-claude",
+        configOptions: {},
+        instructions: "Implement backend and frontend changes cleanly.",
+        enabled: true,
+      },
+      {
+        role: "tester",
+        label: "Tester",
+        agentConnectionId: "agent-claude",
+        configOptions: {},
+        instructions: "Run Vitest, typecheck, and Rust tests.",
+        enabled: true,
+      },
+      {
+        role: "reviewer",
+        label: "Reviewer",
+        agentConnectionId: "agent-claude",
+        configOptions: {},
+        instructions: "Audit edge cases, accessibility, and regressions.",
+        enabled: true,
+      },
+    ]),
+    max_parallel_workers: 3,
+    max_retries: 10,
+    auto_run_plan: false,
+    auto_approve_workers: true,
+    auto_merge_worktrees: true,
+    is_default: false,
+    created_at: nowIso,
+    updated_at: nowIso,
+  },
+  {
+    id: "preset-security",
+    name: "Security & Audit Team",
+    description: "Focused audit team for auth, permissions, and dependency checks",
+    project_id: "proj-1",
+    roles_json: JSON.stringify([
+      {
+        role: "planner",
+        label: "Threat Modeler",
+        agentConnectionId: "agent-claude",
+        configOptions: {},
+        instructions: "Map trust boundaries and prioritize high-risk areas.",
+        enabled: true,
+      },
+      {
+        role: "reviewer",
+        label: "Security Reviewer",
+        agentConnectionId: "agent-claude",
+        configOptions: {},
+        instructions: "Review code for injection, auth bypass, and data leaks.",
+        enabled: true,
+      },
+    ]),
+    max_parallel_workers: 2,
+    max_retries: 5,
+    auto_run_plan: false,
+    auto_approve_workers: true,
+    auto_merge_worktrees: true,
+    is_default: false,
+    created_at: nowIso,
+    updated_at: nowIso,
+  },
+];
+
 let agents = [
   {
     id: "agent-claude",
@@ -1732,6 +1815,55 @@ function handleRpc(cmd, args) {
       };
     case "screen_get_status":
       return getMockScreenStatus(args.sessionId);
+    case "list_team_presets":
+      return teamPresets;
+    case "create_team_preset": {
+      const inp = args?.input ?? {};
+      const created = {
+        id: `preset-${Date.now()}`,
+        name: inp.name || "New Team",
+        description: inp.description || "",
+        project_id: inp.projectId ?? null,
+        roles_json: JSON.stringify(inp.roles ?? []),
+        max_parallel_workers: inp.maxParallelWorkers ?? 3,
+        max_retries: inp.maxRetries ?? 10,
+        auto_run_plan: Boolean(inp.autoRunPlan),
+        auto_approve_workers: inp.autoApproveWorkers !== false,
+        auto_merge_worktrees: inp.autoMergeWorktrees !== false,
+        is_default: Boolean(inp.isDefault),
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      teamPresets = [created, ...teamPresets];
+      return created;
+    }
+    case "update_team_preset": {
+      const id = args?.id;
+      const inp = args?.input ?? {};
+      let updated = null;
+      teamPresets = teamPresets.map((p) => {
+        if (p.id !== id) return p;
+        updated = {
+          ...p,
+          name: inp.name ?? p.name,
+          description: inp.description ?? p.description,
+          roles_json: inp.roles ? JSON.stringify(inp.roles) : p.roles_json,
+          max_parallel_workers: inp.maxParallelWorkers ?? p.max_parallel_workers,
+          max_retries: inp.maxRetries ?? p.max_retries,
+          auto_run_plan: inp.autoRunPlan ?? p.auto_run_plan,
+          auto_approve_workers: inp.autoApproveWorkers ?? p.auto_approve_workers,
+          auto_merge_worktrees: inp.autoMergeWorktrees ?? p.auto_merge_worktrees,
+          updated_at: new Date().toISOString(),
+        };
+        return updated;
+      });
+      return updated;
+    }
+    case "delete_team_preset": {
+      const id = args?.id;
+      teamPresets = teamPresets.filter((p) => p.id !== id);
+      return null;
+    }
     case "screen_start":
       return setMockScreenActive(args.sessionId, true, args.resolution);
     case "screen_stop":

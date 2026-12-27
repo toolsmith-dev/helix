@@ -3,6 +3,8 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Copy,
+  Pencil,
   Plus,
   Settings2,
   Sparkles,
@@ -72,6 +74,8 @@ interface TeamworkComposerControlProps {
   onMenuOpenChange?: (open: boolean) => void;
   onSelectAuto?: () => void;
   onSelectPreset?: (preset: TeamPreset) => void;
+  onEditPreset?: (preset: TeamPreset) => void;
+  onDuplicatePreset?: (preset: TeamPreset) => void;
   onEditTeam?: () => void;
   onCreateNewTeam?: () => void;
   hasExistingRun?: boolean;
@@ -104,6 +108,8 @@ export default function TeamworkComposerControl({
   onMenuOpenChange,
   onSelectAuto,
   onSelectPreset,
+  onEditPreset,
+  onDuplicatePreset,
   onEditTeam,
   onCreateNewTeam,
   disabled = false,
@@ -231,6 +237,9 @@ export default function TeamworkComposerControl({
         >
           {onSelectAuto && (
             <>
+              <div className="px-2 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Built-in
+              </div>
               <button
                 type="button"
                 role="menuitem"
@@ -246,7 +255,7 @@ export default function TeamworkComposerControl({
                 )}
               >
                 <span className="min-w-0 flex items-center gap-1.5">
-                  <Sparkles className="h-3.5 w-3.5 text-violet-400 shrink-0" />
+                  <Sparkles className="h-3.5 w-3.5 text-violet-500 dark:text-violet-400 shrink-0" />
                   <span className="flex flex-col min-w-0">
                     <span className="truncate">Auto</span>
                     <span className="text-[10px] font-normal text-muted-foreground truncate">
@@ -262,45 +271,92 @@ export default function TeamworkComposerControl({
             </>
           )}
           <div className="px-2 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-            Saved Teams
+            Custom Teams
           </div>
           {presets.length === 0 ? (
             <div className="px-2 py-1.5 text-[11px] text-muted-foreground">
-              No saved teams yet.
+              No custom teams yet.
             </div>
           ) : (
             <div className="max-h-48 overflow-y-auto space-y-0.5">
               {presets.map((preset) => {
                 const isSelected = config.presetId === preset.id;
                 const roleCount = countPresetRoles(preset);
+                const isBuiltIn = Boolean(
+                  preset.is_default ||
+                    preset.id.toLowerCase().startsWith("builtin:"),
+                );
                 return (
-                  <button
+                  <div
                     key={preset.id}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onSelectPreset?.(preset);
-                      setMenuOpen(false);
-                    }}
                     className={cn(
-                      "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-left transition-colors",
+                      "group flex items-center gap-1 rounded-md transition-colors",
                       isSelected
                         ? "bg-accent text-foreground font-medium"
                         : "hover:bg-accent/70 text-foreground",
                     )}
                   >
-                    <span className="truncate">{preset.name}</span>
-                    <span className="inline-flex items-center gap-1.5 shrink-0">
-                      {roleCount > 0 && (
-                        <span className="text-[10px] text-muted-foreground">
-                          {roleCount} roles
-                        </span>
-                      )}
-                      {isSelected && (
-                        <Check className="h-3 w-3 text-primary" />
-                      )}
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onSelectPreset?.(preset);
+                        setMenuOpen(false);
+                      }}
+                      className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/50 rounded-md"
+                    >
+                      <span className="min-w-0 flex items-center gap-1.5">
+                        <span className="truncate">{preset.name}</span>
+                        {isBuiltIn && (
+                          <span className="px-1 py-0.2 rounded bg-sky-500/15 text-sky-600 dark:text-sky-300 text-[9px] font-medium shrink-0">
+                            Built-in
+                          </span>
+                        )}
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 shrink-0">
+                        {roleCount > 0 && (
+                          <span className="text-[10px] text-muted-foreground">
+                            {roleCount} roles
+                          </span>
+                        )}
+                        {isSelected && (
+                          <Check className="h-3 w-3 text-primary" />
+                        )}
+                      </span>
+                    </button>
+                    {isBuiltIn && (onDuplicatePreset || onEditPreset) ? (
+                      <button
+                        type="button"
+                        aria-label={`Duplicate ${preset.name}`}
+                        title={`Duplicate & customize ${preset.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMenuOpen(false);
+                          if (onDuplicatePreset) onDuplicatePreset(preset);
+                          else onEditPreset?.(preset);
+                        }}
+                        className="shrink-0 mr-1 p-1 rounded text-muted-foreground hover:text-foreground hover:bg-background/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
+                      >
+                        <Copy className="h-3 w-3" />
+                      </button>
+                    ) : (
+                      onEditPreset && (
+                        <button
+                          type="button"
+                          aria-label={`Edit ${preset.name}`}
+                          title={`Edit ${preset.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMenuOpen(false);
+                            onEditPreset(preset);
+                          }}
+                          className="shrink-0 mr-1 p-1 rounded text-muted-foreground hover:text-foreground hover:bg-background/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50"
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+                      )
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -344,7 +400,7 @@ export default function TeamworkComposerControl({
                   className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left hover:bg-accent transition-colors text-primary font-medium"
                 >
                   <Plus className="h-3.5 w-3.5 shrink-0" />
-                  <span>Create new team…</span>
+                  <span>Create New Team</span>
                 </button>
               )}
             </>

@@ -36,7 +36,7 @@ import {
 import MarkdownMessage from "../MarkdownMessage";
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
-import { getRoleVisualMeta } from "./TeamworkSetupPanel";
+import { getRoleVisualMeta } from "./roleVisualMeta";
 import { formatRoleLabel } from "../../utils/roleLabels";
 import { useWorktreeMergeState } from "./useWorktreeMergeState";
 
