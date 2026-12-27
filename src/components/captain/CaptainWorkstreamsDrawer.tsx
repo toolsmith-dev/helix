@@ -674,7 +674,7 @@ export default function CaptainWorkstreamsDrawer({
           "fixed inset-y-0 right-0 z-[45] flex flex-col w-[min(92vw,380px)] max-w-full h-dvh",
           "pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pr-[env(safe-area-inset-right)]",
           "bg-card text-foreground border-l border-border shadow-2xl",
-          "md:static md:inset-auto md:z-auto md:h-full md:w-[368px] lg:w-[388px] xl:w-[400px] md:max-w-[42vw] md:shrink-0",
+          "md:relative md:inset-auto md:z-10 md:h-full md:w-[368px] lg:w-[388px] xl:w-[400px] md:max-w-[42vw] md:shrink-0",
           "md:pt-0 md:pb-0 md:pr-0 md:shadow-none md:bg-card/80 md:backdrop-blur-sm",
           "min-w-0 overflow-hidden",
         )}

@@ -995,7 +995,8 @@ describe("CaptainWorkstreamsDrawer", () => {
     const drawer = screen.getByTestId("captain-workstreams-drawer");
     expect(drawer.tagName).toBe("ASIDE");
     // Desktop docked right-panel layout
-    expect(drawer.className).toContain("md:static");
+    expect(drawer.className).toContain("md:relative");
+    expect(drawer.className).toContain("md:z-10");
     expect(drawer.className).toContain("md:shrink-0");
     expect(drawer.className).toContain("border-l");
     // Mobile overlay drawer + bottom safe-area inset

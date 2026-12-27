@@ -11265,4 +11265,78 @@ describe("SessionView", () => {
       }
     });
   });
+
+  describe("Simple Mode drawer side panel regression (Bug 1)", () => {
+    it("renders side panel as a container-scoped overlay with visible Back to Chat and closes cleanly when returning to chat or closing the last tab", async () => {
+      const user = userEvent.setup();
+      localStorage.setItem("helix_side_panel_width", "900");
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "m-file-link",
+          session_id: "s1",
+          role: "assistant",
+          content: "Updated [App.tsx](file:///src/App.tsx) cleanly.",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      ]);
+
+      render(
+        <SessionView
+          session={baseSession}
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "simple" }}
+          inDrawer={true}
+          onBack={vi.fn()}
+        />,
+      );
+
+      // Click a file link in the chat message to open the Files side panel
+      const fileBtn = await screen.findByText("App.tsx");
+      await user.click(fileBtn);
+
+      const sidePanel = await screen.findByRole("complementary", {
+        name: "Side panel",
+      });
+      expect(sidePanel).toHaveAttribute("data-overlay-panel", "true");
+      expect(sidePanel.className).toContain("absolute");
+      expect(sidePanel.className).toContain("inset-0");
+      expect(sidePanel.className).toContain("max-w-full");
+
+      // Visible Back to Chat button (not hidden behind md:hidden)
+      const backBtn = within(sidePanel).getByRole("button", {
+        name: "Back to chat",
+      });
+      expect(backBtn.className).not.toContain("md:hidden");
+      expect(backBtn).toHaveTextContent("Back to Chat");
+
+      // Header toggle button is visible in Simple Mode while side panel is open
+      const headerToggle = screen.getByRole("button", {
+        name: "Toggle side panel",
+      });
+      expect(headerToggle).toBeInTheDocument();
+
+      // Clicking Back to Chat closes the side panel
+      await user.click(backBtn);
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("complementary", { name: "Side panel" }),
+        ).not.toBeInTheDocument();
+      });
+
+      // Re-open Files via file link, then close the Files tab via its X button:
+      // in drawer/Simple Mode, closing the last tab returns to chat instead of stranding on launcher
+      await user.click(fileBtn);
+      const reopenedPanel = await screen.findByRole("complementary", {
+        name: "Side panel",
+      });
+      const closeFilesTabBtn = within(reopenedPanel).getByRole("button", {
+        name: "Close Files tab",
+      });
+      await user.click(closeFilesTabBtn);
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("complementary", { name: "Side panel" }),
+        ).not.toBeInTheDocument();
+      });
+    });
+  });
 });

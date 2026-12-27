@@ -593,6 +593,7 @@ interface SessionViewProps {
   }) => void;
   compact?: boolean;
   isPlanningDrawer?: boolean;
+  inDrawer?: boolean;
   initialAutoSendPrompt?: { token: string; text: string } | null;
   onConsumeInitialAutoSendPrompt?: () => void;
   planPrefill?: CaptainPlanPrefill | null;
@@ -883,6 +884,7 @@ export default function SessionView({
   onActivityChange,
   compact = false,
   isPlanningDrawer = false,
+  inDrawer = false,
   initialAutoSendPrompt = null,
   onConsumeInitialAutoSendPrompt,
   planPrefill = null,
@@ -2962,7 +2964,10 @@ export default function SessionView({
     setOpenSidePanelTabs((prev) => {
       const idx = prev.indexOf(tab);
       const next = prev.filter((t) => t !== tab);
-      if (sidePanelTab === tab) {
+      if (next.length === 0 && (inDrawer || isSimpleMode)) {
+        setSidePanelTab("launcher");
+        setShowSidePanel(false);
+      } else if (sidePanelTab === tab) {
         const fallback = next[Math.max(0, idx - 1)] ?? "launcher";
         setSidePanelTab(fallback);
       }
@@ -8313,7 +8318,12 @@ export default function SessionView({
                 onClick={() => {
                   setShowCaptainWorkstreams((v) => {
                     const next = !v;
-                    if (next) void refreshCaptainWorkstreams();
+                    if (next) {
+                      if (isSimpleMode || isMobileViewport) {
+                        setShowSidePanel(false);
+                      }
+                      void refreshCaptainWorkstreams();
+                    }
                     return next;
                   });
                 }}
@@ -8526,6 +8536,19 @@ export default function SessionView({
                 void loadMessages();
               }}
             />
+          )}
+          {isSimpleMode && !showFullControls && showSidePanel && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="icon"
+              aria-label="Toggle side panel"
+              title="Back to chat"
+              onClick={() => setShowSidePanel(false)}
+              className="h-7 w-7 text-foreground shrink-0"
+            >
+              <PanelRightClose className="h-3.5 w-3.5" />
+            </Button>
           )}
           {isSimpleMode && (
             <Button
@@ -13135,9 +13158,14 @@ export default function SessionView({
       </div>
         </div>
 
-        {sidePanelPresence.shouldRender && (
+        {sidePanelPresence.shouldRender && (() => {
+          const useOverlaySidePanel =
+            isMobileViewport || Boolean(inDrawer) || isNarrowPane;
+          const isSidePanelVisuallyOpen =
+            showSidePanel && sidePanelPresence.isVisible;
+          return (
           <>
-            {showSidePanel && (
+            {showSidePanel && !useOverlaySidePanel && (
             <div
               role="separator"
               aria-orientation="vertical"
@@ -13221,20 +13249,32 @@ export default function SessionView({
             <aside
               aria-label="Side panel"
               aria-hidden={!showSidePanel || undefined}
-              data-state={sidePanelPresence.isVisible ? "open" : "closed"}
+              data-state={isSidePanelVisuallyOpen ? "open" : "closed"}
               data-mobile-fullscreen={isMobileViewport ? "true" : "false"}
+              data-overlay-panel={useOverlaySidePanel ? "true" : "false"}
               style={
-                {
-                  "--side-panel-width": `${sidePanelWidth}px`,
-                } as React.CSSProperties
+                useOverlaySidePanel
+                  ? undefined
+                  : ({
+                      "--side-panel-width": `${sidePanelWidth}px`,
+                    } as React.CSSProperties)
               }
               className={cn(
-                "fixed inset-0 z-[45] h-dvh w-full pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] md:static md:inset-auto md:z-auto md:h-auto md:p-0 md:max-w-[75vw] md:border-l border-border bg-background helix-glass-surface text-foreground flex flex-col shrink-0 min-w-0 motion-reduce:transition-none",
+                isMobileViewport
+                  ? "fixed inset-0 z-[45] h-dvh w-full pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
+                  : useOverlaySidePanel
+                    ? "absolute inset-0 z-20 h-full w-full max-w-full"
+                    : "fixed inset-0 z-[45] h-dvh w-full pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] md:static md:inset-auto md:z-auto md:h-auto md:p-0 md:max-w-[min(75vw,100%)] md:border-l",
+                "border-border bg-background helix-glass-surface text-foreground flex flex-col shrink-0 min-w-0 motion-reduce:transition-none",
                 !isResizingSidePanel &&
                   "transition-[width,transform,opacity] duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
-                sidePanelPresence.isVisible
-                  ? "translate-x-0 opacity-100 md:w-[var(--side-panel-width)]"
-                  : "translate-x-full md:translate-x-3 opacity-0 md:w-0 md:border-l-0 overflow-hidden pointer-events-none",
+                isSidePanelVisuallyOpen
+                  ? useOverlaySidePanel
+                    ? "translate-x-0 opacity-100"
+                    : "translate-x-0 opacity-100 md:w-[var(--side-panel-width)]"
+                  : useOverlaySidePanel
+                    ? "translate-x-full opacity-0 overflow-hidden pointer-events-none"
+                    : "translate-x-full md:translate-x-3 opacity-0 md:w-0 md:border-l-0 overflow-hidden pointer-events-none",
               )}
             >
             <div className="flex items-center justify-between gap-2 px-2.5 md:px-3 py-2 border-b border-border text-xs shrink-0">
@@ -13242,10 +13282,13 @@ export default function SessionView({
                 type="button"
                 aria-label="Back to chat"
                 onClick={() => setShowSidePanel(false)}
-                className="md:hidden inline-flex items-center gap-1 h-9 px-2.5 rounded-md text-foreground/90 hover:text-foreground hover:bg-accent transition-colors shrink-0 font-medium"
+                className={cn(
+                  useOverlaySidePanel ? "inline-flex" : "md:hidden inline-flex",
+                  "items-center gap-1 h-8 md:h-7 px-2.5 rounded-md bg-muted/60 text-foreground hover:bg-accent transition-colors shrink-0 font-medium cursor-pointer",
+                )}
               >
-                <ArrowLeft className="h-4 w-4" />
-                <span>Back</span>
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>{useOverlaySidePanel && !isMobileViewport ? "Back to Chat" : "Back"}</span>
               </button>
               <div className="flex items-center gap-1 overflow-x-auto no-scrollbar whitespace-nowrap min-w-0 flex-1">
                 {openSidePanelTabs.map((tabId) => {
@@ -13889,13 +13932,19 @@ export default function SessionView({
             )}
           </aside>
           </>
-        )}
+          );
+        })()}
 
         {isCaptainSession && !isPlanningDrawer && showCaptainWorkstreams && (
           <CaptainWorkstreamsDrawer
             workstreams={captainWorkstreams}
             loading={captainWorkstreamsLoading}
-            onOpenSession={(wsId) => onOpenSession?.(wsId)}
+            onOpenSession={(wsId) => {
+              if (isMobileViewport) {
+                setShowCaptainWorkstreams(false);
+              }
+              onOpenSession?.(wsId);
+            }}
             onCancelWorkstream={(wsId) => void handleCancelCaptainWorkstream(wsId)}
             onDismissWorkstream={(wsId) =>
               void handleDismissCaptainWorkstream(wsId)
