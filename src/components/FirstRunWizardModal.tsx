@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Check,
@@ -33,6 +34,7 @@ import {
 } from "../api";
 import { isLocalBackend } from "../backend";
 import { cn } from "../lib/utils";
+import { getCaptainAgentCompatibilityWarning } from "../utils/captainAgentCompatibility";
 import AgentAuthModal from "./AgentAuthModal";
 import AgentIcon from "./AgentIcon";
 import RemotePathPickerModal from "./RemotePathPickerModal";
@@ -888,15 +890,28 @@ export default function FirstRunWizardModal({
       (c) => c.connectedAgent !== null || Boolean(selectedKeys[c.key]),
     );
     const pool = enabledCards.length > 0 ? enabledCards : connectorCards;
-    return pool.map((card) => ({
-      value: card.key,
-      name: card.label,
-      description: card.connectedAgent
+    return pool.map((card) => {
+      const warning = getCaptainAgentCompatibilityWarning(
+        card.connectedAgent ?? {
+          presetId: card.presetId,
+          command: card.command,
+          args: card.args,
+          name: card.label,
+        },
+      );
+      const baseDescription = card.connectedAgent
         ? "Connected"
         : card.detected
           ? "Detected locally"
-          : card.authHint ?? "Available via ACP",
-    }));
+          : card.authHint ?? "Available via ACP";
+      return {
+        value: card.key,
+        name: card.label,
+        description: warning
+          ? `${baseDescription} · ${warning.badge}`
+          : baseDescription,
+      };
+    });
   }, [connectorCards, selectedKeys]);
 
   // Ensure defaultCaptainKey stays valid when cards/toggles change
@@ -914,6 +929,21 @@ export default function FirstRunWizardModal({
   const selectedCaptainCard = useMemo(
     () => connectorCards.find((c) => c.key === defaultCaptainKey) ?? null,
     [connectorCards, defaultCaptainKey],
+  );
+
+  const selectedCaptainWarning = useMemo(
+    () =>
+      selectedCaptainCard
+        ? getCaptainAgentCompatibilityWarning(
+            selectedCaptainCard.connectedAgent ?? {
+              presetId: selectedCaptainCard.presetId,
+              command: selectedCaptainCard.command,
+              args: selectedCaptainCard.args,
+              name: selectedCaptainCard.label,
+            },
+          )
+        : null,
+    [selectedCaptainCard],
   );
 
   useEffect(() => {
@@ -1499,6 +1529,28 @@ export default function FirstRunWizardModal({
                     )}
                   </div>
                 </div>
+
+                {selectedCaptainWarning && (
+                  <div
+                    role="status"
+                    data-testid="wizard-captain-agent-warning"
+                    data-warning-code={selectedCaptainWarning.code}
+                    className="rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5 text-amber-500 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="font-semibold text-[11px] flex items-center gap-1.5 flex-wrap">
+                        <span>{selectedCaptainWarning.title}</span>
+                        <span className="inline-flex items-center rounded-full border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium">
+                          {selectedCaptainWarning.badge}
+                        </span>
+                      </div>
+                      <p className="text-[11px] opacity-90 leading-relaxed">
+                        {selectedCaptainWarning.message}
+                      </p>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}

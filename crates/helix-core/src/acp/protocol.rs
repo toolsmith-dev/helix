@@ -429,6 +429,13 @@ pub struct SetConfigOptionResult {
     pub config_options: Vec<SessionConfigOption>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetSessionModeParams {
+    pub session_id: String,
+    pub mode_id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct EmbeddedResourcePayload {

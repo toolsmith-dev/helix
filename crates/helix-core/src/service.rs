@@ -5258,6 +5258,72 @@ async fn ensure_acp_session(
         }
     }
 
+    if is_captain_session {
+        if let Some(step_down) =
+            crate::captain::plan_captain_mode_step_down(&new_res, &config_options)
+        {
+            let mut stepped = false;
+            match client
+                .set_mode(acp_session_id.clone(), step_down.target_mode.clone())
+                .await
+            {
+                Ok(()) => {
+                    stepped = true;
+                }
+                Err(set_mode_err) => {
+                    if let Some(config_id) = step_down.config_option_id.as_ref() {
+                        match client
+                            .set_config_option(
+                                acp_session_id.clone(),
+                                config_id.clone(),
+                                step_down.target_mode.clone(),
+                            )
+                            .await
+                        {
+                            Ok(updated) => {
+                                if !updated.is_empty() {
+                                    config_options = updated;
+                                }
+                                stepped = true;
+                            }
+                            Err(cfg_err) => {
+                                eprintln!(
+                                    "[captain] failed to step down mode from {} to {} (set_mode: {}; set_config_option: {})",
+                                    step_down.from_mode, step_down.target_mode, set_mode_err, cfg_err
+                                );
+                            }
+                        }
+                    } else {
+                        eprintln!(
+                            "[captain] failed to step down mode from {} to {}: {}",
+                            step_down.from_mode, step_down.target_mode, set_mode_err
+                        );
+                    }
+                }
+            }
+            if stepped {
+                if let Some(config_id) = step_down.config_option_id.as_ref() {
+                    for opt in &mut config_options {
+                        if &opt.id == config_id {
+                            opt.current_value = step_down.target_mode.clone();
+                        }
+                    }
+                }
+                emit_console(
+                    sink,
+                    Some(&acp_manager.session_console_logs),
+                    session_id,
+                    "info",
+                    None,
+                    format!(
+                        "Captain guardrail: stepped mode down from '{}' to '{}'",
+                        step_down.from_mode, step_down.target_mode
+                    ),
+                );
+            }
+        }
+    }
+
     client.drain_notifications(500).await;
     let available_cmds = client.available_commands();
     if !available_cmds.is_empty() {
@@ -11585,6 +11651,94 @@ async fn build_acp_client(
 }
 
 pub const OMP_CAPTAIN_READ_ONLY_TOOLS: &str = "read,grep,glob";
+pub const JCODE_CAPTAIN_DISABLED_TOOLS: &str = "bash,write,edit,apply_patch";
+
+fn command_basename_lower(command: &str) -> String {
+    command
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(command)
+        .to_ascii_lowercase()
+}
+
+fn is_package_launcher(file_name: &str) -> bool {
+    matches!(
+        file_name,
+        "npx" | "npx.cmd" | "npx.exe" | "pnpx" | "pnpx.cmd" | "pnpx.exe" | "bunx" | "bunx.exe"
+    )
+}
+
+/// For package-runner commands like `npx -y @google/gemini-cli --acp`, returns
+/// `(agent_args_start_idx, launched_package_lower)`. For direct binaries,
+/// returns `(0, None)`.
+fn split_launcher_prefix(file_name: &str, args: &[String]) -> (usize, Option<String>) {
+    if !is_package_launcher(file_name) {
+        return (0, None);
+    }
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            let next = i + 1;
+            if let Some(pkg) = args.get(next) {
+                return (next + 1, Some(pkg.to_ascii_lowercase()));
+            }
+            return (args.len(), None);
+        }
+        if matches!(arg, "-p" | "--package" | "-c" | "--call") {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        let pkg = arg.to_ascii_lowercase();
+        return (i + 1, Some(pkg));
+    }
+    (args.len(), None)
+}
+
+fn is_captain_bypass_flag(arg: &str) -> bool {
+    matches!(
+        arg,
+        "--yolo"
+            | "-y"
+            | "--dangerously-skip-permissions"
+            | "--skip-permissions-unsafe"
+            | "--trust-all-tools"
+            | "--accept-all"
+            | "--allow-all-tools"
+            | "--allow-all"
+            | "--auto"
+    ) || arg.starts_with("--auto=")
+}
+
+fn is_dangerous_gemini_approval_mode(value: &str) -> bool {
+    let norm = value.trim().to_ascii_lowercase().replace('-', "_");
+    matches!(norm.as_str(), "yolo" | "auto_edit" | "auto")
+}
+
+fn has_flag_with_value(args: &[String], flag: &str, expected_value: &str) -> bool {
+    let eq_prefix = format!("{}=", flag);
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if let Some(val) = a.strip_prefix(&eq_prefix) {
+            if val.eq_ignore_ascii_case(expected_value) {
+                return true;
+            }
+        } else if a == flag {
+            if let Some(next) = args.get(i + 1) {
+                if next.eq_ignore_ascii_case(expected_value) {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
 
 pub fn augment_stdio_args_for_session(
     command: &str,
@@ -11593,21 +11747,135 @@ pub fn augment_stdio_args_for_session(
     is_captain: bool,
 ) -> Vec<String> {
     let mut args = augment_stdio_args(command, args, dsh_desktop_patch);
-    if is_captain {
-        let file_name = command
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(command)
-            .to_ascii_lowercase();
-        let is_omp = matches!(file_name.as_str(), "omp" | "omp.cmd" | "omp.exe");
-        let has_tools_override = args.iter().any(|a| {
+    if !is_captain {
+        return args;
+    }
+
+    let file_name = command_basename_lower(command);
+    let (agent_args_start, launched_pkg) = split_launcher_prefix(&file_name, &args);
+
+    // 1. Global Captain bypass-flag stripper (only on the agent's own args,
+    //    preserving package-launcher flags like `npx -y`).
+    let mut filtered = Vec::with_capacity(args.len());
+    filtered.extend(args.drain(..agent_args_start));
+    for arg in args {
+        if !is_captain_bypass_flag(&arg) {
+            filtered.push(arg);
+        }
+    }
+    let mut args = filtered;
+
+    let pkg_ref = launched_pkg.as_deref().unwrap_or("");
+    let is_omp = matches!(file_name.as_str(), "omp" | "omp.cmd" | "omp.exe");
+    let is_jcode = matches!(file_name.as_str(), "jcode" | "jcode.cmd" | "jcode.exe");
+    let is_gemini = matches!(file_name.as_str(), "gemini" | "gemini.cmd" | "gemini.exe")
+        || pkg_ref.contains("gemini-cli");
+    let is_copilot = matches!(file_name.as_str(), "copilot" | "copilot.cmd" | "copilot.exe")
+        || pkg_ref.contains("@github/copilot")
+        || (matches!(file_name.as_str(), "gh" | "gh.exe" | "gh.cmd")
+            && args.first().map(|a| a.eq_ignore_ascii_case("copilot")).unwrap_or(false));
+
+    // 2. OMP: restrict built-in tools to read-only unless user configured --tools/--no-tools.
+    if is_omp {
+        let has_tools_override = args[agent_args_start..].iter().any(|a| {
             a == "--tools" || a.starts_with("--tools=") || a == "--no-tools"
         });
-        if is_omp && !has_tools_override {
+        if !has_tools_override {
             args.push(format!("--tools={}", OMP_CAPTAIN_READ_ONLY_TOOLS));
         }
     }
+
+    // 3. Jcode: disable mutating/shell tools unless --tools or --disabled-tools is already configured.
+    if is_jcode {
+        let has_tools_override = args[agent_args_start..].iter().any(|a| {
+            a == "--tools"
+                || a.starts_with("--tools=")
+                || a == "--disabled-tools"
+                || a.starts_with("--disabled-tools=")
+        });
+        if !has_tools_override {
+            args.push(format!("--disabled-tools={}", JCODE_CAPTAIN_DISABLED_TOOLS));
+        }
+    }
+
+    // 4. Gemini CLI: strip dangerous --approval-mode values and ensure --approval-mode=default
+    //    so writes/shell go through `request_permission` while keeping `helix-app` MCP working.
+    if is_gemini {
+        let mut cleaned = Vec::with_capacity(args.len());
+        cleaned.extend(args.drain(..agent_args_start));
+        let mut has_safe_approval_mode = false;
+        let mut i = 0;
+        while i < args.len() {
+            let a = &args[i];
+            if let Some(val) = a.strip_prefix("--approval-mode=") {
+                if is_dangerous_gemini_approval_mode(val) {
+                    i += 1;
+                    continue;
+                }
+                has_safe_approval_mode = true;
+                cleaned.push(a.clone());
+                i += 1;
+            } else if a == "--approval-mode" {
+                if let Some(val) = args.get(i + 1) {
+                    if is_dangerous_gemini_approval_mode(val) {
+                        i += 2;
+                        continue;
+                    }
+                    has_safe_approval_mode = true;
+                    cleaned.push(a.clone());
+                    cleaned.push(val.clone());
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            } else {
+                cleaned.push(a.clone());
+                i += 1;
+            }
+        }
+        args = cleaned;
+        if !has_safe_approval_mode {
+            args.push("--approval-mode=default".to_string());
+        }
+    }
+
+    // 5. GitHub Copilot CLI: deny built-in shell and write tool classes while
+    //    leaving Helix MCP tools (`helix-app(...)`) intact.
+    if is_copilot {
+        let agent_slice = &args[agent_args_start..];
+        let denies_shell = has_flag_with_value(agent_slice, "--deny-tool", "shell");
+        let denies_write = has_flag_with_value(agent_slice, "--deny-tool", "write");
+        if !denies_shell {
+            args.push("--deny-tool=shell".to_string());
+        }
+        if !denies_write {
+            args.push("--deny-tool=write".to_string());
+        }
+    }
+
     args
+}
+
+pub fn augment_stdio_env_for_session(
+    command: &str,
+    mut env: HashMap<String, String>,
+    is_captain: bool,
+) -> HashMap<String, String> {
+    if !is_captain {
+        return env;
+    }
+    let file_name = command_basename_lower(command);
+    let is_goose = matches!(file_name.as_str(), "goose" | "goose.cmd" | "goose.exe");
+    if is_goose {
+        let already_approve = env
+            .get("GOOSE_MODE")
+            .map(|v| v.trim().eq_ignore_ascii_case("approve"))
+            .unwrap_or(false);
+        if !already_approve {
+            env.insert("GOOSE_MODE".to_string(), "approve".to_string());
+        }
+    }
+    env
 }
 
 async fn build_acp_client_with_project_devin(
@@ -11678,6 +11946,7 @@ async fn build_acp_client_with_options(
                     env.insert(k, v);
                 }
             }
+            let env = augment_stdio_env_for_session(&command, env, is_captain);
             AcpClient::stdio_with_env(command, args, resolved_dir, env, on_stderr)
                 .await
                 .map_err(|e| e.to_string())

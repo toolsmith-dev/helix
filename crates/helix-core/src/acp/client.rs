@@ -539,6 +539,45 @@ impl AcpClient {
         }
     }
 
+    pub async fn set_mode(
+        &self,
+        session_id: String,
+        mode_id: String,
+    ) -> Result<(), TransportError> {
+        let id = self.next_id();
+        let req = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id,
+            method: "session/set_mode".to_string(),
+            params: Some(SetSessionModeParams {
+                session_id,
+                mode_id,
+            }),
+        };
+        let request = serde_json::to_string(&req)?;
+        let cmds_ref = self.available_commands.clone();
+        let response = self
+            .transport
+            .request_response_with_handlers(
+                request,
+                Box::new(move |line| {
+                    Self::capture_update_line(&cmds_ref, &line);
+                }),
+                None,
+                self.current_traffic_logger(),
+            )
+            .await?;
+        let resp: JsonRpcResponse<serde_json::Value> = serde_json::from_str(&response)?;
+        match (resp.result, resp.error) {
+            (Some(_), _) => Ok(()),
+            (_, Some(e)) => Err(TransportError::Agent(e.message)),
+            _ => Err(TransportError::NoResponseDetails(
+                "session/set_mode returned empty JSON-RPC response (missing both result and error)"
+                    .to_string(),
+            )),
+        }
+    }
+
     pub async fn prompt_blocks_streaming_with_envelope_handlers(
         &self,
         session_id: String,
