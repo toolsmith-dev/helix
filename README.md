@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <img src="website/public/media/helix-promo-poster.png" alt="Helix: One Harness. Every AI Agent." width="100%" />
+  <img src="website/public/og-image.png" alt="Helix — Every Coding Agent. Collapsed into Helix." width="100%" />
 </p>
 
 ## Core Features at a Glance
