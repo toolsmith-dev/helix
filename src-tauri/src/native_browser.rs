@@ -104,7 +104,7 @@ pub fn spawn_child_webview(
     let nav_sink = sink_for(app);
     let nav_session_id = session_id.to_string();
 
-    let builder = tauri::webview::WebviewBuilder::new(&label, tauri::WebviewUrl::External(url))
+    let mut builder = tauri::webview::WebviewBuilder::new(&label, tauri::WebviewUrl::External(url))
         .on_navigation(move |nav_url| {
             nav_sink.emit(
                 "native-browser-navigated",
@@ -115,6 +115,10 @@ pub fn spawn_child_webview(
             );
             true
         });
+    #[cfg(target_os = "windows")]
+    if let Some(args) = crate::commands::configured_additional_browser_args(app) {
+        builder = builder.additional_browser_args(&args);
+    }
 
     let webview = target_window
         .add_child(

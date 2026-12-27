@@ -2769,6 +2769,130 @@ describe("App", () => {
     expect(
       await screen.findByPlaceholderText("Type a message..."),
     ).toBeInTheDocument();
+    expect(screen.queryByTestId("popout-error-toast")).not.toBeInTheDocument();
+  });
+
+  it("keeps the source tab open and shows an error toast when pop-out window fails to open", async () => {
+    const user = userEvent.setup();
+    const consoleErrSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    try {
+      const s1: Session = {
+        id: "s-detach-fail",
+        project_id: null,
+        title: "Stay Open Chat",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      };
+      vi.mocked(api.listStandaloneSessions).mockResolvedValue([s1]);
+      vi.mocked(api.openSessionWindow).mockRejectedValue(
+        new Error("WebView2 environment options mismatch"),
+      );
+
+      render(<App />);
+
+      await user.click(await screen.findByText("Stay Open Chat"));
+      expect(
+        await screen.findByPlaceholderText("Type a message..."),
+      ).toBeInTheDocument();
+
+      await user.click(
+        screen.getByRole("button", { name: "Pop out to window" }),
+      );
+
+      expect(api.openSessionWindow).toHaveBeenCalledWith(
+        "s-detach-fail",
+        "Stay Open Chat",
+      );
+
+      // Error toast is displayed and the user stays on their chat (NOT dumped on Mission Control)
+      const toast = await screen.findByTestId("popout-error-toast");
+      expect(toast).toHaveTextContent(
+        /Failed to open pop-out window: WebView2 environment options mismatch/i,
+      );
+      expect(
+        screen.getByPlaceholderText("Type a message..."),
+      ).toBeInTheDocument();
+
+      // Dismissing the error toast clears it while keeping the chat open
+      await user.click(
+        screen.getByRole("button", { name: "Dismiss pop-out error" }),
+      );
+      expect(
+        screen.queryByTestId("popout-error-toast"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByPlaceholderText("Type a message..."),
+      ).toBeInTheDocument();
+    } finally {
+      consoleErrSpy.mockRestore();
+    }
+  });
+
+  it("hides Pop out to new window on primary Captain chat in Simple Mode, but keeps it in Advanced Mode and for normal chats", async () => {
+    const user = userEvent.setup();
+    const workspaceCaptain: Session = {
+      id: "cap-simple-popout-1",
+      project_id: null,
+      title: "Workspace Captain",
+      agent_connection_id: null,
+      acp_session_id: null,
+      session_kind: "captain",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:05:00Z",
+    };
+    const normalChat: Session = {
+      id: "norm-chat-popout-1",
+      project_id: null,
+      title: "Normal Chat",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:04:00Z",
+    };
+
+    vi.mocked(api.listProjects).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([
+      workspaceCaptain,
+      normalChat,
+    ]);
+
+    render(<App />);
+
+    // Switch to Simple Mode -> lands on primary Workspace Captain
+    await user.click(await screen.findByTestId("ui-mode-simple"));
+    await waitFor(() => {
+      expect(screen.getByTestId("simple-mode-bar")).toBeInTheDocument();
+    });
+    expect(
+      await screen.findByPlaceholderText("Type a message..."),
+    ).toBeInTheDocument();
+
+    // Pop out button MUST be hidden on primary Captain chat in Simple Mode
+    expect(
+      screen.queryByRole("button", { name: "Pop out to window" }),
+    ).not.toBeInTheDocument();
+
+    // Switch to Advanced Mode -> Pop out button IS visible on Captain chat
+    await user.click(screen.getByTestId("ui-mode-advanced"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("simple-mode-bar")).not.toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("button", { name: "Pop out to window" }),
+    ).toBeInTheDocument();
+
+    // Open a normal chat in Advanced Mode -> Pop out button IS visible
+    await user.click(await screen.findByText("Normal Chat"));
+    expect(
+      await screen.findByPlaceholderText("Type a message..."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Pop out to window" }),
+    ).toBeInTheDocument();
   });
 
   it("remembers the last-used project on New chat and switches projects from the context bar", async () => {

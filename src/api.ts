@@ -2423,8 +2423,15 @@ export const openSessionWindow = async (
   if (typeof window !== "undefined") {
     const url = new URL(window.location.href);
     url.searchParams.set("detachedSession", sessionId);
-    window.open(url.toString(), `helix-session-${sessionId}`);
+    const popup = window.open(url.toString(), `helix-session-${sessionId}`);
+    if (!popup) {
+      throw new Error(
+        "Pop-out window was blocked by the browser. Allow pop-ups for this site and try again.",
+      );
+    }
+    return;
   }
+  throw new Error("Pop-out windows are unavailable in this environment.");
 };
 
 export const focusSessionWindow = async (
@@ -2466,8 +2473,15 @@ export const openWorkspaceWindow = async (
     for (const [k, v] of Object.entries(queryParams)) {
       url.searchParams.set(k, v);
     }
-    window.open(url.toString(), `helix-workspace-${windowKey}`);
+    const popup = window.open(url.toString(), `helix-workspace-${windowKey}`);
+    if (!popup) {
+      throw new Error(
+        "Pop-out window was blocked by the browser. Allow pop-ups for this site and try again.",
+      );
+    }
+    return;
   }
+  throw new Error("Pop-out windows are unavailable in this environment.");
 };
 
 export const reattachWorkspaceWindow = async (

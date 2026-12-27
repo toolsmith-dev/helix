@@ -2373,15 +2373,20 @@ pub async fn browser_popout_window(app: tauri::AppHandle, url: String) -> Result
         let _ = win.set_focus();
         return Ok(());
     }
-    tauri::WebviewWindowBuilder::new(
+    let mut builder = tauri::WebviewWindowBuilder::new(
         &app,
         "helix-browser-popout",
         tauri::WebviewUrl::External(parsed),
     )
     .title("Helix Browser")
-    .inner_size(1100.0, 760.0)
-    .build()
-    .map_err(|e| format!("Failed to open browser window: {}", e))?;
+    .inner_size(1100.0, 760.0);
+    #[cfg(target_os = "windows")]
+    if let Some(args) = configured_additional_browser_args(&app) {
+        builder = builder.additional_browser_args(&args);
+    }
+    builder
+        .build()
+        .map_err(|e| format!("Failed to open browser window: {}", e))?;
     Ok(())
 }
 
@@ -4521,6 +4526,23 @@ pub async fn sync_devin_session_messages(
         .await
 }
 
+/// Returns the `additionalBrowserArgs` configured on the main window in `tauri.conf.json`
+/// (trimmed, `None` if unset/empty).
+///
+/// On Windows, WebView2 shares a single `ICoreWebView2Environment` per user data folder and
+/// fails with `ERROR_INVALID_STATE` (`0x8007139F`) if a secondary window or child webview is
+/// created with different `additional_browser_args` than the already-running main window.
+pub fn configured_additional_browser_args(app: &AppHandle) -> Option<String> {
+    app.config()
+        .app
+        .windows
+        .first()
+        .and_then(|w| w.additional_browser_args.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
 pub fn session_window_label(session_id: &str) -> String {
     let sanitized: String = session_id
         .chars()
@@ -4556,13 +4578,18 @@ pub async fn open_session_window(
     let url = tauri::WebviewUrl::App(
         format!("index.html?detachedSession={}", session_id).into(),
     );
-    let win = tauri::WebviewWindowBuilder::new(&app, &label, url)
+    let mut builder = tauri::WebviewWindowBuilder::new(&app, &label, url)
         .title(&window_title)
         .inner_size(1000.0, 760.0)
         .min_inner_size(480.0, 420.0)
         .decorations(false)
         .resizable(true)
-        .disable_drag_drop_handler()
+        .disable_drag_drop_handler();
+    #[cfg(target_os = "windows")]
+    if let Some(args) = configured_additional_browser_args(&app) {
+        builder = builder.additional_browser_args(&args);
+    }
+    let win = builder
         .build()
         .map_err(|e| format!("Failed to open session window: {}", e))?;
 
@@ -4674,13 +4701,18 @@ pub async fn open_workspace_window(
     };
     let clean_query = query.trim_start_matches('?');
     let url = tauri::WebviewUrl::App(format!("index.html?{}", clean_query).into());
-    let win = tauri::WebviewWindowBuilder::new(&app, &label, url)
+    let mut builder = tauri::WebviewWindowBuilder::new(&app, &label, url)
         .title(&window_title)
         .inner_size(1100.0, 780.0)
         .min_inner_size(480.0, 420.0)
         .decorations(false)
         .resizable(true)
-        .disable_drag_drop_handler()
+        .disable_drag_drop_handler();
+    #[cfg(target_os = "windows")]
+    if let Some(args) = configured_additional_browser_args(&app) {
+        builder = builder.additional_browser_args(&args);
+    }
+    let win = builder
         .build()
         .map_err(|e| format!("Failed to open workspace window: {}", e))?;
 
