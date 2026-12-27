@@ -1921,3 +1921,80 @@ async fn captain_post_message_persists_suggested_actions_in_chat_message_and_eve
         assert_eq!(actions[0]["label"], expected_first_label);
     }
 }
+
+#[tokio::test]
+async fn workstream_lifecycle_mutations_emit_session_updated_even_without_project_id() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+    let (sink, events) = RecordingSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink;
+
+    // Workspace-level Captain and child workstream (project_id = None)
+    let captain = service::create_session_with_worker_kind_and_parent(
+        &db,
+        None,
+        "Workspace Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+        None,
+    )
+    .await
+    .unwrap();
+    let child = service::create_session_with_worker_kind_and_parent(
+        &db,
+        None,
+        "Workspace Workstream".to_string(),
+        None,
+        None,
+        None,
+        Some(captain.id.clone()),
+    )
+    .await
+    .unwrap();
+
+    // 1) set_captain_workstream_status -> ready
+    set_captain_workstream_status(
+        &db,
+        &acp,
+        Some(&sink_dyn),
+        &child.id,
+        Some(WORKSTREAM_STATUS_READY),
+    )
+    .await
+    .unwrap();
+
+    // 2) dismiss_captain_workstream
+    dismiss_captain_workstream(&db, &acp, Some(&sink_dyn), &child.id)
+        .await
+        .unwrap();
+
+    // 3) restore_captain_workstream
+    restore_captain_workstream(&db, &acp, Some(&sink_dyn), &child.id)
+        .await
+        .unwrap();
+
+    // 4) clear_completed_captain_workstreams (child is still status=ready, not dismissed)
+    let cleared = clear_completed_captain_workstreams(&db, &acp, Some(&sink_dyn), &captain.id)
+        .await
+        .unwrap();
+    assert_eq!(cleared, vec![child.id.clone()]);
+
+    let emitted = events.lock().unwrap();
+    let session_updates: Vec<&Value> = emitted
+        .iter()
+        .filter(|(name, _)| name == "session-updated")
+        .map(|(_, payload)| payload)
+        .collect();
+    assert_eq!(
+        session_updates.len(),
+        4,
+        "expected 4 session-updated events (status, dismiss, restore, clear_completed), got {:?}",
+        session_updates
+    );
+    assert_eq!(session_updates[0]["id"], child.id);
+    assert_eq!(session_updates[0]["workstream_status"], WORKSTREAM_STATUS_READY);
+    assert!(session_updates[1]["workstream_dismissed_at"].is_string());
+    assert!(session_updates[2]["workstream_dismissed_at"].is_null());
+    assert!(session_updates[3]["workstream_dismissed_at"].is_string());
+}
