@@ -2043,8 +2043,15 @@ function App() {
               setShowInbox(true);
               setShowMissionControl(false);
             } else {
-              setShowMissionControl(restoredMc);
-              setShowInbox(false);
+              // A restored session takes precedence over an open Mission
+              // Control tab; only focus Mission Control when there is no
+              // session or Inbox to return to.
+              const hasRestoredSession = restored.length > 0;
+              const focusInbox = !hasRestoredSession && restoredInbox;
+              setShowInbox(focusInbox);
+              setShowMissionControl(
+                !hasRestoredSession && !focusInbox && restoredMc,
+              );
             }
           }
         }

@@ -1744,6 +1744,70 @@ describe("App", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("focuses restored sessions instead of an open Mission Control tab on reload, but focuses Mission Control when no sessions are restored", async () => {
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "Alpha",
+        description: "",
+        working_dir: "C:/work",
+        instructions: "",
+        default_agent_connection_id: null,
+        default_config_options: "",
+        permission_policy: "ask" as const,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([
+      {
+        id: "s1",
+        project_id: "p1",
+        title: "Chat One",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    localStorage.setItem(
+      "helix_open_workspace_local",
+      JSON.stringify({
+        openSessionIds: ["s1"],
+        focusedSessionId: "s1",
+        layoutMode: "single",
+        openMissionControlTab: true,
+        openInboxTab: false,
+        focusedWorkspaceTab: null,
+      }),
+    );
+
+    const first = render(<App />);
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Chat One" }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("tab-mission-control")).toBeInTheDocument();
+    expect(screen.queryByTestId("mission-control-view")).not.toBeInTheDocument();
+    first.unmount();
+
+    localStorage.setItem(
+      "helix_open_workspace_local",
+      JSON.stringify({
+        openSessionIds: [],
+        focusedSessionId: null,
+        layoutMode: "single",
+        openMissionControlTab: true,
+        openInboxTab: false,
+        focusedWorkspaceTab: null,
+      }),
+    );
+
+    const second = render(<App />);
+    expect(await screen.findByTestId("mission-control-view")).toBeInTheDocument();
+    second.unmount();
+  });
+
   it("renders ready-state Bento cards and agent status footer when ACP agents are configured", async () => {
     vi.mocked(api.listAgentConnections).mockResolvedValue([
       {
