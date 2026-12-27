@@ -2693,3 +2693,108 @@ async fn conditional_mcp_dry_run_validation_persists_diagnostics_and_surfaces_in
         Some("POLL_STDERR_MSG")
     );
 }
+
+#[tokio::test]
+async fn pr_watcher_ci_failure_guidance_present_in_prompt_and_tool_schema() {
+    let db = init_memory_db().await.expect("init db");
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Captain PR Watcher Guidance".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .expect("create captain session");
+
+    // 1. Captain system prompt includes concise PR-watching guidance & both host templates
+    let prompt = build_captain_system_prompt(&captain, None);
+    for needle in [
+        "--json state",
+        "--json state,mergeable,mergeStateStatus",
+        "statusCheckRollup",
+        "output_changed",
+        "validate: true",
+        "FAILURE",
+        "CANCELLED",
+        "TIMED_OUT",
+        "ConvertFrom-Json",
+        "failed=$f",
+        "--jq '{state,mergeable,mergeStateStatus,failed:[.statusCheckRollup[]|select(.conclusion==\"FAILURE\" or .conclusion==\"CANCELLED\" or .conclusion==\"TIMED_OUT\")|.name]|sort}'",
+    ] {
+        assert!(
+            prompt.contains(needle),
+            "Captain system prompt must include `{}` for PR-watching CI failure guidance",
+            needle
+        );
+    }
+
+    // 2. captain_schedule_wakeup tool description and checkCommand description include PR guidance
+    let defs = captain_tool_definitions();
+    let sched_def = defs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["name"] == "captain_schedule_wakeup")
+        .expect("captain_schedule_wakeup schema");
+
+    let tool_desc = sched_def["description"]
+        .as_str()
+        .expect("captain_schedule_wakeup description");
+    for needle in [
+        "--json state",
+        "--json state,mergeable,mergeStateStatus",
+        "statusCheckRollup",
+        "FAILURE",
+        "CANCELLED",
+        "TIMED_OUT",
+        "output_changed",
+        "validate: true",
+    ] {
+        assert!(
+            tool_desc.contains(needle),
+            "captain_schedule_wakeup description must include `{}`, got: {}",
+            needle,
+            tool_desc
+        );
+    }
+
+    let check_cmd_desc = sched_def["inputSchema"]["properties"]["checkCommand"]["description"]
+        .as_str()
+        .expect("checkCommand description");
+    for needle in [
+        "--json state",
+        "--json state,mergeable,mergeStateStatus",
+        "statusCheckRollup",
+        "output_changed",
+        "validate: true",
+        "FAILURE",
+        "CANCELLED",
+        "TIMED_OUT",
+    ] {
+        assert!(
+            check_cmd_desc.contains(needle),
+            "checkCommand description must include `{}`, got: {}",
+            needle,
+            check_cmd_desc
+        );
+    }
+    if cfg!(windows) {
+        assert!(
+            check_cmd_desc.contains("ConvertFrom-Json")
+                && check_cmd_desc.contains("failed=$f")
+                && check_cmd_desc.contains("double-quote stripping"),
+            "Windows checkCommand description must include PowerShell PR-watching template and --jq warning, got: {}",
+            check_cmd_desc
+        );
+    } else {
+        assert!(
+            check_cmd_desc.contains(
+                "--jq '{state,mergeable,mergeStateStatus,failed:[.statusCheckRollup[]|select(.conclusion==\"FAILURE\" or .conclusion==\"CANCELLED\" or .conclusion==\"TIMED_OUT\")|.name]|sort}'"
+            ),
+            "Unix checkCommand description must include sh/bash --jq PR-watching template, got: {}",
+            check_cmd_desc
+        );
+    }
+}
