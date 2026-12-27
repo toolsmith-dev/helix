@@ -1785,4 +1785,205 @@ describe("MissionControlView", () => {
     );
     expect(tableBadge).toHaveTextContent("Linux VM");
   });
+
+  it("live-refreshes the 4-column Workstream Board on lifecycle events without unmounting", async () => {
+    localStorage.setItem("helix_mc_layout_mode", "board");
+    const listeners = new Map<string, Array<(event: { payload: unknown }) => void>>();
+    const unlistenSpies: Array<ReturnType<typeof vi.fn>> = [];
+
+    vi.mocked(backendListen).mockImplementation(async (eventName, cb) => {
+      const existing = listeners.get(eventName) ?? [];
+      existing.push(cb as (event: { payload: unknown }) => void);
+      listeners.set(eventName, existing);
+      const unlisten = vi.fn();
+      unlistenSpies.push(unlisten);
+      return unlisten;
+    });
+
+    const emit = (eventName: string, payload: unknown = {}) => {
+      for (const cb of listeners.get(eventName) ?? []) {
+        cb({ payload });
+      }
+    };
+
+    const baseWs = {
+      sessionId: "ws-live-1",
+      title: "Fix live board refresh",
+      projectId: "p-attn",
+      projectName: "Payments",
+      projectAccentColor: "#3b82f6",
+      parentSessionId: "cap-1",
+      agentConnectionId: "agent-1",
+      worktreePath: null,
+      worktreeBranch: "fix/board-live",
+      isRunning: false,
+      hasPendingPermission: false,
+      hasPendingQuestion: false,
+      state: "idle" as const,
+      workstreamStatus: null,
+      dismissedAt: null,
+      isQueued: true,
+      isTeamwork: false,
+      lastMessagePreview: null,
+      teamworkStatus: null,
+      teamworkRunId: null,
+      teamworkRunStatus: null,
+      teamworkCompletedTasks: null,
+      teamworkTotalTasks: null,
+      prUrl: null,
+      prState: null,
+      createdAt: "2026-12-27T15:00:00Z",
+      updatedAt: "2026-12-27T15:00:00Z",
+    };
+
+    vi.mocked(api.listAllQueuedTasks).mockResolvedValue([]);
+    vi.mocked(api.listAllWorkstreams).mockResolvedValue([baseWs]);
+
+    const { unmount } = render(
+      <MissionControlView
+        projects={sampleProjects}
+        onOpenProject={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreateSession={vi.fn()}
+      />,
+    );
+
+    // Initially in Queued column
+    const queuedCard = await screen.findByTestId("mc-kanban-card-ws-live-1");
+    expect(queuedCard).toHaveAttribute("data-kanban-column", "queued");
+    expect(screen.getByTestId("mc-kanban-count-queued")).toHaveTextContent("1");
+    expect(screen.getByTestId("mc-kanban-count-in_progress")).toHaveTextContent("0");
+
+    // 1) Workstream starts running via prompt-update delta -> moves to In Progress
+    vi.mocked(api.listAllWorkstreams).mockResolvedValue([
+      {
+        ...baseWs,
+        isQueued: false,
+        isRunning: true,
+        state: "running",
+        updatedAt: "2026-12-27T15:01:00Z",
+      },
+    ]);
+    const callsBeforeBurst = vi.mocked(api.listAllWorkstreams).mock.calls.length;
+    await act(async () => {
+      // Rapid streaming deltas for the same session should only schedule one debounced refresh
+      emit("prompt-update", { session_id: "ws-live-1", type: "delta" });
+      emit("prompt-update", { session_id: "ws-live-1", type: "delta" });
+      emit("prompt-update", { session_id: "ws-live-1", type: "delta" });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("mc-kanban-card-ws-live-1")).toHaveAttribute(
+        "data-kanban-column",
+        "in_progress",
+      );
+    });
+    expect(screen.getByTestId("mc-kanban-count-queued")).toHaveTextContent("0");
+    expect(screen.getByTestId("mc-kanban-count-in_progress")).toHaveTextContent("1");
+    expect(vi.mocked(api.listAllWorkstreams).mock.calls.length).toBe(
+      callsBeforeBurst + 1,
+    );
+
+    // 2) Turn completes via prompt-update stop -> moves to Ready
+    vi.mocked(api.listAllWorkstreams).mockResolvedValue([
+      {
+        ...baseWs,
+        isQueued: false,
+        isRunning: false,
+        state: "ready",
+        workstreamStatus: "ready",
+        prUrl: "https://github.com/toolsmith-dev/helix/pull/185",
+        updatedAt: "2026-12-27T15:02:00Z",
+      },
+    ]);
+    await act(async () => {
+      emit("prompt-update", { session_id: "ws-live-1", type: "stop" });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("mc-kanban-card-ws-live-1")).toHaveAttribute(
+        "data-kanban-column",
+        "ready",
+      );
+    });
+    expect(screen.getByTestId("mc-kanban-count-in_progress")).toHaveTextContent("0");
+    expect(screen.getByTestId("mc-kanban-count-ready")).toHaveTextContent("1");
+
+    // 3) Workstream merged/dismissed via session-updated -> moves to Done
+    vi.mocked(api.listAllWorkstreams).mockResolvedValue([
+      {
+        ...baseWs,
+        isQueued: false,
+        isRunning: false,
+        state: "merged",
+        workstreamStatus: "merged",
+        prUrl: "https://github.com/toolsmith-dev/helix/pull/185",
+        prState: "merged",
+        updatedAt: "2026-12-27T15:03:00Z",
+      },
+    ]);
+    await act(async () => {
+      emit("session-updated", { id: "ws-live-1", workstream_status: "merged" });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("mc-kanban-card-ws-live-1")).toHaveAttribute(
+        "data-kanban-column",
+        "landed",
+      );
+    });
+    expect(screen.getByTestId("mc-kanban-count-ready")).toHaveTextContent("0");
+    expect(screen.getByTestId("mc-kanban-count-landed")).toHaveTextContent("1");
+
+    // 4) New Teamwork workstream spawned via captain-child-event + teamwork:run_updated (coalesced)
+    vi.mocked(api.listAllWorkstreams).mockResolvedValue([
+      {
+        ...baseWs,
+        isQueued: false,
+        isRunning: false,
+        state: "merged",
+        workstreamStatus: "merged",
+        prState: "merged",
+        updatedAt: "2026-12-27T15:03:00Z",
+      },
+      {
+        ...baseWs,
+        sessionId: "ws-tw-2",
+        title: "Teamwork parallel migration",
+        isQueued: false,
+        isRunning: false,
+        state: "idle",
+        isTeamwork: true,
+        teamworkRunId: "tw-run-2",
+        teamworkRunStatus: "running",
+        teamworkCompletedTasks: 1,
+        teamworkTotalTasks: 3,
+        updatedAt: "2026-12-27T15:04:00Z",
+      },
+    ]);
+    const callsBeforeCoalesce = vi.mocked(api.listAllWorkstreams).mock.calls.length;
+    await act(async () => {
+      emit("captain-child-event", { captainSessionId: "cap-1", childSessionId: "ws-tw-2" });
+      emit("teamwork:run_updated", { id: "tw-run-2", session_id: "ws-tw-2", status: "running" });
+      emit("teamwork:task_updated", { run_id: "tw-run-2", status: "completed" });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("mc-kanban-card-ws-tw-2")).toHaveAttribute(
+        "data-kanban-column",
+        "in_progress",
+      );
+    });
+    expect(screen.getByTestId("mc-kanban-count-in_progress")).toHaveTextContent("1");
+    expect(vi.mocked(api.listAllWorkstreams).mock.calls.length).toBe(
+      callsBeforeCoalesce + 1,
+    );
+
+    // 5) Unmount cleans up all event listeners and cancels pending refreshes
+    unmount();
+    expect(unlistenSpies.length).toBeGreaterThanOrEqual(8);
+    for (const spy of unlistenSpies) {
+      expect(spy).toHaveBeenCalledTimes(1);
+    }
+  });
 });

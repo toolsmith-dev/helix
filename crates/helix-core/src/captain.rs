@@ -2771,6 +2771,14 @@ pub async fn list_all_workstreams(
     derive_workstreams_for_sessions(db, acp_manager, children).await
 }
 
+fn emit_workstream_session_updated(sink: Option<&Arc<dyn EventSink>>, session: &Session) {
+    if let Some(s) = sink {
+        if let Ok(val) = serde_json::to_value(session) {
+            s.emit("session-updated", val);
+        }
+    }
+}
+
 pub async fn dismiss_captain_workstream(
     db: &Db,
     acp_manager: &AcpSessionManager,
@@ -2816,6 +2824,7 @@ pub async fn dismiss_captain_workstream(
     if let Some(ref pid) = session.project_id {
         crate::activity::emit_project_activity_updated(db, acp_manager, sink, pid).await;
     }
+    emit_workstream_session_updated(sink, &session);
     Ok(session)
 }
 
@@ -2839,6 +2848,7 @@ pub async fn restore_captain_workstream(
     if let Some(ref pid) = session.project_id {
         crate::activity::emit_project_activity_updated(db, acp_manager, sink, pid).await;
     }
+    emit_workstream_session_updated(sink, &session);
     Ok(session)
 }
 
@@ -2871,8 +2881,8 @@ pub async fn clear_completed_captain_workstreams(
             if let Some(pid) = ws.project_id {
                 affected_projects.insert(pid);
             }
-            if let Ok(sess) = crate::service::get_session(db, ws.session_id.clone()).await {
-                if !crate::service::auto_cleanup_session_worktree_if_safe(
+            if let Ok(mut sess) = crate::service::get_session(db, ws.session_id.clone()).await {
+                if crate::service::auto_cleanup_session_worktree_if_safe(
                     db,
                     Some(acp_manager),
                     &sess,
@@ -2882,6 +2892,12 @@ pub async fn clear_completed_captain_workstreams(
                 .await
                 .unwrap_or(false)
                 {
+                    if let Ok(refreshed) =
+                        crate::service::get_session(db, ws.session_id.clone()).await
+                    {
+                        sess = refreshed;
+                    }
+                } else {
                     crate::service::spawn_background_worktree_target_cleanup_if_idle(
                         db,
                         Some(acp_manager),
@@ -2889,6 +2905,7 @@ pub async fn clear_completed_captain_workstreams(
                     )
                     .await;
                 }
+                emit_workstream_session_updated(sink, &sess);
             }
             dismissed_ids.push(ws.session_id);
         }
@@ -2947,6 +2964,7 @@ pub async fn set_captain_workstream_status(
     if let Some(ref pid) = session.project_id {
         crate::activity::emit_project_activity_updated(db, acp_manager, sink, pid).await;
     }
+    emit_workstream_session_updated(sink, &session);
     Ok(session)
 }
 

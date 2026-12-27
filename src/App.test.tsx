@@ -1099,7 +1099,7 @@ describe("App", () => {
       ).toBeInTheDocument();
       expect(api.sendPrompt).not.toHaveBeenCalled();
 
-      expect(screen.getByText("PKCE login flow")).toBeInTheDocument();
+      expect(await screen.findByText("PKCE login flow")).toBeInTheDocument();
       const inputs = screen.getAllByPlaceholderText("Type a message...");
       const sideInput = inputs[inputs.length - 1];
       await user.type(sideInput, "Why is port 9119 used?");

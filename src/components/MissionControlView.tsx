@@ -589,7 +589,9 @@ export default function MissionControlView({
   useEffect(() => {
     let active = true;
     const unlisteners: Array<() => void> = [];
+    const inFlightPromptSessions = new Set<string>();
     let actionRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let actionRefreshDueAt = 0;
     let pendingIncludeRollup = false;
     let pendingIncludeTasks = false;
     let actionRefreshSeq = 0;
@@ -597,13 +599,22 @@ export default function MissionControlView({
     const scheduleActionAndRollupRefresh = (
       includeRollup: boolean,
       includeTasks = false,
+      delayMs = 25,
     ) => {
       if (!active) return;
       if (includeRollup) pendingIncludeRollup = true;
       if (includeTasks) pendingIncludeTasks = true;
-      if (actionRefreshTimer !== null) return;
+      const desiredDueAt = Date.now() + delayMs;
+      if (actionRefreshTimer !== null) {
+        if (delayMs <= 25 && desiredDueAt >= actionRefreshDueAt) {
+          return;
+        }
+        clearTimeout(actionRefreshTimer);
+      }
+      actionRefreshDueAt = desiredDueAt;
       actionRefreshTimer = setTimeout(() => {
         actionRefreshTimer = null;
+        actionRefreshDueAt = 0;
         const shouldRollup = pendingIncludeRollup;
         const shouldTasks = pendingIncludeTasks;
         pendingIncludeRollup = false;
@@ -660,7 +671,23 @@ export default function MissionControlView({
             if (Array.isArray(items)) setWorkstreams(items);
           })
           .catch(() => {});
-      }, 25);
+      }, delayMs);
+    };
+
+    const registerBackendListener = <T = unknown,>(
+      eventName: string,
+      handler: (event: { payload: T }) => void,
+    ) => {
+      if (typeof backendListen !== "function") return;
+      void backendListen<T>(eventName, (event) => {
+        if (!active) return;
+        handler(event);
+      })
+        .then((fn) => {
+          if (active) unlisteners.push(fn);
+          else fn();
+        })
+        .catch(() => {});
     };
 
     if (typeof onProjectActivityUpdated === "function") {
@@ -702,40 +729,89 @@ export default function MissionControlView({
         .catch(() => {});
     }
 
-    if (typeof backendListen === "function") {
-      void backendListen("task-queue-updated", () => {
-        if (!active) return;
-        scheduleActionAndRollupRefresh(true, true);
-      })
-        .then((fn) => {
-          if (active) unlisteners.push(fn);
-          else fn();
-        })
-        .catch(() => {});
+    registerBackendListener("task-queue-updated", () => {
+      scheduleActionAndRollupRefresh(true, true);
+    });
 
-      void backendListen("workstream-queue-updated", () => {
-        if (!active) return;
-        scheduleActionAndRollupRefresh(false);
-      })
-        .then((fn) => {
-          if (active) unlisteners.push(fn);
-          else fn();
-        })
-        .catch(() => {});
+    registerBackendListener("workstream-queue-updated", () => {
+      scheduleActionAndRollupRefresh(false);
+    });
 
-      void backendListen("ws-reconnected", () => {
-        if (!active) return;
-        void loadData();
-      })
-        .then((fn) => {
-          if (active) unlisteners.push(fn);
-          else fn();
-        })
-        .catch(() => {});
-    }
+    const LIVE_LIFECYCLE_DEBOUNCE_MS = 200;
+
+    registerBackendListener("captain-child-event", () => {
+      scheduleActionAndRollupRefresh(true, false, LIVE_LIFECYCLE_DEBOUNCE_MS);
+    });
+
+    registerBackendListener("session-updated", () => {
+      scheduleActionAndRollupRefresh(true, false, LIVE_LIFECYCLE_DEBOUNCE_MS);
+    });
+
+    registerBackendListener<{
+      session_id?: string;
+      type?: string;
+      subagent?: { status?: string };
+    }>("prompt-update", (event) => {
+      const payload = event?.payload;
+      const sessionId = payload?.session_id;
+      if (!sessionId) return;
+      const subagentStatus = (payload.subagent?.status ?? "").toLowerCase();
+      const isTerminalSubagentUpdate =
+        payload.type === "subagentUpdate" &&
+        subagentStatus !== "" &&
+        subagentStatus !== "running" &&
+        subagentStatus !== "pending" &&
+        subagentStatus !== "in_progress";
+      const startsOrStreams =
+        payload.type === "delta" ||
+        payload.type === "thoughtDelta" ||
+        payload.type === "toolCall" ||
+        payload.type === "plan" ||
+        (payload.type === "subagentUpdate" && subagentStatus === "running");
+      const ends =
+        payload.type === "stop" ||
+        payload.type === "error" ||
+        (isTerminalSubagentUpdate && !inFlightPromptSessions.has(sessionId));
+
+      if (startsOrStreams) {
+        if (!inFlightPromptSessions.has(sessionId)) {
+          inFlightPromptSessions.add(sessionId);
+          scheduleActionAndRollupRefresh(
+            true,
+            false,
+            LIVE_LIFECYCLE_DEBOUNCE_MS,
+          );
+        }
+      } else if (ends) {
+        inFlightPromptSessions.delete(sessionId);
+        scheduleActionAndRollupRefresh(true, false, LIVE_LIFECYCLE_DEBOUNCE_MS);
+      }
+    });
+
+    registerBackendListener("teamwork:run_updated", () => {
+      scheduleActionAndRollupRefresh(true, false, LIVE_LIFECYCLE_DEBOUNCE_MS);
+    });
+
+    registerBackendListener("teamwork:task_updated", () => {
+      scheduleActionAndRollupRefresh(false, false, LIVE_LIFECYCLE_DEBOUNCE_MS);
+    });
+
+    registerBackendListener("acp-permission-request", () => {
+      scheduleActionAndRollupRefresh(true, false, LIVE_LIFECYCLE_DEBOUNCE_MS);
+    });
+
+    registerBackendListener("captain-message", () => {
+      scheduleActionAndRollupRefresh(false, false, LIVE_LIFECYCLE_DEBOUNCE_MS);
+    });
+
+    registerBackendListener("ws-reconnected", () => {
+      inFlightPromptSessions.clear();
+      void loadData();
+    });
 
     return () => {
       active = false;
+      inFlightPromptSessions.clear();
       if (actionRefreshTimer !== null) {
         clearTimeout(actionRefreshTimer);
         actionRefreshTimer = null;
