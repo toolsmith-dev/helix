@@ -19,7 +19,7 @@ A Helix Linux Worker combines four clean, self-contained layers so multiple AI c
   │  ┌──────────────────────────┐    ┌───────────────────────────────┐  │
   │  │ helix-server (:7878)     │───▶│ ACP Coding Agents             │  │
   │  │ Authenticated WS RFB     │    │ claude · codex · opencode     │  │
-  │  │ proxy + helix-desktop MCP│    │ omp · gemini                  │  │
+  │  │ proxy + helix-desktop MCP│    │ omp · gemini · agy            │  │
   │  └────────────┬─────────────┘    └──────────────┬────────────────┘  │
   │               │ loopback ws://127.0.0.1:608x    │ helix-desktop MCP │
   │               ▼                                 ▼                   │
@@ -33,9 +33,9 @@ A Helix Linux Worker combines four clean, self-contained layers so multiple AI c
   └─────────────────────────────────────────────────────────────────────┘
 ```
 
-1. **Base Toolchain & `helix-server` (`systemd`)**: The bootstrap script installs `git`, `build-essential`, `jq`, `ripgrep`, `tmux`, `gh`, Node.js 22, and Python 3 + `uv`, then downloads `helix-server` + `dist/` to `/opt/helix-server` and registers `helix-server.service`.
-2. **Preinstalled ACP Coding Agents**: Choose which ACP agents to install (`claude`, `codex`, `opencode`, `omp`, `gemini`, `all`, or `none`). Helix auto-detects them when you probe the worker node.
-3. **Per-Session Isolated Virtual Displays (`helix-space`) & `helix-desktop` MCP**: Instead of sharing a single screen where parallel browser tests or GUI agents fight over cursor focus, `/usr/local/bin/helix-space` allocates an on-demand private X display (`:11`, `:12`, …) lazily on the first `helix-desktop` MCP tool call (or when you click **Start Screen** in the UI) and tears it down automatically when the session is deleted.
+1. **Base Toolchain & `helix-server` (`systemd`)**: The bootstrap script installs `git`, `build-essential`, `jq`, `ripgrep`, `tmux`, `gh`, Node.js 22, and Python 3 + `uv`, then downloads `helix-server` + `dist/` to `/opt/helix-server` and registers `helix-server.service` (with a systemd drop-in so `/usr/local/bin`, `~/.local/bin`, `~/.bun/bin`, and `~/.cargo/bin` are always in `PATH`). Inside containers without `systemd`, service registration is skipped cleanly.
+2. **Preinstalled ACP Coding Agents**: Choose which ACP agents to install (`claude`, `codex`, `opencode`, `omp`, `gemini`, `agy`, `all`, or `none`). By default, all six (`claude,codex,opencode,omp,gemini,agy`) are installed—including `bun` automatically whenever `omp` is selected—and Helix auto-detects them when you probe the worker node.
+3. **Per-Session Isolated Virtual Displays (`helix-space`) & `helix-desktop` MCP**: Instead of sharing a single screen where parallel browser tests or GUI agents fight over cursor focus, `/usr/local/bin/helix-space` allocates an on-demand private X display (`:11`, `:12`, …) lazily on the first `helix-desktop` MCP tool call (or when you click **Start Screen** in the UI) with `Xvnc` (or `Xvfb` fallback), an `Openbox` window manager, and loopback `websockify`, and tears it down automatically when the session is deleted.
 4. **Embedded Live Screen Viewer (Zero Extra Open Ports)**: Open the **Screen** tab in any Linux or Remote Linux Worker session to watch or take over the agent's live desktop directly inside Helix Desktop or the Mobile PWA. All RFB frames are proxied through `helix-server`'s authenticated `/api/sessions/{id}/screen/ws` endpoint to loopback `127.0.0.1:<novncPort>`, so you never need to expose raw VNC/noVNC ports (`5911` / `6080`) on your firewall.
 
 ---
@@ -92,7 +92,7 @@ All commands run strictly inside the calling session's isolated `DISPLAY=:N` via
 Run the idempotent bootstrap script on any Ubuntu 22.04/24.04/26.04 or Debian 12+ host (`x86_64` or `arm64`):
 
 ```bash
-# Default turnkey worker: claude,codex,opencode,gemini + virtual displays (helix-space) + helix-server
+# Default turnkey worker: claude,codex,opencode,omp,gemini,agy + virtual displays (helix-space) + helix-server
 curl -fsSL https://raw.githubusercontent.com/toolsmith-dev/helix/main/scripts/helix-worker-setup.sh | sudo bash -s -- --yes
 ```
 
@@ -122,6 +122,9 @@ Switch to the worker user (default: your current sudo user, or `helix` if run as
 claude auth login             # Claude Code
 codex login --device-auth     # Codex (headless device flow)
 gemini                        # Gemini CLI
+agy                           # Antigravity CLI (Google OAuth)
+opencode                      # OpenCode
+omp                           # Oh My Pi (OMP)
 gh auth login                 # GitHub CLI (for PR/Issue workflows)
 ```
 
@@ -139,7 +142,7 @@ sudo tailscale serve --bg http://127.0.0.1:7878
 If you prefer a containerized worker, `docker/helix-worker/` builds an Ubuntu 24.04 image using the exact same `scripts/helix-worker-setup.sh` and `scripts/helix-space.sh` scripts:
 
 ```bash
-# Build and start in the background (exposes 7878 for helix-server)
+# Build and start in the background (exposes 7878 for helix-server; embedded Screen proxies over 7878)
 docker compose -f docker/helix-worker/docker-compose.yml up -d --build
 
 # Print a one-time pairing code & QR code
@@ -149,6 +152,23 @@ docker exec -it helix-worker helix-server pair
 docker exec -it helix-worker helix-space create demo --resolution 1440x900
 docker exec -it helix-worker helix-space list
 ```
+
+### Customizing the Docker Build & Runtime
+
+`docker/helix-worker/docker-compose.yml` mounts three persistent volumes (`/workspace`, `/data` for SQLite, and `/home/helix/.config`) and sets `shm_size: "1gb"` so Chromium/Playwright runs smoothly. You can customize build args and runtime variables via environment overrides:
+
+```bash
+HELIX_WORKER_ACPS="claude,codex,gemini" \
+HELIX_WORKER_WITH_RUST=1 \
+HELIX_PORT=7878 \
+HELIX_NOVNC_PORT_RANGE=6080-6089 \
+docker compose -f docker/helix-worker/docker-compose.yml up -d --build
+```
+
+Optional runtime environment variables in `docker-compose.yml`:
+- `HELIX_WORKER_TOKEN`: Pre-authorize a static coordinator Bearer token on startup.
+- `HELIX_AUTO_SPACE=1`: Automatically spin up a `default` virtual display when the container boots.
+- `HELIX_SPACE_PUBLIC_HOST`: Override the IP/hostname printed in `novncUrl` (for example, your Docker host's LAN or Tailscale IP).
 
 ---
 
@@ -165,23 +185,103 @@ Once `helix-server` is running on your VM or container:
 2. In **Helix Desktop**, open **Settings → Worker Nodes** and click **Add Node**.
 3. Choose **Remote Helix (`remote_helix`)**, paste the worker's **Server URL** (e.g. `http://192.168.1.50:7878`) and **8-character pairing code**, and add helpful labels like `linux` or `proxmox`.
 4. Click **Probe** to verify connectivity, OS/architecture, and auto-detected ACP agents.
-5. Start a session on that worker and open the **Screen** side panel tab to watch or take over its live virtual desktop!
+5. Dispatch tasks directly from Main Chat (`"Run the Linux test suite on my proxmox worker"`), the **Delegate** modal, or **Agent Teamwork** role-to-node pinning — and open the **Screen** side panel tab anytime to watch or take over the session's live virtual desktop!
 
 See [Remote Workers & Multi-Machine Execution](remote-workers) for full details on git bundle sync, path mappings, and multi-target fan-out.
 
 ---
 
+## Bootstrap Script Flag Reference (`helix-worker-setup.sh`)
+
+| Flag | Default | Description |
+|---|---|---|
+| `--acps <list>` | `claude,codex,opencode,omp,gemini,agy` | Comma-separated ACPs (`claude,codex,opencode,omp,gemini,agy`), `all`, or `none` |
+| `--with-desktop` | *(enabled)* | Install `tigervnc-standalone-server`, `xvfb`, `openbox`, `xdotool`, `scrot`, `novnc`, `websockify`, Chromium/Playwright deps, and `/usr/local/bin/helix-space` |
+| `--no-desktop` | off | Skip all X11, VNC, noVNC, Chromium, and `helix-space` components |
+| `--with-rust` | off | Install Rust stable via `rustup`, `sccache` (configured in `~/.cargo/config.toml`), and `cargo-nextest` |
+| `--with-tailscale` | off | Install Tailscale via the official installer |
+| `--user <username>` | `$SUDO_USER` / current user / `helix` | Non-root OS user for running `helix-server` and ACP agents |
+| `--host <addr>` | `0.0.0.0` | `helix-server` bind address |
+| `--port <port>` | `7878` | `helix-server` HTTP/WebSocket port |
+| `--no-auto-update` | off | Disable idle-only automatic updates for `helix-server` |
+| `--no-service` | off | Skip `systemd` unit installation (automatically skipped when systemd is not PID 1) |
+| `--branch <ref>` | `main` | Git ref used to download `helix-space.sh` when piped via `curl` (`HELIX_WORKER_REF`) |
+| `--non-interactive`, `--yes`, `-y` | off | Run without confirmation prompts |
+| `--dry-run` | off | Print every planned step and command without modifying the system |
+| `-h`, `--help` | — | Print CLI help |
+
+### Supported ACP Names
+
+| `--acps` Name | Packages Installed |
+|---|---|
+| `claude` | `@anthropic-ai/claude-code`, `@agentclientprotocol/claude-agent-acp` |
+| `codex` | `@openai/codex`, `@agentclientprotocol/codex-acp` |
+| `opencode` | `opencode-ai` |
+| `omp` | `bun` (`https://bun.sh/install`) + `@oh-my-pi/pi-coding-agent` (installed via `bun install -g`) |
+| `gemini` | `@google/gemini-cli` |
+| `agy` | Official Antigravity CLI installer (`https://antigravity.google/cli/install.sh` — Linux `x86_64` & `arm64`, glibc) |
+
+---
+
 ## Per-Session Virtual Displays (`helix-space`) Reference
 
-When `--with-desktop` is enabled, `/usr/local/bin/helix-space` manages isolated X11 virtual displays per session:
+When `--with-desktop` is enabled, `/usr/local/bin/helix-space` manages isolated X11 virtual displays per session.
+
+### Commands
 
 | Command | Description |
 |---|---|
-| `helix-space create <session-id> [--bind 127.0.0.1] [--resolution 1440x900]` | Allocate an unused display (`:11`, `:12`, …), start `Xvnc` (or `Xvfb` fallback) + `openbox` + loopback `websockify`/noVNC, and print JSON metadata. Idempotent if the session is already live. |
+| `helix-space create <session-id> [OPTIONS]` | Allocate an unused display (`:11`, `:12`, …), start `Xvnc` (or `Xvfb` fallback) + `openbox` + `websockify`/noVNC, and print JSON metadata. Idempotent if the session is already live. |
 | `helix-space list [--json]` | List active virtual displays (automatically prunes dead PIDs and stale state files). |
 | `helix-space exec <session-id> [--] <cmd...>` | Run any command, browser, or Playwright suite inside that session's `DISPLAY` with its own mouse, keyboard, and window focus. |
 | `helix-space destroy <session-id>` | Gracefully stop all apps running on that display, plus `websockify`, `openbox`, and `Xvnc`/`Xvfb`, and clean up state/logs. |
 | `helix-space gc [--idle-minutes 30] [--dry-run]` | Prune dead spaces and destroy spaces idle longer than the threshold. |
+
+### `create` Options
+
+| Option | Default | Description |
+|---|---|---|
+| `--resolution <WxH>` | `1440x900` | Virtual screen geometry |
+| `--depth <16\|24\|32>` | `24` | Color depth in bits |
+| `--no-novnc` | off | Skip starting the `websockify`/noVNC HTTP proxy |
+| `--host <HOST>` | *(auto-detected IP)* | Hostname or IP advertised in `novncUrl` |
+| `--bind <ADDR>` | `0.0.0.0` | Listen address for the noVNC HTTP proxy (`helix-desktop` passes `--bind 127.0.0.1` for loopback-only access behind `helix-server`) |
+| `--vnc-bind <localhost\|all>` | `localhost` | Whether `Xvnc` binds only to loopback (`localhost`) or all interfaces (`all`) |
+
+### Walkthrough Example
+
+```bash
+# 1. Allocate an isolated virtual display for a session
+helix-space create task-42 --resolution 1440x900
+```
+
+Outputs machine-readable JSON:
+
+```json
+{
+  "sessionId": "task-42",
+  "display": ":11",
+  "resolution": "1440x900",
+  "backend": "xvnc",
+  "vncPort": 5911,
+  "novncPort": 6080,
+  "novncUrl": "http://192.168.1.50:6080/vnc.html?autoconnect=true&resize=scale"
+}
+```
+
+```bash
+# 2. Run a browser, Playwright test, or GUI automation inside that session's display
+helix-space exec task-42 -- xdotool getdisplaygeometry
+helix-space exec task-42 -- scrot /tmp/task-42.png
+
+# 3. Watch it live directly inside Helix's embedded Screen panel (or via novncUrl)
+
+# 4. List active displays or tear down when done
+helix-space list
+helix-space destroy task-42
+```
+
+> **Optional VNC Password:** By default, `Xvnc` binds to `127.0.0.1` (`-localhost yes`). If you want password-protected VNC authentication, create `~/.config/helix-space/vncpasswd` with `vncpasswd ~/.config/helix-space/vncpasswd` — `helix-space` automatically enables `VncAuth` whenever that file exists.
 
 ---
 
@@ -194,4 +294,5 @@ When `--with-desktop` is enabled, `/usr/local/bin/helix-space` manages isolated 
   helix-server service restart
   ```
 - **Safe re-runs**: `helix-worker-setup.sh` is idempotent. Re-running it to add `--with-rust`, `--with-tailscale`, or additional `--acps` preserves your existing SQLite database and paired devices.
+- **ARM64 hosts**: If a prebuilt `helix-server-linux-arm64.tar.gz` release archive is not yet published on GitHub Releases, the bootstrap script automatically falls back to installing Rust and compiling `helix-server` from source.
 - **Proxmox LXC containers**: Enable **Nesting** (`features: nesting=1`) in Proxmox container options if you plan to run Docker or Chromium sandboxing inside an unprivileged LXC container.

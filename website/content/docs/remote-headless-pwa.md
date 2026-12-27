@@ -90,6 +90,69 @@ Standalone `helix-server` supports three update workflows (preserving your SQLit
 
 ---
 
+## Option 3: Linux Worker (Proxmox / VM / Docker)
+
+> **Full Guide:** See [Linux Worker Bootstrap, Docker & Virtual Displays (`helix-space`)](linux-worker-and-virtual-displays) for the architecture diagram, full CLI flag reference, Docker Compose options, and pairing walkthrough.
+
+If you want a turnkey Linux Remote Worker with developer tools (`git`, `build-essential`, `jq`, `ripgrep`, `tmux`, `gh`, Node 22, Python 3 + `uv`), preinstalled ACP coding agents, `helix-server` configured as a `systemd` service, and **per-session isolated virtual displays (`helix-space`)**, run the idempotent bootstrap script on any **Ubuntu 22.04/24.04/26.04** or **Debian 12+** VM (e.g., Proxmox), LXC container, or VPS:
+
+```bash
+# Full worker with default ACPs (claude,codex,opencode,omp,gemini,agy) + virtual displays
+curl -fsSL https://raw.githubusercontent.com/toolsmith-dev/helix/main/scripts/helix-worker-setup.sh | sudo bash -s -- --yes
+
+# Preview everything first without modifying the host
+curl -fsSL https://raw.githubusercontent.com/toolsmith-dev/helix/main/scripts/helix-worker-setup.sh | bash -s -- --dry-run
+```
+
+### Bootstrap Flags
+
+| Flag | Default | Description |
+|---|---|---|
+| `--acps <list>` | `claude,codex,opencode,omp,gemini,agy` | Comma-separated ACPs (`claude,codex,opencode,omp,gemini,agy`), `all`, or `none` |
+| `--with-desktop` / `--no-desktop` | `--with-desktop` | Install Xvnc, Xvfb, Openbox, `xdotool`, `scrot`, noVNC/websockify, Chromium/Playwright deps, and `/usr/local/bin/helix-space` |
+| `--with-rust` | off | Install Rust stable via `rustup` + `sccache` + `cargo-nextest` |
+| `--with-tailscale` | off | Install Tailscale for private HTTPS via `tailscale serve` |
+| `--user <name>` | `$SUDO_USER` / current user / `helix` | Non-root OS user for running `helix-server` and ACP agents |
+| `--port <port>` | `7878` | `helix-server` HTTP/WebSocket port |
+| `--non-interactive` / `--yes` | off | Skip confirmation prompts |
+| `--dry-run` | off | Print the planned steps and commands without making changes |
+
+### Per-Session Virtual Displays (`helix-space`)
+
+When `--with-desktop` is enabled, `/usr/local/bin/helix-space` gives each parallel agent session its own private X11 display (`:11`, `:12`, ...), Openbox window manager, pointer, keyboard, and optional noVNC browser viewer:
+
+```bash
+# Allocate an isolated display (prints JSON: sessionId, display, vncPort, novncPort, novncUrl)
+helix-space create session-1 --resolution 1440x900
+
+# Run any browser, Playwright test, or GUI app inside that session's display
+helix-space exec session-1 -- xdotool getdisplaygeometry
+
+# Inspect active displays (automatically prunes dead PIDs)
+helix-space list
+
+# Tear down a display or garbage-collect idle displays
+helix-space destroy session-1
+helix-space gc --idle-minutes 30
+```
+
+### Docker Worker (`docker/helix-worker`)
+
+To run the same Ubuntu 24.04 Linux Worker stack in Docker with persistent volumes for `/workspace`, `/data`, and `~/.config`:
+
+```bash
+# Build and start (exposes 7878 for helix-server and 6080-6089 for noVNC displays)
+docker compose -f docker/helix-worker/docker-compose.yml up -d --build
+
+# Pair a browser, phone, or Helix Desktop app
+docker exec -it helix-worker helix-server pair
+
+# Spin up an isolated virtual display inside the container
+docker exec -it helix-worker helix-space create demo --resolution 1440x900
+```
+
+---
+
 ## Pairing Browsers, Desktop Clients & Phones
 
 Helix uses one-time pairing codes to issue **device-scoped Bearer tokens** for HTTP and WebSocket authentication:
