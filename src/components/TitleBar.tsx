@@ -59,6 +59,9 @@ interface TitleBarProps {
   onQuitApp?: () => void;
   canInstallPwa?: boolean;
   onInstallPwa?: () => void;
+  mobileActiveTabLabel?: string;
+  mobileOpenTabCount?: number;
+  onOpenMobileTabSwitcher?: () => void;
 }
 
 function SidebarToggleIcon({ open }: { open: boolean }) {
@@ -114,6 +117,9 @@ export default function TitleBar({
   onQuitApp,
   canInstallPwa = false,
   onInstallPwa,
+  mobileActiveTabLabel,
+  mobileOpenTabCount,
+  onOpenMobileTabSwitcher,
 }: TitleBarProps) {
   const isTauri = isTauriEnv();
   const paletteShortcut = formatShortcut("K");
@@ -240,7 +246,7 @@ export default function TitleBar({
     <div
       data-tauri-drag-region="deep"
       data-testid="title-bar"
-      className="sticky top-0 z-40 w-full min-w-0 h-10 px-1.5 sm:px-2 border-b border-border bg-card/95 helix-glass-surface backdrop-blur-sm flex items-center justify-between gap-1.5 sm:gap-2 md:grid md:grid-cols-[1fr_auto_1fr] md:gap-3 shrink-0 select-none"
+      className="sticky top-0 z-40 w-full min-w-0 h-11 md:h-10 px-1.5 sm:px-2 border-b border-border bg-card/95 helix-glass-surface backdrop-blur-sm flex items-center justify-between gap-1 sm:gap-2 md:grid md:grid-cols-[1fr_auto_1fr] md:gap-3 shrink-0 select-none"
     >
       <div className="flex items-center gap-1 md:gap-1.5 shrink-0 md:justify-self-start">
         <div ref={menuContainerRef} className="relative flex items-center">
@@ -254,7 +260,7 @@ export default function TitleBar({
               setUpdateCheckStatus("idle");
               setMenuOpen((v) => !v);
             }}
-            className={`h-8 md:h-7 px-1.5 rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+            className={`h-10 min-w-[40px] md:h-7 md:min-w-0 px-1.5 rounded-md inline-flex items-center justify-center gap-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
               menuOpen
                 ? "bg-accent text-foreground"
                 : "text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -445,21 +451,57 @@ export default function TitleBar({
             aria-pressed={sidebarOpen}
             title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
             onClick={onToggleSidebar}
-            className="h-8 w-8 md:h-7 md:w-7 text-muted-foreground hover:text-foreground"
+            className={`h-10 w-10 md:h-7 md:w-7 text-muted-foreground hover:text-foreground ${
+              onOpenMobileTabSwitcher && mobileActiveTabLabel
+                ? "hidden md:inline-flex"
+                : ""
+            }`}
           >
             <SidebarToggleIcon open={sidebarOpen} />
           </Button>
         )}
       </div>
 
-      <div className="flex-1 self-stretch flex items-center justify-end md:justify-center min-w-0 md:flex-none md:justify-self-center">
+      <div className="flex-1 self-stretch flex items-center justify-end md:justify-center gap-1 min-w-0 md:flex-none md:justify-self-center">
+        {showWorkspaceControls &&
+          uiMode !== "simple" &&
+          onOpenMobileTabSwitcher &&
+          mobileActiveTabLabel && (
+            <button
+              type="button"
+              data-testid="mobile-current-tab-trigger"
+              aria-label={`Switch open tabs (${mobileActiveTabLabel}${
+                typeof mobileOpenTabCount === "number" && mobileOpenTabCount > 0
+                  ? `, ${mobileOpenTabCount} open`
+                  : ""
+              })`}
+              onClick={onOpenMobileTabSwitcher}
+              className="md:hidden flex-1 min-w-0 max-w-[230px] h-10 px-2 rounded-md border border-border/70 bg-muted/40 hover:bg-muted/70 text-xs text-foreground flex items-center justify-between gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <span className="truncate font-medium min-w-0">
+                {mobileActiveTabLabel}
+              </span>
+              <span className="inline-flex items-center gap-0.5 shrink-0 text-muted-foreground">
+                {typeof mobileOpenTabCount === "number" &&
+                  mobileOpenTabCount > 0 && (
+                    <span
+                      data-testid="mobile-current-tab-count"
+                      className="px-1 min-w-[16px] h-4 rounded-full bg-primary/15 text-primary text-[10px] leading-4 font-semibold tabular-nums text-center"
+                    >
+                      {mobileOpenTabCount > 99 ? "99+" : mobileOpenTabCount}
+                    </span>
+                  )}
+                <ChevronDown className="h-3 w-3 shrink-0" />
+              </span>
+            </button>
+          )}
         {showWorkspaceControls && onOpenCommandPalette && (
           <button
             type="button"
             aria-label="Command palette"
             title={`Search projects, chats, or commands (${paletteShortcut})`}
             onClick={onOpenCommandPalette}
-            className="h-8 w-8 md:w-[280px] lg:w-[380px] xl:w-[420px] md:h-7 px-0 md:px-3 rounded-md border border-border/80 bg-muted/50 hover:bg-muted text-xs text-muted-foreground hover:text-foreground flex items-center justify-center md:justify-between gap-1.5 md:gap-2 transition-colors min-w-0 shrink-0 cursor-pointer"
+            className="h-10 w-10 md:w-[280px] lg:w-[380px] xl:w-[420px] md:h-7 px-0 md:px-3 rounded-md border border-border/80 bg-muted/50 hover:bg-muted text-xs text-muted-foreground hover:text-foreground flex items-center justify-center md:justify-between gap-1.5 md:gap-2 transition-colors min-w-0 shrink-0 cursor-pointer"
           >
             <span className="flex items-center gap-1.5 md:gap-2 min-w-0 truncate">
               <Search className="h-3.5 w-3.5 shrink-0" />
@@ -481,7 +523,7 @@ export default function TitleBar({
             aria-label="Install Helix app"
             title="Install Helix as an app"
             onClick={onInstallPwa}
-            className="h-8 w-8 sm:w-auto md:h-7 px-0 sm:px-2.5 rounded-md border border-border/80 bg-muted/40 hover:bg-accent text-muted-foreground hover:text-foreground text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0"
+            className="h-10 w-10 sm:w-auto md:h-7 px-0 sm:px-2.5 rounded-md border border-border/80 bg-muted/40 hover:bg-accent text-muted-foreground hover:text-foreground text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0"
           >
             <Download className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden sm:inline">Install</span>
@@ -494,7 +536,7 @@ export default function TitleBar({
             title={`Helix v${availableUpdate.version} is available — click to install and restart`}
             disabled={isInstallingUpdate}
             onClick={onInstallUpdate}
-            className="h-8 md:h-7 px-2 sm:px-2.5 rounded-md border border-primary/40 bg-primary/15 hover:bg-primary/25 text-primary text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
+            className="h-10 md:h-7 px-2 sm:px-2.5 rounded-md border border-primary/40 bg-primary/15 hover:bg-primary/25 text-primary text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
           >
             {!isInstallingUpdate && (
               <span className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse shrink-0" />
@@ -528,7 +570,7 @@ export default function TitleBar({
               onClick={() =>
                 onChangeUiMode(uiMode === "simple" ? "advanced" : "simple")
               }
-              className="sm:hidden h-8 px-2 rounded-full border border-border/80 bg-muted/50 hover:bg-accent text-foreground text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="sm:hidden h-10 px-2 rounded-full border border-border/80 bg-muted/50 hover:bg-accent text-foreground text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <ArrowLeftRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
               <span>{uiMode === "simple" ? "Simple" : "Advanced"}</span>

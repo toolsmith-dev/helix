@@ -214,6 +214,13 @@ import SimpleModeBar, {
   type CaptainUnreadKind,
   type SimpleModeNavView,
 } from "./components/SimpleModeBar";
+import AdvancedModeBottomNav, {
+  MobileAdvancedMoreSheet,
+  MobileTabSwitcherSheet,
+  type AdvancedBottomDestination,
+  type TabActivityTone,
+} from "./components/AdvancedModeBottomNav";
+import { disambiguateCaptainTabTitles } from "./utils/captainTitle";
 import { usePwaInstallPrompt } from "./pwa";
 import { checkForAppUpdate, type UpdateInfo } from "./updater";
 import {
@@ -460,6 +467,8 @@ function App() {
     return window.matchMedia("(max-width: 767px)").matches;
   });
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => !isMobile);
+  const [mobileTabSwitcherOpen, setMobileTabSwitcherOpen] = useState(false);
+  const [mobileMoreSheetOpen, setMobileMoreSheetOpen] = useState(false);
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
   const sidebarPresence = useAnimatedPresence(sidebarOpen, 400);
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
@@ -595,6 +604,9 @@ function App() {
       setIsMobile(matches);
       if (matches) {
         setSidebarOpen(false);
+      } else {
+        setMobileTabSwitcherOpen(false);
+        setMobileMoreSheetOpen(false);
       }
     };
     const handler = (e: MediaQueryListEvent) => update(e.matches);
@@ -2026,7 +2038,9 @@ function App() {
             const restoredMc = hasSavedWorkspaceTabs
               ? Boolean(saved.openMissionControlTab)
               : restored.length === 0;
-            setOpenMissionControlTab(restoredMc);
+            const willHaveAnyTab =
+              restored.length > 0 || restoredInbox || restoredMc;
+            setOpenMissionControlTab(willHaveAnyTab ? restoredMc : true);
             setOpenInboxTab(restoredInbox);
             if (restored.length > 0) {
               setOpenSessions(restored);
@@ -2051,16 +2065,6 @@ function App() {
             } else if (restored.length === 0 && restoredInbox && !restoredMc) {
               setShowInbox(true);
               setShowMissionControl(false);
-            } else {
-              // A restored session takes precedence over an open Mission
-              // Control tab; only focus Mission Control when there is no
-              // session or Inbox to return to.
-              const hasRestoredSession = restored.length > 0;
-              const focusInbox = !hasRestoredSession && restoredInbox;
-              setShowInbox(focusInbox);
-              setShowMissionControl(
-                !hasRestoredSession && !focusInbox && restoredMc,
-              );
             }
           }
         }
@@ -3826,8 +3830,12 @@ function App() {
       remainingProjectIds.length === 0 &&
       remainingPrTabs.length === 0 &&
       remainingIssueTabs.length === 0 &&
-      !remainingInbox;
+      !remainingInbox &&
+      !remainingMc;
 
+    if (nothingLeft) {
+      remainingMc = true;
+    }
 
     let preferredFocusAfterClose: string | null = null;
     if (sessionIdsToClose.size > 0) {
@@ -3913,7 +3921,7 @@ function App() {
         );
       } else if (remainingInbox) {
         setShowInbox(true);
-      } else if (remainingMc) {
+      } else {
         setOpenMissionControlTab(true);
         setShowMissionControl(true);
       }
@@ -4277,6 +4285,13 @@ function App() {
   }, [isMobile, refreshInboxSummary]);
 
   const closeMissionControlTab = useCallback(() => {
+    const hasOtherTabs =
+      openInboxTab ||
+      openSessions.length > 0 ||
+      openProjectTabIds.length > 0 ||
+      openPrTabs.length > 0 ||
+      openIssueTabs.length > 0;
+    if (!hasOtherTabs) return;
     const wasActive =
       showMissionControl ||
       (!showInbox &&
@@ -4285,14 +4300,6 @@ function App() {
         !focusedProjectTabId &&
         openSessions.length === 0);
     setOpenMissionControlTab(false);
-    void savePersistedWorkspace(activeBackendId, {
-      openSessionIds: openSessions.map((s) => s.id),
-      focusedSessionId,
-      layoutMode,
-      openMissionControlTab: false,
-      openInboxTab,
-      focusedWorkspaceTab: null,
-    });
     setShowMissionControl(false);
     if (wasActive) {
       if (openInboxTab) {
@@ -4335,6 +4342,9 @@ function App() {
         setFocusedPrTabId(openPrTabs[openPrTabs.length - 1].id);
       } else if (openIssueTabs.length > 0) {
         setFocusedIssueTabId(openIssueTabs[openIssueTabs.length - 1].id);
+      } else {
+        setOpenMissionControlTab(true);
+        setShowMissionControl(true);
       }
     }
   }, [
@@ -5267,6 +5277,7 @@ function App() {
   const sidebarNode = (
     <ProjectSidebar
       width={isMobile ? 288 : sidebarWidth}
+      onCloseMobileDrawer={isMobile ? () => setSidebarOpen(false) : undefined}
       projects={projects}
       sessionsByProject={visibleSessionsByProject}
       standaloneSessions={visibleStandaloneSessions}
@@ -5411,7 +5422,57 @@ function App() {
         layoutMode={layoutMode}
         onChangeLayoutMode={handleChangeLayoutMode}
         sidebarOpen={sidebarOpen}
-        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onToggleSidebar={() => {
+          setMobileTabSwitcherOpen(false);
+          setMobileMoreSheetOpen(false);
+          setSidebarOpen((v) => !v);
+        }}
+        mobileActiveTabLabel={(() => {
+          if (isSimpleMode) return undefined;
+          if (openMissionControlTab && isMissionControlActive) {
+            return "Mission Control";
+          }
+          if (openInboxTab && showInbox) return "Inbox";
+          if (focusedPrTabId) {
+            return (
+              openPrTabs.find((t) => t.id === focusedPrTabId)?.title ??
+              "Pull Requests"
+            );
+          }
+          if (focusedIssueTabId) {
+            return (
+              openIssueTabs.find((t) => t.id === focusedIssueTabId)?.title ??
+              "Issues"
+            );
+          }
+          if (focusedProjectTabId) {
+            return (
+              openProjectTabs.find((p) => p.id === focusedProjectTabId)?.name ??
+              "Project"
+            );
+          }
+          const focusedSession = openSessions.find(
+            (s) => s.id === focusedSessionId,
+          );
+          if (focusedSession) {
+            const titles = disambiguateCaptainTabTitles(openSessions);
+            return titles.get(focusedSession.id) ?? focusedSession.title;
+          }
+          return "Tabs";
+        })()}
+        mobileOpenTabCount={
+          (openMissionControlTab ? 1 : 0) +
+          (openInboxTab ? 1 : 0) +
+          openSessions.length +
+          openProjectTabs.length +
+          openPrTabs.length +
+          openIssueTabs.length
+        }
+        onOpenMobileTabSwitcher={() => {
+          setSidebarOpen(false);
+          setMobileMoreSheetOpen(false);
+          setMobileTabSwitcherOpen(true);
+        }}
         onOpenCommandPalette={() => setShowPalette(true)}
         onNewQuickChat={() => void handleCreateStandaloneSession()}
         onNewProject={() => setShowCreateProject(true)}
@@ -5534,7 +5595,7 @@ function App() {
               aria-hidden={!sidebarOpen || undefined}
               data-state={sidebarPresence.isVisible ? "open" : "closed"}
               className={cn(
-                "fixed inset-0 z-40 flex pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]",
+                "fixed inset-0 z-[50] flex pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]",
                 !sidebarOpen && "pointer-events-none",
               )}
             >
@@ -5732,7 +5793,15 @@ function App() {
             }
             missionControlBadgeCount={missionControlAttentionCount}
             onSelectMissionControlTab={openMissionControl}
-            onCloseMissionControlTab={closeMissionControlTab}
+            onCloseMissionControlTab={
+              openInboxTab ||
+              openSessions.length > 0 ||
+              openProjectTabs.length > 0 ||
+              openPrTabs.length > 0 ||
+              openIssueTabs.length > 0
+                ? closeMissionControlTab
+                : undefined
+            }
             openInboxTab={openInboxTab}
             focusedInboxTab={openInboxTab && showInbox}
             inboxBadgeCount={inboxBadgeCount}
@@ -6910,6 +6979,190 @@ function App() {
                 }
               }}
             />
+          );
+        })()}
+        {!isSimpleMode && (() => {
+          const totalOpenTabCount =
+            (openMissionControlTab ? 1 : 0) +
+            (openInboxTab ? 1 : 0) +
+            openSessions.length +
+            openProjectTabs.length +
+            openPrTabs.length +
+            openIssueTabs.length;
+
+          const activeDestination: AdvancedBottomDestination =
+            openMissionControlTab && isMissionControlActive
+              ? "mission_control"
+              : openInboxTab && showInbox
+                ? "inbox"
+                : focusedSessionId &&
+                    !focusedProjectTabId &&
+                    !focusedPrTabId &&
+                    !focusedIssueTabId
+                  ? "chat"
+                  : "other";
+
+          const tabActivityTone: TabActivityTone | null = openSessions.some(
+            (s) => sessionActivity[s.id]?.hasPendingPermission,
+          )
+            ? "permission"
+            : openSessions.some((s) => {
+                  const act = sessionActivity[s.id];
+                  return (
+                    !act?.hasPendingPermission &&
+                    !act?.isLoading &&
+                    act?.completionState === "error"
+                  );
+                })
+              ? "error"
+              : openSessions.some((s) => sessionActivity[s.id]?.isLoading)
+                ? "running"
+                : openSessions.some((s) => {
+                      const act = sessionActivity[s.id];
+                      return (
+                        !act?.hasPendingPermission &&
+                        !act?.isLoading &&
+                        act?.completionState === "finished"
+                      );
+                    })
+                  ? "finished"
+                  : null;
+
+          return (
+            <>
+              <AdvancedModeBottomNav
+                sidebarOpen={sidebarOpen}
+                onToggleSidebar={() => {
+                  setMobileTabSwitcherOpen(false);
+                  setMobileMoreSheetOpen(false);
+                  setSidebarOpen((v) => !v);
+                }}
+                tabSwitcherOpen={mobileTabSwitcherOpen}
+                onToggleTabSwitcher={() => {
+                  setSidebarOpen(false);
+                  setMobileMoreSheetOpen(false);
+                  setMobileTabSwitcherOpen((v) => !v);
+                }}
+                moreSheetOpen={mobileMoreSheetOpen}
+                onToggleMoreSheet={() => {
+                  setSidebarOpen(false);
+                  setMobileTabSwitcherOpen(false);
+                  setMobileMoreSheetOpen((v) => !v);
+                }}
+                activeDestination={activeDestination}
+                totalOpenTabCount={totalOpenTabCount}
+                tabActivityTone={tabActivityTone}
+                missionControlBadgeCount={missionControlAttentionCount}
+                inboxBadgeCount={inboxBadgeCount}
+                prBadgeCount={prReviewBadgeCount}
+                onOpenMissionControl={() => {
+                  setSidebarOpen(false);
+                  setMobileTabSwitcherOpen(false);
+                  setMobileMoreSheetOpen(false);
+                  openMissionControl();
+                }}
+                onOpenInbox={() => {
+                  setSidebarOpen(false);
+                  setMobileTabSwitcherOpen(false);
+                  setMobileMoreSheetOpen(false);
+                  openInbox();
+                }}
+              />
+              <MobileTabSwitcherSheet
+                open={mobileTabSwitcherOpen}
+                onClose={() => setMobileTabSwitcherOpen(false)}
+                openMissionControlTab={openMissionControlTab}
+                focusedMissionControlTab={
+                  openMissionControlTab && isMissionControlActive
+                }
+                missionControlBadgeCount={missionControlAttentionCount}
+                onSelectMissionControlTab={openMissionControl}
+                onCloseMissionControlTab={
+                  openInboxTab ||
+                  openSessions.length > 0 ||
+                  openProjectTabs.length > 0 ||
+                  openPrTabs.length > 0 ||
+                  openIssueTabs.length > 0
+                    ? closeMissionControlTab
+                    : undefined
+                }
+                openInboxTab={openInboxTab}
+                focusedInboxTab={openInboxTab && showInbox}
+                inboxBadgeCount={inboxBadgeCount}
+                onSelectInboxTab={openInbox}
+                onCloseInboxTab={closeInboxTab}
+                openSessions={openSessions}
+                focusedSessionId={focusedSessionId}
+                openProjectTabs={openProjectTabs}
+                focusedProjectTabId={focusedProjectTabId}
+                openPrTabs={openPrTabs}
+                focusedPrTabId={focusedPrTabId}
+                openIssueTabs={openIssueTabs}
+                focusedIssueTabId={focusedIssueTabId}
+                projects={projects}
+                sessionActivity={sessionActivity}
+                onSelectSession={(s) => {
+                  clearSessionCompletion(s.id);
+                  startTransition(() => {
+                    setSelectedProjectId(s.project_id);
+                    setFocusedPrTabId(null);
+                    setFocusedIssueTabId(null);
+                    setFocusedProjectTabId(null);
+                    setShowMissionControl(false);
+                    setShowInbox(false);
+                    setFocusedSessionId(s.id);
+                    requestComposerFocus(s.id);
+                  });
+                }}
+                onCloseSession={closeSession}
+                onSelectProjectTab={(project) => {
+                  setSelectedProjectId(project.id);
+                  setFocusedProjectTabId(project.id);
+                  setFocusedPrTabId(null);
+                  setFocusedIssueTabId(null);
+                  setShowMissionControl(false);
+                  setShowInbox(false);
+                  void refreshProjectSessions(project.id);
+                }}
+                onCloseProjectTab={closeProjectTab}
+                onSelectPrTab={(tab) => {
+                  setFocusedPrTabId(tab.id);
+                  setFocusedIssueTabId(null);
+                  setFocusedProjectTabId(null);
+                  setShowMissionControl(false);
+                  setShowInbox(false);
+                }}
+                onClosePrTab={closePrTab}
+                onSelectIssueTab={(tab) => {
+                  setFocusedIssueTabId(tab.id);
+                  setFocusedPrTabId(null);
+                  setFocusedProjectTabId(null);
+                  setShowMissionControl(false);
+                  setShowInbox(false);
+                }}
+                onCloseIssueTab={closeIssueTab}
+                onCloseTabs={closeTabs}
+                onNewChat={() => void handleCreateStandaloneSession()}
+                onNewCaptain={() => void handleCreateCaptainSession(null)}
+                isCreatingSession={isCreatingSession}
+              />
+              <MobileAdvancedMoreSheet
+                open={mobileMoreSheetOpen}
+                onClose={() => setMobileMoreSheetOpen(false)}
+                onNewChat={() => void handleCreateStandaloneSession()}
+                onNewCaptain={() => void handleCreateCaptainSession(null)}
+                onOpenPullRequests={() => openPullRequestInboxTab()}
+                onOpenIssues={() => openIssuesInboxTab()}
+                onOpenCommandPalette={() => setShowPalette(true)}
+                onOpenSettings={() => openSettings("chat")}
+                darkMode={darkMode}
+                onToggleDarkMode={() => setDarkMode(!darkMode)}
+                prBadgeCount={prReviewBadgeCount}
+                showPullRequests={settings.showSidebarPullRequests}
+                showIssues={settings.showSidebarIssues}
+                isCreatingSession={isCreatingSession}
+              />
+            </>
           );
         })()}
       </div>

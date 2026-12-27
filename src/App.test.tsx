@@ -1744,70 +1744,6 @@ describe("App", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("focuses restored sessions instead of an open Mission Control tab on reload, but focuses Mission Control when no sessions are restored", async () => {
-    vi.mocked(api.listProjects).mockResolvedValue([
-      {
-        id: "p1",
-        name: "Alpha",
-        description: "",
-        working_dir: "C:/work",
-        instructions: "",
-        default_agent_connection_id: null,
-        default_config_options: "",
-        permission_policy: "ask" as const,
-        created_at: "2026-01-01T00:00:00Z",
-        updated_at: "2026-01-01T00:00:00Z",
-      },
-    ]);
-    vi.mocked(api.listSessionsForProject).mockResolvedValue([
-      {
-        id: "s1",
-        project_id: "p1",
-        title: "Chat One",
-        agent_connection_id: null,
-        acp_session_id: null,
-        created_at: "2026-01-01T00:00:00Z",
-        updated_at: "2026-01-01T00:00:00Z",
-      },
-    ]);
-
-    localStorage.setItem(
-      "helix_open_workspace_local",
-      JSON.stringify({
-        openSessionIds: ["s1"],
-        focusedSessionId: "s1",
-        layoutMode: "single",
-        openMissionControlTab: true,
-        openInboxTab: false,
-        focusedWorkspaceTab: null,
-      }),
-    );
-
-    const first = render(<App />);
-    expect(
-      await screen.findByRole("heading", { level: 2, name: "Chat One" }),
-    ).toBeInTheDocument();
-    expect(screen.getByTestId("tab-mission-control")).toBeInTheDocument();
-    expect(screen.queryByTestId("mission-control-view")).not.toBeInTheDocument();
-    first.unmount();
-
-    localStorage.setItem(
-      "helix_open_workspace_local",
-      JSON.stringify({
-        openSessionIds: [],
-        focusedSessionId: null,
-        layoutMode: "single",
-        openMissionControlTab: true,
-        openInboxTab: false,
-        focusedWorkspaceTab: null,
-      }),
-    );
-
-    const second = render(<App />);
-    expect(await screen.findByTestId("mission-control-view")).toBeInTheDocument();
-    second.unmount();
-  });
-
   it("renders ready-state Bento cards and agent status footer when ACP agents are configured", async () => {
     vi.mocked(api.listAgentConnections).mockResolvedValue([
       {
@@ -4915,49 +4851,6 @@ describe("App", () => {
     expect(await screen.findByTestId("tab-mission-control")).toBeInTheDocument();
   });
 
-  it("allows closing Mission Control when it is the only open tab and shows the home screen", async () => {
-    const user = userEvent.setup();
-    vi.mocked(api.listProjects).mockResolvedValue([]);
-    vi.mocked(api.listStandaloneSessions).mockResolvedValue([]);
-    vi.mocked(api.listAgentConnections).mockResolvedValue([
-      {
-        id: "a1",
-        name: "Hermes",
-        transport: "stdio",
-        config: "{}",
-        is_default: true,
-        default_config_options: "{}",
-        created_at: "2026-01-01T00:00:00Z",
-      },
-    ]);
-
-    const { unmount } = render(<App />);
-
-    expect(await screen.findByTestId("tab-mission-control")).toBeInTheDocument();
-    await user.click(
-      screen.getByRole("button", { name: "Close tab Mission Control" }),
-    );
-
-    // Tab is closed and the home screen is shown.
-    expect(screen.queryByTestId("tab-mission-control")).not.toBeInTheDocument();
-    expect(await screen.findByText(/Welcome to Helix/i)).toBeInTheDocument();
-    // Closing the last tab persists as a closed tab across reloads.
-    unmount();
-    render(<App />);
-    await waitFor(() => {
-      expect(api.listProjects).toHaveBeenCalled();
-    });
-    expect(screen.queryByTestId("tab-mission-control")).not.toBeInTheDocument();
-    expect(await screen.findByText(/Welcome to Helix/i)).toBeInTheDocument();
-
-    // Can reopen Mission Control as a tab from the sidebar/nav.
-    const nav = screen.getByTestId("sidebar-workspace-nav");
-    await user.click(
-      within(nav).getByRole("button", { name: /Mission Control/i }),
-    );
-    expect(await screen.findByTestId("tab-mission-control")).toBeInTheDocument();
-  });
-
   it("propagates session-updated title changes for remote worker chats from New Chat in tab bar and sidebar", async () => {
     const user = userEvent.setup();
     const listeners = new Map<
@@ -5518,5 +5411,160 @@ describe("App", () => {
       await screen.findByRole("dialog", { name: "Create project" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Create a Project")).toBeInTheDocument();
+  });
+
+  it("wires AdvancedModeBottomNav, MobileTabSwitcherSheet, MobileAdvancedMoreSheet, and mobile sidebar drawer in Advanced Mode", async () => {
+    const user = userEvent.setup();
+    const originalMatchMedia = window.matchMedia;
+    // Simulate a mobile portrait viewport (< 768px)
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(max-width: 767px)",
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      const s1: Session = {
+        id: "mob-s1",
+        project_id: null,
+        title: "Workspace Captain",
+        agent_connection_id: null,
+        acp_session_id: null,
+        session_kind: "captain",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:05:00Z",
+      };
+      const s2: Session = {
+        id: "mob-s2",
+        project_id: null,
+        title: "Mobile Refactor",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:06:00Z",
+      };
+      const newChatSession: Session = {
+        id: "mob-s3",
+        project_id: null,
+        title: "Fresh Mobile Chat",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:07:00Z",
+      };
+
+      vi.mocked(api.listProjects).mockResolvedValue([]);
+      vi.mocked(api.listStandaloneSessions).mockResolvedValue([s1, s2]);
+      vi.mocked(api.createSession).mockResolvedValue(newChatSession);
+
+      render(<App />);
+
+      // Bottom nav is present in Advanced Mode
+      const bottomNav = await screen.findByTestId("advanced-mode-bottom-nav");
+      expect(bottomNav).toBeInTheDocument();
+      expect(bottomNav.className).toContain("md:hidden");
+
+      // Open mobile sidebar drawer via bottom nav Sessions button and close via mobile-sidebar-close
+      await user.click(screen.getByTestId("advanced-bottom-sessions"));
+      const mobileCloseBtn = await screen.findByTestId("mobile-sidebar-close");
+      expect(mobileCloseBtn).toBeInTheDocument();
+
+      // Open a session from the mobile sidebar drawer
+      await user.click(screen.getByText("Mobile Refactor"));
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("mobile-current-tab-trigger"),
+        ).toHaveTextContent("Mobile Refactor");
+      });
+
+      // Re-open sidebar and dismiss via the mobile close button
+      await user.click(screen.getByTestId("advanced-bottom-sessions"));
+      await user.click(await screen.findByTestId("mobile-sidebar-close"));
+      expect(
+        screen.getByTestId("advanced-bottom-sessions"),
+      ).toHaveAttribute("aria-pressed", "false");
+
+      // Open MobileTabSwitcherSheet via TitleBar current-tab trigger and create a New Chat
+      await user.click(screen.getByTestId("mobile-current-tab-trigger"));
+      expect(
+        await screen.findByTestId("mobile-tab-switcher-sheet"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByTestId("mobile-tab-item-session-mob-s2"),
+      ).toBeInTheDocument();
+
+      await user.click(screen.getByTestId("mobile-tab-switcher-new-chat"));
+      await waitFor(() => {
+        expect(api.createSession).toHaveBeenCalledTimes(1);
+      });
+      expect(
+        screen.queryByTestId("mobile-tab-switcher-sheet"),
+      ).not.toBeInTheDocument();
+
+      // Open MobileTabSwitcherSheet via bottom nav Tabs button and close Mobile Refactor tab
+      await user.click(screen.getByTestId("advanced-bottom-tabs"));
+      const switcherSheet = await screen.findByTestId(
+        "mobile-tab-switcher-sheet",
+      );
+      expect(switcherSheet).toBeInTheDocument();
+      await user.click(
+        within(switcherSheet).getByRole("button", {
+          name: "Close tab Mobile Refactor",
+        }),
+      );
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("mobile-tab-item-session-mob-s2"),
+        ).not.toBeInTheDocument();
+      });
+      await user.click(
+        within(switcherSheet).getByRole("button", {
+          name: "Close tab switcher",
+        }),
+      );
+
+      // Navigate to Board (Mission Control) and Inbox via bottom nav
+      await user.click(screen.getByTestId("advanced-bottom-mission-control"));
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("advanced-bottom-mission-control"),
+        ).toHaveAttribute("aria-current", "page");
+      });
+
+      await user.click(screen.getByTestId("advanced-bottom-inbox"));
+      await waitFor(() => {
+        expect(screen.getByTestId("advanced-bottom-inbox")).toHaveAttribute(
+          "aria-current",
+          "page",
+        );
+      });
+
+      // Open MobileAdvancedMoreSheet and launch Settings
+      await user.click(screen.getByTestId("advanced-bottom-more"));
+      expect(
+        await screen.findByTestId("mobile-advanced-more-sheet"),
+      ).toBeInTheDocument();
+      await user.click(screen.getByTestId("mobile-more-settings"));
+      expect(
+        await screen.findByRole("dialog", { name: /Settings/i }),
+      ).toBeInTheDocument();
+      await user.keyboard("{Escape}");
+
+      // Switching to Simple Mode hides AdvancedModeBottomNav
+      await user.click(screen.getByTestId("ui-mode-toggle-mobile"));
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("advanced-mode-bottom-nav"),
+        ).not.toBeInTheDocument();
+      });
+      expect(screen.getByTestId("simple-mode-bar")).toBeInTheDocument();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });

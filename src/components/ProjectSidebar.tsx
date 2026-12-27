@@ -318,6 +318,7 @@ interface ProjectSidebarProps {
   darkMode: boolean;
   onToggleDarkMode: () => void;
   width?: number;
+  onCloseMobileDrawer?: () => void;
 }
 
 export default function ProjectSidebar({
@@ -381,6 +382,7 @@ export default function ProjectSidebar({
   darkMode,
   onToggleDarkMode,
   width,
+  onCloseMobileDrawer,
 }: ProjectSidebarProps) {
   const [isCreating, setIsCreating] = useState(false);
   const [selectedTagId, setSelectedTagId] = useState<string | null>(null);
@@ -1688,7 +1690,7 @@ export default function ProjectSidebar({
           }
         }}
         className={cn(
-          "group relative rounded-lg px-2.5 py-1.5 transition-colors border-l-2",
+          "group relative rounded-lg px-2.5 py-2 md:py-1.5 transition-colors border-l-2",
           renamingSessionId !== session.id && "cursor-pointer",
           isDragging && "opacity-50",
           isFocused
@@ -1802,7 +1804,7 @@ export default function ProjectSidebar({
                       ? "text-amber-500 font-medium"
                       : isRunning
                         ? "text-primary font-medium"
-                        : "hidden md:inline text-muted-foreground/75",
+                        : "text-muted-foreground/75",
                   )}
                 >
                   {needsPerm
@@ -1811,7 +1813,32 @@ export default function ProjectSidebar({
                       ? "Working"
                       : relativeTime}
                 </span>
-                <div className="flex md:hidden md:group-hover:flex md:group-focus-within:flex md:absolute md:right-1.5 md:top-1.5 items-center gap-0.5">
+                {isTopLevelSession && (
+                  <button
+                    type="button"
+                    data-testid={`sidebar-mobile-more-${session.id}`}
+                    aria-label={`More actions for ${session.title}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const menuWidth = 224;
+                      const menuHeight = 280;
+                      const x = Math.min(
+                        Math.max(8, rect.right - menuWidth),
+                        Math.max(8, window.innerWidth - menuWidth - 8),
+                      );
+                      const y = Math.min(
+                        rect.bottom + 4,
+                        Math.max(8, window.innerHeight - menuHeight - 8),
+                      );
+                      setContextMenu({ session, x, y });
+                    }}
+                    className="md:hidden h-8 w-8 -mr-1 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors cursor-pointer shrink-0"
+                  >
+                    <MoreHorizontal className="h-4 w-4" />
+                  </button>
+                )}
+                <div className="hidden md:group-hover:flex md:group-focus-within:flex md:absolute md:right-1.5 md:top-1.5 items-center gap-0.5">
                   <button
                     type="button"
                     aria-label={
@@ -2537,6 +2564,18 @@ export default function ProjectSidebar({
           >
             <FolderPlus className="h-4 w-4" />
           </button>
+          {onCloseMobileDrawer && (
+            <button
+              type="button"
+              data-testid="mobile-sidebar-close"
+              aria-label="Close sidebar"
+              title="Close sidebar"
+              onClick={onCloseMobileDrawer}
+              className="md:hidden h-9 w-9 inline-flex items-center justify-center rounded-lg border border-border/80 bg-muted/50 hover:bg-accent text-muted-foreground hover:text-foreground transition-colors shrink-0 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
         {/* Workspace Navigation (Mission Control, Inbox, Pull Requests, Issues) */}
@@ -2568,7 +2607,7 @@ export default function ProjectSidebar({
                   )
                 }
                 className={cn(
-                  "w-full h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
+                  "w-full h-10 md:h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
                   isMissionControlActive
                     ? "bg-primary/15 text-primary"
                     : "text-foreground/80 hover:bg-accent/60 hover:text-foreground",
@@ -2605,7 +2644,7 @@ export default function ProjectSidebar({
                   openWorkspaceNavContextMenu(e, "inbox", "Inbox")
                 }
                 className={cn(
-                  "w-full h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
+                  "w-full h-10 md:h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
                   isInboxActive
                     ? "bg-primary/15 text-primary"
                     : "text-foreground/80 hover:bg-accent/60 hover:text-foreground",
@@ -2646,7 +2685,7 @@ export default function ProjectSidebar({
                   )
                 }
                 className={cn(
-                  "w-full h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
+                  "w-full h-10 md:h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
                   isPullRequestsActive
                     ? "bg-primary/15 text-primary"
                     : "text-foreground/80 hover:bg-accent/60 hover:text-foreground",
@@ -2685,7 +2724,7 @@ export default function ProjectSidebar({
                   )
                 }
                 className={cn(
-                  "w-full h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
+                  "w-full h-10 md:h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
                   isIssuesActive
                     ? "bg-primary/15 text-primary"
                     : "text-foreground/80 hover:bg-accent/60 hover:text-foreground",
@@ -4520,7 +4559,7 @@ export default function ProjectSidebar({
               left: `${captainScopePopover.x}px`,
               top: `${captainScopePopover.y}px`,
             }}
-            className="fixed z-50 w-60 max-w-[calc(100vw-1rem)] rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 text-xs"
+            className="fixed z-[65] w-60 max-w-[calc(100vw-1rem)] rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 text-xs"
           >
             <CaptainScopePicker
               projects={projects}

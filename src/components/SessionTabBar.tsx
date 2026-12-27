@@ -912,7 +912,7 @@ export default function SessionTabBar({
     <>
       <header
         ref={headerRef}
-        className="h-8 md:h-9 bg-muted/25 helix-glass-tab-bar flex items-stretch min-w-0 shrink-0 select-none"
+        className="hidden md:flex h-8 md:h-9 bg-muted/25 helix-glass-tab-bar items-stretch min-w-0 shrink-0 select-none"
       >
         {canScrollLeft && (
           <button
