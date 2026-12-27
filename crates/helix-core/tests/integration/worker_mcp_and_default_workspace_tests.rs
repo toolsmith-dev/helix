@@ -245,6 +245,7 @@ async fn delegate_remote_task_uses_default_workspace_fallback_without_project_ma
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await
@@ -320,6 +321,7 @@ async fn worker_mcp_lists_nodes_dispatches_and_emits_remote_worker_updates() {
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await

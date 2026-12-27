@@ -33,6 +33,7 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  Server,
   ShieldAlert,
   SlidersHorizontal,
   Table2,
@@ -1722,8 +1723,22 @@ export default function MissionControlView({
                         <Loader2 className="h-3.5 w-3.5 text-emerald-500 animate-spin shrink-0 mt-0.5" />
                       )}
                       <span className="min-w-0 flex flex-col">
-                        <span className="truncate font-medium text-foreground">
-                          {sess.title}
+                        <span className="inline-flex items-center gap-1.5 min-w-0">
+                          <span className="truncate font-medium text-foreground">
+                            {sess.title}
+                          </span>
+                          {sess.isQueued && sess.workerNodeName && (
+                            <span
+                              data-testid={`mc-queued-worker-badge-${sess.sessionId}`}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0 rounded-full border border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[10px] font-medium shrink-0"
+                              title={`Queued for remote worker ${sess.workerNodeName}`}
+                            >
+                              <Server className="h-2.5 w-2.5 shrink-0" />
+                              <span className="truncate max-w-[110px]">
+                                {sess.workerNodeName}
+                              </span>
+                            </span>
+                          )}
                         </span>
                         <span
                           className={cn(
@@ -1741,7 +1756,7 @@ export default function MissionControlView({
                           {sess.hasPendingPermission
                             ? "Waiting for approval"
                             : sess.isQueued
-                              ? `Queued · waiting for resources${typeof sess.queuePosition === "number" ? ` (#${sess.queuePosition})` : ""}`
+                              ? `Queued · ${sess.workerNodeName ? `waiting for ${sess.workerNodeName}` : "waiting for resources"}${typeof sess.queuePosition === "number" ? ` (#${sess.queuePosition})` : ""}`
                               : sess.isTeamwork
                                 ? `Teamwork · ${formatTeamworkRunStatus(sess.teamworkRunStatus)}${children.length > 0 ? ` · ${children.length} worker${children.length === 1 ? "" : "s"}` : ""}`
                                 : `Running · ${relativeLabel}`}
@@ -2207,6 +2222,16 @@ export default function MissionControlView({
                       )}
                       <span className="truncate">{sess.title}</span>
                     </button>
+                    {sess.isQueued && sess.workerNodeName && (
+                      <span
+                        data-testid={`mc-table-queued-worker-badge-${sess.sessionId}`}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0 rounded-full border border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[10px] font-medium shrink-0"
+                        title={`Queued for remote worker ${sess.workerNodeName}`}
+                      >
+                        <Server className="h-2.5 w-2.5 shrink-0" />
+                        <span>{sess.workerNodeName}</span>
+                      </span>
+                    )}
                     {sess.isQueued && (
                       <span
                         className="inline-flex items-center px-1.5 py-0 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium shrink-0"

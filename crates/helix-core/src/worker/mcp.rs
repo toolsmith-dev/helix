@@ -109,7 +109,7 @@ pub fn worker_mcp_tools_schema() -> Value {
     json!([
         {
             "name": "worker_list_nodes",
-            "description": "List all enabled remote worker nodes configured in Helix (including OS, arch, kind, and labels). Call this first when the user asks to test or run tasks on remote machines such as Linux, macOS, SSH hosts, or containers.",
+            "description": "List all enabled remote worker nodes configured in Helix (including OS, arch, kind, labels, and live CPU/RAM/disk/workstream telemetry when available). Call this first when the user asks to test or run tasks on remote machines such as Linux, macOS, SSH hosts, or containers.",
             "inputSchema": {
                 "type": "object",
                 "properties": {}
@@ -215,7 +215,7 @@ pub async fn handle_rpc_request(
                 .unwrap_or_else(|| json!({}));
 
             let result = match tool_name {
-                "worker_list_nodes" => handle_list_nodes(db).await,
+                "worker_list_nodes" => handle_list_nodes(db, ctx).await,
                 "worker_dispatch" => handle_dispatch(db, ctx, sink, session_id, &args).await,
                 "worker_get_status" => handle_get_status(ctx, session_id, &args).await,
                 other => Err(format!("Unknown helix-workers tool '{}'", other)),
@@ -259,25 +259,61 @@ pub async fn handle_rpc_request(
     }
 }
 
-async fn handle_list_nodes(db: &Db) -> Result<Value, String> {
+async fn handle_list_nodes(db: &Db, ctx: &WorkerDelegationContext) -> Result<Value, String> {
     let nodes = worker_nodes::list_worker_nodes(db).await?;
-    let enabled: Vec<Value> = nodes
-        .into_iter()
-        .filter(|n| n.enabled)
-        .map(|n| {
+    let global_settings = crate::ui_preferences::get_ui_settings(db).await;
+    let queued_by_node = ctx.workstream_governor.queued_counts_by_node();
+
+    let mut enabled: Vec<Value> = Vec::new();
+    for n in nodes.into_iter().filter(|n| n.enabled) {
+        let telemetry = if n.kind == worker_nodes::WORKER_KIND_REMOTE_HELIX {
+            worker_nodes::get_or_refresh_remote_worker_telemetry(
+                db,
+                &ctx.secret_store,
+                &n,
+                &ctx.worker_telemetry,
+                std::time::Duration::from_secs(15),
+                std::time::Duration::from_secs(2),
+            )
+            .await
+        } else {
+            ctx.worker_telemetry.get(&n.id)
+        };
+        let guards = n.effective_resource_guards(&global_settings);
+        let queued_count = queued_by_node.get(&n.id).copied().unwrap_or(0);
+        let telemetry_val = telemetry.map(|t| {
             json!({
-                "id": n.id,
-                "name": n.name,
-                "kind": n.kind,
-                "os": n.os,
-                "arch": n.arch,
-                "version": n.version,
-                "labels": n.labels,
-                "defaultAgentConnectionId": n.default_agent_connection_id,
-                "lastSeenAt": n.last_seen_at,
+                "cpuUsagePercent": t.cpu_usage_percent,
+                "cpuCores": t.cpu_cores,
+                "ramUsedBytes": t.ram_used_bytes,
+                "ramTotalBytes": t.ram_total_bytes,
+                "ramUsedGb": t.ram_used_gb,
+                "ramTotalGb": t.ram_total_gb,
+                "ramUsedPercent": t.ram_used_percent,
+                "diskFreeGb": t.disk_free_gb,
+                "diskTotalGb": t.disk_total_gb,
+                "diskMount": t.disk_mount,
+                "activeSessions": t.active_sessions,
+                "activeWorkstreams": t.active_workstreams,
+                "queuedWorkstreams": queued_count.max(t.queued_workstreams),
+                "collectedAt": t.collected_at,
             })
-        })
-        .collect();
+        });
+        enabled.push(json!({
+            "id": n.id,
+            "name": n.name,
+            "kind": n.kind,
+            "os": n.os,
+            "arch": n.arch,
+            "version": n.version,
+            "labels": n.labels,
+            "defaultAgentConnectionId": n.default_agent_connection_id,
+            "lastSeenAt": n.last_seen_at,
+            "maxConcurrentWorkstreams": guards.max_concurrent_workstreams,
+            "queuedWorkstreams": queued_count,
+            "telemetry": telemetry_val,
+        }));
+    }
     Ok(json!({
         "count": enabled.len(),
         "nodes": enabled

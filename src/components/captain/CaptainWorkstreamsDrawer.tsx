@@ -18,6 +18,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Server,
   ShieldAlert,
   Square,
   Users,
@@ -592,14 +593,25 @@ export default function CaptainWorkstreamsDrawer({
           </div>
         </div>
 
-        {ws.isQueued && ws.queueReasonDetail && (
-          <p
+        {ws.isQueued && (ws.queueReasonDetail || ws.workerNodeName) && (
+          <div
             data-testid={`captain-workstream-queue-reason-${ws.sessionId}`}
-            className="text-[11px] text-amber-700 dark:text-amber-300/90 truncate"
-            title={ws.queueReasonDetail}
+            className="flex items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-300/90 min-w-0"
+            title={ws.queueReasonDetail ?? undefined}
           >
-            {ws.queueReasonDetail}
-          </p>
+            {ws.workerNodeName && (
+              <span
+                data-testid={`captain-workstream-worker-badge-${ws.sessionId}`}
+                className="inline-flex items-center gap-1 px-1.5 py-0 rounded-full border border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[10px] font-medium shrink-0"
+              >
+                <Server className="h-2.5 w-2.5 shrink-0" />
+                <span>{ws.workerNodeName}</span>
+              </span>
+            )}
+            {ws.queueReasonDetail && (
+              <span className="truncate">{ws.queueReasonDetail}</span>
+            )}
+          </div>
         )}
 
         {previewText ? (

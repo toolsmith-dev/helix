@@ -568,6 +568,7 @@ async fn delegate_remote_task_dispatches_to_remote_helix_with_keep_alive_and_ret
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await
@@ -722,6 +723,7 @@ async fn delegate_remote_task_rejects_disabled_node_and_supports_ssh_remote() {
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: false,
+            ..Default::default()
         },
     )
     .await
@@ -773,6 +775,7 @@ async fn delegate_remote_task_rejects_disabled_node_and_supports_ssh_remote() {
             config_json: ssh_cfg.to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await
@@ -884,6 +887,7 @@ async fn delegate_remote_task_detach_returns_running_and_streams_live_in_backgro
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await
@@ -1214,6 +1218,7 @@ async fn delegate_remote_task_hydrates_live_state_mid_flight_and_persists_before
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await

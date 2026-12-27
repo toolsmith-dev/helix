@@ -556,6 +556,163 @@ pub async fn count_active_local_workstreams(
     count
 }
 
+/// Count currently active top-level workstreams targeting a specific remote `worker_node_id`
+/// on the coordinator (active Teamwork runs bound to that node + active/in-flight non-Captain,
+/// non-Planning sessions bound to that node).
+pub async fn count_active_workstreams_for_node(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+    worker_node_id: &str,
+) -> usize {
+    let target = worker_node_id.trim();
+    if target.is_empty() {
+        return 0;
+    }
+
+    let active_teamwork_session_ids: HashSet<String> = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT r.session_id \
+         FROM teamwork_runs r \
+         JOIN sessions s ON r.session_id = s.id \
+         WHERE r.status IN ('planning', 'running') \
+           AND TRIM(COALESCE(s.worker_node_id, '')) = ?",
+    )
+    .bind(target)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .collect();
+
+    let mut count = active_teamwork_session_ids.len();
+
+    let Some(mgr) = acp_manager else {
+        return count;
+    };
+
+    let mut candidate_session_ids: HashSet<String> = mgr
+        .active_turns
+        .lock()
+        .ok()
+        .map(|g| g.keys().cloned().collect())
+        .unwrap_or_default();
+    candidate_session_ids.extend(mgr.workstream_governor.in_flight_session_ids());
+
+    if candidate_session_ids.is_empty() {
+        return count;
+    }
+
+    let teamwork_bound_ids: HashSet<String> = {
+        let bindings = mgr.teamwork_session_bindings.lock().await;
+        bindings.keys().cloned().collect()
+    };
+
+    for sid in candidate_session_ids {
+        if active_teamwork_session_ids.contains(&sid) || teamwork_bound_ids.contains(&sid) {
+            continue;
+        }
+        let row: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT session_kind, worker_node_id FROM sessions WHERE id = ? LIMIT 1",
+        )
+        .bind(&sid)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+
+        let Some((session_kind, node_id)) = row else {
+            continue;
+        };
+        if session_kind.eq_ignore_ascii_case(SESSION_KIND_CAPTAIN)
+            || session_kind.eq_ignore_ascii_case(SESSION_KIND_PLANNING)
+        {
+            continue;
+        }
+        if node_id.as_deref().map(str::trim) == Some(target) {
+            count += 1;
+        }
+    }
+
+    count
+}
+
+/// Count currently active top-level workstreams grouped by `worker_node_id`.
+pub async fn count_active_workstreams_by_node(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+) -> std::collections::HashMap<String, usize> {
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+
+    let teamwork_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT DISTINCT r.session_id, TRIM(s.worker_node_id) \
+         FROM teamwork_runs r \
+         JOIN sessions s ON r.session_id = s.id \
+         WHERE r.status IN ('planning', 'running') \
+           AND TRIM(COALESCE(s.worker_node_id, '')) != ''",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    let mut active_teamwork_session_ids: HashSet<String> = HashSet::new();
+    for (sid, node_id) in teamwork_rows {
+        active_teamwork_session_ids.insert(sid);
+        *counts.entry(node_id).or_insert(0) += 1;
+    }
+
+    let Some(mgr) = acp_manager else {
+        return counts;
+    };
+
+    let mut candidate_session_ids: HashSet<String> = mgr
+        .active_turns
+        .lock()
+        .ok()
+        .map(|g| g.keys().cloned().collect())
+        .unwrap_or_default();
+    candidate_session_ids.extend(mgr.workstream_governor.in_flight_session_ids());
+
+    if candidate_session_ids.is_empty() {
+        return counts;
+    }
+
+    let teamwork_bound_ids: HashSet<String> = {
+        let bindings = mgr.teamwork_session_bindings.lock().await;
+        bindings.keys().cloned().collect()
+    };
+
+    for sid in candidate_session_ids {
+        if active_teamwork_session_ids.contains(&sid) || teamwork_bound_ids.contains(&sid) {
+            continue;
+        }
+        let row: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT session_kind, worker_node_id FROM sessions WHERE id = ? LIMIT 1",
+        )
+        .bind(&sid)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+
+        let Some((session_kind, node_id)) = row else {
+            continue;
+        };
+        if session_kind.eq_ignore_ascii_case(SESSION_KIND_CAPTAIN)
+            || session_kind.eq_ignore_ascii_case(SESSION_KIND_PLANNING)
+        {
+            continue;
+        }
+        if let Some(nid) = node_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|w| !w.is_empty())
+        {
+            *counts.entry(nid.to_string()).or_insert(0) += 1;
+        }
+    }
+
+    counts
+}
+
 /// Collect a live [`HostResourceSnapshot`] with an explicit queued workstream count and
 /// optional target workspace/project path for disk-space sampling.
 pub async fn get_host_resource_snapshot_with_queue_for_path(

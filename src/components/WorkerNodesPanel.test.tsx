@@ -42,6 +42,7 @@ vi.mock("../api", () => ({
   updateWorkerNode: vi.fn(),
   deleteWorkerNode: vi.fn(),
   probeWorkerNode: vi.fn(),
+  getWorkerNodesTelemetry: vi.fn(),
   checkFleetUpdates: vi.fn(),
   runFleetUpdate: vi.fn(),
   listProjects: vi.fn(),
@@ -96,6 +97,8 @@ describe("WorkerNodesPanel", () => {
     vi.mocked(api.listProjectNodeMappings).mockResolvedValue([]);
     vi.mocked(api.checkFleetUpdates).mockReset();
     vi.mocked(api.checkFleetUpdates).mockResolvedValue([]);
+    vi.mocked(api.getWorkerNodesTelemetry).mockReset();
+    vi.mocked(api.getWorkerNodesTelemetry).mockResolvedValue([]);
     vi.mocked(api.runFleetUpdate).mockReset();
     vi.mocked(api.runFleetUpdate).mockResolvedValue({
       runId: "run-default",
@@ -1215,5 +1218,98 @@ describe("WorkerNodesPanel", () => {
     expect(
       await within(dialog).findByText(/helix-server upgraded:/i),
     ).toBeInTheDocument();
+  });
+
+  it("displays live CPU, RAM, Disk, and Active/Queued telemetry pills and saves per-node resource guard overrides", async () => {
+    const user = userEvent.setup({ delay: null });
+    const nodeWithGuards: WorkerNode = {
+      ...sampleNode,
+      maxConcurrentWorkstreams: 4,
+      resourceGuardMaxRamPercent: 80,
+      resourceGuardMaxCpuPercent: 85,
+      resourceGuardMinFreeDiskGb: 15,
+    };
+    vi.mocked(api.listWorkerNodes).mockResolvedValue([nodeWithGuards]);
+    vi.mocked(api.getWorkerNodesTelemetry).mockResolvedValue([
+      {
+        nodeId: "node-1",
+        online: true,
+        telemetry: {
+          cpuUsagePercent: 18,
+          cpuCores: 8,
+          ramUsedBytes: 4_402_341_478,
+          ramTotalBytes: 17_179_869_184,
+          ramUsedGb: 4.1,
+          ramTotalGb: 16.0,
+          ramUsedPercent: 26,
+          diskFreeGb: 82.4,
+          diskTotalGb: 250.0,
+          diskMount: "/",
+          activeSessions: 1,
+          activeWorkstreams: 1,
+          queuedWorkstreams: 2,
+          collectedAt: "2026-12-27T14:50:00Z",
+        },
+        activeWorkstreams: 1,
+        queuedWorkstreams: 2,
+        effectiveMaxConcurrent: 4,
+        effectiveMaxRamPercent: 80,
+        effectiveMaxCpuPercent: 85,
+        effectiveMinFreeDiskGb: 15,
+      },
+    ]);
+    vi.mocked(api.updateWorkerNode).mockResolvedValue({
+      ...nodeWithGuards,
+      maxConcurrentWorkstreams: 6,
+      resourceGuardMaxRamPercent: 75,
+    });
+
+    render(<WorkerNodesPanel />);
+    await screen.findByText("Mac Mini");
+
+    expect(
+      await screen.findByTestId("worker-telemetry-cpu-node-1"),
+    ).toHaveTextContent("CPU 18%");
+    expect(
+      screen.getByTestId("worker-telemetry-ram-node-1"),
+    ).toHaveTextContent("RAM 4.1/16.0 GB (26%)");
+    expect(
+      screen.getByTestId("worker-telemetry-disk-node-1"),
+    ).toHaveTextContent("82.4 GB free");
+    expect(
+      screen.getByTestId("worker-telemetry-workstreams-node-1"),
+    ).toHaveTextContent("1/4 active · 2 queued");
+    expect(
+      screen.getByTestId("worker-custom-guards-badge-node-1"),
+    ).toBeInTheDocument();
+
+    // Open Edit modal and verify per-node guard fields are hydrated & saved
+    await user.click(screen.getByRole("button", { name: "Edit Mac Mini" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Edit Worker Node",
+    });
+    const maxConcurrentInput = within(dialog).getByLabelText("Max Concurrent");
+    const maxRamInput = within(dialog).getByLabelText("Max RAM %");
+    expect(maxConcurrentInput).toHaveValue(4);
+    expect(maxRamInput).toHaveValue(80);
+
+    await user.clear(maxConcurrentInput);
+    await user.type(maxConcurrentInput, "6");
+    await user.clear(maxRamInput);
+    await user.type(maxRamInput, "75");
+
+    await user.click(within(dialog).getByRole("button", { name: "Save Changes" }));
+
+    await waitFor(() => {
+      expect(api.updateWorkerNode).toHaveBeenCalledWith(
+        "node-1",
+        expect.objectContaining({
+          maxConcurrentWorkstreams: 6,
+          resourceGuardMaxRamPercent: 75,
+          resourceGuardMaxCpuPercent: 85,
+          resourceGuardMinFreeDiskGb: 15,
+        }),
+      );
+    });
   });
 });

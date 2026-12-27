@@ -226,6 +226,7 @@ pub struct AcpSessionManager {
     pub connector_manager: Arc<crate::connectors::ConnectorManager>,
     pub captain_manager: Arc<crate::captain::CaptainManager>,
     pub workstream_governor: Arc<crate::workstream_governor::LocalWorkstreamGovernor>,
+    pub worker_telemetry: Arc<crate::worker_nodes::WorkerTelemetryCache>,
     pub error_logger: Option<Arc<crate::error_log::PersistentErrorLogger>>,
 }
 
@@ -294,6 +295,7 @@ impl Default for AcpSessionManager {
             connector_manager: Arc::new(crate::connectors::ConnectorManager::default()),
             captain_manager: Arc::new(crate::captain::CaptainManager::default()),
             workstream_governor: Arc::new(crate::workstream_governor::LocalWorkstreamGovernor::default()),
+            worker_telemetry: Arc::new(crate::worker_nodes::WorkerTelemetryCache::new()),
             error_logger: None,
         }
     }
@@ -22631,7 +22633,96 @@ pub async fn probe_worker_node(
     acp_manager: &Arc<AcpSessionManager>,
     id: String,
 ) -> Result<crate::worker_nodes::WorkerNodeProbeResult, String> {
-    crate::worker_nodes::probe_worker_node(db, &acp_manager.secret_store, &id).await
+    crate::worker_nodes::probe_worker_node_with_ssh_and_cache(
+        db,
+        &acp_manager.secret_store,
+        &id,
+        &acp_manager.ssh_tunnels,
+        Some(&acp_manager.worker_telemetry),
+    )
+    .await
+}
+
+pub async fn get_local_worker_telemetry(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+) -> crate::worker_nodes::RemoteWorkerTelemetry {
+    crate::worker_nodes::collect_local_worker_telemetry(db, Some(acp_manager.as_ref())).await
+}
+
+pub async fn get_worker_nodes_telemetry(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    refresh: bool,
+) -> Result<Vec<crate::worker_nodes::WorkerNodeTelemetryStatus>, String> {
+    let nodes = crate::worker_nodes::list_worker_nodes(db).await?;
+    let global_settings = crate::ui_preferences::get_ui_settings(db).await;
+    let active_by_node =
+        crate::host_resources::count_active_workstreams_by_node(db, Some(acp_manager.as_ref()))
+            .await;
+    let queued_by_node = acp_manager.workstream_governor.queued_counts_by_node();
+
+    let mut handles = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let db_clone = db.clone();
+        let secret_store = Arc::clone(&acp_manager.secret_store);
+        let cache = Arc::clone(&acp_manager.worker_telemetry);
+        let guards = node.effective_resource_guards(&global_settings);
+        let coord_active = active_by_node.get(&node.id).copied().unwrap_or(0);
+        let coord_queued = queued_by_node.get(&node.id).copied().unwrap_or(0);
+        handles.push(tokio::spawn(async move {
+            let mut error: Option<String> = None;
+            let telemetry = if node.kind == crate::worker_nodes::WORKER_KIND_REMOTE_HELIX
+                && node.enabled
+            {
+                if refresh {
+                    match crate::worker_nodes::fetch_remote_worker_telemetry(
+                        &db_clone,
+                        &secret_store,
+                        &node,
+                        Some(&cache),
+                        std::time::Duration::from_secs(4),
+                    )
+                    .await
+                    {
+                        Ok(Some(tel)) => Some(tel),
+                        Ok(None) => cache.get(&node.id),
+                        Err(e) => {
+                            error = Some(e);
+                            cache.get(&node.id)
+                        }
+                    }
+                } else {
+                    cache.get(&node.id)
+                }
+            } else {
+                cache.get(&node.id)
+            };
+
+            let remote_active = telemetry.as_ref().map(|t| t.active_workstreams).unwrap_or(0);
+            let online = telemetry.is_some() && error.is_none();
+            crate::worker_nodes::WorkerNodeTelemetryStatus {
+                node_id: node.id,
+                online,
+                telemetry,
+                active_workstreams: coord_active.max(remote_active),
+                queued_workstreams: coord_queued,
+                effective_max_concurrent: guards.max_concurrent_workstreams,
+                effective_max_ram_percent: guards.resource_guard_max_ram_percent,
+                effective_max_cpu_percent: guards.resource_guard_max_cpu_percent,
+                effective_min_free_disk_gb: guards.resource_guard_min_free_disk_gb,
+                error,
+            }
+        }));
+    }
+
+    let mut out = Vec::with_capacity(handles.len());
+    for h in handles {
+        if let Ok(status) = h.await {
+            out.push(status);
+        }
+    }
+    Ok(out)
 }
 
 pub async fn check_fleet_updates(
@@ -22705,6 +22796,14 @@ pub async fn get_local_worker_capabilities(
     db: &Db,
 ) -> Result<crate::worker_nodes::WorkerCapabilities, String> {
     crate::worker_nodes::get_local_worker_capabilities(db).await
+}
+
+pub async fn get_local_worker_capabilities_with_telemetry(
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+) -> Result<crate::worker_nodes::WorkerCapabilities, String> {
+    crate::worker_nodes::get_local_worker_capabilities_with_telemetry(db, Some(acp_manager.as_ref()))
+        .await
 }
 
 pub async fn get_coordinator_advertise_url(db: &Db) -> Option<String> {

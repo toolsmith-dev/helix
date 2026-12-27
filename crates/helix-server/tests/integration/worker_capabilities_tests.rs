@@ -52,6 +52,7 @@ async fn coordinator_pairs_and_probes_peer_helix_server_capabilities() {
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await

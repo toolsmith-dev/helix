@@ -374,6 +374,7 @@ async fn remote_helix_worker_executor_dispatches_snapshots_streams_and_completes
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await

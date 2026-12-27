@@ -150,6 +150,7 @@ async fn count_active_local_workstreams_excludes_captain_remote_and_teamwork_wor
             config_json: "{}".to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await

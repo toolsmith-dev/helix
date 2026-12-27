@@ -470,6 +470,7 @@ async fn ephemeral_container_executor_launches_polls_health_delegates_and_cleans
             config_json: profile_json,
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await
@@ -573,11 +574,12 @@ async fn ephemeral_container_executor_cleans_up_on_health_timeout_and_delegation
             default_agent_connection_id: None,
             config_json: json!({
                 "runtime": "docker",
-                "image": "helix-worker:latest"
+                "image": "helix-worker:latest",
             })
             .to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await
@@ -666,11 +668,12 @@ async fn ephemeral_container_executor_cancel_removes_container_and_selector_rout
             default_agent_connection_id: None,
             config_json: json!({
                 "runtime": "docker",
-                "image": "helix-worker:latest"
+                "image": "helix-worker:latest",
             })
             .to_string(),
             propagate_skills: false,
             enabled: true,
+            ..Default::default()
         },
     )
     .await

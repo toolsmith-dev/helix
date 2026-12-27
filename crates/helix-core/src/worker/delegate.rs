@@ -500,6 +500,8 @@ pub struct WorkerDelegationContext {
     pub active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
     pub remote_session_cancels:
         Arc<tokio::sync::Mutex<HashMap<String, super::remote_session::RemoteCancelTx>>>,
+    pub worker_telemetry: Arc<crate::worker_nodes::WorkerTelemetryCache>,
+    pub workstream_governor: Arc<crate::workstream_governor::LocalWorkstreamGovernor>,
 }
 
 impl From<&AcpSessionManager> for WorkerDelegationContext {
@@ -511,6 +513,8 @@ impl From<&AcpSessionManager> for WorkerDelegationContext {
             remote_delegations: Arc::clone(&mgr.remote_delegations),
             active_turns: Arc::clone(&mgr.active_turns),
             remote_session_cancels: Arc::clone(&mgr.remote_session_cancels),
+            worker_telemetry: Arc::clone(&mgr.worker_telemetry),
+            workstream_governor: Arc::clone(&mgr.workstream_governor),
         }
     }
 }

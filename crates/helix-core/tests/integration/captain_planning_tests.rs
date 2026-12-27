@@ -406,6 +406,8 @@ async fn planning_sessions_are_exempt_from_local_concurrency_guard_and_governor(
                 parent_session_id: Some(captain.id.clone()),
                 calling_session_id: Some(captain.id.clone()),
                 is_remote: false,
+                worker_node_id: None,
+                worker_node_name: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "Let's brainstorm".to_string(),
                 },
