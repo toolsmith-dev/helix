@@ -4,7 +4,11 @@ import userEvent from "@testing-library/user-event";
 import { listen } from "@tauri-apps/api/event";
 import SessionView from "./SessionView";
 import { clearNativeBrowserCacheForTest } from "./BrowserPanel";
-import { clearAllSessionDrafts } from "../utils/sessionDrafts";
+import {
+  clearAllSessionDrafts,
+  getSessionDraft,
+  setSessionDraftAttachments,
+} from "../utils/sessionDrafts";
 import {
   addPromptHistoryEntry,
   clearPromptHistory,
@@ -10754,6 +10758,121 @@ describe("SessionView", () => {
         expect(screen.getByText("Fresh Worker")).toBeInTheDocument();
       });
       expect(screen.queryByText("Stale Worker")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("composer Clear message button", () => {
+    const originalMatchMedia = window.matchMedia;
+
+    function mockMobileViewport(matches: boolean) {
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes("767px") ? matches : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+    }
+
+    beforeEach(() => {
+      window.matchMedia = originalMatchMedia;
+    });
+
+    it("is hidden when empty, reveals when typing, and clears text, draft, and refocuses on desktop", async () => {
+      mockMobileViewport(false);
+      try {
+        const user = userEvent.setup();
+        render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+        const textarea = await screen.findByPlaceholderText("Type a message...");
+        expect(
+          screen.queryByRole("button", { name: "Clear message" }),
+        ).not.toBeInTheDocument();
+
+        await user.type(textarea, "Dictated voice draft to discard");
+        expect(textarea).toHaveValue("Dictated voice draft to discard");
+        expect(getSessionDraft(baseSession.id)).toBe(
+          "Dictated voice draft to discard",
+        );
+
+        const clearBtn = screen.getByRole("button", { name: "Clear message" });
+        expect(clearBtn).toBeInTheDocument();
+        expect(clearBtn).toHaveAttribute("title", "Clear message");
+
+        await user.click(clearBtn);
+
+        expect(textarea).toHaveValue("");
+        expect(getSessionDraft(baseSession.id)).toBe("");
+        expect(
+          screen.queryByRole("button", { name: "Clear message" }),
+        ).not.toBeInTheDocument();
+        expect(document.activeElement).toBe(textarea);
+      } finally {
+        window.matchMedia = originalMatchMedia;
+      }
+    });
+
+    it("clears only text while keeping attached files intact", async () => {
+      mockMobileViewport(false);
+      try {
+        const user = userEvent.setup();
+        setSessionDraftAttachments(baseSession.id, [
+          {
+            kind: "image",
+            name: "screenshot.png",
+            mimeType: "image/png",
+            data: "iVBORw0KGgo=",
+            size: 1024,
+          },
+        ]);
+
+        render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+        const textarea = await screen.findByPlaceholderText("Type a message...");
+        expect(await screen.findByText("screenshot.png")).toBeInTheDocument();
+
+        await user.type(textarea, "Check this screenshot");
+        const clearBtn = screen.getByRole("button", { name: "Clear message" });
+        await user.click(clearBtn);
+
+        expect(textarea).toHaveValue("");
+        expect(
+          screen.queryByRole("button", { name: "Clear message" }),
+        ).not.toBeInTheDocument();
+        expect(screen.getByText("screenshot.png")).toBeInTheDocument();
+      } finally {
+        window.matchMedia = originalMatchMedia;
+      }
+    });
+
+    it("clears text on mobile without collapsing the expanded composer or refocusing the textarea", async () => {
+      mockMobileViewport(true);
+      try {
+        render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+        const textarea = await screen.findByPlaceholderText("Type a message...");
+        const form = textarea.closest("form")!;
+
+        fireEvent.change(textarea, {
+          target: { value: "Mobile voice dictation text" },
+        });
+        expect(form).toHaveAttribute("data-composer-compact", "false");
+
+        const clearBtn = screen.getByRole("button", { name: "Clear message" });
+        fireEvent.click(clearBtn);
+
+        expect(textarea).toHaveValue("");
+        expect(
+          screen.queryByRole("button", { name: "Clear message" }),
+        ).not.toBeInTheDocument();
+        expect(form).toHaveAttribute("data-composer-compact", "false");
+        expect(document.activeElement).not.toBe(textarea);
+      } finally {
+        window.matchMedia = originalMatchMedia;
+      }
     });
   });
 });
