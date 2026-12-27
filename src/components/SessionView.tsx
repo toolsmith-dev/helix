@@ -12404,6 +12404,7 @@ export default function SessionView({
             )}
             <UnifiedModelPicker
               agents={agentConnections}
+              isCaptainSession={isCaptainSession}
               selectedAgentId={
                 activeWorkerNode
                   ? selectedRemoteAgentId

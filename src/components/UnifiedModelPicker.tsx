@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowRightLeft,
   Bot,
   Check,
@@ -18,6 +19,7 @@ import type {
   Transport,
 } from "../types";
 import { cn } from "../lib/utils";
+import { getCaptainAgentCompatibilityWarning } from "../utils/captainAgentCompatibility";
 import AgentIcon from "./AgentIcon";
 import SearchableConfigSelect from "./SearchableConfigSelect";
 
@@ -97,6 +99,8 @@ export interface UnifiedModelPickerProps {
   isLoadingRemoteAgents?: boolean;
   /** Optional collapsed telemetry summary appended to the trigger hover tooltip (Simple Mode). */
   telemetryTooltip?: string | null;
+  /** True when the picker is rendered for a Captain Mode session. */
+  isCaptainSession?: boolean;
 }
 
 export default function UnifiedModelPicker({
@@ -117,6 +121,7 @@ export default function UnifiedModelPicker({
   remoteAgents,
   isLoadingRemoteAgents = false,
   telemetryTooltip = null,
+  isCaptainSession = false,
 }: UnifiedModelPickerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -182,6 +187,14 @@ export default function UnifiedModelPicker({
   const activeAgent = useMemo(
     () => effectiveAgents.find((a) => a.id === selectedAgentId) ?? null,
     [effectiveAgents, selectedAgentId],
+  );
+
+  const activeCaptainWarning = useMemo(
+    () =>
+      isCaptainSession && activeAgent
+        ? getCaptainAgentCompatibilityWarning(activeAgent)
+        : null,
+    [isCaptainSession, activeAgent],
   );
 
   const isBusy = isConnectingAgent || isLoadingRemoteAgents;
@@ -276,7 +289,10 @@ export default function UnifiedModelPicker({
             : activeAgent
               ? `${activeAgent.name} — ${modelLabel}${reasoningLabel ? ` (${reasoningLabel})` : ""}`
               : "Local only";
-          return telemetryTooltip ? `${base}\n${telemetryTooltip}` : base;
+          const withWarning = activeCaptainWarning
+            ? `${base}\n⚠ ${activeCaptainWarning.title}`
+            : base;
+          return telemetryTooltip ? `${withWarning}\n${telemetryTooltip}` : withWarning;
         })()}
       >
         <span className="h-4 w-4 flex items-center justify-center shrink-0">
@@ -295,6 +311,13 @@ export default function UnifiedModelPicker({
               : "Connecting…"
             : modelLabel}
         </span>
+        {!isBusy && activeCaptainWarning && (
+          <AlertTriangle
+            data-testid="captain-agent-warning-indicator"
+            aria-label={activeCaptainWarning.title}
+            className="h-3.5 w-3.5 text-amber-500 shrink-0"
+          />
+        )}
         {!isBusy && reasoningLabel && (
           <span className="text-muted-foreground font-normal shrink-0">
             {reasoningLabel}
@@ -333,6 +356,28 @@ export default function UnifiedModelPicker({
                 <X className="h-4 w-4" />
               </button>
             </div>
+
+            {activeCaptainWarning && (
+              <div
+                role="status"
+                data-testid="captain-agent-compatibility-warning"
+                data-warning-code={activeCaptainWarning.code}
+                className="px-3 py-2 border-b border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2 shrink-0"
+              >
+                <AlertTriangle className="h-3.5 w-3.5 text-amber-500 shrink-0 mt-0.5" />
+                <div className="min-w-0 space-y-0.5">
+                  <div className="font-semibold text-[11px] flex items-center gap-1.5 flex-wrap">
+                    <span>{activeCaptainWarning.title}</span>
+                    <span className="inline-flex items-center rounded-full border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium">
+                      {activeCaptainWarning.badge}
+                    </span>
+                  </div>
+                  <p className="text-[11px] opacity-90 leading-snug">
+                    {activeCaptainWarning.message}
+                  </p>
+                </div>
+              </div>
+            )}
 
             <div className="flex flex-col md:flex-row flex-1 min-h-0 md:flex-none md:h-[320px] overflow-hidden">
               {/* Left Rail (desktop) / Top Agent Pills (mobile): Favorites + ACP Agents + Manage */}
@@ -393,12 +438,19 @@ export default function UnifiedModelPicker({
                   )}
                   {effectiveAgents.map((conn) => {
                     const isActive = selectedAgentId === conn.id;
+                    const optionWarning = isCaptainSession
+                      ? getCaptainAgentCompatibilityWarning(conn)
+                      : null;
                     return (
                       <button
                         key={conn.id}
                         type="button"
                         aria-label={`Agent ${conn.name}`}
-                        title={`${conn.name} (${conn.transport})`}
+                        title={
+                          optionWarning
+                            ? `${conn.name} (${conn.transport}) — ${optionWarning.title}`
+                            : `${conn.name} (${conn.transport})`
+                        }
                         onClick={() => {
                           setFavoritesOnly(false);
                           onSelectAgent(conn.id);
@@ -414,7 +466,16 @@ export default function UnifiedModelPicker({
                           <span className="hidden md:block absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-primary" />
                         )}
                         <AgentIcon agent={conn} className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate max-w-[140px] md:max-w-none">{conn.name}</span>
+                        <span className="truncate max-w-[140px] md:max-w-none flex-1">
+                          {conn.name}
+                        </span>
+                        {optionWarning && (
+                          <AlertTriangle
+                            data-testid="captain-agent-option-warning"
+                            aria-label={optionWarning.badge}
+                            className="h-3 w-3 text-amber-500 shrink-0"
+                          />
+                        )}
                       </button>
                     );
                   })}

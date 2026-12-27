@@ -218,6 +218,134 @@ pub fn build_captain_guardrail_reject_response(
     }
 }
 
+/// Planned ACP mode step-down for a Captain session whose agent defaulted to a
+/// dangerous permission-bypass mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptainModeStepDown {
+    pub from_mode: String,
+    pub target_mode: String,
+    pub config_option_id: Option<String>,
+}
+
+fn normalize_mode_token(raw: &str) -> String {
+    raw.trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+}
+
+/// Returns `true` when an ACP session mode identifier represents a dangerous
+/// permission-bypass or auto-approve mode that should be stepped down in
+/// Captain sessions.
+pub fn is_dangerous_captain_mode(mode_id: &str) -> bool {
+    let norm = normalize_mode_token(mode_id);
+    matches!(
+        norm.as_str(),
+        "bypasspermissions"
+            | "bypass_permissions"
+            | "yolo"
+            | "dont_ask"
+            | "dontask"
+            | "auto"
+            | "auto_edit"
+            | "autoedit"
+            | "accept_edits"
+            | "acceptedits"
+            | "full_access"
+            | "danger_full_access"
+    )
+}
+
+/// Picks the safest available ACP mode advertised by an agent for Captain
+/// mode step-down, preferring `read-only` -> `default` -> `ask`.
+fn pick_safer_captain_mode(available_modes: &[String]) -> Option<String> {
+    const SAFE_PRIORITY: &[&[&str]] = &[
+        &["read_only", "readonly"],
+        &["default"],
+        &["ask"],
+    ];
+    for group in SAFE_PRIORITY {
+        if let Some(found) = available_modes.iter().find(|candidate| {
+            let norm = normalize_mode_token(candidate);
+            group.contains(&norm.as_str())
+        }) {
+            return Some(found.clone());
+        }
+    }
+    None
+}
+
+/// Inspects `new_res.modes` and resolved `config_options` after `session/new`
+/// (and any default config option application) for a Captain session.
+///
+/// If the session is currently in a dangerous bypass mode (`bypassPermissions`,
+/// `yolo`, `dont_ask`, `auto`, `accept_edits`, etc.) and the agent advertises
+/// a safer mode (`read-only`, `default`, `ask`), returns the planned step-down
+/// so the caller can invoke `session/set_mode` (with `session/set_config_option`
+/// fallback) before sending the first Captain prompt.
+pub fn plan_captain_mode_step_down(
+    new_res: &crate::acp::protocol::SessionNewResult,
+    config_options: &[crate::acp::protocol::SessionConfigOption],
+) -> Option<CaptainModeStepDown> {
+    // 1. Check config_options for a mode option (covers both native configOptions
+    //    and options synthesized from legacy `new_res.modes`, plus any default
+    //    config overrides applied after `session/new`).
+    if let Some(mode_opt) = config_options.iter().find(|opt| {
+        opt.category
+            .as_deref()
+            .map(|c| c.eq_ignore_ascii_case("mode"))
+            .unwrap_or(false)
+            || matches!(
+                normalize_mode_token(&opt.id).as_str(),
+                "mode" | "approval_mode" | "permission_mode"
+            )
+    }) {
+        if is_dangerous_captain_mode(&mode_opt.current_value) {
+            let available: Vec<String> = mode_opt
+                .options
+                .iter()
+                .map(|c| c.value.clone())
+                .collect();
+            if let Some(target_mode) = pick_safer_captain_mode(&available) {
+                return Some(CaptainModeStepDown {
+                    from_mode: mode_opt.current_value.clone(),
+                    target_mode,
+                    config_option_id: Some(mode_opt.id.clone()),
+                });
+            }
+        }
+    }
+
+    // 2. Fallback: inspect raw `new_res.modes` directly (in case the agent
+    //    returned non-empty `configOptions` without a mode entry alongside
+    //    legacy `modes`).
+    if let Some(modes) = &new_res.modes {
+        let current = modes
+            .get("currentModeId")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        if is_dangerous_captain_mode(current) {
+            let available: Vec<String> = modes
+                .get("availableModes")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| m.get("id").and_then(|v| v.as_str()).map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(target_mode) = pick_safer_captain_mode(&available) {
+                return Some(CaptainModeStepDown {
+                    from_mode: current.to_string(),
+                    target_mode,
+                    config_option_id: None,
+                });
+            }
+        }
+    }
+
+    None
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptainTurnKind {
