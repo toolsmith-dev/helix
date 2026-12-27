@@ -14,10 +14,12 @@ import {
 import type {
   CaptainMessageKind,
   CaptainMessageMetadata,
+  CaptainSuggestedAction,
   CaptainWorkstreamSummary,
   Message,
 } from "../../types";
 import { cn } from "../../lib/utils";
+import { stripMarkdownToPlainText } from "../../utils/stripMarkdown";
 import MarkdownMessage from "../MarkdownMessage";
 
 export function parseCaptainMessageMetadata(
@@ -57,6 +59,20 @@ export function parseCaptainMessageMetadata(
       typeof parsed.notificationId === "string" && parsed.notificationId.trim()
         ? parsed.notificationId.trim()
         : null;
+    const rawSuggestedActions = Array.isArray(parsed.suggestedActions)
+      ? parsed.suggestedActions
+      : [];
+    const suggestedActions: CaptainSuggestedAction[] = [];
+    for (const entry of rawSuggestedActions) {
+      if (!entry || typeof entry !== "object") continue;
+      const obj = entry as Record<string, unknown>;
+      const label = typeof obj.label === "string" ? obj.label.trim() : "";
+      const prompt = typeof obj.prompt === "string" ? obj.prompt.trim() : "";
+      if (label && prompt) {
+        suggestedActions.push({ label, prompt });
+        if (suggestedActions.length >= 6) break;
+      }
+    }
     return {
       captainMessageKind: kind,
       title,
@@ -64,6 +80,7 @@ export function parseCaptainMessageMetadata(
       relatedSessionId,
       turnKind,
       notificationId,
+      ...(suggestedActions.length > 0 ? { suggestedActions } : {}),
     };
   } catch {
     return null;
@@ -82,6 +99,9 @@ interface CaptainMessageCardProps {
   notificationId?: string | null;
   notificationStatus?: "active" | "acknowledged" | null;
   onAcknowledgeNotification?: (notificationId: string) => void | Promise<void>;
+  onTriggerSuggestedAction?: (prompt: string) => void | Promise<void>;
+  isCaptainRunning?: boolean;
+  hasSubsequentUserReply?: boolean;
 }
 
 const KIND_STYLES: Record<
@@ -153,6 +173,23 @@ const KIND_STYLES: Record<
   },
 };
 
+  const KIND_ACTION_PILL_STYLES: Record<CaptainMessageKind, string> = {
+    milestone:
+      "border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 focus-visible:ring-emerald-500/50",
+    alert:
+      "border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-300 focus-visible:ring-amber-500/50",
+    loop_guard:
+      "border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-300 focus-visible:ring-amber-500/50",
+    summary:
+      "border-indigo-500/35 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 focus-visible:ring-indigo-500/50",
+    update:
+      "border-primary/35 bg-primary/10 hover:bg-primary/20 text-primary focus-visible:ring-primary/50",
+    question:
+      "border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 focus-visible:ring-sky-500/50",
+    fallback:
+      "border-border bg-background/80 hover:bg-accent text-foreground focus-visible:ring-primary/50",
+  };
+
 export default function CaptainMessageCard({
   message,
   sessionId,
@@ -165,12 +202,17 @@ export default function CaptainMessageCard({
   notificationId,
   notificationStatus,
   onAcknowledgeNotification,
+  onTriggerSuggestedAction,
+  isCaptainRunning = false,
+  hasSubsequentUserReply = false,
 }: CaptainMessageCardProps) {
   const metadata = useMemo(
     () => parseCaptainMessageMetadata(message.metadata_json),
     [message.metadata_json],
   );
   const [isAcknowledging, setIsAcknowledging] = useState(false);
+  const [sendingActionIndex, setSendingActionIndex] = useState<number | null>(null);
+  const sendingActionRef = useRef(false);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -181,12 +223,44 @@ export default function CaptainMessageCard({
 
   const kind: CaptainMessageKind = metadata?.captainMessageKind ?? "update";
   const style = KIND_STYLES[kind] ?? KIND_STYLES.update;
+  const actionPillStyle =
+    KIND_ACTION_PILL_STYLES[kind] ?? KIND_ACTION_PILL_STYLES.update;
   const KindIcon = style.Icon;
   const resolvedNotificationId = notificationId ?? metadata?.notificationId ?? null;
   const isAcknowledgeableKind = kind === "milestone" || kind === "alert";
   const showAckControl =
     isAcknowledgeableKind &&
     (notificationStatus === "active" || notificationStatus === "acknowledged");
+  const suggestedActions = metadata?.suggestedActions ?? [];
+  const showSuggestedActions =
+    suggestedActions.length > 0 &&
+    !hasSubsequentUserReply &&
+    notificationStatus !== "acknowledged";
+
+  const handleSuggestedActionClick = async (
+    e: React.MouseEvent<HTMLButtonElement>,
+    idx: number,
+    prompt: string,
+  ) => {
+    e.stopPropagation();
+    if (
+      !onTriggerSuggestedAction ||
+      isCaptainRunning ||
+      sendingActionRef.current
+    ) {
+      return;
+    }
+    sendingActionRef.current = true;
+    setSendingActionIndex(idx);
+    try {
+      await onTriggerSuggestedAction(prompt);
+    } finally {
+      sendingActionRef.current = false;
+      if (mountedRef.current) {
+        setSendingActionIndex(null);
+      }
+    }
+  };
 
   const handleAcknowledge = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
@@ -338,6 +412,45 @@ export default function CaptainMessageCard({
                 {onOpenSession && (
                   <ArrowUpRight className="h-2.5 w-2.5 text-muted-foreground shrink-0" />
                 )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {showSuggestedActions && (
+        <div
+          data-testid="captain-suggested-actions"
+          role="group"
+          aria-label="Suggested quick replies"
+          className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-border/50"
+        >
+          {suggestedActions.map((action, idx) => {
+            const isSendingThis = sendingActionIndex === idx;
+            const isActionDisabled =
+              !onTriggerSuggestedAction ||
+              isCaptainRunning ||
+              sendingActionIndex !== null;
+            return (
+              <button
+                key={`${action.label}:${idx}`}
+                type="button"
+                data-testid={`captain-suggested-action-${idx}`}
+                disabled={isActionDisabled}
+                aria-busy={isSendingThis || undefined}
+                title={stripMarkdownToPlainText(action.prompt)}
+                onClick={(e) => {
+                  void handleSuggestedActionClick(e, idx, action.prompt);
+                }}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 disabled:opacity-50 disabled:cursor-not-allowed",
+                  actionPillStyle,
+                )}
+              >
+                {isSendingThis && (
+                  <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                )}
+                <span>{action.label}</span>
               </button>
             );
           })}

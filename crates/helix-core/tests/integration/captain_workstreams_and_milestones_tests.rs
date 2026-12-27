@@ -1790,3 +1790,134 @@ async fn captain_milestone_and_alert_persist_notification_id_and_clear_inbox_on_
         assert_eq!(inbox_events, 2);
     }
 }
+
+#[tokio::test]
+async fn captain_post_message_persists_suggested_actions_in_chat_message_and_event() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+    let (sink, events) = RecordingSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink;
+
+    let project = service::create_project(
+        &db,
+        "SuggestedActionsProj".to_string(),
+        "".to_string(),
+        "".to_string(),
+        "/tmp/suggested-actions".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        Some(project.id.clone()),
+        "Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+
+    // 1. Milestone with suggestedActions + linked notification
+    let milestone_args = json!({
+        "content": "PR #163 is ready for review. Should I approve & merge?",
+        "kind": "milestone",
+        "title": "PR #163 Ready",
+        "needsAttention": true,
+        "suggestedActions": [
+            { "label": "Approve & merge", "prompt": "Approve and merge PR #163 into main." },
+            { "label": "Hold off", "prompt": "Hold off on merging PR #163 for now." }
+        ]
+    });
+    let m_res = handle_captain_post_message(
+        &db,
+        &acp,
+        Some(&sink_dyn),
+        &captain.id,
+        milestone_args.as_object().unwrap(),
+    )
+    .await
+    .unwrap();
+    let m_msg_id = m_res["messageId"].as_str().unwrap().to_string();
+    let m_notif_id = m_res["notificationId"].as_str().unwrap().to_string();
+
+    // 2. Routine update with suggestedActions (no notification)
+    let update_args = json!({
+        "content": "CI is green on staging. Want me to deploy?",
+        "kind": "update",
+        "title": "Staging Ready",
+        "suggestedActions": [
+            { "label": "Deploy now", "prompt": "Deploy the latest build to staging." },
+            { "label": "Wait", "prompt": "Hold off on deploying to staging." }
+        ]
+    });
+    let u_res = handle_captain_post_message(
+        &db,
+        &acp,
+        Some(&sink_dyn),
+        &captain.id,
+        update_args.as_object().unwrap(),
+    )
+    .await
+    .unwrap();
+    let u_msg_id = u_res["messageId"].as_str().unwrap().to_string();
+
+    // Verify SQLite reload preserves suggestedActions on both messages (and notificationId on milestone)
+    let reloaded = service::list_messages_for_session(&db, captain.id.clone())
+        .await
+        .unwrap();
+    let saved_milestone = reloaded.iter().find(|m| m.id == m_msg_id).unwrap();
+    let saved_milestone_meta: Value =
+        serde_json::from_str(saved_milestone.metadata_json.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        saved_milestone_meta
+            .get("notificationId")
+            .and_then(Value::as_str),
+        Some(m_notif_id.as_str())
+    );
+    let m_actions = saved_milestone_meta
+        .get("suggestedActions")
+        .and_then(Value::as_array)
+        .expect("milestone metadata_json must persist suggestedActions");
+    assert_eq!(m_actions.len(), 2);
+    assert_eq!(m_actions[0]["label"], "Approve & merge");
+    assert_eq!(m_actions[0]["prompt"], "Approve and merge PR #163 into main.");
+    assert_eq!(m_actions[1]["label"], "Hold off");
+
+    let saved_update = reloaded.iter().find(|m| m.id == u_msg_id).unwrap();
+    let saved_update_meta: Value =
+        serde_json::from_str(saved_update.metadata_json.as_deref().unwrap()).unwrap();
+    let u_actions = saved_update_meta
+        .get("suggestedActions")
+        .and_then(Value::as_array)
+        .expect("update metadata_json must persist suggestedActions");
+    assert_eq!(u_actions.len(), 2);
+    assert_eq!(u_actions[0]["label"], "Deploy now");
+    assert_eq!(u_actions[1]["label"], "Wait");
+
+    // Verify live captain-message events also include suggestedActions
+    let emitted = events.lock().unwrap();
+    let cap_events: Vec<&Value> = emitted
+        .iter()
+        .filter(|(name, _)| name == "captain-message")
+        .map(|(_, payload)| payload)
+        .collect();
+    assert_eq!(cap_events.len(), 2);
+    for (event_payload, expected_first_label) in [
+        (cap_events[0], "Approve & merge"),
+        (cap_events[1], "Deploy now"),
+    ] {
+        let meta_str = event_payload["message"]["metadata_json"]
+            .as_str()
+            .expect("live captain-message event must carry metadata_json");
+        let meta: Value = serde_json::from_str(meta_str).unwrap();
+        let actions = meta
+            .get("suggestedActions")
+            .and_then(Value::as_array)
+            .expect("live captain-message event must carry suggestedActions");
+        assert_eq!(actions[0]["label"], expected_first_label);
+    }
+}

@@ -361,6 +361,11 @@ export type CaptainState =
   | "waiting_on_children"
   | "awaiting_user";
 
+export interface CaptainSuggestedAction {
+  label: string;
+  prompt: string;
+}
+
 export interface CaptainMessageMetadata {
   captainMessageKind?: CaptainMessageKind;
   title?: string | null;
@@ -368,6 +373,7 @@ export interface CaptainMessageMetadata {
   relatedSessionId?: string | null;
   turnKind?: CaptainTurnKind;
   notificationId?: string | null;
+  suggestedActions?: CaptainSuggestedAction[];
 }
 
 export interface CaptainMessageEvent {

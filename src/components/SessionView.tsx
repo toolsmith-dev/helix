@@ -7439,6 +7439,15 @@ export default function SessionView({
     onConsumeInitialDraft?.();
   }, [session.id, initialQuote, initialParentContext, initialTeamwork]);
 
+  const handleTriggerCaptainSuggestedAction = useCallback(
+    async (prompt: string) => {
+      const trimmed = prompt.trim();
+      if (!trimmed || isLoadingRef.current) return;
+      await sendRef.current(trimmed);
+    },
+    [],
+  );
+
   const sendRef = useRef(send);
   sendRef.current = send;
   const consumedAutoSendTokenRef = useRef<string | null>(null);
@@ -10473,6 +10482,11 @@ export default function SessionView({
                           notificationId={notifState.notificationId}
                           notificationStatus={notifState.status}
                           onAcknowledgeNotification={handleAcknowledgeCaptainNotification}
+                          onTriggerSuggestedAction={handleTriggerCaptainSuggestedAction}
+                          isCaptainRunning={
+                            isLoading || Boolean(captainLiveState?.activeTurnKind)
+                          }
+                          hasSubsequentUserReply={lastUserMessageIndex > idx}
                         />
                       );
                     })()

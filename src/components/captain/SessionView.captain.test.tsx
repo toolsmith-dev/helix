@@ -1954,4 +1954,139 @@ describe("SessionView Captain Mode integration", () => {
     );
     expect(onConsumePlanPrefill).toHaveBeenCalledTimes(1);
   });
+
+  it("renders suggestedActions quick-reply buttons only on unreplied Captain cards, disables while running, and sends action.prompt on click", async () => {
+    const threadMessages: Message[] = [
+      {
+        id: "m-cap-old",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "Older milestone already answered.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "Old Milestone",
+          suggestedActions: [
+            { label: "Old Option", prompt: "Should stay hidden" },
+          ],
+        }),
+        created_at: "2026-12-25T00:00:01Z",
+      },
+      {
+        id: "m-user-reply",
+        session_id: "cap-1",
+        role: "user",
+        content: "Looks good, proceed to next step.",
+        visibility: "visible",
+        created_at: "2026-12-25T00:00:02Z",
+      },
+      {
+        id: "m-cap-latest",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "PR #163 is ready. Should I merge?",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "PR #163 Ready",
+          suggestedActions: [
+            {
+              label: "Approve & merge",
+              prompt: "Approve and merge PR #163 into main.",
+            },
+            {
+              label: "Hold off",
+              prompt: "Hold off on merging PR #163 for now.",
+            },
+          ],
+        }),
+        created_at: "2026-12-25T00:00:03Z",
+      },
+    ];
+    listMessagesMock.mockImplementation(async () => [...threadMessages]);
+    createMessageMock.mockImplementation(
+      async (_sid: string, role: string, content: string) => {
+        const created: Message = {
+          id: "m-user-quick-reply",
+          session_id: "cap-1",
+          role: role as Message["role"],
+          content,
+          visibility: "visible",
+          created_at: "2026-12-25T00:00:04Z",
+        };
+        threadMessages.push(created);
+        return created;
+      },
+    );
+
+    render(
+      <SessionView
+        session={{ ...captainSession, agent_connection_id: "agent-1" }}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    // Wait for latest card's suggested actions to appear
+    const approveBtn = await screen.findByRole("button", {
+      name: "Approve & merge",
+    });
+    expect(approveBtn).toHaveAttribute(
+      "title",
+      "Approve and merge PR #163 into main.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Hold off" }),
+    ).toBeInTheDocument();
+    // Older card has a subsequent user message, so its quick-reply button is hidden
+    expect(
+      screen.queryByRole("button", { name: "Old Option" }),
+    ).not.toBeInTheDocument();
+
+    // While Captain is actively running a turn, quick-reply buttons are disabled
+    act(() => {
+      emitEvent("captain-status", {
+        sessionId: "cap-1",
+        state: "thinking",
+        summary: "Checking CI status…",
+        activeChildCount: 0,
+        activeTurnKind: "wakeup",
+        consecutiveWakeups: 1,
+        loopGuardPaused: false,
+        updatedAt: "2026-12-25T00:00:03.5Z",
+      } satisfies CaptainStatusEvent);
+    });
+    expect(approveBtn).toBeDisabled();
+
+    // Once Captain returns to idle, quick-reply buttons re-enable
+    act(() => {
+      emitEvent("captain-status", {
+        sessionId: "cap-1",
+        state: "idle",
+        summary: "Ready",
+        activeChildCount: 0,
+        activeTurnKind: null,
+        consecutiveWakeups: 0,
+        loopGuardPaused: false,
+        updatedAt: "2026-12-25T00:00:03.8Z",
+      } satisfies CaptainStatusEvent);
+    });
+    expect(approveBtn).not.toBeDisabled();
+
+    // Clicking sends action.prompt to Captain and hides the buttons once the user reply appears
+    fireEvent.click(approveBtn);
+    await waitFor(() => {
+      expect(sendPromptMock).toHaveBeenCalledWith(
+        "cap-1",
+        "Approve and merge PR #163 into main.",
+        undefined,
+      );
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Approve & merge" }),
+      ).not.toBeInTheDocument();
+    });
+  });
 });

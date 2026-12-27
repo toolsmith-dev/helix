@@ -246,6 +246,123 @@ describe("CaptainMessageCard", () => {
     expect(screen.queryByTestId("captain-message-acknowledge-btn")).toBeNull();
     expect(screen.queryByTestId("captain-message-acknowledged-badge")).toBeNull();
   });
+
+  it("renders suggestedActions pill buttons with tooltips, dispatches prompt once, disables while sending/running, and hides after reply or ack", async () => {
+    let resolveSend = () => {};
+    const onTriggerSuggestedAction = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSend = resolve;
+        }),
+    );
+
+    const milestoneMsg: Message = {
+      id: "msg-sa-1",
+      session_id: "cap-1",
+      role: "assistant",
+      content: "PR #163 checks are green. Ready to merge?",
+      visibility: "visible",
+      metadata_json: JSON.stringify({
+        captainMessageKind: "milestone",
+        title: "PR #163 Ready",
+        notificationId: "notif-sa-1",
+        suggestedActions: [
+          {
+            label: "Approve & merge",
+            prompt: "Please **approve** and merge PR #163.",
+          },
+          {
+            label: "Hold off",
+            prompt: "Hold off on merging PR #163 for now.",
+          },
+        ],
+      }),
+      created_at: "2026-12-25T00:10:00Z",
+    };
+
+    const { rerender } = render(
+      <CaptainMessageCard
+        message={milestoneMsg}
+        sessionId="cap-1"
+        notificationStatus="active"
+        onTriggerSuggestedAction={onTriggerSuggestedAction}
+      />,
+    );
+
+    expect(screen.getByTestId("captain-suggested-actions")).toBeTruthy();
+    const approveBtn = screen.getByTestId("captain-suggested-action-0");
+    const holdBtn = screen.getByTestId("captain-suggested-action-1");
+    expect(approveBtn).toHaveTextContent("Approve & merge");
+    expect(approveBtn).toHaveAttribute(
+      "title",
+      "Please approve and merge PR #163.",
+    );
+    expect(holdBtn).toHaveTextContent("Hold off");
+    expect(holdBtn).toHaveAttribute(
+      "title",
+      "Hold off on merging PR #163 for now.",
+    );
+    expect(approveBtn).not.toBeDisabled();
+    expect(holdBtn).not.toBeDisabled();
+
+    // Clicking sends prompt and disables all buttons while in-flight (preventing double-click)
+    fireEvent.click(approveBtn);
+    fireEvent.click(approveBtn);
+    fireEvent.click(holdBtn);
+    expect(onTriggerSuggestedAction).toHaveBeenCalledTimes(1);
+    expect(onTriggerSuggestedAction).toHaveBeenCalledWith(
+      "Please **approve** and merge PR #163.",
+    );
+    expect(approveBtn).toBeDisabled();
+    expect(holdBtn).toBeDisabled();
+    expect(approveBtn).toHaveAttribute("aria-busy", "true");
+    expect(approveBtn.querySelector("svg")).not.toBeNull();
+
+    resolveSend();
+    await waitFor(() => {
+      expect(approveBtn).not.toBeDisabled();
+      expect(holdBtn).not.toBeDisabled();
+    });
+
+    // Disabled while Captain is actively running
+    rerender(
+      <CaptainMessageCard
+        message={milestoneMsg}
+        sessionId="cap-1"
+        notificationStatus="active"
+        isCaptainRunning={true}
+        onTriggerSuggestedAction={onTriggerSuggestedAction}
+      />,
+    );
+    expect(screen.getByTestId("captain-suggested-action-0")).toBeDisabled();
+    expect(screen.getByTestId("captain-suggested-action-1")).toBeDisabled();
+
+    // Hidden once the user has already replied after this card
+    rerender(
+      <CaptainMessageCard
+        message={milestoneMsg}
+        sessionId="cap-1"
+        notificationStatus="active"
+        isCaptainRunning={false}
+        hasSubsequentUserReply={true}
+        onTriggerSuggestedAction={onTriggerSuggestedAction}
+      />,
+    );
+    expect(screen.queryByTestId("captain-suggested-actions")).toBeNull();
+
+    // Hidden once the linked notification is acknowledged
+    rerender(
+      <CaptainMessageCard
+        message={milestoneMsg}
+        sessionId="cap-1"
+        notificationStatus="acknowledged"
+        isCaptainRunning={false}
+        hasSubsequentUserReply={false}
+        onTriggerSuggestedAction={onTriggerSuggestedAction}
+      />,
+    );
+    expect(screen.queryByTestId("captain-suggested-actions")).toBeNull();
+  });
 });
 
 describe("CaptainStatusBar", () => {
