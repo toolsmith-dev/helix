@@ -32,9 +32,190 @@ pub const CAPTAIN_TOOL_NAMES: &[&str] = &[
 pub const DEFAULT_WAKEUP_DEBOUNCE_MS: u64 = 3000;
 pub const DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS: usize = 10;
 pub const MAX_RECENT_TRACES_PER_SESSION: usize = 500;
+pub const CAPTAIN_TOOL_GUARDRAIL_MESSAGE: &str = "Captain sessions are orchestrators — delegate coding, file edits, and shell commands to a child workstream via `app_create_session` or `app_start_teamwork`.";
 
 pub fn is_captain_tool(name: &str) -> bool {
     CAPTAIN_TOOL_NAMES.contains(&name)
+}
+
+/// Returns `true` when `tool_name` or `title` identifies an internal Helix MCP
+/// tool (e.g. `helix-app`, `helix-memory`, `helix-browser`, `helix-source-control`,
+/// `helix-notifications`, `helix-workers`, `helix-secrets`, or `captain_*` / `app_*` /
+/// `memory_*` tools).
+pub fn is_helix_mcp_tool(tool_name: Option<&str>, title: &str) -> bool {
+    let candidates = [tool_name.unwrap_or(""), title];
+    for raw in candidates {
+        let low = raw.trim().to_ascii_lowercase();
+        if low.is_empty() {
+            continue;
+        }
+        if low.contains("helix_app")
+            || low.contains("helix-app")
+            || low.contains("helix_memory")
+            || low.contains("helix-memory")
+            || low.contains("helix_browser")
+            || low.contains("helix-browser")
+            || low.contains("helix_source_control")
+            || low.contains("helix-source-control")
+            || low.contains("helix_notifications")
+            || low.contains("helix-notifications")
+            || low.contains("helix_workers")
+            || low.contains("helix-workers")
+            || low.contains("helix_secrets")
+            || low.contains("helix-secrets")
+        {
+            return true;
+        }
+        // Strip common MCP prefixes like `mcp__server__tool` or `server:tool`
+        let base = low
+            .rsplit_once("__")
+            .map(|(_, b)| b)
+            .or_else(|| low.rsplit_once(':').map(|(_, b)| b))
+            .unwrap_or(low.as_str());
+        if base.starts_with("captain_")
+            || base.starts_with("app_")
+            || base.starts_with("memory_")
+            || base.starts_with("browser_")
+            || base.starts_with("worker_")
+            || base.starts_with("pr_")
+            || base.starts_with("issue_")
+            || base.starts_with("secret_")
+            || base.starts_with("secrets_")
+            || base == "notify_user"
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_mutating_or_exec_tool_name(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    if low.starts_with("$ ")
+        || low.starts_with("write:")
+        || low.starts_with("edit:")
+        || low.starts_with("delete:")
+        || low.starts_with("patch:")
+    {
+        return true;
+    }
+    let first_token = low
+        .split(|c: char| c.is_whitespace() || c == ':' || c == '(')
+        .next()
+        .unwrap_or(low.as_str());
+    let base = first_token
+        .rsplit_once("__")
+        .map(|(_, b)| b)
+        .or_else(|| first_token.rsplit_once('.').map(|(_, b)| b))
+        .unwrap_or(first_token);
+    matches!(
+        base,
+        "bash"
+            | "sh"
+            | "zsh"
+            | "fish"
+            | "shell"
+            | "exec"
+            | "execute"
+            | "run_command"
+            | "run_shell"
+            | "run_shell_command"
+            | "run_terminal"
+            | "run_terminal_command"
+            | "terminal"
+            | "powershell"
+            | "pwsh"
+            | "cmd"
+            | "eval"
+            | "edit"
+            | "edit_file"
+            | "write"
+            | "write_file"
+            | "write_to_file"
+            | "create_file"
+            | "delete"
+            | "delete_file"
+            | "remove_file"
+            | "move_file"
+            | "rename_file"
+            | "patch"
+            | "apply_patch"
+            | "str_replace"
+            | "str_replace_editor"
+            | "str_replace_based_edit_tool"
+            | "replace_in_file"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+            | "multi_edit"
+            | "notebook_edit"
+            | "ast_edit"
+            | "insert_text"
+            | "fs_write"
+            | "file_edit"
+            | "file_write"
+    )
+}
+
+/// Returns `true` when a Captain session should reject a tool call under the
+/// delegation guardrail (mutating file-write/edit/delete/move or shell/execute
+/// tools), while allowing read-only inspection tools and all Helix MCP tools.
+pub fn should_guardrail_block_captain_tool(
+    kind: Option<&str>,
+    tool_name: Option<&str>,
+    title: &str,
+) -> bool {
+    if is_helix_mcp_tool(tool_name, title) {
+        return false;
+    }
+    if let Some(k) = kind.map(|s| s.trim().to_ascii_lowercase()) {
+        if matches!(k.as_str(), "edit" | "write" | "delete" | "move" | "execute") {
+            return true;
+        }
+        if matches!(k.as_str(), "read" | "search" | "fetch" | "think") {
+            return false;
+        }
+    }
+    let key = tool_name.unwrap_or(title);
+    if crate::service::is_read_only_tool(kind, key) {
+        return false;
+    }
+    if let Some(name) = tool_name {
+        if is_mutating_or_exec_tool_name(name) {
+            return true;
+        }
+    }
+    is_mutating_or_exec_tool_name(title)
+}
+
+/// Builds the ACP `session/request_permission` rejection payload for a blocked
+/// Captain tool call, selecting a reject option when advertised by the agent
+/// and attaching `CAPTAIN_TOOL_GUARDRAIL_MESSAGE` under `_meta.reason`.
+pub fn build_captain_guardrail_reject_response(
+    options: &[crate::acp::protocol::PermissionOption],
+) -> Value {
+    if let Some(reject_opt_id) = crate::service::pick_reject_option_id(options) {
+        json!({
+            "outcome": {
+                "outcome": "selected",
+                "optionId": reject_opt_id
+            },
+            "_meta": {
+                "reason": CAPTAIN_TOOL_GUARDRAIL_MESSAGE
+            }
+        })
+    } else {
+        json!({
+            "outcome": {
+                "outcome": "cancelled"
+            },
+            "_meta": {
+                "reason": CAPTAIN_TOOL_GUARDRAIL_MESSAGE
+            }
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

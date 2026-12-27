@@ -4782,6 +4782,10 @@ async fn ensure_acp_session(
         None
     };
 
+    let is_captain_session = session
+        .session_kind
+        .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN);
+
     let client = Arc::new(
         match build_acp_client_with_options(
             db,
@@ -4791,6 +4795,7 @@ async fn ensure_acp_session(
             on_stderr,
             project_devin_cfg,
             extra_env,
+            is_captain_session,
         )
         .await
         {
@@ -9245,6 +9250,10 @@ async fn send_prompt_inner(
     let session_id_perm = session_id.clone();
     let console_logs_perm = acp_manager.session_console_logs.clone();
     let acp_logs_perm = acp_manager.session_acp_logs.clone();
+    let is_captain_perm = is_captain;
+    let captain_manager_perm = acp_manager.captain_manager.clone();
+    let captain_turn_id_perm = captain_turn_id.clone();
+    let captain_turn_kind_perm = effective_captain_turn_kind;
     let server_req_handler: ServerRequestHandler = Arc::new(move |method: String, params: Value| {
         let pending_perms = pending_perms.clone();
         let session_allow_all = session_allow_all.clone();
@@ -9258,6 +9267,8 @@ async fn send_prompt_inner(
         let session_id_perm = session_id_perm.clone();
         let console_logs_perm = console_logs_perm.clone();
         let acp_logs_perm = acp_logs_perm.clone();
+        let captain_manager_perm = captain_manager_perm.clone();
+        let captain_turn_id_perm = captain_turn_id_perm.clone();
         let turn_mutation_tracker_perm = turn_mutation_tracker_perm.clone();
         Box::pin(async move {
             if method == "session/request_permission" {
@@ -9295,6 +9306,67 @@ async fn send_prompt_inner(
                     .cloned();
 
                 let tool_key = tool_name.clone().unwrap_or_else(|| title.clone());
+
+                if is_captain_perm
+                    && crate::captain::should_guardrail_block_captain_tool(
+                        kind.as_deref(),
+                        tool_name.as_deref(),
+                        &title,
+                    )
+                {
+                    let msg = crate::captain::CAPTAIN_TOOL_GUARDRAIL_MESSAGE;
+                    emit_console(
+                        sink_perm.as_ref(),
+                        Some(&console_logs_perm),
+                        &session_id_perm,
+                        "warn",
+                        Some(tool_key.clone()),
+                        format!("Blocked {} in Captain session: {}", tool_key, msg),
+                    );
+                    emit_acp_log(
+                        sink_perm.as_ref(),
+                        Some(&acp_logs_perm),
+                        AcpLogEvent {
+                            session_id: session_id_perm.clone(),
+                            timestamp: Utc::now().to_rfc3339(),
+                            direction: "in".to_string(),
+                            summary: format!("Captain guardrail blocked {}", tool_key),
+                            raw: serde_json::json!({
+                                "tool": tool_key,
+                                "kind": kind,
+                                "title": title,
+                                "reason": msg,
+                            })
+                            .to_string(),
+                        },
+                    );
+                    if let Some(turn_kind) = captain_turn_kind_perm {
+                        crate::captain::emit_captain_trace(
+                            sink_perm.as_ref(),
+                            &captain_manager_perm,
+                            crate::captain::CaptainInternalTraceEvent {
+                                session_id: session_id_perm.clone(),
+                                turn_id: captain_turn_id_perm.clone(),
+                                turn_kind,
+                                trace_type: "tool_guardrail_blocked".to_string(),
+                                summary: format!(
+                                    "Blocked {} in Captain mode (delegate instead)",
+                                    tool_key
+                                ),
+                                payload: serde_json::json!({
+                                    "tool": tool_key,
+                                    "kind": kind,
+                                    "title": title,
+                                    "message": msg,
+                                }),
+                                timestamp: Utc::now().to_rfc3339(),
+                            },
+                        );
+                    }
+                    return Ok(crate::captain::build_captain_guardrail_reject_response(
+                        &parsed.options,
+                    ));
+                }
 
                 let mut auto_reason: Option<&'static str> = None;
                 let mut deny_reason: Option<&'static str> = None;
@@ -11512,6 +11584,32 @@ async fn build_acp_client(
     build_acp_client_with_project_devin(db, secret_store, agent, working_dir, on_stderr, None).await
 }
 
+pub const OMP_CAPTAIN_READ_ONLY_TOOLS: &str = "read,grep,glob";
+
+pub fn augment_stdio_args_for_session(
+    command: &str,
+    args: Vec<String>,
+    dsh_desktop_patch: Option<std::path::PathBuf>,
+    is_captain: bool,
+) -> Vec<String> {
+    let mut args = augment_stdio_args(command, args, dsh_desktop_patch);
+    if is_captain {
+        let file_name = command
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(command)
+            .to_ascii_lowercase();
+        let is_omp = matches!(file_name.as_str(), "omp" | "omp.cmd" | "omp.exe");
+        let has_tools_override = args.iter().any(|a| {
+            a == "--tools" || a.starts_with("--tools=") || a == "--no-tools"
+        });
+        if is_omp && !has_tools_override {
+            args.push(format!("--tools={}", OMP_CAPTAIN_READ_ONLY_TOOLS));
+        }
+    }
+    args
+}
+
 async fn build_acp_client_with_project_devin(
     db: &Db,
     secret_store: &crate::secrets::SecretStore,
@@ -11528,6 +11626,7 @@ async fn build_acp_client_with_project_devin(
         on_stderr,
         project_devin_config,
         None,
+        false,
     )
     .await
 }
@@ -11540,6 +11639,7 @@ async fn build_acp_client_with_options(
     on_stderr: Option<StderrCallback>,
     project_devin_config: Option<crate::acp::devin_api::ProjectDevinConfig>,
     extra_env: Option<HashMap<String, String>>,
+    is_captain: bool,
 ) -> Result<AcpClient, String> {
     let raw_config: Value = serde_json::from_str(&agent.config).map_err(|e| e.to_string())?;
     let (config, resolved_secrets) = secret_store.resolve_json_strings(db, &raw_config).await?;
@@ -11559,7 +11659,12 @@ async fn build_acp_client_with_options(
                         .collect()
                 })
                 .unwrap_or_default();
-            let args = augment_stdio_args(&command, args, default_dsh_desktop_patch_path());
+            let args = augment_stdio_args_for_session(
+                &command,
+                args,
+                default_dsh_desktop_patch_path(),
+                is_captain,
+            );
             let resolved_dir = working_dir.or_else(|| {
                 config
                     .get("working_dir")
