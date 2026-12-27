@@ -29,6 +29,7 @@ assertFileExists('404.html');
 assertFileExists('.nojekyll');
 assertFileExists('docs/index.html');
 assertFileExists('favicon.svg');
+assertFileExists('og-image.png');
 
 for (const article of docsIndex.articles) {
   assertFileExists(path.join('docs', article.slug, 'index.html'));
@@ -63,7 +64,18 @@ for (const htmlFile of htmlFiles) {
   const content = fs.readFileSync(htmlFile, 'utf-8');
 
   // SEO / OpenGraph checks
-  for (const tag of ['<title>', 'name="description"', 'property="og:title"', 'property="og:image"', 'rel="canonical"']) {
+  for (const tag of [
+    '<title>',
+    'name="description"',
+    'property="og:title"',
+    'property="og:image"',
+    'property="og:image:width"',
+    'property="og:image:height"',
+    'property="og:image:alt"',
+    'name="twitter:card"',
+    'name="twitter:image"',
+    'rel="canonical"',
+  ]) {
     if (!content.includes(tag)) {
       errors.push(`${relHtml}: missing SEO/OG tag (${tag})`);
     }

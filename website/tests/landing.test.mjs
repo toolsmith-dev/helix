@@ -283,6 +283,46 @@ test('rendered landing page contains no em dashes', () => {
   assert.equal(html.includes('—'), false, 'Landing page HTML should not contain em dashes');
 });
 
+test('social preview og-image.png is 1280x640, under 1 MB, and wired into OpenGraph and Twitter Card meta tags', () => {
+  const pubOg = path.join(websiteRoot, 'public', 'og-image.png');
+  const distOg = path.join(websiteRoot, 'dist', 'og-image.png');
+  assert.ok(fs.existsSync(pubOg), 'Missing website/public/og-image.png');
+  assert.ok(fs.existsSync(distOg), 'Missing website/dist/og-image.png');
+
+  const png = fs.readFileSync(distOg);
+  assert.equal(png.toString('ascii', 1, 4), 'PNG', 'og-image.png must be a valid PNG');
+  assert.equal(png.readUInt32BE(16), 1280, 'og-image.png width must be 1280px');
+  assert.equal(png.readUInt32BE(20), 640, 'og-image.png height must be 640px');
+  assert.ok(png.length < 1024 * 1024, `og-image.png must be under 1 MB (got ${png.length} bytes)`);
+
+  const html = fs.readFileSync(distHtmlPath, 'utf-8');
+  const expectedOgUrl = 'https://toolsmith-dev.github.io/helix/og-image.png';
+  assert.ok(
+    html.includes(`<meta property="og:image" content="${expectedOgUrl}" />`),
+    'Missing canonical og:image meta tag'
+  );
+  assert.ok(
+    html.includes('<meta property="og:image:width" content="1280" />'),
+    'Missing og:image:width=1280 meta tag'
+  );
+  assert.ok(
+    html.includes('<meta property="og:image:height" content="640" />'),
+    'Missing og:image:height=640 meta tag'
+  );
+  assert.ok(
+    html.includes('property="og:image:alt"'),
+    'Missing og:image:alt meta tag'
+  );
+  assert.ok(
+    html.includes('<meta name="twitter:card" content="summary_large_image" />'),
+    'Missing twitter:card=summary_large_image meta tag'
+  );
+  assert.ok(
+    html.includes(`<meta name="twitter:image" content="${expectedOgUrl}" />`),
+    'Missing canonical twitter:image meta tag'
+  );
+});
+
 test('computeCenteredScrollTop centers sections that fit below sticky header and falls back cleanly', () => {
   // Section of height 700px inside 900px viewport with 56px header -> available 844px, extra 144px -> 72px margin
   assert.equal(computeCenteredScrollTop(5000, 700, 900, 56, 12), 5000 - 56 - 72);

@@ -24,8 +24,11 @@ export function render(routePath: string) {
   const canonicalPath =
     routePath === '/' ? withBase('') : withBase(routePath.replace(/^\/+/, ''));
   const canonicalUrl = `${SITE_ORIGIN}${canonicalPath}`;
-  const ogImageUrl = `${SITE_ORIGIN}${withBase('media/demo-unified-harness-poster.png')}`;
-  const ogImageAlt = `${route.title} | Helix preview`;
+  const ogImageUrl = `${SITE_ORIGIN}${withBase('og-image.png')}`;
+  const ogImageAlt =
+    route.type === 'landing'
+      ? 'Helix ACP Harness: Every Coding Agent. Collapsed into Helix.'
+      : `${route.title} | Helix ACP Harness`;
 
   const head = [
     `<link rel="canonical" href="${escapeAttr(canonicalUrl)}" />`,
@@ -36,7 +39,7 @@ export function render(routePath: string) {
     `<meta property="og:url" content="${escapeAttr(canonicalUrl)}" />`,
     `<meta property="og:image" content="${escapeAttr(ogImageUrl)}" />`,
     `<meta property="og:image:width" content="1280" />`,
-    `<meta property="og:image:height" content="720" />`,
+    `<meta property="og:image:height" content="640" />`,
     `<meta property="og:image:alt" content="${escapeAttr(ogImageAlt)}" />`,
     `<meta name="twitter:card" content="summary_large_image" />`,
     `<meta name="twitter:title" content="${escapeAttr(route.title)}" />`,
