@@ -322,7 +322,10 @@ export default function WorktreeSettingsPanel({
       </div>
 
       <div className="border-t border-border/60 divide-y divide-border/60">
-        <div className="flex items-center justify-between gap-4 py-3">
+        <div
+          data-setting-id="setting-worktree-checkpoints-enabled"
+          className="flex items-center justify-between gap-4 py-3"
+        >
           <div className="min-w-0 space-y-0.5">
             <label
               htmlFor="setting-worktree-checkpoints-enabled"
@@ -366,7 +369,10 @@ export default function WorktreeSettingsPanel({
           </button>
         </div>
 
-        <div className="flex items-center justify-between gap-4 py-3">
+        <div
+          data-setting-id="setting-worktree-default-new-chats"
+          className="flex items-center justify-between gap-4 py-3"
+        >
           <div className="min-w-0 space-y-0.5">
             <label
               htmlFor="setting-worktree-default-new-chats"
@@ -375,7 +381,7 @@ export default function WorktreeSettingsPanel({
               Use Git worktree by default for new chats
             </label>
             <p className="text-xs text-muted-foreground">
-              Start new project chats in an isolated Git worktree by default.
+              Start new project chats in an isolated Git worktree by default. Can be overridden per project in Project Settings.
             </p>
           </div>
           <button
@@ -408,7 +414,11 @@ export default function WorktreeSettingsPanel({
         </div>
       </div>
 
-      <div className="pt-2 border-t border-border/60 space-y-3">
+      <div
+        id="setting-worktree-trusted-repos"
+        data-setting-id="setting-worktree-trusted-repos"
+        className="pt-2 border-t border-border/60 space-y-3"
+      >
         <div className="flex items-center justify-between gap-2">
           <div>
             <h4 className="text-xs font-semibold text-foreground">

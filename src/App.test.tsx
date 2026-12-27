@@ -5342,9 +5342,12 @@ describe("App", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    // Open Settings from sidebar button
+    // Open Settings from sidebar button and navigate to Captain tab
     const settingsBtn = await screen.findByRole("button", { name: "Settings" });
     await user.click(settingsBtn);
+
+    const captainTab = await screen.findByRole("tab", { name: "Captain" });
+    await user.click(captainTab);
 
     const launchWizardBtn = await screen.findByTestId(
       "reopen-onboarding-wizard-button",

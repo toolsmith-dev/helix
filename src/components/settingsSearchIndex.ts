@@ -1,7 +1,21 @@
 import type { SettingsTab } from "./SettingsModal";
 
+export type SettingsGroupId =
+  | "workspace_ui"
+  | "agents_orchestration"
+  | "tools_integrations"
+  | "infrastructure_security"
+  | "system";
+
+export interface SettingsGroupMeta {
+  id: SettingsGroupId;
+  label: string;
+  tabs: readonly SettingsTab[];
+}
+
 export interface SettingsTabMeta {
   id: SettingsTab;
+  group: SettingsGroupId;
   label: string;
   description: string;
   keywords: readonly string[];
@@ -67,118 +81,178 @@ export function sortSettingsTabs<T extends { label: string }>(
   return [...tabs].sort((a, b) => compareSettingsTabLabels(a.label, b.label));
 }
 
+export const SETTINGS_GROUPS: readonly SettingsGroupMeta[] = [
+  {
+    id: "workspace_ui",
+    label: "Workspace & UI",
+    tabs: ["appearance", "chat", "voice", "shortcuts"],
+  },
+  {
+    id: "agents_orchestration",
+    label: "Agents & Orchestration",
+    tabs: ["agents", "captain", "automations", "skills", "macros"],
+  },
+  {
+    id: "tools_integrations",
+    label: "Tools & Integrations",
+    tabs: ["source_control", "worktrees", "memory", "browser", "connectors"],
+  },
+  {
+    id: "infrastructure_security",
+    label: "Infrastructure & Security",
+    tabs: ["worker_nodes", "secrets", "storage"],
+  },
+  {
+    id: "system",
+    label: "System",
+    tabs: ["about"],
+  },
+];
+
 const RAW_SETTINGS_CATEGORIES: readonly SettingsTabMeta[] = [
-  {
-    id: "about",
-    label: "About",
-    description: "Application version, environment, software updates, and performance log.",
-    keywords: ["version", "update", "updates", "release", "changelog", "performance", "freeze", "diagnostics", "info"],
-  },
-  {
-    id: "agents",
-    label: "ACP Agents",
-    description: "Configure ACP agent connections, executables, transports, defaults, and provider updates.",
-    keywords: ["acp", "agent", "agents", "claude", "codex", "gemini", "hermes", "opencode", "devin", "antigravity", "stdio", "ssh", "cli", "provider"],
-  },
+  // --- Workspace & UI ---
   {
     id: "appearance",
+    group: "workspace_ui",
     label: "Appearance",
-    description: "Customize color mode, theme presets, custom themes, accent color, font size, and corner radius.",
-    keywords: ["theme", "themes", "dark", "light", "system", "color", "accent", "font", "size", "radius", "ui", "style", "palette"],
-  },
-  {
-    id: "automations",
-    label: "Automations",
-    description: "Schedule recurring prompts, Teamwork missions, and inbound webhook triggers.",
-    keywords: ["automation", "automations", "cron", "schedule", "scheduled", "webhook", "webhooks", "trigger", "recurring", "timer"],
-  },
-  {
-    id: "browser",
-    label: "Browser",
-    description: "Configure integrated CDP browser automation, headless mode, executable path, and allowed domains.",
-    keywords: ["browser", "chrome", "edge", "chromium", "cdp", "headless", "mcp", "web", "domains"],
+    description: "Customize color mode, theme presets, custom themes, accent color, font size, corner radius, and sidebar navigation.",
+    keywords: ["theme", "themes", "dark", "light", "system", "color", "accent", "font", "size", "radius", "ui", "style", "palette", "sidebar", "navigation"],
   },
   {
     id: "chat",
+    group: "workspace_ui",
     label: "Chat",
-    description: "Chat window display toggles, sidebar navigation, Captain mode, sound alerts, context transfer, terminal shell, and app control.",
-    keywords: ["chat", "messages", "streaming", "thinking", "diff", "diffs", "scroll", "density", "captain", "sound", "audio", "notifications", "terminal", "shell", "permissions", "quick chat"],
-  },
-  {
-    id: "connectors",
-    label: "Connectors",
-    description: "Connect Telegram bots and messaging connectors to control Helix remotely.",
-    keywords: ["connector", "connectors", "telegram", "bot", "messaging", "pairing", "remote", "notifications"],
-  },
-  {
-    id: "macros",
-    label: "Macros",
-    description: "Create reusable !trigger prompt shortcuts for any chat.",
-    keywords: ["macro", "macros", "snippet", "snippets", "template", "prompt", "trigger", "shortcut"],
-  },
-  {
-    id: "memory",
-    label: "Memory",
-    description: "Configure cross-session memory provider, retrieval mode, Hindsight server, and auto-retain.",
-    keywords: ["memory", "hindsight", "sqlite", "recall", "retain", "bank", "mcp", "vector", "context"],
-  },
-  {
-    id: "secrets",
-    label: "Secrets",
-    description: "Manage AES-256-GCM encrypted vault secrets and agent secret access policies.",
-    keywords: ["secret", "secrets", "vault", "api key", "token", "keychain", "credentials", "password", "mcp", "encryption"],
-  },
-  {
-    id: "shortcuts",
-    label: "Shortcuts",
-    description: "Customize workspace navigation keyboard shortcuts and view built-in chat hotkeys.",
-    keywords: ["shortcut", "shortcuts", "hotkey", "hotkeys", "keybinding", "keybindings", "keyboard", "keys", "ctrl"],
-  },
-  {
-    id: "skills",
-    label: "Skills",
-    description: "Manage global SKILL.md agent skill packages and session catalog injection.",
-    keywords: ["skill", "skills", "skill.md", "agentskills", "catalog", "instructions", "prompt"],
-  },
-  {
-    id: "source_control",
-    label: "Source Control",
-    description: "Connect GitHub, GitLab, and Azure DevOps for Pull Requests, Issues, and agent MCP tools.",
-    keywords: ["source control", "git", "github", "gitlab", "azure devops", "pr", "pull request", "merge request", "issues", "pat", "token", "mcp"],
-  },
-  {
-    id: "storage",
-    label: "Storage",
-    description: "Monitor SQLite database and attachment usage, automatic retention, compaction, and manual cleanup.",
-    keywords: ["storage", "database", "sqlite", "disk", "space", "cleanup", "prune", "vacuum", "compact", "retention", "attachments"],
+    description: "Chat window display toggles, sound alerts, context transfer, terminal shell, quick chat permissions, and app shell control.",
+    keywords: ["chat", "messages", "streaming", "thinking", "diff", "diffs", "scroll", "density", "sound", "audio", "notifications", "terminal", "shell", "permissions", "quick chat"],
   },
   {
     id: "voice",
+    group: "workspace_ui",
     label: "Voice",
     description: "Configure local speech-to-text voice dictation, microphone device, and Whisper/Parakeet model.",
     keywords: ["voice", "dictation", "speech", "microphone", "mic", "audio", "transcribe", "parakeet", "onnx", "stt"],
     desktopOnly: true,
   },
   {
+    id: "shortcuts",
+    group: "workspace_ui",
+    label: "Shortcuts",
+    description: "Customize workspace navigation keyboard shortcuts and view built-in chat hotkeys.",
+    keywords: ["shortcut", "shortcuts", "hotkey", "hotkeys", "keybinding", "keybindings", "keyboard", "keys", "ctrl"],
+  },
+
+  // --- Agents & Orchestration ---
+  {
+    id: "agents",
+    group: "agents_orchestration",
+    label: "ACP Agents",
+    description: "Configure ACP agent connections, executables, transports, defaults, and provider updates.",
+    keywords: ["acp", "agent", "agents", "claude", "codex", "gemini", "hermes", "opencode", "devin", "antigravity", "stdio", "ssh", "cli", "provider"],
+  },
+  {
+    id: "captain",
+    group: "agents_orchestration",
+    label: "Captain",
+    description: "Configure Captain Mode orchestration defaults, custom instructions, local concurrency limits, and RAM/CPU resource guards.",
+    keywords: ["captain", "orchestration", "workstreams", "scope", "prompt", "custom instructions", "concurrency", "resource guard", "ram", "cpu", "queue", "onboarding", "wizard"],
+  },
+  {
+    id: "automations",
+    group: "agents_orchestration",
+    label: "Automations",
+    description: "Schedule recurring prompts, Teamwork missions, and inbound webhook triggers.",
+    keywords: ["automation", "automations", "cron", "schedule", "scheduled", "webhook", "webhooks", "trigger", "recurring", "timer"],
+  },
+  {
+    id: "skills",
+    group: "agents_orchestration",
+    label: "Skills",
+    description: "Manage global SKILL.md agent skill packages and session catalog injection.",
+    keywords: ["skill", "skills", "skill.md", "agentskills", "catalog", "instructions", "prompt"],
+  },
+  {
+    id: "macros",
+    group: "agents_orchestration",
+    label: "Macros",
+    description: "Create reusable !trigger prompt shortcuts for any chat.",
+    keywords: ["macro", "macros", "snippet", "snippets", "template", "prompt", "trigger", "shortcut"],
+  },
+
+  // --- Tools & Integrations ---
+  {
+    id: "source_control",
+    group: "tools_integrations",
+    label: "Source Control",
+    description: "Connect GitHub, GitLab, and Azure DevOps for Pull Requests, Issues, and agent MCP tools.",
+    keywords: ["source control", "git", "github", "gitlab", "azure devops", "pr", "pull request", "merge request", "issues", "pat", "token", "mcp"],
+  },
+  {
+    id: "worktrees",
+    group: "tools_integrations",
+    label: "Worktrees",
+    description: "Configure Git worktree defaults, per-turn checkpoints, trusted repository hook policies, and automatic worktree cleanup.",
+    keywords: ["worktree", "worktrees", "git", "branch", "checkpoint", "checkpoints", "hooks", "helix.yaml", "trust", "cleanup", "disk", "storage"],
+  },
+  {
+    id: "memory",
+    group: "tools_integrations",
+    label: "Memory",
+    description: "Configure cross-session memory provider, retrieval mode, Hindsight server, and auto-retain.",
+    keywords: ["memory", "hindsight", "sqlite", "recall", "retain", "bank", "mcp", "vector", "context"],
+  },
+  {
+    id: "browser",
+    group: "tools_integrations",
+    label: "Browser",
+    description: "Configure integrated CDP browser automation, headless mode, executable path, and allowed domains.",
+    keywords: ["browser", "chrome", "edge", "chromium", "cdp", "headless", "mcp", "web", "domains"],
+  },
+  {
+    id: "connectors",
+    group: "tools_integrations",
+    label: "Connectors",
+    description: "Connect Telegram bots and messaging connectors to control Helix remotely.",
+    keywords: ["connector", "connectors", "telegram", "bot", "messaging", "pairing", "remote", "notifications"],
+  },
+
+  // --- Infrastructure & Security ---
+  {
     id: "worker_nodes",
+    group: "infrastructure_security",
     label: "Worker Nodes",
     description: "Connect remote helix-server, SSH, or container worker nodes for distributed Teamwork tasks and fleet updates.",
     keywords: ["worker", "workers", "node", "nodes", "fleet", "remote", "ssh", "docker", "podman", "container", "teamwork", "distributed", "mcp"],
   },
   {
-    id: "worktrees",
-    label: "Worktrees",
-    description: "Configure Git worktree defaults, per-turn checkpoints, and trusted repository hook policies.",
-    keywords: ["worktree", "worktrees", "git", "branch", "checkpoint", "checkpoints", "hooks", "helix.yaml", "trust"],
+    id: "secrets",
+    group: "infrastructure_security",
+    label: "Secrets",
+    description: "Manage AES-256-GCM encrypted vault secrets and agent secret access policies.",
+    keywords: ["secret", "secrets", "vault", "api key", "token", "keychain", "credentials", "password", "mcp", "encryption"],
+  },
+  {
+    id: "storage",
+    group: "infrastructure_security",
+    label: "Storage",
+    description: "Monitor SQLite database and attachment usage, automatic retention, compaction, and manual cleanup.",
+    keywords: ["storage", "database", "sqlite", "disk", "space", "cleanup", "prune", "vacuum", "compact", "retention", "attachments"],
+  },
+
+  // --- System ---
+  {
+    id: "about",
+    group: "system",
+    label: "About",
+    description: "Application version, environment, software updates, and performance log.",
+    keywords: ["version", "update", "updates", "release", "changelog", "performance", "freeze", "diagnostics", "info"],
   },
 ];
 
 /**
- * All 17 Settings categories sorted strictly alphabetically (A -> Z) by label.
+ * All 18 Settings categories ordered by the 5 logical Settings IA groups.
  */
-export const SETTINGS_CATEGORIES: readonly SettingsTabMeta[] = sortSettingsTabs(
-  RAW_SETTINGS_CATEGORIES,
-);
+export const SETTINGS_CATEGORIES: readonly SettingsTabMeta[] =
+  RAW_SETTINGS_CATEGORIES;
 
 const CATEGORY_LABEL_BY_TAB: Record<SettingsTab, string> = Object.fromEntries(
   SETTINGS_CATEGORIES.map((cat) => [cat.id, cat.label]),
@@ -334,6 +408,42 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     anchorId: "setting-appearance-corner-radius",
   }),
   makeSetting({
+    id: "appearance:sidebar-mission-control",
+    tab: "appearance",
+    section: "Sidebar Navigation",
+    label: "Show Mission Control",
+    description: "Show Mission Control in the sidebar.",
+    keywords: ["sidebar", "mission control", "navigation", "task queue", "workspace"],
+    anchorId: "setting-show-sidebar-mission-control",
+  }),
+  makeSetting({
+    id: "appearance:sidebar-inbox",
+    tab: "appearance",
+    section: "Sidebar Navigation",
+    label: "Show Inbox",
+    description: "Show the Action Needed & Notifications inbox in the sidebar.",
+    keywords: ["sidebar", "inbox", "notifications", "action needed", "navigation"],
+    anchorId: "setting-show-sidebar-inbox",
+  }),
+  makeSetting({
+    id: "appearance:sidebar-pull-requests",
+    tab: "appearance",
+    section: "Sidebar Navigation",
+    label: "Show Pull Requests",
+    description: "Show the Pull Requests inbox in the sidebar.",
+    keywords: ["sidebar", "pull requests", "pr", "merge requests", "navigation"],
+    anchorId: "setting-show-sidebar-pull-requests",
+  }),
+  makeSetting({
+    id: "appearance:sidebar-issues",
+    tab: "appearance",
+    section: "Sidebar Navigation",
+    label: "Show Issues & Work Items",
+    description: "Show the Issues & Work Items inbox in the sidebar.",
+    keywords: ["sidebar", "issues", "work items", "bugs", "navigation"],
+    anchorId: "setting-show-sidebar-issues",
+  }),
+  makeSetting({
     id: "appearance:reset",
     tab: "appearance",
     section: "Reset",
@@ -474,63 +584,11 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     keywords: ["remember", "sessions", "tabs", "restore", "startup", "layout"],
     anchorId: "setting-remember-open-sessions",
   }),
+
+  // --- Captain ---
   makeSetting({
-    id: "chat:default-use-worktree",
-    tab: "chat",
-    section: "Chat Window",
-    label: "Use Git worktree by default for new chats",
-    description: "Start new project chats in an isolated Git worktree by default. Can be overridden per project.",
-    keywords: ["worktree", "git", "branch", "isolated", "new chat", "default"],
-    anchorId: "setting-default-use-worktree",
-  }),
-  makeSetting({
-    id: "chat:worktree-checkpoints",
-    tab: "chat",
-    section: "Chat Window",
-    label: "Automatic per-turn worktree checkpoints",
-    description: "Capture lightweight Git snapshots before each prompt in worktree sessions so you can restore working tree state.",
-    keywords: ["worktree", "checkpoint", "checkpoints", "snapshot", "restore", "rollback", "git"],
-    anchorId: "setting-chat-worktree-checkpoints",
-  }),
-  makeSetting({
-    id: "chat:sidebar-mission-control",
-    tab: "chat",
-    section: "Sidebar Navigation",
-    label: "Show Mission Control",
-    description: "Show Mission Control in the sidebar.",
-    keywords: ["sidebar", "mission control", "navigation", "task queue", "workspace"],
-    anchorId: "setting-show-sidebar-mission-control",
-  }),
-  makeSetting({
-    id: "chat:sidebar-inbox",
-    tab: "chat",
-    section: "Sidebar Navigation",
-    label: "Show Inbox",
-    description: "Show the Action Needed & Notifications inbox in the sidebar.",
-    keywords: ["sidebar", "inbox", "notifications", "action needed", "navigation"],
-    anchorId: "setting-show-sidebar-inbox",
-  }),
-  makeSetting({
-    id: "chat:sidebar-pull-requests",
-    tab: "chat",
-    section: "Sidebar Navigation",
-    label: "Show Pull Requests",
-    description: "Show the Pull Requests inbox in the sidebar.",
-    keywords: ["sidebar", "pull requests", "pr", "merge requests", "navigation"],
-    anchorId: "setting-show-sidebar-pull-requests",
-  }),
-  makeSetting({
-    id: "chat:sidebar-issues",
-    tab: "chat",
-    section: "Sidebar Navigation",
-    label: "Show Issues & Work Items",
-    description: "Show the Issues & Work Items inbox in the sidebar.",
-    keywords: ["sidebar", "issues", "work items", "bugs", "navigation"],
-    anchorId: "setting-show-sidebar-issues",
-  }),
-  makeSetting({
-    id: "chat:captain-auto-open-workstreams",
-    tab: "chat",
+    id: "captain:auto-open-workstreams",
+    tab: "captain",
     section: "Captain Mode",
     label: "Auto-expand Active Workstreams drawer",
     description: "Automatically show the Active Workstreams drawer when opening a Captain thread.",
@@ -538,8 +596,8 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     anchorId: "setting-captain-auto-open-workstreams",
   }),
   makeSetting({
-    id: "chat:captain-default-scope",
-    tab: "chat",
+    id: "captain:default-scope",
+    tab: "captain",
     section: "Captain Mode",
     label: "Default Captain scope",
     description: "Preferred scope when starting a new Captain session (Project-scoped or Workspace-wide).",
@@ -547,8 +605,8 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     anchorId: "setting-captain-default-scope",
   }),
   makeSetting({
-    id: "chat:captain-prompt",
-    tab: "chat",
+    id: "captain:prompt",
+    tab: "captain",
     section: "Captain Mode",
     label: "Captain prompt customization",
     description: "Add optional style or workflow rules for Captain threads.",
@@ -556,67 +614,40 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     anchorId: "setting-captain-prompt",
   }),
   makeSetting({
-    id: "chat:onboarding-wizard",
-    tab: "chat",
+    id: "captain:onboarding-wizard",
+    tab: "captain",
     section: "Captain Mode",
     label: "First-run setup wizard",
     description: "Re-run the 3-step setup to connect ACP agents, switch between Simple and Advanced Mode, or add a project.",
-    keywords: ["onboarding", "wizard", "setup", "first-run", "simple mode", "advanced mode"],
+    keywords: ["onboarding", "wizard", "setup", "first-run", "simple mode", "advanced mode", "captain"],
     anchorId: "setting-onboarding-wizard",
   }),
   makeSetting({
-    id: "chat:max-concurrent-local-workstreams",
-    tab: "chat",
+    id: "captain:max-concurrent-local-workstreams",
+    tab: "captain",
     section: "Resource Management & Concurrency",
     label: "Max concurrent local workstreams",
     description: "Maximum local Captain workstreams and Teamwork runs allowed at once (1–12); extra local runs queue FIFO.",
-    keywords: ["resource", "concurrency", "queue", "workstreams", "captain", "teamwork", "limit", "parallel", "local"],
+    keywords: ["resource", "resource guard", "concurrency", "queue", "workstreams", "captain", "teamwork", "limit", "parallel", "local"],
     anchorId: "setting-max-concurrent-local-workstreams",
   }),
   makeSetting({
-    id: "chat:resource-guard-max-ram-percent",
-    tab: "chat",
+    id: "captain:resource-guard-max-ram-percent",
+    tab: "captain",
     section: "Resource Management & Concurrency",
     label: "RAM pressure threshold (%)",
     description: "Queue new local workstreams when host RAM usage exceeds this percentage (0 = disabled).",
-    keywords: ["resource", "ram", "memory", "pressure", "guard", "threshold", "queue", "telemetry"],
+    keywords: ["resource", "resource guard", "ram", "memory", "pressure", "guard", "threshold", "queue", "telemetry", "captain"],
     anchorId: "setting-resource-guard-max-ram-percent",
   }),
   makeSetting({
-    id: "chat:resource-guard-max-cpu-percent",
-    tab: "chat",
+    id: "captain:resource-guard-max-cpu-percent",
+    tab: "captain",
     section: "Resource Management & Concurrency",
     label: "CPU pressure threshold (%)",
     description: "Queue new local workstreams when host CPU usage exceeds this percentage (0 = disabled).",
-    keywords: ["resource", "cpu", "processor", "pressure", "guard", "threshold", "queue", "telemetry"],
+    keywords: ["resource", "resource guard", "cpu", "processor", "pressure", "guard", "threshold", "queue", "telemetry", "captain"],
     anchorId: "setting-resource-guard-max-cpu-percent",
-  }),
-  makeSetting({
-    id: "chat:auto-cleanup-merged-worktrees",
-    tab: "chat",
-    section: "Resource Management & Concurrency",
-    label: "Auto-remove clean worktrees when PR merges or workstream finishes",
-    description: "Automatically remove clean, merged git worktrees in the background while preserving full chat history.",
-    keywords: ["worktree", "cleanup", "auto-cleanup", "merge", "merged", "disk", "storage", "prune", "branch", "resource"],
-    anchorId: "setting-auto-cleanup-merged-worktrees",
-  }),
-  makeSetting({
-    id: "chat:low-disk-space-warning-gb",
-    tab: "chat",
-    section: "Resource Management & Concurrency",
-    label: "Low disk space warning threshold (GB)",
-    description: "Show a low disk space warning badge when host free disk space drops below this threshold (0 = disabled).",
-    keywords: ["disk", "space", "storage", "warning", "threshold", "gb", "worktree", "resource", "cleanup"],
-    anchorId: "setting-low-disk-space-warning-gb",
-  }),
-  makeSetting({
-    id: "chat:worktree-storage-cleanup",
-    tab: "chat",
-    section: "Resource Management & Concurrency",
-    label: "Worktree storage & manual cleanup",
-    description: "Inspect total worktree disk usage, host free space, and clean merged worktrees in one click.",
-    keywords: ["worktree", "storage", "disk", "usage", "clean", "merged", "reclaim", "gb", "prune", "cleanup"],
-    anchorId: "setting-worktree-storage-cleanup",
   }),
   makeSetting({
     id: "chat:sound-alerts-enabled",
@@ -977,6 +1008,33 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     keywords: ["worktree", "hooks", "trust", "trusted", "helix.yaml", "worktreeinclude", "setup", "teardown", "repository"],
     anchorId: "setting-worktree-trusted-repos",
   }),
+  makeSetting({
+    id: "worktrees:auto-cleanup-merged-worktrees",
+    tab: "worktrees",
+    section: "Worktree Storage & Auto-Cleanup",
+    label: "Auto-remove clean worktrees when PR merges or workstream finishes",
+    description: "Automatically remove clean, merged git worktrees in the background while preserving full chat history.",
+    keywords: ["worktree", "cleanup", "auto-cleanup", "merge", "merged", "disk", "storage", "prune", "branch", "resource"],
+    anchorId: "setting-auto-cleanup-merged-worktrees",
+  }),
+  makeSetting({
+    id: "worktrees:low-disk-space-warning-gb",
+    tab: "worktrees",
+    section: "Worktree Storage & Auto-Cleanup",
+    label: "Low disk space warning threshold (GB)",
+    description: "Show a low disk space warning badge when host free disk space drops below this threshold (0 = disabled).",
+    keywords: ["disk", "space", "storage", "warning", "threshold", "gb", "worktree", "resource", "cleanup", "resource guard"],
+    anchorId: "setting-low-disk-space-warning-gb",
+  }),
+  makeSetting({
+    id: "worktrees:worktree-storage-cleanup",
+    tab: "worktrees",
+    section: "Worktree Storage & Auto-Cleanup",
+    label: "Worktree storage & manual cleanup",
+    description: "Inspect total worktree disk usage, host free space, and clean merged worktrees in one click.",
+    keywords: ["worktree", "storage", "disk", "usage", "clean", "merged", "reclaim", "gb", "prune", "cleanup"],
+    anchorId: "setting-worktree-storage-cleanup",
+  }),
 ];
 
 /**
@@ -1163,8 +1221,8 @@ export function groupSettingsSearchMatches(
 }
 
 /**
- * Returns the alphabetically sorted list of visible Settings tabs matching `query`.
- * When `query` is empty, returns all visible tabs in alphabetical order.
+ * Returns the list of visible Settings tabs matching `query` in canonical Settings IA order.
+ * When `query` is empty, returns all visible tabs in canonical Settings IA order.
  */
 export function getMatchingSettingsTabs(
   query: string,
