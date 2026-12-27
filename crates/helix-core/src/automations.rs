@@ -43,6 +43,9 @@ pub const RUN_STATUS_COMPLETED: &str = "completed";
 pub const RUN_STATUS_FAILED: &str = "failed";
 pub const RUN_STATUS_CANCELLED: &str = "cancelled";
 
+pub const EMPTY_OUTPUT_DIAGNOSTIC_ERROR: &str =
+    "Automation session completed with empty assistant output (check permissionPolicy or agent logs)";
+
 const SCHEDULER_POLL_INTERVAL_SECS: u64 = 15;
 const AUTOMATION_PROMPT_TIMEOUT_SECS: u64 = 1800;
 
@@ -1544,6 +1547,66 @@ async fn resolve_automation_project_and_dir(
     (project, dir)
 }
 
+/// Inspect the persisted assistant messages for a `prompt`-mode automation
+/// session after its live turn finishes. Returns `Ok(summary)` when the turn
+/// produced assistant text (or executed tool calls), or `Err(diagnostic)` when
+/// the turn produced zero assistant output and zero tool calls so the run is
+/// marked `failed` rather than silently `completed` with `outputSummary = ""`.
+pub async fn evaluate_prompt_run_output(
+    db: &Db,
+    session_id: &str,
+    turn_output_text: &str,
+    cancelled: bool,
+) -> Result<String, String> {
+    let assistant_rows: Vec<(String,)> = query_as(
+        "SELECT content FROM messages
+         WHERE session_id = ? AND role = 'assistant'
+         ORDER BY created_at DESC",
+    )
+    .bind(session_id)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    let persisted_text = assistant_rows
+        .iter()
+        .map(|(content,)| content.trim())
+        .find(|c| !c.is_empty())
+        .unwrap_or("");
+
+    let effective_text = if !turn_output_text.trim().is_empty() {
+        turn_output_text.trim()
+    } else {
+        persisted_text
+    };
+
+    if !effective_text.is_empty() {
+        return Ok(truncate_summary(effective_text, 500));
+    }
+
+    if cancelled {
+        return Err("Automation session was cancelled before producing output".to_string());
+    }
+
+    let tool_call_count: i64 = query_as::<_, (i64,)>(
+        "SELECT COUNT(*) FROM messages WHERE session_id = ? AND role = 'tool'",
+    )
+    .bind(session_id)
+    .fetch_one(db)
+    .await
+    .map(|(c,)| c)
+    .unwrap_or(0);
+
+    if tool_call_count > 0 {
+        return Ok(format!(
+            "Completed ({} tool call(s), no text output)",
+            tool_call_count
+        ));
+    }
+
+    Err(EMPTY_OUTPUT_DIAGNOSTIC_ERROR.to_string())
+}
+
 async fn insert_session_message(db: &Db, session_id: &str, role: &str, content: &str) {
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
@@ -2040,7 +2103,9 @@ async fn execute_automation_run(
         return;
     }
 
-    // 3. Direct headless ACP prompt execution (enforcing HeadlessPermissionPolicy)
+    // 3. Managed live ACP session execution (streaming to Mission Control & Sessions,
+    //    attaching internal MCP servers like helix-notifications/helix-memory,
+    //    and enforcing HeadlessPermissionPolicy without manual clicks).
     let agent = match service::resolve_agent_by_id_or_name(
         &db,
         automation
@@ -2072,42 +2137,95 @@ async fn execute_automation_run(
         }
     };
 
+    if session.agent_connection_id.as_deref() != Some(agent.id.as_str()) {
+        let now = Utc::now();
+        let _ = query("UPDATE sessions SET agent_connection_id = ?, updated_at = ? WHERE id = ?")
+            .bind(&agent.id)
+            .bind(&now)
+            .bind(&session.id)
+            .execute(&db)
+            .await;
+    }
+
+    if let Some(ref s) = sink {
+        if let Ok(updated_session) = service::get_session(&db, session.id.clone()).await {
+            if let Ok(val) = serde_json::to_value(updated_session) {
+                s.emit("session-updated", val);
+            }
+        }
+    }
+    if let Some(ref pid) = automation.project_id {
+        activity::emit_project_activity_updated(&db, &acp_manager, sink.as_ref(), pid).await;
+    }
+
     let policy = HeadlessPermissionPolicy::parse(&automation.permission_policy)
         .unwrap_or(HeadlessPermissionPolicy::AllowAll);
 
-    match service::run_headless_acp_prompt(
+    let working_dir_override = if automation.use_worktree {
+        None
+    } else {
+        Some(effective_dir.clone())
+    };
+
+    match service::send_managed_headless_prompt(
+        sink.clone(),
         &db,
-        &acp_manager.secret_store,
-        &agent,
-        effective_dir,
+        &acp_manager,
+        session.id.clone(),
         run.resolved_prompt.clone(),
         policy,
+        working_dir_override,
         config_overrides,
         Duration::from_secs(AUTOMATION_PROMPT_TIMEOUT_SECS),
-        |_| {},
     )
     .await
     {
-        Ok(res) => {
-            if !res.output_text.trim().is_empty() {
-                insert_session_message(&db, &session.id, "assistant", &res.output_text).await;
-            }
-            finish_automation_run(
+        Ok(outcome) => {
+            match evaluate_prompt_run_output(
                 &db,
-                sink.as_ref(),
-                &automation,
-                &run.id,
-                &trigger,
-                webhook_delivery_id.as_deref(),
-                RUN_STATUS_COMPLETED,
-                Some(&session.id),
-                None,
-                None,
-                None,
-                Some(truncate_summary(&res.output_text, 500)),
-                None,
+                &session.id,
+                &outcome.output_text,
+                outcome.cancelled,
             )
-            .await;
+            .await
+            {
+                Ok(summary) => {
+                    finish_automation_run(
+                        &db,
+                        sink.as_ref(),
+                        &automation,
+                        &run.id,
+                        &trigger,
+                        webhook_delivery_id.as_deref(),
+                        RUN_STATUS_COMPLETED,
+                        Some(&session.id),
+                        None,
+                        None,
+                        None,
+                        Some(summary),
+                        None,
+                    )
+                    .await;
+                }
+                Err(diagnostic_err) => {
+                    finish_automation_run(
+                        &db,
+                        sink.as_ref(),
+                        &automation,
+                        &run.id,
+                        &trigger,
+                        webhook_delivery_id.as_deref(),
+                        RUN_STATUS_FAILED,
+                        Some(&session.id),
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(diagnostic_err),
+                    )
+                    .await;
+                }
+            }
         }
         Err(err) => {
             finish_automation_run(

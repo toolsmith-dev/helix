@@ -5239,6 +5239,21 @@ pub async fn handle_manage_automation(
                 }
                 _ => None,
             };
+            let permission_policy = match opt_str(args, "permissionPolicy") {
+                Some(raw) => {
+                    let trimmed = raw.trim();
+                    match trimmed {
+                        "allow-all" | "read-only" | "deny-all" => trimmed.to_string(),
+                        other => {
+                            return Err(AppControlError::invalid_params(format!(
+                                "Invalid permissionPolicy '{}'. Expected one of: allow-all, read-only, deny-all.",
+                                other
+                            )));
+                        }
+                    }
+                }
+                None => "read-only".to_string(),
+            };
             let input = crate::automations::CreateAutomationInput {
                 name,
                 description: opt_str(args, "description").unwrap_or("").to_string(),
@@ -5258,7 +5273,7 @@ pub async fn handle_manage_automation(
                 enabled: opt_bool_val(args, "enabled").unwrap_or(true),
                 target_node_id,
                 use_worktree: opt_bool_val(args, "useWorktree").unwrap_or(false),
-                permission_policy: "read-only".to_string(),
+                permission_policy,
                 notify_on_completion: true,
                 notify_on_failure: true,
                 trigger_type: "schedule".to_string(),
@@ -5282,6 +5297,21 @@ pub async fn handle_manage_automation(
                 Some(raw) => Some(crate::teamwork::resolve_worker_node_id_by_ref(ctx.db, raw).await),
                 None => None,
             };
+            let permission_policy = match opt_str(args, "permissionPolicy") {
+                Some(raw) => {
+                    let trimmed = raw.trim();
+                    match trimmed {
+                        "allow-all" | "read-only" | "deny-all" => Some(trimmed.to_string()),
+                        other => {
+                            return Err(AppControlError::invalid_params(format!(
+                                "Invalid permissionPolicy '{}'. Expected one of: allow-all, read-only, deny-all.",
+                                other
+                            )));
+                        }
+                    }
+                }
+                None => None,
+            };
             let patch = crate::automations::UpdateAutomationInput {
                 name: opt_str(args, "name").map(String::from),
                 description: opt_str(args, "description").map(String::from),
@@ -5292,6 +5322,7 @@ pub async fn handle_manage_automation(
                 enabled: opt_bool_val(args, "enabled"),
                 target_node_id: target_node_patch,
                 use_worktree: opt_bool_val(args, "useWorktree"),
+                permission_policy,
                 ..Default::default()
             };
             let updated = crate::automations::update_automation(ctx.db, aid, patch)
