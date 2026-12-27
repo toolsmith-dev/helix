@@ -36,7 +36,7 @@ import { formatRoleLabel } from "../../utils/roleLabels";
 import MarkdownMessage from "../MarkdownMessage";
 import PlanChecklistCard from "../PlanChecklistCard";
 import { Button } from "../ui/button";
-import { getRoleVisualMeta } from "./TeamworkSetupPanel";
+import { getRoleVisualMeta } from "./roleVisualMeta";
 import { isTaskRunning } from "./TeamworkTaskModal";
 import {
   clearWorkerLiveStreaming,

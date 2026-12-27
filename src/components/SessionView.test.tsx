@@ -3478,7 +3478,7 @@ describe("SessionView", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("closes Team Setup sidebar when planning starts and sends follow-up questions as normal chat after completion", async () => {
+  it("opens TeamPresetModal from empty state and sends follow-up questions as normal chat after completion", async () => {
     const user = userEvent.setup();
     const planningRun = {
       id: "run-new",
@@ -3514,19 +3514,26 @@ describe("SessionView", () => {
 
     render(<SessionView session={baseSession} onBack={vi.fn()} />);
 
-    // Enable Team mode -> left Team Setup sidebar opens
+    // Enable Team mode from empty state -> opens shared TeamPresetModal (no left sidebar)
     const teamToggle = await screen.findByRole("button", { name: /team/i });
     await user.click(teamToggle);
     expect(
-      screen.getByRole("complementary", { name: /team setup & guardrails/i }),
+      screen.getByRole("dialog", { name: /create team preset/i }),
     ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("complementary", { name: /team setup & guardrails/i }),
+    ).not.toBeInTheDocument();
+
+    // Close modal to launch with default/auto team
+    await user.click(screen.getByRole("button", { name: /^cancel$/i }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
     // Context-aware submit CTA for a new team run
     expect(
       screen.getByRole("button", { name: "Launch Team" }),
     ).toBeInTheDocument();
 
-    // Submitting a goal starts teamwork run and auto-closes left Team Setup sidebar
+    // Submitting a goal starts teamwork run
     const composer = screen.getByPlaceholderText(
       /describe a complex task for the team/i,
     );
@@ -3535,9 +3542,6 @@ describe("SessionView", () => {
     await waitFor(() => {
       expect(api.startTeamworkRun).toHaveBeenCalledTimes(1);
     });
-    expect(
-      screen.queryByRole("complementary", { name: /team setup & guardrails/i }),
-    ).not.toBeInTheDocument();
 
     // Simulate teamwork:run_updated -> completed
     act(() => {
@@ -4171,7 +4175,7 @@ describe("SessionView", () => {
     });
   });
 
-  it("closes Team Setup and invokes onTeamworkStarted when submitting the first teamwork prompt", async () => {
+  it("invokes onTeamworkStarted when submitting the first teamwork prompt", async () => {
     const user = userEvent.setup();
     const onTeamworkStarted = vi.fn();
     vi.mocked(api.startTeamworkRun).mockResolvedValueOnce({
@@ -4196,8 +4200,8 @@ describe("SessionView", () => {
     );
 
     expect(
-      screen.getByRole("complementary", { name: /team setup & guardrails/i }),
-    ).toBeInTheDocument();
+      screen.queryByRole("complementary", { name: /team setup & guardrails/i }),
+    ).not.toBeInTheDocument();
 
     await user.type(
       screen.getByPlaceholderText(
@@ -4208,9 +4212,6 @@ describe("SessionView", () => {
     await user.click(screen.getByRole("button", { name: "Launch Team" }));
 
     expect(onTeamworkStarted).toHaveBeenCalledTimes(1);
-    expect(
-      screen.queryByRole("complementary", { name: /team setup & guardrails/i }),
-    ).not.toBeInTheDocument();
   });
 
   it("uses a multiline textarea composer where Shift+Enter inserts a newline and Enter submits", async () => {
@@ -10872,8 +10873,8 @@ describe("SessionView", () => {
         }),
       ).not.toBeInTheDocument();
       expect(
-        within(menu).queryByRole("menuitem", { name: /create new team/i }),
-      ).not.toBeInTheDocument();
+        within(menu).getByRole("menuitem", { name: /create new team/i }),
+      ).toBeInTheDocument();
 
       await user.click(
         within(menu).getByRole("menuitem", { name: /Full-Stack Squad/i }),
@@ -10916,6 +10917,195 @@ describe("SessionView", () => {
           undefined,
         );
       });
+    });
+
+    it("opens TeamPresetModal from Captain Teamwork picker, auto-selects created preset, preserves draft, and supports editing presets", async () => {
+      const user = userEvent.setup();
+      const captainSession: Session = {
+        ...baseSession,
+        id: "captain-tw-modal-1",
+        title: "Captain",
+        session_kind: "captain",
+      };
+      const existingPreset = {
+        id: "preset-existing",
+        name: "Core Squad",
+        description: "Existing preset",
+        project_id: "p1",
+        roles_json: JSON.stringify([
+          {
+            role: "planner",
+            label: "Planner",
+            agentConnectionId: "a1",
+            configOptions: {},
+            instructions: "Plan it",
+          },
+        ]),
+        max_parallel_workers: 3,
+        max_retries: 5,
+        auto_run_plan: false,
+        auto_approve_workers: true,
+        auto_merge_worktrees: true,
+        is_default: false,
+        created_at: "2026-12-27T00:00:00Z",
+        updated_at: "2026-12-27T00:00:00Z",
+      };
+      const createdPreset = {
+        ...existingPreset,
+        id: "preset-created-captain",
+        name: "Captain Strike Team",
+        description: "Fast parallel team",
+      };
+      const updatedPreset = {
+        ...existingPreset,
+        name: "Core Squad Renamed",
+      };
+
+      vi.mocked(api.listTeamPresets).mockResolvedValue([existingPreset]);
+      vi.mocked(api.createTeamPreset).mockResolvedValue(createdPreset);
+      vi.mocked(api.updateTeamPreset).mockResolvedValue(updatedPreset);
+
+      render(<SessionView session={captainSession} onBack={vi.fn()} />);
+
+      const textarea = (await screen.findByRole(
+        "textbox",
+      )) as HTMLTextAreaElement;
+      fireEvent.change(textarea, {
+        target: { value: "Keep this Captain draft intact!" },
+      });
+
+      await user.click(
+        screen.getByRole("switch", { name: /enable agent teamwork/i }),
+      );
+      await user.click(
+        screen.getByRole("button", { name: /configure team setup/i }),
+      );
+      const menu = screen.getByRole("menu", { name: "Team preset menu" });
+      await user.click(
+        within(menu).getByRole("menuitem", { name: /create new team/i }),
+      );
+
+      const dialog = screen.getByRole("dialog", {
+        name: /create team preset/i,
+      });
+      await user.type(
+        within(dialog).getByLabelText(/team name/i),
+        "Captain Strike Team",
+      );
+      await user.click(
+        within(dialog).getByRole("button", { name: /create team/i }),
+      );
+
+      await waitFor(() => {
+        expect(api.createTeamPreset).toHaveBeenCalledTimes(1);
+      });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      // Auto-selected, Teamwork stays ON, and draft text is untouched
+      expect(
+        screen.getByRole("switch", { name: /enable agent teamwork/i }),
+      ).toHaveAttribute("aria-checked", "true");
+      expect(
+        screen.getByRole("button", { name: /configure team setup/i }),
+      ).toHaveTextContent("Captain Strike Team");
+      expect(textarea.value).toBe("Keep this Captain draft intact!");
+
+      // Quick-edit existing preset from picker
+      await user.click(
+        screen.getByRole("button", { name: /configure team setup/i }),
+      );
+      await user.click(
+        screen.getByRole("button", { name: /edit core squad/i }),
+      );
+      const editDialog = screen.getByRole("dialog", {
+        name: /edit team preset/i,
+      });
+      const editNameInput = within(editDialog).getByLabelText(/team name/i);
+      await user.clear(editNameInput);
+      await user.type(editNameInput, "Core Squad Renamed");
+      await user.click(
+        within(editDialog).getByRole("button", { name: /save changes/i }),
+      );
+
+      await waitFor(() => {
+        expect(api.updateTeamPreset).toHaveBeenCalledWith(
+          "preset-existing",
+          expect.objectContaining({ name: "Core Squad Renamed" }),
+        );
+      });
+      expect(textarea.value).toBe("Keep this Captain draft intact!");
+    });
+
+    it("opens TeamPresetModal from normal chat Teamwork picker, auto-selects created preset, and preserves draft", async () => {
+      const user = userEvent.setup();
+      const createdPreset = {
+        id: "preset-normal-1",
+        name: "Normal Chat Squad",
+        description: "Custom team",
+        project_id: "p1",
+        roles_json: JSON.stringify([
+          {
+            role: "planner",
+            label: "Planner",
+            agentConnectionId: "a1",
+            configOptions: {},
+            instructions: "Plan",
+          },
+        ]),
+        max_parallel_workers: 3,
+        max_retries: 10,
+        auto_run_plan: false,
+        auto_approve_workers: true,
+        auto_merge_worktrees: true,
+        is_default: false,
+        created_at: "2026-12-27T00:00:00Z",
+        updated_at: "2026-12-27T00:00:00Z",
+      };
+
+      vi.mocked(api.listTeamPresets).mockResolvedValue([]);
+      vi.mocked(api.createTeamPreset).mockResolvedValue(createdPreset);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const textarea = (await screen.findByRole(
+        "textbox",
+      )) as HTMLTextAreaElement;
+      fireEvent.change(textarea, {
+        target: { value: "Preserve my normal chat draft" },
+      });
+
+      await user.click(
+        screen.getByRole("switch", { name: /enable agent teamwork/i }),
+      );
+      await user.click(
+        screen.getByRole("button", { name: /configure team setup/i }),
+      );
+      const menu = screen.getByRole("menu", { name: "Team preset menu" });
+      await user.click(
+        within(menu).getByRole("menuitem", { name: /create new team/i }),
+      );
+
+      const dialog = screen.getByRole("dialog", {
+        name: /create team preset/i,
+      });
+      await user.type(
+        within(dialog).getByLabelText(/team name/i),
+        "Normal Chat Squad",
+      );
+      await user.click(
+        within(dialog).getByRole("button", { name: /create team/i }),
+      );
+
+      await waitFor(() => {
+        expect(api.createTeamPreset).toHaveBeenCalledTimes(1);
+      });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("switch", { name: /enable agent teamwork/i }),
+      ).toHaveAttribute("aria-checked", "true");
+      expect(
+        screen.getByRole("button", { name: /configure team setup/i }),
+      ).toHaveTextContent("Normal Chat Squad");
+      expect(textarea.value).toBe("Preserve my normal chat draft");
     });
 
     it("keeps normal non-Captain Teamwork launch behavior unchanged when Teamwork toggle is enabled", async () => {

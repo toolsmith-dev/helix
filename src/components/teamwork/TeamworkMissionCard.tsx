@@ -38,7 +38,7 @@ import {
 } from "../../utils/teamworkDuration";
 import { Button } from "../ui/button";
 import TeamworkGoalPrompt from "./TeamworkGoalPrompt";
-import { getRoleVisualMeta } from "./TeamworkSetupPanel";
+import { getRoleVisualMeta } from "./roleVisualMeta";
 import { isTaskRunning } from "./TeamworkTaskModal";
 import { useWorktreeMergeState } from "./useWorktreeMergeState";
 

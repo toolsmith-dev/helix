@@ -57,7 +57,7 @@ import {
 import SearchableConfigSelect from "../SearchableConfigSelect";
 import { Button } from "../ui/button";
 import TeamworkGoalPrompt from "./TeamworkGoalPrompt";
-import { getRoleVisualMeta } from "./TeamworkSetupPanel";
+import { getRoleVisualMeta } from "./roleVisualMeta";
 import TeamworkTaskModal, {
   isTaskRunning,
   taskStatusPillClass,
