@@ -132,7 +132,7 @@ helix-server update             # Self-update binary + web UI (or update from Se
 ```
 
 ### Linux Worker (Proxmox / VM / Docker)
-Turn any fresh **Ubuntu 22.04/24.04/26.04** or **Debian 12+** VM (e.g., Proxmox), LXC container, VPS, or Docker host into a turnkey Helix Remote Worker with preinstalled ACP coding agents (`claude`, `codex`, `opencode`, `omp`, `gemini`), `helix-server` systemd service, and isolated per-session virtual displays (`helix-space` with Xvnc/Xvfb + Openbox + noVNC + Chromium):
+Turn any fresh **Ubuntu 22.04/24.04/26.04** or **Debian 12+** VM (e.g., Proxmox), LXC container, VPS, or Docker host into a turnkey Helix Remote Worker with preinstalled ACP coding agents (`claude`, `codex`, `opencode`, `omp`, `gemini`, `agy`), `helix-server` systemd service, and isolated per-session virtual displays (`helix-space` with Xvnc/Xvfb + Openbox + noVNC + Chromium):
 
 ```bash
 # One-command Linux VM / Proxmox / VPS bootstrap (idempotent; supports --dry-run)
@@ -140,7 +140,7 @@ curl -fsSL https://raw.githubusercontent.com/toolsmith-dev/helix/main/scripts/he
 
 # Customize ACPs, optional Rust toolchain, or Tailscale:
 curl -fsSL https://raw.githubusercontent.com/toolsmith-dev/helix/main/scripts/helix-worker-setup.sh | sudo bash -s -- \
-  --acps claude,codex,opencode,gemini --with-desktop --with-rust --with-tailscale --yes
+  --acps claude,codex,opencode,omp,gemini,agy --with-desktop --with-rust --with-tailscale --yes
 ```
 
 Or run the full Linux Worker stack in **Docker**:

@@ -4,7 +4,7 @@ services:
       context: ../..
       dockerfile: docker/helix-worker/Dockerfile
       args:
-        HELIX_WORKER_ACPS: ${HELIX_WORKER_ACPS:-claude,codex,opencode,gemini}
+        HELIX_WORKER_ACPS: ${HELIX_WORKER_ACPS:-claude,codex,opencode,omp,gemini,agy}
         HELIX_WORKER_WITH_DESKTOP: ${HELIX_WORKER_WITH_DESKTOP:-1}
         HELIX_WORKER_WITH_RUST: ${HELIX_WORKER_WITH_RUST:-0}
     image: helix-linux-worker:latest

@@ -17,7 +17,7 @@
 
 FROM ubuntu:24.04
 
-ARG HELIX_WORKER_ACPS="claude,codex,opencode,gemini"
+ARG HELIX_WORKER_ACPS="claude,codex,opencode,omp,gemini,agy"
 ARG HELIX_WORKER_WITH_DESKTOP=1
 ARG HELIX_WORKER_WITH_RUST=0
 ARG HELIX_WORKER_USER="helix"
@@ -29,7 +29,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     HELIX_STATIC_DIR=/opt/helix-server/dist \
     HELIX_WORKER_ACPS="${HELIX_WORKER_ACPS}" \
     HELIX_WORKER_USER="${HELIX_WORKER_USER}" \
-    PATH="/home/${HELIX_WORKER_USER}/.local/bin:/home/${HELIX_WORKER_USER}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    PATH="/home/${HELIX_WORKER_USER}/.local/bin:/home/${HELIX_WORKER_USER}/.bun/bin:/home/${HELIX_WORKER_USER}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # Copy bootstrap scripts from the repository root
 COPY scripts/helix-worker-setup.sh /tmp/helix-bootstrap/helix-worker-setup.sh

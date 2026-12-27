@@ -22,7 +22,7 @@ if [[ "$(id -u)" -eq 0 ]]; then
 fi
 
 export HOME="$WORKER_HOME"
-export PATH="${WORKER_HOME}/.local/bin:${WORKER_HOME}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH="${WORKER_HOME}/.local/bin:${WORKER_HOME}/.bun/bin:${WORKER_HOME}/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # Optional: spin up a default virtual display on container start.
 if [[ "${HELIX_AUTO_SPACE:-0}" == "1" ]] && command -v helix-space >/dev/null 2>&1; then

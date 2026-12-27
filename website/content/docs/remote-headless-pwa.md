@@ -97,7 +97,7 @@ Standalone `helix-server` supports three update workflows (preserving your SQLit
 If you want a turnkey Linux Remote Worker with developer tools (`git`, `build-essential`, `jq`, `ripgrep`, `tmux`, `gh`, Node 22, Python 3 + `uv`), preinstalled ACP coding agents, `helix-server` configured as a `systemd` service, and **per-session isolated virtual displays (`helix-space`)**, run the idempotent bootstrap script on any **Ubuntu 22.04/24.04/26.04** or **Debian 12+** VM (e.g., Proxmox), LXC container, or VPS:
 
 ```bash
-# Full worker with default ACPs (claude,codex,opencode,gemini) + virtual displays
+# Full worker with default ACPs (claude,codex,opencode,omp,gemini,agy) + virtual displays
 curl -fsSL https://raw.githubusercontent.com/toolsmith-dev/helix/main/scripts/helix-worker-setup.sh | sudo bash -s -- --yes
 
 # Preview everything first without modifying the host
@@ -108,7 +108,7 @@ curl -fsSL https://raw.githubusercontent.com/toolsmith-dev/helix/main/scripts/he
 
 | Flag | Default | Description |
 |---|---|---|
-| `--acps <list>` | `claude,codex,opencode,gemini` | Comma-separated ACPs (`claude,codex,opencode,omp,gemini`), `all`, or `none` |
+| `--acps <list>` | `claude,codex,opencode,omp,gemini,agy` | Comma-separated ACPs (`claude,codex,opencode,omp,gemini,agy`), `all`, or `none` |
 | `--with-desktop` / `--no-desktop` | `--with-desktop` | Install Xvnc, Xvfb, Openbox, `xdotool`, `scrot`, noVNC/websockify, Chromium/Playwright deps, and `/usr/local/bin/helix-space` |
 | `--with-rust` | off | Install Rust stable via `rustup` + `sccache` + `cargo-nextest` |
 | `--with-tailscale` | off | Install Tailscale for private HTTPS via `tailscale serve` |

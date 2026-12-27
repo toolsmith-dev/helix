@@ -18,7 +18,7 @@ A Helix Linux Worker combines four clean, self-contained layers so multiple AI c
   │  ┌──────────────────────────┐    ┌───────────────────────────────┐  │
   │  │ helix-server (:7878)     │───▶│ ACP Coding Agents             │  │
   │  │ systemd / entrypoint     │    │ claude · codex · opencode     │  │
-  │  │ SQLite + git worktrees   │    │ omp · gemini                  │  │
+  │  │ SQLite + git worktrees   │    │ omp · gemini · agy            │  │
   │  └──────────────────────────┘    └──────────────┬────────────────┘  │
   │                                                 │                   │
   │                                  helix-space exec <session-id> -- … │
@@ -33,8 +33,8 @@ A Helix Linux Worker combines four clean, self-contained layers so multiple AI c
   └─────────────────────────────────────────────────────────────────────┘
 ```
 
-1. **Base Toolchain & `helix-server` (`systemd`)**: The bootstrap script installs `git`, `build-essential`, `jq`, `ripgrep`, `tmux`, `gh`, Node.js 22, and Python 3 + `uv`, then downloads `helix-server` + `dist/` to `/opt/helix-server` and registers `helix-server.service` (with a systemd drop-in so `/usr/local/bin`, `~/.local/bin`, and `~/.cargo/bin` are always in `PATH`). Inside containers without `systemd`, service registration is skipped cleanly.
-2. **Preinstalled ACP Coding Agents**: Choose which ACP agents to install (`claude`, `codex`, `opencode`, `omp`, `gemini`, `all`, or `none`). Helix auto-detects them when you probe the worker node.
+1. **Base Toolchain & `helix-server` (`systemd`)**: The bootstrap script installs `git`, `build-essential`, `jq`, `ripgrep`, `tmux`, `gh`, Node.js 22, and Python 3 + `uv`, then downloads `helix-server` + `dist/` to `/opt/helix-server` and registers `helix-server.service` (with a systemd drop-in so `/usr/local/bin`, `~/.local/bin`, `~/.bun/bin`, and `~/.cargo/bin` are always in `PATH`). Inside containers without `systemd`, service registration is skipped cleanly.
+2. **Preinstalled ACP Coding Agents**: Choose which ACP agents to install (`claude`, `codex`, `opencode`, `omp`, `gemini`, `agy`, `all`, or `none`). By default, all six (`claude,codex,opencode,omp,gemini,agy`) are installed—including `bun` automatically whenever `omp` is selected—and Helix auto-detects them when you probe the worker node.
 3. **Per-Session Isolated Virtual Displays (`helix-space`)**: Instead of sharing a single screen where parallel browser tests or GUI agents fight over cursor focus, `/usr/local/bin/helix-space` allocates an on-demand private X display (`:11`, `:12`, …) with `Xvnc` (or `Xvfb` fallback), an `Openbox` window manager, and an optional `websockify` + `noVNC` web viewer (`6080`, `6081`, …). State is recorded in `~/.local/state/helix-space/`, dead PIDs are pruned automatically, and idle displays can be reaped with `helix-space gc`.
 4. **Zero-Config Git Sync & Outbound Pairing**: Your Helix Desktop coordinator connects outbound to the worker, pushes local branches (including uncommitted edits) as git bundles into isolated worktrees, and streams output and tool calls back in real time.
 
@@ -45,7 +45,7 @@ A Helix Linux Worker combines four clean, self-contained layers so multiple AI c
 Run the idempotent bootstrap script on any Ubuntu 22.04/24.04/26.04 or Debian 12+ host (`x86_64` or `arm64`):
 
 ```bash
-# Default turnkey worker: claude,codex,opencode,gemini + virtual displays (helix-space) + helix-server
+# Default turnkey worker: claude,codex,opencode,omp,gemini,agy + virtual displays (helix-space) + helix-server
 curl -fsSL https://raw.githubusercontent.com/toolsmith-dev/helix/main/scripts/helix-worker-setup.sh | sudo bash -s -- --yes
 ```
 
@@ -75,6 +75,9 @@ Switch to the worker user (default: your current sudo user, or `helix` if run as
 claude auth login             # Claude Code
 codex login --device-auth     # Codex (headless device flow)
 gemini                        # Gemini CLI
+agy                           # Antigravity CLI (Google OAuth)
+opencode                      # OpenCode
+omp                           # Oh My Pi (OMP)
 gh auth login                 # GitHub CLI (for PR/Issue workflows)
 ```
 
@@ -145,7 +148,7 @@ See [Remote Workers & Multi-Machine Execution](remote-workers) for full details 
 
 | Flag | Default | Description |
 |---|---|---|
-| `--acps <list>` | `claude,codex,opencode,gemini` | Comma-separated ACPs (`claude,codex,opencode,omp,gemini`), `all`, or `none` |
+| `--acps <list>` | `claude,codex,opencode,omp,gemini,agy` | Comma-separated ACPs (`claude,codex,opencode,omp,gemini,agy`), `all`, or `none` |
 | `--with-desktop` | *(enabled)* | Install `tigervnc-standalone-server`, `xvfb`, `openbox`, `xdotool`, `scrot`, `novnc`, `websockify`, Chromium/Playwright deps, and `/usr/local/bin/helix-space` |
 | `--no-desktop` | off | Skip all X11, VNC, noVNC, Chromium, and `helix-space` components |
 | `--with-rust` | off | Install Rust stable via `rustup`, `sccache` (configured in `~/.cargo/config.toml`), and `cargo-nextest` |
@@ -167,8 +170,9 @@ See [Remote Workers & Multi-Machine Execution](remote-workers) for full details 
 | `claude` | `@anthropic-ai/claude-code`, `@agentclientprotocol/claude-agent-acp` |
 | `codex` | `@openai/codex`, `@agentclientprotocol/codex-acp` |
 | `opencode` | `opencode-ai` |
-| `omp` | `@oh-my-pi/pi-coding-agent` |
+| `omp` | `bun` (`https://bun.sh/install`) + `@oh-my-pi/pi-coding-agent` (installed via `bun install -g`) |
 | `gemini` | `@google/gemini-cli` |
+| `agy` | Official Antigravity CLI installer (`https://antigravity.google/cli/install.sh` — Linux `x86_64` & `arm64`, glibc) |
 
 ---
 
