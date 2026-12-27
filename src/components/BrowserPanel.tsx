@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   ArrowDown,
   ArrowLeft,
@@ -333,6 +334,7 @@ export default function BrowserPanel({
   onAttachScreenshot,
   onInspectElement,
 }: BrowserPanelProps) {
+  const { t } = useTranslation("workspace");
   const useNativeWebview = isTauriEnv() && Boolean(sessionId);
   const cachedSession =
     useNativeWebview && sessionId ? nativeSessionCache.get(sessionId) : undefined;
@@ -821,9 +823,7 @@ export default function BrowserPanel({
     if (isPickingElement) return;
     setIsPickingElement(true);
     setError(null);
-    setInfoMessage(
-      "Click any element in the page to add a comment (Esc to cancel).",
-    );
+    setInfoMessage(t("browser.messages.pickElementHint"));
     void browserPickElement(sessionId)
       .then((res) => {
         setInfoMessage(null);
@@ -876,8 +876,8 @@ export default function BrowserPanel({
             type="button"
             variant="ghost"
             size="icon"
-            aria-label="Browser back"
-            title="Back"
+            aria-label={t("browser.controls.backAria")}
+            title={t("browser.controls.backTitle")}
             disabled={isBusy || (useNativeWebview && !isNativeOpen)}
             onClick={() => {
               if (useNativeWebview && sessionId) {
@@ -896,8 +896,8 @@ export default function BrowserPanel({
             type="button"
             variant="ghost"
             size="icon"
-            aria-label="Browser forward"
-            title="Forward"
+            aria-label={t("browser.controls.forwardAria")}
+            title={t("browser.controls.forwardTitle")}
             disabled={isBusy || (useNativeWebview && !isNativeOpen)}
             onClick={() => {
               if (useNativeWebview && sessionId) {
@@ -916,8 +916,8 @@ export default function BrowserPanel({
             type="button"
             variant="ghost"
             size="icon"
-            aria-label="Browser reload"
-            title="Reload"
+            aria-label={t("browser.controls.reloadAria")}
+            title={t("browser.controls.reloadTitle")}
             disabled={isBusy || (useNativeWebview && !isNativeOpen)}
             onClick={() => {
               if (useNativeWebview && sessionId) {
@@ -942,7 +942,7 @@ export default function BrowserPanel({
               aria-hidden="true"
             />
             <input
-              aria-label="Browser URL"
+              aria-label={t("browser.controls.urlAria")}
               value={isUrlFocused ? urlInput : formatDisplayUrl(urlInput)}
               onFocus={(e) => {
                 setIsUrlFocused(true);
@@ -950,16 +950,16 @@ export default function BrowserPanel({
               }}
               onBlur={() => setIsUrlFocused(false)}
               onChange={(e) => setUrlInput(e.target.value)}
-              placeholder="Search or enter URL (e.g. google.com)"
+              placeholder={t("browser.controls.urlPlaceholder")}
               className="flex-1 min-w-0 bg-transparent text-base sm:text-xs text-foreground placeholder:text-muted-foreground focus:outline-none truncate"
             />
             <button
               type="submit"
               disabled={isBusy}
-              aria-label="Go"
+              aria-label={t("browser.controls.go")}
               className="text-xs sm:text-[10px] font-medium text-muted-foreground hover:text-foreground px-2 sm:px-1.5 py-1 sm:py-0.5 rounded-full hover:bg-accent transition-colors shrink-0 disabled:opacity-40"
             >
-              Go
+              {t("browser.controls.go")}
             </button>
           </form>
 
@@ -967,8 +967,8 @@ export default function BrowserPanel({
             type="button"
             variant="ghost"
             size="icon"
-            aria-label="Inspect element to comment"
-            title="Inspect element to comment"
+            aria-label={t("browser.controls.inspectElement")}
+            title={t("browser.controls.inspectElement")}
             disabled={
               isBusy ||
               isPickingElement ||
@@ -988,8 +988,8 @@ export default function BrowserPanel({
             type="button"
             variant="ghost"
             size="icon"
-            aria-label="Add screenshot to conversation"
-            title="Add screenshot to conversation"
+            aria-label={t("browser.controls.addScreenshot")}
+            title={t("browser.controls.addScreenshot")}
             disabled={isBusy || !(useNativeWebview ? isNativeOpen : state.isOpen)}
             onClick={handleAddScreenshot}
             className="h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-foreground/80 hover:text-foreground"
@@ -1001,8 +1001,8 @@ export default function BrowserPanel({
             type="button"
             variant="ghost"
             size="icon"
-            aria-label="Open in external browser"
-            title="Open in external browser"
+            aria-label={t("browser.controls.openExternal")}
+            title={t("browser.controls.openExternal")}
             disabled={!resolvedCurrentUrl}
             onClick={handleOpenExternal}
             className="h-9 w-9 sm:h-7 sm:w-7 shrink-0 text-foreground/80 hover:text-foreground"
@@ -1015,8 +1015,8 @@ export default function BrowserPanel({
               type="button"
               variant="ghost"
               size="icon"
-              aria-label="Close browser"
-              title="Close browser"
+              aria-label={t("browser.controls.closeBrowser")}
+              title={t("browser.controls.closeBrowser")}
               onClick={() => {
                 if (useNativeWebview && sessionId) {
                   closeNativeBrowserForSession(sessionId);
@@ -1040,8 +1040,8 @@ export default function BrowserPanel({
                 type="button"
                 variant="ghost"
                 size="icon"
-                aria-label="Browser scroll up"
-                title="Scroll page up"
+                aria-label={t("browser.controls.scrollUpAria")}
+                title={t("browser.controls.scrollUpTitle")}
                 disabled={isBusy || !state.isOpen}
                 onClick={() =>
                   void runAction(() => browserScroll("up", 350, sessionId))
@@ -1054,8 +1054,8 @@ export default function BrowserPanel({
                 type="button"
                 variant="ghost"
                 size="icon"
-                aria-label="Browser scroll down"
-                title="Scroll page down"
+                aria-label={t("browser.controls.scrollDownAria")}
+                title={t("browser.controls.scrollDownTitle")}
                 disabled={isBusy || !state.isOpen}
                 onClick={() =>
                   void runAction(() => browserScroll("down", 350, sessionId))
@@ -1069,8 +1069,8 @@ export default function BrowserPanel({
               type="button"
               variant="outline"
               size="xs"
-              aria-label="Manual browser sign in"
-              title="Open real Chrome/Edge window on Helix profile to sign in (saves cookies)"
+              aria-label={t("browser.controls.signInAria")}
+              title={t("browser.controls.signInTitle")}
               disabled={isBusy}
               onClick={() => {
                 const rawTarget = (state.url || urlInput).trim();
@@ -1087,7 +1087,7 @@ export default function BrowserPanel({
               className="h-8 sm:h-6 px-2.5 sm:px-2 text-xs sm:text-[11px] border-border bg-muted/60 text-foreground/90 hover:bg-accent"
             >
               <LogIn className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
-              Sign in
+              {t("browser.controls.signIn")}
             </Button>
           </div>
         )}
@@ -1120,8 +1120,7 @@ export default function BrowserPanel({
         >
           {!isNativeOpen && (
             <div className="rounded border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
-              Enter a URL above to open an isolated Edge WebView2 browser for
-              this chat (supports native Windows SSO / Device PRT).
+              {t("browser.messages.nativeEmptyHint")}
             </div>
           )}
         </div>
@@ -1198,7 +1197,7 @@ export default function BrowserPanel({
             >
               <img
                 src={`data:image/png;base64,${state.screenshotBase64}`}
-                alt={state.title || state.url || "Browser viewport"}
+                alt={state.title || state.url || t("browser.messages.viewportAlt")}
                 className="w-full block object-contain select-none"
                 draggable={false}
               />
@@ -1294,27 +1293,26 @@ export default function BrowserPanel({
                       >
                         {cursorMode === "acting"
                           ? state.cursor.label
-                          : "Thinking…"}
+                          : t("browser.messages.thinking")}
                       </span>
                     </div>
                   </div>
                 )}
             </div>
             <p className="text-[10px] text-muted-foreground">
-              Click to interact, scroll to pan, type into focused fields. Cookies &amp; logins persist across restarts.
+              {t("browser.messages.interactHint")}
             </p>
           </div>
         ) : (
           <div className="rounded border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
-            No page loaded yet. Enter a URL above or ask an agent to open a
-            webpage.
+            {t("browser.messages.emptyState")}
           </div>
         )}
 
         {state.logs.length > 0 && (
           <details className="rounded border border-border bg-muted/30 p-2 text-[11px]">
             <summary className="cursor-pointer text-foreground/80 font-medium">
-              Action Log ({state.logs.length})
+              {t("browser.messages.actionLog", { count: state.logs.length })}
             </summary>
             <div className="mt-1.5 space-y-1 max-h-40 overflow-auto font-mono">
               {state.logs.map((log, idx) => (

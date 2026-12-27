@@ -53,6 +53,52 @@
   "appearance": {
     "title": "Appearance",
     "subtitle": "Customize color mode, theme palette, accent color, and interface scale.",
+    "colorMode": {
+      "title": "Color mode",
+      "description": "Follow your OS setting or lock Helix to Dark or Light.",
+      "system": "System",
+      "dark": "Dark",
+      "light": "Light",
+      "usingSystem": "Currently using {{polarity}} (matches system)"
+    },
+    "theme": {
+      "title": "Theme",
+      "presetAria": "Theme preset"
+    },
+    "customThemes": {
+      "title": "Custom themes ({{count}})",
+      "moreOtherPolarity": "+{{count}} {{polarity}}",
+      "newTheme": "New theme",
+      "exportThemes": "Export themes",
+      "importThemes": "Import themes",
+      "emptyHint": "Clone any preset to customize surfaces, text, accents, and code colors.",
+      "createCustomTheme": "Create custom theme",
+      "confirmDeleteMessage": "Currently active. Deleting will revert to {{fallback}}.",
+      "confirmDelete": "Confirm delete",
+      "cancel": "Cancel"
+    },
+    "accentColor": {
+      "title": "Accent color",
+      "description": "Highlights active tabs, buttons, and focus rings.",
+      "pickCustomAria": "Pick custom accent color",
+      "customHexAria": "Custom accent hex",
+      "invalidHex": "Enter a 6-digit hex color (e.g. #3b82f6)"
+    },
+    "fontSize": {
+      "title": "Font size",
+      "compact": "Compact",
+      "default": "Default",
+      "comfortable": "Comfortable",
+      "large": "Large",
+      "tooltip": "Root font size {{size}}"
+    },
+    "cornerRadius": {
+      "title": "Corner radius",
+      "sharp": "Sharp",
+      "default": "Default",
+      "rounded": "Rounded",
+      "tooltip": "Corner radius {{radius}}"
+    },
     "language": {
       "title": "Language",
       "description": "Choose the display language for the Helix interface.",
@@ -65,5 +111,230 @@
         "zh-CN": "简体中文 (Preview)"
       }
     }
+  },
+  "chat": {
+    "workspaceMode": {
+      "title": "Workspace Mode",
+      "description": "Choose between Simple (focused Captain chat) and Advanced (multi-tab projects, sidebar, and panes).",
+      "ariaLabel": "Workspace mode",
+      "simple": "Simple",
+      "advanced": "Advanced"
+    },
+    "window": {
+      "title": "Chat Window",
+      "description": "Customize what is displayed in chat sessions.",
+      "showThinkingLabel": "Show thinking process",
+      "showThinkingDescription": "Display collapsible agent reasoning blocks while streaming.",
+      "showToolCallsLabel": "Show tool call feedback",
+      "showToolCallsDescription": "Display tool call cards during turns and in chat history.",
+      "showFileDiffsLabel": "Show file diffs",
+      "showFileDiffsDescription": "Display per-turn Files changed cards and diff review (works in git repos and plain folders).",
+      "expandFileDiffsLabel": "Expand file diffs by default",
+      "expandFileDiffsDescription": "Automatically expand file change lists instead of starting collapsed.",
+      "autoScrollLabel": "Auto-scroll chat",
+      "autoScrollDescription": "Scroll to the latest message automatically as responses stream.",
+      "compactMessagesLabel": "Compact chat density",
+      "compactMessagesDescription": "Use tighter padding and spacing in chat windows (useful for tiled layouts).",
+      "rememberOpenSessionsLabel": "Remember open sessions",
+      "rememberOpenSessionsDescription": "Reopen your previously open chat tabs, tiled layout, and active session when launching Helix."
+    },
+    "alerts": {
+      "title": "Sound Alerts & Notifications",
+      "description": "Play subtle audio cues or desktop notifications when agents finish, hit errors, or need approval.",
+      "enableSoundLabel": "Enable sound alerts",
+      "enableSoundDescription": "Play synthesized Web Audio cues for session events."
+    }
+  },
+  "captain": {
+    "title": "Captain Mode",
+    "subtitle": "Configure One-Thread Captain orchestration defaults and optional custom instructions.",
+    "autoOpenWorkstreamsLabel": "Auto-expand Active Workstreams drawer",
+    "autoOpenWorkstreamsDescription": "Automatically show the Active Workstreams drawer when opening a Captain thread.",
+    "defaultScopeLabel": "Default Captain scope",
+    "defaultScopeDescription": "Preferred scope when starting a new Captain session.",
+    "scopeProject": "Project-scoped (worktree branches)",
+    "scopeWorkspace": "Workspace-wide (cross-project)",
+    "promptCustomizationTitle": "Captain prompt customization",
+    "promptConfigured": "Custom instructions configured ({{count}} chars).",
+    "promptUnconfigured": "Add optional style or workflow rules for Captain threads.",
+    "customizePrompt": "Customize Prompt",
+    "firstRunWizardTitle": "First-run setup wizard",
+    "firstRunWizardDescription": "Re-run the 3-step setup to connect ACP agents, switch between Simple and Advanced Mode, or add a project.",
+    "launchSetupWizard": "Launch Setup Wizard",
+    "resourceManagementTitle": "Resource Management & Concurrency",
+    "resourceManagementDescription": "Limit simultaneous local Captain workstreams and Teamwork runs, and queue additional local launches when host memory or CPU is under pressure.",
+    "maxConcurrentWorkstreamsLabel": "Max concurrent local workstreams",
+    "maxConcurrentWorkstreamsDescription": "Maximum local workstreams allowed to run at once (1–12). Extra local runs queue FIFO until a slot frees up."
+  },
+  "shortcuts": {
+    "workspaceTitle": "Workspace Navigation Shortcuts",
+    "workspaceDescription": "Click any shortcut to record a new key combination (Esc to cancel, Backspace to clear). Works even when hidden from the sidebar.",
+    "resetShortcuts": "Reset shortcuts",
+    "pressKeys": "Press keys…",
+    "notSet": "Not set",
+    "clearShortcutTitle": "Clear shortcut",
+    "resetToDefaultTitle": "Reset to {{value}}",
+    "generalTitle": "General & Chat Shortcuts",
+    "generalDescription": "Built-in quick navigation and editing shortcuts."
+  },
+  "memory": {
+    "title": "Memory Provider",
+    "subtitle": "Choose how Helix stores and recalls cross-session memory.",
+    "openExplorer": "Open Memory Explorer",
+    "activeProviderLabel": "Active Provider",
+    "providerLocal": "Local SQLite (built-in)",
+    "providerHindsight": "Hindsight (Vectorize)",
+    "providerDisabled": "Disabled",
+    "retrievalModeLabel": "Retrieval Mode",
+    "retrievalMcp": "On-demand via MCP tools (Recommended)",
+    "retrievalAutoRecall": "Top-K Auto-Recall",
+    "retrievalBoth": "Both (MCP + Auto-Recall)",
+    "retrievalManual": "Manual only",
+    "maxRecallItemsLabel": "Max Recall Items"
+  },
+  "browser": {
+    "title": "Integrated Browser",
+    "subtitle": "Uses your installed Edge/Chrome/Chromium via CDP (no bundled browser binary).",
+    "autoOpenLabel": "Auto-open Browser panel",
+    "autoOpenDescription": "Automatically open the right-hand Browser panel when an agent browses.",
+    "enableMcpLabel": "Enable Browser MCP tools",
+    "enableMcpDescription": "Expose helix-browser tools to ACP agents in new sessions.",
+    "headlessLabel": "Headless mode",
+    "headlessDescription": "Run browser in the background and stream viewport screenshots into the Browser tab.",
+    "executablePathLabel": "Browser executable path (optional)",
+    "executablePathAria": "Browser executable path",
+    "autoDetectPlaceholder": "Auto-detect Edge/Chrome",
+    "browse": "Browse",
+    "autoDetected": "Auto-detected: {{path}}",
+    "allowedDomainsLabel": "Allowed domains (optional, comma-separated)",
+    "allowedDomainsAria": "Allowed domains",
+    "allowedDomainsPlaceholder": "Leave empty to allow all http/https sites"
+  },
+  "about": {
+    "title": "About",
+    "subtitle": "Application version, environment, and software updates.",
+    "application": "Application",
+    "version": "Version",
+    "environment": "Environment",
+    "envDesktop": "Desktop (Tauri)",
+    "envWeb": "Web",
+    "serverUpdates": "Server Updates",
+    "updates": "Updates",
+    "updateAvailable": "{{target}} v{{version}} is available.",
+    "serverUpdatesHint": "Check for headless helix-server updates and apply them with one click.",
+    "desktopUpdatesHint": "Helix checks for updates automatically on startup and asks before installing.",
+    "updatesUnsupported": "Automatic updates are available in the desktop app or when connected to a standalone headless server.",
+    "updatingProgress": "Updating… {{progress}}%",
+    "updating": "Updating…",
+    "updateAndRestart": "Update & Restart",
+    "checking": "Checking…",
+    "checkForUpdates": "Check for updates",
+    "upToDate": "You're up to date",
+    "updateCheckFailed": "Update check failed",
+    "updateCheckFailedWithDetail": "Update check failed: {{detail}}"
+  },
+  "agents": {
+    "title": "ACP Agents",
+    "subtitle": "Configure local or remote ACP agent connections.",
+    "modalSubtitle": "Configure local or remote ACP agent connections",
+    "checkForUpdates": "Check for Updates",
+    "scanInstalled": "Scan Installed",
+    "addAgent": "Add Agent",
+    "closeAria": "Close ACP Agents",
+    "providerUpdates": "ACP Provider Updates",
+    "checking": "Checking…",
+    "updatesAvailable_one": "{{count}} update available",
+    "updatesAvailable_other": "{{count}} updates available",
+    "allProvidersUpToDate": "All providers up to date"
+  },
+  "automations": {
+    "title": "Automations & Webhooks",
+    "refresh": "Refresh",
+    "addAutomation": "Add Automation",
+    "filterAll": "All ({{count}})",
+    "filterScheduled": "Scheduled ({{count}})",
+    "filterWebhooks": "Webhooks & Events ({{count}})",
+    "loading": "Loading automations…",
+    "emptyTitle": "No automations configured yet",
+    "emptyDescription": "Create a cron schedule or signed webhook automation to run nightly audits, auto-triage issues, review PRs, or enqueue tasks into Mission Control.",
+    "createFirst": "Create First Automation",
+    "newWebhookTrigger": "New Webhook Trigger",
+    "noMatches": "No automations match the selected filter."
+  },
+  "worktrees": {
+    "title": "Worktrees & Checkpoints",
+    "autoCheckpointsLabel": "Automatic per-turn worktree checkpoints",
+    "autoCheckpointsDescription": "Capture a lightweight Git snapshot before every prompt in a worktree session so you can preview and roll back working tree changes anytime.",
+    "defaultWorktreeLabel": "Use Git worktree by default for new chats",
+    "defaultWorktreeDescription": "Start new project chats in an isolated Git worktree by default. Can be overridden per project in Project Settings."
+  },
+  "sourceControl": {
+    "title": "Source Control & Issues",
+    "addHost": "Add Host",
+    "loading": "Loading source control settings…",
+    "testConnection": "Test Connection",
+    "authModeLabel": "Authentication Mode",
+    "patLabel": "Personal Access Token (optional in Auto mode)"
+  },
+  "storage": {
+    "title": "Storage & Database",
+    "subtitle": "Monitor local SQLite database and attachment usage, configure automatic retention, and reclaim disk space.",
+    "refresh": "Refresh",
+    "dismissErrorAria": "Dismiss error",
+    "dismissSummaryAria": "Dismiss summary",
+    "calculatingPreview": "Calculating cleanup preview…",
+    "retryPreview": "Retry Preview",
+    "estimatedSpaceFreed": "Estimated space freed",
+    "affectedSessions": "Affected sessions",
+    "affectedMessages": "Affected messages",
+    "attachmentFiles": "Attachment files"
+  },
+  "secrets": {
+    "title": "Encrypted Secrets Vault",
+    "agentAccessTitle": "Agent Secret Access",
+    "agentAccessAria": "Enable agent secret access",
+    "storedSecrets": "Stored Secrets ({{count}})",
+    "addSecret": "Add Secret",
+    "emptyDescription": "No secrets stored yet. Store API keys and tokens once, then reference them in any ACP or MCP config instead of pasting raw credentials into agent forms.",
+    "addFirstSecret": "Add your first secret",
+    "usedBy": "Used by:",
+    "copied": "Copied",
+    "copyRef": "Copy ref",
+    "revoke": "Revoke"
+  },
+  "connectors": {
+    "title": "Messaging Connectors",
+    "subtitle": "Connect Telegram bots to control Helix sessions, approve tool permissions, enqueue tasks, and receive proactive notifications from anywhere.",
+    "addConnector": "Add Connector",
+    "dismissErrorAria": "Dismiss connector error",
+    "loading": "Loading messaging connectors…",
+    "emptyDescription": "No messaging connectors configured yet. Add a Telegram bot to coordinate work across projects with Captain, send voice notes, and approve tool calls from your phone.",
+    "addFirstConnector": "Add your first connector"
+  },
+  "workerNodes": {
+    "title": "Worker Nodes",
+    "checkFleetUpdates": "Check Fleet Updates",
+    "checking": "Checking…",
+    "updateFleet": "Update Fleet",
+    "addNode": "Add Node"
+  },
+  "voice": {
+    "title": "Voice Dictation",
+    "subtitle": "Transcribe speech locally on your machine into the chat composer. The model downloads automatically the first time you click the microphone button, or you can manage it here.",
+    "microphonePermissions": "Microphone & Permissions",
+    "allowed": "Allowed",
+    "blocked": "Blocked",
+    "notGrantedYet": "Not granted yet",
+    "microphoneDescription": "Choose which microphone Helix listens to, or re-enable access if you previously dismissed or denied the prompt. You can also right-click the chat microphone button to switch devices quickly.",
+    "inputDevice": "Input Device",
+    "microphoneDeviceAria": "Microphone device",
+    "systemDefault": "System Default"
+  },
+  "macros": {
+    "title": "Global Chat Macros",
+    "savedMacros": "Saved Macros ({{count}})",
+    "addMacro": "Add Macro",
+    "loading": "Loading macros...",
+    "addFirstMacro": "Add your first macro"
   }
 }

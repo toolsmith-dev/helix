@@ -47,11 +47,9 @@ import {
   resolvePolarity,
   type AccentColorId,
   type AppearanceSettings,
-  type CornerRadiusPreset,
   type CustomTheme,
   type CustomThemeId,
   type DarkThemePresetId,
-  type FontSizeScale,
   type ColorMode,
   type LightThemePresetId,
   type ThemePolarity,
@@ -85,19 +83,6 @@ interface SegmentOption<T extends string> {
   icon?: ComponentType<{ className?: string }>;
   title?: string;
 }
-
-const FONT_SIZE_LABELS: Record<FontSizeScale, string> = {
-  compact: "Compact",
-  default: "Default",
-  comfortable: "Comfortable",
-  large: "Large",
-};
-
-const CORNER_RADIUS_LABELS: Record<CornerRadiusPreset, string> = {
-  sharp: "Sharp",
-  default: "Default",
-  rounded: "Rounded",
-};
 
 const COLOR_MODE_OPTIONS: SegmentOption<ColorMode>[] = [
   { id: "system", label: "System", icon: Monitor },
@@ -765,22 +750,31 @@ export default function AppearanceSettingsPanel({
         className="space-y-2 border-t border-border/60 pt-3"
       >
         <div>
-          <p className="text-xs font-medium text-foreground">Color mode</p>
+          <p className="text-xs font-medium text-foreground">
+            {t("appearance.colorMode.title")}
+          </p>
           <p className="text-[11px] text-muted-foreground">
-            Follow your OS setting or lock Helix to Dark or Light.
+            {t("appearance.colorMode.description")}
           </p>
         </div>
         <SegmentedRadiogroup
-          ariaLabel="Color mode"
+          ariaLabel={t("appearance.colorMode.title")}
           value={appearance.colorMode}
-          options={COLOR_MODE_OPTIONS}
+          options={COLOR_MODE_OPTIONS.map((opt) => ({
+            ...opt,
+            label: t(`appearance.colorMode.${opt.id}`),
+          }))}
           onChange={(colorMode) => onUpdateAppearance({ colorMode })}
         />
         <div className="h-4">
           {appearance.colorMode === "system" && (
             <p className="text-[11px] text-muted-foreground">
-              Currently using {resolvedPolarity === "dark" ? "Dark" : "Light"}{" "}
-              (matches system)
+              {t("appearance.colorMode.usingSystem", {
+                polarity:
+                  resolvedPolarity === "dark"
+                    ? t("appearance.colorMode.dark")
+                    : t("appearance.colorMode.light"),
+              })}
             </p>
           )}
         </div>
@@ -792,7 +786,9 @@ export default function AppearanceSettingsPanel({
         className="space-y-2 border-t border-border/60 pt-3"
       >
         <div className="flex items-center justify-between gap-2">
-          <p className="text-xs font-medium text-foreground">Theme</p>
+          <p className="text-xs font-medium text-foreground">
+            {t("appearance.theme.title")}
+          </p>
           {appearance.colorMode === "system" && (
             <PolarityPillSwitch
               value={visiblePolarity}
@@ -823,12 +819,19 @@ export default function AppearanceSettingsPanel({
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <p className="text-xs font-medium text-foreground">
-              Custom themes ({visibleCustomThemes.length})
+              {t("appearance.customThemes.title", {
+                count: visibleCustomThemes.length,
+              })}
             </p>
             {otherPolarityCount > 0 && (
               <span className="text-[11px] text-muted-foreground truncate">
-                +{otherPolarityCount}{" "}
-                {visiblePolarity === "dark" ? "light" : "dark"}
+                {t("appearance.customThemes.moreOtherPolarity", {
+                  count: otherPolarityCount,
+                  polarity:
+                    visiblePolarity === "dark"
+                      ? t("appearance.colorMode.light").toLowerCase()
+                      : t("appearance.colorMode.dark").toLowerCase(),
+                })}
               </span>
             )}
           </div>
@@ -843,7 +846,7 @@ export default function AppearanceSettingsPanel({
                 className="h-7 px-2.5 text-xs shrink-0"
               >
                 <Plus className="h-3.5 w-3.5" />
-                New theme
+                {t("appearance.customThemes.newTheme")}
               </Button>
             )}
             {customThemes.length > 0 && (
@@ -860,7 +863,7 @@ export default function AppearanceSettingsPanel({
                 ) : (
                   <>
                     <Download className="h-3.5 w-3.5" />
-                    Export themes
+                    {t("appearance.customThemes.exportThemes")}
                   </>
                 )}
               </Button>
@@ -878,7 +881,7 @@ export default function AppearanceSettingsPanel({
               ) : (
                 <>
                   <Upload className="h-3.5 w-3.5" />
-                  Import themes
+                  {t("appearance.customThemes.importThemes")}
                 </>
               )}
             </Button>
@@ -909,8 +912,7 @@ export default function AppearanceSettingsPanel({
         {visibleCustomThemes.length === 0 ? (
           <div className="rounded-md border border-dashed border-border/80 bg-muted/20 px-4 py-4 text-center space-y-2">
             <p className="text-xs text-muted-foreground">
-              Clone any preset to customize surfaces, text, accents, and code
-              colors.
+              {t("appearance.customThemes.emptyHint")}
             </p>
             <Button
               type="button"
@@ -921,7 +923,7 @@ export default function AppearanceSettingsPanel({
               className="h-7 px-2.5 text-xs"
             >
               <Plus className="h-3.5 w-3.5" />
-              Create custom theme
+              {t("appearance.customThemes.createCustomTheme")}
             </Button>
           </div>
         ) : (
@@ -1061,8 +1063,9 @@ export default function AppearanceSettingsPanel({
                       <div className="flex items-start gap-1.5 text-destructive min-w-0">
                         <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
                         <span>
-                          Currently active. Deleting will revert to{" "}
-                          {fallbackLabel}.
+                          {t("appearance.customThemes.confirmDeleteMessage", {
+                            fallback: fallbackLabel,
+                          })}
                         </span>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -1073,7 +1076,7 @@ export default function AppearanceSettingsPanel({
                           className="h-6 px-2 text-[11px]"
                           onClick={() => confirmDeleteTheme(theme)}
                         >
-                          Confirm delete
+                          {t("appearance.customThemes.confirmDelete")}
                         </Button>
                         <Button
                           type="button"
@@ -1082,7 +1085,7 @@ export default function AppearanceSettingsPanel({
                           className="h-6 px-2 text-[11px]"
                           onClick={() => setConfirmDeleteId(null)}
                         >
-                          Cancel
+                          {t("appearance.customThemes.cancel")}
                         </Button>
                       </div>
                     </div>
@@ -1100,9 +1103,11 @@ export default function AppearanceSettingsPanel({
         className="space-y-2 border-t border-border/60 pt-3"
       >
         <div>
-          <p className="text-xs font-medium text-foreground">Accent color</p>
+          <p className="text-xs font-medium text-foreground">
+            {t("appearance.accentColor.title")}
+          </p>
           <p className="text-[11px] text-muted-foreground">
-            Highlights active tabs, buttons, and focus rings.
+            {t("appearance.accentColor.description")}
           </p>
         </div>
         <AccentSwatchRadiogroup
@@ -1116,13 +1121,13 @@ export default function AppearanceSettingsPanel({
             <div className="flex items-center gap-2">
               <input
                 type="color"
-                aria-label="Pick custom accent color"
+                aria-label={t("appearance.accentColor.pickCustomAria")}
                 value={colorInputValue}
                 onChange={(event) => applyCustomHex(event.target.value)}
                 className="h-8 w-10 shrink-0 cursor-pointer rounded-md border border-border bg-background p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
               <Input
-                aria-label="Custom accent hex"
+                aria-label={t("appearance.accentColor.customHexAria")}
                 value={hexDraft}
                 onChange={(event) => applyCustomHex(event.target.value)}
                 placeholder="#3b82f6"
@@ -1134,7 +1139,7 @@ export default function AppearanceSettingsPanel({
             <div className="h-4">
               {!hexValid && (
                 <p className="text-[11px] text-destructive">
-                  Enter a 6-digit hex color (e.g. #3b82f6)
+                  {t("appearance.accentColor.invalidHex")}
                 </p>
               )}
             </div>
@@ -1148,14 +1153,18 @@ export default function AppearanceSettingsPanel({
           data-setting-id="setting-appearance-font-size"
           className="flex flex-col gap-1.5"
         >
-          <p className="text-xs font-medium text-foreground">Font size</p>
+          <p className="text-xs font-medium text-foreground">
+            {t("appearance.fontSize.title")}
+          </p>
           <SegmentedRadiogroup
-            ariaLabel="Font size"
+            ariaLabel={t("appearance.fontSize.title")}
             value={appearance.fontSize}
             options={FONT_SIZE_SCALE_IDS.map((id) => ({
               id,
-              label: FONT_SIZE_LABELS[id],
-              title: `Root font size ${FONT_SIZE_SCALES[id]}`,
+              label: t(`appearance.fontSize.${id}`),
+              title: t("appearance.fontSize.tooltip", {
+                size: FONT_SIZE_SCALES[id],
+              }),
             }))}
             onChange={(fontSize) => onUpdateAppearance({ fontSize })}
           />
@@ -1164,14 +1173,18 @@ export default function AppearanceSettingsPanel({
           data-setting-id="setting-appearance-corner-radius"
           className="flex flex-col gap-1.5"
         >
-          <p className="text-xs font-medium text-foreground">Corner radius</p>
+          <p className="text-xs font-medium text-foreground">
+            {t("appearance.cornerRadius.title")}
+          </p>
           <SegmentedRadiogroup
-            ariaLabel="Corner radius"
+            ariaLabel={t("appearance.cornerRadius.title")}
             value={appearance.cornerRadius}
             options={CORNER_RADIUS_IDS.map((id) => ({
               id,
-              label: CORNER_RADIUS_LABELS[id],
-              title: `Corner radius ${CORNER_RADIUS_PRESETS[id]}`,
+              label: t(`appearance.cornerRadius.${id}`),
+              title: t("appearance.cornerRadius.tooltip", {
+                radius: CORNER_RADIUS_PRESETS[id],
+              }),
             }))}
             onChange={(cornerRadius) => onUpdateAppearance({ cornerRadius })}
           />

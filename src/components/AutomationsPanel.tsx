@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   Activity,
   AlertTriangle,
@@ -311,6 +312,7 @@ export default function AutomationsPanel({
   projectId = null,
   onOpenSession,
 }: AutomationsPanelProps) {
+  const { t } = useTranslation("settings");
   const [automations, setAutomations] = useState<Automation[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [agents, setAgents] = useState<AgentConnection[]>([]);
@@ -1043,7 +1045,7 @@ export default function AutomationsPanel({
         <div>
           <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
             <CalendarClock className="h-4 w-4 text-primary" />
-            Automations & Webhooks
+            {t("automations.title")}
           </h3>
           <p className="text-xs text-muted-foreground mt-0.5">
             Trigger prompts, Teamwork missions, or queued tasks on a cron schedule, inbound webhook,
@@ -1060,11 +1062,11 @@ export default function AutomationsPanel({
             disabled={loading}
           >
             <RefreshCw className={cn("h-3.5 w-3.5 mr-1.5", loading && "animate-spin")} />
-            Refresh
+            {t("automations.refresh")}
           </Button>
           <Button type="button" size="sm" onClick={() => openCreateModal("schedule")}>
             <Plus className="h-3.5 w-3.5 mr-1.5" />
-            Add Automation
+            {t("automations.addAutomation")}
           </Button>
         </div>
       </div>
@@ -1073,9 +1075,18 @@ export default function AutomationsPanel({
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
-              { id: "all", label: `All (${automations.length})` },
-              { id: "schedule", label: `Scheduled (${scheduleCount})` },
-              { id: "webhook", label: `Webhooks & Events (${webhookCount})` },
+              {
+                id: "all",
+                label: t("automations.filterAll", { count: automations.length }),
+              },
+              {
+                id: "schedule",
+                label: t("automations.filterScheduled", { count: scheduleCount }),
+              },
+              {
+                id: "webhook",
+                label: t("automations.filterWebhooks", { count: webhookCount }),
+              },
             ] as const
           ).map((tab) => (
             <button
@@ -1105,20 +1116,21 @@ export default function AutomationsPanel({
       {loading && automations.length === 0 ? (
         <div className="rounded-lg border border-border bg-card/50 p-6 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
           <Loader2 className="h-4 w-4 animate-spin" />
-          Loading automations…
+          {t("automations.loading")}
         </div>
       ) : automations.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border bg-card/40 p-8 text-center space-y-2">
           <CalendarClock className="h-8 w-8 text-muted-foreground/60 mx-auto" />
-          <p className="text-sm font-medium text-foreground">No automations configured yet</p>
+          <p className="text-sm font-medium text-foreground">
+            {t("automations.emptyTitle")}
+          </p>
           <p className="text-xs text-muted-foreground max-w-md mx-auto">
-            Create a cron schedule or signed webhook automation to run nightly audits, auto-triage
-            issues, review PRs, or enqueue tasks into Mission Control.
+            {t("automations.emptyDescription")}
           </p>
           <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
             <Button type="button" size="sm" onClick={() => openCreateModal("schedule")}>
               <Plus className="h-3.5 w-3.5 mr-1.5" />
-              Create First Automation
+              {t("automations.createFirst")}
             </Button>
             <Button
               type="button"
@@ -1127,13 +1139,13 @@ export default function AutomationsPanel({
               onClick={() => openCreateModal("webhook")}
             >
               <Webhook className="h-3.5 w-3.5 mr-1.5" />
-              New Webhook Trigger
+              {t("automations.newWebhookTrigger")}
             </Button>
           </div>
         </div>
       ) : filteredAutomations.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border bg-card/40 p-6 text-center text-xs text-muted-foreground">
-          No automations match the selected filter.
+          {t("automations.noMatches")}
         </div>
       ) : (
         <div className="space-y-2.5">

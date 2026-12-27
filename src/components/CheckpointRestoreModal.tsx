@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   FileCode2,
@@ -43,13 +44,14 @@ function formatCheckpointTime(iso: string): string {
 }
 
 function AffectedFileActionBadge({ action }: { action: string }) {
+  const { t } = useTranslation("modals");
   if (action === "delete") {
     return (
       <Badge
         variant="outline"
         className="text-[10px] border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400"
       >
-        Delete
+        {t("checkpointRestore.actionDelete")}
       </Badge>
     );
   }
@@ -59,7 +61,7 @@ function AffectedFileActionBadge({ action }: { action: string }) {
         variant="outline"
         className="text-[10px] border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
       >
-        Restore
+        {t("checkpointRestore.actionRestore")}
       </Badge>
     );
   }
@@ -68,7 +70,7 @@ function AffectedFileActionBadge({ action }: { action: string }) {
       variant="outline"
       className="text-[10px] border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
     >
-      Revert
+      {t("checkpointRestore.actionRevert")}
     </Badge>
   );
 }
@@ -88,6 +90,7 @@ export default function CheckpointRestoreModal({
   onRestored,
   onClose,
 }: CheckpointRestoreModalProps) {
+  const { t } = useTranslation("modals");
   const [preview, setPreview] = useState<CheckpointRestorePreview | null>(null);
   const [loading, setLoading] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -168,14 +171,14 @@ export default function CheckpointRestoreModal({
               id="checkpoint-restore-modal-title"
               className="text-sm font-semibold truncate"
             >
-              Restore Worktree Checkpoint
+              {t("checkpointRestore.title")}
             </h2>
           </div>
           <Button
             type="button"
             variant="ghost"
             size="icon"
-            aria-label="Close restore checkpoint modal"
+            aria-label={t("checkpointRestore.closeAria")}
             disabled={restoring}
             onClick={onClose}
             className="h-7 w-7 shrink-0"
@@ -188,7 +191,7 @@ export default function CheckpointRestoreModal({
           <div className="rounded-lg border border-border bg-card/50 p-3 space-y-1.5 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="font-medium text-foreground truncate">
-                {checkpoint.promptPreview || "Worktree checkpoint"}
+                {checkpoint.promptPreview || t("checkpointRestore.fallbackPreview")}
               </span>
               <span className="text-[11px] text-muted-foreground shrink-0">
                 {formatCheckpointTime(checkpoint.createdAt)}
@@ -207,7 +210,7 @@ export default function CheckpointRestoreModal({
           {loading ? (
             <div className="py-8 flex flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
               <Loader2 className="h-5 w-5 animate-spin text-primary" />
-              <span>Calculating affected files…</span>
+              <span>{t("checkpointRestore.calculatingFiles")}</span>
             </div>
           ) : error && !preview ? (
             <div
@@ -221,7 +224,7 @@ export default function CheckpointRestoreModal({
                 size="xs"
                 onClick={() => void loadPreview(checkpoint.id)}
               >
-                Retry Preview
+                {t("checkpointRestore.retryPreview")}
               </Button>
             </div>
           ) : (
@@ -231,7 +234,7 @@ export default function CheckpointRestoreModal({
                   <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
                   <div className="space-y-0.5">
                     <p className="font-medium text-foreground">
-                      Branch HEAD will be reset
+                      {t("checkpointRestore.headWillReset")}
                     </p>
                     <p className="text-muted-foreground font-mono text-[11px]">
                       {preview.currentHeadSha.slice(0, 8)} →{" "}
@@ -244,16 +247,18 @@ export default function CheckpointRestoreModal({
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium text-foreground">
-                    Affected Files ({affectedFiles.length})
+                    {t("checkpointRestore.affectedFiles", {
+                      count: affectedFiles.length,
+                    })}
                   </span>
                   <span className="text-[11px] text-muted-foreground">
-                    Gitignored files are preserved
+                    {t("checkpointRestore.gitignoredPreserved")}
                   </span>
                 </div>
 
                 {affectedFiles.length === 0 ? (
                   <div className="rounded-lg border border-border/70 bg-muted/30 p-4 text-center text-xs text-muted-foreground">
-                    Working tree already matches this checkpoint.
+                    {t("checkpointRestore.alreadyMatches")}
                   </div>
                 ) : (
                   <div
@@ -309,8 +314,10 @@ export default function CheckpointRestoreModal({
         <div className="flex items-center justify-between gap-2 px-4 py-3 border-t border-border bg-card/40">
           <span className="text-[11px] text-muted-foreground">
             {affectedFiles.length > 0
-              ? `Will update ${affectedFiles.length} ${affectedFiles.length === 1 ? "file" : "files"} in worktree`
-              : "No file changes required"}
+              ? t("checkpointRestore.willUpdate", {
+                  count: affectedFiles.length,
+                })
+              : t("checkpointRestore.noFileChangesRequired")}
           </span>
           <div className="flex items-center gap-2">
             <Button
@@ -320,7 +327,7 @@ export default function CheckpointRestoreModal({
               disabled={restoring}
               onClick={onClose}
             >
-              Cancel
+              {t("checkpointRestore.cancel")}
             </Button>
             <Button
               type="button"
@@ -336,12 +343,12 @@ export default function CheckpointRestoreModal({
               {restoring ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Restoring…
+                  {t("checkpointRestore.restoring")}
                 </>
               ) : (
                 <>
                   <RotateCcw className="h-3.5 w-3.5" />
-                  Restore Checkpoint
+                  {t("checkpointRestore.restoreCheckpoint")}
                 </>
               )}
             </Button>

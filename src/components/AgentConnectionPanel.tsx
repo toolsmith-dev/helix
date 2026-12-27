@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   ArrowRight,
@@ -435,6 +436,7 @@ export default function AgentConnectionPanel({
   embedded = false,
   onAgentsChanged,
 }: AgentConnectionPanelProps) {
+  const { t } = useTranslation("settings");
   const [connections, setConnections] = useState<AgentConnection[]>([]);
   const [presetId, setPresetId] = useState<string>("");
   const [name, setName] = useState("");
@@ -2039,9 +2041,9 @@ export default function AgentConnectionPanel({
       {embedded && (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-semibold">ACP Agents</h3>
+            <h3 className="text-sm font-semibold">{t("agents.title")}</h3>
             <p className="text-xs text-muted-foreground">
-              Configure local or remote ACP agent connections.
+              {t("agents.subtitle")}
             </p>
           </div>
           {connections.length > 0 && (
@@ -2058,7 +2060,7 @@ export default function AgentConnectionPanel({
                 ) : (
                   <RefreshCw className="h-3.5 w-3.5" />
                 )}
-                Check for Updates
+                {t("agents.checkForUpdates")}
                 {totalOutdatedCount > 0 && (
                   <span className="ml-0.5 inline-flex items-center justify-center rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 px-1.5 py-0.2 text-[10px] font-semibold">
                     {totalOutdatedCount}
@@ -2077,11 +2079,11 @@ export default function AgentConnectionPanel({
                 ) : (
                   <Search className="h-3.5 w-3.5" />
                 )}
-                Scan Installed
+                {t("agents.scanInstalled")}
               </Button>
               <Button type="button" size="sm" onClick={openAddModal}>
                 <Plus className="h-3.5 w-3.5" />
-                Add Agent
+                {t("agents.addAgent")}
               </Button>
             </div>
           )}
@@ -2090,7 +2092,7 @@ export default function AgentConnectionPanel({
 
       {showUpdatesPanel && (
         <section
-          aria-label="ACP Provider Updates"
+          aria-label={t("agents.providerUpdates")}
           className="rounded-xl border border-border bg-card/70 p-3.5 space-y-3"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2098,23 +2100,24 @@ export default function AgentConnectionPanel({
               <div className="flex flex-wrap items-center gap-2">
                 <h4 className="text-xs font-semibold flex items-center gap-1.5 text-foreground">
                   <ArrowUpCircle className="h-3.5 w-3.5 text-primary shrink-0" />
-                  ACP Provider Updates
+                  {t("agents.providerUpdates")}
                 </h4>
                 {isCheckingUpdates ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
                     <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                    Checking…
+                    {t("agents.checking")}
                   </span>
                 ) : providerChecks.length > 0 ? (
                   totalOutdatedCount > 0 ? (
                     <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/12 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                      {totalOutdatedCount} update
-                      {totalOutdatedCount === 1 ? "" : "s"} available
+                      {t("agents.updatesAvailable", {
+                        count: totalOutdatedCount,
+                      })}
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
                       <CheckCircle2 className="h-2.5 w-2.5" />
-                      All providers up to date
+                      {t("agents.allProvidersUpToDate")}
                     </span>
                   )
                 ) : null}
@@ -2955,9 +2958,11 @@ export default function AgentConnectionPanel({
                 <Bot className="h-4 w-4" />
               </div>
               <div>
-                <h2 className="text-base font-semibold leading-tight">ACP Agents</h2>
+                <h2 className="text-base font-semibold leading-tight">
+                  {t("agents.title")}
+                </h2>
                 <p className="text-xs text-muted-foreground">
-                  Configure local or remote ACP agent connections
+                  {t("agents.modalSubtitle")}
                 </p>
               </div>
             </div>
@@ -2976,7 +2981,7 @@ export default function AgentConnectionPanel({
                   ) : (
                     <RefreshCw className="h-3.5 w-3.5" />
                   )}
-                  Check for Updates
+                  {t("agents.checkForUpdates")}
                   {totalOutdatedCount > 0 && (
                     <span className="ml-0.5 inline-flex items-center justify-center rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 px-1.5 py-0.2 text-[10px] font-semibold">
                       {totalOutdatedCount}
@@ -2995,11 +3000,11 @@ export default function AgentConnectionPanel({
                   ) : (
                     <Search className="h-3.5 w-3.5" />
                   )}
-                  Scan Installed
+                  {t("agents.scanInstalled")}
                 </Button>
                 <Button type="button" size="sm" onClick={openAddModal}>
                   <Plus className="h-3.5 w-3.5" />
-                  Add Agent
+                  {t("agents.addAgent")}
                 </Button>
               </>
             )}
@@ -3007,7 +3012,7 @@ export default function AgentConnectionPanel({
                 <Button
                   variant="ghost"
                   size="icon"
-                  aria-label="Close ACP Agents"
+                  aria-label={t("agents.closeAria")}
                   onClick={onClose}
                   className="h-9 w-9 sm:h-7 sm:w-7 shrink-0"
                 >

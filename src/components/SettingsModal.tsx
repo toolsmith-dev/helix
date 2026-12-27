@@ -1274,18 +1274,18 @@ export default function SettingsModal({
                   <div>
                     <h3 className="text-sm font-semibold flex items-center gap-1.5">
                       <Compass className="h-4 w-4 text-primary" />
-                      Captain Mode
+                      {t("settings:captain.title")}
                     </h3>
                     <p className="text-xs text-muted-foreground">
-                      Configure One-Thread Captain orchestration defaults and optional custom instructions.
+                      {t("settings:captain.subtitle")}
                     </p>
                   </div>
 
                   <div className="border-t border-border/60 divide-y divide-border/60">
                     <ToggleRow
                       id="setting-captain-auto-open-workstreams"
-                      label="Auto-expand Active Workstreams drawer"
-                      description="Automatically show the Active Workstreams drawer when opening a Captain thread."
+                      label={t("settings:captain.autoOpenWorkstreamsLabel")}
+                      description={t("settings:captain.autoOpenWorkstreamsDescription")}
                       checked={settings.captainAutoOpenWorkstreams}
                       onChange={(v) =>
                         onUpdateSettings({ captainAutoOpenWorkstreams: v })
@@ -1301,25 +1301,25 @@ export default function SettingsModal({
                           htmlFor="setting-captain-default-scope"
                           className="block text-sm font-medium text-foreground"
                         >
-                          Default Captain scope
+                          {t("settings:captain.defaultScopeLabel")}
                         </label>
                         <p className="text-xs text-muted-foreground">
-                          Preferred scope when starting a new Captain session.
+                          {t("settings:captain.defaultScopeDescription")}
                         </p>
                       </div>
                       <SearchableConfigSelect
                         id="setting-captain-default-scope"
-                        ariaLabel="Default Captain scope"
-                        optionName="Default Captain scope"
+                        ariaLabel={t("settings:captain.defaultScopeLabel")}
+                        optionName={t("settings:captain.defaultScopeLabel")}
                         value={settings.captainDefaultScope}
                         choices={[
                           {
                             value: "project",
-                            name: "Project-scoped (worktree branches)",
+                            name: t("settings:captain.scopeProject"),
                           },
                           {
                             value: "workspace",
-                            name: "Workspace-wide (cross-project)",
+                            name: t("settings:captain.scopeWorkspace"),
                           },
                         ]}
                         onChange={(val) =>
@@ -1339,12 +1339,14 @@ export default function SettingsModal({
                     >
                       <div className="min-w-0 space-y-0.5">
                         <div className="text-sm font-medium text-foreground">
-                          Captain prompt customization
+                          {t("settings:captain.promptCustomizationTitle")}
                         </div>
                         <p className="text-xs text-muted-foreground">
                           {settings.captainCustomInstructions.trim()
-                            ? `Custom instructions configured (${settings.captainCustomInstructions.trim().length} chars).`
-                            : "Add optional style or workflow rules for Captain threads."}
+                            ? t("settings:captain.promptConfigured", {
+                                count: settings.captainCustomInstructions.trim().length,
+                              })
+                            : t("settings:captain.promptUnconfigured")}
                         </p>
                       </div>
                       <Button
@@ -1358,7 +1360,7 @@ export default function SettingsModal({
                           setShowCaptainPromptModal(true);
                         }}
                       >
-                        Customize Prompt
+                        {t("settings:captain.customizePrompt")}
                       </Button>
                     </div>
 
@@ -1370,10 +1372,10 @@ export default function SettingsModal({
                       >
                         <div className="min-w-0 space-y-0.5">
                           <div className="text-sm font-medium text-foreground">
-                            First-run setup wizard
+                            {t("settings:captain.firstRunWizardTitle")}
                           </div>
                           <p className="text-xs text-muted-foreground">
-                            Re-run the 3-step setup to connect ACP agents, switch between Simple and Advanced Mode, or add a project.
+                            {t("settings:captain.firstRunWizardDescription")}
                           </p>
                         </div>
                         <Button
@@ -1384,7 +1386,7 @@ export default function SettingsModal({
                           onClick={onOpenOnboardingWizard}
                         >
                           <Sparkles className="h-3.5 w-3.5 mr-1.5" />
-                          Launch Setup Wizard
+                          {t("settings:captain.launchSetupWizard")}
                         </Button>
                       </div>
                     )}
@@ -1398,10 +1400,10 @@ export default function SettingsModal({
                   <div>
                     <h3 className="text-sm font-semibold flex items-center gap-1.5">
                       <Cpu className="h-4 w-4 text-primary" />
-                      Resource Management &amp; Concurrency
+                      {t("settings:captain.resourceManagementTitle")}
                     </h3>
                     <p className="text-xs text-muted-foreground">
-                      Limit simultaneous local Captain workstreams and Teamwork runs, and queue additional local launches when host memory or CPU is under pressure.
+                      {t("settings:captain.resourceManagementDescription")}
                     </p>
                   </div>
 
@@ -1415,10 +1417,10 @@ export default function SettingsModal({
                           htmlFor="setting-max-concurrent-local-workstreams"
                           className="block text-sm font-medium text-foreground"
                         >
-                          Max concurrent local workstreams
+                          {t("settings:captain.maxConcurrentWorkstreamsLabel")}
                         </label>
                         <p className="text-xs text-muted-foreground">
-                          Maximum local workstreams allowed to run at once (1–12). Extra local runs queue FIFO until a slot frees up.
+                          {t("settings:captain.maxConcurrentWorkstreamsDescription")}
                         </p>
                       </div>
                       <div className="flex items-center gap-2.5 shrink-0">
@@ -1617,15 +1619,15 @@ export default function SettingsModal({
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4">
                     <div className="min-w-0 space-y-0.5">
                       <div className="text-sm font-semibold text-foreground">
-                        Workspace Mode
+                        {t("settings:chat.workspaceMode.title")}
                       </div>
                       <p className="text-xs text-muted-foreground">
-                        Choose between Simple (focused Captain chat) and Advanced (multi-tab projects, sidebar, and panes).
+                        {t("settings:chat.workspaceMode.description")}
                       </p>
                     </div>
                     <div
                       role="group"
-                      aria-label="Workspace mode"
+                      aria-label={t("settings:chat.workspaceMode.ariaLabel")}
                       data-testid="settings-ui-mode-toggle"
                       className="inline-flex items-center self-start sm:self-auto rounded-lg border border-border bg-muted/50 p-0.5 shrink-0"
                     >
@@ -1647,7 +1649,7 @@ export default function SettingsModal({
                             : "text-muted-foreground hover:text-foreground",
                         )}
                       >
-                        Simple
+                        {t("settings:chat.workspaceMode.simple")}
                       </button>
                       <button
                         type="button"
@@ -1667,45 +1669,47 @@ export default function SettingsModal({
                             : "text-muted-foreground hover:text-foreground",
                         )}
                       >
-                        Advanced
+                        {t("settings:chat.workspaceMode.advanced")}
                       </button>
                     </div>
                   </div>
                 </div>
 
                 <div className="mb-1">
-                  <h3 className="text-sm font-semibold">Chat Window</h3>
+                  <h3 className="text-sm font-semibold">
+                    {t("settings:chat.window.title")}
+                  </h3>
                   <p className="text-xs text-muted-foreground">
-                    Customize what is displayed in chat sessions.
+                    {t("settings:chat.window.description")}
                   </p>
                 </div>
 
                 <div className="border-t border-border/60 divide-y divide-border/60">
                 <ToggleRow
                   id="setting-show-thinking"
-                  label="Show thinking process"
-                  description="Display collapsible agent reasoning blocks while streaming."
+                  label={t("settings:chat.window.showThinkingLabel")}
+                  description={t("settings:chat.window.showThinkingDescription")}
                   checked={settings.showThinking}
                   onChange={(v) => onUpdateSettings({ showThinking: v })}
                 />
                 <ToggleRow
                   id="setting-show-tool-calls"
-                  label="Show tool call feedback"
-                  description="Display tool call cards during turns and in chat history."
+                  label={t("settings:chat.window.showToolCallsLabel")}
+                  description={t("settings:chat.window.showToolCallsDescription")}
                   checked={settings.showToolCalls}
                   onChange={(v) => onUpdateSettings({ showToolCalls: v })}
                 />
                 <ToggleRow
                   id="setting-show-file-diffs"
-                  label="Show file diffs"
-                  description="Display per-turn Files changed cards and diff review (works in git repos and plain folders)."
+                  label={t("settings:chat.window.showFileDiffsLabel")}
+                  description={t("settings:chat.window.showFileDiffsDescription")}
                   checked={settings.showFileDiffs}
                   onChange={(v) => onUpdateSettings({ showFileDiffs: v })}
                 />
                 <ToggleRow
                   id="setting-expand-file-diffs"
-                  label="Expand file diffs by default"
-                  description="Automatically expand file change lists instead of starting collapsed."
+                  label={t("settings:chat.window.expandFileDiffsLabel")}
+                  description={t("settings:chat.window.expandFileDiffsDescription")}
                   checked={settings.expandFileDiffsByDefault}
                   disabled={!settings.showFileDiffs}
                   onChange={(v) =>
@@ -1714,22 +1718,22 @@ export default function SettingsModal({
                 />
                 <ToggleRow
                   id="setting-auto-scroll"
-                  label="Auto-scroll chat"
-                  description="Scroll to the latest message automatically as responses stream."
+                  label={t("settings:chat.window.autoScrollLabel")}
+                  description={t("settings:chat.window.autoScrollDescription")}
                   checked={settings.autoScrollChat}
                   onChange={(v) => onUpdateSettings({ autoScrollChat: v })}
                 />
                 <ToggleRow
                   id="setting-compact-messages"
-                  label="Compact chat density"
-                  description="Use tighter padding and spacing in chat windows (useful for tiled layouts)."
+                  label={t("settings:chat.window.compactMessagesLabel")}
+                  description={t("settings:chat.window.compactMessagesDescription")}
                   checked={settings.compactMessages}
                   onChange={(v) => onUpdateSettings({ compactMessages: v })}
                 />
                 <ToggleRow
                   id="setting-remember-open-sessions"
-                  label="Remember open sessions"
-                  description="Reopen your previously open chat tabs, tiled layout, and active session when launching Helix."
+                  label={t("settings:chat.window.rememberOpenSessionsLabel")}
+                  description={t("settings:chat.window.rememberOpenSessionsDescription")}
                   checked={settings.rememberOpenSessions}
                   onChange={(v) =>
                     onUpdateSettings({ rememberOpenSessions: v })
@@ -1740,18 +1744,18 @@ export default function SettingsModal({
                 <div className="pt-3 space-y-2 border-t border-border/60">
                   <div>
                     <h3 className="text-sm font-semibold">
-                      Sound Alerts & Notifications
+                      {t("settings:chat.alerts.title")}
                     </h3>
                     <p className="text-xs text-muted-foreground">
-                      Play subtle audio cues or desktop notifications when agents finish, hit errors, or need approval.
+                      {t("settings:chat.alerts.description")}
                     </p>
                   </div>
 
                   <div className="divide-y divide-border/60">
                     <ToggleRow
                       id="setting-sound-alerts-enabled"
-                      label="Enable sound alerts"
-                      description="Play synthesized Web Audio cues for session events."
+                      label={t("settings:chat.alerts.enableSoundLabel")}
+                      description={t("settings:chat.alerts.enableSoundDescription")}
                       checked={settings.soundAlertsEnabled}
                       onChange={(v) =>
                         onUpdateSettings({ soundAlertsEnabled: v })
@@ -2248,9 +2252,11 @@ export default function SettingsModal({
               <div className="space-y-3 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-semibold">Memory Provider</h3>
+                    <h3 className="text-sm font-semibold">
+                      {t("settings:memory.title")}
+                    </h3>
                     <p className="text-xs text-muted-foreground">
-                      Choose how Helix stores and recalls cross-session memory.
+                      {t("settings:memory.subtitle")}
                     </p>
                   </div>
                   {onOpenMemoryExplorer && (
@@ -2260,7 +2266,7 @@ export default function SettingsModal({
                       variant="outline"
                       onClick={onOpenMemoryExplorer}
                     >
-                      Open Memory Explorer
+                      {t("settings:memory.openExplorer")}
                     </Button>
                   )}
                 </div>
@@ -2279,16 +2285,16 @@ export default function SettingsModal({
                     htmlFor="memory-provider-select"
                     className="block font-medium"
                   >
-                    Active Provider
+                    {t("settings:memory.activeProviderLabel")}
                   </label>
                   <SearchableConfigSelect
                     id="memory-provider-select"
-                    ariaLabel="Active Provider"
-                    optionName="Active Provider"
+                    ariaLabel={t("settings:memory.activeProviderLabel")}
+                    optionName={t("settings:memory.activeProviderLabel")}
                     choices={[
-                      { value: "local", name: "Local SQLite (built-in)" },
-                      { value: "hindsight", name: "Hindsight (Vectorize)" },
-                      { value: "none", name: "Disabled" },
+                      { value: "local", name: t("settings:memory.providerLocal") },
+                      { value: "hindsight", name: t("settings:memory.providerHindsight") },
+                      { value: "none", name: t("settings:memory.providerDisabled") },
                     ]}
                     value={memConfig.provider}
                     variant="compact"
@@ -2303,20 +2309,20 @@ export default function SettingsModal({
                       htmlFor="memory-retrieval-select"
                       className="block font-medium"
                     >
-                      Retrieval Mode
+                      {t("settings:memory.retrievalModeLabel")}
                     </label>
                     <SearchableConfigSelect
                       id="memory-retrieval-select"
-                      ariaLabel="Retrieval Mode"
-                      optionName="Retrieval Mode"
+                      ariaLabel={t("settings:memory.retrievalModeLabel")}
+                      optionName={t("settings:memory.retrievalModeLabel")}
                       choices={[
                         {
                           value: "mcp",
-                          name: "On-demand via MCP tools (Recommended)",
+                          name: t("settings:memory.retrievalMcp"),
                         },
-                        { value: "auto_recall", name: "Top-K Auto-Recall" },
-                        { value: "both", name: "Both (MCP + Auto-Recall)" },
-                        { value: "manual", name: "Manual only" },
+                        { value: "auto_recall", name: t("settings:memory.retrievalAutoRecall") },
+                        { value: "both", name: t("settings:memory.retrievalBoth") },
+                        { value: "manual", name: t("settings:memory.retrievalManual") },
                       ]}
                       value={memConfig.retrievalMode}
                       variant="compact"
@@ -2330,14 +2336,14 @@ export default function SettingsModal({
                       htmlFor="memory-max-recall-items"
                       className="block font-medium"
                     >
-                      Max Recall Items
+                      {t("settings:memory.maxRecallItemsLabel")}
                     </label>
                     <Input
                       id="memory-max-recall-items"
                       type="number"
                       min={1}
                       max={50}
-                      aria-label="Max Recall Items"
+                      aria-label={t("settings:memory.maxRecallItemsLabel")}
                       value={memConfig.maxRecallItems}
                       onChange={(e) => {
                         const parsed = Number.parseInt(e.target.value, 10);
@@ -2766,30 +2772,32 @@ export default function SettingsModal({
             {activeTab === "browser" && (
               <div className="space-y-3">
                 <div className="mb-1">
-                  <h3 className="text-sm font-semibold">Integrated Browser</h3>
+                  <h3 className="text-sm font-semibold">
+                    {t("settings:browser.title")}
+                  </h3>
                   <p className="text-xs text-muted-foreground">
-                    Uses your installed Edge/Chrome/Chromium via CDP (no bundled browser binary).
+                    {t("settings:browser.subtitle")}
                   </p>
                 </div>
                 <div className="border-t border-border/60 divide-y divide-border/60">
                 <ToggleRow
                   id="setting-browser-auto-open"
-                  label="Auto-open Browser panel"
-                  description="Automatically open the right-hand Browser panel when an agent browses."
+                  label={t("settings:browser.autoOpenLabel")}
+                  description={t("settings:browser.autoOpenDescription")}
                   checked={settings.autoOpenBrowserPanel}
                   onChange={(v) => onUpdateSettings({ autoOpenBrowserPanel: v })}
                 />
                 <ToggleRow
                   id="setting-browser-enabled"
-                  label="Enable Browser MCP tools"
-                  description="Expose helix-browser tools to ACP agents in new sessions."
+                  label={t("settings:browser.enableMcpLabel")}
+                  description={t("settings:browser.enableMcpDescription")}
                   checked={browserConfig.enabled}
                   onChange={(v) => void patchBrowser({ enabled: v })}
                 />
                 <ToggleRow
                   id="setting-browser-headless"
-                  label="Headless mode"
-                  description="Run browser in the background and stream viewport screenshots into the Browser tab."
+                  label={t("settings:browser.headlessLabel")}
+                  description={t("settings:browser.headlessDescription")}
                   checked={browserConfig.headless}
                   onChange={(v) => void patchBrowser({ headless: v })}
                 />
@@ -2799,17 +2807,19 @@ export default function SettingsModal({
                     htmlFor="browser-exe-path"
                     className="block text-xs font-medium text-foreground"
                   >
-                    Browser executable path (optional)
+                    {t("settings:browser.executablePathLabel")}
                   </label>
                   <div className="flex gap-1.5">
                     <Input
                       id="browser-exe-path"
-                      aria-label="Browser executable path"
+                      aria-label={t("settings:browser.executablePathAria")}
                       value={browserConfig.executablePath}
                       onChange={(e) =>
                         void patchBrowser({ executablePath: e.target.value })
                       }
-                      placeholder={detectedBrowser || "Auto-detect Edge/Chrome"}
+                      placeholder={
+                        detectedBrowser || t("settings:browser.autoDetectPlaceholder")
+                      }
                       className="h-8 text-xs flex-1 font-mono"
                     />
                     <Button
@@ -2827,12 +2837,14 @@ export default function SettingsModal({
                         }
                       }}
                     >
-                      Browse
+                      {t("settings:browser.browse")}
                     </Button>
                   </div>
                   {detectedBrowser && (
                     <p className="text-[11px] text-muted-foreground truncate">
-                      Auto-detected: {detectedBrowser}
+                      {t("settings:browser.autoDetected", {
+                        path: detectedBrowser,
+                      })}
                     </p>
                   )}
                 </div>
@@ -2841,11 +2853,11 @@ export default function SettingsModal({
                     htmlFor="browser-allowed-domains"
                     className="block text-xs font-medium text-foreground"
                   >
-                    Allowed domains (optional, comma-separated)
+                    {t("settings:browser.allowedDomainsLabel")}
                   </label>
                   <Input
                     id="browser-allowed-domains"
-                    aria-label="Allowed domains"
+                    aria-label={t("settings:browser.allowedDomainsAria")}
                     value={browserConfig.allowedDomains.join(", ")}
                     onChange={(e) =>
                       void patchBrowser({
@@ -2855,7 +2867,7 @@ export default function SettingsModal({
                           .filter(Boolean),
                       })
                     }
-                    placeholder="Leave empty to allow all http/https sites"
+                    placeholder={t("settings:browser.allowedDomainsPlaceholder")}
                     className="h-8 text-xs"
                   />
                 </div>
@@ -3041,10 +3053,10 @@ export default function SettingsModal({
                 >
                   <div>
                     <h3 className="text-sm font-semibold">
-                      Workspace Navigation Shortcuts
+                      {t("settings:shortcuts.workspaceTitle")}
                     </h3>
                     <p className="text-xs text-muted-foreground">
-                      Click any shortcut to record a new key combination (Esc to cancel, Backspace to clear). Works even when hidden from the sidebar.
+                      {t("settings:shortcuts.workspaceDescription")}
                     </p>
                   </div>
                   {!workspaceShortcutsAtDefaults && (
@@ -3060,7 +3072,7 @@ export default function SettingsModal({
                       }}
                     >
                       <RotateCcw className="h-3 w-3" />
-                      Reset shortcuts
+                      {t("settings:shortcuts.resetShortcuts")}
                     </Button>
                   )}
                 </div>
@@ -3106,14 +3118,14 @@ export default function SettingsModal({
                             )}
                           >
                             {isRecording
-                              ? "Press keys…"
-                              : current || "Not set"}
+                              ? t("settings:shortcuts.pressKeys")
+                              : current || t("settings:shortcuts.notSet")}
                           </button>
                           {current && !isRecording && (
                             <button
                               type="button"
                               aria-label={`Clear ${item.label} shortcut`}
-                              title="Clear shortcut"
+                              title={t("settings:shortcuts.clearShortcutTitle")}
                               onClick={() =>
                                 onUpdateSettings({
                                   workspaceShortcuts: {
@@ -3131,7 +3143,9 @@ export default function SettingsModal({
                             <button
                               type="button"
                               aria-label={`Reset ${item.label} shortcut`}
-                              title={`Reset to ${defaultVal}`}
+                              title={t("settings:shortcuts.resetToDefaultTitle", {
+                                value: defaultVal,
+                              })}
                               onClick={() =>
                                 onUpdateSettings({
                                   workspaceShortcuts: {
@@ -3158,10 +3172,10 @@ export default function SettingsModal({
                 >
                   <div>
                     <h3 className="text-sm font-semibold">
-                      General &amp; Chat Shortcuts
+                      {t("settings:shortcuts.generalTitle")}
                     </h3>
                     <p className="text-xs text-muted-foreground">
-                      Built-in quick navigation and editing shortcuts.
+                      {t("settings:shortcuts.generalDescription")}
                     </p>
                   </div>
                   <div className="border-t border-border/60 divide-y divide-border/60">
@@ -3184,9 +3198,11 @@ export default function SettingsModal({
             {activeTab === "about" && (
               <div className="space-y-3">
                 <div className="mb-1">
-                  <h3 className="text-sm font-semibold">About</h3>
+                  <h3 className="text-sm font-semibold">
+                    {t("settings:about.title")}
+                  </h3>
                   <p className="text-xs text-muted-foreground">
-                    Application version, environment, and software updates.
+                    {t("settings:about.subtitle")}
                   </p>
                 </div>
 
@@ -3196,19 +3212,27 @@ export default function SettingsModal({
                   className="border-t border-border/60 divide-y divide-border/60"
                 >
                   <div className="flex items-center justify-between gap-3 py-2.5 text-xs">
-                    <span className="text-muted-foreground">Application</span>
+                    <span className="text-muted-foreground">
+                      {t("settings:about.application")}
+                    </span>
                     <span className="font-medium text-foreground">Helix</span>
                   </div>
                   <div className="flex items-center justify-between gap-3 py-2.5 text-xs">
-                    <span className="text-muted-foreground">Version</span>
+                    <span className="text-muted-foreground">
+                      {t("settings:about.version")}
+                    </span>
                     <span className="font-mono font-medium text-foreground">
                       v{appVersion}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-3 py-2.5 text-xs">
-                    <span className="text-muted-foreground">Environment</span>
+                    <span className="text-muted-foreground">
+                      {t("settings:about.environment")}
+                    </span>
                     <span className="text-foreground">
-                      {isTauriEnv() ? "Desktop (Tauri)" : "Web"}
+                      {isTauriEnv()
+                        ? t("settings:about.envDesktop")
+                        : t("settings:about.envWeb")}
                     </span>
                   </div>
                 </div>
@@ -3221,20 +3245,28 @@ export default function SettingsModal({
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 space-y-0.5">
                       <p className="text-sm font-medium text-foreground">
-                        {isRemoteServer ? "Server Updates" : "Updates"}
+                        {isRemoteServer
+                          ? t("settings:about.serverUpdates")
+                          : t("settings:about.updates")}
                       </p>
                       {updatesSupported ? (
                         <p className="text-xs text-muted-foreground">
                           {effectiveUpdate
-                            ? `${effectiveUpdate.target === "server" ? "Helix Server" : "Helix"} v${effectiveUpdate.version} is available.`
+                            ? t("settings:about.updateAvailable", {
+                                target:
+                                  effectiveUpdate.target === "server"
+                                    ? "Helix Server"
+                                    : "Helix",
+                                version: effectiveUpdate.version,
+                              })
                             : upToDateMessage ??
                               (isRemoteServer
-                                ? "Check for headless helix-server updates and apply them with one click."
-                                : "Helix checks for updates automatically on startup and asks before installing.")}
+                                ? t("settings:about.serverUpdatesHint")
+                                : t("settings:about.desktopUpdatesHint"))}
                         </p>
                       ) : (
                         <p className="text-xs text-muted-foreground">
-                          Automatic updates are available in the desktop app or when connected to a standalone headless server.
+                          {t("settings:about.updatesUnsupported")}
                         </p>
                       )}
                     </div>
@@ -3263,9 +3295,11 @@ export default function SettingsModal({
                           <Download className="h-3.5 w-3.5" />
                           {effectiveInstalling
                             ? effectiveProgress != null
-                              ? `Updating… ${effectiveProgress}%`
-                              : "Updating…"
-                            : "Update & Restart"}
+                              ? t("settings:about.updatingProgress", {
+                                  progress: effectiveProgress,
+                                })
+                              : t("settings:about.updating")
+                            : t("settings:about.updateAndRestart")}
                         </Button>
                       ) : (
                         <Button
@@ -3283,7 +3317,7 @@ export default function SettingsModal({
                                   setFoundUpdate(info);
                                   onUpdateFound?.(info);
                                 } else {
-                                  setUpToDateMessage("You're up to date");
+                                  setUpToDateMessage(t("settings:about.upToDate"));
                                 }
                               })
                               .catch((err) => {
@@ -3295,15 +3329,19 @@ export default function SettingsModal({
                                       : "";
                                 setLocalUpdateError(
                                   detail.trim()
-                                    ? `Update check failed: ${detail.trim()}`
-                                    : "Update check failed",
+                                    ? t("settings:about.updateCheckFailedWithDetail", {
+                                        detail: detail.trim(),
+                                      })
+                                    : t("settings:about.updateCheckFailed"),
                                 );
                               })
                               .finally(() => setCheckingUpdate(false));
                           }}
                         >
                           <Download className="h-3.5 w-3.5" />
-                          {checkingUpdate ? "Checking…" : "Check for updates"}
+                          {checkingUpdate
+                            ? t("settings:about.checking")
+                            : t("settings:about.checkForUpdates")}
                         </Button>
                       )
                     )}

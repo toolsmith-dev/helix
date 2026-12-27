@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   CheckCircle2,
   GitBranch,
@@ -47,6 +48,7 @@ const DEFAULT_HOSTS: Array<{ provider: SourceControlProviderKind; host: string; 
 ];
 
 export default function SourceControlSettingsPanel() {
+  const { t } = useTranslation("settings");
   const [configs, setConfigs] = useState<SourceControlConfig[]>([]);
   const [secrets, setSecrets] = useState<SecretSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -275,7 +277,7 @@ export default function SourceControlSettingsPanel() {
         <div>
           <h3 className="text-sm font-semibold text-foreground flex items-center gap-1.5">
             <GitBranch className="h-4 w-4 text-primary" />
-            Source Control &amp; Issues
+            {t("sourceControl.title")}
           </h3>
           <p className="text-xs text-muted-foreground mt-0.5">
             Connect GitHub, GitLab, and Azure DevOps for Pull/Merge Requests, Issues / Work Items, and agent MCP tools.
@@ -291,7 +293,7 @@ export default function SourceControlSettingsPanel() {
           className="shrink-0"
         >
           <Plus className="h-3.5 w-3.5 mr-1" />
-          Add Host
+          {t("sourceControl.addHost")}
         </Button>
       </div>
 
@@ -304,7 +306,7 @@ export default function SourceControlSettingsPanel() {
       {loading ? (
         <div className="flex items-center gap-2 text-xs text-muted-foreground py-6">
           <Loader2 className="h-4 w-4 animate-spin" />
-          Loading source control settings…
+          {t("sourceControl.loading")}
         </div>
       ) : (
         <div className="space-y-3">
@@ -387,7 +389,7 @@ export default function SourceControlSettingsPanel() {
                       ) : (
                         <RefreshCw className="h-3.5 w-3.5 mr-1" />
                       )}
-                      Test Connection
+                      {t("sourceControl.testConnection")}
                     </Button>
                     {!entry.isDefault && entry.id && (
                       <Button
@@ -406,7 +408,7 @@ export default function SourceControlSettingsPanel() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div className="space-y-1">
                     <label className="text-[11px] font-medium text-muted-foreground">
-                      Authentication Mode
+                      {t("sourceControl.authModeLabel")}
                     </label>
                     <SearchableConfigSelect
                       ariaLabel={`Auth mode for ${entry.host}`}
@@ -437,7 +439,7 @@ export default function SourceControlSettingsPanel() {
                   {!isGitHubApp && (
                     <div className="space-y-1">
                       <label className="text-[11px] font-medium text-muted-foreground">
-                        Personal Access Token (optional in Auto mode)
+                        {t("sourceControl.patLabel")}
                       </label>
                       <SecretFieldInput
                         ariaLabel={`Token for ${entry.host}`}

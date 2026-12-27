@@ -60,6 +60,8 @@ describe("i18n foundation", () => {
       "missionControl",
       "inbox",
       "git",
+      "workspace",
+      "modals",
     ]);
 
     for (const ns of I18N_NAMESPACES) {
@@ -129,6 +131,13 @@ describe("i18n foundation", () => {
     expect(i18n.t("inbox:header.title")).toBe("收件箱");
     expect(i18n.t("git:pullRequests.header.title")).toBe("拉取请求");
     expect(i18n.t("git:diffReview.commit.commit")).toBe("提交");
+    expect(i18n.t("settings:automations.title")).toBe("自动化与 Webhook");
+    expect(i18n.t("workspace:screen.controls.takeControl")).toBe("接管控制");
+    expect(i18n.t("workspace:files.contextMenu.showInFileExplorer")).toBe(
+      "在文件资源管理器中显示",
+    );
+    expect(i18n.t("modals:firstRun.title")).toBe("设置 Helix");
+    expect(i18n.t("modals:projectCreate.title")).toBe("创建项目");
 
     const resolvedAutoZh = await setLanguagePreference("auto", "zh-CN");
     expect(resolvedAutoZh).toBe("zh-CN");

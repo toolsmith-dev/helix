@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { CheckCircle2, GitFork, Server, X, XCircle } from "lucide-react";
 import { listWorkerNodes } from "../api";
 import type {
@@ -50,6 +51,7 @@ export default function DelegateModal({
   onDelegate,
   onClose,
 }: DelegateModalProps) {
+  const { t } = useTranslation("modals");
   const initialAgent =
     defaultAgentId ?? agents.find((a) => a.is_default)?.id ?? agents[0]?.id ?? "";
   const [fetchedNodes, setFetchedNodes] = useState<WorkerNode[]>([]);
@@ -172,7 +174,7 @@ export default function DelegateModal({
       className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Delegate task to agent"
+      aria-label={t("delegate.dialogAria")}
     >
       <div className="w-full max-w-lg max-h-[92dvh] rounded-xl border border-border bg-background shadow-2xl overflow-hidden flex flex-col">
         <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-card/60 shrink-0">
@@ -182,13 +184,13 @@ export default function DelegateModal({
             ) : (
               <GitFork className="h-4 w-4 text-primary" />
             )}
-            <h2 className="text-sm font-semibold">Delegate to Agent</h2>
+            <h2 className="text-sm font-semibold">{t("delegate.title")}</h2>
           </div>
           <Button
             type="button"
             variant="ghost"
             size="icon"
-            aria-label="Close delegate modal"
+            aria-label={t("delegate.closeAria")}
             onClick={onClose}
             className="h-9 w-9 sm:h-7 sm:w-7"
           >
@@ -208,7 +210,7 @@ export default function DelegateModal({
                 <XCircle className="h-4 w-4 text-destructive shrink-0" />
               )}
               <div className="font-medium text-foreground">
-                Remote task {remoteResult.status} on{" "}
+                {t("delegate.remoteTaskStatus", { status: remoteResult.status })}{" "}
                 <span className="font-semibold">{remoteResult.nodeName}</span>{" "}
                 <span className="text-muted-foreground">
                   ({formatWorkerNodeKind(remoteResult.nodeKind)})
@@ -224,7 +226,9 @@ export default function DelegateModal({
 
             <div className="rounded-md border border-border bg-card/50 p-3 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">Remote Task ID</span>
+                <span className="text-muted-foreground">
+                  {t("delegate.remoteTaskId")}
+                </span>
                 <code className="font-mono text-[11px] text-foreground break-all">
                   {remoteResult.remoteTaskId}
                 </code>
@@ -233,7 +237,7 @@ export default function DelegateModal({
               {remoteResult.remoteSessionId && (
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-muted-foreground">
-                    Remote Session ID
+                    {t("delegate.remoteSessionId")}
                   </span>
                   <code
                     data-testid="remote-session-id"
@@ -247,7 +251,7 @@ export default function DelegateModal({
               {remoteResult.remoteWorkingDir && (
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-muted-foreground">
-                    Remote Working Dir
+                    {t("delegate.remoteWorkingDir")}
                   </span>
                   <code
                     data-testid="remote-working-dir"
@@ -261,14 +265,17 @@ export default function DelegateModal({
 
             {remoteResult.keepAlive && remoteResult.remoteSessionId && (
               <p className="text-[11px] text-muted-foreground">
-                The remote session and worktree were kept alive on{" "}
-                {remoteResult.nodeName} so you can continue interacting with it.
+                {t("delegate.keptAliveNotice", {
+                  nodeName: remoteResult.nodeName,
+                })}
               </p>
             )}
 
             {remoteResult.output.trim() && (
               <div className="space-y-1">
-                <div className="font-medium text-foreground">Output</div>
+                <div className="font-medium text-foreground">
+                  {t("delegate.output")}
+                </div>
                 <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-md border border-border bg-muted/40 p-2.5 font-mono text-[11px] text-foreground">
                   {remoteResult.output}
                 </pre>
@@ -277,7 +284,7 @@ export default function DelegateModal({
 
             <div className="flex justify-end pt-2">
               <Button type="button" size="sm" onClick={onClose}>
-                Done
+                {t("delegate.done")}
               </Button>
             </div>
           </div>
@@ -297,14 +304,14 @@ export default function DelegateModal({
                 htmlFor="delegate-target-select"
                 className="block font-medium text-foreground"
               >
-                Execution Target
+                {t("delegate.executionTarget")}
               </label>
               <SearchableConfigSelect
                 id="delegate-target-select"
-                ariaLabel="Execution Target"
-                optionName="Execution Target"
+                ariaLabel={t("delegate.executionTarget")}
+                optionName={t("delegate.executionTarget")}
                 choices={[
-                  { value: "local", name: "Local (this machine)" },
+                  { value: "local", name: t("delegate.localMachine") },
                   ...enabledWorkerNodes.map((n) => ({
                     value: n.id,
                     name: `${n.name} (${formatWorkerNodeKind(n.kind)})`,
@@ -323,8 +330,9 @@ export default function DelegateModal({
                 data-testid="remote-multi-target-list"
               >
                 <div className="text-[11px] font-medium text-foreground">
-                  Remote Workers ({selectedRemoteNodeIds.length} selected — runs
-                  in parallel)
+                  {t("delegate.remoteWorkersHeader", {
+                    count: selectedRemoteNodeIds.length,
+                  })}
                 </div>
                 <div className="space-y-1">
                   {enabledWorkerNodes.map((n) => {
@@ -346,7 +354,9 @@ export default function DelegateModal({
                             type="checkbox"
                             checked={checked}
                             onChange={() => toggleRemoteNode(n.id)}
-                            aria-label={`Select remote worker ${n.name}`}
+                            aria-label={t("delegate.selectRemoteWorkerAria", {
+                              name: n.name,
+                            })}
                             className="rounded border-border"
                           />
                           <span className="truncate font-medium">{n.name}</span>
@@ -366,20 +376,22 @@ export default function DelegateModal({
                 htmlFor="delegate-agent-select"
                 className="block font-medium text-foreground"
               >
-                Target ACP Agent
+                {t("delegate.targetAcpAgent")}
               </label>
               <SearchableConfigSelect
                 id="delegate-agent-select"
-                ariaLabel="Target ACP Agent"
-                optionName="Target ACP Agent"
+                ariaLabel={t("delegate.targetAcpAgent")}
+                optionName={t("delegate.targetAcpAgent")}
                 choices={
                   isRemote
                     ? [
                         {
                           value: "",
                           name: selectedNode
-                            ? `${selectedNode.name} default agent`
-                            : "Worker node default agent",
+                            ? t("delegate.nodeDefaultAgent", {
+                                name: selectedNode.name,
+                              })
+                            : t("delegate.workerDefaultAgent"),
                         },
                         ...agents.map((a) => ({
                           value: a.id,
@@ -403,13 +415,13 @@ export default function DelegateModal({
                 htmlFor="delegate-prompt"
                 className="block font-medium text-foreground"
               >
-                Task Prompt
+                {t("delegate.taskPrompt")}
               </label>
               <textarea
                 id="delegate-prompt"
-                aria-label="Task Prompt"
+                aria-label={t("delegate.taskPrompt")}
                 rows={4}
-                placeholder="Describe the sub-task for this agent..."
+                placeholder={t("delegate.taskPromptPlaceholder")}
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 className="w-full p-2.5 rounded-md border border-input bg-background text-xs resize-none focus:outline-none focus:ring-1 focus:ring-ring"
@@ -424,7 +436,7 @@ export default function DelegateModal({
                   onChange={(e) => setUseWorktree(e.target.checked)}
                   className="rounded border-border"
                 />
-                <span>Isolate in a new Git worktree branch</span>
+                <span>{t("delegate.isolateWorktree")}</span>
               </label>
             )}
 
@@ -436,7 +448,7 @@ export default function DelegateModal({
                   onChange={(e) => setKeepAlive(e.target.checked)}
                   className="rounded border-border"
                 />
-                <span>Keep remote session alive</span>
+                <span>{t("delegate.keepRemoteSessionAlive")}</span>
               </label>
             )}
 
@@ -448,18 +460,20 @@ export default function DelegateModal({
                 onClick={onClose}
                 disabled={isLaunching}
               >
-                Cancel
+                {t("delegate.cancel")}
               </Button>
               <Button type="submit" size="sm" disabled={!canSubmit}>
                 {isLaunching
                   ? isRemote
-                    ? "Dispatching…"
-                    : "Launching…"
+                    ? t("delegate.dispatching")
+                    : t("delegate.launching")
                   : isRemote
                     ? effectiveRemoteNodeIds.length > 1
-                      ? `Dispatch to ${effectiveRemoteNodeIds.length} remote workers`
-                      : "Dispatch to remote worker"
-                    : "Launch delegated session"}
+                      ? t("delegate.dispatchToMultiple", {
+                          count: effectiveRemoteNodeIds.length,
+                        })
+                      : t("delegate.dispatchToRemote")
+                    : t("delegate.launchDelegatedSession")}
               </Button>
             </div>
           </form>

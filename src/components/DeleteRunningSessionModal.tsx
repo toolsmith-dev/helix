@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import { AlertTriangle, Trash2, X } from "lucide-react";
 import type { ProjectActivitySummary, Session } from "../types";
 import { Button } from "./ui/button";
@@ -80,6 +81,8 @@ export default function DeleteRunningSessionModal({
   onCancel,
   onConfirm,
 }: DeleteRunningSessionModalProps) {
+  const { t } = useTranslation("modals");
+
   useEffect(() => {
     if (!context) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -119,7 +122,7 @@ export default function DeleteRunningSessionModal({
                 id="delete-running-session-title"
                 className="text-sm font-semibold text-foreground"
               >
-                Delete running session?
+                {t("deleteRunningSession.title")}
               </h2>
               <p className="text-xs text-muted-foreground mt-0.5 truncate max-w-[280px]">
                 {context.session.title}
@@ -128,7 +131,7 @@ export default function DeleteRunningSessionModal({
           </div>
           <button
             type="button"
-            aria-label="Close"
+            aria-label={t("deleteRunningSession.closeAria")}
             disabled={isDeleting}
             onClick={onCancel}
             className="rounded-md p-1 text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors"
@@ -139,15 +142,17 @@ export default function DeleteRunningSessionModal({
 
         <div className="text-xs text-muted-foreground space-y-2 leading-relaxed">
           <p>
-            This session is currently active ({context.reason}). Deleting it
-            will immediately stop the active run
             {context.linkedTaskTitle
-              ? ` and cancel the linked queued task "${context.linkedTaskTitle}"`
-              : ""}
-            .
+              ? t("deleteRunningSession.warningWithTask", {
+                  reason: context.reason,
+                  taskTitle: context.linkedTaskTitle,
+                })
+              : t("deleteRunningSession.warning", {
+                  reason: context.reason,
+                })}
           </p>
           <p className="text-[11px] text-muted-foreground/80">
-            This action cannot be undone.
+            {t("deleteRunningSession.cannotBeUndone")}
           </p>
         </div>
 
@@ -159,7 +164,7 @@ export default function DeleteRunningSessionModal({
             disabled={isDeleting}
             onClick={onCancel}
           >
-            Keep Running
+            {t("deleteRunningSession.keepRunning")}
           </Button>
           <Button
             type="button"
@@ -169,7 +174,9 @@ export default function DeleteRunningSessionModal({
             onClick={onConfirm}
           >
             <Trash2 className="h-3.5 w-3.5 mr-1.5" />
-            {isDeleting ? "Deleting…" : "Stop & Delete"}
+            {isDeleting
+              ? t("deleteRunningSession.deleting")
+              : t("deleteRunningSession.stopAndDelete")}
           </Button>
         </div>
       </div>
