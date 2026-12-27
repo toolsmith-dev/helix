@@ -1,7 +1,18 @@
 export const VOICE_TARGET_SAMPLE_RATE = 16_000;
+export const VOICE_STREAM_FRAME_MS = 200;
+export const VOICE_STREAM_FRAME_SAMPLES =
+  (VOICE_TARGET_SAMPLE_RATE * VOICE_STREAM_FRAME_MS) / 1000; // 3,200 samples = 6,400 bytes PCM16
 export const VOICE_MAX_DURATION_MS = 5 * 60 * 1000;
 export const PREFERRED_MICROPHONE_STORAGE_KEY = "helix_voice_mic_device_id";
 export const VOICE_MICROPHONE_CHANGED_EVENT = "helix:voice-microphone-changed";
+
+export function hasBrowserMicrophoneSupport(): boolean {
+  return (
+    typeof navigator !== "undefined" &&
+    Boolean(navigator.mediaDevices) &&
+    typeof navigator.mediaDevices.getUserMedia === "function"
+  );
+}
 
 export type MicrophonePermissionState =
   | "granted"
@@ -128,10 +139,18 @@ export async function requestMicrophoneAccess(
   }
 }
 
+export interface VoiceStreamChunk {
+  pcm16: Int16Array;
+  base64: string;
+  sampleRate: number;
+  durationMs: number;
+}
+
 export interface VoiceRecorderCallbacks {
   onLevel?: (level: number) => void;
   onDurationMs?: (durationMs: number) => void;
   onMaxDurationReached?: () => void;
+  onChunk?: (chunk: VoiceStreamChunk) => void;
 }
 
 export interface RecordedVoiceAudio {
@@ -241,6 +260,8 @@ export class VoiceRecorder {
   private sinkGain: GainNode | null = null;
   private workletUrl: string | null = null;
   private chunks: Int16Array[] = [];
+  private streamBuffer: Int16Array[] = [];
+  private streamBufferedSamples = 0;
   private startedAt = 0;
   private durationTimer: number | null = null;
   private callbacks: VoiceRecorderCallbacks = {};
@@ -252,6 +273,8 @@ export class VoiceRecorder {
   ): Promise<void> {
     this.callbacks = callbacks;
     this.chunks = [];
+    this.streamBuffer = [];
+    this.streamBufferedSamples = 0;
     this.stopped = false;
 
     if (
@@ -339,6 +362,11 @@ export class VoiceRecorder {
       const pcm = resampleTo16kPcm16(frame, ctx.sampleRate, VOICE_TARGET_SAMPLE_RATE);
       if (pcm.length > 0) {
         this.chunks.push(pcm);
+        if (this.callbacks.onChunk) {
+          this.streamBuffer.push(pcm);
+          this.streamBufferedSamples += pcm.length;
+          this.drainStreamFrames(false);
+        }
       }
       this.callbacks.onLevel?.(computeRmsLevel(frame));
     };
@@ -393,6 +421,11 @@ export class VoiceRecorder {
     this.stopped = true;
     const durationMs = this.startedAt > 0 ? Date.now() - this.startedAt : 0;
     this.cleanup();
+    if (this.callbacks.onChunk && this.streamBufferedSamples > 0) {
+      this.drainStreamFrames(true);
+    }
+    this.streamBuffer = [];
+    this.streamBufferedSamples = 0;
     const pcm16 = concatInt16Arrays(this.chunks);
     this.chunks = [];
     return {
@@ -406,7 +439,53 @@ export class VoiceRecorder {
   cancel(): void {
     this.stopped = true;
     this.chunks = [];
+    this.streamBuffer = [];
+    this.streamBufferedSamples = 0;
     this.cleanup();
+  }
+
+  private drainStreamFrames(flushPartial: boolean): void {
+    const onChunk = this.callbacks.onChunk;
+    if (!onChunk || this.streamBufferedSamples === 0) return;
+
+    if (!flushPartial && this.streamBufferedSamples < VOICE_STREAM_FRAME_SAMPLES) {
+      return;
+    }
+
+    const merged = concatInt16Arrays(this.streamBuffer);
+    let offset = 0;
+
+    while (merged.length - offset >= VOICE_STREAM_FRAME_SAMPLES) {
+      const frame = merged.slice(offset, offset + VOICE_STREAM_FRAME_SAMPLES);
+      offset += VOICE_STREAM_FRAME_SAMPLES;
+      onChunk({
+        pcm16: frame,
+        base64: encodePcm16ToBase64(frame),
+        sampleRate: VOICE_TARGET_SAMPLE_RATE,
+        durationMs: VOICE_STREAM_FRAME_MS,
+      });
+    }
+
+    const remaining = merged.length - offset;
+    if (remaining > 0) {
+      const tail = merged.slice(offset);
+      if (flushPartial) {
+        onChunk({
+          pcm16: tail,
+          base64: encodePcm16ToBase64(tail),
+          sampleRate: VOICE_TARGET_SAMPLE_RATE,
+          durationMs: Math.round((tail.length / VOICE_TARGET_SAMPLE_RATE) * 1000),
+        });
+        this.streamBuffer = [];
+        this.streamBufferedSamples = 0;
+      } else {
+        this.streamBuffer = [tail];
+        this.streamBufferedSamples = tail.length;
+      }
+    } else {
+      this.streamBuffer = [];
+      this.streamBufferedSamples = 0;
+    }
   }
 
   private cleanup(): void {

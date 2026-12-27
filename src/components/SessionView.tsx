@@ -119,7 +119,8 @@ import VoiceInputButton, {
   type VoiceInputHandle,
   type VoiceInputState,
 } from "./VoiceInputButton";
-import VoiceWaveform from "./VoiceWaveform";
+import LiveTranscriptPreview from "./LiveTranscriptPreview";
+import { hasBrowserMicrophoneSupport } from "../utils/voiceRecorder";
 import ProviderQuotaBadge from "./ProviderQuotaBadge";
 import { getCaptainHeaderDisplay } from "../utils/captainTitle";
 import { getCaptainWorkingPhrase } from "../utils/captainStatusPhrase";
@@ -185,6 +186,7 @@ import {
   getProjectGitBranches,
   getProjectSourceControl,
   getPullRequest,
+  getVoiceStatus,
   linkSessionSourceControlItem,
   listAgentSkills,
   listChatMacros,
@@ -193,6 +195,7 @@ import {
   listSessionSourceControlLinks,
   pushSessionGitBranch,
   uploadAttachmentFile,
+  voicePrewarm,
 } from "../api";
 import type {
   AgentSkill,
@@ -2649,19 +2652,58 @@ export default function SessionView({
       // ignore selection errors on non-selectable inputs
     }
   }, [input]);
-  const voiceSupported = isTauriEnv();
+  const isDesktopVoiceEnv = isTauriEnv();
+  const [remoteVoiceEnabled, setRemoteVoiceEnabled] = useState(false);
+  const voiceSupported = isDesktopVoiceEnv || remoteVoiceEnabled;
+  const voicePrewarmedRef = useRef(false);
   const voiceInputRef = useRef<VoiceInputHandle>(null);
   const [voiceState, setVoiceState] = useState<VoiceInputState>({
     phase: "idle",
     levels: [],
     durationMs: 0,
     downloadPercent: 0,
+    committedText: "",
+    tentativeText: "",
+    streaming: false,
   });
   const isVoiceRecording = voiceState.phase === "recording";
-  const showInlineVoiceWaveform =
-    isVoiceRecording && input.trim().length === 0 && !isInactiveTile;
-  const showPillVoiceWaveform =
-    isVoiceRecording && input.trim().length > 0 && !isInactiveTile;
+  const showLiveTranscriptPreview =
+    !isInactiveTile &&
+    (voiceState.phase === "recording" ||
+      (voiceState.phase === "transcribing" &&
+        (voiceState.committedText.trim().length > 0 ||
+          voiceState.tentativeText.trim().length > 0)));
+
+  // Unlock voice dictation on Mobile/Web PWA when browser microphone capture
+  // is available and the connected backend exposes voice support.
+  useEffect(() => {
+    if (isDesktopVoiceEnv) return;
+    if (!hasBrowserMicrophoneSupport()) {
+      setRemoteVoiceEnabled(false);
+      return;
+    }
+    let active = true;
+    void getVoiceStatus()
+      .then((status) => {
+        if (!active) return;
+        setRemoteVoiceEnabled(Boolean(status && status.modelId));
+      })
+      .catch(() => {
+        if (!active) return;
+        setRemoteVoiceEnabled(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isDesktopVoiceEnv]);
+
+  // Pre-warm the local Parakeet model once on composer mount when voice is
+  // supported (installed-only on backend; never downloads or touches the mic).
+  useEffect(() => {
+    if (!voiceSupported || isInactiveTile || voicePrewarmedRef.current) return;
+    voicePrewarmedRef.current = true;
+    void voicePrewarm().catch(() => {});
+  }, [voiceSupported, isInactiveTile]);
   const fileItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [attachments, setAttachmentsState] = useState<PromptAttachment[]>(() =>
     getSessionDraftAttachments(session.id),
@@ -3145,6 +3187,7 @@ export default function SessionView({
     !isInactiveTile &&
     !isMobileComposerExpanded &&
     !hasComposerDraft &&
+    !isVoiceRecording &&
     openMenu === null;
   const [pendingParentContext, setPendingParentContext] = useState<{
     title: string;
@@ -11618,11 +11661,6 @@ export default function SessionView({
           onSendNow={(id) => void handleSendNow(id)}
           onRemove={handleRemovePending}
         />
-        {showPillVoiceWaveform && (
-          <div className="flex justify-center mb-2">
-            <VoiceWaveform variant="pill" levels={voiceState.levels} />
-          </div>
-        )}
         <form
           data-composer-compact={isMobileCompactComposer ? "true" : "false"}
           className={cn(
@@ -11641,6 +11679,20 @@ export default function SessionView({
             send();
           }}
         >
+          {showLiveTranscriptPreview && (
+            <LiveTranscriptPreview
+              committed={voiceState.committedText}
+              tentative={voiceState.tentativeText}
+              levels={voiceState.levels}
+              durationMs={voiceState.durationMs}
+              phase={
+                voiceState.phase === "transcribing"
+                  ? "transcribing"
+                  : "recording"
+              }
+              onCancel={() => voiceInputRef.current?.discard()}
+            />
+          )}
           {showFullControls &&
             effectiveWorkerNodeId &&
             !isInactiveTile &&
@@ -12005,9 +12057,6 @@ export default function SessionView({
                 }
               }}
             />
-            {showInlineVoiceWaveform ? (
-              <VoiceWaveform variant="inline" levels={voiceState.levels} />
-            ) : (
             <textarea
               ref={composerInputRef}
               rows={1}
@@ -12095,7 +12144,6 @@ export default function SessionView({
                 }
               }}
             />
-            )}
             {isMobileCompactComposer &&
               (isLoading ? (
                 <Button
@@ -12521,6 +12569,7 @@ export default function SessionView({
             {voiceSupported && (
               <VoiceInputButton
                 ref={voiceInputRef}
+                sessionId={session.id}
                 onTranscript={handleVoiceTranscript}
                 onNotice={handleVoiceNotice}
                 onVoiceStateChange={setVoiceState}

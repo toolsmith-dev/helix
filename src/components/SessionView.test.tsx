@@ -159,6 +159,37 @@ vi.mock("../api", () => ({
   updateSessionAgent: vi.fn(),
   updateSessionMcpServers: vi.fn(),
   updateSessionTitle: vi.fn(),
+  cancelVoiceDownload: vi.fn().mockResolvedValue(undefined),
+  downloadVoiceModel: vi.fn().mockResolvedValue(undefined),
+  getVoiceStatus: vi.fn().mockResolvedValue({
+    modelId: "parakeet-tdt-0.6b-v3-int8",
+    modelName: "NVIDIA Parakeet TDT 0.6B v3 (INT8)",
+    installed: true,
+    loaded: false,
+    downloading: false,
+    downloadedBytes: 670_000_000,
+    totalBytes: 670_000_000,
+    sizeOnDiskBytes: 670_000_000,
+    modelDir: "/tmp/models",
+  }),
+  onVoiceTranscriptPartial: vi.fn().mockResolvedValue(() => {}),
+  resetMicrophonePermission: vi.fn().mockResolvedValue(undefined),
+  transcribeVoiceAudio: vi.fn().mockResolvedValue({ text: "", durationMs: 0 }),
+  voicePrewarm: vi.fn().mockResolvedValue({
+    modelId: "parakeet-tdt-0.6b-v3-int8",
+    modelName: "NVIDIA Parakeet TDT 0.6B v3 (INT8)",
+    installed: true,
+    loaded: true,
+    downloading: false,
+    downloadedBytes: 670_000_000,
+    totalBytes: 670_000_000,
+    sizeOnDiskBytes: 670_000_000,
+    modelDir: "/tmp/models",
+  }),
+  voiceStreamCancel: vi.fn().mockResolvedValue(undefined),
+  voiceStreamChunk: vi.fn().mockResolvedValue(undefined),
+  voiceStreamFinish: vi.fn().mockResolvedValue({ text: "", durationMs: 0 }),
+  voiceStreamStart: vi.fn().mockResolvedValue({ streamId: "stream-default" }),
 }));
 
 const baseSession: Session = {
@@ -7614,6 +7645,11 @@ describe("SessionView", () => {
       unmount();
 
       vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+      const origMediaDevices = navigator.mediaDevices;
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: undefined,
+      });
       try {
         render(<SessionView session={baseSession} onBack={vi.fn()} />);
         await screen.findByRole("textbox");
@@ -7621,7 +7657,219 @@ describe("SessionView", () => {
           screen.queryByRole("button", { name: "Voice input" }),
         ).not.toBeInTheDocument();
       } finally {
+        Object.defineProperty(navigator, "mediaDevices", {
+          configurable: true,
+          value: origMediaDevices,
+        });
         vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+      }
+    });
+
+    it("unlocks voice on Mobile/Web PWA when getUserMedia is available and backend voice is enabled", async () => {
+      vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+      const getUserMediaMock = vi.fn();
+      const origMediaDevices = navigator.mediaDevices;
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: { getUserMedia: getUserMediaMock },
+      });
+      vi.mocked(api.getVoiceStatus).mockResolvedValueOnce({
+        modelId: "parakeet-tdt-0.6b-v3-int8",
+        modelName: "NVIDIA Parakeet TDT 0.6B v3 (INT8)",
+        installed: true,
+        loaded: false,
+        downloading: false,
+        downloadedBytes: 670_000_000,
+        totalBytes: 670_000_000,
+        sizeOnDiskBytes: 670_000_000,
+        modelDir: "/tmp/models",
+      });
+      vi.mocked(api.voicePrewarm).mockClear();
+
+      try {
+        const { unmount } = render(
+          <SessionView session={baseSession} onBack={vi.fn()} />,
+        );
+        expect(
+          await screen.findByRole("button", { name: "Voice input" }),
+        ).toBeInTheDocument();
+        await waitFor(() => {
+          expect(api.voicePrewarm).toHaveBeenCalledTimes(1);
+        });
+        // Prewarm must never touch the microphone or trigger downloads
+        expect(getUserMediaMock).not.toHaveBeenCalled();
+        expect(api.downloadVoiceModel).not.toHaveBeenCalled();
+        unmount();
+
+        // When backend voice is unavailable, stay hidden
+        vi.mocked(api.getVoiceStatus).mockRejectedValueOnce(
+          new Error("voice disabled"),
+        );
+        render(<SessionView session={baseSession} onBack={vi.fn()} />);
+        await screen.findByRole("textbox");
+        await waitFor(() => {
+          expect(api.getVoiceStatus).toHaveBeenCalled();
+        });
+        expect(
+          screen.queryByRole("button", { name: "Voice input" }),
+        ).not.toBeInTheDocument();
+      } finally {
+        Object.defineProperty(navigator, "mediaDevices", {
+          configurable: true,
+          value: origMediaDevices,
+        });
+        vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+      }
+    });
+
+    it("prewarms voice once on composer mount without touching microphone or downloading", async () => {
+      vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+      vi.mocked(api.voicePrewarm).mockClear();
+      vi.mocked(api.downloadVoiceModel).mockClear();
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+      await screen.findByRole("button", { name: "Voice input" });
+
+      await waitFor(() => {
+        expect(api.voicePrewarm).toHaveBeenCalledTimes(1);
+      });
+      expect(api.downloadVoiceModel).not.toHaveBeenCalled();
+    });
+
+    it("renders non-destructive live transcript preview, cancels cleanly on Esc, and inserts final transcript at saved cursor on stop", async () => {
+      vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+      const origMediaDevices = navigator.mediaDevices;
+      const origAudioContext = window.AudioContext;
+
+      const stopTrack = vi.fn();
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: {
+          getUserMedia: vi.fn().mockResolvedValue({
+            getTracks: () => [{ stop: stopTrack }],
+          }),
+        },
+      });
+
+      class MockAudioContext {
+        sampleRate = 16000;
+        state = "running";
+        destination = {};
+        audioWorklet = undefined;
+        resume = vi.fn().mockResolvedValue(undefined);
+        close = vi.fn().mockResolvedValue(undefined);
+        createMediaStreamSource = vi.fn(() => ({
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        }));
+        createGain = vi.fn(() => ({
+          gain: { value: 1 },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        }));
+        createScriptProcessor = vi.fn(() => ({
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          onaudioprocess: null,
+        }));
+      }
+      vi.stubGlobal("AudioContext", MockAudioContext);
+
+      let partialHandler:
+        | ((event: {
+            sessionId: string;
+            streamId: string;
+            revision: number;
+            committed: string;
+            tentative: string;
+          }) => void)
+        | null = null;
+      vi.mocked(api.onVoiceTranscriptPartial).mockImplementation(async (cb) => {
+        partialHandler = cb;
+        return () => {
+          partialHandler = null;
+        };
+      });
+      vi.mocked(api.voiceStreamStart)
+        .mockResolvedValueOnce({ streamId: "stream-esc" })
+        .mockResolvedValueOnce({ streamId: "stream-insert" });
+      vi.mocked(api.voiceStreamCancel).mockResolvedValue(undefined);
+      vi.mocked(api.voiceStreamFinish).mockResolvedValue({
+        text: "amazing",
+        durationMs: 400,
+      });
+
+      try {
+        render(<SessionView session={baseSession} onBack={vi.fn()} />);
+        const textarea = (await screen.findByRole(
+          "textbox",
+        )) as HTMLTextAreaElement;
+
+        // Seed existing draft and place cursor after "Hello" (index 5)
+        fireEvent.change(textarea, { target: { value: "Hello world" } });
+        textarea.setSelectionRange(5, 5);
+        fireEvent.click(textarea);
+
+        // Start recording (first session — test Esc cancel)
+        fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+        await screen.findByRole("button", { name: "Stop recording" });
+
+        // Emit live partial transcript
+        await act(async () => {
+          partialHandler?.({
+            sessionId: baseSession.id,
+            streamId: "stream-esc",
+            revision: 1,
+            committed: "dear",
+            tentative: "friend",
+          });
+        });
+
+        expect(
+          screen.getByTestId("live-transcript-committed"),
+        ).toHaveTextContent("dear");
+        expect(
+          screen.getByTestId("live-transcript-tentative"),
+        ).toHaveTextContent("friend");
+        // Textarea draft MUST NOT be mutated while recording
+        expect(textarea.value).toBe("Hello world");
+
+        // Press Escape to cancel cleanly
+        fireEvent.keyDown(window, { key: "Escape" });
+        await waitFor(() => {
+          expect(api.voiceStreamCancel).toHaveBeenCalledWith("stream-esc");
+          expect(
+            screen.queryByTestId("live-transcript-preview"),
+          ).not.toBeInTheDocument();
+        });
+        expect(textarea.value).toBe("Hello world");
+
+        // Start recording again and stop to insert at saved cursor position (index 5)
+        fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+        await screen.findByRole("button", { name: "Stop recording" });
+
+        await act(async () => {
+          partialHandler?.({
+            sessionId: baseSession.id,
+            streamId: "stream-insert",
+            revision: 1,
+            committed: "amazing",
+            tentative: "",
+          });
+        });
+        expect(textarea.value).toBe("Hello world");
+
+        fireEvent.click(screen.getByRole("button", { name: "Stop recording" }));
+        await waitFor(() => {
+          expect(api.voiceStreamFinish).toHaveBeenCalledWith("stream-insert");
+          expect(textarea.value).toBe("Hello amazing world");
+        });
+      } finally {
+        Object.defineProperty(navigator, "mediaDevices", {
+          configurable: true,
+          value: origMediaDevices,
+        });
+        vi.stubGlobal("AudioContext", origAudioContext);
       }
     });
   });

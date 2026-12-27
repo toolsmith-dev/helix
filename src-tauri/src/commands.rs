@@ -4243,6 +4243,49 @@ pub async fn voice_transcribe(
     service::voice_transcribe(&acp_manager, audio_base64, sample_rate).await
 }
 
+#[tauri::command]
+pub async fn voice_stream_start(
+    app: AppHandle,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    sample_rate: Option<u32>,
+) -> Result<helix_core::voice::VoiceStreamStartResult, String> {
+    let rate = sample_rate.unwrap_or(helix_core::voice::VOICE_SAMPLE_RATE_HZ);
+    service::voice_stream_start(&acp_manager, session_id, rate, sink_for(&app)).await
+}
+
+#[tauri::command]
+pub async fn voice_stream_chunk(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    stream_id: String,
+    audio_base64: String,
+) -> Result<(), String> {
+    service::voice_stream_chunk(&acp_manager, stream_id, audio_base64).await
+}
+
+#[tauri::command]
+pub async fn voice_stream_finish(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    stream_id: String,
+) -> Result<helix_core::voice::VoiceTranscriptionResult, String> {
+    service::voice_stream_finish(&acp_manager, stream_id).await
+}
+
+#[tauri::command]
+pub async fn voice_stream_cancel(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    stream_id: String,
+) -> Result<(), String> {
+    service::voice_stream_cancel(&acp_manager, stream_id).await
+}
+
+#[tauri::command]
+pub async fn voice_prewarm(
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+) -> Result<helix_core::voice::VoiceModelStatus, String> {
+    service::voice_prewarm(&acp_manager).await
+}
+
 pub fn extract_origin_from_url(url: &str) -> Option<String> {
     let trimmed = url.trim();
     let scheme_end = trimmed.find("://")?;

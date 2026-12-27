@@ -1707,6 +1707,29 @@ function handleRpc(cmd, args) {
       return { os: process.platform === "win32" ? "windows" : process.platform, version: "0.1.104", homeDir: os.homedir() };
     case "get_agent_skills_catalog_injection_enabled":
       return false;
+    case "voice_get_status":
+    case "voice_prewarm":
+      return {
+        modelId: "parakeet-tdt-0.6b-v3-int8",
+        modelName: "NVIDIA Parakeet TDT 0.6B v3 (INT8)",
+        installed: true,
+        loaded: true,
+        downloading: false,
+        downloadedBytes: 810000000,
+        totalBytes: 810000000,
+        modelDir: "C:\\Users\\qa\\.helix\\voice\\parakeet-tdt-0.6b-v3-int8",
+        supported: true,
+      };
+    case "voice_stream_start":
+      return { streamId: "qa-voice-stream-1" };
+    case "voice_stream_chunk":
+    case "voice_stream_cancel":
+      return null;
+    case "voice_stream_finish":
+      return {
+        text: "Refactor the live transcript engine to settle phrases cleanly at pauses without duplicating words across sliding windows.",
+        durationMs: 4200,
+      };
     default:
       console.log("UNHANDLED_RPC:", cmd);
       if (cmd.startsWith("list_") || cmd.includes("_list")) return [];

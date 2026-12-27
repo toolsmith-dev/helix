@@ -35,3 +35,9 @@ sysinfo = { version = "0.33", default-features = false, features = ["system", "d
 [target.'cfg(not(all(target_os = "macos", target_arch = "x86_64")))'.dependencies]
 ort = "=2.0.0-rc.12"
 transcribe-rs = { version = "0.3", features = ["onnx"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
+transcribe-rs = { version = "0.3", features = ["onnx", "ort-xnnpack"] }
+
+[target.'cfg(all(target_os = "macos", not(target_arch = "x86_64")))'.dependencies]
+transcribe-rs = { version = "0.3", features = ["onnx", "ort-coreml"] }
