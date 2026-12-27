@@ -333,6 +333,46 @@ describe("WorkspaceFilesView", () => {
     });
   });
 
+  it("renders inline PNG preview when opening a remote Linux desktop_screenshot path", async () => {
+    const remoteScreenshotPath =
+      "/home/justim/.local/share/helix-server/desktop-screenshots/696eb591-28ab-41b7-bd2d-d97c18da59e3/desktop-20261227T143405Z-b1c5cb69.png";
+    vi.mocked(api.listSessionWorkspaceDirectory).mockResolvedValueOnce([]);
+    vi.mocked(api.readSessionWorkspaceFile).mockResolvedValueOnce({
+      path: remoteScreenshotPath,
+      relativePath: remoteScreenshotPath,
+      content: "",
+      sizeBytes: 4096,
+      truncated: false,
+      isBinary: true,
+      language: "plaintext",
+      imageDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    });
+
+    render(
+      <WorkspaceFilesView
+        sessionId="s1"
+        workspaceDir="/home/justim/projects/app"
+        requestedFile={{ path: remoteScreenshotPath, nonce: 1 }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(api.readSessionWorkspaceFile).toHaveBeenCalledWith(
+        "s1",
+        remoteScreenshotPath,
+      );
+    });
+    await waitFor(() => {
+      const img = screen.getByRole("img", {
+        name: "desktop-20261227T143405Z-b1c5cb69.png",
+      });
+      expect(img).toHaveAttribute(
+        "src",
+        "data:image/png;base64,iVBORw0KGgo=",
+      );
+    });
+  });
+
   it("shows floating Quote action on text selection and quotes file path + selected text", async () => {
     vi.mocked(api.listSessionWorkspaceDirectory)
       .mockResolvedValueOnce([

@@ -5,6 +5,7 @@ mod captain_mode_rpc_tests;
 mod connectors_rpc_tests;
 mod context_transfer_rpc_tests;
 mod custom_themes_rpc_tests;
+mod desktop_screenshot_preview_rpc_tests;
 mod fleet_updater_rpc_tests;
 mod fork_search_tags_rpc_tests;
 mod hermes_gateway_tests;
