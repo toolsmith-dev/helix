@@ -13,11 +13,13 @@ import type {
 vi.mock("../api", () => ({
   bulkCreateAgentConnections: vi.fn(),
   checkAcpProviderUpdates: vi.fn(),
+  checkAgentRuntimePrereqs: vi.fn(),
   createAgentConnection: vi.fn(),
   deleteAgentConnection: vi.fn(),
   detectAgentExecutable: vi.fn(),
   detectInstalledAgents: vi.fn(),
   getAgentMemoryStatus: vi.fn(),
+  installNodejsRuntime: vi.fn(),
   listAgentConnections: vi.fn(),
   listSecrets: vi.fn(),
   pickExecutableFile: vi.fn(),
@@ -104,6 +106,23 @@ describe("AgentConnectionPanel", () => {
       finishedAt: "2026-01-01T00:00:00Z",
     });
     vi.mocked(api.updateAllAcpProviders).mockResolvedValue([]);
+    vi.mocked(api.checkAgentRuntimePrereqs).mockResolvedValue({
+      os: "windows",
+      nodeInstalled: true,
+      nodePath: "C:\\Program Files\\nodejs\\node.exe",
+      nodeVersion: "v22.14.0",
+      npxInstalled: true,
+      npxPath: "C:\\Program Files\\nodejs\\npx.cmd",
+      packageManager: "winget",
+      canAutoInstallNode: true,
+      installCommand: "winget install OpenJS.NodeJS.LTS",
+    });
+    vi.mocked(api.installNodejsRuntime).mockResolvedValue({
+      ok: true,
+      message: "Node.js LTS installed successfully.",
+      installedPath: "C:\\Program Files\\nodejs\\npx.cmd",
+      needsRestart: false,
+    });
     vi.mocked(backend.backendListen).mockResolvedValue(() => {});
   });
 
@@ -1184,5 +1203,197 @@ describe("AgentConnectionPanel", () => {
         "Failed to check provider updates: Registry unreachable",
       );
     });
+  });
+
+  it("renders friendly Node.js required callout with 1-click install, download link, and auto re-test", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.checkAgentRuntimePrereqs)
+      .mockResolvedValueOnce({
+        os: "windows",
+        nodeInstalled: false,
+        nodePath: null,
+        nodeVersion: null,
+        npxInstalled: false,
+        npxPath: null,
+        packageManager: "winget",
+        canAutoInstallNode: true,
+        installCommand: "winget install OpenJS.NodeJS.LTS",
+      })
+      .mockResolvedValueOnce({
+        os: "windows",
+        nodeInstalled: true,
+        nodePath: "C:\\Program Files\\nodejs\\node.exe",
+        nodeVersion: "v22.14.0",
+        npxInstalled: true,
+        npxPath: "C:\\Program Files\\nodejs\\npx.cmd",
+        packageManager: "winget",
+        canAutoInstallNode: true,
+        installCommand: "winget install OpenJS.NodeJS.LTS",
+      });
+
+    vi.mocked(api.testAgentConnection)
+      .mockResolvedValueOnce({
+        ok: false,
+        needsAuth: false,
+        message: "agent error: failed to spawn agent command 'npx': program not found",
+        configOptions: [],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        needsAuth: false,
+        message: "Connected (2 option(s) available)",
+        configOptions: [],
+      });
+
+    render(<AgentConnectionPanel embedded />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Claude Code")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Test Claude Code" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Node.js required")).toBeInTheDocument();
+    });
+
+    expect(
+      screen.getByText((_, node) =>
+        node?.tagName === "P" &&
+        (node.textContent ?? "").includes(
+          "Node.js (npx) is required to run Claude Code",
+        ),
+      ),
+    ).toBeInTheDocument();
+
+    const downloadLink = screen.getByRole("link", {
+      name: /Download Node\.js LTS/i,
+    });
+    expect(downloadLink).toHaveAttribute(
+      "href",
+      "https://nodejs.org/en/download",
+    );
+
+    expect(
+      screen.getByText("winget install OpenJS.NodeJS.LTS"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Copy install command/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Re-test/i }),
+    ).toBeInTheDocument();
+
+    // Raw error is hidden behind a collapsible details toggle
+    expect(
+      screen.queryByText(/failed to spawn agent command 'npx'/i),
+    ).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: /Show error details/i }),
+    );
+    expect(
+      screen.getByText(/failed to spawn agent command 'npx': program not found/i),
+    ).toBeInTheDocument();
+
+    // 1-click Install Node.js LTS runs installer, refreshes prereqs, and auto re-tests
+    await user.click(
+      screen.getByRole("button", { name: /Install Node\.js LTS/i }),
+    );
+
+    await waitFor(() => {
+      expect(api.installNodejsRuntime).toHaveBeenCalledTimes(1);
+      expect(api.testAgentConnection).toHaveBeenCalledTimes(2);
+      expect(api.testAgentConnection).toHaveBeenLastCalledWith("a2");
+      expect(
+        screen.getByText("Connected (2 option(s) available)"),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("proactively warns in Add Agent modal when selecting an npx preset without npx installed", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.checkAgentRuntimePrereqs).mockResolvedValue({
+      os: "macos",
+      nodeInstalled: false,
+      nodePath: null,
+      nodeVersion: null,
+      npxInstalled: false,
+      npxPath: null,
+      packageManager: "brew",
+      canAutoInstallNode: true,
+      installCommand: "brew install node",
+    });
+
+    render(<AgentConnectionPanel embedded />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Antigravity")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Add Agent" }));
+    const dialog = screen.getByRole("dialog", { name: "Add agent connection" });
+
+    // Selecting non-npx preset does not show Node.js warning
+    await user.click(
+      within(dialog).getByRole("button", { name: "+ Antigravity" }),
+    );
+    expect(
+      within(dialog).queryByRole("button", { name: /Install Node\.js LTS/i }),
+    ).not.toBeInTheDocument();
+
+    // Selecting Claude Code (npx preset) shows proactive Node.js callout
+    await user.click(
+      within(dialog).getByRole("button", { name: "+ Claude Code" }),
+    );
+    expect(
+      within(dialog).getByRole("button", { name: /Install Node\.js LTS/i }),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText("brew install node")).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("link", { name: /Download Node\.js LTS/i }),
+    ).toHaveAttribute("href", "https://nodejs.org/en/download");
+  });
+
+  it("hides 1-click install button when package manager is unavailable and still offers download and re-test", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.checkAgentRuntimePrereqs).mockResolvedValue({
+      os: "linux",
+      nodeInstalled: false,
+      nodePath: null,
+      nodeVersion: null,
+      npxInstalled: false,
+      npxPath: null,
+      packageManager: null,
+      canAutoInstallNode: false,
+      installCommand: null,
+    });
+    vi.mocked(api.testAgentConnection).mockResolvedValueOnce({
+      ok: false,
+      needsAuth: false,
+      message: "agent error: failed to spawn agent command 'npx': program not found",
+      configOptions: [],
+    });
+
+    render(<AgentConnectionPanel embedded />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Claude Code")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Test Claude Code" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Node.js required")).toBeInTheDocument();
+    });
+
+    expect(
+      screen.queryByRole("button", { name: /Install Node\.js LTS/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /Download Node\.js LTS/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Re-test/i }),
+    ).toBeInTheDocument();
   });
 });

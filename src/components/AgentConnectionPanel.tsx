@@ -32,24 +32,29 @@ import type {
   AgentConnection,
   AgentMemoryOwner,
   AgentMemoryStatus,
+  AgentRuntimePrereqs,
   AgentTestResult,
   DetectedAcpAgent,
+  InstallNodejsResult,
   SecretSummary,
   SessionConfigOption,
   Transport,
 } from "../types";
 import AgentAuthModal from "./AgentAuthModal";
+import MissingRuntimeCallout from "./MissingRuntimeCallout";
 import RemotePathPickerModal from "./RemotePathPickerModal";
 import AgentIcon from "./AgentIcon";
 import SearchableConfigSelect from "./SearchableConfigSelect";
 import {
   bulkCreateAgentConnections,
   checkAcpProviderUpdates,
+  checkAgentRuntimePrereqs,
   createAgentConnection,
   deleteAgentConnection,
   detectAgentExecutable,
   detectInstalledAgents,
   getAgentMemoryStatus,
+  installNodejsRuntime,
   listAgentConnections,
   listSecrets,
   pickExecutableFile,
@@ -73,6 +78,7 @@ import SecretFieldInput, {
 } from "./SecretFieldInput";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { detectMissingRuntime, presetUsesNpx } from "../utils/missingRuntime";
 
 interface AgentConnectionPanelProps {
   onClose?: () => void;
@@ -505,6 +511,11 @@ export default function AgentConnectionPanel({
   const [expandedUpdateLogs, setExpandedUpdateLogs] = useState<
     Record<string, boolean>
   >({});
+  const [runtimePrereqs, setRuntimePrereqs] =
+    useState<AgentRuntimePrereqs | null>(null);
+  const [isInstallingNodejs, setIsInstallingNodejs] = useState(false);
+  const [nodeInstallResult, setNodeInstallResult] =
+    useState<InstallNodejsResult | null>(null);
 
   useEffect(() => {
     if (typeof backendListen !== "function") return;
@@ -728,8 +739,20 @@ export default function AgentConnectionPanel({
     }
   };
 
+  const refreshRuntimePrereqs = async () => {
+    try {
+      if (typeof checkAgentRuntimePrereqs !== "function") return null;
+      const prereqs = await checkAgentRuntimePrereqs();
+      setRuntimePrereqs(prereqs ?? null);
+      return prereqs ?? null;
+    } catch {
+      return null;
+    }
+  };
+
   useEffect(() => {
     load();
+    void refreshRuntimePrereqs();
   }, []);
 
   const loadSecrets = async () => {
@@ -1112,6 +1135,56 @@ export default function AgentConnectionPanel({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isFormModalOpen]);
 
+  const handleInstallNodejs = async (retestAgentId?: string) => {
+    try {
+      if (typeof installNodejsRuntime !== "function") return;
+    } catch {
+      return;
+    }
+    setIsInstallingNodejs(true);
+    setNodeInstallResult(null);
+    try {
+      const res = await installNodejsRuntime();
+      setNodeInstallResult(res);
+      await refreshRuntimePrereqs();
+      if (res.ok && !res.needsRestart) {
+        if (retestAgentId) {
+          await runAgentTest(retestAgentId);
+        } else if (selectedPreset && presetUsesNpx(selectedPreset.config)) {
+          try {
+            const detected = await detectAgentExecutable(selectedPreset.id);
+            if (detected) {
+              const defaultArgs = Array.isArray(selectedPreset.config.args)
+                ? selectedPreset.config.args.filter(
+                    (a): a is string => typeof a === "string",
+                  )
+                : [];
+              setExecutablePath(detected);
+              setConfig(
+                JSON.stringify(
+                  { ...selectedPreset.config, command: detected, args: defaultArgs },
+                  null,
+                  2,
+                ),
+              );
+            }
+          } catch {
+            // keep default npx config
+          }
+        }
+      }
+    } catch (err) {
+      setNodeInstallResult({
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+        installedPath: null,
+        needsRestart: false,
+      });
+    } finally {
+      setIsInstallingNodejs(false);
+    }
+  };
+
   const runAgentTest = async (id: string) => {
     setTestingAgentId(id);
     const conn = connections.find((c) => c.id === id);
@@ -1353,6 +1426,28 @@ export default function AgentConnectionPanel({
                   {error}
                 </div>
               )}
+
+              {!editing &&
+                selectedPreset &&
+                presetUsesNpx(selectedPreset.config) &&
+                runtimePrereqs &&
+                !runtimePrereqs.npxInstalled && (
+                  <MissingRuntimeCallout
+                    agentName={name.trim() || selectedPreset.label}
+                    info={{
+                      runtime: "nodejs",
+                      command: "npx",
+                      runtimeLabel: "Node.js (`npx`)",
+                      downloadLabel: "Download Node.js LTS",
+                      downloadUrl: "https://nodejs.org/en/download",
+                      supportsAutoInstall: true,
+                    }}
+                    prereqs={runtimePrereqs}
+                    isInstalling={isInstallingNodejs}
+                    installResult={nodeInstallResult}
+                    onInstallNodejs={() => void handleInstallNodejs()}
+                  />
+                )}
 
               {editing ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2577,6 +2672,10 @@ export default function AgentConnectionPanel({
                   const matchedUpdating = matchedProvider
                     ? !!updatingPresetIds[matchedProvider.presetId]
                     : false;
+                  const missingRuntime =
+                    lastTest && !lastTest.ok && !lastTest.needsAuth
+                      ? detectMissingRuntime(lastTest.message, conn.config)
+                      : null;
                   return (
                     <div
                       key={conn.id}
@@ -2733,7 +2832,7 @@ export default function AgentConnectionPanel({
                                 lastTest
                                   ? lastTest.ok
                                     ? "bg-emerald-500"
-                                    : lastTest.needsAuth
+                                    : lastTest.needsAuth || missingRuntime
                                       ? "bg-amber-500"
                                       : "bg-destructive"
                                   : "bg-muted-foreground/50"
@@ -2745,7 +2844,11 @@ export default function AgentConnectionPanel({
                                   ? "Authenticated"
                                   : lastTest.needsAuth
                                     ? "Sign-in required"
-                                    : "Connection error"
+                                    : missingRuntime
+                                      ? missingRuntime.runtime === "nodejs"
+                                        ? "Node.js required"
+                                        : "Runtime missing"
+                                      : "Connection error"
                                 : "Not tested"}
                             </span>
                           </span>
@@ -2764,19 +2867,32 @@ export default function AgentConnectionPanel({
                         </button>
                       </div>
 
-                      {lastTest && (
-                        <div
-                          className={`text-xs px-2.5 py-1.5 rounded-md border ${
-                            lastTest.ok
-                              ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
-                              : lastTest.needsAuth
-                                ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
-                                : "bg-destructive/10 text-destructive border-destructive/30"
-                          }`}
-                        >
-                          {lastTest.message}
-                        </div>
-                      )}
+                      {lastTest &&
+                        (missingRuntime ? (
+                          <MissingRuntimeCallout
+                            agentName={conn.name}
+                            info={missingRuntime}
+                            prereqs={runtimePrereqs}
+                            isInstalling={isInstallingNodejs}
+                            isTesting={testingAgentId === conn.id}
+                            installResult={nodeInstallResult}
+                            rawError={lastTest.message}
+                            onInstallNodejs={() => void handleInstallNodejs(conn.id)}
+                            onReTest={() => void runAgentTest(conn.id)}
+                          />
+                        ) : (
+                          <div
+                            className={`text-xs px-2.5 py-1.5 rounded-md border ${
+                              lastTest.ok
+                                ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                                : lastTest.needsAuth
+                                  ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                                  : "bg-destructive/10 text-destructive border-destructive/30"
+                            }`}
+                          >
+                            {lastTest.message}
+                          </div>
+                        ))}
 
                       {isExpanded && (
                         <pre className="text-xs font-mono text-muted-foreground overflow-auto bg-muted/40 p-2.5 rounded-lg border border-border/60">

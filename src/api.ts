@@ -19,6 +19,7 @@ import type {
   AgentAuthStateEvent,
   AgentConnection,
   AgentMemoryStatus,
+  AgentRuntimePrereqs,
   AgentSkill,
   AgentTestResult,
   AnswerSessionQuestionResult,
@@ -86,6 +87,7 @@ import type {
   ImportSource,
   InboxSummary,
   InboxUpdatedEvent,
+  InstallNodejsResult,
   IssueComment,
   IssueDetail,
   IssueFilterPreset,
@@ -971,6 +973,12 @@ export const detectAgentExecutable = (
 
 export const detectInstalledAgents = (): Promise<DetectedAcpAgent[]> =>
   invoke("detect_installed_agents");
+
+export const checkAgentRuntimePrereqs = (): Promise<AgentRuntimePrereqs> =>
+  invoke("check_agent_runtime_prereqs");
+
+export const installNodejsRuntime = (): Promise<InstallNodejsResult> =>
+  invoke("install_nodejs_runtime");
 
 export const checkAcpProviderUpdates = (
   presetIds?: string[] | null,

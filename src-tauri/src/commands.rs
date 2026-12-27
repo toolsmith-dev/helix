@@ -980,6 +980,18 @@ pub async fn detect_installed_agents(
 }
 
 #[tauri::command]
+pub async fn check_agent_runtime_prereqs(
+) -> Result<helix_core::acp::discovery::AgentRuntimePrereqs, String> {
+    Ok(service::check_agent_runtime_prereqs().await)
+}
+
+#[tauri::command]
+pub async fn install_nodejs_runtime(
+) -> Result<helix_core::acp::discovery::InstallNodejsResult, String> {
+    Ok(service::install_nodejs_runtime().await)
+}
+
+#[tauri::command]
 pub async fn check_acp_provider_updates(
     db: State<'_, Db>,
     preset_ids: Option<Vec<String>>,

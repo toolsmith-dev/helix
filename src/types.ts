@@ -908,6 +908,25 @@ export interface DetectedAcpAgent {
   authHint?: string | null;
 }
 
+export interface AgentRuntimePrereqs {
+  os: "windows" | "macos" | "linux" | string;
+  nodeInstalled: boolean;
+  nodePath?: string | null;
+  nodeVersion?: string | null;
+  npxInstalled: boolean;
+  npxPath?: string | null;
+  packageManager?: "winget" | "brew" | string | null;
+  canAutoInstallNode: boolean;
+  installCommand?: string | null;
+}
+
+export interface InstallNodejsResult {
+  ok: boolean;
+  message: string;
+  installedPath?: string | null;
+  needsRestart: boolean;
+}
+
 export type AcpProviderUpdateStrategy =
   | "npm_global"
   | "npx_ephemeral"

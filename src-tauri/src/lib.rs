@@ -543,6 +543,8 @@ pub fn run() {
             commands::set_default_agent_connection,
             commands::detect_agent_executable,
             commands::detect_installed_agents,
+            commands::check_agent_runtime_prereqs,
+            commands::install_nodejs_runtime,
             commands::check_acp_provider_updates,
             commands::update_acp_provider,
             commands::update_all_acp_providers,

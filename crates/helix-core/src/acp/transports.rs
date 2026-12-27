@@ -369,6 +369,113 @@ pub fn resolve_command_in_dirs(
     None
 }
 
+/// Parse a Node version directory name like `"v22.14.0"` or `"20.11.0"` into `(major, minor, patch)`
+/// so semver comparison picks `v22.5.0` over `v9.9.0` and `v20.11.0` over `v20.9.0`.
+fn parse_node_version_tuple(name: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = name.trim().trim_start_matches(['v', 'V']);
+    let mut parts = trimmed.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let patch_raw = parts.next().unwrap_or("0");
+    let patch_digits: String = patch_raw.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let patch = patch_digits.parse::<u64>().unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+/// Expand Windows-style `%ENVVAR%` tokens using the provided lookup function.
+/// Unknown variables are preserved verbatim (matching Windows `ExpandEnvironmentStrings`).
+pub fn expand_windows_env_vars<F>(raw: &str, lookup: F) -> String
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after_start = &rest[start + 1..];
+        if let Some(end) = after_start.find('%') {
+            let var_name = &after_start[..end];
+            if !var_name.is_empty()
+                && !var_name.contains([';', '/', '\\', '\r', '\n'])
+            {
+                if let Some(val) = lookup(var_name) {
+                    out.push_str(&val);
+                    rest = &after_start[end + 1..];
+                    continue;
+                }
+            }
+            out.push('%');
+            out.push_str(var_name);
+            out.push('%');
+            rest = &after_start[end + 1..];
+        } else {
+            out.push('%');
+            rest = after_start;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Pure, cross-platform testable list of common Windows Node.js / runtime tool directories.
+pub fn default_windows_search_dirs<F>(env_lookup: F) -> Vec<std::path::PathBuf>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let mut dirs = Vec::new();
+    let mut push_non_empty = |p: std::path::PathBuf| {
+        if !p.as_os_str().is_empty() {
+            dirs.push(p);
+        }
+    };
+
+    if let Some(pf) = env_lookup("ProgramFiles") {
+        if !pf.trim().is_empty() {
+            push_non_empty(std::path::PathBuf::from(pf).join("nodejs"));
+        }
+    }
+    push_non_empty(std::path::PathBuf::from(r"C:\Program Files\nodejs"));
+
+    if let Some(pf86) = env_lookup("ProgramFiles(x86)") {
+        if !pf86.trim().is_empty() {
+            push_non_empty(std::path::PathBuf::from(pf86).join("nodejs"));
+        }
+    }
+    if let Some(local_app) = env_lookup("LOCALAPPDATA") {
+        if !local_app.trim().is_empty() {
+            let local_app = std::path::PathBuf::from(local_app);
+            push_non_empty(local_app.join("Programs").join("nodejs"));
+            push_non_empty(local_app.join("Volta").join("bin"));
+            push_non_empty(local_app.join("Programs").join("opencode"));
+        }
+    }
+    if let Some(appdata) = env_lookup("APPDATA") {
+        if !appdata.trim().is_empty() {
+            push_non_empty(std::path::PathBuf::from(appdata).join("npm"));
+        }
+    }
+    if let Some(nvm_symlink) = env_lookup("NVM_SYMLINK") {
+        let trimmed = nvm_symlink.trim();
+        if !trimmed.is_empty() {
+            push_non_empty(std::path::PathBuf::from(trimmed));
+        }
+    }
+    if let Some(profile) = env_lookup("USERPROFILE") {
+        if !profile.trim().is_empty() {
+            let home = std::path::PathBuf::from(profile);
+            push_non_empty(home.join(".volta").join("bin"));
+            push_non_empty(home.join("scoop").join("shims"));
+            push_non_empty(home.join(".bun").join("bin"));
+            push_non_empty(home.join(".opencode").join("bin"));
+            push_non_empty(home.join(".local").join("bin"));
+            push_non_empty(home.join(".cargo").join("bin"));
+            push_non_empty(home.join("AppData").join("Roaming").join("npm"));
+        }
+    }
+
+    dirs
+}
+
 pub fn default_posix_search_dirs(home: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
     let mut dirs = vec![
         std::path::PathBuf::from("/opt/homebrew/bin"),
@@ -388,6 +495,7 @@ pub fn default_posix_search_dirs(home: Option<&std::path::Path>) -> Vec<std::pat
         dirs.push(h.join(".bun").join("bin"));
         dirs.push(h.join(".cargo").join("bin"));
         dirs.push(h.join(".volta").join("bin"));
+        dirs.push(h.join(".fnm").join("aliases").join("default").join("bin"));
         dirs.push(h.join(".fnm").join("current").join("bin"));
         dirs.push(h.join(".asdf").join("shims"));
         dirs.push(h.join(".mise").join("shims"));
@@ -396,12 +504,21 @@ pub fn default_posix_search_dirs(home: Option<&std::path::Path>) -> Vec<std::pat
 
         let nvm_versions = h.join(".nvm").join("versions").join("node");
         if let Ok(entries) = std::fs::read_dir(&nvm_versions) {
-            let mut version_bins: Vec<std::path::PathBuf> = entries
-                .filter_map(|e| e.ok().map(|x| x.path().join("bin")))
-                .filter(|p| p.is_dir())
-                .collect();
-            version_bins.sort();
-            if let Some(latest) = version_bins.pop() {
+            let mut version_bins: Vec<(Option<(u64, u64, u64)>, String, std::path::PathBuf)> =
+                entries
+                    .filter_map(|e| {
+                        let entry = e.ok()?;
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        let bin = entry.path().join("bin");
+                        if bin.is_dir() {
+                            Some((parse_node_version_tuple(&name), name, bin))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+            version_bins.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            if let Some((_, _, latest)) = version_bins.pop() {
                 dirs.push(latest);
             }
         }
@@ -445,29 +562,7 @@ pub fn merge_path_dirs(
 
 #[cfg(windows)]
 fn platform_extra_search_dirs() -> Vec<std::path::PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        dirs.push(std::path::PathBuf::from(appdata).join("npm"));
-    }
-    if let Some(profile) = std::env::var_os("USERPROFILE") {
-        let home = std::path::PathBuf::from(profile);
-        dirs.push(home.join(".opencode").join("bin"));
-        dirs.push(home.join(".bun").join("bin"));
-        dirs.push(home.join(".local").join("bin"));
-        dirs.push(home.join(".cargo").join("bin"));
-        dirs.push(home.join("scoop").join("shims"));
-    }
-    if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
-        dirs.push(
-            std::path::PathBuf::from(local_app)
-                .join("Programs")
-                .join("opencode"),
-        );
-    }
-    if let Some(pf) = std::env::var_os("ProgramFiles") {
-        dirs.push(std::path::PathBuf::from(pf).join("nodejs"));
-    }
-    dirs
+    default_windows_search_dirs(|key| std::env::var(key).ok())
 }
 
 #[cfg(not(windows))]
