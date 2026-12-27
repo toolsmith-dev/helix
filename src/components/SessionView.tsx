@@ -53,6 +53,7 @@ import {
   Maximize2,
   MessageSquare,
   MessageSquarePlus,
+  Monitor,
   MoreHorizontal,
   PanelRight,
   PanelRightClose,
@@ -93,6 +94,7 @@ import type {
   FileChangeEntry,
   McpServer,
   Message,
+  ScreenStatus,
   NativeBrowserAgentOpenPayload,
   PermissionRequestEvent,
   PermissionScope,
@@ -249,6 +251,7 @@ import WorkspaceFilesView, {
 } from "./WorkspaceFilesView";
 
 const LazyTerminalPanel = lazy(() => import("./TerminalPanel"));
+const LazyScreenPanel = lazy(() => import("./ScreenPanel"));
 import { extractFileToolMeta } from "./teamwork/TeamworkWorkerStream";
 import {
   getWorkerLiveSnapshot,
@@ -413,6 +416,7 @@ import {
   approveTeamworkRun,
   browserGetState,
   browserOpen,
+  screenGetStatus,
   cancelPrompt,
   cancelTeamworkRun,
   checkSessionAgentAuth,
@@ -2500,7 +2504,17 @@ export default function SessionView({
     teamworkCanvasTab === "chat";
   const [hasOpenedFilesView, setHasOpenedFilesView] = useState(false);
   const [hasOpenedTerminalPanel, setHasOpenedTerminalPanel] = useState(false);
+  const [hasOpenedScreenPanel, setHasOpenedScreenPanel] = useState(false);
   const [activeTerminalCount, setActiveTerminalCount] = useState(0);
+  const [screenStatus, setScreenStatus] = useState<ScreenStatus | null>(null);
+  const showScreenPanelOption = Boolean(
+    screenStatus?.available ||
+      screenStatus?.active ||
+      effectiveWorkerNodeId ||
+      (typeof navigator !== "undefined" &&
+        /linux/i.test(navigator.userAgent) &&
+        !/android/i.test(navigator.userAgent)),
+  );
   const [teamworkDrawerTab, setTeamworkDrawerTab] = useState<
     "board" | "workers" | "feed"
   >("board");
@@ -2825,6 +2839,8 @@ export default function SessionView({
       setHasOpenedFilesView(true);
     } else if (tab === "terminal") {
       setHasOpenedTerminalPanel(true);
+    } else if (tab === "screen") {
+      setHasOpenedScreenPanel(true);
     }
     setOpenSidePanelTabs((prev) =>
       prev.includes(tab) ? prev : [...prev, tab],
@@ -2956,6 +2972,8 @@ export default function SessionView({
           setHasOpenedFilesView(true);
         } else if (tab === "terminal") {
           setHasOpenedTerminalPanel(true);
+        } else if (tab === "screen") {
+          setHasOpenedScreenPanel(true);
         }
         if (tab !== "launcher" && !nextOpenTabs.includes(tab)) {
           nextOpenTabs = [...nextOpenTabs, tab];
@@ -3475,6 +3493,15 @@ export default function SessionView({
     browserGetState(session.id)
       .then(setBrowserState)
       .catch(() => {});
+    screenGetStatus(session.id)
+      .then((st) => {
+        if (st && typeof st.available === "boolean") {
+          setScreenStatus(st);
+        }
+      })
+      .catch(() => {
+        setScreenStatus(null);
+      });
     if (session.project_id) {
       getProject(session.project_id)
         .then((proj) => {
@@ -8512,6 +8539,29 @@ export default function SessionView({
                       <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                     )}
                   </button>
+                  {showScreenPanelOption && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowHeaderOverflowMenu(false);
+                        if (showSidePanel && sidePanelTab === "screen") {
+                          setShowSidePanel(false);
+                        } else {
+                          openSidePanelTab("screen");
+                        }
+                      }}
+                      className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-accent"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Monitor className="h-3.5 w-3.5 text-muted-foreground" />
+                        <span>Screen</span>
+                      </span>
+                      {screenStatus?.active && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                      )}
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="menuitem"
@@ -8666,6 +8716,40 @@ export default function SessionView({
                   <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
                 )}
               </Button>
+              {showScreenPanelOption && (
+                <Button
+                  variant={
+                    showSidePanel && sidePanelTab === "screen"
+                      ? "secondary"
+                      : "ghost"
+                  }
+                  size="icon"
+                  aria-label="Open screen"
+                  title={
+                    screenStatus?.active
+                      ? `Virtual display (${screenStatus.display || "active"})`
+                      : "Virtual display screen"
+                  }
+                  onClick={() => {
+                    if (showSidePanel && sidePanelTab === "screen") {
+                      setShowSidePanel(false);
+                    } else {
+                      openSidePanelTab("screen");
+                    }
+                  }}
+                  className={cn(
+                    "h-7 w-7 relative",
+                    showSidePanel && sidePanelTab === "screen"
+                      ? "text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <Monitor className="h-3.5 w-3.5" />
+                  {screenStatus?.active && (
+                    <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                  )}
+                </Button>
+              )}
               <Button
                 variant={showSidePanel ? "secondary" : "ghost"}
                 size="icon"
@@ -13080,6 +13164,11 @@ export default function SessionView({
                           ? `Terminal (${activeTerminalCount})`
                           : "Terminal",
                     },
+                    screen: {
+                      label: screenStatus?.display
+                        ? `Screen (${screenStatus.display})`
+                        : "Screen",
+                    },
                   };
                   const isSelected = sidePanelTab === tabId;
                   return (
@@ -13194,6 +13283,16 @@ export default function SessionView({
                         count: activeTerminalCount,
                         activeDot: activeTerminalCount > 0,
                       },
+                      ...(showScreenPanelOption
+                        ? [
+                            {
+                              id: "screen" as const,
+                              label: "Screen",
+                              icon: Monitor,
+                              activeDot: Boolean(screenStatus?.active),
+                            },
+                          ]
+                        : []),
                       {
                         id: "console" as const,
                         label: "ACP Console",
@@ -13396,8 +13495,40 @@ export default function SessionView({
               </div>
             )}
 
+            {(hasOpenedScreenPanel || sidePanelTab === "screen") && (
+              <div
+                className={
+                  sidePanelTab === "screen"
+                    ? "flex-1 flex flex-col min-w-0 min-h-0 bg-background text-foreground"
+                    : "hidden"
+                }
+              >
+                <Suspense
+                  fallback={
+                    <div className="flex-1 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Loading screen viewer...</span>
+                    </div>
+                  }
+                >
+                  <LazyScreenPanel
+                    sessionId={session.id}
+                    isVisible={showSidePanel && sidePanelTab === "screen"}
+                    remoteWorkerName={
+                      effectiveWorkerNodeId
+                        ? activeWorkerNode?.name ?? "Remote worker"
+                        : null
+                    }
+                    initialStatus={screenStatus}
+                    onStatusChange={setScreenStatus}
+                  />
+                </Suspense>
+              </div>
+            )}
+
             {sidePanelTab === "files" ||
             sidePanelTab === "terminal" ||
+            sidePanelTab === "screen" ||
             sidePanelTab === "launcher" ? null : sidePanelTab === "console" ? (
               <div className="flex-1 min-w-0 overflow-auto p-3 font-mono text-xs space-y-2">
                 {consoleEntries.length === 0 ? (

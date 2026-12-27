@@ -32,6 +32,7 @@ export type OpenableSidePanelTab =
   | "changes"
   | "browser"
   | "terminal"
+  | "screen"
   | "console"
   | "log"
   | "captain-log"
@@ -209,6 +210,7 @@ const VALID_OPENABLE_TABS = new Set<OpenableSidePanelTab>([
   "changes",
   "browser",
   "terminal",
+  "screen",
   "console",
   "log",
   "captain-log",
