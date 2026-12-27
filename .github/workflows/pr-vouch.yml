@@ -1,10 +1,16 @@
 name: Vouch Check
 
+# Temporarily restricted to manual dispatch while GitHub's new-organization
+# restriction blocks `pull_request_target` and `issues` workflow triggers
+# (causing recurring Startup failure runs). Once GitHub lifts the restriction
+# for `toolsmith-dev`, uncomment `pull_request_target` and `issues` below
+# (and remove `workflow_dispatch:` if manual dispatch is no longer needed).
 on:
-  pull_request_target:
-    types: [opened, reopened]
-  issues:
-    types: [opened, reopened]
+  workflow_dispatch:
+  # pull_request_target:
+  #   types: [opened, reopened]
+  # issues:
+  #   types: [opened, reopened]
 
 jobs:
   vouch:

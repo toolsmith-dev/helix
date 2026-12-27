@@ -6,10 +6,14 @@ name: PR Limits
 # Set repository variable PR_LIMITS_DRY_RUN=true to log actions without commenting, labeling, or closing.
 
 on:
-  pull_request_target:
-    types: [opened, reopened]
-  schedule:
-    - cron: "23 5 * * *"
+  # Temporarily disabled while GitHub's new-organization restriction blocks
+  # `pull_request_target` and `schedule` workflow triggers (causing recurring
+  # Startup failure runs). Once GitHub lifts the restriction for
+  # `toolsmith-dev`, uncomment `pull_request_target` and `schedule` below.
+  # pull_request_target:
+  #   types: [opened, reopened]
+  # schedule:
+  #   - cron: "23 5 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
