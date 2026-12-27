@@ -92,6 +92,8 @@ Standalone `helix-server` supports three update workflows (preserving your SQLit
 
 ## Option 3: Linux Worker (Proxmox / VM / Docker)
 
+> **Full Guide:** See [Linux Worker Bootstrap, Docker & Virtual Displays (`helix-space`)](linux-worker-and-virtual-displays) for the architecture diagram, full CLI flag reference, Docker Compose options, and pairing walkthrough.
+
 If you want a turnkey Linux Remote Worker with developer tools (`git`, `build-essential`, `jq`, `ripgrep`, `tmux`, `gh`, Node 22, Python 3 + `uv`), preinstalled ACP coding agents, `helix-server` configured as a `systemd` service, and **per-session isolated virtual displays (`helix-space`)**, run the idempotent bootstrap script on any **Ubuntu 22.04/24.04/26.04** or **Debian 12+** VM (e.g., Proxmox), LXC container, or VPS:
 
 ```bash

@@ -17,6 +17,8 @@ Whether you develop on Windows and want to verify a branch on Linux and macOS, o
 
 ## Step 1: Configure Worker Nodes
 
+> **Setting up a fresh Ubuntu/Debian Proxmox VM, LXC, VPS, or Docker worker?** Use our one-command bootstrap script and per-session virtual display helper (`helix-space`) in the [Linux Worker Bootstrap, Docker & Virtual Displays guide](linux-worker-and-virtual-displays) to install `helix-server`, preinstalled ACPs, and isolated X11/noVNC displays automatically.
+
 ![Settings Worker Nodes panel](media/shot-worker-nodes.png)
 
 Open **Settings → Worker Nodes** and click **Add Node** (or import an already-paired remote Helix backend in one click). Helix supports three worker types:
