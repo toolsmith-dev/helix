@@ -100,6 +100,7 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
     const downloadCancelledRef = useRef(false);
     const lastLevelPushRef = useRef(0);
     const streamIdRef = useRef<string | null>(null);
+    const isFinishingRef = useRef(false);
     const lastRevisionRef = useRef(0);
     const pendingChunksRef = useRef<Promise<void>>(Promise.resolve());
     const committedTextRef = useRef("");
@@ -196,7 +197,7 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
         recorderRef.current = null;
         const activeStreamId = streamIdRef.current;
         streamIdRef.current = null;
-        if (activeStreamId) {
+        if (activeStreamId && !isFinishingRef.current) {
           void voiceStreamCancel(activeStreamId).catch(() => {});
         }
       };
@@ -281,6 +282,7 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
       }
 
       updatePhase("transcribing");
+      isFinishingRef.current = true;
       try {
         let result;
         if (activeStreamId) {
@@ -315,6 +317,8 @@ const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
           text: `Voice transcription failed: ${msg}`,
         });
         return null;
+      } finally {
+        isFinishingRef.current = false;
       }
     }, [onNotice, onTranscript, resetLiveTranscript, updatePhase]);
 

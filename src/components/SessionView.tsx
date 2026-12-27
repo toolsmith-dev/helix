@@ -2666,7 +2666,7 @@ export default function SessionView({
     tentativeText: "",
     streaming: false,
   });
-  const isVoiceRecording = voiceState.phase === "recording";
+  const isVoiceActive = voiceState.phase !== "idle";
   const showLiveTranscriptPreview =
     !isInactiveTile &&
     (voiceState.phase === "recording" ||
@@ -3187,7 +3187,7 @@ export default function SessionView({
     !isInactiveTile &&
     !isMobileComposerExpanded &&
     !hasComposerDraft &&
-    !isVoiceRecording &&
+    !isVoiceActive &&
     openMenu === null;
   const [pendingParentContext, setPendingParentContext] = useState<{
     title: string;

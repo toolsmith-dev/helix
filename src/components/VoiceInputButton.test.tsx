@@ -291,4 +291,54 @@ describe("VoiceInputButton", () => {
       expect(onTranscript).toHaveBeenCalledWith("Classic batch transcript");
     });
   });
+
+  it("does not cancel an in-flight voiceStreamFinish if unmounted while transcribing", async () => {
+    vi.spyOn(api, "getVoiceStatus").mockResolvedValue(installedStatus);
+    vi.spyOn(api, "voiceStreamStart").mockResolvedValue({
+      streamId: "stream-finish-mobile",
+    });
+    const streamCancelSpy = vi
+      .spyOn(api, "voiceStreamCancel")
+      .mockResolvedValue(undefined);
+
+    let resolveFinish!: (val: { text: string; durationMs: number }) => void;
+    const finishPromise = new Promise<{ text: string; durationMs: number }>(
+      (resolve) => {
+        resolveFinish = resolve;
+      },
+    );
+    const streamFinishSpy = vi
+      .spyOn(api, "voiceStreamFinish")
+      .mockReturnValue(finishPromise);
+
+    const onTranscript = vi.fn();
+    const { unmount } = render(
+      <VoiceInputButton
+        sessionId="sess-mobile"
+        liveStreaming={true}
+        onTranscript={onTranscript}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Stop recording" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop recording" }));
+    await waitFor(() => {
+      expect(streamFinishSpy).toHaveBeenCalledWith("stream-finish-mobile");
+    });
+
+    // Simulate mobile layout collapsing while transcribing
+    unmount();
+    expect(streamCancelSpy).not.toHaveBeenCalled();
+
+    resolveFinish({ text: "Mobile PWA dictation", durationMs: 300 });
+    await waitFor(() => {
+      expect(onTranscript).toHaveBeenCalledWith("Mobile PWA dictation");
+    });
+  });
 });
