@@ -87,6 +87,7 @@ mod source_control_providers_tests;
 mod source_control_remote_tests;
 mod ssh_worker_tests;
 mod stdio_command_resolve_tests;
+mod stop_cancel_session_tests;
 mod storage_tests;
 mod task_queue_pr_merge_reconciliation_tests;
 mod task_queue_session_delete_and_merge_reconcile_tests;
