@@ -1080,7 +1080,7 @@ async fn manager_stale_while_revalidate_returns_immediately_and_deduplicates_bac
     .await;
 
     let cache = SourceControlCache::with_config(CacheTtlConfig {
-        pr_list_fresh: Duration::from_millis(50),
+        pr_list_fresh: Duration::from_millis(300),
         pr_list_stale: Duration::from_secs(5),
         ..CacheTtlConfig::default()
     });
@@ -1101,8 +1101,8 @@ async fn manager_stale_while_revalidate_returns_immediately_and_deduplicates_bac
     assert_eq!(initial.items[0].title, "SWR v1");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-    // Wait past fresh_ttl (50ms) so entry enters the stale-while-revalidate window
-    tokio::time::sleep(Duration::from_millis(70)).await;
+    // Wait past fresh_ttl (300ms) so entry enters the stale-while-revalidate window
+    tokio::time::sleep(Duration::from_millis(340)).await;
 
     // Fire 3 concurrent reads: all 3 should return stale "SWR v1" immediately,
     // while triggering only ONE deduplicated background refresh.
@@ -1116,11 +1116,11 @@ async fn manager_stale_while_revalidate_returns_immediately_and_deduplicates_bac
     assert_eq!(r2.unwrap().items[0].title, "SWR v1");
     assert_eq!(r3.unwrap().items[0].title, "SWR v1");
 
-    // Wait for background refresh to finish
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Wait for background refresh (~80ms) to finish while staying well inside the 300ms fresh_ttl
+    tokio::time::sleep(Duration::from_millis(160)).await;
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 
-    // Subsequent read serves the newly refreshed "SWR v2" from fresh cache
+    // Subsequent read serves the newly refreshed "SWR v2" from fresh cache without triggering a 3rd fetch
     let refreshed = mgr
         .list_pull_requests(&db, &secrets, &project.id, &PullRequestListFilter::default())
         .await
