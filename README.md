@@ -192,7 +192,7 @@ Built with **Tauri v2**, **React 19 + TypeScript**, **Tailwind CSS**, **Rust**, 
 ## Local Development
 
 ### Prerequisites
-- **Node.js** (v20+) & **npm**
+- **Node.js** (v20+) & **pnpm** (`corepack enable` or `npm install -g pnpm`)
 - **Rust** (stable toolchain via [rustup](https://rustup.rs/))
 - On **Ubuntu/Debian** (for Tauri desktop builds):
   ```bash
@@ -203,27 +203,27 @@ Built with **Tauri v2**, **React 19 + TypeScript**, **Tailwind CSS**, **Rust**, 
 
 ### Install & Run Desktop App
 ```bash
-npm install
-npm run tauri dev
+pnpm install
+pnpm run tauri dev
 ```
 
 ### Build Desktop Bundles
 ```bash
-npm run tauri build
+pnpm run tauri build
 ```
 
 ### Run Headless Server (`helix-server`) From Source
 Build the web UI once and start the standalone HTTP/WebSocket server:
 
 ```bash
-npm run build
+pnpm run build
 cargo run -p helix-server -- --host 0.0.0.0 --port 7878 --static-dir dist
 ```
 
 Or build and run the release binary directly:
 
 ```bash
-npm run build
+pnpm run build
 cargo build --release -p helix-server
 ./target/release/helix-server --host 0.0.0.0 --port 7878 --static-dir dist
 ```
@@ -251,10 +251,10 @@ Open the printed pairing URL (`http://<host>:7878/?pair=<CODE>`) or scan the ter
 
 ```bash
 # Frontend unit & component tests (Vitest)
-npm test
+pnpm test
 
 # Frontend TypeScript check & production build
-npm run build
+pnpm run build
 
 # Rust workspace tests (helix-core, helix-server, helix-cli, src-tauri)
 cargo test --workspace

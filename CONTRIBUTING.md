@@ -59,7 +59,7 @@ Low-effort automated spam PRs will be closed immediately and the account may be 
 
 ### Prerequisites
 
-- **Node.js** (v20+) & **npm**
+- **Node.js** (v20+) & **pnpm** (`corepack enable` or `npm install -g pnpm`)
 - **Rust** (stable toolchain via [rustup](https://rustup.rs/))
 - On **Ubuntu/Debian** (for Tauri desktop builds):
   ```bash
@@ -71,8 +71,8 @@ Low-effort automated spam PRs will be closed immediately and the account may be 
 ### Running locally
 
 ```bash
-npm install
-npm run tauri dev
+pnpm install
+pnpm run tauri dev
 ```
 
 ### Verification commands
@@ -81,10 +81,10 @@ Run these before opening or updating a PR:
 
 ```bash
 # Frontend unit & component tests (Vitest)
-npm test
+pnpm test
 
 # Frontend TypeScript check & production build
-npm run build
+pnpm run build
 
 # Rust workspace tests
 cargo test --workspace

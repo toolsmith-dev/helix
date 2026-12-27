@@ -39,6 +39,7 @@ jobs:
             frontend:
               - 'src/**'
               - 'package*.json'
+              - 'pnpm-lock.yaml'
               - 'tsconfig*.json'
               - 'vite.config.*'
               - 'index.html'
@@ -58,24 +59,28 @@ jobs:
         if: needs.changes.outputs.frontend == 'true' || github.event_name == 'workflow_dispatch'
         uses: actions/checkout@v4
 
+      - name: Setup pnpm
+        if: needs.changes.outputs.frontend == 'true' || github.event_name == 'workflow_dispatch'
+        uses: pnpm/action-setup@v4
+
       - name: Setup Node.js
         if: needs.changes.outputs.frontend == 'true' || github.event_name == 'workflow_dispatch'
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
+          cache: pnpm
 
       - name: Install dependencies
         if: needs.changes.outputs.frontend == 'true' || github.event_name == 'workflow_dispatch'
-        run: npm ci
+        run: pnpm install --frozen-lockfile
 
       - name: Run frontend tests
         if: needs.changes.outputs.frontend == 'true' || github.event_name == 'workflow_dispatch'
-        run: npm test
+        run: pnpm test
 
       - name: Build frontend
         if: needs.changes.outputs.frontend == 'true' || github.event_name == 'workflow_dispatch'
-        run: npm run build
+        run: pnpm run build
 
   rust:
     name: Rust (${{ matrix.os }})

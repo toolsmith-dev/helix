@@ -660,7 +660,11 @@ install_helix_server() {
         SRC_DIR=\"${TMP_DIR}/helix-src\"
         git clone --depth 1 \"https://github.com/${REPO}.git\" \"\$SRC_DIR\"
         cd \"\$SRC_DIR\"
-        npm ci && npm run build
+        if command -v pnpm >/dev/null 2>&1; then
+          pnpm install --frozen-lockfile && pnpm run build
+        else
+          npx --yes pnpm@10.34.10 install --frozen-lockfile && npx --yes pnpm@10.34.10 run build
+        fi
         cargo build --release -p helix-server --bin helix-server
       "
       run_root mkdir -p "$install_root"

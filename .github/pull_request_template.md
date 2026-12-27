@@ -23,8 +23,8 @@ Keep each PR focused on one problem or feature, and use a clear title such as:
 "Tests pass" alone is not enough — state what you actually verified.
 
 Checklist:
-- [ ] `npm test`
-- [ ] `npm run build`
+- [ ] `pnpm test`
+- [ ] `pnpm run build`
 - [ ] `cargo test --workspace`
 
 For UI changes, attach before/after screenshots (or a short recording for animations/interactions) directly to this PR description. Do not commit PR-only media files. -->
