@@ -1744,6 +1744,70 @@ describe("App", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("focuses restored sessions instead of an open Mission Control tab on reload, but focuses Mission Control when no sessions are restored", async () => {
+    vi.mocked(api.listProjects).mockResolvedValue([
+      {
+        id: "p1",
+        name: "Alpha",
+        description: "",
+        working_dir: "C:/work",
+        instructions: "",
+        default_agent_connection_id: null,
+        default_config_options: "",
+        permission_policy: "ask" as const,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([
+      {
+        id: "s1",
+        project_id: "p1",
+        title: "Chat One",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    localStorage.setItem(
+      "helix_open_workspace_local",
+      JSON.stringify({
+        openSessionIds: ["s1"],
+        focusedSessionId: "s1",
+        layoutMode: "single",
+        openMissionControlTab: true,
+        openInboxTab: false,
+        focusedWorkspaceTab: null,
+      }),
+    );
+
+    const first = render(<App />);
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Chat One" }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("tab-mission-control")).toBeInTheDocument();
+    expect(screen.queryByTestId("mission-control-view")).not.toBeInTheDocument();
+    first.unmount();
+
+    localStorage.setItem(
+      "helix_open_workspace_local",
+      JSON.stringify({
+        openSessionIds: [],
+        focusedSessionId: null,
+        layoutMode: "single",
+        openMissionControlTab: true,
+        openInboxTab: false,
+        focusedWorkspaceTab: null,
+      }),
+    );
+
+    const second = render(<App />);
+    expect(await screen.findByTestId("mission-control-view")).toBeInTheDocument();
+    second.unmount();
+  });
+
   it("renders ready-state Bento cards and agent status footer when ACP agents are configured", async () => {
     vi.mocked(api.listAgentConnections).mockResolvedValue([
       {
@@ -4847,6 +4911,49 @@ describe("App", () => {
     // Close last session tab -> auto-opens Mission Control tab
     await user.click(
       screen.getByRole("button", { name: "Close tab Chat Alpha" }),
+    );
+    expect(await screen.findByTestId("tab-mission-control")).toBeInTheDocument();
+  });
+
+  it("allows closing Mission Control when it is the only open tab and shows the home screen", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listProjects).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([]);
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      {
+        id: "a1",
+        name: "Hermes",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+
+    const { unmount } = render(<App />);
+
+    expect(await screen.findByTestId("tab-mission-control")).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Close tab Mission Control" }),
+    );
+
+    // Tab is closed and the home screen is shown.
+    expect(screen.queryByTestId("tab-mission-control")).not.toBeInTheDocument();
+    expect(await screen.findByText(/Welcome to Helix/i)).toBeInTheDocument();
+    // Closing the last tab persists as a closed tab across reloads.
+    unmount();
+    render(<App />);
+    await waitFor(() => {
+      expect(api.listProjects).toHaveBeenCalled();
+    });
+    expect(screen.queryByTestId("tab-mission-control")).not.toBeInTheDocument();
+    expect(await screen.findByText(/Welcome to Helix/i)).toBeInTheDocument();
+
+    // Can reopen Mission Control as a tab from the sidebar/nav.
+    const nav = screen.getByTestId("sidebar-workspace-nav");
+    await user.click(
+      within(nav).getByRole("button", { name: /Mission Control/i }),
     );
     expect(await screen.findByTestId("tab-mission-control")).toBeInTheDocument();
   });

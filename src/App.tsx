@@ -2026,9 +2026,7 @@ function App() {
             const restoredMc = hasSavedWorkspaceTabs
               ? Boolean(saved.openMissionControlTab)
               : restored.length === 0;
-            const willHaveAnyTab =
-              restored.length > 0 || restoredInbox || restoredMc;
-            setOpenMissionControlTab(willHaveAnyTab ? restoredMc : true);
+            setOpenMissionControlTab(restoredMc);
             setOpenInboxTab(restoredInbox);
             if (restored.length > 0) {
               setOpenSessions(restored);
@@ -2053,6 +2051,16 @@ function App() {
             } else if (restored.length === 0 && restoredInbox && !restoredMc) {
               setShowInbox(true);
               setShowMissionControl(false);
+            } else {
+              // A restored session takes precedence over an open Mission
+              // Control tab; only focus Mission Control when there is no
+              // session or Inbox to return to.
+              const hasRestoredSession = restored.length > 0;
+              const focusInbox = !hasRestoredSession && restoredInbox;
+              setShowInbox(focusInbox);
+              setShowMissionControl(
+                !hasRestoredSession && !focusInbox && restoredMc,
+              );
             }
           }
         }
@@ -3818,12 +3826,8 @@ function App() {
       remainingProjectIds.length === 0 &&
       remainingPrTabs.length === 0 &&
       remainingIssueTabs.length === 0 &&
-      !remainingInbox &&
-      !remainingMc;
+      !remainingInbox;
 
-    if (nothingLeft) {
-      remainingMc = true;
-    }
 
     let preferredFocusAfterClose: string | null = null;
     if (sessionIdsToClose.size > 0) {
@@ -3909,7 +3913,7 @@ function App() {
         );
       } else if (remainingInbox) {
         setShowInbox(true);
-      } else {
+      } else if (remainingMc) {
         setOpenMissionControlTab(true);
         setShowMissionControl(true);
       }
@@ -4273,13 +4277,6 @@ function App() {
   }, [isMobile, refreshInboxSummary]);
 
   const closeMissionControlTab = useCallback(() => {
-    const hasOtherTabs =
-      openInboxTab ||
-      openSessions.length > 0 ||
-      openProjectTabIds.length > 0 ||
-      openPrTabs.length > 0 ||
-      openIssueTabs.length > 0;
-    if (!hasOtherTabs) return;
     const wasActive =
       showMissionControl ||
       (!showInbox &&
@@ -4288,6 +4285,14 @@ function App() {
         !focusedProjectTabId &&
         openSessions.length === 0);
     setOpenMissionControlTab(false);
+    void savePersistedWorkspace(activeBackendId, {
+      openSessionIds: openSessions.map((s) => s.id),
+      focusedSessionId,
+      layoutMode,
+      openMissionControlTab: false,
+      openInboxTab,
+      focusedWorkspaceTab: null,
+    });
     setShowMissionControl(false);
     if (wasActive) {
       if (openInboxTab) {
@@ -4330,9 +4335,6 @@ function App() {
         setFocusedPrTabId(openPrTabs[openPrTabs.length - 1].id);
       } else if (openIssueTabs.length > 0) {
         setFocusedIssueTabId(openIssueTabs[openIssueTabs.length - 1].id);
-      } else {
-        setOpenMissionControlTab(true);
-        setShowMissionControl(true);
       }
     }
   }, [
@@ -5730,15 +5732,7 @@ function App() {
             }
             missionControlBadgeCount={missionControlAttentionCount}
             onSelectMissionControlTab={openMissionControl}
-            onCloseMissionControlTab={
-              openInboxTab ||
-              openSessions.length > 0 ||
-              openProjectTabs.length > 0 ||
-              openPrTabs.length > 0 ||
-              openIssueTabs.length > 0
-                ? closeMissionControlTab
-                : undefined
-            }
+            onCloseMissionControlTab={closeMissionControlTab}
             openInboxTab={openInboxTab}
             focusedInboxTab={openInboxTab && showInbox}
             inboxBadgeCount={inboxBadgeCount}
