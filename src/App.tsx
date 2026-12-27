@@ -455,6 +455,12 @@ function App() {
   const topSimpleOverlay =
     simpleOverlayStack[simpleOverlayStack.length - 1] ?? null;
   const [simpleShowInbox, setSimpleShowInbox] = useState(false);
+  useEffect(() => {
+    if (!isSimpleMode) {
+      setSimpleOverlayStack([]);
+      setSimpleShowInbox(false);
+    }
+  }, [isSimpleMode]);
   const [unreadCaptainSessions, setUnreadCaptainSessions] = useState<
     Record<string, CaptainUnreadKind>
   >({});
@@ -2775,6 +2781,8 @@ function App() {
           setSplitPair(nextPair);
         }
       }
+      setSimpleOverlayStack([]);
+      setSimpleShowInbox(false);
       setFocusedPrTabId(null);
       setFocusedIssueTabId(null);
       setFocusedProjectTabId(null);
@@ -4139,6 +4147,8 @@ function App() {
         ? prev
         : [{ id: inboxId, kind: "inbox", title: "Pull Requests" }, ...prev],
     );
+    setSimpleOverlayStack([]);
+    setSimpleShowInbox(false);
     setFocusedPrTabId(inboxId);
     setFocusedIssueTabId(null);
     setFocusedProjectTabId(null);
@@ -4168,6 +4178,8 @@ function App() {
           ? prev.map((t) => (t.id === tabId ? nextTab : t))
           : [...prev, nextTab];
       });
+      setSimpleOverlayStack([]);
+      setSimpleShowInbox(false);
       setFocusedPrTabId(tabId);
       setFocusedIssueTabId(null);
       setFocusedProjectTabId(null);
@@ -4195,6 +4207,8 @@ function App() {
               ...prev,
             ],
       );
+      setSimpleOverlayStack([]);
+      setSimpleShowInbox(false);
       setFocusedIssueTabId(inboxId);
       setFocusedPrTabId(null);
       setFocusedProjectTabId(null);
@@ -4227,6 +4241,8 @@ function App() {
           ? prev.map((t) => (t.id === tabId ? nextTab : t))
           : [...prev, nextTab];
       });
+      setSimpleOverlayStack([]);
+      setSimpleShowInbox(false);
       setFocusedIssueTabId(tabId);
       setFocusedPrTabId(null);
       setFocusedProjectTabId(null);
@@ -4280,6 +4296,8 @@ function App() {
   );
 
   const openMissionControl = useCallback(() => {
+    setSimpleOverlayStack([]);
+    setSimpleShowInbox(false);
     setFocusedPrTabId(null);
     setFocusedIssueTabId(null);
     setFocusedProjectTabId(null);
@@ -4292,6 +4310,8 @@ function App() {
 
   const openMissionControlTaskQueue = useCallback(
     (projectId?: string | null) => {
+      setSimpleOverlayStack([]);
+      setSimpleShowInbox(false);
       setMissionControlNavTarget({
         tab: "task_queue",
         taskStatusFilter: "needs_review",
@@ -4311,6 +4331,7 @@ function App() {
   );
 
   const openInbox = useCallback(() => {
+    setSimpleOverlayStack([]);
     setFocusedPrTabId(null);
     setFocusedIssueTabId(null);
     setFocusedProjectTabId(null);
@@ -6788,7 +6809,7 @@ function App() {
           {isSimpleMode && topSimpleOverlay && (
             <div
               data-testid="simple-workstream-drawer"
-              className="absolute inset-0 z-30 flex justify-end"
+              className="absolute inset-0 z-[48] flex justify-end"
             >
               <button
                 type="button"
@@ -6917,6 +6938,7 @@ function App() {
                       isFocused={true}
                       isVisible={true}
                       hideParentBackButton={true}
+                      inDrawer={true}
                     />
                   ) : (() => {
                     const overlayProject = projects.find(

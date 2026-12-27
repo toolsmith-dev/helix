@@ -121,6 +121,7 @@ vi.mock("./api", () => ({
   getCaptainLiveState: vi.fn().mockResolvedValue(null),
   listCaptainWorkstreams: vi.fn().mockResolvedValue([]),
   cancelCaptainWorkstream: vi.fn().mockResolvedValue(undefined),
+  dismissCaptainWorkstream: vi.fn().mockResolvedValue(undefined),
   listCaptainInternalMessages: vi.fn().mockResolvedValue([]),
   approveTeamworkRun: vi.fn(),
   resumeTeamworkRun: vi.fn(),
@@ -5717,5 +5718,134 @@ describe("App", () => {
     } finally {
       window.matchMedia = originalMatchMedia;
     }
+  });
+
+  it("unmounts Simple Mode session drawer on switching to Captain Chat so Captain Workstreams cards and buttons remain clickable", async () => {
+    const user = userEvent.setup();
+    const project = {
+      id: "proj-simple-ws",
+      name: "helix-acp",
+      description: "",
+      instructions: "",
+      working_dir: "C:\\dev\\helix-acp",
+      default_agent_connection_id: null,
+      default_config_options: "{}",
+      permission_policy: "ask" as const,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const captainSession: Session = {
+      id: "cap-simple-ws",
+      project_id: null,
+      title: "Workspace Captain",
+      agent_connection_id: null,
+      acp_session_id: null,
+      session_kind: "captain",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:05:00Z",
+    };
+    const workerSession: Session = {
+      id: "ws-simple-1",
+      project_id: "proj-simple-ws",
+      title: "Fix drawer clicks",
+      agent_connection_id: null,
+      acp_session_id: null,
+      session_kind: "standard",
+      parent_session_id: "cap-simple-ws",
+      created_at: "2026-01-01T00:01:00Z",
+      updated_at: "2026-01-01T00:04:00Z",
+    };
+
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        ...DEFAULT_SETTINGS,
+        onboardingCompleted: true,
+        uiMode: "simple",
+      }),
+    );
+
+    vi.mocked(api.listProjects).mockResolvedValue([project]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([captainSession]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([workerSession]);
+    vi.mocked(api.listCaptainWorkstreams).mockResolvedValue([
+      {
+        sessionId: "ws-simple-1",
+        title: "Fix drawer clicks",
+        projectId: "proj-simple-ws",
+        projectName: "helix-acp",
+        agentConnectionId: null,
+        state: "ready",
+        isRunning: false,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        workstreamStatus: "ready",
+        worktreeBranch: "fix/drawer-clicks",
+        worktreePath: null,
+        lastMessagePreview: "All checks passing",
+        createdAt: "2026-01-01T00:01:00Z",
+        updatedAt: "2026-01-01T00:04:00Z",
+      },
+    ]);
+    vi.mocked(api.dismissCaptainWorkstream).mockResolvedValue(workerSession);
+
+    render(<App />);
+
+    // Wait for Simple Mode bar and Captain Chat
+    expect(await screen.findByTestId("simple-mode-bar")).toBeInTheDocument();
+
+    // Open Workstreams from Captain Chat and open the workstream in the Simple Mode drawer
+    const wsToggle = await screen.findByTestId("captain-workstreams-toggle");
+    await user.click(wsToggle);
+    const wsDrawer = await screen.findByTestId("captain-workstreams-drawer");
+    await user.click(
+      within(wsDrawer).getByRole("button", {
+        name: "Open workstream Fix drawer clicks",
+      }),
+    );
+
+    // Simple Mode session slide-over drawer opens above everything (z-[48])
+    const simpleDrawer = await screen.findByTestId("simple-workstream-drawer");
+    expect(simpleDrawer.className).toContain("z-[48]");
+
+    // Open the side panel inside the Simple Mode drawer and verify Back to Chat works
+    await user.click(
+      within(simpleDrawer).getByTestId("simple-expand-controls-toggle"),
+    );
+    await user.click(
+      within(simpleDrawer).getByRole("button", { name: "Toggle side panel" }),
+    );
+    const sidePanel = await within(simpleDrawer).findByRole("complementary", {
+      name: "Side panel",
+    });
+    expect(sidePanel).toHaveAttribute("data-overlay-panel", "true");
+    await user.click(
+      within(sidePanel).getByRole("button", { name: "Back to chat" }),
+    );
+    await waitFor(() => {
+      expect(
+        within(simpleDrawer).queryByRole("complementary", {
+          name: "Side panel",
+        }),
+      ).not.toBeInTheDocument();
+    });
+
+    // Switch back to Captain Chat via SimpleModeBar -> drawer cleanly unmounts
+    await user.click(screen.getByTestId("simple-view-chat"));
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("simple-workstream-drawer"),
+      ).not.toBeInTheDocument();
+    });
+
+    // Workstreams panel buttons are fully clickable
+    const activeWsDrawer = await screen.findByTestId(
+      "captain-workstreams-drawer",
+    );
+    const dismissBtn = within(activeWsDrawer).getByTestId(
+      "captain-workstream-dismiss-ws-simple-1",
+    );
+    await user.click(dismissBtn);
+    expect(api.dismissCaptainWorkstream).toHaveBeenCalledWith("ws-simple-1");
   });
 });
