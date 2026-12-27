@@ -717,3 +717,92 @@ pub fn cleanup_worktree_if_safe(
     }
     Ok(SafeWorktreeCleanupOutcome::Removed { branch_deleted })
 }
+
+/// Result of attempting to remove a Rust `target/` build artifact directory from a worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeTargetCleanupOutcome {
+    /// `<worktree>/target` was removed.
+    Removed { target_path: String },
+    /// `<worktree>/target` did not exist or was not a directory.
+    NotFound,
+    /// Skipped for safety (e.g., symlink, git-tracked files in `target/`, main repo dir, or active session).
+    SkippedUnsafe { reason: String },
+}
+
+/// Safely removes `<worktree>/target` (Rust build artifact directory) without ever touching
+/// source files or uncommitted changes in the worktree.
+///
+/// Safety invariants:
+/// - Refuses if `repo_dir` is provided and refers to the same directory as `worktree_path`.
+/// - Verifies `<worktree>/target` exists and is a real directory (not a symlink).
+/// - If `worktree_path` is a git worktree/repo, verifies `git ls-files -- target` is empty
+///   so committed/tracked files are never deleted.
+pub fn cleanup_worktree_target_dir(
+    worktree_path: &str,
+    repo_dir: Option<&str>,
+) -> Result<WorktreeTargetCleanupOutcome, String> {
+    let wt = worktree_path.trim();
+    if wt.is_empty() {
+        return Ok(WorktreeTargetCleanupOutcome::NotFound);
+    }
+    if let Some(repo) = repo_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        if paths_refer_to_same_dir(repo, wt) {
+            return Ok(WorktreeTargetCleanupOutcome::SkippedUnsafe {
+                reason: "Refusing to clean target/ in the main repository directory".to_string(),
+            });
+        }
+    }
+
+    let wt_path = Path::new(wt);
+    if !wt_path.is_dir() {
+        return Ok(WorktreeTargetCleanupOutcome::NotFound);
+    }
+
+    let target_dir = wt_path.join("target");
+    let meta = match std::fs::symlink_metadata(&target_dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(WorktreeTargetCleanupOutcome::NotFound);
+        }
+        Err(e) => {
+            return Err(format!(
+                "Failed to inspect worktree target directory '{}': {}",
+                target_dir.display(),
+                e
+            ));
+        }
+    };
+
+    if meta.file_type().is_symlink() {
+        return Ok(WorktreeTargetCleanupOutcome::SkippedUnsafe {
+            reason: "Refusing to remove symlinked target/ directory".to_string(),
+        });
+    }
+    if !meta.is_dir() {
+        return Ok(WorktreeTargetCleanupOutcome::NotFound);
+    }
+
+    // If this is a git worktree or repo, ensure `target/` has no tracked files.
+    if wt_path.join(".git").exists() {
+        if let Ok(out) = git_cmd(wt).args(["ls-files", "--", "target"]).output() {
+            if out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty() {
+                return Ok(WorktreeTargetCleanupOutcome::SkippedUnsafe {
+                    reason: "Refusing to remove target/ because it contains git-tracked files"
+                        .to_string(),
+                });
+            }
+        }
+    }
+
+    std::fs::remove_dir_all(&target_dir).map_err(|e| {
+        format!(
+            "Failed to remove worktree target directory '{}': {}",
+            target_dir.display(),
+            e
+        )
+    })?;
+
+    Ok(WorktreeTargetCleanupOutcome::Removed {
+        target_path: target_dir.to_string_lossy().to_string(),
+    })
+}

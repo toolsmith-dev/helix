@@ -36,6 +36,7 @@ mod context_transfer_tests;
 mod custom_themes_tests;
 mod devin_cloud_tests;
 mod discovery_tests;
+mod disk_space_guard_and_target_cleanup_tests;
 mod ephemeral_container_executor_tests;
 mod event_hub_and_live_logs_tests;
 mod filesystem_tests;

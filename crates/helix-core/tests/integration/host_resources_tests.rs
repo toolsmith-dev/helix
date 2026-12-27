@@ -67,7 +67,7 @@ fn host_resource_snapshot_formatting_pressure_flags_and_camel_case_serde() {
 
     // Pressure active when thresholds are met/exceeded
     let hot_metrics = HostResourceMetrics::from_raw(94.0, 8, 32 * gib, 28 * gib, 4 * gib);
-    let hot_snap = HostResourceSnapshot::from_metrics(hot_metrics, 2, 3, &settings);
+    let hot_snap = HostResourceSnapshot::from_metrics(hot_metrics.clone(), 2, 3, &settings);
     assert!(hot_snap.ram_pressure);
     assert!(hot_snap.cpu_pressure);
     let hot_line = hot_snap.format_workspace_state_line();
@@ -224,7 +224,10 @@ async fn captain_workspace_state_and_prompt_include_host_resources() {
     assert!(ws_state.ends_with("</workspace_state>\n\n"));
     assert!(
         ws_state.contains("Host resources: CPU ")
-            && ws_state.contains("Local workstreams: 0/5 active, 0 queued (guards: RAM<=80%, CPU<=88%)"),
+            && ws_state.contains(" | Disk ")
+            && ws_state.contains(
+                "Local workstreams: 0/5 active, 0 queued (guards: RAM<=80%, CPU<=88%, Disk>=10GB)"
+            ),
         "expected Host resources line in workspace_state:\n{}",
         ws_state
     );

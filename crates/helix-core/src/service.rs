@@ -2844,6 +2844,151 @@ pub async fn auto_cleanup_session_worktree_if_safe(
     Ok(cleaned)
 }
 
+fn normalize_worktree_path_for_compare(path: &str) -> String {
+    let trimmed = path.trim();
+    let canonical = std::fs::canonicalize(trimmed)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| trimmed.to_string());
+    let unified = canonical.replace('\\', "/");
+    let stripped = unified.strip_prefix("//?/").unwrap_or(&unified);
+    let trimmed_slash = stripped.trim_end_matches('/');
+    #[cfg(windows)]
+    {
+        trimmed_slash.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        trimmed_slash.to_string()
+    }
+}
+
+/// Returns `true` if any active running session (active turn or in-flight workstream)
+/// is currently using `worktree_path`.
+pub async fn has_active_session_in_worktree(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+    worktree_path: &str,
+) -> bool {
+    let wt = worktree_path.trim();
+    if wt.is_empty() {
+        return false;
+    }
+    let Some(mgr) = acp_manager else {
+        return false;
+    };
+
+    let mut active_ids: std::collections::HashSet<String> = mgr
+        .active_turns
+        .lock()
+        .ok()
+        .map(|g| g.keys().cloned().collect())
+        .unwrap_or_default();
+    active_ids.extend(mgr.workstream_governor.in_flight_session_ids());
+    if active_ids.is_empty() {
+        return false;
+    }
+
+    let target_norm = normalize_worktree_path_for_compare(wt);
+    for sid in active_ids {
+        let row: Option<(Option<String>,)> =
+            sqlx::query_as("SELECT worktree_path FROM sessions WHERE id = ? LIMIT 1")
+                .bind(&sid)
+                .fetch_optional(db)
+                .await
+                .ok()
+                .flatten();
+        if let Some((Some(other_wt),)) = row {
+            if !other_wt.trim().is_empty()
+                && normalize_worktree_path_for_compare(&other_wt) == target_norm
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Resolves the main repository root associated with a session's worktree, if any.
+async fn resolve_session_repo_dir(db: &Db, session: &Session, wt_path: &str) -> Option<String> {
+    if let Some(pid) = session
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(proj) = get_project(db, pid.to_string()).await {
+            if !proj.working_dir.trim().is_empty()
+                && std::path::Path::new(proj.working_dir.trim()).exists()
+            {
+                return Some(proj.working_dir);
+            }
+        }
+    }
+    crate::worktree::resolve_main_repo_root_from_worktree(wt_path)
+}
+
+/// Safely removes `<worktree>/target` for a session if no active session is running in
+/// that worktree. Never touches uncommitted source files or tracked files.
+pub async fn cleanup_session_worktree_target_if_idle(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+    session: &Session,
+) -> Result<crate::worktree::WorktreeTargetCleanupOutcome, String> {
+    let Some(wt_path) = session
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+    else {
+        return Ok(crate::worktree::WorktreeTargetCleanupOutcome::NotFound);
+    };
+
+    if has_active_session_in_worktree(db, acp_manager, &wt_path).await {
+        return Ok(crate::worktree::WorktreeTargetCleanupOutcome::SkippedUnsafe {
+            reason: "Worktree has an active running session".to_string(),
+        });
+    }
+
+    let repo_dir = resolve_session_repo_dir(db, session, &wt_path).await;
+    tokio::task::spawn_blocking(move || {
+        crate::worktree::cleanup_worktree_target_dir(&wt_path, repo_dir.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Worktree target cleanup task failed: {}", e))?
+}
+
+/// Spawns a non-blocking background cleanup of `<worktree>/target` if the session's
+/// worktree currently has a `target/` directory and no active session is running in it.
+pub async fn spawn_background_worktree_target_cleanup_if_idle(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+    session: &Session,
+) {
+    let Some(wt_path) = session
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+    else {
+        return;
+    };
+
+    if !std::path::Path::new(&wt_path).join("target").exists() {
+        return;
+    }
+
+    if has_active_session_in_worktree(db, acp_manager, &wt_path).await {
+        return;
+    }
+
+    let repo_dir = resolve_session_repo_dir(db, session, &wt_path).await;
+    tokio::task::spawn_blocking(move || {
+        let _ = crate::worktree::cleanup_worktree_target_dir(&wt_path, repo_dir.as_deref());
+    });
+}
+
 /// Auto-cleans clean merged worktrees for sessions in `project_id` after PR merge detection.
 pub async fn auto_cleanup_merged_sessions_for_project(
     db: &Db,
@@ -16565,6 +16710,16 @@ pub async fn create_or_reuse_session_worktree_with_sink(
         None => String::new(),
     };
     let base_dir = extract_working_dir_opt(project.as_ref(), &agent_config);
+    let ui_settings = crate::ui_preferences::get_ui_settings(db).await;
+    let disk_metrics = acp_manager
+        .workstream_governor
+        .sample_metrics_for_path(Some(std::path::Path::new(&base_dir)));
+    if let Some(err_msg) = crate::host_resources::check_min_free_disk_guard(
+        disk_metrics.disk_info(),
+        ui_settings.resource_guard_min_free_disk_gb,
+    ) {
+        return Err(err_msg);
+    }
     let short_id = &session_id[..8.min(session_id.len())];
     let branch = branch_name
         .as_deref()
@@ -16634,6 +16789,16 @@ pub async fn create_session_worktree_with_sink(
         None => String::new(),
     };
     let base_dir = extract_working_dir_opt(project.as_ref(), &agent_config);
+    let ui_settings = crate::ui_preferences::get_ui_settings(db).await;
+    let disk_metrics = acp_manager
+        .workstream_governor
+        .sample_metrics_for_path(Some(std::path::Path::new(&base_dir)));
+    if let Some(err_msg) = crate::host_resources::check_min_free_disk_guard(
+        disk_metrics.disk_info(),
+        ui_settings.resource_guard_min_free_disk_gb,
+    ) {
+        return Err(err_msg);
+    }
     let short_id = &session_id[..8.min(session_id.len())];
     let branch = branch_name
         .as_deref()

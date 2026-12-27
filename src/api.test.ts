@@ -1136,6 +1136,7 @@ describe("api Tauri invoke wrappers", () => {
       maxConcurrentLocalWorkstreams: 3,
       resourceGuardMaxRamPercent: 85,
       resourceGuardMaxCpuPercent: 90,
+      resourceGuardMinFreeDiskGb: 10,
       autoCleanupMergedWorktrees: true,
       lowDiskSpaceWarningGb: 15,
     };

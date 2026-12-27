@@ -28,6 +28,7 @@ pub enum QueueReason {
     ConcurrencyLimit,
     RamPressure,
     CpuPressure,
+    DiskPressure,
     ResourcePressure,
 }
 
@@ -37,6 +38,7 @@ impl QueueReason {
             QueueReason::ConcurrencyLimit => "concurrency_limit",
             QueueReason::RamPressure => "ram_pressure",
             QueueReason::CpuPressure => "cpu_pressure",
+            QueueReason::DiskPressure => "disk_pressure",
             QueueReason::ResourcePressure => "resource_pressure",
         }
     }
@@ -52,7 +54,10 @@ pub enum AdmissionDecision {
 /// Evaluate whether a new local workstream can be admitted immediately or must be queued.
 ///
 /// Rules:
-/// - Never starves the very first local workstream (`active_local == 0` always admits).
+/// - Hard disk-space guard: if free disk space on the target drive is below
+///   `settings.resource_guard_min_free_disk_gb` (when non-zero), always hold/queue
+///   even if `active_local == 0` so local builds never fill the drive (`ENOSPC`).
+/// - Never starves the very first local workstream on RAM/CPU alone (`active_local == 0` admits).
 /// - Queues when `active_local >= settings.max_concurrent_local_workstreams`.
 /// - Queues when `active_local >= 1` and RAM or CPU meets/exceeds its configured non-zero guard.
 pub fn evaluate_local_admission(
@@ -60,6 +65,16 @@ pub fn evaluate_local_admission(
     metrics: &HostResourceMetrics,
     settings: &UiSettings,
 ) -> AdmissionDecision {
+    if let Some(detail) = host_resources::check_min_free_disk_guard(
+        metrics.disk_info(),
+        settings.resource_guard_min_free_disk_gb,
+    ) {
+        return AdmissionDecision::Queue {
+            reason: QueueReason::DiskPressure,
+            detail,
+        };
+    }
+
     if active_local == 0 {
         return AdmissionDecision::Admit;
     }
@@ -288,12 +303,16 @@ impl LocalWorkstreamGovernor {
     }
 
     pub fn sample_metrics(&self) -> HostResourceMetrics {
+        self.sample_metrics_for_path(None)
+    }
+
+    pub fn sample_metrics_for_path(&self, target_path: Option<&std::path::Path>) -> HostResourceMetrics {
         if let Ok(guard) = self.metrics_override.lock() {
-            if let Some(m) = *guard {
-                return m;
+            if let Some(ref m) = *guard {
+                return m.clone();
             }
         }
-        host_resources::shared_sampler().sample()
+        host_resources::shared_sampler().sample_for_path(target_path)
     }
 
     pub fn poll_interval(&self) -> Duration {
@@ -431,13 +450,27 @@ impl LocalWorkstreamGovernor {
             });
         }
 
+        let project_working_dir: Option<std::path::PathBuf> = if let Some(ref pid) = req.project_id {
+            sqlx::query_scalar::<_, String>("SELECT working_dir FROM projects WHERE id = ? LIMIT 1")
+                .bind(pid)
+                .fetch_optional(&db)
+                .await
+                .ok()
+                .flatten()
+                .map(|d| d.trim().to_string())
+                .filter(|d| !d.is_empty())
+                .map(std::path::PathBuf::from)
+        } else {
+            None
+        };
+
         let summary_to_emit: Option<QueuedWorkstreamSummary> = {
             let _guard = self.admission_lock.lock().await;
 
             let active_local =
                 host_resources::count_active_local_workstreams(&db, Some(&acp_manager)).await;
             let settings = crate::ui_preferences::get_ui_settings(&db).await;
-            let metrics = self.sample_metrics();
+            let metrics = self.sample_metrics_for_path(project_working_dir.as_deref());
             let queue_is_empty = self.queued_count() == 0;
 
             let decision = evaluate_local_admission(active_local, &metrics, &settings);
@@ -508,9 +541,29 @@ impl LocalWorkstreamGovernor {
                 if self.queued_count() == 0 {
                     break;
                 }
+                let front_project_id = self
+                    .queue
+                    .lock()
+                    .ok()
+                    .and_then(|q| q.front().and_then(|e| e.project_id.clone()));
+                let front_dir: Option<std::path::PathBuf> = if let Some(ref pid) = front_project_id {
+                    sqlx::query_scalar::<_, String>(
+                        "SELECT working_dir FROM projects WHERE id = ? LIMIT 1",
+                    )
+                    .bind(pid)
+                    .fetch_optional(&db)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|d| d.trim().to_string())
+                    .filter(|d| !d.is_empty())
+                    .map(std::path::PathBuf::from)
+                } else {
+                    None
+                };
                 let active_local =
                     host_resources::count_active_local_workstreams(&db, Some(&acp_manager)).await;
-                let metrics = self.sample_metrics();
+                let metrics = self.sample_metrics_for_path(front_dir.as_deref());
                 match evaluate_local_admission(active_local, &metrics, &settings) {
                     AdmissionDecision::Admit => {
                         let popped = {
