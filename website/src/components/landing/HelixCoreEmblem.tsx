@@ -21,7 +21,7 @@ export function HelixCoreEmblem({
         className="pointer-events-none absolute -inset-6 rounded-full transition-opacity duration-300"
         style={{
           background:
-            'radial-gradient(circle, rgba(0,217,255,0.42) 0%, rgba(59,130,246,0.2) 45%, transparent 72%)',
+            'radial-gradient(circle, rgba(36,200,219,0.40) 0%, rgba(255,193,49,0.18) 48%, transparent 72%)',
           opacity: clampedGlow,
           filter: 'blur(12px)',
         }}
@@ -46,62 +46,95 @@ export function HelixCoreEmblem({
         />
         <defs>
           <linearGradient id="helix-ring-grad" x1="0" y1="0" x2="120" y2="120">
-            <stop offset="0%" stopColor="#00d9ff" />
-            <stop offset="50%" stopColor="#3b82f6" />
-            <stop offset="100%" stopColor="#8b5cf6" />
+            <stop offset="0%" stopColor="#24C8DB" />
+            <stop offset="50%" stopColor="#6ee7f5" />
+            <stop offset="100%" stopColor="#FFC131" />
           </linearGradient>
         </defs>
       </svg>
 
-      {/* Main Helix double-helix emblem */}
+      {/* Main Helix double-helix emblem (Option B No Rungs — Crisp Flat) */}
       <svg
         xmlns="http://www.w3.org/2000/svg"
         viewBox="0 0 64 64"
         width={size}
         height={size}
         fill="none"
-        className="relative z-10 drop-shadow-[0_0_24px_rgba(0,217,255,0.45)]"
+        className="relative z-10 drop-shadow-[0_0_24px_rgba(36,200,219,0.4)]"
         aria-label="Helix Core"
       >
         <defs>
-          <linearGradient id="helix-core-bg" x1="0" y1="0" x2="64" y2="64">
-            <stop offset="0%" stopColor="#101829" />
-            <stop offset="100%" stopColor="#090d16" />
+          <linearGradient id="helix-core-border" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#24C8DB" />
+            <stop offset="50%" stopColor="#6ee7f5" stopOpacity="0.55" />
+            <stop offset="100%" stopColor="#FFC131" />
           </linearGradient>
-          <linearGradient id="helix-strand-a" x1="20" y1="14" x2="44" y2="50">
-            <stop offset="0%" stopColor="#60a5fa" />
-            <stop offset="100%" stopColor="#3b82f6" />
-          </linearGradient>
-          <linearGradient id="helix-strand-b" x1="44" y1="14" x2="20" y2="50">
-            <stop offset="0%" stopColor="#00d9ff" />
-            <stop offset="100%" stopColor="#38bdf8" />
-          </linearGradient>
+          <radialGradient id="helix-core-glow-cyan" cx="28%" cy="28%" r="50%">
+            <stop offset="0%" stopColor="#24C8DB" stopOpacity="0.11" />
+            <stop offset="100%" stopColor="#24C8DB" stopOpacity="0" />
+          </radialGradient>
+          <radialGradient id="helix-core-glow-gold" cx="72%" cy="72%" r="50%">
+            <stop offset="0%" stopColor="#FFC131" stopOpacity="0.09" />
+            <stop offset="100%" stopColor="#FFC131" stopOpacity="0" />
+          </radialGradient>
         </defs>
-        <rect width="64" height="64" rx="16" fill="url(#helix-core-bg)" />
+        <rect width="64" height="64" rx="16" fill="#0d1119" />
+        <rect width="64" height="64" rx="16" fill="url(#helix-core-glow-cyan)" />
+        <rect width="64" height="64" rx="16" fill="url(#helix-core-glow-gold)" />
         <rect
-          x="1.5"
-          y="1.5"
-          width="61"
-          height="61"
-          rx="14.5"
-          stroke="#38bdf8"
-          strokeOpacity="0.5"
-          strokeWidth="1.75"
+          x="1.75"
+          y="1.75"
+          width="60.5"
+          height="60.5"
+          rx="14.25"
+          fill="none"
+          stroke="url(#helix-core-border)"
+          strokeOpacity="0.52"
+          strokeWidth="2"
         />
-        <path
-          d="M20 16C20 26 44 26 44 36C44 46 20 46 20 50"
-          stroke="url(#helix-strand-a)"
-          strokeWidth="4.5"
-          strokeLinecap="round"
-        />
-        <path
-          d="M44 14C44 24 20 24 20 34C20 44 44 44 44 48"
-          stroke="url(#helix-strand-b)"
-          strokeWidth="4.5"
-          strokeLinecap="round"
-        />
-        <circle cx="20" cy="16" r="3.5" fill="#93c5fd" />
-        <circle cx="44" cy="48" r="3.5" fill="#00d9ff" />
+        <g>
+          {/* Strand 1 (Cyan) full */}
+          <path
+            d="M18.5 13.5 C18.5 23.5 45.5 23.5 45.5 32 C45.5 40.5 18.5 40.5 18.5 50.5"
+            fill="none"
+            stroke="#24C8DB"
+            strokeWidth="5.4"
+            strokeLinecap="round"
+          />
+          {/* Clean dark cutout + Strand 2 (Gold) passing OVER at upper crossing */}
+          <path
+            d="M40.5 19.5 C34 23 28 24 23.5 27.5"
+            fill="none"
+            stroke="#0d1119"
+            strokeWidth="9.2"
+            strokeLinecap="butt"
+          />
+          <path
+            d="M45.5 13.5 C45.5 23.5 18.5 23.5 18.5 32 C18.5 40.5 45.5 40.5 45.5 50.5"
+            fill="none"
+            stroke="#FFC131"
+            strokeWidth="5.4"
+            strokeLinecap="round"
+          />
+          {/* Clean dark cutout + Strand 1 (Cyan) lower segment passing OVER at lower crossing */}
+          <path
+            d="M40.5 37.5 C34 40.5 28 41.5 23.5 45"
+            fill="none"
+            stroke="#0d1119"
+            strokeWidth="9.2"
+            strokeLinecap="butt"
+          />
+          <path
+            d="M45.5 32 C45.5 40.5 18.5 40.5 18.5 50.5"
+            fill="none"
+            stroke="#24C8DB"
+            strokeWidth="5.4"
+            strokeLinecap="round"
+          />
+          {/* Crisp terminal accent nodes */}
+          <circle cx="18.5" cy="13.5" r="3.8" fill="#24C8DB" />
+          <circle cx="45.5" cy="50.5" r="3.8" fill="#FFC131" />
+        </g>
       </svg>
     </div>
   );

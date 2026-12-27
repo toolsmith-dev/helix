@@ -1,8 +1,34 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="helix-grad-border" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#24C8DB"/>
+      <stop offset="50%" stop-color="#6ee7f5" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#FFC131"/>
+    </linearGradient>
+    <radialGradient id="helix-glow-cyan" cx="28%" cy="28%" r="50%">
+      <stop offset="0%" stop-color="#24C8DB" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#24C8DB" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="helix-glow-gold" cx="72%" cy="72%" r="50%">
+      <stop offset="0%" stop-color="#FFC131" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#FFC131" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
   <rect width="64" height="64" rx="16" fill="#0d1119"/>
-  <rect x="2" y="2" width="60" height="60" rx="14" stroke="#3b82f6" stroke-opacity="0.35" stroke-width="2"/>
-  <path d="M20 16C20 26 44 26 44 36C44 46 20 46 20 50" stroke="#60a5fa" stroke-width="4.5" stroke-linecap="round"/>
-  <path d="M44 14C44 24 20 24 20 34C20 44 44 44 44 48" stroke="#38bdf8" stroke-width="4.5" stroke-linecap="round"/>
-  <circle cx="20" cy="16" r="3.5" fill="#93c5fd"/>
-  <circle cx="44" cy="48" r="3.5" fill="#38bdf8"/>
+  <rect width="64" height="64" rx="16" fill="url(#helix-glow-cyan)"/>
+  <rect width="64" height="64" rx="16" fill="url(#helix-glow-gold)"/>
+  <rect x="1.75" y="1.75" width="60.5" height="60.5" rx="14.25" fill="none" stroke="url(#helix-grad-border)" stroke-opacity="0.52" stroke-width="2"/>
+  <g>
+    <!-- Strand 1 (Cyan) full -->
+    <path d="M18.5 13.5 C18.5 23.5 45.5 23.5 45.5 32 C45.5 40.5 18.5 40.5 18.5 50.5" fill="none" stroke="#24C8DB" stroke-width="5.4" stroke-linecap="round"/>
+    <!-- Clean dark cutout + Strand 2 (Gold) passing OVER at upper crossing -->
+    <path d="M40.5 19.5 C34 23 28 24 23.5 27.5" fill="none" stroke="#0d1119" stroke-width="9.2" stroke-linecap="butt"/>
+    <path d="M45.5 13.5 C45.5 23.5 18.5 23.5 18.5 32 C18.5 40.5 45.5 40.5 45.5 50.5" fill="none" stroke="#FFC131" stroke-width="5.4" stroke-linecap="round"/>
+    <!-- Clean dark cutout + Strand 1 (Cyan) lower segment passing OVER at lower crossing -->
+    <path d="M40.5 37.5 C34 40.5 28 41.5 23.5 45" fill="none" stroke="#0d1119" stroke-width="9.2" stroke-linecap="butt"/>
+    <path d="M45.5 32 C45.5 40.5 18.5 40.5 18.5 50.5" fill="none" stroke="#24C8DB" stroke-width="5.4" stroke-linecap="round"/>
+    <!-- Crisp terminal accent nodes -->
+    <circle cx="18.5" cy="13.5" r="3.8" fill="#24C8DB"/>
+    <circle cx="45.5" cy="50.5" r="3.8" fill="#FFC131"/>
+  </g>
 </svg>
