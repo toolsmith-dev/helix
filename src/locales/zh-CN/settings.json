@@ -1,0 +1,69 @@
+{
+  "title": "设置",
+  "sectionsAria": "设置分类",
+  "closeAria": "关闭设置",
+  "search": {
+    "ariaLabel": "搜索设置",
+    "placeholder": "搜索设置…",
+    "clearAria": "清除搜索",
+    "clearButton": "清除搜索",
+    "noMatchingCategories": "无匹配分类",
+    "noSettingsFound": "未找到相关设置",
+    "noSettingsMatch": "没有与“{{query}}”匹配的分类或设置。可尝试搜索“theme”、“diff”、“shortcut”或“language”。",
+    "resultsAria": "设置搜索结果",
+    "pressEscToClear": "按 Esc 清除",
+    "openCategory": "打开 {{category}}",
+    "result_one": "条结果",
+    "result_other": "条结果",
+    "category_one": "个分类",
+    "category_other": "个分类",
+    "across": "分布在"
+  },
+  "groups": {
+    "workspace_ui": "工作区与界面",
+    "agents_orchestration": "智能体与编排",
+    "tools_integrations": "工具与集成",
+    "infrastructure_security": "基础设施与安全",
+    "system": "系统"
+  },
+  "tabs": {
+    "appearance": "外观",
+    "chat": "对话",
+    "voice": "语音",
+    "shortcuts": "快捷键",
+    "agents": "ACP 智能体",
+    "captain": "Captain",
+    "automations": "自动化",
+    "skills": "技能",
+    "macros": "快捷宏",
+    "source_control": "源码管理",
+    "worktrees": "工作树",
+    "memory": "记忆",
+    "browser": "浏览器",
+    "connectors": "连接器",
+    "worker_nodes": "工作节点",
+    "secrets": "密钥库",
+    "storage": "存储",
+    "about": "关于"
+  },
+  "footer": {
+    "allChangesSaved": "所有更改已保存",
+    "close": "关闭"
+  },
+  "appearance": {
+    "title": "外观",
+    "subtitle": "自定义配色模式、主题方案、强调色和界面缩放。",
+    "language": {
+      "title": "语言",
+      "description": "选择 Helix 界面的显示语言。",
+      "ariaLabel": "界面语言",
+      "hint": "界面翻译正在分阶段完善中——尚未翻译的部分将自动回退为英文显示。",
+      "detected": "系统检测：{{language}}",
+      "options": {
+        "auto": "自动（跟随系统）",
+        "en": "English",
+        "zh-CN": "简体中文 (Preview)"
+      }
+    }
+  }
+}

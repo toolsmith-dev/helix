@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   Archive,
   ArchiveRestore,
@@ -384,6 +385,7 @@ export default function ProjectSidebar({
   width,
   onCloseMobileDrawer,
 }: ProjectSidebarProps) {
+  const { t } = useTranslation("navigation");
   const [isCreating, setIsCreating] = useState(false);
   const [selectedTagId, setSelectedTagId] = useState<string | null>(null);
   const [showTagManager, setShowTagManager] = useState(false);
@@ -2531,14 +2533,14 @@ export default function ProjectSidebar({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            aria-label="New chat"
-            title="New chat (Ctrl+N)"
+            aria-label={t("sidebar.newChat")}
+            title={t("sidebar.newChatShortcut")}
             disabled={isCreatingSession}
             onClick={onCreateStandaloneSession}
             className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-primary/25 bg-primary/10 hover:bg-primary/15 text-primary inline-flex items-center gap-2 text-xs font-medium transition-colors cursor-pointer disabled:opacity-60 disabled:pointer-events-none"
           >
             <Plus className="h-4 w-4 text-primary shrink-0" />
-            <span className="truncate">New chat</span>
+            <span className="truncate">{t("sidebar.newChat")}</span>
           </button>
           {onCreateCaptainSession && (
             <button
@@ -2584,26 +2586,26 @@ export default function ProjectSidebar({
           onOpenPullRequests ||
           onOpenIssues) && (
           <nav
-            aria-label="Workspace navigation"
+            aria-label={t("sidebar.ariaLabel")}
             data-testid="sidebar-workspace-nav"
             className="space-y-0.5 pt-0.5"
           >
             {onOpenMissionControl && (
               <button
                 type="button"
-                aria-label="Mission Control"
+                aria-label={t("views.missionControl")}
                 aria-current={isMissionControlActive ? "page" : undefined}
                 title={
                   workspaceShortcuts?.missionControl
-                    ? `Mission Control (${workspaceShortcuts.missionControl})`
-                    : "Mission Control"
+                    ? `${t("views.missionControl")} (${workspaceShortcuts.missionControl})`
+                    : t("views.missionControl")
                 }
                 onClick={onOpenMissionControl}
                 onContextMenu={(e) =>
                   openWorkspaceNavContextMenu(
                     e,
                     "missionControl",
-                    "Mission Control",
+                    t("views.missionControl"),
                   )
                 }
                 className={cn(
@@ -2615,7 +2617,7 @@ export default function ProjectSidebar({
               >
                 <span className="inline-flex items-center gap-2 min-w-0">
                   <LayoutDashboard className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">Mission Control</span>
+                  <span className="truncate">{t("views.missionControl")}</span>
                 </span>
                 {missionControlBadgeCount > 0 && (
                   <span
@@ -2632,16 +2634,16 @@ export default function ProjectSidebar({
             {onOpenInbox && (
               <button
                 type="button"
-                aria-label="Inbox"
+                aria-label={t("views.inbox")}
                 aria-current={isInboxActive ? "page" : undefined}
                 title={
                   workspaceShortcuts?.inbox
-                    ? `Inbox (${workspaceShortcuts.inbox})`
-                    : "Inbox"
+                    ? `${t("views.inbox")} (${workspaceShortcuts.inbox})`
+                    : t("views.inbox")
                 }
                 onClick={onOpenInbox}
                 onContextMenu={(e) =>
-                  openWorkspaceNavContextMenu(e, "inbox", "Inbox")
+                  openWorkspaceNavContextMenu(e, "inbox", t("views.inbox"))
                 }
                 className={cn(
                   "w-full h-10 md:h-7 px-2 rounded-md inline-flex items-center justify-between gap-2 text-xs font-medium transition-colors cursor-pointer",
@@ -2652,7 +2654,7 @@ export default function ProjectSidebar({
               >
                 <span className="inline-flex items-center gap-2 min-w-0">
                   <Inbox className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">Inbox</span>
+                  <span className="truncate">{t("views.inbox")}</span>
                 </span>
                 {inboxBadgeCount > 0 && (
                   <span
@@ -2667,21 +2669,21 @@ export default function ProjectSidebar({
             {onOpenPullRequests && (
               <button
                 type="button"
-                aria-label="Pull Requests"
+                aria-label={t("views.pullRequests")}
                 aria-current={isPullRequestsActive ? "page" : undefined}
                 title={
                   pullRequestBadgeCount > 0
-                    ? `Pull Requests (${pullRequestBadgeCount} needing review)${workspaceShortcuts?.pullRequests ? ` — ${workspaceShortcuts.pullRequests}` : ""}`
+                    ? `${t("sidebar.pullRequestsNeedingReview", { count: pullRequestBadgeCount })}${workspaceShortcuts?.pullRequests ? ` — ${workspaceShortcuts.pullRequests}` : ""}`
                     : workspaceShortcuts?.pullRequests
-                      ? `Pull Requests (${workspaceShortcuts.pullRequests})`
-                      : "Pull Requests"
+                      ? `${t("views.pullRequests")} (${workspaceShortcuts.pullRequests})`
+                      : t("views.pullRequests")
                 }
                 onClick={onOpenPullRequests}
                 onContextMenu={(e) =>
                   openWorkspaceNavContextMenu(
                     e,
                     "pullRequests",
-                    "Pull Requests",
+                    t("views.pullRequests"),
                   )
                 }
                 className={cn(
@@ -2693,7 +2695,7 @@ export default function ProjectSidebar({
               >
                 <span className="inline-flex items-center gap-2 min-w-0">
                   <GitPullRequest className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">Pull Requests</span>
+                  <span className="truncate">{t("views.pullRequests")}</span>
                 </span>
                 {pullRequestBadgeCount > 0 && (
                   <span
@@ -2708,19 +2710,19 @@ export default function ProjectSidebar({
             {onOpenIssues && (
               <button
                 type="button"
-                aria-label="Issues & Work Items"
+                aria-label={t("views.issuesAndWorkItems")}
                 aria-current={isIssuesActive ? "page" : undefined}
                 title={
                   workspaceShortcuts?.issues
-                    ? `Issues & Work Items (${workspaceShortcuts.issues})`
-                    : "Issues & Work Items"
+                    ? `${t("views.issuesAndWorkItems")} (${workspaceShortcuts.issues})`
+                    : t("views.issuesAndWorkItems")
                 }
                 onClick={onOpenIssues}
                 onContextMenu={(e) =>
                   openWorkspaceNavContextMenu(
                     e,
                     "issues",
-                    "Issues & Work Items",
+                    t("views.issuesAndWorkItems"),
                   )
                 }
                 className={cn(
@@ -2732,7 +2734,7 @@ export default function ProjectSidebar({
               >
                 <span className="inline-flex items-center gap-2 min-w-0">
                   <CircleDot className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">Issues &amp; Work Items</span>
+                  <span className="truncate">{t("views.issuesAndWorkItems")}</span>
                 </span>
               </button>
             )}
@@ -2744,8 +2746,8 @@ export default function ProjectSidebar({
           <div className="flex items-center gap-1 min-w-0">
             <button
               type="button"
-              aria-label="Grouped"
-              title="Grouped"
+              aria-label={t("sidebar.grouped")}
+              title={t("sidebar.grouped")}
               aria-pressed={viewMode === "grouped"}
               onClick={() => setViewMode("grouped")}
               className={cn(
@@ -2756,12 +2758,12 @@ export default function ProjectSidebar({
               )}
             >
               <Layers className="h-3 w-3 shrink-0" />
-              {!isCompactSidebar && <span>Grouped</span>}
+              {!isCompactSidebar && <span>{t("sidebar.grouped")}</span>}
             </button>
             <button
               type="button"
-              aria-label="Recent"
-              title="Recent"
+              aria-label={t("sidebar.recent")}
+              title={t("sidebar.recent")}
               aria-pressed={viewMode === "recent"}
               onClick={() => setViewMode("recent")}
               className={cn(
@@ -2772,7 +2774,7 @@ export default function ProjectSidebar({
               )}
             >
               <Clock className="h-3 w-3 shrink-0" />
-              {!isCompactSidebar && <span>Recent</span>}
+              {!isCompactSidebar && <span>{t("sidebar.recent")}</span>}
             </button>
           </div>
 

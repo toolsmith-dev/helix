@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   Bot,
   Check,
@@ -70,6 +71,7 @@ export function AdvancedModeBottomNav({
   onOpenMissionControl,
   onOpenInbox,
 }: AdvancedModeBottomNavProps) {
+  const { t } = useTranslation("navigation");
   const isSessionsActive = sidebarOpen;
   const isMoreActive = !sidebarOpen && !tabSwitcherOpen && moreSheetOpen;
   const isTabsActive =
@@ -135,7 +137,7 @@ export function AdvancedModeBottomNav({
             <PanelLeft className="h-4 w-4 shrink-0" />
           </span>
           <span className="text-[10px] leading-tight truncate max-w-full">
-            Sessions
+            {t("views.sessions")}
           </span>
         </button>
 
@@ -176,7 +178,7 @@ export function AdvancedModeBottomNav({
             )}
           </span>
           <span className="text-[10px] leading-tight truncate max-w-full">
-            Tabs
+            {t("views.tabs")}
           </span>
         </button>
 
@@ -204,7 +206,7 @@ export function AdvancedModeBottomNav({
             )}
           </span>
           <span className="text-[10px] leading-tight truncate max-w-full">
-            Board
+            {t("views.board")}
           </span>
         </button>
 
@@ -232,7 +234,7 @@ export function AdvancedModeBottomNav({
             )}
           </span>
           <span className="text-[10px] leading-tight truncate max-w-full">
-            Inbox
+            {t("views.inbox")}
           </span>
         </button>
 
@@ -261,7 +263,7 @@ export function AdvancedModeBottomNav({
             )}
           </span>
           <span className="text-[10px] leading-tight truncate max-w-full">
-            More
+            {t("views.more")}
           </span>
         </button>
       </div>

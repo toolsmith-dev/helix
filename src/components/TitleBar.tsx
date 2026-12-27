@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   ArrowLeftRight,
@@ -121,6 +122,7 @@ export default function TitleBar({
   mobileOpenTabCount,
   onOpenMobileTabSwitcher,
 }: TitleBarProps) {
+  const { t } = useTranslation(["navigation", "common"]);
   const isTauri = isTauriEnv();
   const paletteShortcut = formatShortcut("K");
   const newChatShortcut = formatShortcut("N");
@@ -252,10 +254,10 @@ export default function TitleBar({
         <div ref={menuContainerRef} className="relative flex items-center">
           <button
             type="button"
-            aria-label="Helix menu"
+            aria-label={t("navigation:titleBar.helixMenu")}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
-            title="Helix"
+            title={t("common:app.name")}
             onClick={() => {
               setUpdateCheckStatus("idle");
               setMenuOpen((v) => !v);
@@ -282,7 +284,7 @@ export default function TitleBar({
           {menuOpen && (
             <div
               role="menu"
-              aria-label="Helix menu"
+              aria-label={t("navigation:titleBar.helixMenu")}
               className="absolute left-0 top-full mt-1.5 w-60 max-w-[calc(100vw-0.75rem)] rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 text-xs z-50"
             >
               {hasQuickActions && (
@@ -296,7 +298,7 @@ export default function TitleBar({
                     >
                       <span className="inline-flex items-center gap-2">
                         <MessageSquarePlus className="h-3.5 w-3.5 text-muted-foreground" />
-                        <span>New Quick Chat</span>
+                        <span>{t("navigation:titleBar.newQuickChat")}</span>
                       </span>
                       <span className="text-[10px] font-mono text-muted-foreground">
                         {newChatShortcut}
@@ -312,7 +314,7 @@ export default function TitleBar({
                     >
                       <span className="inline-flex items-center gap-2">
                         <FolderPlus className="h-3.5 w-3.5 text-muted-foreground" />
-                        <span>New Project</span>
+                        <span>{t("navigation:titleBar.newProject")}</span>
                       </span>
                     </button>
                   )}
@@ -331,7 +333,7 @@ export default function TitleBar({
                     >
                       <span className="inline-flex items-center gap-2">
                         <Settings className="h-3.5 w-3.5 text-muted-foreground" />
-                        <span>Settings…</span>
+                        <span>{t("navigation:titleBar.settings")}</span>
                       </span>
                       <span className="text-[10px] font-mono text-muted-foreground">
                         {settingsShortcut}
@@ -347,7 +349,7 @@ export default function TitleBar({
                     >
                       <span className="inline-flex items-center gap-2">
                         <Server className="h-3.5 w-3.5 text-muted-foreground" />
-                        <span>Servers</span>
+                        <span>{t("navigation:titleBar.servers")}</span>
                       </span>
                       {activeBackendLabel && (
                         <span className="text-[10px] text-muted-foreground truncate max-w-[90px]">
@@ -369,7 +371,11 @@ export default function TitleBar({
                         ) : (
                           <Moon className="h-3.5 w-3.5 text-muted-foreground" />
                         )}
-                        <span>{darkMode ? "Light Mode" : "Dark Mode"}</span>
+                        <span>
+                          {darkMode
+                            ? t("navigation:titleBar.lightMode")
+                            : t("navigation:titleBar.darkMode")}
+                        </span>
                       </span>
                     </button>
                   )}
@@ -378,7 +384,7 @@ export default function TitleBar({
               )}
 
               <div className="px-3 py-1 text-[11px] text-muted-foreground select-text">
-                Version {appVersion}
+                {t("common:app.version", { version: appVersion })}
               </div>
 
               {(isTauri || Boolean(getActiveRemoteBackend())) &&
@@ -408,16 +414,16 @@ export default function TitleBar({
                       {availableUpdate
                         ? isInstallingUpdate
                           ? updateProgress != null
-                            ? `Updating… ${updateProgress}%`
-                            : "Updating…"
-                          : `Install Update v${availableUpdate.version}`
+                            ? t("navigation:titleBar.updatingProgress", { progress: updateProgress })
+                            : t("navigation:titleBar.updating")
+                          : t("navigation:titleBar.installUpdateVersion", { version: availableUpdate.version })
                         : updateCheckStatus === "checking"
-                          ? "Checking for Updates…"
+                          ? t("navigation:titleBar.checkingForUpdates")
                           : updateCheckStatus === "up_to_date"
-                            ? "Up to date"
+                            ? t("navigation:titleBar.upToDate")
                             : updateCheckStatus === "error"
-                              ? "Update check failed"
-                              : "Check for Updates"}
+                              ? t("navigation:titleBar.updateCheckFailed")
+                              : t("navigation:titleBar.checkForUpdates")}
                     </span>
                   </span>
                 </button>
@@ -434,7 +440,7 @@ export default function TitleBar({
                   >
                     <span className="inline-flex items-center gap-2">
                       <LogOut className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span>Quit Helix</span>
+                      <span>{t("navigation:titleBar.quitHelix")}</span>
                     </span>
                   </button>
                 </>
@@ -447,9 +453,13 @@ export default function TitleBar({
           <Button
             variant="ghost"
             size="icon"
-            aria-label="Toggle sidebar"
+            aria-label={t("navigation:sidebar.toggleSidebar")}
             aria-pressed={sidebarOpen}
-            title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+            title={
+              sidebarOpen
+                ? t("navigation:sidebar.hideSidebar")
+                : t("navigation:sidebar.showSidebar")
+            }
             onClick={onToggleSidebar}
             className={`h-10 w-10 md:h-7 md:w-7 text-muted-foreground hover:text-foreground ${
               onOpenMobileTabSwitcher && mobileActiveTabLabel
@@ -498,15 +508,17 @@ export default function TitleBar({
         {showWorkspaceControls && onOpenCommandPalette && (
           <button
             type="button"
-            aria-label="Command palette"
-            title={`Search projects, chats, or commands (${paletteShortcut})`}
+            aria-label={t("navigation:commandPalette.ariaLabel")}
+            title={t("navigation:commandPalette.triggerTooltip", {
+              shortcut: paletteShortcut,
+            })}
             onClick={onOpenCommandPalette}
             className="h-10 w-10 md:w-[280px] lg:w-[380px] xl:w-[420px] md:h-7 px-0 md:px-3 rounded-md border border-border/80 bg-muted/50 hover:bg-muted text-xs text-muted-foreground hover:text-foreground flex items-center justify-center md:justify-between gap-1.5 md:gap-2 transition-colors min-w-0 shrink-0 cursor-pointer"
           >
             <span className="flex items-center gap-1.5 md:gap-2 min-w-0 truncate">
               <Search className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate hidden md:inline">
-                Search projects, chats, or commands…
+                {t("navigation:commandPalette.triggerPlaceholder")}
               </span>
             </span>
             <kbd className="hidden md:inline-block text-[10px] px-1.5 py-0.5 rounded border border-border bg-background/70 text-muted-foreground shrink-0">
@@ -558,14 +570,14 @@ export default function TitleBar({
               data-testid="ui-mode-toggle-mobile"
               aria-label={
                 uiMode === "simple"
-                  ? "Simple Mode — switch to Advanced Mode"
-                  : "Advanced Mode — switch to Simple Mode"
+                  ? t("navigation:mode.switchToAdvancedAria")
+                  : t("navigation:mode.switchToSimpleAria")
               }
               aria-pressed={uiMode === "simple"}
               title={
                 uiMode === "simple"
-                  ? "Simple Mode — tap to switch to Advanced Mode"
-                  : "Advanced Mode — tap to switch to Simple Mode"
+                  ? t("navigation:mode.switchToAdvancedTitle")
+                  : t("navigation:mode.switchToSimpleTitle")
               }
               onClick={() =>
                 onChangeUiMode(uiMode === "simple" ? "advanced" : "simple")
@@ -573,11 +585,15 @@ export default function TitleBar({
               className="sm:hidden h-10 px-2 rounded-full border border-border/80 bg-muted/50 hover:bg-accent text-foreground text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <ArrowLeftRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-              <span>{uiMode === "simple" ? "Simple" : "Advanced"}</span>
+              <span>
+                {uiMode === "simple"
+                  ? t("navigation:mode.simple")
+                  : t("navigation:mode.advanced")}
+              </span>
             </button>
             <div
               role="group"
-              aria-label="Workspace mode"
+              aria-label={t("navigation:mode.workspaceMode")}
               data-testid="ui-mode-toggle"
               className="hidden sm:inline-flex items-center rounded-full border border-border/80 bg-muted/50 p-0.5 text-[11px] font-medium shrink-0"
             >
@@ -585,7 +601,7 @@ export default function TitleBar({
                 type="button"
                 data-testid="ui-mode-simple"
                 aria-pressed={uiMode === "simple"}
-                title="Simple Mode — calm Captain-first workspace"
+                title={t("navigation:mode.simpleTooltip")}
                 onClick={() => onChangeUiMode("simple")}
                 className={`px-2 py-0.5 rounded-full transition-colors cursor-pointer ${
                   uiMode === "simple"
@@ -593,13 +609,13 @@ export default function TitleBar({
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                Simple
+                {t("navigation:mode.simple")}
               </button>
               <button
                 type="button"
                 data-testid="ui-mode-advanced"
                 aria-pressed={uiMode === "advanced"}
-                title="Advanced Mode — full Mission Control"
+                title={t("navigation:mode.advancedTooltip")}
                 onClick={() => onChangeUiMode("advanced")}
                 className={`px-2 py-0.5 rounded-full transition-colors cursor-pointer ${
                   uiMode === "advanced"
@@ -607,7 +623,7 @@ export default function TitleBar({
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                Advanced
+                {t("navigation:mode.advanced")}
               </button>
             </div>
           </>
@@ -617,8 +633,8 @@ export default function TitleBar({
             <Button
               variant={layoutMode === "single" ? "secondary" : "ghost"}
               size="xs"
-              aria-label="Single view"
-              title="Single view"
+              aria-label={t("navigation:titleBar.singleView")}
+              title={t("navigation:titleBar.singleView")}
               onClick={() => onChangeLayoutMode("single")}
               className="h-7 w-7 p-0"
             >
@@ -627,8 +643,8 @@ export default function TitleBar({
             <Button
               variant={layoutMode === "split" ? "secondary" : "ghost"}
               size="xs"
-              aria-label="Split view"
-              title="Split view (2 tiles)"
+              aria-label={t("navigation:titleBar.splitView")}
+              title={t("navigation:titleBar.splitViewTooltip")}
               onClick={() => onChangeLayoutMode("split")}
               className="h-7 w-7 p-0"
             >
@@ -637,8 +653,8 @@ export default function TitleBar({
             <Button
               variant={layoutMode === "grid" ? "secondary" : "ghost"}
               size="xs"
-              aria-label="Grid view"
-              title="Grid view (up to 4 tiles)"
+              aria-label={t("navigation:titleBar.gridView")}
+              title={t("navigation:titleBar.gridViewTooltip")}
               onClick={() => onChangeLayoutMode("grid")}
               className="h-7 w-7 p-0"
             >
@@ -651,8 +667,8 @@ export default function TitleBar({
           <div className="flex items-center gap-0.5 pl-1.5 ml-1 border-l border-border/70">
             <button
               type="button"
-              aria-label="Minimize window"
-              title="Minimize"
+              aria-label={t("navigation:titleBar.minimizeWindow")}
+              title={t("navigation:titleBar.minimize")}
               onClick={() => runWindowAction("minimize")}
               className="h-7 w-8 inline-flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
             >
@@ -661,8 +677,16 @@ export default function TitleBar({
             <button
               id="titlebar-maximize-btn"
               type="button"
-              aria-label={isMaximized ? "Restore window" : "Maximize window"}
-              title={isMaximized ? "Restore" : "Maximize"}
+              aria-label={
+                isMaximized
+                  ? t("navigation:titleBar.restoreWindow")
+                  : t("navigation:titleBar.maximizeWindow")
+              }
+              title={
+                isMaximized
+                  ? t("navigation:titleBar.restore")
+                  : t("navigation:titleBar.maximize")
+              }
               onClick={() => runWindowAction("maximize")}
               className={`h-7 w-8 inline-flex items-center justify-center rounded transition-colors cursor-pointer ${
                 isMaximizeHovered
@@ -674,8 +698,8 @@ export default function TitleBar({
             </button>
             <button
               type="button"
-              aria-label="Close window"
-              title="Close"
+              aria-label={t("navigation:titleBar.closeWindow")}
+              title={t("common:actions.close")}
               onClick={() => runWindowAction("close")}
               className="h-7 w-8 inline-flex items-center justify-center rounded hover:bg-destructive hover:text-destructive-foreground text-muted-foreground transition-colors cursor-pointer"
             >

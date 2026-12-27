@@ -1,0 +1,69 @@
+{
+  "title": "Settings",
+  "sectionsAria": "Settings sections",
+  "closeAria": "Close settings",
+  "search": {
+    "ariaLabel": "Search settings",
+    "placeholder": "Search settings…",
+    "clearAria": "Clear search",
+    "clearButton": "Clear search",
+    "noMatchingCategories": "No matching categories",
+    "noSettingsFound": "No settings found",
+    "noSettingsMatch": "No categories or settings match “{{query}}”. Try searching for “thinking”, “diff”, “theme”, “worktree”, or “shortcut”.",
+    "resultsAria": "Settings search results",
+    "pressEscToClear": "Press Esc to clear",
+    "openCategory": "Open {{category}}",
+    "result_one": "result",
+    "result_other": "results",
+    "category_one": "category",
+    "category_other": "categories",
+    "across": "across"
+  },
+  "groups": {
+    "workspace_ui": "Workspace & UI",
+    "agents_orchestration": "Agents & Orchestration",
+    "tools_integrations": "Tools & Integrations",
+    "infrastructure_security": "Infrastructure & Security",
+    "system": "System"
+  },
+  "tabs": {
+    "appearance": "Appearance",
+    "chat": "Chat",
+    "voice": "Voice",
+    "shortcuts": "Shortcuts",
+    "agents": "ACP Agents",
+    "captain": "Captain",
+    "automations": "Automations",
+    "skills": "Skills",
+    "macros": "Macros",
+    "source_control": "Source Control",
+    "worktrees": "Worktrees",
+    "memory": "Memory",
+    "browser": "Browser",
+    "connectors": "Connectors",
+    "worker_nodes": "Worker Nodes",
+    "secrets": "Secrets",
+    "storage": "Storage",
+    "about": "About"
+  },
+  "footer": {
+    "allChangesSaved": "All changes saved",
+    "close": "Close"
+  },
+  "appearance": {
+    "title": "Appearance",
+    "subtitle": "Customize color mode, theme palette, accent color, and interface scale.",
+    "language": {
+      "title": "Language",
+      "description": "Choose the display language for the Helix interface.",
+      "ariaLabel": "Interface language",
+      "hint": "Translations are being rolled out incrementally — untranslated sections automatically fall back to English.",
+      "detected": "System detected: {{language}}",
+      "options": {
+        "auto": "Auto (System)",
+        "en": "English",
+        "zh-CN": "简体中文 (Preview)"
+      }
+    }
+  }
+}
