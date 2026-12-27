@@ -1730,11 +1730,225 @@ function handleRpc(cmd, args) {
         text: "Refactor the live transcript engine to settle phrases cleanly at pauses without duplicating words across sliding windows.",
         durationMs: 4200,
       };
+    case "screen_get_status":
+      return getMockScreenStatus(args.sessionId);
+    case "screen_start":
+      return setMockScreenActive(args.sessionId, true, args.resolution);
+    case "screen_stop":
+      return setMockScreenActive(args.sessionId, false);
+    case "screen_get_ws_url": {
+      const st = getMockScreenStatus(args.sessionId);
+      return {
+        wsUrl: `ws://127.0.0.1:${PORT}${st.wsPath}?ticket=qa-ws-ticket-1`,
+        protocols: ["binary"],
+        status: st,
+      };
+    }
     default:
       console.log("UNHANDLED_RPC:", cmd);
       if (cmd.startsWith("list_") || cmd.includes("_list")) return [];
       return null;
   }
+}
+
+const mockScreenStates = new Map();
+
+function getMockScreenStatus(sessionId) {
+  const sid = String(sessionId || "default");
+  if (!mockScreenStates.has(sid)) {
+    mockScreenStates.set(sid, {
+      available: true,
+      active: true,
+      display: ":11",
+      resolution: "640x400",
+      backend: "xvnc",
+      wsPath: `/api/sessions/${encodeURIComponent(sid)}/screen/ws`,
+      remote: true,
+      workerName: "Linux Worker (Proxmox)",
+      reason: null,
+    });
+  }
+  return mockScreenStates.get(sid);
+}
+
+function setMockScreenActive(sessionId, active, resolution) {
+  const current = getMockScreenStatus(sessionId);
+  const next = {
+    ...current,
+    active,
+    display: active ? current.display || ":11" : null,
+    resolution: active ? resolution || current.resolution || "640x400" : null,
+  };
+  mockScreenStates.set(String(sessionId || "default"), next);
+  return next;
+}
+
+function encodeWsBinaryFrame(payload) {
+  const len = payload.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.from([0x82, len]);
+  } else if (len < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x82;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x82;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([header, payload]);
+}
+
+function buildMockDesktopRawFramebuffer(width, height) {
+  // FramebufferUpdate header (4) + rect header (12) + RGBA pixels (w*h*4)
+  const out = Buffer.alloc(16 + width * height * 4);
+  out[0] = 0; // FramebufferUpdate
+  out[1] = 0;
+  out.writeUInt16BE(1, 2); // 1 rect
+  out.writeUInt16BE(0, 4); // x
+  out.writeUInt16BE(0, 6); // y
+  out.writeUInt16BE(width, 8);
+  out.writeUInt16BE(height, 10);
+  out.writeInt32BE(0, 12); // Raw encoding
+
+  const pxOffset = 16;
+  const fillRect = (x0, y0, w, h, r, g, b) => {
+    const x1 = Math.min(width, x0 + w);
+    const y1 = Math.min(height, y0 + h);
+    for (let y = Math.max(0, y0); y < y1; y++) {
+      for (let x = Math.max(0, x0); x < x1; x++) {
+        const idx = pxOffset + (y * width + x) * 4;
+        out[idx] = r;
+        out[idx + 1] = g;
+        out[idx + 2] = b;
+        out[idx + 3] = 255;
+      }
+    }
+  };
+
+  // Dark slate desktop wallpaper
+  fillRect(0, 0, width, height, 15, 23, 42);
+  // Top Openbox panel
+  fillRect(0, 0, width, 26, 30, 41, 59);
+  fillRect(10, 7, 12, 12, 16, 185, 129); // emerald status dot
+  fillRect(30, 9, 90, 8, 148, 163, 184); // panel label bar
+  // Left window: Terminal
+  fillRect(24, 48, 280, 290, 9, 13, 22);
+  fillRect(24, 48, 280, 24, 51, 65, 85); // titlebar
+  fillRect(34, 56, 8, 8, 239, 68, 68);
+  fillRect(48, 56, 8, 8, 245, 158, 11);
+  fillRect(62, 56, 8, 8, 16, 185, 129);
+  // Terminal prompt lines
+  fillRect(38, 88, 140, 8, 52, 211, 153);
+  fillRect(38, 108, 210, 7, 203, 213, 225);
+  fillRect(38, 124, 180, 7, 148, 163, 184);
+  fillRect(38, 146, 120, 8, 52, 211, 153);
+  fillRect(38, 166, 230, 7, 226, 232, 240);
+  // Right window: Chromium preview
+  fillRect(324, 62, 292, 300, 248, 250, 252);
+  fillRect(324, 62, 292, 28, 99, 102, 241); // indigo header
+  fillRect(340, 106, 260, 44, 224, 231, 255);
+  fillRect(340, 166, 122, 86, 226, 232, 240);
+  fillRect(478, 166, 122, 86, 209, 250, 229);
+  fillRect(340, 268, 260, 74, 241, 245, 249);
+
+  return out;
+}
+
+function handleMockScreenWs(socket) {
+  const width = 640;
+  const height = 400;
+  let stage = "version";
+  let rawBuf = Buffer.alloc(0);
+
+  const sendRfb = (buf) => {
+    if (!socket.destroyed) {
+      socket.write(encodeWsBinaryFrame(buf));
+    }
+  };
+
+  sendRfb(Buffer.from("RFB 003.008\n", "ascii"));
+
+  const onRfbClientBytes = (chunk) => {
+    if (stage === "version" && chunk.length >= 12) {
+      stage = "security";
+      sendRfb(Buffer.from([1, 1])); // 1 security type: None (1)
+      return;
+    }
+    if (stage === "security" && chunk.length >= 1) {
+      stage = "client-init";
+      sendRfb(Buffer.from([0, 0, 0, 0])); // SecurityResult OK
+      return;
+    }
+    if (stage === "client-init" && chunk.length >= 1) {
+      stage = "normal";
+      const name = Buffer.from("Helix Virtual Desktop (:11)", "utf-8");
+      const init = Buffer.alloc(24 + name.length);
+      init.writeUInt16BE(width, 0);
+      init.writeUInt16BE(height, 2);
+      init[4] = 32; // bpp
+      init[5] = 24; // depth
+      init[6] = 0; // big-endian
+      init[7] = 1; // true-color
+      init.writeUInt16BE(255, 8);
+      init.writeUInt16BE(255, 10);
+      init.writeUInt16BE(255, 12);
+      init[14] = 0;
+      init[15] = 8;
+      init[16] = 16;
+      init.writeUInt32BE(name.length, 20);
+      name.copy(init, 24);
+      sendRfb(init);
+      return;
+    }
+    if (stage === "normal" && chunk.length >= 1) {
+      // FramebufferUpdateRequest (type 3, non-incremental)
+      if (chunk[0] === 3 && chunk[1] === 0) {
+        sendRfb(buildMockDesktopRawFramebuffer(width, height));
+      }
+    }
+  };
+
+  socket.on("data", (data) => {
+    rawBuf = Buffer.concat([rawBuf, data]);
+    while (rawBuf.length >= 2) {
+      const opcode = rawBuf[0] & 0x0f;
+      const masked = (rawBuf[1] & 0x80) !== 0;
+      let payloadLen = rawBuf[1] & 0x7f;
+      let offset = 2;
+      if (payloadLen === 126) {
+        if (rawBuf.length < 4) return;
+        payloadLen = rawBuf.readUInt16BE(2);
+        offset = 4;
+      } else if (payloadLen === 127) {
+        if (rawBuf.length < 10) return;
+        payloadLen = Number(rawBuf.readBigUInt64BE(2));
+        offset = 10;
+      }
+      const maskLen = masked ? 4 : 0;
+      if (rawBuf.length < offset + maskLen + payloadLen) return;
+      const maskKey = masked ? rawBuf.subarray(offset, offset + 4) : null;
+      const payload = Buffer.from(
+        rawBuf.subarray(offset + maskLen, offset + maskLen + payloadLen),
+      );
+      rawBuf = rawBuf.subarray(offset + maskLen + payloadLen);
+      if (maskKey) {
+        for (let i = 0; i < payload.length; i++) {
+          payload[i] ^= maskKey[i % 4];
+        }
+      }
+      if (opcode === 0x8) {
+        socket.end();
+        return;
+      }
+      if (opcode === 0x2 || opcode === 0x1) {
+        onRfbClientBytes(payload);
+      }
+    }
+  });
 }
 
 const BOOTSTRAP_SCRIPT = `<script>
@@ -1761,11 +1975,46 @@ const server = http.createServer((req, res) => {
 
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Headers", "*");
-  res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,DELETE,OPTIONS");
   if (req.method === "OPTIONS") {
     res.writeHead(204);
     res.end();
     return;
+  }
+
+  if (url.pathname === "/api/auth/ws-ticket" && req.method === "POST") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ticket: "qa-ws-ticket-1" }));
+    return;
+  }
+
+  const screenMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/screen(\/start)?$/);
+  if (screenMatch) {
+    const sid = decodeURIComponent(screenMatch[1]);
+    const isStart = Boolean(screenMatch[2]);
+    if (req.method === "GET" && !isStart) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(getMockScreenStatus(sid)));
+      return;
+    }
+    if (req.method === "POST" && isStart) {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        let parsed = {};
+        try {
+          parsed = body ? JSON.parse(body) : {};
+        } catch {}
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(setMockScreenActive(sid, true, parsed.resolution)));
+      });
+      return;
+    }
+    if (req.method === "DELETE" && !isStart) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(setMockScreenActive(sid, false)));
+      return;
+    }
   }
 
   if (url.pathname === "/api/health") {
@@ -1835,16 +2084,29 @@ server.on("upgrade", (req, socket) => {
     socket.destroy();
     return;
   }
+  const url = new URL(req.url || "/", `http://127.0.0.1:${PORT}`);
   const accept = crypto
     .createHash("sha1")
     .update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
     .digest("base64");
+  const isScreenWs = /^\/api\/sessions\/[^/]+\/screen\/ws$/.test(url.pathname);
+  const reqProto = String(req.headers["sec-websocket-protocol"] || "");
+  const protoHeader =
+    isScreenWs && reqProto.includes("binary")
+      ? "Sec-WebSocket-Protocol: binary\r\n"
+      : "";
   socket.write(
     "HTTP/1.1 101 Switching Protocols\r\n" +
       "Upgrade: websocket\r\n" +
       "Connection: Upgrade\r\n" +
+      protoHeader +
       `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
   );
+  if (isScreenWs) {
+    socket.on("error", () => {});
+    handleMockScreenWs(socket);
+    return;
+  }
   wsClients.add(socket);
   socket.on("close", () => wsClients.delete(socket));
   socket.on("error", () => wsClients.delete(socket));

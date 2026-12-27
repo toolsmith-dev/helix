@@ -910,6 +910,10 @@ pub fn run() {
             commands::remove_connector_allowed_sender,
             commands::list_connector_events,
             commands::list_connector_statuses,
+            commands::screen_get_status,
+            commands::screen_start,
+            commands::screen_stop,
+            commands::screen_get_ws_url,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

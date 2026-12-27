@@ -101,8 +101,8 @@
     },
     {
       "slug": "linux-worker-and-virtual-displays",
-      "title": "Linux Worker Bootstrap, Docker & Virtual Displays (helix-space)",
-      "description": "Bootstrap any Ubuntu/Debian Proxmox VM, LXC, VPS, or Docker host into a turnkey Helix Remote Worker with preinstalled ACPs, helix-server systemd service, and per-session isolated X11/noVNC virtual displays.",
+      "title": "Linux Workers, Embedded Screen Viewer & helix-desktop MCP",
+      "description": "Bootstrap Ubuntu/Debian or Docker Linux workers with preinstalled ACPs, per-session isolated virtual displays (helix-space), the helix-desktop MCP server, and an embedded live Screen viewer over authenticated HTTPS WebSockets.",
       "category": "Remote & Mobile",
       "order": 9,
       "readingTime": "7 min read",

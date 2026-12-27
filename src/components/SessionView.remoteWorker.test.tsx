@@ -49,6 +49,13 @@ vi.mock("../api", () => ({
     isOpen: false,
     headless: true,
   }),
+  screenGetStatus: vi.fn().mockResolvedValue({
+    available: false,
+    active: false,
+  }),
+  screenStart: vi.fn(),
+  screenStop: vi.fn(),
+  screenGetWsUrl: vi.fn(),
   browserManualLogin: vi.fn(),
   browserOpen: vi.fn(),
   browserPickElement: vi.fn(),

@@ -68,6 +68,10 @@ vi.mock("../api", () => ({
   browserClose: vi.fn(),
   browserForward: vi.fn(),
   browserGetState: vi.fn(),
+  screenGetStatus: vi.fn(),
+  screenStart: vi.fn(),
+  screenStop: vi.fn(),
+  screenGetWsUrl: vi.fn(),
   browserManualLogin: vi.fn(),
   browserOpen: vi.fn(),
   browserPickElement: vi.fn(),
@@ -259,6 +263,10 @@ describe("SessionView", () => {
       logs: [],
       isOpen: false,
       headless: true,
+    });
+    vi.mocked(api.screenGetStatus).mockResolvedValue({
+      available: false,
+      active: false,
     });
     vi.mocked(api.getProject).mockResolvedValue({
       id: "p1",

@@ -9,6 +9,7 @@ pub mod captain;
 pub mod captain_wakeups;
 pub mod connectors;
 pub mod db;
+pub mod desktop;
 pub mod error_log;
 pub mod events;
 pub mod filesystem;

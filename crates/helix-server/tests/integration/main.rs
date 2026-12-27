@@ -28,6 +28,7 @@ mod remote_push_bundle_ws_mcp_tests;
 mod remote_session_activity_and_logs_e2e_tests;
 mod remote_subagent_activity_tests;
 mod remote_worker_e2e_tests;
+mod screen_proxy_and_remote_tests;
 mod secrets_rpc_tests;
 mod server_integration_tests;
 mod service_and_updater_tests;

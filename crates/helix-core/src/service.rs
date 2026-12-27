@@ -23,6 +23,10 @@ use crate::models::{
     SessionSearchHit, SessionTagAssignment, Skill, Tag,
 };
 
+pub use crate::desktop::screen::{
+    screen_get_status, screen_get_ws_url, screen_start, screen_stop,
+};
+
 pub struct PendingPermission {
     pub session_id: String,
     pub project_id: Option<String>,
@@ -179,6 +183,8 @@ pub struct AcpSessionManager {
     pub browser_manager: Arc<crate::browser::BrowserManager>,
     pub browser_pool: Arc<crate::browser::BrowserManagerPool>,
     pub browser_mcp: TokioMutex<Option<Arc<crate::browser::mcp::BrowserMcpServer>>>,
+    pub desktop_manager: Arc<crate::desktop::DesktopManager>,
+    pub desktop_mcp: TokioMutex<Option<Arc<crate::desktop::mcp::DesktopMcpServer>>>,
     pub app_control: Arc<crate::app_control::AppControlManager>,
     pub app_control_mcp: TokioMutex<Option<Arc<crate::app_control::mcp::AppControlMcpServer>>>,
     pub terminal_manager: Arc<crate::terminal::TerminalManager>,
@@ -254,6 +260,8 @@ impl Default for AcpSessionManager {
             browser_manager: Arc::new(crate::browser::BrowserManager::default()),
             browser_pool: Arc::new(crate::browser::BrowserManagerPool::default()),
             browser_mcp: TokioMutex::new(None),
+            desktop_manager: Arc::new(crate::desktop::DesktopManager::default()),
+            desktop_mcp: TokioMutex::new(None),
             app_control: Arc::new(crate::app_control::AppControlManager::default()),
             app_control_mcp: TokioMutex::new(None),
             terminal_manager: Arc::new(crate::terminal::TerminalManager::default()),
@@ -306,11 +314,13 @@ impl AcpSessionManager {
         let attachment_store = Arc::new(crate::attachments::AttachmentStore::from_data_dir(
             &data_dir,
         ));
+        let desktop_manager = Arc::new(crate::desktop::DesktopManager::from_data_dir(&data_dir));
         let error_logger = Some(Arc::new(
             crate::error_log::PersistentErrorLogger::from_data_dir(&data_dir),
         ));
         Self {
             secret_store,
+            desktop_manager,
             voice_manager: Arc::new(crate::voice::VoiceManager::new(data_dir)),
             attachment_store,
             error_logger,
@@ -323,6 +333,14 @@ impl AcpSessionManager {
         logger: Arc<crate::error_log::PersistentErrorLogger>,
     ) -> Self {
         self.error_logger = Some(logger);
+        self
+    }
+
+    pub fn with_desktop_manager(
+        mut self,
+        desktop_manager: Arc<crate::desktop::DesktopManager>,
+    ) -> Self {
+        self.desktop_manager = desktop_manager;
         self
     }
 
@@ -494,6 +512,7 @@ impl AcpSessionManager {
     pub async fn close_session_acp(&self, session_id: &str) -> bool {
         self.clear_session_memory_versions(session_id);
         self.browser_pool.close_session(session_id).await;
+        self.desktop_manager.destroy_session_if_active(session_id).await;
         if let Some(cached) = self.sessions.lock().await.remove(session_id) {
             let _ = cached.client.close().await;
             return true;
@@ -510,11 +529,13 @@ impl AcpSessionManager {
         };
         let count = drained.len();
         if count == 0 {
+            self.desktop_manager.destroy_all_active().await;
             return 0;
         }
         let close_futs = drained.into_iter().map(|(session_id, cached)| async move {
             self.clear_session_memory_versions(&session_id);
             self.browser_pool.close_session(&session_id).await;
+            self.desktop_manager.destroy_session_if_active(&session_id).await;
             let _ = tokio::time::timeout(
                 std::time::Duration::from_secs(5),
                 cached.client.close(),
@@ -522,6 +543,7 @@ impl AcpSessionManager {
             .await;
         });
         futures::future::join_all(close_futs).await;
+        self.desktop_manager.destroy_all_active().await;
         count
     }
 
@@ -637,6 +659,7 @@ impl AcpSessionManager {
         for (session_id, cached) in evicted {
             self.clear_session_memory_versions(&session_id);
             self.browser_pool.close_session(&session_id).await;
+            self.desktop_manager.destroy_session_if_active(&session_id).await;
             eprintln!(
                 "[acp] evicting idle session {} (agent {}, resumable={})",
                 session_id,
@@ -645,6 +668,7 @@ impl AcpSessionManager {
             );
             let _ = cached.client.close().await;
         }
+        let _ = self.desktop_manager.gc_idle_spaces_if_due().await;
         count
     }
 
@@ -1978,6 +2002,7 @@ pub async fn delete_session_with_events(
         acp_manager.pending_messages.clear_session(child_id);
         acp_manager.pty_manager.close_for_session(child_id);
         acp_manager.browser_pool.close_session(child_id).await;
+        acp_manager.desktop_manager.destroy_session_if_active(child_id).await;
     }
 
     if !child_ids.is_empty() {
@@ -1993,6 +2018,7 @@ pub async fn delete_session_with_events(
     }
     acp_manager.pty_manager.close_for_session(&id);
     acp_manager.browser_pool.close_session(&id).await;
+    acp_manager.desktop_manager.destroy_session_if_active(&id).await;
     acp_manager.session_allow_all.lock().await.remove(&id);
     acp_manager.session_allowed_tools.lock().await.remove(&id);
     acp_manager.session_prompt_locks.lock().await.remove(&id);
@@ -4979,6 +5005,12 @@ async fn ensure_acp_session(
             supports_mcp_http,
         )
         .await
+        {
+            mcp_servers.push(descriptor);
+        }
+
+        if let Some(descriptor) =
+            resolve_desktop_mcp_descriptor(acp_manager, session_id, supports_mcp_http).await
         {
             mcp_servers.push(descriptor);
         }
@@ -19256,6 +19288,32 @@ pub async fn resolve_worker_mcp_descriptor(
     }
 }
 
+pub async fn resolve_desktop_mcp_descriptor(
+    acp_manager: &AcpSessionManager,
+    session_id: &str,
+    supports_mcp_http: bool,
+) -> Option<Value> {
+    if !acp_manager.desktop_manager.should_register_mcp() {
+        return None;
+    }
+    let mut dmcp_guard = acp_manager.desktop_mcp.lock().await;
+    if dmcp_guard.is_none() {
+        if let Ok(srv) =
+            crate::desktop::mcp::DesktopMcpServer::start(acp_manager.desktop_manager.clone()).await
+        {
+            *dmcp_guard = Some(srv);
+        }
+    }
+    dmcp_guard.as_ref().map(|srv| {
+        crate::mcp_proxy::build_internal_mcp_descriptor_with_bearer(
+            "helix-desktop",
+            &srv.url_for_session(session_id),
+            Some(srv.bearer_token()),
+            supports_mcp_http,
+        )
+    })
+}
+
 pub async fn get_secrets_access_config(db: &Db) -> crate::models::SecretsAccessConfig {
     crate::secrets::load_secrets_access_config(db).await
 }
@@ -22165,6 +22223,7 @@ pub async fn disconnect_session_acp(
         let _ = cached.client.close().await;
     }
     acp_manager.browser_pool.close_session(&session_id).await;
+    acp_manager.desktop_manager.destroy_session_if_active(&session_id).await;
     acp_manager.clear_session_logs(&session_id);
     acp_manager.clear_session_memory_versions(&session_id);
     Ok(())
