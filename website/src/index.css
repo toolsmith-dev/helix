@@ -18,6 +18,51 @@
   }
 }
 
+/* Search modal theme tokens (light defaults, dark overrides via html.dark) */
+:root {
+  --search-backdrop: rgba(15, 23, 42, 0.55);
+  --search-panel-bg: #ffffff;
+  --search-panel-border: rgba(15, 23, 42, 0.12);
+  --search-panel-fg: #0f172a;
+  --search-title-fg: #0f172a;
+  --search-muted: #475569;
+  --search-hover-bg: rgba(15, 23, 42, 0.045);
+  --search-selected-bg: rgba(56, 189, 248, 0.12);
+  --search-selected-border: rgba(56, 189, 248, 0.45);
+  --search-chip-bg: rgba(15, 23, 42, 0.05);
+  --search-chip-border: rgba(15, 23, 42, 0.12);
+  --search-chip-fg: #0f172a;
+  --search-accent: #0284c7;
+  --search-kbd-bg: rgba(15, 23, 42, 0.05);
+  --search-kbd-border: rgba(15, 23, 42, 0.14);
+  --search-mark-bg: rgba(56, 189, 248, 0.22);
+  --search-mark-fg: #0c4a6e;
+  --search-suggestion-bg: rgba(15, 23, 42, 0.04);
+  --search-suggestion-hover-bg: rgba(56, 189, 248, 0.12);
+}
+
+html.dark {
+  --search-backdrop: rgba(0, 0, 0, 0.68);
+  --search-panel-bg: #0c0d12;
+  --search-panel-border: rgba(255, 255, 255, 0.11);
+  --search-panel-fg: #f4f4f5;
+  --search-title-fg: #fafafa;
+  --search-muted: #a1a1aa;
+  --search-hover-bg: rgba(255, 255, 255, 0.04);
+  --search-selected-bg: rgba(56, 189, 248, 0.11);
+  --search-selected-border: rgba(56, 189, 248, 0.38);
+  --search-chip-bg: rgba(255, 255, 255, 0.045);
+  --search-chip-border: rgba(255, 255, 255, 0.1);
+  --search-chip-fg: #d4d4d8;
+  --search-accent: #38bdf8;
+  --search-kbd-bg: rgba(255, 255, 255, 0.05);
+  --search-kbd-border: rgba(255, 255, 255, 0.12);
+  --search-mark-bg: rgba(56, 189, 248, 0.24);
+  --search-mark-fg: #bae6fd;
+  --search-suggestion-bg: rgba(255, 255, 255, 0.04);
+  --search-suggestion-hover-bg: rgba(56, 189, 248, 0.12);
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;

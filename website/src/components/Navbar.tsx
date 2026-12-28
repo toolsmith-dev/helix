@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Download, Github, Menu, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Download, Github, Menu, Search, X } from 'lucide-react';
 import {
   createFallbackReleaseDownloads,
   detectBrowserPlatform,
@@ -9,8 +9,10 @@ import {
   type DownloadPlatformId,
   type ResolvedReleaseDownloads,
 } from '../lib/downloads';
-import { withBase } from '../lib/media';
+import { getBaseUrl, withBase } from '../lib/media';
 import { REPO_URL } from '../lib/landing';
+import { getSearchShortcutHint, isSearchShortcut, preloadPagefind } from '../lib/search';
+import { SearchModal } from './SearchModal';
 
 interface NavbarProps {
   currentPath: string;
@@ -19,6 +21,9 @@ interface NavbarProps {
 
 export function Navbar({ currentPath, onNavigate }: NavbarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [shortcutHint, setShortcutHint] = useState('Ctrl K');
+  const searchTriggerRef = useRef<HTMLButtonElement>(null);
   const [detectedPlatform, setDetectedPlatform] = useState<DownloadPlatformId | null>(null);
   const [release, setRelease] = useState<ResolvedReleaseDownloads>(() =>
     createFallbackReleaseDownloads()
@@ -55,6 +60,34 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [mobileOpen]);
 
+  useEffect(() => {
+    setShortcutHint(
+      getSearchShortcutHint({
+        platform: typeof navigator !== 'undefined' ? navigator.platform : '',
+        userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+      })
+    );
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isSearchShortcut(e)) {
+        e.preventDefault();
+        setMobileOpen(false);
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const closeSearch = useCallback(() => setSearchOpen(false), []);
+
+  const handleOpenSearch = () => {
+    setMobileOpen(false);
+    setSearchOpen(true);
+  };
+
   const handleNav = (e: React.MouseEvent<HTMLAnchorElement>, path: string) => {
     if (onNavigate && !path.startsWith('http') && !path.includes('#')) {
       e.preventDefault();
@@ -66,7 +99,11 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
   };
 
   return (
-    <header className="sticky top-0 z-40 border-b border-white/[0.07] bg-surface-950/80 backdrop-blur-xl">
+    <>
+    <header
+      className="sticky top-0 z-40 border-b border-white/[0.07] bg-surface-950/80 backdrop-blur-xl"
+      data-pagefind-ignore="all"
+    >
       <div
         className={`mx-auto flex h-14 items-center justify-between px-4 sm:px-6 lg:px-8 ${
           isDocs ? 'max-w-7xl' : 'max-w-6xl'
@@ -91,28 +128,31 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
         </a>
 
         {/* Desktop nav */}
-        <nav className="hidden md:flex items-center gap-1" aria-label="Primary navigation">
+        <nav
+          className="hidden md:flex items-center gap-0.5 lg:gap-1"
+          aria-label="Primary navigation"
+        >
           <a
             href={`${withBase('')}#captains`}
-            className="rounded-lg px-3 py-1.5 text-sm font-medium text-zinc-400 transition-colors duration-150 hover:bg-white/[0.04] hover:text-zinc-100"
+            className="rounded-lg px-2 py-1.5 text-sm font-medium text-zinc-400 transition-colors duration-150 hover:bg-white/[0.04] hover:text-zinc-100 lg:px-3"
           >
             Captains
           </a>
           <a
             href={`${withBase('')}#modes-and-board`}
-            className="rounded-lg px-3 py-1.5 text-sm font-medium text-zinc-400 transition-colors duration-150 hover:bg-white/[0.04] hover:text-zinc-100"
+            className="rounded-lg px-2 py-1.5 text-sm font-medium text-zinc-400 transition-colors duration-150 hover:bg-white/[0.04] hover:text-zinc-100 lg:px-3"
           >
             Board
           </a>
           <a
             href={`${withBase('')}#connectors`}
-            className="rounded-lg px-3 py-1.5 text-sm font-medium text-zinc-400 transition-colors duration-150 hover:bg-white/[0.04] hover:text-zinc-100"
+            className="rounded-lg px-2 py-1.5 text-sm font-medium text-zinc-400 transition-colors duration-150 hover:bg-white/[0.04] hover:text-zinc-100 lg:px-3"
           >
             Telegram
           </a>
           <a
             href={`${withBase('')}#demos`}
-            className="rounded-lg px-3 py-1.5 text-sm font-medium text-zinc-400 transition-colors duration-150 hover:bg-white/[0.04] hover:text-zinc-100"
+            className="rounded-lg px-2 py-1.5 text-sm font-medium text-zinc-400 transition-colors duration-150 hover:bg-white/[0.04] hover:text-zinc-100 lg:px-3"
           >
             Demos
           </a>
@@ -120,7 +160,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
             href={withBase('docs/getting-started/')}
             onClick={(e) => handleNav(e, '/docs/getting-started/')}
             aria-current={isDocs ? 'page' : undefined}
-            className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors duration-150 ${
+            className={`rounded-lg px-2 py-1.5 text-sm font-medium transition-colors duration-150 lg:px-3 ${
               isDocs
                 ? 'bg-white/[0.06] text-white'
                 : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100'
@@ -130,46 +170,65 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
           </a>
           <a
             href={`${withBase('')}#faq`}
-            className="rounded-lg px-3 py-1.5 text-sm font-medium text-zinc-400 transition-colors duration-150 hover:bg-white/[0.04] hover:text-zinc-100"
+            className="rounded-lg px-2 py-1.5 text-sm font-medium text-zinc-400 transition-colors duration-150 hover:bg-white/[0.04] hover:text-zinc-100 lg:px-3"
           >
             FAQ
           </a>
         </nav>
 
-        <div className="hidden md:flex items-center gap-2.5">
-          <a
-            href={REPO_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-zinc-300 transition-all duration-150 hover:border-white/[0.18] hover:bg-white/[0.07] hover:text-white"
+        <div className="flex items-center gap-1.5 md:gap-2.5">
+          <button
+            ref={searchTriggerRef}
+            type="button"
+            onClick={handleOpenSearch}
+            onMouseEnter={() => preloadPagefind(getBaseUrl())}
+            onFocus={() => preloadPagefind(getBaseUrl())}
+            aria-label="Search documentation"
+            aria-haspopup="dialog"
+            aria-keyshortcuts="Control+K Meta+K"
+            title="Search documentation"
+            data-search-trigger="true"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.03] px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition-all duration-150 hover:border-white/[0.18] hover:bg-white/[0.07] hover:text-white"
           >
-            <Github className="h-3.5 w-3.5" aria-hidden="true" />
-            GitHub
-          </a>
-          <a
-            href={downloadHref}
-            target={isDirectDownload ? undefined : '_blank'}
-            rel={isDirectDownload ? undefined : 'noopener noreferrer'}
-            title={downloadLabel}
-            aria-label={downloadLabel}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-50 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 shadow-[0_0_20px_rgba(0,217,255,0.16)] transition-all duration-150 hover:bg-white"
+            <Search className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Search</span>
+            <kbd className="hidden items-center rounded border border-white/[0.1] bg-white/[0.04] px-1 py-0.5 font-mono text-[10px] text-zinc-400 lg:inline-flex">
+              {shortcutHint}
+            </kbd>
+          </button>
+          <div className="hidden md:flex items-center gap-2.5">
+            <a
+              href={REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hidden lg:inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.03] px-3 py-1.5 text-xs font-medium text-zinc-300 transition-all duration-150 hover:border-white/[0.18] hover:bg-white/[0.07] hover:text-white"
+            >
+              <Github className="h-3.5 w-3.5" aria-hidden="true" />
+              GitHub
+            </a>
+            <a
+              href={downloadHref}
+              target={isDirectDownload ? undefined : '_blank'}
+              rel={isDirectDownload ? undefined : 'noopener noreferrer'}
+              title={downloadLabel}
+              aria-label={downloadLabel}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-50 px-3.5 py-1.5 text-xs font-semibold text-zinc-950 shadow-[0_0_20px_rgba(0,217,255,0.16)] transition-all duration-150 hover:bg-white"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              Download
+            </a>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobileOpen((prev) => !prev)}
+            className="md:hidden inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent p-2 text-zinc-300 transition-colors duration-150 hover:border-white/[0.08] hover:bg-white/[0.05] hover:text-white"
+            aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            aria-expanded={mobileOpen}
+            aria-controls="mobile-nav-drawer"
           >
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            Download
-          </a>
+            {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+          </button>
         </div>
-
-        {/* Mobile menu toggle */}
-        <button
-          type="button"
-          onClick={() => setMobileOpen((prev) => !prev)}
-          className="md:hidden inline-flex items-center justify-center rounded-lg border border-transparent p-2 text-zinc-300 transition-colors duration-150 hover:border-white/[0.08] hover:bg-white/[0.05] hover:text-white"
-          aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
-          aria-expanded={mobileOpen}
-          aria-controls="mobile-nav-drawer"
-        >
-          {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-        </button>
       </div>
 
       {/* Mobile menu */}
@@ -257,5 +316,9 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
         </nav>
       )}
     </header>
+    {searchOpen && (
+      <SearchModal onClose={closeSearch} returnFocusRef={searchTriggerRef} />
+    )}
+    </>
   );
 }

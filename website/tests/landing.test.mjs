@@ -26,10 +26,53 @@ import {
   lerp,
   segmentProgress,
 } from '../src/lib/landingMotion.ts';
+import { resolveFocusTrapMove } from '../src/lib/focusTrap.ts';
+import {
+  buildSearchHits,
+  createPagefindLoader,
+  decodeExcerptEntities,
+  getPagefindBundleUrl,
+  getSearchShortcutHint,
+  isSearchShortcut,
+  normalizeBaseUrl,
+  parseExcerptSegments,
+} from '../src/lib/search.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const websiteRoot = path.resolve(__dirname, '..');
 const distHtmlPath = path.join(websiteRoot, 'dist', 'index.html');
+
+function assertSearchTrigger(html, pageLabel) {
+  const match = html.match(
+    /<button\b[^>]*data-search-trigger="true"[^>]*>([\s\S]*?)<\/button>/
+  );
+  assert.ok(match, `${pageLabel}: missing search trigger button`);
+  const openTag = match[0].slice(0, match[0].indexOf('>'));
+  assert.ok(
+    openTag.includes('aria-label="Search documentation"'),
+    `${pageLabel}: search trigger missing aria-label`
+  );
+  assert.ok(
+    openTag.includes('aria-haspopup="dialog"'),
+    `${pageLabel}: search trigger missing aria-haspopup`
+  );
+  assert.ok(
+    openTag.includes('aria-keyshortcuts="Control+K Meta+K"'),
+    `${pageLabel}: search trigger missing keyboard shortcut metadata`
+  );
+  assert.ok(match[1].includes('<svg'), `${pageLabel}: search trigger missing icon`);
+  assert.ok(match[1].includes('Search'), `${pageLabel}: search trigger missing Search label`);
+  assert.match(
+    match[1],
+    /<kbd\b[^>]*class="[^"]*\bhidden\b[^"]*\blg:inline-flex\b[^"]*"[^>]*>(?:Ctrl K|⌘K)<\/kbd>/,
+    `${pageLabel}: search trigger missing desktop-gated shortcut hint`
+  );
+  assert.equal(
+    /<kbd\b[^>]*class="[^"]*\bmd:hidden\b/.test(match[1]),
+    false,
+    `${pageLabel}: search shortcut hint should not show on touch/tablet widths`
+  );
+}
 
 test('math helpers clamp, lerp, ease, and segment progress safely', () => {
   assert.equal(clamp(-2, 0, 1), 0);
@@ -171,6 +214,330 @@ test('linux worker docs page embeds the SVG architecture diagram instead of ASCI
     docHtml.includes('┌────────────────'),
     false,
     'Linux worker doc should not contain the legacy ASCII architecture diagram'
+  );
+});
+
+test('search helpers normalize base paths, Pagefind bundle URLs, and shortcut hints', () => {
+  assert.equal(normalizeBaseUrl('/helix/'), '/helix/');
+  assert.equal(normalizeBaseUrl('/helix'), '/helix/');
+  assert.equal(normalizeBaseUrl('helix'), '/helix/');
+  assert.equal(normalizeBaseUrl(''), '/');
+  assert.equal(normalizeBaseUrl('https://example.com/helix'), 'https://example.com/helix/');
+  assert.equal(getPagefindBundleUrl('/helix/'), '/helix/pagefind/pagefind.js');
+  assert.equal(getPagefindBundleUrl('/'), '/pagefind/pagefind.js');
+  assert.equal(
+    getSearchShortcutHint({
+      platform: 'MacIntel',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+    }),
+    '⌘K'
+  );
+  assert.equal(
+    getSearchShortcutHint({
+      platform: 'Win32',
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    }),
+    'Ctrl K'
+  );
+});
+
+test('isSearchShortcut accepts physical KeyK on non-Latin layouts and rejects modifierless keys', () => {
+  assert.equal(
+    isSearchShortcut({ key: 'k', code: 'KeyK', ctrlKey: true }),
+    true
+  );
+  assert.equal(
+    isSearchShortcut({ key: 'k', code: 'KeyK', metaKey: true }),
+    true
+  );
+  assert.equal(
+    isSearchShortcut({ key: 'л', code: 'KeyK', ctrlKey: true }),
+    true,
+    'physical KeyK must match when the layout produces a non-Latin character'
+  );
+  assert.equal(
+    isSearchShortcut({ key: 'k', code: 'Unidentified', metaKey: true }),
+    true,
+    'key fallback should still work when code is unavailable'
+  );
+  assert.equal(isSearchShortcut({ key: 'k', code: 'KeyK' }), false);
+  assert.equal(isSearchShortcut({ key: 'л', code: 'KeyK', ctrlKey: true, altKey: true }), false);
+  assert.equal(isSearchShortcut({ key: 'j', code: 'KeyJ', ctrlKey: true }), false);
+});
+
+test('resolveFocusTrapMove redirects Tab and Shift+Tab from body or non-tab-order elements', () => {
+  // activeIndex=-1 covers <body>, elements outside the dialog, and elements
+  // inside the dialog that are not in the tab order (e.g. result anchors).
+  assert.deepEqual(resolveFocusTrapMove(3, -1, false), {
+    preventDefault: true,
+    targetIndex: 0,
+  });
+  assert.deepEqual(resolveFocusTrapMove(3, -1, true), {
+    preventDefault: true,
+    targetIndex: 2,
+  });
+  assert.deepEqual(resolveFocusTrapMove(3, 0, true), {
+    preventDefault: true,
+    targetIndex: 2,
+  });
+  assert.deepEqual(resolveFocusTrapMove(3, 2, false), {
+    preventDefault: true,
+    targetIndex: 0,
+  });
+  // Interior movement stays native.
+  assert.deepEqual(resolveFocusTrapMove(3, 1, false), {
+    preventDefault: false,
+    targetIndex: null,
+  });
+  assert.deepEqual(resolveFocusTrapMove(3, 1, true), {
+    preventDefault: false,
+    targetIndex: null,
+  });
+  assert.deepEqual(resolveFocusTrapMove(0, -1, false), {
+    preventDefault: true,
+    targetIndex: null,
+  });
+});
+
+test('createPagefindLoader resets failed instances so retry re-initializes Pagefind', async () => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'window', { value: {}, configurable: true });
+  Object.defineProperty(globalThis, 'document', { value: {}, configurable: true });
+
+  try {
+    let importCalls = 0;
+    let initCalls = 0;
+    let destroyCalls = 0;
+    let failInit = true;
+    const pagefindModule = {
+      options: async () => {},
+      init: async () => {
+        initCalls += 1;
+        if (failInit) throw new Error('503 fetching pagefind-entry.json');
+      },
+      search: async () => ({ results: [] }),
+      destroy: async () => {
+        destroyCalls += 1;
+      },
+    };
+    const loader = createPagefindLoader(async () => {
+      importCalls += 1;
+      return pagefindModule;
+    });
+
+    await assert.rejects(
+      loader.load('/helix/'),
+      /503 fetching pagefind-entry\.json/
+    );
+    assert.equal(importCalls, 1);
+    assert.equal(initCalls, 1);
+    assert.equal(destroyCalls, 0);
+
+    failInit = false;
+    await loader.reset();
+    assert.equal(destroyCalls, 1, 'reset must destroy the failed Pagefind instance');
+
+    const loaded = await loader.load('/helix/');
+    assert.equal(loaded, pagefindModule);
+    assert.equal(importCalls, 2, 'retry must re-import and re-initialize');
+    assert.equal(initCalls, 2, 'retry must re-run Pagefind init after reset');
+
+    await loader.load('/helix/');
+    assert.equal(importCalls, 2, 'successful loads remain cached');
+    assert.equal(initCalls, 2);
+
+    await loader.reset();
+    assert.equal(destroyCalls, 2);
+    await loader.load('/helix/');
+    assert.equal(importCalls, 3);
+    assert.equal(initCalls, 3);
+  } finally {
+    if (previousWindow) {
+      Object.defineProperty(globalThis, 'window', previousWindow);
+    } else {
+      delete globalThis.window;
+    }
+    if (previousDocument) {
+      Object.defineProperty(globalThis, 'document', previousDocument);
+    } else {
+      delete globalThis.document;
+    }
+  }
+});
+
+test('parseExcerptSegments highlights marks, decodes entities, and keeps non-mark HTML inert', () => {
+  const segments = parseExcerptSegments(
+    'Use <mark>Remote</mark> access &amp; &lt;TLS&gt; <script>alert(1)</script>'
+  );
+  assert.deepEqual(segments, [
+    { text: 'Use ', highlight: false },
+    { text: 'Remote', highlight: true },
+    { text: ' access & <TLS> <script>alert(1)</script>', highlight: false },
+  ]);
+  assert.equal(
+    decodeExcerptEntities('&#39;quoted&#39; &#x27;x&#x27; &nbsp; &unknown;'),
+    "'quoted' 'x' \u00a0 &unknown;"
+  );
+  assert.deepEqual(parseExcerptSegments(''), []);
+});
+
+test('buildSearchHits flattens page hits and section deep links with category metadata and caps', () => {
+  const fragments = [
+    {
+      url: '/helix/docs/remote-headless-pwa/',
+      excerpt: 'Pair devices with <mark>remote</mark> <mark>access</mark>.',
+      plain_excerpt: 'Pair devices with remote access.',
+      meta: {
+        title: 'Remote Access, Headless Server & Mobile PWA',
+        category: 'Remote & Mobile',
+      },
+      sub_results: [
+        {
+          title: 'Remote Access, Headless Server & Mobile PWA',
+          url: '/helix/docs/remote-headless-pwa/',
+          excerpt: 'intro',
+          plain_excerpt: 'intro',
+          locations: [1],
+          weighted_locations: [],
+        },
+        {
+          title: 'Enable Remote Access',
+          url: '/helix/docs/remote-headless-pwa/#enable-remote-access',
+          excerpt: 'Enable <mark>remote</mark> <mark>access</mark>',
+          plain_excerpt: 'Enable remote access',
+          locations: [2],
+          weighted_locations: [],
+          anchor: { element: 'h2', id: 'enable-remote-access', location: 2 },
+        },
+        {
+          title: 'Pair a Device',
+          url: '/helix/docs/remote-headless-pwa/#pair-a-device',
+          excerpt: 'Pair',
+          plain_excerpt: 'Pair',
+          locations: [3],
+          weighted_locations: [],
+          anchor: { element: 'h2', id: 'pair-a-device', location: 3 },
+        },
+        {
+          title: 'Third Section',
+          url: '/helix/docs/remote-headless-pwa/#third-section',
+          excerpt: 'Third',
+          plain_excerpt: 'Third',
+          locations: [4],
+          weighted_locations: [],
+          anchor: { element: 'h3', id: 'third-section', location: 4 },
+        },
+      ],
+      anchors: [],
+      filters: { category: ['Remote & Mobile'] },
+      content: '',
+      word_count: 100,
+    },
+    {
+      url: '/helix/docs/workspace-memory-mcp-browser/',
+      excerpt: 'Configure <mark>mcp</mark>',
+      plain_excerpt: 'Configure mcp',
+      meta: {
+        title: 'Workspace, Memory, MCP Servers, Browser & Permissions',
+        category: 'Configuration',
+      },
+      sub_results: [],
+      anchors: [],
+      filters: { category: ['Configuration'] },
+      content: '',
+      word_count: 100,
+    },
+  ];
+
+  const hits = buildSearchHits(fragments, { maxResults: 5, maxSectionsPerPage: 2 });
+  assert.equal(hits.length, 4);
+  assert.deepEqual(hits[0], {
+    docTitle: 'Remote Access, Headless Server & Mobile PWA',
+    category: 'Remote & Mobile',
+    href: '/helix/docs/remote-headless-pwa/',
+    excerpt: 'Pair devices with <mark>remote</mark> <mark>access</mark>.',
+  });
+  assert.equal(hits[1].docTitle, 'Remote Access, Headless Server & Mobile PWA');
+  assert.equal(hits[1].category, 'Remote & Mobile');
+  assert.equal(hits[1].sectionTitle, 'Enable Remote Access');
+  assert.equal(hits[1].href, '/helix/docs/remote-headless-pwa/#enable-remote-access');
+  assert.equal(hits[2].sectionTitle, 'Pair a Device');
+  assert.equal(hits[3].docTitle, 'Workspace, Memory, MCP Servers, Browser & Permissions');
+  assert.equal(hits[3].category, 'Configuration');
+
+  const capped = buildSearchHits(fragments, { maxResults: 2, maxSectionsPerPage: 1 });
+  assert.equal(capped.length, 2);
+  assert.equal(capped[1].sectionTitle, 'Enable Remote Access');
+});
+
+test('prerendered docs and landing pages expose the search trigger and docs Pagefind markup', () => {
+  const docsIndex = JSON.parse(
+    fs.readFileSync(path.join(websiteRoot, 'content', 'docs', 'index.json'), 'utf-8')
+  );
+  for (const article of docsIndex.articles) {
+    const docHtmlPath = path.join(
+      websiteRoot,
+      'dist',
+      'docs',
+      article.slug,
+      'index.html'
+    );
+    assert.ok(fs.existsSync(docHtmlPath), `Missing prerendered doc: ${article.slug}`);
+    const html = fs.readFileSync(docHtmlPath, 'utf-8');
+    assertSearchTrigger(html, article.slug);
+    assert.ok(html.includes('data-pagefind-body'), `${article.slug}: missing data-pagefind-body`);
+    assert.match(
+      html,
+      /<h1\b[^>]*data-pagefind-meta="title"[^>]*>/,
+      `${article.slug}: h1 missing data-pagefind-meta="title"`
+    );
+    assert.ok(
+      html.includes('data-pagefind-meta="category"'),
+      `${article.slug}: missing category metadata`
+    );
+    assert.ok(
+      html.includes('data-pagefind-filter="category"'),
+      `${article.slug}: missing category filter`
+    );
+    assert.match(
+      html,
+      /<header\b[^>]*data-pagefind-ignore="all"/,
+      `${article.slug}: navbar missing data-pagefind-ignore`
+    );
+    assert.match(
+      html,
+      /<footer\b[^>]*data-pagefind-ignore="all"/,
+      `${article.slug}: footer missing data-pagefind-ignore`
+    );
+    assert.match(
+      html,
+      /<aside\b[^>]*id="docs-sidebar-nav"[^>]*data-pagefind-ignore="all"/,
+      `${article.slug}: docs sidebar missing data-pagefind-ignore`
+    );
+    assert.match(
+      html,
+      /<article\b[^>]*class="[^"]*doc-prose[^"]*"[\s\S]*?<h2\b[^>]*\bid="[^"]+"/,
+      `${article.slug}: doc section heading with id missing`
+    );
+  }
+
+  const landingHtml = fs.readFileSync(distHtmlPath, 'utf-8');
+  assertSearchTrigger(landingHtml, 'landing');
+  assert.equal(
+    landingHtml.includes('data-pagefind-body'),
+    false,
+    'Landing page must stay out of the docs search index'
+  );
+  assert.equal(
+    landingHtml.includes('data-pagefind-meta="title"'),
+    false,
+    'Landing page must not emit doc Pagefind metadata'
+  );
+  assert.equal(
+    landingHtml.includes('role="dialog"'),
+    false,
+    'Search modal should only mount in the browser after opening'
   );
 });
 

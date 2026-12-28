@@ -35,6 +35,82 @@ for (const article of docsIndex.articles) {
   assertFileExists(path.join('docs', article.slug, 'index.html'));
 }
 
+// 1b. Check Pagefind output exists and indexed every docs article
+const pagefindDir = path.join(distDir, 'pagefind');
+assertFileExists('pagefind/pagefind.js');
+assertFileExists('pagefind/pagefind-entry.json');
+
+let pagefindIndexChunks = [];
+try {
+  pagefindIndexChunks = fs
+    .readdirSync(path.join(pagefindDir, 'index'))
+    .filter((name) => name.endsWith('.pf_index'));
+} catch {
+  errors.push('Missing Pagefind index chunk directory: pagefind/index');
+}
+
+if (fs.existsSync(path.join(pagefindDir, 'index')) && pagefindIndexChunks.length === 0) {
+  errors.push('Pagefind index directory contains no .pf_index chunks');
+}
+
+assertFileExists('pagefind/pagefind-worker.js');
+
+// Unused default Pagefind UI bundles must be pruned from the shipped output.
+for (const prunedFile of [
+  'pagefind-ui.js',
+  'pagefind-ui.css',
+  'pagefind-modular-ui.js',
+  'pagefind-modular-ui.css',
+  'pagefind-component-ui.js',
+  'pagefind-component-ui.css',
+  'pagefind-highlight.js',
+]) {
+  if (fs.existsSync(path.join(pagefindDir, prunedFile))) {
+    errors.push(`Unused Pagefind UI bundle still shipped: pagefind/${prunedFile}`);
+  }
+}
+
+const pagefindEntryPath = path.join(pagefindDir, 'pagefind-entry.json');
+if (fs.existsSync(pagefindEntryPath)) {
+  try {
+    const entry = JSON.parse(fs.readFileSync(pagefindEntryPath, 'utf-8'));
+    const languageEntries = Object.values(entry.languages || {});
+    const indexedPages = languageEntries.reduce(
+      (sum, language) => sum + (Number(language.page_count) || 0),
+      0
+    );
+    if (indexedPages !== docsIndex.articles.length) {
+      errors.push(
+        `Pagefind indexed ${indexedPages} pages, expected ${docsIndex.articles.length} docs articles`
+      );
+    }
+
+    const usedWasm = new Set();
+    for (const language of languageEntries) {
+      if (typeof language?.hash === 'string' && language.hash.length > 0) {
+        assertFileExists(path.join('pagefind', `pagefind.${language.hash}.pf_meta`));
+      }
+      if (typeof language?.wasm === 'string' && language.wasm.length > 0) {
+        usedWasm.add(language.wasm);
+        assertFileExists(path.join('pagefind', `wasm.${language.wasm}.pagefind`));
+      } else {
+        errors.push('Pagefind language entry is missing its wasm bundle name');
+      }
+    }
+
+    if (languageEntries.length > 0 && fs.existsSync(pagefindDir)) {
+      for (const name of fs.readdirSync(pagefindDir)) {
+        const match = name.match(/^wasm\.(.+)\.pagefind$/);
+        if (match && usedWasm.size > 0 && !usedWasm.has(match[1])) {
+          errors.push(`Unused Pagefind wasm bundle still shipped: pagefind/${name}`);
+        }
+      }
+    }
+  } catch (error) {
+    errors.push(`Invalid Pagefind entry JSON: ${error.message}`);
+  }
+}
+
 // 2. Check all manifest media assets + VTT captions
 for (const asset of mediaManifest.assets) {
   assertFileExists(asset.path);
@@ -139,5 +215,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  `Verified ${htmlFiles.length} HTML pages and ${mediaManifest.assets.length} media assets with zero broken references.`
+  `Verified ${htmlFiles.length} HTML pages, ${mediaManifest.assets.length} media assets, and ${pagefindIndexChunks.length} Pagefind index chunk(s) with zero broken references.`
 );
