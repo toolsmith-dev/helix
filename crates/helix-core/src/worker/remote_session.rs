@@ -3544,13 +3544,8 @@ async fn dispatch_initial_remote_bound_turn(
         prompt_text = format!("{}{}", prefix, prompt_text);
     }
 
-    let config_options = acp_manager
-        .session_config_overrides
-        .lock()
-        .await
-        .get(&session.id)
-        .cloned()
-        .unwrap_or_default();
+    let config_options =
+        crate::service::get_session_config_overrides(db, acp_manager, &session.id).await;
 
     let effective_agent_id = session
         .remote_agent_connection_id
