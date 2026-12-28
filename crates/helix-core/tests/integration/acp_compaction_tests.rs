@@ -15,7 +15,7 @@ use helix_core::service::{
     append_compaction_summary_chunk, apply_compaction_update, create_agent_connection,
     create_project, create_session, is_compact_command, is_slash_command,
     list_messages_for_session, send_prompt, AcpSessionManager, CachedAcpSession,
-    PersistedCompaction,
+    PersistedCompaction, MAX_LIVE_COMPACTION_FIELD_BYTES,
 };
 use serde_json::{json, Value};
 
@@ -175,6 +175,61 @@ fn compaction_helpers_track_chunks_and_slash_command() {
     assert_eq!(final_item.summary.as_deref(), Some("Part 1. Part 2."));
     assert_eq!(final_item.before_tokens, Some(100_000));
     assert_eq!(final_item.after_tokens, Some(12_000));
+}
+
+#[test]
+fn live_compaction_summary_and_error_are_capped_with_utf8_safe_head() {
+    let mut list: Vec<PersistedCompaction> = Vec::new();
+    let suffix = "\n... [truncated]";
+    let prefix = "SUMMARY-START ";
+
+    let huge_chunk = format!(
+        "{}{}TAIL-DROPPED",
+        prefix,
+        "🚀".repeat(MAX_LIVE_COMPACTION_FIELD_BYTES / 4 + 64)
+    );
+    let first = append_compaction_summary_chunk(&mut list, "cmp-cap".to_string(), &huge_chunk);
+    let summary = first.summary.as_deref().expect("summary");
+    assert!(summary.len() <= MAX_LIVE_COMPACTION_FIELD_BYTES);
+    assert!(summary.starts_with(prefix));
+    assert!(summary.ends_with(suffix));
+    assert_eq!(summary.matches("... [truncated]").count(), 1);
+    assert!(!summary.contains("TAIL-DROPPED"));
+
+    // Additional chunks after the cap keep the head and stay capped.
+    append_compaction_summary_chunk(&mut list, "cmp-cap".to_string(), " More summary");
+    append_compaction_summary_chunk(&mut list, "cmp-cap".to_string(), &"z".repeat(16 * 1024));
+    let appended = list[0].summary.as_deref().expect("appended summary");
+    assert!(appended.len() <= MAX_LIVE_COMPACTION_FIELD_BYTES);
+    assert!(appended.starts_with(prefix));
+    assert!(appended.ends_with(suffix));
+    assert_eq!(appended.matches("... [truncated]").count(), 1);
+    assert!(!appended.contains("TAIL-DROPPED"));
+
+    let huge_error = format!(
+        "ERROR-START {}",
+        "e".repeat(MAX_LIVE_COMPACTION_FIELD_BYTES + 512)
+    );
+    let completed = apply_compaction_update(
+        &mut list,
+        "cmp-cap".to_string(),
+        "failed".to_string(),
+        Some(format!(
+            "REPLACED-START {}",
+            "🚀".repeat(MAX_LIVE_COMPACTION_FIELD_BYTES / 4 + 64)
+        )),
+        Some(huge_error),
+        Some(100_000),
+        Some(12_000),
+    );
+    let summary = completed.summary.as_deref().expect("replaced summary");
+    assert!(summary.len() <= MAX_LIVE_COMPACTION_FIELD_BYTES);
+    assert!(summary.starts_with("REPLACED-START "));
+    assert!(summary.ends_with(suffix));
+    let error = completed.error.as_deref().expect("capped error");
+    assert!(error.len() <= MAX_LIVE_COMPACTION_FIELD_BYTES);
+    assert!(error.starts_with("ERROR-START "));
+    assert!(error.ends_with(suffix));
 }
 
 struct CompactionMockTransport {

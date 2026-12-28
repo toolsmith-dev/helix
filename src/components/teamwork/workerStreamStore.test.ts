@@ -3,6 +3,7 @@ import {
   MAX_COMPLETED_CONSOLE_ENTRIES,
   MAX_COMPLETED_CONSOLE_TEXT_CHARS,
   MAX_WORKER_STREAM_SESSIONS,
+  MAX_WORKER_STREAM_TEXT_CHARS,
   clearWorkerLiveStreaming,
   getWorkerLiveSnapshot,
   getWorkerStreamSessionCount,
@@ -11,6 +12,12 @@ import {
   resetWorkerStreamStoreForTest,
   subscribeWorkerStreamStore,
 } from "./workerStreamStore";
+import {
+  LIVE_TOOL_TRUNCATED_PREFIX,
+  LIVE_TOOL_TRUNCATED_SUFFIX,
+  MAX_CONSOLE_ENTRY_TEXT_CHARS,
+  MAX_LIVE_TOOL_FIELD_CHARS,
+} from "../../utils/payloadCaps";
 
 const { listeners } = vi.hoisted(() => ({
   listeners: new Map<string, (ev: { payload: unknown }) => void>(),
@@ -44,7 +51,7 @@ describe("workerStreamStore memory bounds and pruning", () => {
           title: `step-${i}`,
           text:
             i === totalEntries - 1
-              ? "X".repeat(MAX_COMPLETED_CONSOLE_TEXT_CHARS + 500)
+              ? `${"X".repeat(MAX_COMPLETED_CONSOLE_TEXT_CHARS + 500)}NEWEST`
               : `log line ${i}`,
         },
       });
@@ -77,10 +84,80 @@ describe("workerStreamStore memory bounds and pruning", () => {
       `log line ${totalEntries - MAX_COMPLETED_CONSOLE_ENTRIES}`,
     );
     const lastEntry = snap.consoleEntries[snap.consoleEntries.length - 1];
-    expect(lastEntry.text.endsWith("…[truncated]")).toBe(true);
+    expect(lastEntry.text.startsWith("... [truncated]\n")).toBe(true);
+    expect(lastEntry.text.endsWith("NEWEST")).toBe(true);
     expect(lastEntry.text.length).toBeLessThanOrEqual(
-      MAX_COMPLETED_CONSOLE_TEXT_CHARS + "…[truncated]".length,
+      MAX_COMPLETED_CONSOLE_TEXT_CHARS,
     );
+
+    unsub();
+  });
+
+  it("caps active worker streaming text, thought, tool payloads, and console text", () => {
+    const unsub = subscribeWorkerStreamStore(() => {});
+
+    listeners.get("prompt-update")?.({
+      payload: {
+        session_id: "w-cap",
+        type: "delta",
+        delta: `${"d".repeat(MAX_WORKER_STREAM_TEXT_CHARS + 512)}STREAM-END`,
+      },
+    });
+    listeners.get("prompt-update")?.({
+      payload: {
+        session_id: "w-cap",
+        type: "thoughtDelta",
+        delta: `${"t".repeat(MAX_WORKER_STREAM_TEXT_CHARS + 512)}THOUGHT-END`,
+      },
+    });
+    listeners.get("acp-console")?.({
+      payload: {
+        sessionId: "w-cap",
+        timestamp: "2026-12-28T18:00:00Z",
+        source: "info",
+        title: "huge",
+        text: `${"a".repeat(MAX_CONSOLE_ENTRY_TEXT_CHARS + 512)}CONSOLE-END`,
+      },
+    });
+    listeners.get("prompt-update")?.({
+      payload: {
+        session_id: "w-cap",
+        type: "toolCall",
+        toolCallId: "tc-big",
+        title: `Big ${"T".repeat(MAX_LIVE_TOOL_FIELD_CHARS + 64)}`,
+        status: "failed",
+        command: `cargo run ${"c".repeat(MAX_LIVE_TOOL_FIELD_CHARS + 64)}`,
+        output: `${"o".repeat(MAX_LIVE_TOOL_FIELD_CHARS + 64)}OUTPUT-END`,
+      },
+    });
+
+    const snap = getWorkerLiveSnapshot("w-cap");
+    expect(snap.streamingText.length).toBeLessThanOrEqual(
+      MAX_WORKER_STREAM_TEXT_CHARS,
+    );
+    expect(snap.streamingText.startsWith("... [truncated]\n")).toBe(true);
+    expect(snap.streamingText.endsWith("STREAM-END")).toBe(true);
+    expect(snap.streamingThought.length).toBeLessThanOrEqual(
+      MAX_WORKER_STREAM_TEXT_CHARS,
+    );
+    expect(snap.streamingThought.startsWith("... [truncated]\n")).toBe(true);
+    expect(snap.streamingThought.endsWith("THOUGHT-END")).toBe(true);
+
+    const consoleText = snap.consoleEntries[0].text;
+    expect(consoleText.length).toBeLessThanOrEqual(MAX_CONSOLE_ENTRY_TEXT_CHARS);
+    expect(consoleText.startsWith("... [truncated]\n")).toBe(true);
+    expect(consoleText.endsWith("CONSOLE-END")).toBe(true);
+
+    const tc = snap.liveToolCalls[0];
+    expect(tc.title.length).toBeLessThanOrEqual(MAX_LIVE_TOOL_FIELD_CHARS);
+    expect(tc.title.startsWith("Big ")).toBe(true);
+    expect(tc.title.endsWith(LIVE_TOOL_TRUNCATED_SUFFIX)).toBe(true);
+    expect(tc.command?.length).toBeLessThanOrEqual(MAX_LIVE_TOOL_FIELD_CHARS);
+    expect(tc.command?.startsWith("cargo run ")).toBe(true);
+    expect(tc.command?.endsWith(LIVE_TOOL_TRUNCATED_SUFFIX)).toBe(true);
+    expect(tc.output?.length).toBeLessThanOrEqual(MAX_LIVE_TOOL_FIELD_CHARS);
+    expect(tc.output?.startsWith(LIVE_TOOL_TRUNCATED_PREFIX)).toBe(true);
+    expect(tc.output?.endsWith("OUTPUT-END")).toBe(true);
 
     unsub();
   });

@@ -8,10 +8,15 @@ import {
   within,
 } from "@testing-library/react";
 import TeamworkDrawer from "./TeamworkDrawer";
+import TeamworkWorkerStream from "./TeamworkWorkerStream";
 import type { TeamworkNote, TeamworkRun, TeamworkTask } from "../../types";
 
 vi.mock("../../api", () => ({
   listMessagesForSession: vi.fn().mockResolvedValue([]),
+}));
+
+vi.mock("./TeamworkWorkerStream", () => ({
+  default: vi.fn(() => null),
 }));
 
 const run: TeamworkRun = {
@@ -66,6 +71,38 @@ const notes: TeamworkNote[] = [
 ];
 
 describe("TeamworkDrawer", () => {
+  it("forwards autoScrollChat to TeamworkWorkerStream", () => {
+    const workerStream = vi.mocked(TeamworkWorkerStream);
+    workerStream.mockClear();
+
+    render(
+      <TeamworkDrawer
+        run={{ ...run, status: "running" }}
+        tasks={[tasks[0]]}
+        notes={[]}
+        agents={[]}
+        autoScrollChat={false}
+        onClose={vi.fn()}
+        onApprove={vi.fn()}
+        onUpdateTask={vi.fn()}
+        onAddTask={vi.fn()}
+        onDeleteTask={vi.fn()}
+        onRetryTask={vi.fn()}
+        onSkipTask={vi.fn()}
+        onMergeWorktree={vi.fn()}
+        onAddNote={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: /workers \(1\)/i }));
+    expect(workerStream).toHaveBeenCalled();
+    const props = workerStream.mock.calls[workerStream.mock.calls.length - 1]?.[0];
+    expect(props).toMatchObject({
+      task: expect.objectContaining({ id: "t1" }),
+      autoScrollChat: false,
+    });
+  });
+
   it("supports Retry/Skip on blocked tasks and Feed note submission", () => {
     const onRetry = vi.fn();
     const onSkip = vi.fn();

@@ -12,7 +12,8 @@ use helix_core::events::EventSink;
 use helix_core::service::{
     create_project, create_session, delete_session_with_events, disconnect_session_acp,
     emit_acp_log, truncate_acp_log_raw, AcpLogEvent, AcpSessionManager, CachedAcpSession,
-    PersistedSubagent, SubagentDeltaThrottle, MAX_ACP_LOG_RAW_BYTES,
+    PersistedSubagent, SubagentDeltaThrottle, ACP_LOG_TRUNCATED_SUFFIX, MAX_ACP_LOG_RAW_BYTES,
+    MAX_LIVE_SUBAGENT_FIELD_BYTES,
 };
 use helix_core::terminal::{
     run_pty_output_coalescer, PTY_OUTPUT_BATCH_MAX_BYTES, PTY_OUTPUT_BATCH_WINDOW,
@@ -104,22 +105,36 @@ fn make_cached_session(last_activity: Instant) -> CachedAcpSession {
 }
 
 #[test]
-fn truncate_acp_log_raw_caps_large_payloads_and_respects_utf8_boundaries() {
+fn truncate_acp_log_raw_caps_total_bytes_and_is_idempotent() {
     let small = "hello world";
     assert_eq!(truncate_acp_log_raw(small, 64), small);
 
     let exact = "a".repeat(MAX_ACP_LOG_RAW_BYTES);
     assert_eq!(truncate_acp_log_raw(&exact, MAX_ACP_LOG_RAW_BYTES), exact);
 
-    let large = "x".repeat(MAX_ACP_LOG_RAW_BYTES + 2500);
+    let large = format!("{}TAIL-CUT", "x".repeat(MAX_ACP_LOG_RAW_BYTES + 2500));
     let truncated = truncate_acp_log_raw(&large, MAX_ACP_LOG_RAW_BYTES);
-    assert!(truncated.ends_with("…[truncated 2500 bytes]"));
-    assert!(truncated.starts_with(&"x".repeat(MAX_ACP_LOG_RAW_BYTES)));
+    assert_eq!(truncated.len(), MAX_ACP_LOG_RAW_BYTES);
+    assert!(truncated.starts_with(&"x".repeat(MAX_ACP_LOG_RAW_BYTES - ACP_LOG_TRUNCATED_SUFFIX.len())));
+    assert!(truncated.ends_with(ACP_LOG_TRUNCATED_SUFFIX));
+    assert_eq!(truncated.matches("... [truncated]").count(), 1);
+    // A backend-capped value must be a fixed point (remote re-emit / frontend hydration).
+    assert_eq!(
+        truncate_acp_log_raw(&truncated, MAX_ACP_LOG_RAW_BYTES),
+        truncated
+    );
 
-    // Multi-byte UTF-8 boundary: "🚀" is 4 bytes; cutting at 6 bytes must step back to 4 bytes
-    let emojis = "🚀🚀🚀"; // 12 bytes
-    let cut = truncate_acp_log_raw(emojis, 6);
-    assert_eq!(cut, "🚀…[truncated 8 bytes]");
+    // Multi-byte UTF-8 boundary: body budget 6 bytes leaves one 4-byte emoji, total 20 <= 22.
+    let emojis = "🚀".repeat(20); // 80 bytes
+    let cut = truncate_acp_log_raw(&emojis, 22);
+    assert_eq!(cut, format!("🚀{}", ACP_LOG_TRUNCATED_SUFFIX));
+    assert!(cut.len() <= 22);
+    assert_eq!(truncate_acp_log_raw(&cut, 22), cut);
+
+    // Degenerate max smaller than the marker stays bounded and ASCII-safe.
+    let tiny = truncate_acp_log_raw(&large, 6);
+    assert_eq!(tiny, "\n... [");
+    assert_eq!(tiny.len(), 6);
 }
 
 #[test]
@@ -141,17 +156,42 @@ fn emit_acp_log_truncates_both_emitted_event_and_ring_buffer() {
         },
     );
 
-    let events = recorded.lock().unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].0, "acp-log");
-    let emitted_raw = events[0].1["raw"].as_str().expect("raw string");
-    assert!(emitted_raw.ends_with("…[truncated 4096 bytes]"));
-    assert!(emitted_raw.len() < MAX_ACP_LOG_RAW_BYTES + 64);
+    let first_raw = {
+        let events = recorded.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, "acp-log");
+        let emitted_raw = events[0].1["raw"].as_str().expect("raw string").to_string();
+        assert_eq!(emitted_raw.len(), MAX_ACP_LOG_RAW_BYTES);
+        assert!(emitted_raw.ends_with(ACP_LOG_TRUNCATED_SUFFIX));
+        emitted_raw
+    };
 
+    {
+        let map = store.lock().unwrap();
+        let stored = map.get("sess-log-1").expect("stored logs");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].raw, first_raw);
+    }
+
+    // Re-emitting an already capped payload (remote forward path) must not re-truncate.
+    emit_acp_log(
+        Some(&sink_dyn),
+        Some(&store),
+        AcpLogEvent {
+            session_id: "sess-log-1".to_string(),
+            timestamp: "2026-01-01T00:00:01Z".to_string(),
+            direction: "in".to_string(),
+            summary: "session/update (forwarded)".to_string(),
+            raw: first_raw.clone(),
+        },
+    );
+    let events = recorded.lock().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].1["raw"].as_str(), Some(first_raw.as_str()));
     let map = store.lock().unwrap();
     let stored = map.get("sess-log-1").expect("stored logs");
-    assert_eq!(stored.len(), 1);
-    assert_eq!(stored[0].raw, emitted_raw);
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[1].raw, first_raw);
 }
 
 #[test]
@@ -194,10 +234,38 @@ fn subagent_delta_throttle_prevents_per_token_reserialization_and_caps_live_prev
     assert!(preview.ends_with("FINAL"));
     assert!(preview.len() <= 64 + 48);
 
-    // Underlying PersistedSubagent retains the complete accumulated output for persistence
+    // Underlying PersistedSubagent retains accumulated output (within the live cap).
     let full = subagents[0].output.as_deref().expect("full output");
     assert!(full.starts_with("tok0 tok1 "));
     assert!(full.ends_with("FINAL"));
+}
+
+#[test]
+fn subagent_delta_throttle_caps_accumulated_live_output_tail() {
+    let mut throttle = SubagentDeltaThrottle::new(Duration::from_secs(3600), 64);
+    let mut subagents: Vec<PersistedSubagent> = Vec::new();
+    let t0 = Instant::now();
+
+    throttle
+        .append_and_maybe_snapshot(&mut subagents, "child-capped", "START-", t0)
+        .expect("first delta emits");
+    for i in 0..600 {
+        let delta = format!("chunk-{:03}-{}", i, "🚀".repeat(32));
+        assert!(throttle
+            .append_and_maybe_snapshot(
+                &mut subagents,
+                "child-capped",
+                &delta,
+                t0 + Duration::from_millis(i),
+            )
+            .is_none());
+    }
+
+    let output = subagents[0].output.as_deref().expect("accumulated output");
+    assert!(output.len() <= MAX_LIVE_SUBAGENT_FIELD_BYTES);
+    assert!(output.starts_with("... [truncated]\n"));
+    assert!(output.ends_with(&format!("chunk-599-{}", "🚀".repeat(32))));
+    assert_eq!(output.matches("... [truncated]").count(), 1);
 }
 
 #[test]

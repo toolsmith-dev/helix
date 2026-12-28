@@ -15,7 +15,9 @@ use crate::secrets::{
     load_secrets_access_config, resolve_secrets_access_enabled, secret_permission_tool_key,
     SecretStore,
 };
-use crate::service::{emit_console, AcpConsoleEvent, PendingPermission};
+use crate::service::{
+    cap_pending_permission_payload, emit_console, AcpConsoleEvent, PendingPermission,
+};
 use crate::teamwork::TeamworkSessionBinding;
 
 #[derive(Clone)]
@@ -582,6 +584,7 @@ async fn execute_tool(
                     }
                 }
 
+                cap_pending_permission_payload(&mut event_payload);
                 ctx.pending_permissions.lock().await.insert(
                     request_id.clone(),
                     PendingPermission {

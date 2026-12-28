@@ -861,7 +861,11 @@ async fn test_forwarded_child_permissions_to_captain_and_resolution() {
             &ctx,
             "run_command",
             "Run migration script".to_string(),
-            json!({ "cmd": "sqlx migrate run" }),
+            json!({
+                "cmd": "sqlx migrate run",
+                "payload": "p".repeat(20 * 1024),
+                "items": (0..300).collect::<Vec<_>>()
+            }),
         )
         .await
     });
@@ -876,6 +880,20 @@ async fn test_forwarded_child_permissions_to_captain_and_resolution() {
     assert_eq!(live.pending_permissions.len(), 1);
     let perm = &live.pending_permissions[0];
     assert_eq!(perm["sessionId"], json!(child.id));
+    assert_eq!(perm["rawInput"]["items"].as_array().unwrap().len(), 256);
+    let payload = perm["rawInput"]["payload"].as_str().unwrap();
+    assert!(payload.len() <= 16 * 1024);
+    assert!(payload.ends_with("\n... [truncated]"));
+    let emitted = events.lock().unwrap().clone();
+    let emitted_perm = emitted
+        .iter()
+        .find(|(e, _)| e == "acp-permission-request")
+        .map(|(_, p)| p.clone())
+        .expect("emitted inline permission event");
+    assert_eq!(emitted_perm["rawInput"]["items"].as_array().unwrap().len(), 256);
+    let emitted_payload = emitted_perm["rawInput"]["payload"].as_str().unwrap();
+    assert!(emitted_payload.len() <= 16 * 1024);
+    assert!(emitted_payload.ends_with("\n... [truncated]"));
     assert_eq!(perm["parentSessionId"], json!(captain.id));
     assert_eq!(perm["childSessionTitle"], json!("Child Auth Fix"));
     assert_eq!(perm["childWorktreeBranch"], json!("fix/auth-bug"));

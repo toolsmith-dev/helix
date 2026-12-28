@@ -8,7 +8,7 @@ use helix_core::service::{
     finalize_turn_subagents, finalize_turn_tool_calls, parse_detached_subagent_json,
     parse_omp_subagent_transcript_jsonl, parse_subagent_transcript_jsonl,
     parse_swarm_members_json, read_swarm_members_for_session, reconcile_swarm_member_status,
-    PersistedSubagent, PersistedToolCall, SwarmMemberSnapshot,
+    PersistedSubagent, PersistedToolCall, SwarmMemberSnapshot, MAX_LIVE_SUBAGENT_FIELD_BYTES,
 };
 use serde_json::json;
 
@@ -281,6 +281,93 @@ fn apply_subagent_update_merges_patches_and_child_output() {
     assert_eq!(updated.output.as_deref(), Some("Found 3 callers."));
     assert_eq!(updated.status, "failed");
     assert_eq!(updated.error.as_deref(), Some("Timed out"));
+}
+
+#[test]
+fn live_subagent_fields_cap_output_tail_and_prompt_description_head_utf8_safely() {
+    let mut list: Vec<PersistedSubagent> = Vec::new();
+    let suffix = "\n... [truncated]";
+    let prefix = "... [truncated]\n";
+
+    let huge_output = format!(
+        "{}🚀FINAL-OUTPUT",
+        "o".repeat(MAX_LIVE_SUBAGENT_FIELD_BYTES + 1024)
+    );
+    let huge_description = format!(
+        "DESC {}END",
+        "d".repeat(MAX_LIVE_SUBAGENT_FIELD_BYTES + 512)
+    );
+    let huge_error = format!(
+        "{}🚀ERR",
+        "e".repeat(MAX_LIVE_SUBAGENT_FIELD_BYTES + 256)
+    );
+    let updated = apply_subagent_update(
+        &mut list,
+        "child-big-output",
+        Some("parent-1".to_string()),
+        Some(Some("Big Worker".to_string())),
+        Some(Some(huge_description)),
+        Some(Some("/repo".to_string())),
+        Some(Some(SubagentStateSnapshot {
+            state: "failed".to_string(),
+            stop_reason: Some("error".to_string()),
+            error: Some(huge_error),
+        })),
+        Some(huge_output),
+    );
+
+    let output = updated.output.as_deref().expect("capped output");
+    assert!(output.len() <= MAX_LIVE_SUBAGENT_FIELD_BYTES);
+    assert!(output.starts_with(prefix));
+    assert!(output.ends_with("🚀FINAL-OUTPUT"));
+    assert_eq!(output.matches("... [truncated]").count(), 1);
+
+    let description = updated.description.as_deref().expect("capped description");
+    assert!(description.len() <= MAX_LIVE_SUBAGENT_FIELD_BYTES);
+    assert!(description.starts_with("DESC "));
+    assert!(description.ends_with(suffix));
+
+    let error = updated.error.as_deref().expect("capped error");
+    assert!(error.len() <= MAX_LIVE_SUBAGENT_FIELD_BYTES);
+    assert!(error.ends_with(suffix));
+
+    // Prompt keeps the head and stops on a UTF-8 boundary.
+    let prompt_prefix = "PROMPT ";
+    let prompt_body_budget = MAX_LIVE_SUBAGENT_FIELD_BYTES - suffix.len();
+    let mut expected_prompt = String::from(prompt_prefix);
+    while expected_prompt.len() + "🚀".len() <= prompt_body_budget {
+        expected_prompt.push_str("🚀");
+    }
+    expected_prompt.push_str(suffix);
+    let huge_prompt = format!(
+        "{}{}IGNORED-TAIL",
+        prompt_prefix,
+        "🚀".repeat(MAX_LIVE_SUBAGENT_FIELD_BYTES / 2 + 100)
+    );
+    let prompt_updated = apply_subagent_prompt(
+        &mut list,
+        "child-big-prompt",
+        Some("parent-1".to_string()),
+        huge_prompt,
+    );
+    assert_eq!(prompt_updated.prompt.as_deref(), Some(expected_prompt.as_str()));
+
+    // Repeated accumulated output stays a single capped tail.
+    append_subagent_output(
+        &mut list,
+        "child-big-output",
+        &format!("{}🚀TAIL-A", "x".repeat(MAX_LIVE_SUBAGENT_FIELD_BYTES + 300)),
+    );
+    append_subagent_output(&mut list, "child-big-output", "TAIL-B");
+    let accumulated = list
+        .iter()
+        .find(|s| s.session_id == "child-big-output")
+        .and_then(|s| s.output.as_deref())
+        .expect("accumulated output");
+    assert!(accumulated.len() <= MAX_LIVE_SUBAGENT_FIELD_BYTES);
+    assert!(accumulated.starts_with(prefix));
+    assert!(accumulated.ends_with("TAIL-B"));
+    assert_eq!(accumulated.matches("... [truncated]").count(), 1);
 }
 
 #[test]

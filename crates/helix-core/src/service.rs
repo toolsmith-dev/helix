@@ -12,9 +12,9 @@ use uuid::Uuid;
 
 use crate::acp::client::AcpClient;
 use crate::acp::protocol::{
-    normalize_subagent_status, AcpListedSession, AvailableCommand, PermissionOption,
-    PermissionRequestParams, PlanEntry, PromptContentBlock, SessionConfigOption, SessionUpdate,
-    SubagentStateSnapshot,
+    cap_live_tool_command, cap_live_tool_output, cap_live_tool_title, normalize_subagent_status,
+    AcpListedSession, AvailableCommand, PermissionOption, PermissionRequestParams, PlanEntry,
+    PromptContentBlock, SessionConfigOption, SessionUpdate, SubagentStateSnapshot,
 };
 use crate::acp::transports::{ServerRequestHandler, StderrCallback, TrafficLogger};
 use crate::db::Db;
@@ -45,9 +45,18 @@ pub const DEFAULT_SESSION_LOAD_TIMEOUT: std::time::Duration = std::time::Duratio
 pub const DEFAULT_CANCEL_GRACE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 pub const IDLE_REAPER_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 pub const MAX_SESSION_CONSOLE_ENTRIES: usize = 500;
+pub const MAX_SESSION_CONSOLE_ENTRY_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_SESSION_ACP_LOGS: usize = 200;
 pub const AGENT_CATALOG_TTL_MS: i64 = 15 * 60 * 1000;
 const DEFAULT_AGENT_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const LIVE_TEXT_TRUNCATED_PREFIX: &str = "... [truncated]\n";
+const LIVE_TEXT_TRUNCATED_SUFFIX: &str = "\n... [truncated]";
+pub const MAX_LIVE_SUBAGENT_FIELD_BYTES: usize = 64 * 1024;
+pub const MAX_LIVE_COMPACTION_FIELD_BYTES: usize = 64 * 1024;
+pub const MAX_PLAN_ENTRIES: usize = 256;
+pub const MAX_PLAN_ENTRY_CONTENT_BYTES: usize = 64 * 1024;
+const MAX_PENDING_PERMISSION_STRING_BYTES: usize = 16 * 1024;
+const MAX_PENDING_PERMISSION_CONTAINER_ITEMS: usize = 256;
 
 #[derive(Debug, Clone)]
 pub struct AgentCatalogMeta {
@@ -2019,8 +2028,134 @@ pub async fn list_pending_permission_events(acp_manager: &AcpSessionManager) -> 
         .lock()
         .await
         .values()
-        .map(|p| p.event_payload.clone())
+        .map(|p| {
+            let mut payload = p.event_payload.clone();
+            cap_pending_permission_payload(&mut payload);
+            payload
+        })
         .collect()
+}
+
+fn cap_json_strings(value: &mut Value) {
+    match value {
+        Value::String(s) => {
+            if s.len() > MAX_PENDING_PERMISSION_STRING_BYTES {
+                let capped = cap_live_text_head(s, MAX_PENDING_PERMISSION_STRING_BYTES);
+                *s = capped;
+            }
+        }
+        Value::Array(items) => {
+            if items.len() > MAX_PENDING_PERMISSION_CONTAINER_ITEMS {
+                items.truncate(MAX_PENDING_PERMISSION_CONTAINER_ITEMS);
+            }
+            for item in items.iter_mut() {
+                cap_json_strings(item);
+            }
+        }
+        Value::Object(map) => {
+            if map.len() > MAX_PENDING_PERMISSION_CONTAINER_ITEMS {
+                let keep: HashSet<String> = map
+                    .keys()
+                    .take(MAX_PENDING_PERMISSION_CONTAINER_ITEMS)
+                    .cloned()
+                    .collect();
+                map.retain(|key, _| keep.contains(key));
+            }
+            for child in map.values_mut() {
+                cap_json_strings(child);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn cap_pending_permission_payload(payload: &mut Value) {
+    let Some(obj) = payload.as_object_mut() else {
+        return;
+    };
+    for key in ["rawInput", "raw_input", "args", "toolName", "tool_name", "title"] {
+        if let Some(value) = obj.get_mut(key) {
+            cap_json_strings(value);
+        }
+    }
+}
+
+fn cap_live_subagent_field_head(field: &mut Option<String>) {
+    if let Some(value) = field.as_mut() {
+        if value.len() > MAX_LIVE_SUBAGENT_FIELD_BYTES {
+            *value = cap_live_text_head(value, MAX_LIVE_SUBAGENT_FIELD_BYTES);
+        }
+    }
+}
+
+fn cap_live_subagent_field_tail(field: &mut Option<String>) {
+    if let Some(value) = field.as_mut() {
+        if value.len() > MAX_LIVE_SUBAGENT_FIELD_BYTES {
+            *value = cap_live_text_tail(value, MAX_LIVE_SUBAGENT_FIELD_BYTES);
+        }
+    }
+}
+
+pub fn normalize_live_compaction(compaction: &mut PersistedCompaction) {
+    cap_live_subagent_field_head(&mut compaction.summary);
+    cap_live_subagent_field_head(&mut compaction.error);
+}
+
+pub fn normalize_plan_entries(entries: &mut Vec<PlanEntry>) {
+    if entries.len() > MAX_PLAN_ENTRIES {
+        entries.truncate(MAX_PLAN_ENTRIES);
+    }
+    for entry in entries.iter_mut() {
+        if entry.content.len() > MAX_PLAN_ENTRY_CONTENT_BYTES {
+            entry.content = cap_live_text_head(&entry.content, MAX_PLAN_ENTRY_CONTENT_BYTES);
+        }
+        if entry.status.len() > MAX_LIVE_SUBAGENT_FIELD_BYTES {
+            entry.status = cap_live_text_head(&entry.status, MAX_LIVE_SUBAGENT_FIELD_BYTES);
+        }
+        if let Some(priority) = entry.priority.as_mut() {
+            if priority.len() > MAX_LIVE_SUBAGENT_FIELD_BYTES {
+                *priority = cap_live_text_head(priority, MAX_LIVE_SUBAGENT_FIELD_BYTES);
+            }
+        }
+    }
+}
+
+fn normalize_live_subagent(subagent: &mut PersistedSubagent) {
+    cap_live_subagent_field_head(&mut subagent.title);
+    cap_live_subagent_field_head(&mut subagent.description);
+    cap_live_subagent_field_head(&mut subagent.cwd);
+    cap_live_subagent_field_head(&mut subagent.stop_reason);
+    cap_live_subagent_field_head(&mut subagent.error);
+    cap_live_subagent_field_head(&mut subagent.prompt);
+    cap_live_subagent_field_tail(&mut subagent.output);
+}
+
+fn normalize_live_state_payload(mut live: SessionLiveState) -> SessionLiveState {
+    for entry in &mut live.console_entries {
+        if entry.text.len() > MAX_SESSION_CONSOLE_ENTRY_TEXT_BYTES {
+            entry.text = cap_session_console_entry_text(&entry.text);
+        }
+    }
+    for entry in &mut live.acp_logs {
+        cap_acp_log_entry(entry);
+    }
+    normalize_plan_entries(&mut live.plan);
+    for compaction in &mut live.compactions {
+        normalize_live_compaction(compaction);
+    }
+    for tc in &mut live.tool_calls {
+        tc.title = cap_live_tool_title(std::mem::take(&mut tc.title));
+        tc.name = tc.name.take().map(cap_live_tool_title);
+        tc.command = tc.command.take().map(cap_live_tool_command);
+        tc.output = tc.output.take().map(cap_live_tool_output);
+    }
+    for subagent in &mut live.subagents {
+        normalize_live_subagent(subagent);
+    }
+    for payload in &mut live.pending_permissions {
+        cap_pending_permission_payload(payload);
+    }
+    live
 }
 
 pub async fn get_session_live_state(
@@ -2079,7 +2214,7 @@ pub async fn get_session_live_state(
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default();
-        return Some(SessionLiveState {
+        return Some(normalize_live_state_payload(SessionLiveState {
             session_id,
             is_running: true,
             started_at_ms: entry.started_at_ms,
@@ -2095,7 +2230,7 @@ pub async fn get_session_live_state(
             completion_state: Some("running".to_string()),
             completion_error: None,
             failure_category: None,
-        });
+        }));
     }
 
     if !pending_permissions.is_empty()
@@ -2111,7 +2246,7 @@ pub async fn get_session_live_state(
             ),
             None => (None, None, None),
         };
-        return Some(SessionLiveState {
+        return Some(normalize_live_state_payload(SessionLiveState {
             session_id,
             is_running: false,
             started_at_ms: 0,
@@ -2127,7 +2262,7 @@ pub async fn get_session_live_state(
             completion_state,
             completion_error,
             failure_category,
-        });
+        }));
     }
 
     None
@@ -2190,12 +2325,13 @@ pub async fn get_session_live_state_for_session(
         return local;
     }
 
-    let Ok(Some(remote)) =
+    let Ok(Some(mut remote)) =
         crate::worker::remote_session::fetch_remote_session_live_state(db, acp_manager, &session)
             .await
     else {
         return local;
     };
+    remote = normalize_live_state_payload(remote);
 
     // Hydrate hub buffers when empty so subsequent calls / switches are instant.
     if local
@@ -5409,10 +5545,78 @@ pub struct AcpConsoleEvent {
     pub text: String,
 }
 
+fn tail_utf8_at_or_after(value: &str, start: usize) -> &str {
+    if start >= value.len() {
+        return "";
+    }
+    let mut cut = start;
+    while cut < value.len() && !value.is_char_boundary(cut) {
+        cut += 1;
+    }
+    &value[cut..]
+}
+
+fn cap_live_text_tail(value: &str, max_bytes: usize) -> String {
+    if value.len() <= max_bytes {
+        return value.to_string();
+    }
+    let prefix = LIVE_TEXT_TRUNCATED_PREFIX;
+    if max_bytes <= prefix.len() {
+        return prefix[..max_bytes].to_string();
+    }
+    let tail_budget = max_bytes - prefix.len();
+    let tail_start = value.len().saturating_sub(tail_budget);
+    let tail = tail_utf8_at_or_after(value, tail_start);
+    let mut out = String::with_capacity(prefix.len() + tail.len());
+    out.push_str(prefix);
+    out.push_str(tail);
+    out
+}
+
+fn cap_live_text_head(value: &str, max_bytes: usize) -> String {
+    if value.len() <= max_bytes {
+        return value.to_string();
+    }
+    let suffix = LIVE_TEXT_TRUNCATED_SUFFIX;
+    if max_bytes <= suffix.len() {
+        return suffix[..max_bytes].to_string();
+    }
+    let body_budget = max_bytes - suffix.len();
+    let mut cut = body_budget;
+    while cut > 0 && !value.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let mut out = String::with_capacity(cut + suffix.len());
+    out.push_str(&value[..cut]);
+    out.push_str(suffix);
+    out
+}
+
+fn cap_session_console_entry_text(value: &str) -> String {
+    cap_live_text_tail(value, MAX_SESSION_CONSOLE_ENTRY_TEXT_BYTES)
+}
+
+fn normalize_console_entry(mut entry: AcpConsoleEvent) -> AcpConsoleEvent {
+    if entry.text.len() > MAX_SESSION_CONSOLE_ENTRY_TEXT_BYTES {
+        entry.text = cap_session_console_entry_text(&entry.text);
+    }
+    entry
+}
+
+fn append_capped_console_text(existing: &mut String, addition: &str) {
+    if existing.len() + addition.len() <= MAX_SESSION_CONSOLE_ENTRY_TEXT_BYTES {
+        existing.push_str(addition);
+        return;
+    }
+    let combined = format!("{}{}", existing, addition);
+    *existing = cap_session_console_entry_text(&combined);
+}
+
 fn record_console_entry(
     store: &StdMutex<HashMap<String, VecDeque<AcpConsoleEvent>>>,
     entry: AcpConsoleEvent,
 ) {
+    let entry = normalize_console_entry(entry);
     let Ok(mut map) = store.lock() else {
         return;
     };
@@ -5422,7 +5626,7 @@ fn record_console_entry(
             && last.source == "thought"
             && last.title.as_deref().unwrap_or("") == entry.title.as_deref().unwrap_or("")
         {
-            last.text.push_str(&entry.text);
+            append_capped_console_text(&mut last.text, &entry.text);
             return;
         }
         if entry.source == "stdout"
@@ -5431,7 +5635,7 @@ fn record_console_entry(
             && last.title == entry.title
             && !last.text.ends_with('\n')
         {
-            last.text.push_str(&entry.text);
+            append_capped_console_text(&mut last.text, &entry.text);
             return;
         }
     }
@@ -5445,26 +5649,24 @@ fn record_console_entry(
 }
 
 pub const MAX_ACP_LOG_RAW_BYTES: usize = 16 * 1024;
+pub const MAX_ACP_LOG_SUMMARY_BYTES: usize = 16 * 1024;
+pub const ACP_LOG_TRUNCATED_SUFFIX: &str = LIVE_TEXT_TRUNCATED_SUFFIX;
 
 pub fn truncate_acp_log_raw(raw: &str, max_bytes: usize) -> String {
-    if raw.len() <= max_bytes {
-        return raw.to_string();
-    }
-    let mut cut = max_bytes;
-    while cut > 0 && !raw.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    let omitted = raw.len().saturating_sub(cut);
-    let mut out = String::with_capacity(cut + 32);
-    out.push_str(&raw[..cut]);
-    out.push_str(&format!("…[truncated {} bytes]", omitted));
-    out
+    cap_live_text_head(raw, max_bytes)
 }
 
-fn normalize_acp_log_entry(mut entry: AcpLogEvent) -> AcpLogEvent {
+fn cap_acp_log_entry(entry: &mut AcpLogEvent) {
     if entry.raw.len() > MAX_ACP_LOG_RAW_BYTES {
         entry.raw = truncate_acp_log_raw(&entry.raw, MAX_ACP_LOG_RAW_BYTES);
     }
+    if entry.summary.len() > MAX_ACP_LOG_SUMMARY_BYTES {
+        entry.summary = cap_live_text_head(&entry.summary, MAX_ACP_LOG_SUMMARY_BYTES);
+    }
+}
+
+fn normalize_acp_log_entry(mut entry: AcpLogEvent) -> AcpLogEvent {
+    cap_acp_log_entry(&mut entry);
     entry
 }
 
@@ -5507,6 +5709,7 @@ pub(crate) fn emit_console_event(
     console_logs: Option<&StdMutex<HashMap<String, VecDeque<AcpConsoleEvent>>>>,
     entry: AcpConsoleEvent,
 ) {
+    let entry = normalize_console_entry(entry);
     if let Some(store) = console_logs {
         record_console_entry(store, entry.clone());
     }
@@ -9286,6 +9489,21 @@ pub struct PersistedSubagent {
     pub output: Option<String>,
 }
 
+fn cap_live_subagent_output_in_place(value: &mut String) {
+    if value.len() > MAX_LIVE_SUBAGENT_FIELD_BYTES {
+        *value = cap_live_text_tail(value, MAX_LIVE_SUBAGENT_FIELD_BYTES);
+    }
+}
+
+fn append_capped_subagent_output(entry: &mut PersistedSubagent, delta: &str) {
+    if delta.is_empty() {
+        return;
+    }
+    let buf = entry.output.get_or_insert_with(String::new);
+    buf.push_str(delta);
+    cap_live_subagent_output_in_place(buf);
+}
+
 fn find_or_insert_subagent<'a>(
     subagents: &'a mut Vec<PersistedSubagent>,
     session_id: &str,
@@ -9357,6 +9575,7 @@ pub fn apply_subagent_update(
             entry.error = result;
         }
     }
+    normalize_live_subagent(entry);
     entry.clone()
 }
 
@@ -9388,6 +9607,7 @@ pub fn finalize_turn_subagents(
             entry.status = terminal_status.to_string();
             if terminal_status == "failed" && entry.error.is_none() {
                 entry.error = error_msg.map(String::from);
+                cap_live_subagent_field_head(&mut entry.error);
             }
             updated.push(entry.clone());
         }
@@ -9433,7 +9653,11 @@ pub fn apply_subagent_prompt(
     prompt: String,
 ) -> PersistedSubagent {
     let entry = find_or_insert_subagent(subagents, session_id, parent_session_id);
-    entry.prompt = Some(prompt);
+    if prompt.len() > MAX_LIVE_SUBAGENT_FIELD_BYTES {
+        entry.prompt = Some(cap_live_text_head(&prompt, MAX_LIVE_SUBAGENT_FIELD_BYTES));
+    } else {
+        entry.prompt = Some(prompt);
+    }
     entry.clone()
 }
 
@@ -9480,8 +9704,7 @@ impl SubagentDeltaThrottle {
         now: std::time::Instant,
     ) -> Option<PersistedSubagent> {
         let entry = find_or_insert_subagent(subagents, session_id, None);
-        let buf = entry.output.get_or_insert_with(String::new);
-        buf.push_str(delta);
+        append_capped_subagent_output(entry, delta);
 
         if let Some(last) = self.last_emitted.get(session_id) {
             if now.saturating_duration_since(*last) < self.min_interval {
@@ -9527,8 +9750,7 @@ pub fn append_subagent_output(
     delta: &str,
 ) -> PersistedSubagent {
     let entry = find_or_insert_subagent(subagents, session_id, None);
-    let buf = entry.output.get_or_insert_with(String::new);
-    buf.push_str(delta);
+    append_capped_subagent_output(entry, delta);
     entry.clone()
 }
 
@@ -9626,9 +9848,10 @@ pub fn apply_compaction_update(
         if let Some(a) = after_tokens {
             existing.after_tokens = Some(a);
         }
+        normalize_live_compaction(existing);
         return existing.clone();
     }
-    let item = PersistedCompaction {
+    let mut item = PersistedCompaction {
         compaction_id,
         status,
         summary,
@@ -9636,6 +9859,7 @@ pub fn apply_compaction_update(
         before_tokens,
         after_tokens,
     };
+    normalize_live_compaction(&mut item);
     compactions.push(item.clone());
     item
 }
@@ -9650,17 +9874,27 @@ pub fn append_compaction_summary_chunk(
         .find(|c| c.compaction_id == compaction_id)
     {
         let buf = existing.summary.get_or_insert_with(String::new);
-        buf.push_str(delta);
+        if buf.len() + delta.len() <= MAX_LIVE_COMPACTION_FIELD_BYTES {
+            buf.push_str(delta);
+        } else {
+            let combined = format!("{}{}", buf, delta);
+            *buf = cap_live_text_head(&combined, MAX_LIVE_COMPACTION_FIELD_BYTES);
+        }
         return existing.clone();
     }
-    let item = PersistedCompaction {
+    let mut item = PersistedCompaction {
         compaction_id,
         status: "in_progress".to_string(),
-        summary: Some(delta.to_string()),
+        summary: Some(if delta.len() > MAX_LIVE_COMPACTION_FIELD_BYTES {
+            cap_live_text_head(delta, MAX_LIVE_COMPACTION_FIELD_BYTES)
+        } else {
+            delta.to_string()
+        }),
         error: None,
         before_tokens: None,
         after_tokens: None,
     };
+    normalize_live_compaction(&mut item);
     compactions.push(item.clone());
     item
 }
@@ -12170,7 +12404,11 @@ async fn send_prompt_inner(
                     .tool_call
                     .as_ref()
                     .and_then(|tc| tc.get("rawInput").or_else(|| tc.get("args")))
-                    .cloned();
+                    .cloned()
+                    .map(|mut value| {
+                        cap_json_strings(&mut value);
+                        value
+                    });
 
                 let tool_key = tool_name.clone().unwrap_or_else(|| title.clone());
 
@@ -12484,6 +12722,7 @@ async fn send_prompt_inner(
                     options: parsed.options,
                 };
                 let mut event_payload = serde_json::to_value(&event).unwrap_or(Value::Null);
+                cap_pending_permission_payload(&mut event_payload);
                 let mut parent_session_id_for_wake: Option<String> = None;
                 if let Some(crate::teamwork::TeamworkSessionBinding::Worker {
                     run_id,
@@ -13465,7 +13704,8 @@ async fn send_prompt_inner(
                         );
                     }
                 }
-                SessionUpdate::Plan { entries } => {
+                SessionUpdate::Plan { mut entries } => {
+                    normalize_plan_entries(&mut entries);
                     let entries = if let Ok(mut guard) = turn_plan_cb.lock() {
                         let effective =
                             crate::acp::omp::apply_plan_frame(&guard, &entries, is_omp_agent);
@@ -14284,7 +14524,9 @@ async fn send_prompt_inner(
             .map(|t| t.file_change_scope())
             .unwrap_or(TurnFileChangeScope::FullWorkspace);
         if scope != TurnFileChangeScope::None {
-            let changes = compute_turn_file_changes_scoped(snapshot, &scope);
+            let changes = crate::storage::cap_file_change_entries(
+                compute_turn_file_changes_scoped(snapshot, &scope),
+            );
             if !changes.is_empty() {
                 emit_event(
                     sink.as_ref(),
