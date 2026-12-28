@@ -54,7 +54,10 @@ export function useStabilizedLiveActive(
     return clearPending;
   }, [rawActive, isLive, holdMs, displayedActive]);
 
-  return isLive ? displayedActive : rawActive;
+  // Rising edge is derived during render so layout-affecting previews (e.g. the
+  // live ToolCallGroup preview) mount in the same commit as the state update
+  // that triggered them, letting parent layout effects scroll before paint.
+  return isLive ? rawActive || displayedActive : rawActive;
 }
 
 /**
