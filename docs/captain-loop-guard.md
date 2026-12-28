@@ -46,8 +46,12 @@ completion is detected. The last-seen snapshot and per-condition cooldown are pe
 on the wakeup row, so unchanged or suppressed checks reschedule silently and never enter
 `spawn_wakeup_flush`, never increment `fire_count`, and never touch
 `consecutive_autonomous_wakeups`. Claimed heartbeat wakes while child work is active
-follow the work-aware exemption above; idle stale/error wakes still count against the cap
-and are deduplicated by the cooldown.
+follow the work-aware exemption above; idle heartbeat wakes (delta, completion, stale, or
+error with no active children) still count against the cap. Unchanged or suppressed
+heartbeat checks are silent and never count. Heartbeat wakeups are guard-protected: if
+the guard is already paused, the due row is left untouched and claimed after resume; if a
+claimed heartbeat wake trips the guard, its event is requeued instead of dropped so it is
+delivered when monitoring resumes. Non-heartbeat events while paused remain dropped.
 
 ## Backend API
 

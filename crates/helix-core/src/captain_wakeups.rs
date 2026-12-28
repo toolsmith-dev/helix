@@ -1822,6 +1822,15 @@ async fn evaluate_due_captain_wakeups(
 
     for mut row in due_rows {
         if row.wake_on.as_deref() == Some(CAPTAIN_WAKEUP_WAKE_ON_CHILD_STATE_CHANGED) {
+            // While the loop guard is paused, leave heartbeat rows due and
+            // untouched (no snapshot/fire_count/check_count advance) so the
+            // child-state delta is claimed and delivered after resume instead
+            // of being silently consumed.
+            if acp_manager.is_some_and(|acp| {
+                acp.captain_manager.is_loop_guard_paused(&row.session_id)
+            }) {
+                continue;
+            }
             let session_id = row.session_id.clone();
             match process_heartbeat_wakeup_row(db, acp_manager, row, now).await? {
                 Some(claimed_item) => claimed.push(claimed_item),
@@ -2187,6 +2196,7 @@ pub async fn process_due_captain_wakeups_tick(
             event_kind: CaptainChildEventKind::ScheduledWakeup,
             summary: Some(format_claimed_wakeup_summary(item)),
             timestamp: item.fired_at.to_rfc3339(),
+            requeue_on_loop_guard: item.heartbeat.is_some(),
         };
 
         acp_manager.captain_manager.enqueue_child_event(

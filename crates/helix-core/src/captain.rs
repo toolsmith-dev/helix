@@ -756,6 +756,10 @@ pub struct CaptainPendingChildEvent {
     pub event_kind: CaptainChildEventKind,
     pub summary: Option<String>,
     pub timestamp: String,
+    /// When the autonomous loop guard is paused or trips, requeue this event
+    /// instead of dropping it. Used by built-in heartbeat wakeups so a
+    /// delta-only child state change is not lost.
+    pub requeue_on_loop_guard: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -983,6 +987,13 @@ impl CaptainManager {
             .unwrap_or(false)
     }
 
+    pub fn is_loop_guard_paused(&self, session_id: &str) -> bool {
+        let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(session_id)
+            .map(|rt| rt.loop_guard_paused)
+            .unwrap_or(false)
+    }
+
     pub fn get_live_state(&self, session_id: &str, active_child_count: usize) -> CaptainLiveState {
         let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rt) = map.get(session_id) {
@@ -1158,6 +1169,38 @@ impl CaptainManager {
             batch.events.clear();
             batch.timer_scheduled = false;
         }
+    }
+
+    /// Re-buffer guard-protected events (built-in heartbeat wakeups) after the
+    /// loop guard paused or tripped so they are delivered once monitoring is
+    /// resumed. Other events remain dropped, preserving the idle-loop-guard
+    /// contract. Returns the number of events requeued.
+    fn requeue_guard_protected_events(
+        &self,
+        captain_session_id: &str,
+        drained: Vec<CaptainPendingChildEvent>,
+    ) -> usize {
+        let protected: Vec<CaptainPendingChildEvent> = drained
+            .into_iter()
+            .filter(|ev| ev.requeue_on_loop_guard)
+            .collect();
+        let count = protected.len();
+        if count == 0 {
+            return 0;
+        }
+        let mut map = self
+            .pending_wakeups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let batch = map.entry(captain_session_id.to_string()).or_default();
+        for ev in protected {
+            batch
+                .events
+                .entry((ev.child_session_id.clone(), ev.event_kind))
+                .or_insert(ev);
+        }
+        batch.timer_scheduled = false;
+        count
     }
 
     /// Buffer a child event into the per-Captain coalescer and schedule a debounced
@@ -1363,6 +1406,7 @@ impl CaptainManager {
                 return;
             }
 
+            let drained_count = drained.len();
             let active_children =
                 count_active_captain_children(&db, &acp, &captain_session_id).await;
             match acp
@@ -1383,6 +1427,10 @@ impl CaptainManager {
                     .await;
                 }
                 WakeupGateDecision::LoopGuardTripped { cap } => {
+                    let requeued = acp
+                        .captain_manager
+                        .requeue_guard_protected_events(&captain_session_id, drained);
+                    let dropped = drained_count.saturating_sub(requeued);
                     let alert_text = format!(
                         "Autonomous background updates paused after {} consecutive wakeups without user input. Send any message to resume Captain monitoring.",
                         cap
@@ -1434,7 +1482,11 @@ impl CaptainManager {
                                 "Autonomous wakeup loop-guard tripped after {} consecutive wakeups",
                                 cap
                             ),
-                            payload: json!({ "cap": cap, "droppedEvents": drained.len() }),
+                            payload: json!({
+                                "cap": cap,
+                                "droppedEvents": dropped,
+                                "requeuedEvents": requeued,
+                            }),
                             timestamp: Utc::now().to_rfc3339(),
                         },
                     );
@@ -1454,7 +1506,11 @@ impl CaptainManager {
                         Some(&captain_session_id),
                     );
                 }
-                WakeupGateDecision::AlreadyPaused => {}
+                WakeupGateDecision::AlreadyPaused => {
+                    let _ = acp
+                        .captain_manager
+                        .requeue_guard_protected_events(&captain_session_id, drained);
+                }
             }
         });
     }
@@ -1603,6 +1659,7 @@ impl CaptainManager {
                         event_kind,
                         summary,
                         timestamp: now,
+                        requeue_on_loop_guard: false,
                     },
                 );
             }
@@ -1655,6 +1712,7 @@ impl CaptainManager {
                         event_kind: CaptainChildEventKind::QuestionAsked,
                         summary: q_preview,
                         timestamp: now,
+                        requeue_on_loop_guard: false,
                     },
                 );
             }
@@ -2115,6 +2173,7 @@ pub async fn notify_captain_teamwork_run_event(
             event_kind,
             summary: Some(text),
             timestamp: Utc::now().to_rfc3339(),
+            requeue_on_loop_guard: false,
         },
     );
 }
@@ -3542,6 +3601,7 @@ pub async fn rollup_project_captain_event(
                 event_kind,
                 summary: summary.clone(),
                 timestamp: now.clone(),
+                requeue_on_loop_guard: false,
             },
         );
     }

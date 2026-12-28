@@ -788,6 +788,7 @@ async fn deferred_captain_wakeup_does_not_preempt_queued_user_message() {
             event_kind: CaptainChildEventKind::TurnCompleted,
             summary: Some("Child finished its work".to_string()),
             timestamp: chrono::Utc::now().to_rfc3339(),
+            requeue_on_loop_guard: false,
         },
     );
 

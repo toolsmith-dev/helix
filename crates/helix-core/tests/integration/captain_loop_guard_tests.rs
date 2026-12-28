@@ -261,6 +261,7 @@ async fn enqueue_wave(
             event_kind: CaptainChildEventKind::TurnCompleted,
             summary: Some(format!("Wave {wave}")),
             timestamp: Utc::now().to_rfc3339(),
+            requeue_on_loop_guard: false,
         },
     );
 }
@@ -506,6 +507,7 @@ async fn loop_guard_does_not_trip_with_pending_child_wakeup_events() {
             event_kind: CaptainChildEventKind::TurnCompleted,
             summary: Some("Pending event".to_string()),
             timestamp: Utc::now().to_rfc3339(),
+            requeue_on_loop_guard: false,
         },
     );
     assert!(acp.captain_manager.has_pending_wakeups("cap-pending"));

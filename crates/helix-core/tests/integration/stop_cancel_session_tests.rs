@@ -411,6 +411,7 @@ async fn stop_button_force_cancels_unresponsive_captain_and_suppresses_deferred_
             event_kind: CaptainChildEventKind::TurnCompleted,
             summary: Some("Child finished".to_string()),
             timestamp: chrono::Utc::now().to_rfc3339(),
+            requeue_on_loop_guard: false,
         },
     );
     assert!(acp_manager.captain_manager.has_pending_wakeups(&captain.id));

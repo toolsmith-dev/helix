@@ -22,8 +22,11 @@ use helix_core::models::{
     Session, CAPTAIN_WAKEUP_STATUS_PENDING, CAPTAIN_WAKEUP_WAKE_ON_CHILD_STATE_CHANGED,
     CAPTAIN_WAKEUP_WAKE_ON_EXIT_0, SESSION_KIND_CAPTAIN, SESSION_KIND_STANDARD,
 };
-use helix_core::service::{self, AcpSessionManager, ActiveTurnEntry, CachedAcpSession};
+use helix_core::service::{
+    self, AcpSessionManager, ActiveTurnEntry, CachedAcpSession, PendingPermission,
+};
 use helix_core::ui_preferences::{save_ui_settings, UiSettings};
+use tokio::sync::oneshot;
 
 fn active_turn_entry(started_at_ms: i64) -> ActiveTurnEntry {
     ActiveTurnEntry {
@@ -225,6 +228,24 @@ async fn schedule_heartbeat(
     )
     .await
     .expect("schedule heartbeat")
+}
+
+async fn wait_for_loop_guard_pause(acp: &AcpSessionManager, captain_id: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        if acp
+            .captain_manager
+            .get_live_state(captain_id, 0)
+            .loop_guard_paused
+        {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("timed out waiting for loop guard to pause");
 }
 
 async fn wait_for_prompts(transport: &MockTransport, expected: usize) {
@@ -719,6 +740,447 @@ async fn heartbeat_loop_guard_interaction_with_active_children_and_idle_errors()
     );
     let live_paused = acp.captain_manager.get_live_state(&captain.id, 0);
     assert!(live_paused.loop_guard_paused);
+}
+
+#[tokio::test]
+async fn heartbeat_permission_and_question_deltas_wake_captain() {
+    let db = init_memory_db().await.expect("init db");
+    let acp = AcpSessionManager::default();
+    let (captain, child, _) = setup_captain_and_child(&db, "HB Permissions").await;
+    let t0 = Utc::now();
+
+    // Create the question message before the baseline so only the
+    // pending_session_questions row changes in the second delta.
+    let question_msg = service::create_message(
+        &db,
+        child.id.clone(),
+        "assistant".to_string(),
+        "Should we deploy?".to_string(),
+        None,
+    )
+    .await
+    .expect("create question message");
+
+    let _ = schedule_heartbeat(&db, &captain.id, t0, Some(5), 1800, 300).await;
+    let baseline = claim_due_captain_wakeups_with_acp(&db, Some(&acp), t0)
+        .await
+        .expect("baseline tick");
+    assert!(baseline.is_empty());
+
+    // Pending permission request appears on the child -> delta wake.
+    let (tx, _rx) = oneshot::channel();
+    acp.pending_permissions.lock().await.insert(
+        "perm-1".to_string(),
+        PendingPermission {
+            session_id: child.id.clone(),
+            project_id: None,
+            tool_name: "bash".to_string(),
+            event_payload: json!({ "sessionId": child.id }),
+            created_at: t0,
+            tx,
+        },
+    );
+    let perm_tick = claim_due_captain_wakeups_with_acp(
+        &db,
+        Some(&acp),
+        t0 + ChronoDuration::seconds(5),
+    )
+    .await
+    .expect("permission tick");
+    assert_eq!(perm_tick.len(), 1, "pending permission must wake Captain");
+    let hb = perm_tick[0].heartbeat.as_ref().expect("heartbeat details");
+    assert!(
+        hb.conditions.contains(&"delta".to_string()),
+        "conditions: {:?}",
+        hb.conditions
+    );
+    let perm_change = hb
+        .changed_children
+        .iter()
+        .find(|c| c.session_id == child.id)
+        .expect("child change present");
+    assert!(
+        perm_change
+            .changes
+            .iter()
+            .any(|change| change == "pendingPermissionCount: 0 -> 1"),
+        "changes: {:?}",
+        perm_change.changes
+    );
+    assert!(
+        perm_change
+            .changes
+            .iter()
+            .all(|change| !change.contains("pendingQuestion")),
+        "only pendingPermissionCount should change: {:?}",
+        perm_change.changes
+    );
+
+    // Permission resolves and a pending question appears -> another delta wake.
+    acp.pending_permissions.lock().await.remove("perm-1");
+    sqlx::query(
+        "INSERT OR IGNORE INTO pending_session_questions
+         (message_id, session_id, content, created_at, message_rowid)
+         VALUES (?, ?, ?, ?, 1)",
+    )
+    .bind(&question_msg.id)
+    .bind(&child.id)
+    .bind("Should we deploy?")
+    .bind(t0 + ChronoDuration::seconds(6))
+    .execute(&db)
+    .await
+    .expect("insert pending question");
+
+    let question_tick = claim_due_captain_wakeups_with_acp(
+        &db,
+        Some(&acp),
+        t0 + ChronoDuration::seconds(10),
+    )
+    .await
+    .expect("question tick");
+    assert_eq!(question_tick.len(), 1, "pending question must wake Captain");
+    let hb2 = question_tick[0].heartbeat.as_ref().expect("heartbeat details");
+    assert!(
+        hb2.conditions.contains(&"delta".to_string()),
+        "conditions: {:?}",
+        hb2.conditions
+    );
+    let question_change = hb2
+        .changed_children
+        .iter()
+        .find(|c| c.session_id == child.id)
+        .expect("child change present");
+    assert!(
+        question_change
+            .changes
+            .iter()
+            .any(|change| change == "pendingPermissionCount: 1 -> 0"),
+        "changes: {:?}",
+        question_change.changes
+    );
+    assert!(
+        question_change
+            .changes
+            .iter()
+            .any(|change| change == "pendingQuestion: false -> true"),
+        "changes: {:?}",
+        question_change.changes
+    );
+    assert_eq!(question_tick[0].wakeup.fire_count, 2);
+}
+
+#[tokio::test]
+async fn heartbeat_default_stale_and_cooldown_thresholds_apply_at_execution() {
+    let db = init_memory_db().await.expect("init db");
+    let acp = AcpSessionManager::default();
+    let (captain, child, _) = setup_captain_and_child(&db, "HB Defaults").await;
+    let t0 = Utc::now();
+
+    // Running child whose last activity is 10 minutes before t0.
+    let started = t0 - ChronoDuration::seconds(600);
+    sqlx::query("UPDATE sessions SET updated_at = ? WHERE id = ?")
+        .bind(started)
+        .bind(&child.id)
+        .execute(&db)
+        .await
+        .expect("set child updated_at");
+    acp.active_turns.lock().unwrap().insert(
+        child.id.clone(),
+        active_turn_entry(started.timestamp_millis()),
+    );
+
+    // Omit staleAfterSeconds/cooldownSeconds so execution must apply defaults.
+    let scheduled = schedule_captain_wakeup_at_with_check(
+        &db,
+        &captain.id,
+        t0,
+        t0,
+        "Watch child liveness".to_string(),
+        Some("heartbeat-defaults".to_string()),
+        Some(5),
+        None,
+        ConditionalWakeupOptions {
+            check_command: None,
+            check_cwd: None,
+            wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_CHILD_STATE_CHANGED.to_string()),
+            max_checks: None,
+            check_timeout_seconds: None,
+            stale_after_seconds: None,
+            cooldown_seconds: None,
+        },
+    )
+    .await
+    .expect("schedule heartbeat with defaults");
+    assert_eq!(scheduled.stale_after_seconds, Some(1800));
+    assert_eq!(scheduled.cooldown_seconds, Some(1800));
+
+    // Also exercise the execution-time fallback used when the persisted
+    // columns are NULL (e.g. rows predating explicit normalization).
+    sqlx::query(
+        "UPDATE captain_wakeups
+         SET stale_after_seconds = NULL, cooldown_seconds = NULL
+         WHERE id = ?",
+    )
+    .bind(&scheduled.id)
+    .execute(&db)
+    .await
+    .expect("null heartbeat thresholds");
+
+    // 10 minutes idle is below the default 30-minute stale threshold.
+    let baseline = claim_due_captain_wakeups_with_acp(&db, Some(&acp), t0)
+        .await
+        .expect("baseline tick");
+    assert!(baseline.is_empty());
+
+    // 10m + 1201s = 1801s of no progress exceeds the default 1800s threshold.
+    let stale_time = t0 + ChronoDuration::seconds(1201);
+    let stale = claim_due_captain_wakeups_with_acp(&db, Some(&acp), stale_time)
+        .await
+        .expect("default stale tick");
+    assert_eq!(stale.len(), 1, "default stale threshold must trigger");
+    let hb = stale[0].heartbeat.as_ref().expect("heartbeat details");
+    assert!(
+        hb.conditions.contains(&"stale_running".to_string()),
+        "conditions: {:?}",
+        hb.conditions
+    );
+    assert_eq!(hb.stale_children[0].threshold_seconds, 1800);
+    assert_eq!(hb.stale_children[0].idle_seconds, 1801);
+
+    // 1799s after notification is still inside the default 1800s cooldown.
+    let suppressed = claim_due_captain_wakeups_with_acp(
+        &db,
+        Some(&acp),
+        stale_time + ChronoDuration::seconds(1799),
+    )
+    .await
+    .expect("default cooldown tick");
+    assert!(
+        suppressed.is_empty(),
+        "default cooldown must suppress unchanged stale state"
+    );
+
+    // 1810s later: cooldown elapsed and next interval due -> re-wake.
+    let re_wake = claim_due_captain_wakeups_with_acp(
+        &db,
+        Some(&acp),
+        stale_time + ChronoDuration::seconds(1810),
+    )
+    .await
+    .expect("cooldown expiry tick");
+    assert_eq!(re_wake.len(), 1);
+    assert_eq!(re_wake[0].wakeup.fire_count, 2);
+}
+
+#[tokio::test]
+async fn heartbeat_paused_guard_defers_claim_until_resume() {
+    let db = init_memory_db().await.expect("init db");
+    let acp = Arc::new(AcpSessionManager::default());
+    acp.captain_manager.set_wakeup_debounce_ms(20);
+    acp.captain_manager.set_max_consecutive_autonomous_wakeups(1);
+    let (captain, child, agent_id) = setup_captain_and_child(&db, "HB Paused").await;
+
+    let transport = MockTransport::new();
+    acp.sessions.lock().await.insert(
+        captain.id.clone(),
+        make_cached_session(Arc::clone(&transport) as Arc<dyn Transport>, &agent_id),
+    );
+
+    let t0 = Utc::now();
+    let scheduled = schedule_heartbeat(&db, &captain.id, t0, Some(5), 1800, 300).await;
+
+    let baseline = process_due_captain_wakeups_tick(&db, &acp, None, t0)
+        .await
+        .expect("baseline tick");
+    assert!(baseline.is_empty());
+
+    // Trip the idle loop guard before the child state changes.
+    assert!(matches!(
+        acp.captain_manager
+            .try_begin_autonomous_wakeup(&captain.id, false),
+        WakeupGateDecision::Allowed {
+            consecutive_wakeups: 1
+        }
+    ));
+    assert!(matches!(
+        acp.captain_manager
+            .try_begin_autonomous_wakeup(&captain.id, false),
+        WakeupGateDecision::LoopGuardTripped { cap: 1 }
+    ));
+    assert!(acp.captain_manager.is_loop_guard_paused(&captain.id));
+
+    // Child starts running while the guard is paused.
+    acp.active_turns.lock().unwrap().insert(
+        child.id.clone(),
+        active_turn_entry(t0.timestamp_millis()),
+    );
+    let paused_tick = process_due_captain_wakeups_tick(
+        &db,
+        &acp,
+        None,
+        t0 + ChronoDuration::seconds(5),
+    )
+    .await
+    .expect("paused heartbeat tick");
+    assert!(
+        paused_tick.is_empty(),
+        "paused guard must not claim heartbeat wakeups"
+    );
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(transport.prompt_count(), 0);
+    let after_paused = get_captain_wakeup(&db, &scheduled.id)
+        .await
+        .expect("load wakeup")
+        .expect("wakeup exists");
+    assert_eq!(after_paused.fire_count, 0);
+    assert_eq!(after_paused.check_count, 1);
+    assert!(after_paused.heartbeat_notified_key.is_none());
+    assert!(
+        !after_paused
+            .heartbeat_snapshot
+            .as_deref()
+            .unwrap()
+            .contains("\"isRunning\":true"),
+        "paused tick must not advance the persisted snapshot"
+    );
+
+    // Resume, then the next heartbeat tick claims and delivers the delta.
+    let resumed = service::resume_captain_monitoring(None, &db, &acp, captain.id.clone())
+        .await
+        .expect("resume monitoring");
+    assert!(!resumed.loop_guard_paused);
+    assert_eq!(resumed.consecutive_wakeups, 0);
+
+    let resumed_tick = process_due_captain_wakeups_tick(
+        &db,
+        &acp,
+        None,
+        t0 + ChronoDuration::seconds(10),
+    )
+    .await
+    .expect("post-resume heartbeat tick");
+    assert_eq!(
+        resumed_tick.len(),
+        1,
+        "resumed guard must claim the deferred delta"
+    );
+    wait_for_prompts(&transport, 1).await;
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    {
+        let prompts = transport.prompts_received.lock().unwrap();
+        assert!(
+            prompts[0].contains("heartbeat=delta")
+                && prompts[0].contains("isRunning: false -> true"),
+            "delivered prompt should carry the deferred delta: {}",
+            prompts[0]
+        );
+    }
+    let after_resume = get_captain_wakeup(&db, &scheduled.id)
+        .await
+        .expect("load wakeup")
+        .expect("wakeup exists");
+    assert_eq!(after_resume.fire_count, 1);
+    let live = acp.captain_manager.get_live_state(&captain.id, 1);
+    assert_eq!(live.consecutive_wakeups, 0);
+}
+
+#[tokio::test]
+async fn heartbeat_loop_guard_trip_requeues_event_for_resume() {
+    let db = init_memory_db().await.expect("init db");
+    let acp = Arc::new(AcpSessionManager::default());
+    acp.captain_manager.set_wakeup_debounce_ms(20);
+    acp.captain_manager.set_max_consecutive_autonomous_wakeups(1);
+    let (captain, child, agent_id) = setup_captain_and_child(&db, "HB Trip Requeue").await;
+
+    let transport = MockTransport::new();
+    acp.sessions.lock().await.insert(
+        captain.id.clone(),
+        make_cached_session(Arc::clone(&transport) as Arc<dyn Transport>, &agent_id),
+    );
+
+    let t0 = Utc::now();
+    let scheduled = schedule_heartbeat(&db, &captain.id, t0, Some(5), 1800, 300).await;
+    let baseline = process_due_captain_wakeups_tick(&db, &acp, None, t0)
+        .await
+        .expect("baseline tick");
+    assert!(baseline.is_empty());
+
+    // Consume the single idle autonomous wake budget.
+    assert!(matches!(
+        acp.captain_manager
+            .try_begin_autonomous_wakeup(&captain.id, false),
+        WakeupGateDecision::Allowed {
+            consecutive_wakeups: 1
+        }
+    ));
+
+    // Child completes with an error while idle; claiming this wake trips the guard.
+    service::record_session_completion(
+        &acp,
+        &db,
+        &child.id,
+        "failed",
+        Some("tool error"),
+        Some("tool_error"),
+    )
+    .await;
+    let err_tick = process_due_captain_wakeups_tick(
+        &db,
+        &acp,
+        None,
+        t0 + ChronoDuration::seconds(5),
+    )
+    .await
+    .expect("error tick");
+    assert_eq!(err_tick.len(), 1);
+    wait_for_loop_guard_pause(&acp, &captain.id).await;
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert_eq!(
+        transport.prompt_count(),
+        0,
+        "tripped guard must not run the heartbeat wake yet"
+    );
+    assert!(
+        acp.captain_manager.has_pending_wakeups(&captain.id),
+        "tripped heartbeat event must be requeued, not dropped"
+    );
+    let after_claim = get_captain_wakeup(&db, &scheduled.id)
+        .await
+        .expect("load wakeup")
+        .expect("wakeup exists");
+    assert_eq!(after_claim.fire_count, 1);
+
+    // Resume monitoring: the requeued heartbeat event is delivered immediately.
+    let resumed = service::resume_captain_monitoring(None, &db, &acp, captain.id.clone())
+        .await
+        .expect("resume monitoring");
+    assert!(!resumed.loop_guard_paused);
+    assert_eq!(resumed.consecutive_wakeups, 0);
+    wait_for_prompts(&transport, 1).await;
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    {
+        let prompts = transport.prompts_received.lock().unwrap();
+        assert!(
+            prompts[0].contains("heartbeat=delta+completion+error")
+                && prompts[0].contains("completionState=failed"),
+            "requeued prompt should preserve heartbeat details: {}",
+            prompts[0]
+        );
+    }
+    assert!(!acp.captain_manager.has_pending_wakeups(&captain.id));
+
+    // Snapshot was committed on claim, so the next unchanged tick stays silent.
+    let unchanged = process_due_captain_wakeups_tick(
+        &db,
+        &acp,
+        None,
+        t0 + ChronoDuration::seconds(10),
+    )
+    .await
+    .expect("unchanged tick");
+    assert!(unchanged.is_empty());
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(transport.prompt_count(), 1);
 }
 
 #[tokio::test]
