@@ -5733,7 +5733,7 @@ async fn dispatch_command_tail(
             Ok(Value::Null)
         }
         "disconnect_session_acp" => {
-            service::disconnect_session_acp(acp, str_arg(args, "sessionId")?).await?;
+            service::disconnect_session_acp(db, acp, str_arg(args, "sessionId")?).await?;
             Ok(Value::Null)
         }
         "sync_devin_session_messages" => {

@@ -11,6 +11,7 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
 use helix_core::acp::client::AcpClient;
+use helix_core::acp::protocol::{ConfigOptionChoice, SessionConfigOption};
 use helix_core::acp::transports::{
     Result as TransportResult, ServerRequestHandler, TrafficLogger, Transport,
 };
@@ -420,6 +421,32 @@ async fn test_captain_app_create_session_parent_worktree_agent_model_and_workstr
     )
     .await
     .expect("create agent");
+
+    // Probe catalog so create-time model validation accepts the advertised model id.
+    acp.probed_options.lock().await.insert(
+        agent.id.clone(),
+        vec![SessionConfigOption {
+            id: "model".to_string(),
+            name: "Model".to_string(),
+            category: Some("model".to_string()),
+            kind: "select".to_string(),
+            current_value: "claude-sonnet-4-5".to_string(),
+            options: vec![
+                ConfigOptionChoice {
+                    value: "claude-sonnet-4-5".to_string(),
+                    name: "Claude Sonnet 4.5".to_string(),
+                    description: None,
+                    group: None,
+                },
+                ConfigOptionChoice {
+                    value: "claude-opus-4-1".to_string(),
+                    name: "Claude Opus 4.1".to_string(),
+                    description: None,
+                    group: None,
+                },
+            ],
+        }],
+    );
 
     let project = service::create_project(
         &db,

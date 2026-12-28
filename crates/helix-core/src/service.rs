@@ -96,6 +96,25 @@ pub struct ActiveTurnEntry {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CompletionRecord {
+    pub state: String,
+    pub error: Option<String>,
+    pub failure_category: Option<String>,
+    pub recorded_at: String,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedSessionConfig {
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub thought_level: Option<String>,
+    pub effort_level: Option<String>,
+    pub context_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionLiveState {
     pub session_id: String,
     pub is_running: bool,
@@ -113,6 +132,12 @@ pub struct SessionLiveState {
     pub console_entries: Vec<AcpConsoleEvent>,
     #[serde(default)]
     pub acp_logs: Vec<AcpLogEvent>,
+    #[serde(default)]
+    pub completion_state: Option<String>,
+    #[serde(default)]
+    pub completion_error: Option<String>,
+    #[serde(default)]
+    pub failure_category: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -177,6 +202,7 @@ pub struct AcpSessionManager {
     pub pre_prompt_cancels: Arc<StdMutex<HashSet<String>>>,
     pub session_allow_all: Arc<TokioMutex<HashSet<String>>>,
     pub session_allowed_tools: Arc<TokioMutex<HashMap<String, HashSet<String>>>>,
+    pub session_completion_state: Arc<StdMutex<HashMap<String, CompletionRecord>>>,
     pub active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
     pub session_console_logs: Arc<StdMutex<HashMap<String, VecDeque<AcpConsoleEvent>>>>,
     pub session_acp_logs: Arc<StdMutex<HashMap<String, VecDeque<AcpLogEvent>>>>,
@@ -257,6 +283,7 @@ impl Default for AcpSessionManager {
             pre_prompt_cancels: Arc::new(StdMutex::new(HashSet::new())),
             session_allow_all: Arc::new(TokioMutex::new(HashSet::new())),
             session_allowed_tools: Arc::new(TokioMutex::new(HashMap::new())),
+            session_completion_state: Arc::new(StdMutex::new(HashMap::new())),
             active_turns: Arc::new(StdMutex::new(HashMap::new())),
             session_console_logs: Arc::new(StdMutex::new(HashMap::new())),
             session_acp_logs: Arc::new(StdMutex::new(HashMap::new())),
@@ -399,6 +426,44 @@ impl AcpSessionManager {
 
     pub fn push_acp_log(&self, entry: AcpLogEvent) {
         record_acp_log(&self.session_acp_logs, normalize_acp_log_entry(entry));
+    }
+
+    pub fn record_completion_state(
+        &self,
+        session_id: &str,
+        state: &str,
+        error: Option<&str>,
+        failure_category: Option<&str>,
+    ) {
+        let mut map = self.session_completion_state.lock().unwrap_or_else(|e| e.into_inner());
+        map.insert(
+            session_id.to_string(),
+            CompletionRecord {
+                state: state.to_string(),
+                error: error.map(|s| s.to_string()),
+                failure_category: failure_category.map(|s| s.to_string()),
+                recorded_at: Utc::now().to_rfc3339(),
+            },
+        );
+    }
+
+    pub fn get_completion_state(&self, session_id: &str) -> Option<CompletionRecord> {
+        self.session_completion_state
+            .lock()
+            .ok()
+            .and_then(|m| m.get(session_id).cloned())
+    }
+
+    pub async fn clear_completion_state(&self, db: &Db, session_id: &str) {
+        if let Ok(mut map) = self.session_completion_state.lock() {
+            map.remove(session_id);
+        }
+        let _ = query(
+            "UPDATE sessions SET completion_state = NULL, completion_error = NULL, failure_category = NULL WHERE id = ?",
+        )
+        .bind(session_id)
+        .execute(db)
+        .await;
     }
 
     pub fn get_console_entries(&self, session_id: &str) -> Vec<AcpConsoleEvent> {
@@ -715,6 +780,755 @@ impl AcpSessionManager {
     }
 }
 
+/// Classify a terminal prompt/error message into a coarse failure category.
+/// Used to distinguish credits/quota exhaustion from generic agent failures.
+pub fn classify_failure_text(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("credits balance is too low")
+        || lower.contains("credit balance is too low")
+        || lower.contains("out of credits")
+        || lower.contains("insufficient credits")
+        || lower.contains("credits exhausted")
+        || lower.contains("credits_exceeded")
+        || (lower.contains("credits")
+            && (lower.contains("too low")
+                || lower.contains("exhausted")
+                || lower.contains("insufficient")
+                || lower.contains("depleted")
+                || lower.contains("run out")))
+    {
+        return Some("credits");
+    }
+    if lower.contains("quota exceeded")
+        || lower.contains("quota_exceeded")
+        || lower.contains("exceeded your quota")
+        || lower.contains("quota has been exceeded")
+        || lower.contains("quota limit")
+        || lower.contains("quota exhausted")
+        || lower.contains("out of quota")
+        || lower.contains("insufficient quota")
+        || lower.contains("usage limit")
+        || lower.contains("usage_limit")
+        || lower.contains("billing limit")
+        || lower.contains("plan limit")
+    {
+        return Some("quota");
+    }
+    if lower.contains("rate limit")
+        || lower.contains("rate_limit")
+        || lower.contains("too many requests")
+        || lower.contains("http 429")
+        || lower.contains("status 429")
+        || lower.contains("error 429")
+    {
+        return Some("rate_limit");
+    }
+    if lower.contains("tool_error")
+        || lower.contains("tool error")
+        || lower.contains("tool call failed")
+        || lower.contains("tool execution failed")
+        || lower.contains("mcp tool failed")
+        || lower.contains("mcp tool error")
+    {
+        return Some("tool_error");
+    }
+    if lower.contains("model_error")
+        || lower.contains("model error")
+        || lower.contains("invalid model")
+        || lower.contains("model not found")
+        || lower.contains("unknown model")
+        || lower.contains("model is not available")
+        || lower.contains("model_unavailable")
+    {
+        return Some("model_error");
+    }
+    None
+}
+
+pub fn completion_state_for_failure_text(text: &str) -> (&'static str, Option<&'static str>) {
+    match classify_failure_text(text) {
+        Some("credits") => ("credits_exceeded", Some("credits")),
+        Some("quota") => ("quota_exceeded", Some("quota")),
+        Some(cat) => ("failed", Some(cat)),
+        None => ("failed", None),
+    }
+}
+
+fn truncate_completion_error(text: &str) -> String {
+    const MAX_CHARS: usize = 2000;
+    let trimmed = text.trim();
+    let mut chars = trimmed.chars();
+    let collected: String = chars.by_ref().take(MAX_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{}…", collected)
+    } else {
+        collected
+    }
+}
+
+/// Detect terminal error text that an agent emitted as ordinary assistant content
+/// (some CLIs report credits/quota exhaustion as a normal `end_turn` reply).
+/// Only anchored/unambiguous error messages are accepted so normal replies
+/// mentioning "rate limit", "quota limit", or "tool error" stay completed.
+pub fn classify_terminal_content(text: &str) -> Option<&'static str> {
+    let lower = text.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    const ANCHORS: &[(&str, &str)] = &[
+        ("ai credits balance is too low to continue", "credits"),
+        ("credit balance is too low to continue", "credits"),
+        ("credits balance is too low", "credits"),
+        ("you have exceeded your quota for this plan", "quota"),
+        ("you have exceeded your quota", "quota"),
+        ("quota exceeded", "quota"),
+        ("quota has been exceeded", "quota"),
+        ("insufficient quota", "quota"),
+        ("out of quota", "quota"),
+        ("insufficient credits", "credits"),
+        ("out of credits", "credits"),
+        ("credits exhausted", "credits"),
+    ];
+    for (prefix, category) in ANCHORS {
+        if lower.starts_with(prefix) {
+            return Some(category);
+        }
+    }
+    None
+}
+
+/// Derive `(completionState, completionError, failureCategory)` for a finished turn.
+pub fn classify_turn_completion(
+    was_cancelled: bool,
+    stop_reason: &str,
+    final_content: &str,
+    error_messages: &[String],
+) -> (String, Option<String>, Option<String>) {
+    if was_cancelled {
+        return (
+            "cancelled".to_string(),
+            None,
+            Some("user_cancel".to_string()),
+        );
+    }
+
+    let stop_failed = matches!(
+        stop_reason.trim().to_ascii_lowercase().as_str(),
+        "error" | "failed"
+    );
+
+    let mut last_error: Option<String> = None;
+    let mut errors_combined = String::new();
+    for msg in error_messages {
+        let trimmed = msg.trim();
+        if !trimmed.is_empty() {
+            last_error = Some(trimmed.to_string());
+            errors_combined.push_str(trimmed);
+            errors_combined.push('\n');
+        }
+    }
+
+    let content = final_content.trim();
+    // Explicit error notifications are authoritative regardless of stop reason.
+    let category_from_errors = classify_failure_text(&errors_combined);
+    // Failed stop reasons may carry the real diagnostic in assistant content.
+    let category_from_failed_content = if stop_failed && !content.is_empty() {
+        classify_failure_text(content).or_else(|| classify_terminal_content(content))
+    } else {
+        None
+    };
+    // Normal end_turn content is only checked for anchored CLI terminal-error strings.
+    let category_from_terminal_content = if !stop_failed && !content.is_empty() {
+        classify_terminal_content(content)
+    } else {
+        None
+    };
+
+    if let Some(category) = category_from_errors
+        .or(category_from_failed_content)
+        .or(category_from_terminal_content)
+    {
+        let state = match category {
+            "credits" => "credits_exceeded",
+            "quota" => "quota_exceeded",
+            _ => "failed",
+        };
+        let error = last_error.or_else(|| {
+            if content.is_empty() {
+                None
+            } else {
+                Some(content.to_string())
+            }
+        });
+        return (
+            state.to_string(),
+            error.map(|e| truncate_completion_error(&e)),
+            Some(category.to_string()),
+        );
+    }
+
+    if stop_failed {
+        let error = last_error
+            .or_else(|| Some(format!("Agent stopped with stopReason: {}", stop_reason)));
+        return (
+            "failed".to_string(),
+            error.map(|e| truncate_completion_error(&e)),
+            None,
+        );
+    }
+
+    ("completed".to_string(), None, None)
+}
+
+/// Record a terminal turn outcome in memory (for live-state/status queries) and in the
+/// `sessions` table (survives restarts and powers session list summaries).
+pub async fn record_session_completion(
+    acp_manager: &AcpSessionManager,
+    db: &Db,
+    session_id: &str,
+    state: &str,
+    error: Option<&str>,
+    failure_category: Option<&str>,
+) {
+    acp_manager.record_completion_state(session_id, state, error, failure_category);
+    let _ = query(
+        "UPDATE sessions SET completion_state = ?, completion_error = ?, failure_category = ? WHERE id = ?",
+    )
+    .bind(state)
+    .bind(error)
+    .bind(failure_category)
+    .bind(session_id)
+    .execute(db)
+    .await;
+}
+
+pub fn normalized_config_key(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+pub fn is_model_config_option(opt: &SessionConfigOption) -> bool {
+    opt.category
+        .as_deref()
+        .map(|c| normalized_config_key(c) == "model")
+        .unwrap_or(false)
+        || normalized_config_key(&opt.id) == "model"
+        || normalized_config_key(&opt.name) == "model"
+}
+
+pub fn is_mode_config_option(opt: &SessionConfigOption) -> bool {
+    if is_model_config_option(opt) {
+        return false;
+    }
+    let cat = opt
+        .category
+        .as_deref()
+        .map(normalized_config_key)
+        .unwrap_or_default();
+    let id = normalized_config_key(&opt.id);
+    let name = opt.name.to_ascii_lowercase();
+    let explicit_mode = cat == "mode"
+        || matches!(
+            id.as_str(),
+            "mode" | "permissionmode" | "approvalmode" | "approvalpolicy" | "permissions"
+        );
+    if explicit_mode {
+        return true;
+    }
+    // Category/id classification outranks fuzzy name matching, and known
+    // non-mode categories/ids suppress name-based "mode" matches (e.g. "Thinking mode").
+    let non_mode_hint = matches!(
+        cat.as_str(),
+        "thought"
+            | "thoughtlevel"
+            | "thinking"
+            | "thinkinglevel"
+            | "effort"
+            | "reasoning"
+            | "reasoningeffort"
+    ) || matches!(
+        id.as_str(),
+        "thought"
+            | "thoughtlevel"
+            | "thinking"
+            | "thinkinglevel"
+            | "reasoninglevel"
+            | "effort"
+            | "effortlevel"
+            | "reasoning"
+            | "reasoningeffort"
+    ) || cat.contains("context")
+        || cat.contains("compact")
+        || id.contains("context")
+        || id.contains("compact");
+    if non_mode_hint {
+        return false;
+    }
+    if name.contains("thinking")
+        || name.contains("thought")
+        || name.contains("effort")
+        || name.contains("reasoning")
+        || name.contains("context")
+        || name.contains("compact")
+    {
+        return false;
+    }
+    !name.is_empty() && (name.contains("mode") || name.contains("permission") || name.contains("approval"))
+}
+
+pub fn is_thought_config_option(opt: &SessionConfigOption) -> bool {
+    if is_model_config_option(opt) || is_mode_config_option(opt) {
+        return false;
+    }
+    let cat = opt
+        .category
+        .as_deref()
+        .map(normalized_config_key)
+        .unwrap_or_default();
+    let id = normalized_config_key(&opt.id);
+    let name = opt.name.to_ascii_lowercase();
+    matches!(
+        cat.as_str(),
+        "thoughtlevel" | "thinkinglevel" | "thinking" | "thought"
+    ) || matches!(
+        id.as_str(),
+        "thought" | "thoughtlevel" | "thinking" | "thinkinglevel" | "reasoninglevel"
+    ) || (!name.is_empty() && (name.contains("thought") || name.contains("thinking")))
+}
+
+pub fn is_effort_config_option(opt: &SessionConfigOption) -> bool {
+    if is_model_config_option(opt) || is_mode_config_option(opt) {
+        return false;
+    }
+    let cat = opt
+        .category
+        .as_deref()
+        .map(normalized_config_key)
+        .unwrap_or_default();
+    let id = normalized_config_key(&opt.id);
+    let name = opt.name.to_ascii_lowercase();
+    matches!(cat.as_str(), "effort" | "reasoning" | "reasoningeffort")
+        || matches!(
+            id.as_str(),
+            "effort" | "effortlevel" | "reasoning" | "reasoningeffort"
+        )
+        || (!name.is_empty() && (name.contains("effort") || name.contains("reasoning")))
+}
+
+pub fn is_context_config_option(opt: &SessionConfigOption) -> bool {
+    if is_model_config_option(opt)
+        || is_mode_config_option(opt)
+        || is_thought_config_option(opt)
+        || is_effort_config_option(opt)
+    {
+        return false;
+    }
+    let cat = opt
+        .category
+        .as_deref()
+        .map(normalized_config_key)
+        .unwrap_or_default();
+    let id = normalized_config_key(&opt.id);
+    let name = opt.name.to_ascii_lowercase();
+    cat.contains("context")
+        || cat.contains("compact")
+        || id.contains("context")
+        || id.contains("compact")
+        || (!name.is_empty() && (name.contains("context") || name.contains("compact")))
+}
+
+/// Resolve a Captain-facing config selector (e.g. `model`, `mode`, `thought`,
+/// `effort`, `contextMode`) or exact option id/category/name against the catalog.
+pub fn find_session_config_option<'a>(
+    options: &'a [SessionConfigOption],
+    selector: &str,
+) -> Option<&'a SessionConfigOption> {
+    let clean = selector.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    if let Some(opt) = options.iter().find(|o| o.id.eq_ignore_ascii_case(clean)) {
+        return Some(opt);
+    }
+    let norm = normalized_config_key(clean);
+    match norm.as_str() {
+        "model" => options.iter().find(|o| is_model_config_option(o)),
+        "mode" | "permissionmode" | "approvalmode" | "approvalpolicy" | "permissions" => {
+            options.iter().find(|o| is_mode_config_option(o))
+        }
+        "thought"
+        | "thoughtlevel"
+        | "thinking"
+        | "thinkinglevel"
+        | "effort"
+        | "effortlevel"
+        | "reasoning"
+        | "reasoningeffort"
+        | "reasoninglevel" => options
+            .iter()
+            .find(|o| is_thought_config_option(o) || is_effort_config_option(o)),
+        "context"
+        | "contextmode"
+        | "compact"
+        | "compaction"
+        | "compactionmode" => options.iter().find(|o| is_context_config_option(o)),
+        _ => options
+            .iter()
+            .find(|o| {
+                o.category
+                    .as_deref()
+                    .map(|c| normalized_config_key(c) == norm)
+                    .unwrap_or(false)
+            })
+            .or_else(|| {
+                options
+                    .iter()
+                    .find(|o| normalized_config_key(&o.name) == norm)
+            }),
+    }
+}
+
+/// Validate and canonicalize a config option value against its advertised choices.
+pub fn validate_config_option_value(
+    option: &SessionConfigOption,
+    raw_value: &str,
+) -> Result<String, String> {
+    let clean = raw_value.trim();
+    if clean.is_empty() {
+        return Err(format!("Value for '{}' cannot be empty.", option.name));
+    }
+    if option.options.is_empty() {
+        return Ok(clean.to_string());
+    }
+    if let Some(choice) = option.options.iter().find(|c| c.value == clean) {
+        return Ok(choice.value.clone());
+    }
+    let lower = clean.to_ascii_lowercase();
+    if let Some(choice) = option
+        .options
+        .iter()
+        .find(|c| c.value.to_ascii_lowercase() == lower)
+    {
+        return Ok(choice.value.clone());
+    }
+    if let Some(choice) = option
+        .options
+        .iter()
+        .find(|c| c.name.to_ascii_lowercase() == lower)
+    {
+        return Ok(choice.value.clone());
+    }
+    let prefix_matches: Vec<_> = option
+        .options
+        .iter()
+        .filter(|c| {
+            c.value.to_ascii_lowercase().starts_with(&lower)
+                || c.name.to_ascii_lowercase().starts_with(&lower)
+        })
+        .collect();
+    if prefix_matches.len() == 1 {
+        return Ok(prefix_matches[0].value.clone());
+    }
+    let valid = option
+        .options
+        .iter()
+        .map(|c| c.value.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(format!(
+        "Invalid value '{}' for '{}' ({}). Valid values: {}",
+        clean, option.id, option.name, valid
+    ))
+}
+
+pub fn resolved_config_from_options(options: &[SessionConfigOption]) -> ResolvedSessionConfig {
+    let model = options
+        .iter()
+        .find(|o| is_model_config_option(o))
+        .map(|o| o.current_value.clone());
+    let mode = options
+        .iter()
+        .find(|o| is_mode_config_option(o))
+        .map(|o| o.current_value.clone());
+    let thought = options
+        .iter()
+        .find(|o| is_thought_config_option(o))
+        .map(|o| o.current_value.clone());
+    let effort = options
+        .iter()
+        .find(|o| is_effort_config_option(o))
+        .map(|o| o.current_value.clone());
+    let reasoning = thought.clone().or_else(|| effort.clone());
+    let context_mode = options
+        .iter()
+        .find(|o| is_context_config_option(o))
+        .map(|o| o.current_value.clone());
+    ResolvedSessionConfig {
+        model,
+        mode,
+        thought_level: thought.or_else(|| reasoning.clone()),
+        effort_level: effort.or(reasoning),
+        context_mode,
+    }
+}
+
+fn override_for_aliases(
+    overrides: &HashMap<String, String>,
+    aliases: &[&str],
+) -> Option<String> {
+    let normalized_aliases: Vec<String> = aliases
+        .iter()
+        .map(|a| normalized_config_key(a))
+        .collect();
+    overrides.iter().find_map(|(k, v)| {
+        let key = normalized_config_key(k);
+        if normalized_aliases.iter().any(|a| a == &key) {
+            Some(v.clone())
+        } else {
+            None
+        }
+    })
+}
+
+pub fn resolved_config_with_overrides(
+    options: &[SessionConfigOption],
+    overrides: &HashMap<String, String>,
+) -> ResolvedSessionConfig {
+    let mut resolved = resolved_config_from_options(options);
+    if resolved.model.is_none() {
+        resolved.model = override_for_aliases(overrides, &["model"]);
+    }
+    if resolved.mode.is_none() {
+        resolved.mode = override_for_aliases(
+            overrides,
+            &["mode", "permission_mode", "permissionMode", "approval_mode"],
+        );
+    }
+    if resolved.thought_level.is_none() {
+        resolved.thought_level = override_for_aliases(
+            overrides,
+            &["thought", "thought_level", "thoughtLevel", "thinking", "thinking_level"],
+        );
+    }
+    if resolved.effort_level.is_none() {
+        resolved.effort_level = override_for_aliases(
+            overrides,
+            &["effort", "effort_level", "effortLevel", "reasoning_effort", "reasoningEffort"],
+        );
+    }
+    if resolved.thought_level.is_none() {
+        resolved.thought_level = resolved.effort_level.clone();
+    }
+    if resolved.effort_level.is_none() {
+        resolved.effort_level = resolved.thought_level.clone();
+    }
+    if resolved.context_mode.is_none() {
+        resolved.context_mode = override_for_aliases(
+            overrides,
+            &["context", "context_mode", "contextMode", "compact", "compaction"],
+        );
+    }
+    resolved
+}
+
+/// Cache key + remote identifiers for a remote-bound session's agent config catalog.
+async fn remote_config_target_for_session(
+    db: &Db,
+    session: &Session,
+) -> Option<(String, String, String)> {
+    let node_id = session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let agent_id = match session
+        .remote_agent_connection_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(id) => id.to_string(),
+        None => crate::worker_nodes::get_worker_node(db, &node_id)
+            .await
+            .ok()?
+            .default_agent_connection_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())?,
+    };
+    Some((
+        format!("remote-config:{}:{}", node_id, agent_id),
+        node_id,
+        agent_id,
+    ))
+}
+
+/// Resolve the effective config option catalog for a session:
+/// live cached options, else probed agent options merged with agent/project/connector
+/// defaults and in-memory session overrides. When `probe_timeout` is set and the agent
+/// has not been probed yet, a short live probe is attempted (failures fall back to empty).
+///
+/// For a live cached agent session, `cached.config_options` is authoritative and
+/// pending overrides are NOT re-applied over it (rejected live changes stay rejected).
+/// For remote-worker-bound sessions, the catalog is fetched from the worker's agent
+/// probe (cached in `probed_options` under a remote-scoped key) and local overrides
+/// are applied on top.
+pub async fn resolve_session_config_options(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session: &Session,
+    probe_timeout: Option<std::time::Duration>,
+) -> Vec<SessionConfigOption> {
+    let live = acp_manager.sessions.lock().await.get(&session.id).cloned();
+    if let Some(cached) = live {
+        return cached.config_options.clone();
+    }
+
+    if let Some((cache_key, node_id, remote_agent_id)) =
+        remote_config_target_for_session(db, session).await
+    {
+        let mut options = acp_manager
+            .probed_options
+            .lock()
+            .await
+            .get(&cache_key)
+            .cloned()
+            .unwrap_or_default();
+        if options.is_empty() {
+            if let Some(timeout) = probe_timeout {
+                let remote_working_dir = session.remote_working_dir.clone();
+                if let Ok(Ok(probed)) = tokio::time::timeout(
+                    timeout,
+                    crate::worker_nodes::probe_worker_agent_config_options(
+                        db,
+                        &acp_manager.secret_store,
+                        &node_id,
+                        &remote_agent_id,
+                        remote_working_dir.as_deref(),
+                    ),
+                )
+                .await
+                {
+                    if !probed.is_empty() {
+                        acp_manager
+                            .probed_options
+                            .lock()
+                            .await
+                            .insert(cache_key.clone(), probed.clone());
+                        options = probed;
+                    }
+                }
+            }
+        }
+        if options.is_empty() {
+            return options;
+        }
+        if let Some(overrides) = acp_manager
+            .session_config_overrides
+            .lock()
+            .await
+            .get(&session.id)
+            .cloned()
+        {
+            apply_config_option_values(&mut options, &overrides);
+        }
+        return options;
+    }
+
+    let Some(agent_id) = session
+        .agent_connection_id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return Vec::new();
+    };
+
+    let mut options = acp_manager
+        .probed_options
+        .lock()
+        .await
+        .get(&agent_id)
+        .cloned()
+        .unwrap_or_default();
+
+    if options.is_empty() {
+        if let Some(timeout) = probe_timeout {
+            let Ok(agent) = fetch_agent_connection(db, &agent_id).await else {
+                return Vec::new();
+            };
+            let project = match session.project_id.as_deref() {
+                Some(pid) => fetch_project(db, pid).await.ok(),
+                None => None,
+            };
+            let cwd = resolve_session_working_dir(session, project.as_ref(), &agent.config);
+            options = probe_agent_config_options_with_timeout(
+                db,
+                acp_manager,
+                agent_id.clone(),
+                Some(cwd),
+                timeout,
+            )
+            .await
+            .unwrap_or_default();
+        }
+    }
+
+    if options.is_empty() {
+        return options;
+    }
+
+    if let Ok(agent) = fetch_agent_connection(db, &agent_id).await {
+        let project = match session.project_id.as_deref() {
+            Some(pid) => fetch_project(db, pid).await.ok(),
+            None => None,
+        };
+        let merged_defaults: HashMap<String, String> = merge_default_config_options(
+            &agent.default_config_options,
+            project.as_ref().map(|p| p.default_config_options.as_str()),
+        )
+        .into_iter()
+        .collect();
+        apply_config_option_values(&mut options, &merged_defaults);
+    }
+    let connector_defaults: HashMap<String, String> =
+        crate::connectors::get_connector_default_config_options_for_session(db, &session.id)
+            .await
+            .into_iter()
+            .collect();
+    apply_config_option_values(&mut options, &connector_defaults);
+    if let Some(overrides) = acp_manager
+        .session_config_overrides
+        .lock()
+        .await
+        .get(&session.id)
+        .cloned()
+    {
+        apply_config_option_values(&mut options, &overrides);
+    }
+
+    options
+}
+
+pub async fn persist_session_resolved_config(
+    db: &Db,
+    session_id: &str,
+    resolved: &ResolvedSessionConfig,
+) {
+    let _ = query(
+        "UPDATE sessions SET resolved_model = ?, resolved_mode = ?, resolved_thought_level = ?, resolved_effort_level = ?, resolved_context_mode = ? WHERE id = ?",
+    )
+    .bind(&resolved.model)
+    .bind(&resolved.mode)
+    .bind(&resolved.thought_level)
+    .bind(&resolved.effort_level)
+    .bind(&resolved.context_mode)
+    .bind(session_id)
+    .execute(db)
+    .await;
+}
+
 pub async fn list_pending_permission_events(acp_manager: &AcpSessionManager) -> Vec<Value> {
     acp_manager
         .pending_permissions
@@ -746,6 +1560,7 @@ pub async fn get_session_live_state(
 
     let console_entries = acp_manager.get_console_entries(&session_id);
     let acp_logs = acp_manager.get_acp_logs(&session_id);
+    let completion = acp_manager.get_completion_state(&session_id);
 
     let entry = acp_manager
         .active_turns
@@ -793,10 +1608,25 @@ pub async fn get_session_live_state(
             pending_permissions,
             console_entries,
             acp_logs,
+            completion_state: Some("running".to_string()),
+            completion_error: None,
+            failure_category: None,
         });
     }
 
-    if !pending_permissions.is_empty() || !console_entries.is_empty() || !acp_logs.is_empty() {
+    if !pending_permissions.is_empty()
+        || !console_entries.is_empty()
+        || !acp_logs.is_empty()
+        || completion.is_some()
+    {
+        let (completion_state, completion_error, failure_category) = match completion {
+            Some(record) => (
+                Some(record.state),
+                record.error,
+                record.failure_category,
+            ),
+            None => (None, None, None),
+        };
         return Some(SessionLiveState {
             session_id,
             is_running: false,
@@ -810,10 +1640,29 @@ pub async fn get_session_live_state(
             pending_permissions,
             console_entries,
             acp_logs,
+            completion_state,
+            completion_error,
+            failure_category,
         });
     }
 
     None
+}
+
+fn fill_live_completion_from_session(live: &mut SessionLiveState, session: &Session) {
+    if live.is_running {
+        live.completion_state = Some("running".to_string());
+        live.completion_error = None;
+        live.failure_category = None;
+        return;
+    }
+    if live.completion_state.is_none() {
+        if let Some(state) = session.completion_state.clone() {
+            live.completion_state = Some(state);
+            live.completion_error = session.completion_error.clone();
+            live.failure_category = session.failure_category.clone();
+        }
+    }
 }
 
 /// Same as `get_session_live_state`, but when the session is bound to a remote worker node
@@ -824,12 +1673,15 @@ pub async fn get_session_live_state_for_session(
     acp_manager: &AcpSessionManager,
     session_id: String,
 ) -> Option<SessionLiveState> {
-    let local = get_session_live_state(acp_manager, session_id.clone()).await;
+    let mut local = get_session_live_state(acp_manager, session_id.clone()).await;
 
     let session = match fetch_session(db, &session_id).await {
         Ok(s) => s,
         Err(_) => return local,
     };
+    if let Some(live) = &mut local {
+        fill_live_completion_from_session(live, &session);
+    }
     let has_remote_binding = session
         .worker_node_id
         .as_deref()
@@ -882,7 +1734,11 @@ pub async fn get_session_live_state_for_session(
     }
 
     match local {
-        None => Some(remote),
+        None => {
+            let mut remote = remote;
+            fill_live_completion_from_session(&mut remote, &session);
+            Some(remote)
+        }
         Some(mut l) => {
             if l.console_entries.is_empty() && !remote.console_entries.is_empty() {
                 l.console_entries = remote.console_entries;
@@ -903,6 +1759,7 @@ pub async fn get_session_live_state_for_session(
                 l.subagents = remote.subagents;
                 l.compactions = remote.compactions;
             }
+            fill_live_completion_from_session(&mut l, &session);
             Some(l)
         }
     }
@@ -1280,6 +2137,7 @@ pub async fn delete_project(
         acp_manager.clear_session_logs(sid);
         acp_manager.clear_session_memory_versions(sid);
         acp_manager.pending_messages.clear_session(sid);
+        acp_manager.clear_completion_state(db, sid).await;
     }
     if let Ok(mut active) = acp_manager.active_turns.lock() {
         for sid in &ids {
@@ -1799,6 +2657,7 @@ pub async fn update_session_agent(
     acp_manager.session_connect_locks.lock().await.remove(&id);
     acp_manager.clear_session_logs(&id);
     acp_manager.clear_session_memory_versions(&id);
+    acp_manager.clear_completion_state(db, &id).await;
 
     let now = Utc::now();
     query(
@@ -1841,6 +2700,7 @@ pub async fn update_session_project(
     acp_manager.session_connect_locks.lock().await.remove(&id);
     acp_manager.clear_session_logs(&id);
     acp_manager.clear_session_memory_versions(&id);
+    acp_manager.clear_completion_state(db, &id).await;
 
     let resolved_agent_id = if apply_project_default_agent {
         match project.as_ref() {
@@ -2024,6 +2884,7 @@ pub async fn delete_session_with_events(
         acp_manager.clear_session_logs(child_id);
         acp_manager.clear_session_memory_versions(child_id);
         acp_manager.pending_messages.clear_session(child_id);
+        acp_manager.clear_completion_state(db, child_id).await;
         acp_manager.pty_manager.close_for_session(child_id);
         acp_manager.browser_pool.close_session(child_id).await;
         acp_manager.desktop_manager.destroy_session_if_active(child_id).await;
@@ -2054,6 +2915,7 @@ pub async fn delete_session_with_events(
     acp_manager.clear_session_logs(&id);
     acp_manager.clear_session_memory_versions(&id);
     acp_manager.pending_messages.clear_session(&id);
+    acp_manager.clear_completion_state(db, &id).await;
 
     let _ = acp_manager
         .clear_pending_permissions_for_sessions(&deleted_session_ids)
@@ -3271,7 +4133,7 @@ pub async fn delete_message(
 // Agent connections
 // ---------------------------------------------------------------------------
 
-async fn fetch_default_agent_id(db: &Db) -> Option<String> {
+pub async fn fetch_default_agent_id(db: &Db) -> Option<String> {
     query_as::<_, (String,)>("SELECT id FROM agent_connections WHERE is_default = 1 LIMIT 1")
         .fetch_optional(db)
         .await
@@ -5279,6 +6141,7 @@ async fn ensure_acp_session(
         .get(session_id)
         .cloned()
         .unwrap_or_default();
+    let session_override_ids: HashSet<String> = session_overrides.keys().cloned().collect();
     let mut effective_config: HashMap<String, String> = merged_defaults.into_iter().collect();
     for (k, v) in connector_defaults {
         effective_config.insert(k, v);
@@ -5286,6 +6149,7 @@ async fn ensure_acp_session(
     for (k, v) in session_overrides {
         effective_config.insert(k, v);
     }
+    let mut failed_override_ids: Vec<String> = Vec::new();
     for (config_id, value) in effective_config {
         match client
             .set_config_option(acp_session_id.clone(), config_id.clone(), value.clone())
@@ -5318,6 +6182,9 @@ async fn ensure_acp_session(
                 );
             }
             Err(err) => {
+                if session_override_ids.contains(&config_id) {
+                    failed_override_ids.push(config_id.clone());
+                }
                 eprintln!(
                     "[acp] failed to apply default config option {}={}: {}",
                     config_id, value, err
@@ -5330,6 +6197,17 @@ async fn ensure_acp_session(
                     None,
                     format!("Failed default {} = {}: {}", config_id, value, err),
                 );
+            }
+        }
+    }
+    if !failed_override_ids.is_empty() {
+        let mut overrides = acp_manager.session_config_overrides.lock().await;
+        if let Some(entry) = overrides.get_mut(session_id) {
+            for failed_id in &failed_override_ids {
+                entry.remove(failed_id);
+            }
+            if entry.is_empty() {
+                overrides.remove(session_id);
             }
         }
     }
@@ -5399,6 +6277,13 @@ async fn ensure_acp_session(
             }
         }
     }
+
+    persist_session_resolved_config(
+        db,
+        session_id,
+        &resolved_config_from_options(&config_options),
+    )
+    .await;
 
     client.drain_notifications(500).await;
     let available_cmds = client.available_commands();
@@ -5694,7 +6579,7 @@ pub async fn open_acp_session_with_cleanup(
     Ok((new_res, context_sent))
 }
 
-fn apply_config_option_values(
+pub fn apply_config_option_values(
     options: &mut [SessionConfigOption],
     values: &HashMap<String, String>,
 ) {
@@ -5774,6 +6659,13 @@ pub async fn connect_acp_session(
     {
         apply_config_option_values(&mut options, &overrides);
     }
+
+    persist_session_resolved_config(
+        db,
+        &session_id,
+        &resolved_config_from_options(&options),
+    )
+    .await;
 
     if let Some(cmds) = acp_manager
         .probed_available_commands
@@ -6002,41 +6894,119 @@ pub async fn set_session_config_option(
     config_id: String,
     value: String,
 ) -> Result<Vec<SessionConfigOption>, String> {
-    {
-        let mut overrides = acp_manager.session_config_overrides.lock().await;
-        overrides
-            .entry(session_id.clone())
-            .or_default()
-            .insert(config_id.clone(), value.clone());
-    }
-
     let live_cached = acp_manager.sessions.lock().await.get(&session_id).cloned();
     if let Some(cached) = live_cached {
         cached.touch_activity();
+        // Only record the override AFTER the live agent accepts the change.
         let updated = cached
             .client
             .set_config_option(cached.acp_session_id.clone(), config_id.clone(), value.clone())
             .await
             .map_err(|e| e.to_string())?;
 
-        let mut map = acp_manager.sessions.lock().await;
-        if let Some(entry) = map.get_mut(&session_id) {
-            if !updated.is_empty() {
-                entry.config_options = updated;
-            } else {
-                for opt in &mut entry.config_options {
-                    if opt.id == config_id {
-                        opt.current_value = value.clone();
+        let updated_options = {
+            let mut map = acp_manager.sessions.lock().await;
+            if let Some(entry) = map.get_mut(&session_id) {
+                if !updated.is_empty() {
+                    entry.config_options = updated.clone();
+                } else {
+                    for opt in &mut entry.config_options {
+                        if opt.id == config_id {
+                            opt.current_value = value.clone();
+                        }
                     }
                 }
+                Some(entry.config_options.clone())
+            } else {
+                None
             }
-            return Ok(entry.config_options.clone());
-        }
+        };
 
-        return Ok(updated);
+        let result = updated_options.unwrap_or(updated);
+        {
+            let mut overrides = acp_manager.session_config_overrides.lock().await;
+            overrides
+                .entry(session_id.clone())
+                .or_default()
+                .insert(config_id.clone(), value.clone());
+        }
+        persist_session_resolved_config(
+            db,
+            &session_id,
+            &resolved_config_from_options(&result),
+        )
+        .await;
+        return Ok(result);
     }
 
     let session = fetch_session(db, &session_id).await?;
+
+    // Remote-worker-bound session: apply live through the worker when it has a
+    // remote session, else store an override consumed on next dispatch.
+    if let Some((cache_key, _node_id, _remote_agent_id)) =
+        remote_config_target_for_session(db, &session).await
+    {
+        let has_remote_session = session
+            .remote_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some();
+        let options = if has_remote_session {
+            let updated = crate::worker::remote_session::set_remote_session_config_option(
+                db,
+                acp_manager,
+                &session,
+                config_id.clone(),
+                value.clone(),
+            )
+            .await?;
+            acp_manager
+                .probed_options
+                .lock()
+                .await
+                .insert(cache_key.clone(), updated.clone());
+            updated
+        } else {
+            let mut options = resolve_session_config_options(
+                db,
+                acp_manager,
+                &session,
+                Some(std::time::Duration::from_secs(5)),
+            )
+            .await;
+            if options.is_empty() {
+                return Err(format!(
+                    "Could not load remote agent config catalog for worker '{}'.",
+                    session.worker_node_id.as_deref().unwrap_or("unknown")
+                ));
+            }
+            let mut applied = HashMap::new();
+            applied.insert(config_id.clone(), value.clone());
+            apply_config_option_values(&mut options, &applied);
+            acp_manager
+                .probed_options
+                .lock()
+                .await
+                .insert(cache_key.clone(), options.clone());
+            options
+        };
+        {
+            let mut overrides = acp_manager.session_config_overrides.lock().await;
+            overrides
+                .entry(session_id.clone())
+                .or_default()
+                .insert(config_id.clone(), value.clone());
+        }
+        persist_session_resolved_config(
+            db,
+            &session_id,
+            &resolved_config_from_options(&options),
+        )
+        .await;
+        return Ok(options);
+    }
+
     let agent_id = session
         .agent_connection_id
         .clone()
@@ -6071,6 +7041,24 @@ pub async fn set_session_config_option(
     {
         apply_config_option_values(&mut options, &overrides);
     }
+
+    let mut applied = HashMap::new();
+    applied.insert(config_id.clone(), value.clone());
+    apply_config_option_values(&mut options, &applied);
+    {
+        let mut overrides = acp_manager.session_config_overrides.lock().await;
+        overrides
+            .entry(session_id.clone())
+            .or_default()
+            .insert(config_id.clone(), value.clone());
+    }
+
+    persist_session_resolved_config(
+        db,
+        &session_id,
+        &resolved_config_from_options(&options),
+    )
+    .await;
 
     Ok(options)
 }
@@ -7844,6 +8832,12 @@ pub async fn switch_session_context(
                 let divider_json = serde_json::to_string(&divider).map_err(|e| e.to_string())?;
                 let handoff_message =
                     create_message_internal(db, &session_id, "handoff", &divider_json).await?;
+                persist_session_resolved_config(
+                    db,
+                    &session_id,
+                    &resolved_config_from_options(&config_options),
+                )
+                .await;
                 let updated_session = fetch_session(db, &session_id).await?;
                 emit_event(sink.as_ref(), "session-updated", updated_session.clone());
 
@@ -7893,6 +8887,7 @@ pub async fn switch_session_context(
         .lock()
         .await
         .remove(&session_id);
+    acp_manager.clear_completion_state(db, &session_id).await;
     acp_manager.clear_session_logs(&session_id);
 
     if let (Some(cfg_id), Some(val)) = (target_model_config_id.clone(), target_model_value.clone())
@@ -7977,6 +8972,14 @@ pub async fn switch_session_context(
     {
         apply_config_option_values(&mut config_options, &overrides);
     }
+
+    persist_session_resolved_config(
+        db,
+        &session_id,
+        &resolved_config_from_options(&config_options),
+    )
+    .await;
+    let updated_session = fetch_session(db, &session_id).await.unwrap_or(updated_session);
 
     emit_event(sink.as_ref(), "session-updated", updated_session.clone());
 
@@ -9043,7 +10046,7 @@ async fn send_prompt_inner(
             .filter(|s| !s.is_empty())
             .is_some()
     {
-        let cancelled = crate::worker::remote_session::send_remote_bound_prompt_with_outcome(
+        match crate::worker::remote_session::send_remote_bound_prompt_with_outcome(
             sink,
             db,
             acp_manager,
@@ -9051,11 +10054,30 @@ async fn send_prompt_inner(
             content,
             attachments,
         )
-        .await?;
-        return Ok(TurnCompletion {
-            cancelled,
-            final_content: String::new(),
-        });
+        .await
+        {
+            Ok(cancelled) => {
+                return Ok(TurnCompletion {
+                    cancelled,
+                    final_content: String::new(),
+                });
+            }
+            Err(err) => {
+                // Covers failures that abort before the remote turn loop starts
+                // (e.g. missing/disabled worker node).
+                let (state, category) = completion_state_for_failure_text(&err);
+                record_session_completion(
+                    acp_manager,
+                    db,
+                    &session_id,
+                    state,
+                    Some(&err),
+                    category,
+                )
+                .await;
+                return Err(err);
+            }
+        }
     }
     let is_captain = session
         .session_kind
@@ -9123,7 +10145,22 @@ async fn send_prompt_inner(
             srv.set_event_sink(Some(Arc::clone(s))).await;
         }
     }
-    let cached = ensure_acp_session(sink.as_ref(), db, acp_manager, &session_id).await?;
+    let cached = match ensure_acp_session(sink.as_ref(), db, acp_manager, &session_id).await {
+        Ok(cached) => cached,
+        Err(err) => {
+            let (state, category) = completion_state_for_failure_text(&err);
+            record_session_completion(
+                acp_manager,
+                db,
+                &session_id,
+                state,
+                Some(&err),
+                category,
+            )
+            .await;
+            return Err(err);
+        }
+    };
     cached.touch_activity();
     let original_content = content.clone();
 
@@ -9534,6 +10571,15 @@ async fn send_prompt_inner(
         .map(|mut set| set.remove(&session_id))
         .unwrap_or(false)
     {
+        record_session_completion(
+            acp_manager,
+            db,
+            &session_id,
+            "cancelled",
+            None,
+            Some("user_cancel"),
+        )
+        .await;
         emit_event(
             sink.as_ref(),
             "prompt-update",
@@ -10284,6 +11330,8 @@ async fn send_prompt_inner(
     let turn_started = std::time::Instant::now();
     let metric_tracker = Arc::new(StdMutex::new(TurnMetricTracker::default()));
     let metric_tracker_cb = metric_tracker.clone();
+    let turn_error_messages = Arc::new(StdMutex::new(Vec::<String>::new()));
+    let turn_error_messages_cb = turn_error_messages.clone();
     emit_console(
         sink.as_ref(),
         Some(&acp_manager.session_console_logs),
@@ -11019,6 +12067,9 @@ async fn send_prompt_inner(
                     );
                 }
                 SessionUpdate::Error { message } => {
+                    if let Ok(mut errors) = turn_error_messages_cb.lock() {
+                        errors.push(message.clone());
+                    }
                     emit_console(
                         sink_cb.as_ref(),
                         Some(&console_logs_cb),
@@ -11120,6 +12171,28 @@ async fn send_prompt_inner(
             } else {
                 "failed"
             };
+            if force_cancelled {
+                record_session_completion(
+                    acp_manager,
+                    db,
+                    &session_id,
+                    "cancelled",
+                    None,
+                    Some("user_cancel"),
+                )
+                .await;
+            } else {
+                let (state, category) = completion_state_for_failure_text(&err_msg);
+                record_session_completion(
+                    acp_manager,
+                    db,
+                    &session_id,
+                    state,
+                    Some(&err_msg),
+                    category,
+                )
+                .await;
+            }
             let mut recorded_calls = turn_tool_calls
                 .lock()
                 .map(|g| g.clone())
@@ -11731,6 +12804,22 @@ async fn send_prompt_inner(
             });
         }
     }
+
+    let error_messages = turn_error_messages
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let (completion_state, completion_error, failure_category) =
+        classify_turn_completion(was_cancelled, &stop_reason, &final_content, &error_messages);
+    record_session_completion(
+        acp_manager,
+        db,
+        &session_id,
+        &completion_state,
+        completion_error.as_deref(),
+        failure_category.as_deref(),
+    )
+    .await;
 
     drop(active_turn_guard);
 
@@ -22731,6 +23820,7 @@ pub async fn unarchive_devin_session(
 }
 
 pub async fn disconnect_session_acp(
+    db: &Db,
     acp_manager: &AcpSessionManager,
     session_id: String,
 ) -> Result<(), String> {
@@ -22749,6 +23839,7 @@ pub async fn disconnect_session_acp(
     acp_manager.desktop_manager.destroy_session_if_active(&session_id).await;
     acp_manager.clear_session_logs(&session_id);
     acp_manager.clear_session_memory_versions(&session_id);
+    acp_manager.clear_completion_state(db, &session_id).await;
     Ok(())
 }
 
@@ -22765,6 +23856,7 @@ pub async fn terminate_devin_session(
         let _ = stale.client.close().await;
     }
     acp_manager.clear_session_memory_versions(&session_id);
+    acp_manager.clear_completion_state(db, &session_id).await;
     Ok(())
 }
 

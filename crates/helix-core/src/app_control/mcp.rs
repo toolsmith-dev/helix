@@ -15,6 +15,8 @@ use super::{load_app_control_config, AppControlError, AppControlManager};
 pub const WORKSPACE_TOOL_NAMES: &[&str] = &[
     "app_list_sessions",
     "app_get_session_status",
+    "app_get_session_config_options",
+    "app_set_session_config_option",
     "app_create_session",
     "app_send_prompt",
     "app_answer_question",
@@ -421,7 +423,7 @@ pub fn app_control_workspace_tool_definitions() -> Value {
         },
         {
             "name": "app_get_session_status",
-            "description": "Inspect a session's live running state, pending permissions, pending ask_question prompt, streaming preview, lastAssistantMessage (up to 4,000 chars from the conclusion), and compact recentMessages (omits role='changes' diffs and truncates verbose tool outputs by default; set includeChanges or includeToolOutputs to opt in).",
+            "description": "Inspect a session's live running state, resolved config (configOptions, resolvedModel, resolvedMode, thoughtLevel/effortLevel, contextMode, contextPercent, permissionPolicy), completion state (completionState, completionError, failureCategory), pending action (pendingActionType, pendingActionId, pendingPermissions, pendingQuestions), streaming preview, lastAssistantMessage (up to 4,000 chars from the conclusion), and compact recentMessages (omits role='changes' diffs and truncates verbose tool outputs by default; set includeChanges or includeToolOutputs to opt in). For remote-worker-bound sessions, live-state and config-catalog probes are best-effort with short timeouts and may add latency (up to ~5s each) when the worker is unreachable; persisted resolved values are used as fallback.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -442,8 +444,34 @@ pub fn app_control_workspace_tool_definitions() -> Value {
             }
         },
         {
+            "name": "app_get_session_config_options",
+            "description": "Read the effective config option catalog (model choices, mode choices, thought/effort levels, context/compaction options) and resolved config values for a session. Read-only. For local sessions the catalog comes from the live/probed agent; for remote-worker-bound sessions it is probed from the bound worker agent and resolved values fall back to the session's persisted config if the worker is unreachable (the probe can add up to the probe timeout latency when the worker is offline).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "query": { "type": "string" },
+                    "title": { "type": "string" },
+                    "projectName": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "app_set_session_config_option",
+            "description": "Change a Captain child session's model, permission/approval mode, thought/effort level, or context/compaction mode. Captain-scoped: only the calling Captain session may control its child sessions. Validates 'configId' and 'value' against the agent's advertised config options; rejects unknown options or invalid enum values via MCP isError. Applies the change live when connected (or via the bound remote worker when the session is remote-bound), stores an override for idle sessions/next connect only after success, and returns updated configOptions. A rejected live change is not persisted. For an idle remote session, the override is sent when the remote session is next dispatched; a rejection at worker-side dispatch may leave the local override in place. Setting contextMode changes the session's pending context transfer mode; it is consumed by the next non-slash prompt and its resolved value remains reported.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sessionId": { "type": "string", "description": "Target child session ID." },
+                    "configId": { "type": "string", "description": "Config option selector (e.g. 'model', 'mode', 'thought', 'effort', 'contextMode') or advertised option id." },
+                    "value": { "type": "string", "description": "New value (choice value/name or one of recent/full/compacted/fresh for contextMode)." }
+                },
+                "required": ["sessionId", "configId", "value"]
+            }
+        },
+        {
             "name": "app_create_session",
-            "description": "Create a new project or standalone quick-chat session, optionally creating an isolated git worktree, selecting agent/model, linking to a parent Captain session, dispatching an initial prompt, and/or focusing it in the UI.",
+            "description": "Create a new project or standalone quick-chat session, optionally creating an isolated git worktree, selecting agent/model/mode/thought/context config, linking to a parent Captain session, dispatching an initial prompt, and/or focusing it in the UI. Config arguments are validated up-front against the agent's advertised config options and rejected via MCP isError when invalid. For remote-worker sessions, create-time config validation currently uses the local/probed agent catalog rather than the remote worker agent.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -453,7 +481,11 @@ pub fn app_control_workspace_tool_definitions() -> Value {
                     "title": { "type": "string" },
                     "agentId": { "type": "string" },
                     "agentName": { "type": "string" },
-                    "model": { "type": "string", "description": "Optional ACP model override for the new session." },
+                    "model": { "type": "string", "description": "Optional ACP model override for the new session (validated against advertised model choices)." },
+                    "mode": { "type": "string", "description": "Optional ACP permission/approval mode override (validated against advertised mode choices)." },
+                    "thoughtLevel": { "type": "string", "description": "Optional reasoning/thought level override (validated against advertised choices)." },
+                    "effortLevel": { "type": "string", "description": "Alias for thoughtLevel." },
+                    "contextMode": { "type": "string", "enum": ["recent", "full", "compacted", "fresh"], "description": "Optional context transfer mode stored on the session and used for the next prompt/session open when context has not yet been sent. For remote-worker sessions, create-time model/mode/thought validation still uses the local/probed agent catalog." },
                     "useWorktree": { "type": "boolean", "description": "When true, create an isolated git worktree for the new session before dispatching the prompt." },
                     "branchName": { "type": "string", "description": "Optional git branch name when useWorktree is true." },
                     "workerNodeId": { "type": "string", "description": "Optional remote worker node ID or name to run this session on a remote worker." },
@@ -720,7 +752,7 @@ pub fn app_control_workspace_tool_definitions() -> Value {
         },
         {
             "name": "app_list_agents",
-            "description": "List configured agent connections (env var secrets are masked).",
+            "description": "List configured agent connections (env var secrets are masked). Each agent includes availableModels and availableModes (choice value lists) plus configOptions from the probed ACP catalog; arrays are empty when the agent has not been probed yet.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1059,17 +1091,21 @@ pub fn app_control_extended_tool_definitions() -> Value {
         },
         {
             "name": "app_manage_session",
-            "description": "Organize or transform an existing session: fork from here (or a message), pin/unpin, add/remove a tag, or hand off the session to a different remote worker node (or back to local).",
+            "description": "Organize or transform an existing session: fork from here (or a message), pin/unpin, add/remove a tag, hand off the session to a different remote worker node (or back to local), trigger /compact on a session whose agent advertises it, or switch the session to a different agent connection in place (keeping its worktree and taking over via handoff context). 'compact' and 'switch_agent' are Captain-scoped (calling Captain, child target only) and local-only (remote-worker-bound sessions are not supported and return an actionable error naming the worker); compact blocks/awaits the full /compact prompt turn inside the MCP call.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["fork", "pin", "unpin", "add_tag", "remove_tag", "handoff_worker"] },
+                    "action": { "type": "string", "enum": ["fork", "pin", "unpin", "add_tag", "remove_tag", "handoff_worker", "compact", "switch_agent"] },
                     "sessionId": { "type": "string" },
+                    "projectName": { "type": "string", "description": "Optional project name to disambiguate session lookup." },
                     "upToMessageId": { "type": "string", "description": "Optional message ID for fork." },
                     "tagName": { "type": "string", "description": "Tag name (created if missing on add_tag)." },
                     "tagColor": { "type": "string", "description": "Optional hex/named color when creating a new tag." },
                     "workerNodeId": { "type": "string", "description": "Target remote worker node ID or name for handoff_worker (use 'local' to move back to local)." },
-                    "workerNodeName": { "type": "string", "description": "Alias for workerNodeId." }
+                    "workerNodeName": { "type": "string", "description": "Alias for workerNodeId." },
+                    "agentConnectionId": { "type": "string", "description": "Target agent connection ID for switch_agent." },
+                    "agentName": { "type": "string", "description": "Target agent connection name for switch_agent." },
+                    "contextMode": { "type": "string", "enum": ["recent", "full", "compacted", "fresh"], "description": "Optional handoff context mode for switch_agent (default 'recent')." }
                 },
                 "required": ["action", "sessionId"]
             }
@@ -2325,6 +2361,24 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             let _ = opt_bool(obj, "includeToolOutputs")?;
             Ok(Value::Object(obj.clone()))
         }
+        "app_get_session_config_options" => {
+            reject_unknown_keys(obj, &["sessionId", "query", "title", "projectName"])?;
+            let _ = opt_non_empty_str(obj, "sessionId")?;
+            let _ = opt_non_empty_str(obj, "query")?;
+            let _ = opt_non_empty_str(obj, "title")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_set_session_config_option" => {
+            reject_unknown_keys(obj, &["sessionId", "configId", "value"])?;
+            let _ = opt_non_empty_str(obj, "sessionId")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'sessionId'."))?;
+            let _ = opt_non_empty_str(obj, "configId")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'configId'."))?;
+            let _ = opt_non_empty_str(obj, "value")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'value'."))?;
+            Ok(Value::Object(obj.clone()))
+        }
         "app_create_session" => {
             reject_unknown_keys(
                 obj,
@@ -2336,6 +2390,10 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "agentId",
                     "agentName",
                     "model",
+                    "mode",
+                    "thoughtLevel",
+                    "effortLevel",
+                    "contextMode",
                     "useWorktree",
                     "branchName",
                     "workerNodeId",
@@ -2358,6 +2416,12 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             let _ = opt_non_empty_str(obj, "agentId")?;
             let _ = opt_non_empty_str(obj, "agentName")?;
             let _ = opt_non_empty_str(obj, "model")?;
+            let _ = opt_non_empty_str(obj, "mode")?;
+            let _ = opt_non_empty_str(obj, "thoughtLevel")?;
+            let _ = opt_non_empty_str(obj, "effortLevel")?;
+            if let Some(cm) = opt_non_empty_str(obj, "contextMode")? {
+                validate_enum(&cm, "contextMode", &["recent", "full", "compacted", "fresh"])?;
+            }
             let _ = opt_bool(obj, "useWorktree")?;
             if let Some(ref b) = opt_non_empty_str(obj, "branchName")? {
                 if b.chars().count() > 160 {
@@ -3012,23 +3076,54 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                 &[
                     "action",
                     "sessionId",
+                    "projectName",
                     "upToMessageId",
                     "tagName",
                     "tagColor",
                     "workerNodeId",
                     "workerNodeName",
+                    "agentConnectionId",
+                    "agentName",
+                    "contextMode",
                 ],
             )?;
             let action = opt_non_empty_str(obj, "action")?
                 .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
-            validate_enum(&action, "action", &["fork", "pin", "unpin", "add_tag", "remove_tag", "handoff_worker"])?;
+            validate_enum(
+                &action,
+                "action",
+                &[
+                    "fork",
+                    "pin",
+                    "unpin",
+                    "add_tag",
+                    "remove_tag",
+                    "handoff_worker",
+                    "compact",
+                    "switch_agent",
+                ],
+            )?;
             let _ = opt_non_empty_str(obj, "sessionId")?
                 .ok_or_else(|| AppControlError::invalid_params("Missing required 'sessionId'."))?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
             let _ = opt_non_empty_str(obj, "upToMessageId")?;
             let _ = opt_non_empty_str(obj, "tagName")?;
             let _ = opt_non_empty_str(obj, "tagColor")?;
             let _ = opt_non_empty_str(obj, "workerNodeId")?;
             let _ = opt_non_empty_str(obj, "workerNodeName")?;
+            let _ = opt_non_empty_str(obj, "agentConnectionId")?;
+            let _ = opt_non_empty_str(obj, "agentName")?;
+            if let Some(cm) = opt_non_empty_str(obj, "contextMode")? {
+                validate_enum(&cm, "contextMode", &["recent", "full", "compacted", "fresh"])?;
+            }
+            if action == "switch_agent"
+                && obj.get("agentConnectionId").is_none()
+                && obj.get("agentName").is_none()
+            {
+                return Err(AppControlError::invalid_params(
+                    "Action 'switch_agent' requires 'agentConnectionId' or 'agentName'.",
+                ));
+            }
             Ok(Value::Object(obj.clone()))
         }
         "app_get_usage_and_quotas" => {
