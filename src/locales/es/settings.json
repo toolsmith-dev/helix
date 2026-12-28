@@ -345,7 +345,10 @@
     "estimatedSpaceFreed": "Espacio estimado liberado",
     "affectedSessions": "Sesiones afectadas",
     "affectedMessages": "Mensajes afectados",
-    "attachmentFiles": "Archivos adjuntos"
+    "attachmentFiles": "Archivos adjuntos",
+    "importSessionsTitle": "Importar sesiones externas",
+    "importSessionsDescription": "Importa transcripciones locales en modo de solo lectura desde Claude Code (~/.claude), Codex (~/.codex) y Gemini CLI (~/.gemini).",
+    "importSessionsButton": "Importar sesiones…"
   },
   "secrets": {
     "title": "Bóveda de secretos cifrada",

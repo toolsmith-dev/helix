@@ -52,7 +52,10 @@
       "projectName": "Projektname",
       "projectNamePlaceholder": "Automatisch aus Ordnernamen übernommen",
       "skipHint": "Noch kein Repo bereit? Du kannst diesen Schritt überspringen und direkt im Workspace-Captain chatten.",
-      "selectProjectFolderTitle": "Projektordner auswählen"
+      "selectProjectFolderTitle": "Projektordner auswählen",
+      "importSessionsTitle": "Vorhandene Sitzungen importieren",
+      "importSessionsDescription": "Nutzt du bereits Claude Code, Codex oder Gemini CLI? Importiere deine lokalen Transkripte schreibgeschützt.",
+      "importSessionsButton": "Sitzungen importieren…"
     },
     "footer": {
       "back": "Zurück",
@@ -207,5 +210,51 @@
       "configureAria": "Fernzugriff konfigurieren",
       "configure": "Konfigurieren"
     }
+  },
+  "importSessions": {
+    "dialogAria": "Sitzungen importieren",
+    "title": "Lokale Sitzungen importieren",
+    "subtitle": "Schreibgeschützter Import aus lokalen Verlaufsspeichern von Claude Code, Codex und Gemini CLI.",
+    "refreshAria": "Gefundene Sitzungen aktualisieren",
+    "closeAria": "Sitzungsimport schließen",
+    "historySourceAria": "Verlaufsquelle",
+    "sources": {
+      "all": "Alle Quellen",
+      "claudeCode": "Claude Code",
+      "codex": "Codex",
+      "geminiCli": "Gemini CLI"
+    },
+    "filterSearchAria": "Gefundene Sitzungen filtern",
+    "filterSearchPlaceholder": "Titel, Auszug oder Pfad suchen…",
+    "filterProjectPathAria": "Nach Projektpfad filtern",
+    "projectPathOptionName": "Projektpfad",
+    "allProjectPaths": "Alle Projektpfade",
+    "importedSummary_one": "{{count}} Sitzung importiert",
+    "importedSummary_other": "{{count}} Sitzungen importiert",
+    "skippedSuffix": "({{count}} übersprungen)",
+    "errorsSuffix": "· {{count}} Fehler",
+    "foundCount_one": "{{count}} Sitzung gefunden",
+    "foundCount_other": "{{count}} Sitzungen gefunden",
+    "selectAll": "Alle auswählen",
+    "deselectAll": "Auswahl aufheben",
+    "scanning": "Lokale CLI-Verlaufsspeicher werden durchsucht…",
+    "emptyTitle": "Keine lokalen Sitzungen gefunden",
+    "emptyDescription": "Helix durchsucht ~/.claude/projects, ~/.codex/sessions und ~/.gemini/tmp schreibgeschützt.",
+    "selectSessionAria": "{{title}} auswählen",
+    "messageCount": "{{count}} Nachr.",
+    "previewHeading": "Vorschau",
+    "selectToPreview": "Wähle eine Sitzung aus, um ihre Nachrichten anzuzeigen.",
+    "loadingPreview": "Vorschau wird geladen…",
+    "roleUser": "Benutzer",
+    "roleAssistant": "Assistent",
+    "importInto": "Importieren in:",
+    "targetProjectAria": "Helix-Zielprojekt",
+    "targetProjectOptionName": "Zielprojekt",
+    "targetAutoMatch": "Automatisch nach Pfad zuordnen (oder Schnellchat)",
+    "targetQuickChats": "Schnellchats (kein Projekt)",
+    "close": "Schließen",
+    "importing": "Wird importiert…",
+    "importButton_one": "{{count}} Sitzung importieren",
+    "importButton_other": "{{count}} Sitzungen importieren"
   }
 }

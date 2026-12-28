@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Bell,
   Bot,
+  Download,
   FileSearch,
   FolderInput,
   FolderKanban,
@@ -56,6 +57,7 @@ interface CommandPaletteProps {
   onNewQuickChat: () => void;
   onOpenAgents: () => void;
   onOpenBackends: () => void;
+  onOpenImportSessions?: () => void;
   onOpenMemory?: () => void;
   onOpenMissionControl?: () => void;
   onOpenInbox?: () => void;
@@ -145,6 +147,7 @@ export default function CommandPalette({
   onNewQuickChat,
   onOpenAgents,
   onOpenBackends,
+  onOpenImportSessions,
   onOpenMemory,
   onOpenMissionControl,
   onOpenInbox,
@@ -510,6 +513,33 @@ export default function CommandPalette({
           onClose();
         },
       },
+      ...(onOpenImportSessions
+        ? [
+            {
+              id: "action-import-sessions",
+              group: "Actions" as const,
+              label: t("commandPalette.actions.importExternalSessions"),
+              subtitle: t("commandPalette.actions.importExternalSessionsSubtitle"),
+              icon: "action" as const,
+              keywords: [
+                "import",
+                "claude",
+                "claude code",
+                "codex",
+                "gemini",
+                "gemini cli",
+                "history",
+                "transcripts",
+                "sessions",
+                "external",
+              ],
+              onSelect: () => {
+                onOpenImportSessions();
+                onClose();
+              },
+            },
+          ]
+        : []),
       ...(onOpenMemory
         ? [
             {
@@ -893,6 +923,7 @@ export default function CommandPalette({
     onNewQuickChat,
     onOpenAgents,
     onOpenBackends,
+    onOpenImportSessions,
     onClose,
     appearance,
     customThemes,
@@ -1074,6 +1105,8 @@ export default function CommandPalette({
                           <Bot className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                         ) : item.id === "action-backends" ? (
                           <Server className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        ) : item.id === "action-import-sessions" ? (
+                          <Download className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                         ) : item.id === "action-switch-ui-mode" ? (
                           <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                         ) : (

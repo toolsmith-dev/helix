@@ -345,7 +345,10 @@
     "estimatedSpaceFreed": "Geschätzter freigegebener Speicher",
     "affectedSessions": "Betroffene Sitzungen",
     "affectedMessages": "Betroffene Nachrichten",
-    "attachmentFiles": "Anhangdateien"
+    "attachmentFiles": "Anhangdateien",
+    "importSessionsTitle": "Externe Sitzungen importieren",
+    "importSessionsDescription": "Importiere lokale Transkripte schreibgeschützt aus Claude Code (~/.claude), Codex (~/.codex) und Gemini CLI (~/.gemini).",
+    "importSessionsButton": "Sitzungen importieren…"
   },
   "secrets": {
     "title": "Verschlüsselter Secrets-Tresor",

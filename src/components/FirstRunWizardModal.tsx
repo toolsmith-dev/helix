@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   Compass,
+  Download,
   FolderOpen,
   KeyRound,
   Layers,
@@ -62,6 +63,7 @@ export interface FirstRunWizardModalProps {
     workingDir: string;
     defaultAgentConnectionId: string | null;
   }) => Promise<Project>;
+  onOpenImportSessions?: () => void;
   onComplete: (payload: FirstRunWizardCompletePayload) => void;
   onSkip: () => void;
 }
@@ -717,6 +719,7 @@ export default function FirstRunWizardModal({
   existingAgents,
   onAgentsChanged,
   onCreateProject,
+  onOpenImportSessions,
   onComplete,
   onSkip,
 }: FirstRunWizardModalProps) {
@@ -1020,8 +1023,11 @@ export default function FirstRunWizardModal({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (authModalAgent || showRemoteDirPicker) return;
-      // Don't hijack Escape when a SearchableConfigSelect popover is open
-      if (document.querySelector('[data-searchable-select-popover="true"]')) {
+      // Don't hijack Escape when a SearchableConfigSelect popover or ImportSessionsModal is open
+      if (
+        document.querySelector('[data-searchable-select-popover="true"]') ||
+        document.querySelector('[data-import-sessions-modal="true"]')
+      ) {
         return;
       }
       e.preventDefault();
@@ -1730,6 +1736,38 @@ export default function FirstRunWizardModal({
                   />
                 </div>
               </div>
+
+              {onOpenImportSessions && (
+                <div
+                  data-testid="wizard-import-sessions-card"
+                  className="rounded-lg border border-border/70 bg-muted/15 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="h-8 w-8 rounded-md bg-primary/10 border border-primary/20 flex items-center justify-center shrink-0 mt-0.5">
+                      <Download className="h-4 w-4 text-primary" />
+                    </div>
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-xs font-semibold text-foreground">
+                        {t("firstRun.step3.importSessionsTitle")}
+                      </div>
+                      <p className="text-[11px] text-muted-foreground leading-relaxed">
+                        {t("firstRun.step3.importSessionsDescription")}
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="wizard-import-sessions-button"
+                    onClick={onOpenImportSessions}
+                    className="h-8 px-3 text-xs shrink-0"
+                  >
+                    <Download className="h-3.5 w-3.5 mr-1.5" />
+                    {t("firstRun.step3.importSessionsButton")}
+                  </Button>
+                </div>
+              )}
 
               <p className="text-xs text-muted-foreground">
                 {t("firstRun.step3.skipHint")}

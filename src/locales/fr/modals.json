@@ -52,7 +52,10 @@
       "projectName": "Nom du projet",
       "projectNamePlaceholder": "Rempli automatiquement depuis le nom du dossier",
       "skipHint": "Pas encore prêt à choisir un dépôt ? Vous pouvez ignorer cette étape et discuter directement dans Captain de l'espace de travail.",
-      "selectProjectFolderTitle": "Sélectionner le dossier du projet"
+      "selectProjectFolderTitle": "Sélectionner le dossier du projet",
+      "importSessionsTitle": "Importer des sessions existantes",
+      "importSessionsDescription": "Vous utilisez déjà Claude Code, Codex ou Gemini CLI ? Importez vos transcriptions locales en lecture seule.",
+      "importSessionsButton": "Importer des sessions…"
     },
     "footer": {
       "back": "Retour",
@@ -207,5 +210,51 @@
       "configureAria": "Configurer l'accès distant",
       "configure": "Configurer"
     }
+  },
+  "importSessions": {
+    "dialogAria": "Importer des sessions",
+    "title": "Importer des sessions locales",
+    "subtitle": "Importation en lecture seule depuis les historiques locaux de Claude Code, Codex et Gemini CLI.",
+    "refreshAria": "Actualiser les sessions détectées",
+    "closeAria": "Fermer l'importation de sessions",
+    "historySourceAria": "Source de l'historique",
+    "sources": {
+      "all": "Toutes les sources",
+      "claudeCode": "Claude Code",
+      "codex": "Codex",
+      "geminiCli": "Gemini CLI"
+    },
+    "filterSearchAria": "Filtrer les sessions détectées",
+    "filterSearchPlaceholder": "Rechercher un titre, extrait ou chemin…",
+    "filterProjectPathAria": "Filtrer par chemin de projet",
+    "projectPathOptionName": "Chemin du projet",
+    "allProjectPaths": "Tous les chemins de projet",
+    "importedSummary_one": "{{count}} session importée",
+    "importedSummary_other": "{{count}} sessions importées",
+    "skippedSuffix": "({{count}} ignorée(s))",
+    "errorsSuffix": "· {{count}} erreur(s)",
+    "foundCount_one": "{{count}} session trouvée",
+    "foundCount_other": "{{count}} sessions trouvées",
+    "selectAll": "Tout sélectionner",
+    "deselectAll": "Tout désélectionner",
+    "scanning": "Analyse des historiques CLI locaux…",
+    "emptyTitle": "Aucune session locale trouvée",
+    "emptyDescription": "Helix analyse ~/.claude/projects, ~/.codex/sessions et ~/.gemini/tmp en lecture seule.",
+    "selectSessionAria": "Sélectionner {{title}}",
+    "messageCount": "{{count}} msgs",
+    "previewHeading": "Aperçu",
+    "selectToPreview": "Sélectionnez une session pour prévisualiser ses messages.",
+    "loadingPreview": "Chargement de l'aperçu…",
+    "roleUser": "Utilisateur",
+    "roleAssistant": "Assistant",
+    "importInto": "Importer dans :",
+    "targetProjectAria": "Projet Helix cible",
+    "targetProjectOptionName": "Projet cible",
+    "targetAutoMatch": "Association auto par chemin (ou Chat rapide)",
+    "targetQuickChats": "Chats rapides (sans projet)",
+    "close": "Fermer",
+    "importing": "Importation…",
+    "importButton_one": "Importer {{count}} session",
+    "importButton_other": "Importer {{count}} sessions"
   }
 }

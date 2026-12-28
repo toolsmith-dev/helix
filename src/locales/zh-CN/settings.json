@@ -345,7 +345,10 @@
     "estimatedSpaceFreed": "预计释放空间",
     "affectedSessions": "受影响会话",
     "affectedMessages": "受影响消息",
-    "attachmentFiles": "附件文件"
+    "attachmentFiles": "附件文件",
+    "importSessionsTitle": "导入外部会话",
+    "importSessionsDescription": "以只读模式从 Claude Code（~/.claude）、Codex（~/.codex）和 Gemini CLI（~/.gemini）导入本地历史记录。",
+    "importSessionsButton": "导入会话…"
   },
   "secrets": {
     "title": "加密密钥库",

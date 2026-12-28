@@ -2308,4 +2308,39 @@ describe("SettingsModal", () => {
       await setLanguagePreference("en");
     }
   });
+
+  it("renders Import External Sessions in Storage tab, indexes it in Settings search, and triggers onOpenImportSessions", async () => {
+    const user = userEvent.setup();
+    const onOpenImportSessions = vi.fn();
+
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="storage"
+        onUpdateSettings={vi.fn()}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onOpenImportSessions={onOpenImportSessions}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Storage & Database")).toBeInTheDocument();
+    expect(screen.getByText("Import External Sessions")).toBeInTheDocument();
+    const importBtn = screen.getByTestId("settings-import-sessions-button");
+    expect(importBtn).toHaveTextContent("Import Sessions…");
+
+    await user.click(importBtn);
+    expect(onOpenImportSessions).toHaveBeenCalledTimes(1);
+
+    // Also discoverable via Settings search
+    const searchInput = screen.getByLabelText("Search settings");
+    await user.type(searchInput, "codex");
+    expect(
+      await screen.findByText("Import External Sessions"),
+    ).toBeInTheDocument();
+  });
 });

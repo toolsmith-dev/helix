@@ -206,6 +206,7 @@ interface SettingsModalProps {
   onOpenMemoryExplorer?: () => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenOnboardingWizard?: () => void;
+  onOpenImportSessions?: () => void;
   availableUpdate?: UpdateInfo | null;
   isInstallingUpdate?: boolean;
   updateProgress?: number | null;
@@ -329,6 +330,7 @@ export default function SettingsModal({
   onOpenMemoryExplorer,
   onOpenSession,
   onOpenOnboardingWizard,
+  onOpenImportSessions,
   availableUpdate = null,
   isInstallingUpdate = false,
   updateProgress = null,
@@ -1592,7 +1594,38 @@ export default function SettingsModal({
                 </div>
               </div>
             )}
-            {activeTab === "storage" && <StorageSettingsPanel />}
+            {activeTab === "storage" && (
+              <div className="space-y-5">
+                <StorageSettingsPanel />
+                {onOpenImportSessions && (
+                  <div
+                    id="setting-storage-import-sessions"
+                    data-setting-id="setting-storage-import-sessions"
+                    className="rounded-lg border border-border/70 bg-card/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-sm font-medium text-foreground">
+                        {t("settings:storage.importSessionsTitle")}
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {t("settings:storage.importSessionsDescription")}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="settings-import-sessions-button"
+                      onClick={onOpenImportSessions}
+                      className="shrink-0"
+                    >
+                      <Download className="h-3.5 w-3.5 mr-1.5" />
+                      {t("settings:storage.importSessionsButton")}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
             {activeTab === "macros" && <ChatMacrosSettingsPanel />}
             {activeTab === "automations" && (
               <AutomationsPanel
