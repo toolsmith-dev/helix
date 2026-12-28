@@ -434,6 +434,7 @@ export interface AppSettings {
   autoCleanupMergedWorktrees: boolean;
   lowDiskSpaceWarningGb: number;
   voiceLiveStreaming: boolean;
+  voicePrewarmModel: boolean;
 }
 
 export const SETTINGS_STORAGE_KEY = "helix_settings";
@@ -478,6 +479,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoCleanupMergedWorktrees: DEFAULT_AUTO_CLEANUP_MERGED_WORKTREES,
   lowDiskSpaceWarningGb: DEFAULT_LOW_DISK_SPACE_WARNING_GB,
   voiceLiveStreaming: false,
+  voicePrewarmModel: false,
 };
 
 export function sanitizeSettings(raw: unknown): AppSettings {
@@ -622,6 +624,10 @@ export function sanitizeSettings(raw: unknown): AppSettings {
       typeof parsed.voiceLiveStreaming === "boolean"
         ? parsed.voiceLiveStreaming
         : DEFAULT_SETTINGS.voiceLiveStreaming,
+    voicePrewarmModel:
+      typeof parsed.voicePrewarmModel === "boolean"
+        ? parsed.voicePrewarmModel
+        : DEFAULT_SETTINGS.voicePrewarmModel,
   };
 }
 

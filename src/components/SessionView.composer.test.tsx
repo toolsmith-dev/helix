@@ -1826,7 +1826,7 @@ describe("SessionView (composer)", () => {
       }
     });
 
-    it("does not prewarm voice on composer mount without user action", async () => {
+    it("does not prewarm voice on composer mount when voicePrewarmModel is off by default", async () => {
       vi.mocked(backend.isTauriEnv).mockReturnValue(true);
       vi.mocked(api.voicePrewarm).mockClear();
       vi.mocked(api.downloadVoiceModel).mockClear();
@@ -1840,6 +1840,82 @@ describe("SessionView (composer)", () => {
       expect(api.voicePrewarm).not.toHaveBeenCalled();
       expect(api.downloadVoiceModel).not.toHaveBeenCalled();
       expect(api.voiceStreamStart).not.toHaveBeenCalled();
+    });
+
+    it("prewarms voice once on composer mount when voicePrewarmModel is enabled without touching the microphone or downloading", async () => {
+      vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+      vi.mocked(api.voicePrewarm).mockClear();
+      vi.mocked(api.downloadVoiceModel).mockClear();
+      const getUserMediaMock = vi.fn();
+      const origMediaDevices = navigator.mediaDevices;
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: { getUserMedia: getUserMediaMock },
+      });
+
+      try {
+        render(
+          <SessionView
+            session={baseSession}
+            onBack={vi.fn()}
+            settings={{ ...DEFAULT_SETTINGS, voicePrewarmModel: true }}
+          />,
+        );
+        await screen.findByRole("button", { name: "Voice input" });
+
+        await waitFor(() => {
+          expect(api.voicePrewarm).toHaveBeenCalledTimes(1);
+        });
+        expect(api.downloadVoiceModel).not.toHaveBeenCalled();
+        expect(getUserMediaMock).not.toHaveBeenCalled();
+      } finally {
+        Object.defineProperty(navigator, "mediaDevices", {
+          configurable: true,
+          value: origMediaDevices,
+        });
+      }
+    });
+
+    it("prewarms voice when voicePrewarmModel is toggled on after mount and does not repeat", async () => {
+      vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+      vi.mocked(api.voicePrewarm).mockClear();
+      const onBack = vi.fn();
+
+      const { rerender } = render(
+        <SessionView session={baseSession} onBack={onBack} />,
+      );
+      await screen.findByRole("button", { name: "Voice input" });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(api.voicePrewarm).not.toHaveBeenCalled();
+
+      rerender(
+        <SessionView
+          session={baseSession}
+          onBack={onBack}
+          settings={{ ...DEFAULT_SETTINGS, voicePrewarmModel: true }}
+        />,
+      );
+      await waitFor(() => {
+        expect(api.voicePrewarm).toHaveBeenCalledTimes(1);
+      });
+
+      rerender(
+        <SessionView
+          session={baseSession}
+          onBack={onBack}
+          settings={{ ...DEFAULT_SETTINGS, voicePrewarmModel: false }}
+        />,
+      );
+      rerender(
+        <SessionView
+          session={baseSession}
+          onBack={onBack}
+          settings={{ ...DEFAULT_SETTINGS, voicePrewarmModel: true }}
+        />,
+      );
+      expect(api.voicePrewarm).toHaveBeenCalledTimes(1);
     });
 
     it("renders non-destructive live transcript preview, cancels cleanly on Esc, and inserts final transcript at saved cursor on stop", async () => {

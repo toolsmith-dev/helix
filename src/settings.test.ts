@@ -30,6 +30,24 @@ describe("settings persistence", () => {
     expect(loadSettings()).toEqual(DEFAULT_SETTINGS);
   });
 
+  it("defaults voice preload off, sanitizes non-booleans, and round-trips persistence", () => {
+    expect(DEFAULT_SETTINGS.voicePrewarmModel).toBe(false);
+    expect(loadSettings().voicePrewarmModel).toBe(false);
+
+    saveSettings({ ...DEFAULT_SETTINGS, voicePrewarmModel: true });
+    expect(loadSettings().voicePrewarmModel).toBe(true);
+
+    saveSettings({ ...DEFAULT_SETTINGS, voicePrewarmModel: false });
+    expect(loadSettings().voicePrewarmModel).toBe(false);
+
+    expect(sanitizeSettings({ voicePrewarmModel: true }).voicePrewarmModel).toBe(
+      true,
+    );
+    expect(
+      sanitizeSettings({ voicePrewarmModel: "yes" }).voicePrewarmModel,
+    ).toBe(false);
+  });
+
   it("persists and restores valid contextTransferDefault values", () => {
     for (const mode of ["ask", "compacted", "recent", "full", "fresh"] as const) {
       saveSettings({ ...DEFAULT_SETTINGS, contextTransferDefault: mode });

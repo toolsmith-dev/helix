@@ -210,6 +210,7 @@ import {
   listSessionSourceControlLinks,
   pushSessionGitBranch,
   uploadAttachmentFile,
+  voicePrewarm,
 } from "../api";
 import type {
   AgentSkill,
@@ -3079,6 +3080,7 @@ export default function SessionView({
   const isDesktopVoiceEnv = isTauriEnv();
   const [remoteVoiceEnabled, setRemoteVoiceEnabled] = useState(false);
   const voiceSupported = isDesktopVoiceEnv || remoteVoiceEnabled;
+  const voicePrewarmedRef = useRef(false);
   const voiceInputRef = useRef<VoiceInputHandle>(null);
   const [voiceState, setVoiceState] = useState<VoiceInputState>({
     phase: "idle",
@@ -3119,6 +3121,21 @@ export default function SessionView({
       active = false;
     };
   }, [isDesktopVoiceEnv]);
+
+  // Preload the local Parakeet model only when the user opted in via Voice
+  // Settings (installed-only on backend; never downloads or touches the mic).
+  useEffect(() => {
+    if (!activeSettings.voicePrewarmModel) return;
+    if (!isDesktopVoiceEnv || !voiceSupported || isInactiveTile) return;
+    if (voicePrewarmedRef.current) return;
+    voicePrewarmedRef.current = true;
+    void voicePrewarm().catch(() => {});
+  }, [
+    activeSettings.voicePrewarmModel,
+    isDesktopVoiceEnv,
+    voiceSupported,
+    isInactiveTile,
+  ]);
 
   const fileItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [attachments, setAttachmentsState] = useState<PromptAttachment[]>(() =>

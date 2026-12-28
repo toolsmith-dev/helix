@@ -541,10 +541,14 @@ fn engine_collapses_runaway_tdt_stutter_loops_and_deduplicates_multiword_boundar
 fn ui_settings_defaults_voice_live_streaming_off_and_roundtrips() {
     let defaults = helix_core::ui_preferences::UiSettings::default();
     assert!(!defaults.voice_live_streaming);
+    assert!(!defaults.voice_prewarm_model);
 
     let parsed: helix_core::ui_preferences::UiSettings =
-        serde_json::from_str(r#"{"voiceLiveStreaming": true}"#).expect("deserialize");
+        serde_json::from_str(r#"{"voiceLiveStreaming": true, "voicePrewarmModel": true}"#)
+            .expect("deserialize");
     assert!(parsed.voice_live_streaming);
+    assert!(parsed.voice_prewarm_model);
     let serialized = serde_json::to_value(&parsed).expect("serialize");
     assert_eq!(serialized["voiceLiveStreaming"], serde_json::json!(true));
+    assert_eq!(serialized["voicePrewarmModel"], serde_json::json!(true));
 }

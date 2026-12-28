@@ -317,6 +317,8 @@ pub struct UiSettings {
     pub captain_heartbeat_interval_seconds: u32,
     #[serde(default)]
     pub voice_live_streaming: bool,
+    #[serde(default)]
+    pub voice_prewarm_model: bool,
 }
 
 impl Default for UiSettings {
@@ -360,6 +362,7 @@ impl Default for UiSettings {
             captain_heartbeat_interval_seconds:
                 default_captain_heartbeat_interval_seconds(),
             voice_live_streaming: false,
+            voice_prewarm_model: false,
         }
     }
 }

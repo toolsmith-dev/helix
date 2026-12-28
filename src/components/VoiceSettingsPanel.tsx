@@ -73,6 +73,23 @@ export default function VoiceSettingsPanel({
       saveSettings({ ...current, voiceLiveStreaming: next });
     }
   };
+  const [localPrewarmModel, setLocalPrewarmModel] = useState<boolean>(
+    () => settings?.voicePrewarmModel ?? loadSettings().voicePrewarmModel,
+  );
+  const voicePrewarmModel =
+    settings !== undefined
+      ? Boolean(settings.voicePrewarmModel)
+      : localPrewarmModel;
+
+  const handleTogglePrewarmModel = (next: boolean) => {
+    setLocalPrewarmModel(next);
+    if (onUpdateSettings) {
+      onUpdateSettings({ voicePrewarmModel: next });
+    } else {
+      const current = loadSettings();
+      saveSettings({ ...current, voicePrewarmModel: next });
+    }
+  };
   const [status, setStatus] = useState<VoiceModelStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<"download" | "delete" | null>(
@@ -582,6 +599,44 @@ export default function VoiceSettingsPanel({
               Download Model (~670 MB)
             </Button>
           )}
+        </div>
+      </div>
+
+      <div className="rounded-lg border bg-card/50 p-4">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0 space-y-1">
+            <label
+              htmlFor="setting-voice-prewarm-model"
+              className="text-sm font-medium cursor-pointer"
+            >
+              Preload NVIDIA Parakeet TDT 0.6B v3 (INT8) at startup
+            </label>
+            <p className="text-xs text-muted-foreground">
+              Preloads the ~636 MB ONNX model into memory at app startup so
+              first dictation is instant. Off by default — when off, the model
+              loads lazily on first dictation and unloads after 5 minutes idle.
+              If the model isn't installed, preload is a no-op (the model still
+              lazy-loads or downloads through the existing flow).
+            </p>
+          </div>
+          <button
+            id="setting-voice-prewarm-model"
+            type="button"
+            role="switch"
+            aria-checked={voicePrewarmModel}
+            onClick={() => handleTogglePrewarmModel(!voicePrewarmModel)}
+            className={cn(
+              "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring mt-0.5",
+              voicePrewarmModel ? "bg-primary" : "bg-muted-foreground/30",
+            )}
+          >
+            <span
+              className={cn(
+                "pointer-events-none block h-4 w-4 rounded-full bg-background shadow-sm transition-transform",
+                voicePrewarmModel ? "translate-x-4" : "translate-x-0",
+              )}
+            />
+          </button>
         </div>
       </div>
 
