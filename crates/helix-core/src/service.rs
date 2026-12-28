@@ -8324,79 +8324,6 @@ async fn persist_turn_plan_with_visibility(
     }
 }
 
-/// Whether a `plan` frame looks like OMP's stop-time `todo_reminder` shape:
-/// non-empty, every incoming entry's content exists in the known plan, every
-/// incoming status is still pending/in_progress, and the incoming content set
-/// is a strict subset of the known plan. OMP's ACP mapper emits `plan` from
-/// `todo_reminder` with only unfinished todos; treating that as a full snapshot
-/// would drop completed entries.
-fn is_partial_plan_reminder(known: &[PlanEntry], incoming: &[PlanEntry]) -> bool {
-    // Empty incoming (`[]`) is the agent's auto-clear frame and must replace.
-    if known.is_empty() || incoming.is_empty() {
-        return false;
-    }
-    let all_unfinished = incoming.iter().all(|entry| {
-        matches!(
-            entry.status.trim().to_ascii_lowercase().as_str(),
-            "pending" | "in_progress"
-        )
-    });
-    if !all_unfinished {
-        return false;
-    }
-    let all_known = incoming.iter().all(|incoming_entry| {
-        known
-            .iter()
-            .any(|known_entry| known_entry.content == incoming_entry.content)
-    });
-    if !all_known {
-        return false;
-    }
-    // Strict subset: at least one known entry (e.g. completed) is absent from
-    // the incoming frame.
-    known.iter().any(|known_entry| {
-        !incoming
-            .iter()
-            .any(|incoming_entry| incoming_entry.content == known_entry.content)
-    })
-}
-
-/// Merge a partial reminder frame into the known plan: keep known entries
-/// absent from the frame, update statuses for entries present, and never
-/// append or duplicate entries. Known plan order is preserved.
-fn merge_partial_plan_reminder(known: &[PlanEntry], incoming: &[PlanEntry]) -> Vec<PlanEntry> {
-    known
-        .iter()
-        .map(|known_entry| {
-            if let Some(incoming_entry) = incoming
-                .iter()
-                .find(|incoming_entry| incoming_entry.content == known_entry.content)
-            {
-                let mut merged = known_entry.clone();
-                merged.status = incoming_entry.status.clone();
-                merged
-            } else {
-                known_entry.clone()
-            }
-        })
-        .collect()
-}
-
-/// Resolve the effective plan after a `SessionUpdate::Plan` frame. OMP agent
-/// connections merge partial `todo_reminder` frames; every other frame (full
-/// update, addition/rename/removal, empty auto-clear) replaces the plan.
-fn apply_plan_frame(
-    known: &[PlanEntry],
-    incoming: &[PlanEntry],
-    is_omp_agent: bool,
-) -> Vec<PlanEntry> {
-    if is_omp_agent && is_partial_plan_reminder(known, incoming) {
-        merge_partial_plan_reminder(known, incoming)
-    } else {
-        incoming.to_vec()
-    }
-}
-
 const HANDOFF_SUMMARY_PROMPT: &str = "\
 Generate a concise, structured handoff brief for the next AI agent taking over this conversation. \
 Do NOT run any tools, commands, or file edits — reply with the handoff brief only.\n\n\
@@ -12073,7 +12000,8 @@ async fn send_prompt_inner(
                 }
                 SessionUpdate::Plan { entries } => {
                     let entries = if let Ok(mut guard) = turn_plan_cb.lock() {
-                        let effective = apply_plan_frame(&guard, &entries, is_omp_agent);
+                        let effective =
+                            crate::acp::omp::apply_plan_frame(&guard, &entries, is_omp_agent);
                         *guard = effective.clone();
                         effective
                     } else {
