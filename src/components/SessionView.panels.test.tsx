@@ -17,7 +17,7 @@ import {
 } from "../utils/payloadCaps";
 import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
-import type { Session } from "../types";
+import type { Session, SessionGitDiffView } from "../types";
 import { baseSession, resetSessionViewMocks } from "./sessionViewTestHelpers";
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -38,6 +38,17 @@ vi.mock("../api", async () => {
   const { createSessionViewApiMock } = await import("./sessionViewTestHelpers");
   return createSessionViewApiMock();
 });
+
+async function openReviewPanel(user: {
+  click: (element: Element) => Promise<void>;
+}) {
+  await user.click(
+    screen.getByRole("button", { name: "Toggle side panel" }),
+  );
+  const sidePanel = await screen.findByRole("complementary");
+  await user.click(within(sidePanel).getByRole("button", { name: /^Review/ }));
+  return sidePanel;
+}
 
 describe("SessionView (panels, browser & git)", () => {
   beforeEach(() => {
@@ -63,6 +74,23 @@ describe("SessionView (panels, browser & git)", () => {
         created_at: "2026-01-01T00:00:02Z",
       },
     ]);
+    vi.mocked(api.getSessionGitDiffView).mockResolvedValue({
+      scope: "workingTree",
+      branch: "main",
+      baseBranch: null,
+      mergeBase: null,
+      hasWorktree: false,
+      isGit: true,
+      files: [
+        {
+          path: "src/App.tsx",
+          status: "modified",
+          added: 3,
+          removed: 1,
+          diff: "@@ -1,2 +1,4 @@\n-const a = 1;\n+const a = 2;\n+const b = 3;",
+        },
+      ],
+    });
 
     render(<SessionView session={baseSession} onBack={vi.fn()} />);
 
@@ -77,6 +105,7 @@ describe("SessionView (panels, browser & git)", () => {
     await user.click(screen.getByRole("button", { name: /Review/i }));
 
     await waitFor(() => {
+      expect(api.getSessionGitDiffView).toHaveBeenCalledWith("s1", "auto");
       expect(screen.getByText("Changes (1)")).toBeInTheDocument();
       expect(screen.getByText("-const a = 1;")).toBeInTheDocument();
       expect(screen.getByText("+const b = 3;")).toBeInTheDocument();
@@ -1968,6 +1997,732 @@ describe("SessionView (panels, browser & git)", () => {
         ).not.toBeInTheDocument();
       });
     });
+  });
+
+  it("auto-fetches and renders the full branch diff for a local worktree session in the Changes tab", async () => {
+    const user = userEvent.setup();
+    const worktreeSession: Session = {
+      ...baseSession,
+      id: "s-worktree",
+      worktree_path: "C:/repo/.helix-worktrees/helix-s-worktree",
+      worktree_branch: "helix/s-worktree",
+    };
+    vi.mocked(api.getSessionGitDiffView).mockResolvedValue({
+      scope: "branch",
+      branch: "helix/s-worktree",
+      baseBranch: "main",
+      mergeBase: "abcdef1234567890",
+      hasWorktree: true,
+      isGit: true,
+      files: [
+        {
+          path: "src/feature.ts",
+          status: "added",
+          added: 2,
+          removed: 0,
+          diff: "@@ -0,0 +1,2 @@\n+export const a = 1;\n+export const b = 2;",
+        },
+        {
+          path: "src/app.ts",
+          status: "modified",
+          added: 1,
+          removed: 1,
+          diff: "@@ -1,1 +1,1 @@\n-const oldValue = 1;\n+const newValue = 2;",
+        },
+      ],
+    });
+
+    render(<SessionView session={worktreeSession} onBack={vi.fn()} />);
+
+    await openReviewPanel(user);
+
+    await waitFor(() => {
+      expect(api.getSessionGitDiffView).toHaveBeenCalledWith(
+        "s-worktree",
+        "auto",
+      );
+      expect(screen.getByText("Changes (2)")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("diff-branch-name")).toHaveTextContent(
+      "helix/s-worktree",
+    );
+    expect(screen.getByTestId("diff-base-branch")).toHaveTextContent("main");
+    expect(screen.getByTestId("diff-merge-base")).toHaveTextContent(
+      "@ abcdef12",
+    );
+    expect(screen.getByText("feature.ts")).toBeInTheDocument();
+    expect(screen.getByText("+export const a = 1;")).toBeInTheDocument();
+    expect(screen.getByText("2 files changed")).toBeInTheDocument();
+  });
+
+  it("switches between branch and working-tree diff scopes", async () => {
+    const user = userEvent.setup();
+    const worktreeSession: Session = {
+      ...baseSession,
+      id: "s-scope",
+      worktree_path: "C:/repo/.helix-worktrees/helix-s-scope",
+      worktree_branch: "helix/s-scope",
+    };
+    const branchView: SessionGitDiffView = {
+      scope: "branch",
+      branch: "helix/s-scope",
+      baseBranch: "main",
+      mergeBase: "1234567890abcdef",
+      hasWorktree: true,
+      isGit: true,
+      files: [
+        {
+          path: "committed.ts",
+          status: "added",
+          added: 1,
+          removed: 0,
+          diff: "@@ -0,0 +1 @@\n+committed",
+        },
+      ],
+    };
+    const workingView: SessionGitDiffView = {
+      ...branchView,
+      scope: "workingTree",
+      files: [
+        {
+          path: "wip.ts",
+          status: "modified",
+          added: 1,
+          removed: 0,
+          diff: "@@ -0,0 +1 @@\n+wip",
+        },
+      ],
+    };
+    vi.mocked(api.getSessionGitDiffView).mockImplementation(async (_sid, scope) =>
+      scope === "workingTree" ? workingView : branchView,
+    );
+
+    render(<SessionView session={worktreeSession} onBack={vi.fn()} />);
+    await openReviewPanel(user);
+
+    await waitFor(() => {
+      expect(screen.getByText("committed.ts")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("diff-scope-branch")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    await user.click(screen.getByTestId("diff-scope-working-tree"));
+    await waitFor(() => {
+      expect(api.getSessionGitDiffView).toHaveBeenLastCalledWith(
+        "s-scope",
+        "workingTree",
+      );
+      expect(screen.getByText("wip.ts")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("committed.ts")).not.toBeInTheDocument();
+    expect(screen.getByTestId("diff-branch-name")).toHaveTextContent(
+      "helix/s-scope",
+    );
+    expect(screen.queryByTestId("diff-merge-base")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("diff-scope-branch"));
+    await waitFor(() => {
+      expect(api.getSessionGitDiffView).toHaveBeenLastCalledWith(
+        "s-scope",
+        "branch",
+      );
+      expect(screen.getByText("committed.ts")).toBeInTheDocument();
+    });
+  });
+
+  it("refreshes the session diff on turn completion and fileChanges events", async () => {
+    const user = userEvent.setup();
+    const listeners = new Map<string, (event: { payload: unknown }) => void>();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners.set(eventName, cb as (event: { payload: unknown }) => void);
+      return () => {};
+    });
+    const worktreeSession: Session = {
+      ...baseSession,
+      id: "s-events",
+      worktree_path: "C:/repo/.helix-worktrees/helix-s-events",
+      worktree_branch: "helix/s-events",
+    };
+    const makeView = (fileName: string): SessionGitDiffView => ({
+      scope: "branch",
+      branch: "helix/s-events",
+      baseBranch: "main",
+      mergeBase: "abcdef1234567890",
+      hasWorktree: true,
+      isGit: true,
+      files: [
+        {
+          path: fileName,
+          status: "added",
+          added: 1,
+          removed: 0,
+          diff: "@@ -0,0 +1 @@\n+changed",
+        },
+      ],
+    });
+    vi.mocked(api.getSessionGitDiffView)
+      .mockResolvedValueOnce(makeView("first.ts"))
+      .mockResolvedValueOnce(makeView("second.ts"))
+      .mockResolvedValueOnce(makeView("third.ts"));
+
+    render(<SessionView session={worktreeSession} onBack={vi.fn()} />);
+    await openReviewPanel(user);
+    await waitFor(() => {
+      expect(screen.getByText("first.ts")).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      listeners.get("prompt-update")?.({
+        payload: { session_id: "s-events", type: "done" },
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByText("second.ts")).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      listeners.get("prompt-update")?.({
+        payload: {
+          session_id: "s-events",
+          type: "fileChanges",
+          changes: [
+            {
+              path: "event.ts",
+              status: "modified",
+              added: 1,
+              removed: 0,
+              diff: "@@ -0,0 +1 @@\n+event",
+            },
+          ],
+        },
+      });
+    });
+    await waitFor(() => {
+      expect(api.getSessionGitDiffView).toHaveBeenCalledTimes(3);
+      expect(screen.getByText("third.ts")).toBeInTheDocument();
+    });
+  });
+
+  it("shows loading and error states for the session diff and recovers on retry", async () => {
+    const user = userEvent.setup();
+    const worktreeSession: Session = {
+      ...baseSession,
+      id: "s-error",
+      worktree_path: "C:/repo/.helix-worktrees/helix-s-error",
+      worktree_branch: "helix/s-error",
+    };
+    const firstDiff = (
+      Promise as typeof Promise & {
+        withResolvers<T>(): {
+          promise: Promise<T>;
+          resolve: (value: T | PromiseLike<T>) => void;
+          reject: (reason?: unknown) => void;
+        };
+      }
+    ).withResolvers<SessionGitDiffView>();
+    vi.mocked(api.getSessionGitDiffView)
+      .mockImplementationOnce(() => firstDiff.promise)
+      .mockResolvedValueOnce({
+        scope: "branch",
+        branch: "helix/s-error",
+        baseBranch: "main",
+        mergeBase: "abcdef1234567890",
+        hasWorktree: true,
+        isGit: true,
+        files: [
+          {
+            path: "recovered.ts",
+            status: "added",
+            added: 1,
+            removed: 0,
+            diff: "@@ -0,0 +1 @@\n+recovered",
+          },
+        ],
+      });
+
+    render(<SessionView session={worktreeSession} onBack={vi.fn()} />);
+    await openReviewPanel(user);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("diff-loading")).toBeInTheDocument();
+    });
+    await act(async () => {
+      firstDiff.reject(new Error("git diff failed"));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("diff-error-banner")).toHaveTextContent(
+        "git diff failed",
+      );
+    });
+
+    await user.click(screen.getByRole("button", { name: /Refresh diff/i }));
+    await waitFor(() => {
+      expect(screen.getByText("recovered.ts")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("diff-error-banner")).not.toBeInTheDocument();
+    expect(api.getSessionGitDiffView).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps turn-scoped changes for non-git workspaces when the git diff view is empty", async () => {
+    const user = userEvent.setup();
+    const listeners = new Map<string, (event: { payload: unknown }) => void>();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners.set(eventName, cb as (event: { payload: unknown }) => void);
+      return () => {};
+    });
+    vi.mocked(api.getSessionGitDiffView).mockResolvedValue({
+      scope: "workingTree",
+      branch: null,
+      baseBranch: null,
+      mergeBase: null,
+      hasWorktree: false,
+      isGit: false,
+      files: [],
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    await act(async () => {
+      listeners.get("prompt-update")?.({
+        payload: {
+          session_id: "s1",
+          type: "fileChanges",
+          changes: [
+            {
+              path: "plain.txt",
+              status: "modified",
+              added: 1,
+              removed: 0,
+              diff: "@@ -0,0 +1 @@\n+plain",
+            },
+          ],
+        },
+      });
+    });
+
+    await openReviewPanel(user);
+    await waitFor(() => {
+      expect(screen.getByText("plain.txt")).toBeInTheDocument();
+      expect(screen.getByText("+plain")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("diff-branch-context")).not.toBeInTheDocument();
+  });
+
+  it("does not fetch the session diff on turn events while the Review panel is closed", async () => {
+    const listeners = new Map<string, (event: { payload: unknown }) => void>();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners.set(eventName, cb as (event: { payload: unknown }) => void);
+      return () => {};
+    });
+    const worktreeSession: Session = {
+      ...baseSession,
+      id: "s-closed-panel",
+      worktree_path: "C:/repo/.helix-worktrees/helix-s-closed",
+      worktree_branch: "helix/s-closed",
+    };
+
+    render(<SessionView session={worktreeSession} onBack={vi.fn()} />);
+    await waitFor(() => expect(listeners.has("prompt-update")).toBe(true));
+
+    await act(async () => {
+      listeners.get("prompt-update")?.({
+        payload: {
+          session_id: "s-closed-panel",
+          type: "fileChanges",
+          changes: [
+            {
+              path: "src/closed.ts",
+              status: "modified",
+              added: 1,
+              removed: 0,
+              diff: "@@ -0,0 +1 @@\n+closed",
+            },
+          ],
+        },
+      });
+    });
+    await act(async () => {
+      listeners.get("prompt-update")?.({
+        payload: { session_id: "s-closed-panel", type: "done" },
+      });
+    });
+
+    expect(api.getSessionGitDiffView).not.toHaveBeenCalled();
+  });
+
+  it("preserves persisted turn-scoped changes when a clean default-branch diff returns no files", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-changes-clean",
+        session_id: "s1",
+        role: "changes",
+        content: JSON.stringify([
+          {
+            path: "src/App.tsx",
+            status: "modified",
+            added: 3,
+            removed: 1,
+            diff: "@@ -1,2 +1,4 @@\n-const a = 1;\n+const a = 2;\n+const b = 3;",
+          },
+        ]),
+        created_at: "2026-01-01T00:00:02Z",
+      },
+    ]);
+    vi.mocked(api.getSessionGitDiffView).mockResolvedValue({
+      scope: "workingTree",
+      branch: "main",
+      baseBranch: null,
+      mergeBase: null,
+      hasWorktree: false,
+      isGit: true,
+      files: [],
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByText("1 file changed")).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole("button", { name: /1 file changed/i }));
+    await user.click(screen.getByRole("button", { name: /Review/i }));
+
+    await waitFor(() => {
+      expect(api.getSessionGitDiffView).toHaveBeenCalledWith("s1", "auto");
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Changes (1)")).toBeInTheDocument();
+      expect(screen.getByText("-const a = 1;")).toBeInTheDocument();
+      expect(screen.getByText("+const b = 3;")).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByPlaceholderText("Commit message..."),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Revert file/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("preserves live fileChanges turn entries when a clean default-branch diff returns no files", async () => {
+    const user = userEvent.setup();
+    const listeners = new Map<string, (event: { payload: unknown }) => void>();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      listeners.set(eventName, cb as (event: { payload: unknown }) => void);
+      return () => {};
+    });
+    vi.mocked(api.getSessionGitDiffView).mockResolvedValue({
+      scope: "workingTree",
+      branch: "main",
+      baseBranch: null,
+      mergeBase: null,
+      hasWorktree: false,
+      isGit: true,
+      files: [],
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+    await openReviewPanel(user);
+    await waitFor(() => {
+      expect(api.getSessionGitDiffView).toHaveBeenCalledWith("s1", "auto");
+    });
+    await waitFor(() => expect(listeners.has("prompt-update")).toBe(true));
+
+    await act(async () => {
+      listeners.get("prompt-update")?.({
+        payload: {
+          session_id: "s1",
+          type: "fileChanges",
+          changes: [
+            {
+              path: "src/clean-live.ts",
+              status: "modified",
+              added: 1,
+              removed: 0,
+              diff: "@@ -0,0 +1 @@\n+live",
+            },
+          ],
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("clean-live.ts")).toBeInTheDocument();
+      expect(screen.getByText("+live")).toBeInTheDocument();
+    });
+  });
+
+  it("refetches once after committing and avoids a duplicate scope-effect refresh", async () => {
+    const user = userEvent.setup();
+    const worktreeSession: Session = {
+      ...baseSession,
+      id: "s-commit",
+      worktree_path: "C:/repo/.helix-worktrees/helix-s-commit",
+      worktree_branch: "helix/s-commit",
+    };
+    let committed = false;
+    vi.mocked(api.getSessionGitDiffView).mockImplementation(async (_sid, scope) => {
+      if (committed) {
+        return {
+          scope: "branch",
+          branch: "helix/s-commit",
+          baseBranch: "main",
+          mergeBase: "abcdef1234567890",
+          hasWorktree: true,
+          isGit: true,
+          fileMeta: {
+            "wip.ts": { committed: true, uncommitted: false },
+          },
+          files: [
+            {
+              path: "wip.ts",
+              status: "modified",
+              added: 1,
+              removed: 0,
+              diff: "@@ -0,0 +1 @@\n+wip",
+            },
+          ],
+        };
+      }
+      return {
+        scope: scope === "workingTree" ? "workingTree" : "branch",
+        branch: "helix/s-commit",
+        baseBranch: "main",
+        mergeBase: "abcdef1234567890",
+        hasWorktree: true,
+        isGit: true,
+        fileMeta: {
+          "wip.ts": { committed: false, uncommitted: true },
+        },
+        files: [
+          {
+            path: "wip.ts",
+            status: "modified",
+            added: 1,
+            removed: 0,
+            diff: "@@ -0,0 +1 @@\n+wip",
+          },
+        ],
+      };
+    });
+    vi.mocked(api.commitSessionChanges).mockImplementation(async () => {
+      committed = true;
+      return "deadbeef";
+    });
+
+    render(<SessionView session={worktreeSession} onBack={vi.fn()} />);
+    await openReviewPanel(user);
+    await waitFor(() => {
+      expect(screen.getByText("wip.ts")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "Revert file wip.ts" })).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("diff-scope-working-tree"));
+    await waitFor(() => {
+      expect(api.getSessionGitDiffView).toHaveBeenLastCalledWith(
+        "s-commit",
+        "workingTree",
+      );
+    });
+
+    await user.type(screen.getByPlaceholderText("Commit message..."), "Commit wip");
+    await user.click(screen.getByRole("button", { name: "Commit" }));
+
+    await waitFor(() => {
+      expect(api.commitSessionChanges).toHaveBeenCalledWith("s-commit", "Commit wip");
+      expect(screen.getByTestId("diff-commit-unavailable")).toBeInTheDocument();
+    });
+    expect(api.getSessionGitDiffView).toHaveBeenCalledTimes(3);
+    expect(api.getSessionGitDiffView).toHaveBeenLastCalledWith("s-commit", "auto");
+    expect(
+      screen.queryByRole("button", { name: "Revert file wip.ts" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("refreshes the diff after reverting an uncommitted file instead of dropping the row locally", async () => {
+    const user = userEvent.setup();
+    const worktreeSession: Session = {
+      ...baseSession,
+      id: "s-revert",
+      worktree_path: "C:/repo/.helix-worktrees/helix-s-revert",
+      worktree_branch: "helix/s-revert",
+    };
+    vi.mocked(api.getSessionGitDiffView)
+      .mockResolvedValueOnce({
+        scope: "branch",
+        branch: "helix/s-revert",
+        baseBranch: "main",
+        mergeBase: "abcdef1234567890",
+        hasWorktree: true,
+        isGit: true,
+        fileMeta: {
+          "wip.ts": { committed: false, uncommitted: true },
+        },
+        files: [
+          {
+            path: "wip.ts",
+            status: "modified",
+            added: 1,
+            removed: 0,
+            diff: "@@ -0,0 +1 @@\n+wip",
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        scope: "branch",
+        branch: "helix/s-revert",
+        baseBranch: "main",
+        mergeBase: "abcdef1234567890",
+        hasWorktree: true,
+        isGit: true,
+        files: [],
+      });
+    vi.mocked(api.revertDiffFile).mockResolvedValue({
+      path: "wip.ts",
+      reverted: true,
+      action: "restored_from_head",
+    });
+
+    render(<SessionView session={worktreeSession} onBack={vi.fn()} />);
+    await openReviewPanel(user);
+    await waitFor(() => {
+      expect(screen.getByText("wip.ts")).toBeInTheDocument();
+    });
+
+    await user.click(
+      screen.getByRole("button", { name: "Revert file wip.ts" }),
+    );
+    await user.click(screen.getByRole("button", { name: /^Confirm$/i }));
+
+    await waitFor(() => {
+      expect(api.revertDiffFile).toHaveBeenCalledWith({
+        sessionId: "s-revert",
+        projectId: baseSession.project_id,
+        filePath: "wip.ts",
+      });
+      expect(api.getSessionGitDiffView).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("No changes compared to main yet.")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("wip.ts")).not.toBeInTheDocument();
+  });
+
+  it("ignores stale diff responses from the previous session after switching sessions", async () => {
+    const user = userEvent.setup();
+    const oldDiff = (
+      Promise as typeof Promise & {
+        withResolvers<T>(): {
+          promise: Promise<T>;
+          resolve: (value: T | PromiseLike<T>) => void;
+          reject: (reason?: unknown) => void;
+        };
+      }
+    ).withResolvers<SessionGitDiffView>();
+    vi.mocked(api.getSessionGitDiffView).mockImplementation((sid) => {
+      if (sid === "s-old") return oldDiff.promise;
+      return Promise.resolve({
+        scope: "branch",
+        branch: "helix/s-new",
+        baseBranch: "main",
+        mergeBase: "abcdef1234567890",
+        hasWorktree: true,
+        isGit: true,
+        files: [
+          {
+            path: "new.ts",
+            status: "added",
+            added: 1,
+            removed: 0,
+            diff: "@@ -0,0 +1 @@\n+new",
+          },
+        ],
+      });
+    });
+    const oldSession: Session = {
+      ...baseSession,
+      id: "s-old",
+      worktree_path: "C:/repo/.helix-worktrees/helix-s-old",
+      worktree_branch: "helix/s-old",
+    };
+    const newSession: Session = {
+      ...baseSession,
+      id: "s-new",
+      worktree_path: "C:/repo/.helix-worktrees/helix-s-new",
+      worktree_branch: "helix/s-new",
+    };
+
+    const { rerender } = render(
+      <SessionView session={oldSession} onBack={vi.fn()} />,
+    );
+    await openReviewPanel(user);
+    await waitFor(() => {
+      expect(api.getSessionGitDiffView).toHaveBeenCalledWith("s-old", "auto");
+    });
+
+    rerender(<SessionView session={newSession} onBack={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.queryByRole("complementary", { name: "Side panel" }))
+        .not.toBeInTheDocument();
+    });
+    await openReviewPanel(user);
+    await waitFor(() => {
+      expect(screen.getByText("new.ts")).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      oldDiff.resolve({
+        scope: "branch",
+        branch: "helix/s-old",
+        baseBranch: "main",
+        mergeBase: "abcdef1234567890",
+        hasWorktree: true,
+        isGit: true,
+        files: [
+          {
+            path: "old.ts",
+            status: "added",
+            added: 1,
+            removed: 0,
+            diff: "@@ -0,0 +1 @@\n+old",
+          },
+        ],
+      });
+    });
+
+    expect(screen.getByText("new.ts")).toBeInTheDocument();
+    expect(screen.queryByText("old.ts")).not.toBeInTheDocument();
+  });
+
+  it("renders a working-tree diff for a local session without a worktree and hides the scope toggle", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getSessionGitDiffView).mockResolvedValue({
+      scope: "workingTree",
+      branch: "main",
+      baseBranch: null,
+      mergeBase: null,
+      hasWorktree: false,
+      isGit: true,
+      files: [
+        {
+          path: "src/wip.ts",
+          status: "modified",
+          added: 1,
+          removed: 0,
+          diff: "@@ -0,0 +1 @@\n+wip",
+        },
+      ],
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+    await openReviewPanel(user);
+
+    await waitFor(() => {
+      expect(api.getSessionGitDiffView).toHaveBeenCalledWith("s1", "auto");
+      expect(screen.getByText("wip.ts")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("diff-branch-name")).toHaveTextContent("main");
+    expect(screen.queryByTestId("diff-base-branch")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("diff-scope-branch")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("diff-scope-working-tree")).not.toBeInTheDocument();
   });
 
   describe("ACP Console / ACP Log windowing and scroll-follow", () => {

@@ -4476,6 +4476,105 @@ pub async fn get_remote_session_git_diff(
     .await
 }
 
+pub async fn get_remote_session_git_diff_view(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session: &Session,
+    scope: crate::service::SessionGitDiffScope,
+    base_branch: Option<&str>,
+) -> Result<crate::service::SessionGitDiffView, String> {
+    let endpoint = resolve_endpoint_for_bound_session(db, acp_manager, session).await?;
+    let scope_value = scope.as_str();
+    let base_branch = base_branch.map(str::trim).filter(|s| !s.is_empty());
+    let has_worktree = session
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some();
+    if let Some(rsid) = session
+        .remote_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mut session_payload = json!({ "sessionId": rsid, "scope": scope_value });
+        if let Some(base) = base_branch {
+            session_payload["baseBranch"] = json!(base);
+        }
+        if let Ok(view) = peer_rpc_call::<crate::service::SessionGitDiffView>(
+            &endpoint,
+            "get_session_git_diff_view",
+            session_payload,
+        )
+        .await
+        {
+            return Ok(view);
+        }
+        if let Ok(files) = peer_rpc_call::<Vec<FileChangeEntry>>(
+            &endpoint,
+            "get_session_git_diff",
+            json!({ "sessionId": rsid }),
+        )
+        .await
+        {
+            let branch = peer_rpc_call::<Option<String>>(
+                &endpoint,
+                "get_session_git_branch",
+                json!({ "sessionId": rsid }),
+            )
+            .await
+            .ok()
+            .flatten();
+            return Ok(crate::service::legacy_remote_session_git_diff_view(
+                crate::service::SessionGitDiffScope::WorkingTree,
+                branch,
+                files,
+                has_worktree,
+            ));
+        }
+    }
+    let dir = session
+        .remote_working_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Remote session has no remote_working_dir configured".to_string())?;
+    let mut dir_payload = json!({ "dir": dir, "scope": scope_value });
+    if let Some(base) = base_branch {
+        dir_payload["baseBranch"] = json!(base);
+    }
+    if let Ok(view) = peer_rpc_call::<crate::service::SessionGitDiffView>(
+        &endpoint,
+        "get_directory_git_diff_view",
+        dir_payload,
+    )
+    .await
+    {
+        return Ok(view);
+    }
+    let files = peer_rpc_call::<Vec<FileChangeEntry>>(
+        &endpoint,
+        "get_directory_git_diff",
+        json!({ "dir": dir }),
+    )
+    .await?;
+    let branch = peer_rpc_call::<Option<String>>(
+        &endpoint,
+        "get_directory_git_branch",
+        json!({ "dir": dir }),
+    )
+    .await
+    .ok()
+    .flatten();
+    Ok(crate::service::legacy_remote_session_git_diff_view(
+        crate::service::SessionGitDiffScope::WorkingTree,
+        branch,
+        files,
+        has_worktree,
+    ))
+}
+
 pub async fn get_remote_session_git_branch(
     db: &Db,
     acp_manager: &AcpSessionManager,

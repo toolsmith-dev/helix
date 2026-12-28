@@ -283,6 +283,24 @@
   },
   "diffReview": {
     "emptyDefault": "Aucune modification de fichier capturée pour le moment. Cliquez sur Examiner sur une carte Fichiers modifiés dans le chat.",
+    "loading": "Chargement des fichiers modifiés…",
+    "refreshing": "Actualisation du diff…",
+    "emptyDiff": {
+      "noContent": "Aucune modification de contenu.",
+      "renamedFrom": "Renommé depuis {{oldPath}} — aucune modification de contenu.",
+      "renamed": "Renommé — aucune modification de contenu.",
+      "emptyAdded": "Fichier vide ajouté.",
+      "emptyDeleted": "Fichier vide supprimé."
+    },
+    "emptyBranch": "Aucune modification par rapport à {{base}} pour le moment.",
+    "emptyWorkingTree": "Aucune modification dans la copie de travail.",
+    "branchContext": {
+      "ariaLabel": "Portée du diff",
+      "workingTree": "copie de travail",
+      "branchScope": "Branche vs {{base}}",
+      "workingTreeScope": "Copie de travail",
+      "mergeBase": "base de fusion {{sha}}"
+    },
     "refreshGitDiffAriaLabel": "Actualiser le git diff",
     "refreshDiff": "Actualiser le diff",
     "summary": {
@@ -343,6 +361,7 @@
       }
     },
     "commit": {
+      "noUncommitted": "Toutes les modifications de cette branche sont déjà commitées.",
       "messagePlaceholder": "Message de commit...",
       "generateAriaLabel": "Générer un message de commit",
       "generateTitle": "Générer un message de commit à partir du diff actuel avec l'IA",
@@ -370,6 +389,10 @@
       "reviewCommentsTitle_other": "{{count}} commentaires de revue",
       "openComments": "{{count}} ouverts",
       "renamed": "Renommé",
+      "renamedFrom": "depuis {{oldPath}}",
+      "committed": "Commité",
+      "uncommitted": "Non commité",
+      "mixed": "Commité + non commité",
       "revertedFile": "{{path}} annulé",
       "confirm": "Confirmer",
       "cancel": "Annuler",

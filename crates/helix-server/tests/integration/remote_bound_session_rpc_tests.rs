@@ -14,6 +14,7 @@ use helix_core::models::{
     Session, REMOTE_SYNC_MODE_EXISTING_PATH, REMOTE_SYNC_MODE_GIT_BUNDLE,
 };
 use helix_core::service;
+use helix_core::source_control::{upsert_project_source_control, SourceControlProviderKind};
 use helix_core::worker_nodes::{
     create_worker_node, list_project_node_mappings, UpsertWorkerNodeInput, SYNC_STRATEGY_NONE,
     WORKER_KIND_REMOTE_HELIX,
@@ -717,6 +718,23 @@ async fn remote_bound_session_workspace_files_git_diff_and_pty_routing_e2e() {
     let diffs = diff_val.as_array().unwrap();
     assert!(diffs.iter().any(|d| d["path"] == "README.md" && d["status"] == "modified"));
 
+    let diff_view_val = rpc_post(
+        &client,
+        &coord_url,
+        &coord_token,
+        &coord_device_id,
+        "get_session_git_diff_view",
+        json!({ "sessionId": session.id, "scope": "auto" }),
+    )
+    .await;
+    assert_eq!(diff_view_val["scope"], "workingTree");
+    assert_eq!(diff_view_val["isGit"], true);
+    assert!(diff_view_val["branch"].as_str().is_some());
+    let view_files = diff_view_val["files"].as_array().unwrap();
+    assert!(view_files
+        .iter()
+        .any(|d| d["path"] == "README.md" && d["status"] == "modified"));
+
     // 5. Revert diff file routes to peer
     let _ = rpc_post(
         &client,
@@ -812,4 +830,252 @@ async fn remote_bound_session_workspace_files_git_diff_and_pty_routing_e2e() {
         json!({ "ptyId": pty_id }),
     )
     .await;
+}
+
+#[tokio::test]
+async fn legacy_peer_diff_fallback_preserves_unknown_git_state() {
+    let mock_app = Router::new()
+        .route("/api/health", get(|| async { axum::Json(json!({})) }))
+        .route(
+            "/api/rpc/get_directory_git_diff_view",
+            axum::routing::post(|| async {
+                (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    axum::Json(json!({
+                        "error": "Unknown command get_directory_git_diff_view"
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/api/rpc/get_directory_git_diff",
+            axum::routing::post(|| async { axum::Json(json!([])) }),
+        )
+        .route(
+            "/api/rpc/get_directory_git_branch",
+            axum::routing::post(|| async { axum::Json(serde_json::Value::Null) }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_server = tokio::spawn(async move {
+        axum::serve(listener, mock_app).await.unwrap();
+    });
+
+    let (coord_url, coord_token, coord_device_id, coord_state, _coord_shutdown) =
+        start_test_helix_server(None).await;
+    let node = create_worker_node(
+        &coord_state.db,
+        &coord_state.acp_manager.secret_store,
+        UpsertWorkerNodeInput {
+            name: "Legacy Diff Peer".to_string(),
+            kind: WORKER_KIND_REMOTE_HELIX.to_string(),
+            url: format!("http://{}", mock_addr),
+            auth_token: Some("legacy-peer-token".to_string()),
+            device_id: Some("legacy-peer-device".to_string()),
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap();
+    let created_val = rpc_post(
+        &client,
+        &coord_url,
+        &coord_token,
+        &coord_device_id,
+        "create_session",
+        json!({
+            "title": "Legacy Remote Diff",
+            "workerNodeId": node.id,
+            "remoteWorkingDir": "/tmp/legacy-peer",
+            "remoteSyncMode": REMOTE_SYNC_MODE_EXISTING_PATH
+        }),
+    )
+    .await;
+    let session: Session = serde_json::from_value(created_val).unwrap();
+
+    let view = rpc_post(
+        &client,
+        &coord_url,
+        &coord_token,
+        &coord_device_id,
+        "get_session_git_diff_view",
+        json!({ "sessionId": session.id, "scope": "auto" }),
+    )
+    .await;
+    assert_eq!(view["scope"], "workingTree");
+    assert_eq!(view["isGit"], false);
+    assert_eq!(view["files"], json!([]));
+
+    mock_server.abort();
+}
+
+#[tokio::test]
+async fn remote_git_diff_view_passes_coordinator_base_branch_to_peer() {
+    let (peer_url, peer_token, peer_device_id, peer_state, _peer_shutdown) =
+        start_test_helix_server(None).await;
+    let (coord_url, coord_token, coord_device_id, coord_state, _coord_shutdown) =
+        start_test_helix_server(None).await;
+
+    let peer_repo = TempDirGuard::new("helix-peer-base-branch-diff");
+    run_git(peer_repo.path(), &["init", "-q", "-b", "main"]);
+    run_git(peer_repo.path(), &["config", "user.name", "Helix Test"]);
+    run_git(peer_repo.path(), &["config", "user.email", "test@helix.local"]);
+    fs::write(peer_repo.path().join("base.txt"), "base\n").unwrap();
+    run_git(peer_repo.path(), &["add", "."]);
+    run_git(peer_repo.path(), &["commit", "-q", "-m", "base"]);
+
+    run_git(peer_repo.path(), &["checkout", "-q", "-b", "release"]);
+    fs::write(peer_repo.path().join("release-only.txt"), "release\n").unwrap();
+    run_git(peer_repo.path(), &["add", "."]);
+    run_git(peer_repo.path(), &["commit", "-q", "-m", "release work"]);
+
+    run_git(peer_repo.path(), &["checkout", "-q", "-b", "feat/remote"]);
+    fs::write(peer_repo.path().join("feature.txt"), "feature\n").unwrap();
+    run_git(peer_repo.path(), &["add", "."]);
+    run_git(peer_repo.path(), &["commit", "-q", "-m", "feature work"]);
+    let peer_repo_str = peer_repo.path().to_string_lossy().to_string();
+
+    // Peer-local session has no source-control binding; only the RPC baseBranch override
+    // should make it compare against release instead of the main fallback.
+    let peer_project = service::create_project(
+        &peer_state.db,
+        "Peer Diff Project".to_string(),
+        String::new(),
+        String::new(),
+        peer_repo_str.clone(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let peer_session = service::create_session(
+        &peer_state.db,
+        Some(peer_project.id.clone()),
+        "Peer local diff".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .unwrap();
+    let fallback_view = rpc_post(
+        &client,
+        &peer_url,
+        &peer_token,
+        &peer_device_id,
+        "get_session_git_diff_view",
+        json!({ "sessionId": peer_session.id, "scope": "auto" }),
+    )
+    .await;
+    assert_eq!(fallback_view["scope"], "branch");
+    assert_eq!(fallback_view["baseBranch"], "main");
+    assert!(fallback_view["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["path"] == "release-only.txt"));
+
+    let overridden_view = rpc_post(
+        &client,
+        &peer_url,
+        &peer_token,
+        &peer_device_id,
+        "get_session_git_diff_view",
+        json!({
+            "sessionId": peer_session.id,
+            "scope": "auto",
+            "baseBranch": "release"
+        }),
+    )
+    .await;
+    assert_eq!(overridden_view["scope"], "branch");
+    assert_eq!(overridden_view["branch"], "feat/remote");
+    assert_eq!(overridden_view["baseBranch"], "release");
+    let overridden_files = overridden_view["files"].as_array().unwrap();
+    assert!(overridden_files.iter().any(|f| f["path"] == "feature.txt"));
+    assert!(overridden_files
+        .iter()
+        .all(|f| f["path"] != "release-only.txt" && f["path"] != "base.txt"));
+
+    // Coordinator project binding flows through the remote directory RPC path as well.
+    let node = create_worker_node(
+        &coord_state.db,
+        &coord_state.acp_manager.secret_store,
+        UpsertWorkerNodeInput {
+            name: "Diff Base Peer".to_string(),
+            kind: WORKER_KIND_REMOTE_HELIX.to_string(),
+            url: peer_url.clone(),
+            auth_token: Some(peer_token.clone()),
+            device_id: Some(peer_device_id.clone()),
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let coord_project = service::create_project(
+        &coord_state.db,
+        "Coord Diff Project".to_string(),
+        String::new(),
+        String::new(),
+        peer_repo_str.clone(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    upsert_project_source_control(
+        &coord_state.db,
+        &coord_project.id,
+        SourceControlProviderKind::Github,
+        "github.com",
+        "owner/repo",
+        "all",
+        "release",
+        false,
+        true,
+    )
+    .await
+    .unwrap();
+    let created_val = rpc_post(
+        &client,
+        &coord_url,
+        &coord_token,
+        &coord_device_id,
+        "create_session",
+        json!({
+            "projectId": coord_project.id,
+            "title": "Remote branch diff",
+            "workerNodeId": node.id,
+            "remoteWorkingDir": peer_repo_str,
+            "remoteSyncMode": REMOTE_SYNC_MODE_EXISTING_PATH
+        }),
+    )
+    .await;
+    let session: Session = serde_json::from_value(created_val).unwrap();
+    let coord_view = rpc_post(
+        &client,
+        &coord_url,
+        &coord_token,
+        &coord_device_id,
+        "get_session_git_diff_view",
+        json!({ "sessionId": session.id, "scope": "auto" }),
+    )
+    .await;
+    assert_eq!(coord_view["scope"], "branch");
+    assert_eq!(coord_view["branch"], "feat/remote");
+    assert_eq!(coord_view["baseBranch"], "release");
+    let coord_files = coord_view["files"].as_array().unwrap();
+    assert!(coord_files.iter().any(|f| f["path"] == "feature.txt"));
+    assert!(coord_files.iter().all(|f| f["path"] != "release-only.txt"));
 }

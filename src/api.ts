@@ -63,6 +63,8 @@ import type {
   EmbeddedPairingCodeInfo,
   EmbeddedServerStatus,
   FileChangeEntry,
+  SessionGitDiffScope,
+  SessionGitDiffView,
   FleetNodeUpdateStatus,
   FleetUpdateRequest,
   FleetUpdateRunResult,
@@ -434,6 +436,15 @@ export const handoffSessionWorker = (
 export const getSessionGitDiff = (
   sessionId: string,
 ): Promise<FileChangeEntry[]> => invoke("get_session_git_diff", { sessionId });
+
+export const getSessionGitDiffView = (
+  sessionId: string,
+  scope?: SessionGitDiffScope,
+): Promise<SessionGitDiffView> =>
+  invoke("get_session_git_diff_view", {
+    sessionId,
+    ...(scope ? { scope } : {}),
+  });
 
 export const listSessionsForProject = (projectId: string): Promise<Session[]> =>
   invoke("list_sessions_for_project", { projectId });

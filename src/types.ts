@@ -1176,6 +1176,25 @@ export interface FileChangeEntry {
   diffOmittedReason?: "pruned" | "lockfile" | "truncated" | string;
 }
 
+export type SessionGitDiffScope = "auto" | "branch" | "workingTree";
+
+export interface SessionGitFileMeta {
+  oldPath?: string | null;
+  committed: boolean;
+  uncommitted: boolean;
+}
+
+export interface SessionGitDiffView {
+  scope: "branch" | "workingTree" | string;
+  branch: string | null;
+  baseBranch: string | null;
+  mergeBase: string | null;
+  hasWorktree: boolean;
+  isGit: boolean;
+  fileMeta?: Record<string, SessionGitFileMeta>;
+  files: FileChangeEntry[];
+}
+
 export interface SubagentTranscriptEntry {
   stepIndex: number;
   kind: "thought" | "tool" | "output" | "response" | string;

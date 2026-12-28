@@ -283,6 +283,24 @@
   },
   "diffReview": {
     "emptyDefault": "尚未捕获到文件变更。请点击对话中“已更改文件”卡片上的“评审”。",
+    "loading": "正在加载已更改的文件…",
+    "refreshing": "正在刷新差异…",
+    "emptyDiff": {
+      "noContent": "无内容变更。",
+      "renamedFrom": "从 {{oldPath}} 重命名 — 无内容变更。",
+      "renamed": "已重命名 — 无内容变更。",
+      "emptyAdded": "已添加空文件。",
+      "emptyDeleted": "已删除空文件。"
+    },
+    "emptyBranch": "与 {{base}} 相比暂无变更。",
+    "emptyWorkingTree": "工作区没有变更。",
+    "branchContext": {
+      "ariaLabel": "差异范围",
+      "workingTree": "工作区",
+      "branchScope": "分支对比 {{base}}",
+      "workingTreeScope": "工作区",
+      "mergeBase": "合并基点 {{sha}}"
+    },
     "refreshGitDiffAriaLabel": "刷新 Git 差异",
     "refreshDiff": "刷新差异",
     "summary": {
@@ -343,6 +361,7 @@
       }
     },
     "commit": {
+      "noUncommitted": "此分支上的所有变更均已提交。",
       "messagePlaceholder": "提交信息...",
       "generateAriaLabel": "生成提交信息",
       "generateTitle": "使用 AI 根据当前差异生成提交信息",
@@ -370,6 +389,10 @@
       "reviewCommentsTitle_other": "{{count}} 条评审评论",
       "openComments": "{{count}} 条未解决",
       "renamed": "已重命名",
+      "renamedFrom": "来自 {{oldPath}}",
+      "committed": "已提交",
+      "uncommitted": "未提交",
+      "mixed": "已提交 + 未提交",
       "revertedFile": "已还原 {{path}}",
       "confirm": "确认",
       "cancel": "取消",

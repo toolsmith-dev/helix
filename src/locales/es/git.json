@@ -283,6 +283,24 @@
   },
   "diffReview": {
     "emptyDefault": "Aún no se han capturado cambios de archivos. Haz clic en Revisar en una tarjeta de Archivos modificados del chat.",
+    "loading": "Cargando archivos modificados…",
+    "refreshing": "Actualizando diff…",
+    "emptyDiff": {
+      "noContent": "Sin cambios de contenido.",
+      "renamedFrom": "Renombrado desde {{oldPath}} — sin cambios de contenido.",
+      "renamed": "Renombrado — sin cambios de contenido.",
+      "emptyAdded": "Archivo vacío añadido.",
+      "emptyDeleted": "Archivo vacío eliminado."
+    },
+    "emptyBranch": "Aún no hay cambios en comparación con {{base}}.",
+    "emptyWorkingTree": "No hay cambios en el árbol de trabajo.",
+    "branchContext": {
+      "ariaLabel": "Ámbito del diff",
+      "workingTree": "árbol de trabajo",
+      "branchScope": "Rama vs {{base}}",
+      "workingTreeScope": "Árbol de trabajo",
+      "mergeBase": "base de fusión {{sha}}"
+    },
     "refreshGitDiffAriaLabel": "Actualizar git diff",
     "refreshDiff": "Actualizar diff",
     "summary": {
@@ -343,6 +361,7 @@
       }
     },
     "commit": {
+      "noUncommitted": "Todos los cambios de esta rama ya están confirmados.",
       "messagePlaceholder": "Mensaje de commit...",
       "generateAriaLabel": "Generar mensaje de commit",
       "generateTitle": "Generar mensaje de commit a partir del diff actual con IA",
@@ -370,6 +389,10 @@
       "reviewCommentsTitle_other": "{{count}} comentarios de revisión",
       "openComments": "{{count}} abiertos",
       "renamed": "Renombrado",
+      "renamedFrom": "desde {{oldPath}}",
+      "committed": "Confirmado",
+      "uncommitted": "Sin confirmar",
+      "mixed": "Confirmado + sin confirmar",
       "revertedFile": "{{path}} revertido",
       "confirm": "Confirmar",
       "cancel": "Cancelar",
