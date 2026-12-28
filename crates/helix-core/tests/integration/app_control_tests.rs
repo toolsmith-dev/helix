@@ -4682,6 +4682,233 @@ async fn remote_worker_child_status_config_and_compact_scoping() {
     );
 }
 
+async fn assert_status_idle(h: &WorkspaceHarness, captain_id: &str, session_id: &str) {
+    let status = h
+        .call_tool(
+            Some(captain_id),
+            "app_get_session_status",
+            json!({ "sessionId": session_id }),
+        )
+        .await;
+    let data = parse_tool_text(&status)["data"].clone();
+    assert_eq!(data["completionState"], "idle");
+    assert!(data["completionError"].is_null());
+    assert!(data["failureCategory"].is_null());
+    assert_eq!(data["session"]["completionState"], "idle");
+    assert!(data["session"]["completionError"].is_null());
+    assert!(data["session"]["failureCategory"].is_null());
+}
+
+async fn assert_listed_has_no_completion(
+    h: &WorkspaceHarness,
+    captain_id: &str,
+    session_id: &str,
+) {
+    let listed = h
+        .call_tool(
+            Some(captain_id),
+            "app_list_sessions",
+            json!({ "childrenOnly": true }),
+        )
+        .await;
+    let listed_data = parse_tool_text(&listed)["data"].clone();
+    let listed_child = listed_data["sessions"]
+        .as_array()
+        .expect("sessions array")
+        .iter()
+        .find(|s| s["id"] == session_id)
+        .expect("child should be listed")
+        .clone();
+    assert!(listed_child["completionState"].is_null());
+    assert!(listed_child["completionError"].is_null());
+    assert!(listed_child["failureCategory"].is_null());
+}
+
+#[tokio::test]
+async fn switch_and_update_clear_stale_persisted_completion_state() {
+    let h = WorkspaceHarness::start(true, true).await;
+    let agent_a = service::create_agent_connection(
+        &h.db,
+        "Completion Agent A".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let agent_b = service::create_agent_connection(
+        &h.db,
+        "Completion Agent B".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    h._acp
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_a.id.clone(), sample_captain_config_options());
+    h._acp
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_b.id.clone(), sample_captain_config_options());
+    let project = service::create_project(
+        &h.db,
+        "Completion Reset Project".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        Some(agent_a.id.clone()),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let (captain, child) = seed_captain_and_child(
+        &h,
+        &agent_a.id,
+        Some(project.id.clone()),
+        "Completion Reset Child",
+    )
+    .await;
+
+
+    // Stale persisted + live completion is visible initially.
+    service::record_session_completion(
+        &h._acp,
+        &h.db,
+        &child.id,
+        "credits_exceeded",
+        Some("AI credits balance is too low to continue"),
+        Some("credits"),
+    )
+    .await;
+    let status = h
+        .call_tool(
+            Some(&captain.id),
+            "app_get_session_status",
+            json!({ "sessionId": child.id }),
+        )
+        .await;
+    let status_data = parse_tool_text(&status)["data"].clone();
+    assert_eq!(status_data["completionState"], "credits_exceeded");
+    assert_eq!(status_data["failureCategory"], "credits");
+    let listed = h
+        .call_tool(
+            Some(&captain.id),
+            "app_list_sessions",
+            json!({ "childrenOnly": true }),
+        )
+        .await;
+    let listed_child = parse_tool_text(&listed)["data"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == child.id)
+        .unwrap()
+        .clone();
+    assert_eq!(listed_child["completionState"], "credits_exceeded");
+
+    // update_session_agent clears both in-memory and persisted completion state.
+    let updated = service::update_session_agent(
+        &h.db,
+        &h._acp,
+        child.id.clone(),
+        Some(agent_b.id.clone()),
+    )
+    .await
+    .unwrap();
+    assert!(updated.completion_state.is_none());
+    assert!(updated.completion_error.is_none());
+    assert!(updated.failure_category.is_none());
+    assert_status_idle(&h, &captain.id, &child.id).await;
+    assert_listed_has_no_completion(&h, &captain.id, &child.id).await;
+
+    // update_session_project clears persisted completion state too.
+    service::record_session_completion(
+        &h._acp,
+        &h.db,
+        &child.id,
+        "failed",
+        Some("Quota exhausted"),
+        Some("quota"),
+    )
+    .await;
+    let updated = service::update_session_project(
+        &h.db,
+        &h._acp,
+        child.id.clone(),
+        Some(project.id.clone()),
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(updated.completion_state.is_none());
+    assert!(updated.completion_error.is_none());
+    assert!(updated.failure_category.is_none());
+    assert_status_idle(&h, &captain.id, &child.id).await;
+    assert_listed_has_no_completion(&h, &captain.id, &child.id).await;
+
+    // switch_agent (switch_session_context) clears stale completion state.
+    service::record_session_completion(
+        &h._acp,
+        &h.db,
+        &child.id,
+        "failed",
+        Some("Old tool error"),
+        Some("tool_error"),
+    )
+    .await;
+    let switched = h
+        .call_tool(
+            Some(&captain.id),
+            "app_manage_session",
+            json!({
+                "action": "switch_agent",
+                "sessionId": child.id,
+                "agentConnectionId": agent_a.id,
+                "contextMode": "fresh"
+            }),
+        )
+        .await;
+    assert!(
+        switched["result"].get("isError").is_none(),
+        "switch_agent failed: {}",
+        switched
+    );
+    let switched_data = parse_tool_text(&switched)["data"].clone();
+    assert!(switched_data["session"]["completionState"].is_null());
+    assert!(switched_data["session"]["failureCategory"].is_null());
+    let row = service::get_session(&h.db, child.id.clone()).await.unwrap();
+    assert!(row.completion_state.is_none());
+    assert!(row.completion_error.is_none());
+    assert!(row.failure_category.is_none());
+    assert_status_idle(&h, &captain.id, &child.id).await;
+    assert_listed_has_no_completion(&h, &captain.id, &child.id).await;
+
+    // disconnect cleanup also clears persisted completion state.
+    service::record_session_completion(
+        &h._acp,
+        &h.db,
+        &child.id,
+        "failed",
+        Some("Old model error"),
+        Some("model_error"),
+    )
+    .await;
+    service::disconnect_session_acp(&h.db, &h._acp, child.id.clone())
+        .await
+        .unwrap();
+    let row = service::get_session(&h.db, child.id.clone()).await.unwrap();
+    assert!(row.completion_state.is_none());
+    assert!(row.completion_error.is_none());
+    assert!(row.failure_category.is_none());
+    assert_status_idle(&h, &captain.id, &child.id).await;
+}
+
 #[test]
 fn completion_and_config_option_heuristics_prefer_explicit_signals() {
     // Normal end_turn replies mentioning keywords stay completed.

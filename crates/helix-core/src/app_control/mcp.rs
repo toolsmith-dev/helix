@@ -423,7 +423,7 @@ pub fn app_control_workspace_tool_definitions() -> Value {
         },
         {
             "name": "app_get_session_status",
-            "description": "Inspect a session's live running state, resolved config (configOptions, resolvedModel, resolvedMode, thoughtLevel/effortLevel, contextMode, contextPercent, permissionPolicy), completion state (completionState, completionError, failureCategory), pending action (pendingActionType, pendingActionId, pendingPermissions, pendingQuestions), streaming preview, lastAssistantMessage (up to 4,000 chars from the conclusion), and compact recentMessages (omits role='changes' diffs and truncates verbose tool outputs by default; set includeChanges or includeToolOutputs to opt in).",
+            "description": "Inspect a session's live running state, resolved config (configOptions, resolvedModel, resolvedMode, thoughtLevel/effortLevel, contextMode, contextPercent, permissionPolicy), completion state (completionState, completionError, failureCategory), pending action (pendingActionType, pendingActionId, pendingPermissions, pendingQuestions), streaming preview, lastAssistantMessage (up to 4,000 chars from the conclusion), and compact recentMessages (omits role='changes' diffs and truncates verbose tool outputs by default; set includeChanges or includeToolOutputs to opt in). For remote-worker-bound sessions, live-state and config-catalog probes are best-effort with short timeouts and may add latency (up to ~5s each) when the worker is unreachable; persisted resolved values are used as fallback.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -445,7 +445,7 @@ pub fn app_control_workspace_tool_definitions() -> Value {
         },
         {
             "name": "app_get_session_config_options",
-            "description": "Read the effective config option catalog (model choices, mode choices, thought/effort levels, context/compaction options) and resolved config values for a session. Read-only. For local sessions the catalog comes from the live/probed agent; for remote-worker-bound sessions it is probed from the bound worker agent and resolved values fall back to the session's persisted config if the worker is unreachable.",
+            "description": "Read the effective config option catalog (model choices, mode choices, thought/effort levels, context/compaction options) and resolved config values for a session. Read-only. For local sessions the catalog comes from the live/probed agent; for remote-worker-bound sessions it is probed from the bound worker agent and resolved values fall back to the session's persisted config if the worker is unreachable (the probe can add up to the probe timeout latency when the worker is offline).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -458,7 +458,7 @@ pub fn app_control_workspace_tool_definitions() -> Value {
         },
         {
             "name": "app_set_session_config_option",
-            "description": "Change a Captain child session's model, permission/approval mode, thought/effort level, or context/compaction mode. Captain-scoped: only the calling Captain session may control its child sessions. Validates 'configId' and 'value' against the agent's advertised config options; rejects unknown options or invalid enum values via MCP isError. Applies the change live when connected (or via the bound remote worker when the session is remote-bound), stores an override for idle sessions/next connect only after success, and returns updated configOptions. A rejected live change is not persisted. Setting contextMode changes the session's pending context transfer mode; it is consumed by the next non-slash prompt and its resolved value remains reported.",
+            "description": "Change a Captain child session's model, permission/approval mode, thought/effort level, or context/compaction mode. Captain-scoped: only the calling Captain session may control its child sessions. Validates 'configId' and 'value' against the agent's advertised config options; rejects unknown options or invalid enum values via MCP isError. Applies the change live when connected (or via the bound remote worker when the session is remote-bound), stores an override for idle sessions/next connect only after success, and returns updated configOptions. A rejected live change is not persisted. For an idle remote session, the override is sent when the remote session is next dispatched; a rejection at worker-side dispatch may leave the local override in place. Setting contextMode changes the session's pending context transfer mode; it is consumed by the next non-slash prompt and its resolved value remains reported.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -471,7 +471,7 @@ pub fn app_control_workspace_tool_definitions() -> Value {
         },
         {
             "name": "app_create_session",
-            "description": "Create a new project or standalone quick-chat session, optionally creating an isolated git worktree, selecting agent/model/mode/thought/context config, linking to a parent Captain session, dispatching an initial prompt, and/or focusing it in the UI. Config arguments are validated up-front against the agent's advertised config options and rejected via MCP isError when invalid.",
+            "description": "Create a new project or standalone quick-chat session, optionally creating an isolated git worktree, selecting agent/model/mode/thought/context config, linking to a parent Captain session, dispatching an initial prompt, and/or focusing it in the UI. Config arguments are validated up-front against the agent's advertised config options and rejected via MCP isError when invalid. For remote-worker sessions, create-time config validation currently uses the local/probed agent catalog rather than the remote worker agent.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -485,7 +485,7 @@ pub fn app_control_workspace_tool_definitions() -> Value {
                     "mode": { "type": "string", "description": "Optional ACP permission/approval mode override (validated against advertised mode choices)." },
                     "thoughtLevel": { "type": "string", "description": "Optional reasoning/thought level override (validated against advertised choices)." },
                     "effortLevel": { "type": "string", "description": "Alias for thoughtLevel." },
-                    "contextMode": { "type": "string", "enum": ["recent", "full", "compacted", "fresh"], "description": "Optional context transfer mode stored on the session and used for the next prompt/session open when context has not yet been sent." },
+                    "contextMode": { "type": "string", "enum": ["recent", "full", "compacted", "fresh"], "description": "Optional context transfer mode stored on the session and used for the next prompt/session open when context has not yet been sent. For remote-worker sessions, create-time model/mode/thought validation still uses the local/probed agent catalog." },
                     "useWorktree": { "type": "boolean", "description": "When true, create an isolated git worktree for the new session before dispatching the prompt." },
                     "branchName": { "type": "string", "description": "Optional git branch name when useWorktree is true." },
                     "workerNodeId": { "type": "string", "description": "Optional remote worker node ID or name to run this session on a remote worker." },
@@ -1091,7 +1091,7 @@ pub fn app_control_extended_tool_definitions() -> Value {
         },
         {
             "name": "app_manage_session",
-            "description": "Organize or transform an existing session: fork from here (or a message), pin/unpin, add/remove a tag, hand off the session to a different remote worker node (or back to local), trigger /compact on a session whose agent advertises it, or switch the session to a different agent connection in place (keeping its worktree and taking over via handoff context). 'compact' and 'switch_agent' are Captain-scoped (calling Captain, child target only) and local-only; compact blocks/awaits the full /compact prompt turn and remote-worker-bound sessions return an actionable error.",
+            "description": "Organize or transform an existing session: fork from here (or a message), pin/unpin, add/remove a tag, hand off the session to a different remote worker node (or back to local), trigger /compact on a session whose agent advertises it, or switch the session to a different agent connection in place (keeping its worktree and taking over via handoff context). 'compact' and 'switch_agent' are Captain-scoped (calling Captain, child target only) and local-only (remote-worker-bound sessions are not supported and return an actionable error naming the worker); compact blocks/awaits the full /compact prompt turn inside the MCP call.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

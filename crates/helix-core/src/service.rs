@@ -454,10 +454,16 @@ impl AcpSessionManager {
             .and_then(|m| m.get(session_id).cloned())
     }
 
-    pub fn clear_completion_state(&self, session_id: &str) {
+    pub async fn clear_completion_state(&self, db: &Db, session_id: &str) {
         if let Ok(mut map) = self.session_completion_state.lock() {
             map.remove(session_id);
         }
+        let _ = query(
+            "UPDATE sessions SET completion_state = NULL, completion_error = NULL, failure_category = NULL WHERE id = ?",
+        )
+        .bind(session_id)
+        .execute(db)
+        .await;
     }
 
     pub fn get_console_entries(&self, session_id: &str) -> Vec<AcpConsoleEvent> {
@@ -2131,7 +2137,7 @@ pub async fn delete_project(
         acp_manager.clear_session_logs(sid);
         acp_manager.clear_session_memory_versions(sid);
         acp_manager.pending_messages.clear_session(sid);
-        acp_manager.clear_completion_state(sid);
+        acp_manager.clear_completion_state(db, sid).await;
     }
     if let Ok(mut active) = acp_manager.active_turns.lock() {
         for sid in &ids {
@@ -2651,7 +2657,7 @@ pub async fn update_session_agent(
     acp_manager.session_connect_locks.lock().await.remove(&id);
     acp_manager.clear_session_logs(&id);
     acp_manager.clear_session_memory_versions(&id);
-    acp_manager.clear_completion_state(&id);
+    acp_manager.clear_completion_state(db, &id).await;
 
     let now = Utc::now();
     query(
@@ -2694,7 +2700,7 @@ pub async fn update_session_project(
     acp_manager.session_connect_locks.lock().await.remove(&id);
     acp_manager.clear_session_logs(&id);
     acp_manager.clear_session_memory_versions(&id);
-    acp_manager.clear_completion_state(&id);
+    acp_manager.clear_completion_state(db, &id).await;
 
     let resolved_agent_id = if apply_project_default_agent {
         match project.as_ref() {
@@ -2878,7 +2884,7 @@ pub async fn delete_session_with_events(
         acp_manager.clear_session_logs(child_id);
         acp_manager.clear_session_memory_versions(child_id);
         acp_manager.pending_messages.clear_session(child_id);
-        acp_manager.clear_completion_state(child_id);
+        acp_manager.clear_completion_state(db, child_id).await;
         acp_manager.pty_manager.close_for_session(child_id);
         acp_manager.browser_pool.close_session(child_id).await;
         acp_manager.desktop_manager.destroy_session_if_active(child_id).await;
@@ -2909,7 +2915,7 @@ pub async fn delete_session_with_events(
     acp_manager.clear_session_logs(&id);
     acp_manager.clear_session_memory_versions(&id);
     acp_manager.pending_messages.clear_session(&id);
-    acp_manager.clear_completion_state(&id);
+    acp_manager.clear_completion_state(db, &id).await;
 
     let _ = acp_manager
         .clear_pending_permissions_for_sessions(&deleted_session_ids)
@@ -8881,7 +8887,7 @@ pub async fn switch_session_context(
         .lock()
         .await
         .remove(&session_id);
-    acp_manager.clear_completion_state(&session_id);
+    acp_manager.clear_completion_state(db, &session_id).await;
     acp_manager.clear_session_logs(&session_id);
 
     if let (Some(cfg_id), Some(val)) = (target_model_config_id.clone(), target_model_value.clone())
@@ -23814,6 +23820,7 @@ pub async fn unarchive_devin_session(
 }
 
 pub async fn disconnect_session_acp(
+    db: &Db,
     acp_manager: &AcpSessionManager,
     session_id: String,
 ) -> Result<(), String> {
@@ -23832,7 +23839,7 @@ pub async fn disconnect_session_acp(
     acp_manager.desktop_manager.destroy_session_if_active(&session_id).await;
     acp_manager.clear_session_logs(&session_id);
     acp_manager.clear_session_memory_versions(&session_id);
-    acp_manager.clear_completion_state(&session_id);
+    acp_manager.clear_completion_state(db, &session_id).await;
     Ok(())
 }
 
@@ -23849,7 +23856,7 @@ pub async fn terminate_devin_session(
         let _ = stale.client.close().await;
     }
     acp_manager.clear_session_memory_versions(&session_id);
-    acp_manager.clear_completion_state(&session_id);
+    acp_manager.clear_completion_state(db, &session_id).await;
     Ok(())
 }
 
