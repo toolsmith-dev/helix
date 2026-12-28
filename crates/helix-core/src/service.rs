@@ -19435,11 +19435,16 @@ fn sanitize_git_branch_candidate(raw: &str) -> Option<String> {
 
 fn normalize_git_branch_display(raw: &str) -> String {
     let trimmed = raw.trim();
-    trimmed
-        .strip_prefix("refs/heads/")
-        .or_else(|| trimmed.strip_prefix("origin/"))
-        .unwrap_or(trimmed)
-        .to_string()
+    if let Some(short) = trimmed.strip_prefix("refs/heads/") {
+        return short.to_string();
+    }
+    if let Some(short) = trimmed.strip_prefix("refs/remotes/origin/") {
+        return short.to_string();
+    }
+    if let Some(short) = trimmed.strip_prefix("origin/") {
+        return short.to_string();
+    }
+    trimmed.to_string()
 }
 
 fn resolve_git_commit(repo_root: &str, rev: &str) -> Option<String> {
@@ -19474,15 +19479,18 @@ fn resolve_git_branch_commits(repo_root: &str, branch: &str) -> Vec<String> {
     let Some(name) = sanitize_git_branch_candidate(branch) else {
         return Vec::new();
     };
+    // Normalize the full-ref representations produced by some source-control bindings and
+    // base-branch overrides so both local and `origin/*` candidates are still evaluated.
+    let normalized = normalize_git_branch_display(&name);
     let mut refs = Vec::new();
-    if name.starts_with("refs/") {
-        refs.push(name.clone());
-    } else if let Some(short) = name.strip_prefix("origin/") {
+    if normalized.starts_with("refs/") {
+        refs.push(normalized.clone());
+    } else if let Some(short) = normalized.strip_prefix("origin/") {
         refs.push(format!("refs/remotes/origin/{}", short));
         refs.push(format!("refs/heads/{}", short));
     } else {
-        refs.push(format!("refs/heads/{}", name));
-        refs.push(format!("refs/remotes/origin/{}", name));
+        refs.push(format!("refs/heads/{}", normalized));
+        refs.push(format!("refs/remotes/origin/{}", normalized));
     }
 
     let mut commits = Vec::new();

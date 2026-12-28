@@ -75,6 +75,23 @@ fn write_file(dir: &Path, rel_path: &str, content: &str) {
     fs::write(full, content).unwrap();
 }
 
+fn mark_executable(dir: &Path, rel_path: &str) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let full = dir.join(rel_path);
+        let mut permissions = fs::metadata(&full).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&full, permissions).unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+        // Git for Windows ignores working-tree exec bits (`core.fileMode=false`), so record
+        // the mode change in the index instead.
+        run_git(dir, &["update-index", "--chmod=+x", rel_path]);
+    }
+}
+
 fn commit_all(dir: &Path, message: &str) -> String {
     run_git(dir, &["add", "-A"]);
     run_git(dir, &["commit", "-q", "-m", message]);
@@ -572,14 +589,11 @@ async fn content_identical_rename_empty_files_and_mode_only_changes_are_reported
     run_git(tmp.path(), &["checkout", "-q", "-b", "feat/meta-changes"]);
     run_git(tmp.path(), &["mv", "old name.txt", "new name.txt"]);
     write_file(tmp.path(), "empty-added.txt", "");
-    run_git(tmp.path(), &["update-index", "--chmod=+x", "mode.sh"]);
+    mark_executable(tmp.path(), "mode.sh");
     commit_all(tmp.path(), "rename, empty files and mode change");
 
     write_file(tmp.path(), "empty-untracked.txt", "");
-    run_git(
-        tmp.path(),
-        &["update-index", "--chmod=+x", "mode-uncommitted.sh"],
-    );
+    mark_executable(tmp.path(), "mode-uncommitted.sh");
 
     let (project, session) = create_project_and_session(&db, tmp.path(), "Meta diff").await;
     let view = service::get_session_git_diff_view(&db, &acp, session.id.clone(), None)
@@ -773,6 +787,93 @@ async fn stale_local_main_does_not_leak_upstream_commits_into_branch_diff() {
     assert!(file_in(&view, "feature.txt").is_some());
     assert!(file_in(&view, "upstream.txt").is_none());
     assert!(file_in(&view, "base.txt").is_none());
+}
+
+#[tokio::test]
+async fn full_ref_binding_and_override_also_select_newer_origin_merge_base() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+    let tmp = TempDirGuard::new("helix-full-ref-binding-diff");
+    init_repo(tmp.path(), "main");
+    write_file(tmp.path(), "base.txt", "base\n");
+    let base_sha = commit_all(tmp.path(), "base");
+
+    // Local main is stale; origin/main has an extra upstream commit that must be excluded.
+    run_git(tmp.path(), &["checkout", "-q", "-b", "temp-upstream"]);
+    write_file(tmp.path(), "upstream.txt", "upstream commit\n");
+    let upstream_sha = commit_all(tmp.path(), "upstream work");
+    run_git(tmp.path(), &["checkout", "-q", "main"]);
+    run_git(tmp.path(), &["reset", "--hard", &base_sha]);
+    run_git(
+        tmp.path(),
+        &["update-ref", "refs/remotes/origin/main", &upstream_sha],
+    );
+    run_git(
+        tmp.path(),
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    run_git(
+        tmp.path(),
+        &["checkout", "-q", "-b", "feat/from-origin", &upstream_sha],
+    );
+    write_file(tmp.path(), "feature.txt", "feature work\n");
+    commit_all(tmp.path(), "feature work");
+
+    for full_ref in ["refs/heads/main", "refs/remotes/origin/main"] {
+        let (project, session) =
+            create_project_and_session(&db, tmp.path(), "Full ref binding diff").await;
+        upsert_project_source_control(
+            &db,
+            &project.id,
+            SourceControlProviderKind::Github,
+            "github.com",
+            "owner/repo",
+            "all",
+            full_ref,
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+
+        let view = service::get_session_git_diff_view(&db, &acp, session.id, None)
+            .await
+            .unwrap();
+        assert_eq!(view.scope, SessionGitDiffScope::Branch, "binding {full_ref}");
+        assert_eq!(view.base_branch.as_deref(), Some("main"), "binding {full_ref}");
+        assert_eq!(
+            view.merge_base.as_deref(),
+            Some(upstream_sha.as_str()),
+            "binding {full_ref}"
+        );
+        assert!(file_in(&view, "feature.txt").is_some(), "binding {full_ref}");
+        assert!(file_in(&view, "upstream.txt").is_none(), "binding {full_ref}");
+        assert!(file_in(&view, "base.txt").is_none(), "binding {full_ref}");
+    }
+
+    // The RPC/Tauri `baseBranch` override accepts full-ref representations too.
+    let (_project, session) =
+        create_project_and_session(&db, tmp.path(), "Full ref override diff").await;
+    let override_view = service::get_session_git_diff_view_with_base(
+        &db,
+        &acp,
+        session.id,
+        None,
+        Some("refs/heads/main".to_string()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(override_view.base_branch.as_deref(), Some("main"));
+    assert_eq!(
+        override_view.merge_base.as_deref(),
+        Some(upstream_sha.as_str())
+    );
+    assert!(file_in(&override_view, "feature.txt").is_some());
+    assert!(file_in(&override_view, "upstream.txt").is_none());
 }
 
 #[tokio::test]
