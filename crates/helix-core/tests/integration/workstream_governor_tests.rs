@@ -38,6 +38,7 @@ fn mark_session_active_turn(acp_manager: &AcpSessionManager, session_id: &str) {
     map.insert(
         session_id.to_string(),
         ActiveTurnEntry {
+            turn_id: 0,
             started_at_ms: 0,
             streaming_text: Arc::new(Mutex::new(String::new())),
             streaming_thought: Arc::new(Mutex::new(String::new())),

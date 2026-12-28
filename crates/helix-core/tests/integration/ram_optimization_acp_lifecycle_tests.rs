@@ -131,6 +131,7 @@ fn make_cached_session(
 
 fn dummy_active_turn() -> ActiveTurnEntry {
     ActiveTurnEntry {
+        turn_id: 0,
         started_at_ms: 0,
         streaming_text: Arc::new(StdMutex::new(String::new())),
         streaming_thought: Arc::new(StdMutex::new(String::new())),

@@ -364,20 +364,15 @@ impl RemotePtyManager {
 struct RemoteActiveTurnGuard {
     active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
     session_id: String,
-    streaming_text_ptr: *const StdMutex<String>,
+    turn_id: u64,
 }
-
-unsafe impl Send for RemoteActiveTurnGuard {}
-unsafe impl Sync for RemoteActiveTurnGuard {}
 
 impl Drop for RemoteActiveTurnGuard {
     fn drop(&mut self) {
         if let Ok(mut map) = self.active_turns.lock() {
             let should_remove = map
                 .get(&self.session_id)
-                .map(|entry| {
-                    std::ptr::eq(Arc::as_ptr(&entry.streaming_text), self.streaming_text_ptr)
-                })
+                .map(|entry| entry.turn_id == self.turn_id)
                 .unwrap_or(false);
             if should_remove {
                 map.remove(&self.session_id);
@@ -1595,7 +1590,9 @@ pub async fn send_remote_bound_prompt_with_timing(
         acp_title: Arc::new(StdMutex::new(None)),
     };
 
+    let turn_id = service::next_active_turn_id();
     let active_turn = ActiveTurnEntry {
+        turn_id,
         started_at_ms: Utc::now().timestamp_millis(),
         streaming_text: Arc::new(StdMutex::new(String::new())),
         streaming_thought: Arc::new(StdMutex::new(String::new())),
@@ -1607,7 +1604,7 @@ pub async fn send_remote_bound_prompt_with_timing(
     let active_turn_guard = RemoteActiveTurnGuard {
         active_turns: Arc::clone(&acp_manager.active_turns),
         session_id: session.id.clone(),
-        streaming_text_ptr: Arc::as_ptr(&active_turn.streaming_text),
+        turn_id,
     };
     if let Ok(mut active) = acp_manager.active_turns.lock() {
         active.insert(session.id.clone(), active_turn.clone());

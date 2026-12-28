@@ -15,6 +15,7 @@ use std::sync::Mutex as StdMutex;
 
 fn make_active_turn_entry() -> ActiveTurnEntry {
     ActiveTurnEntry {
+        turn_id: 0,
         started_at_ms: Utc::now().timestamp_millis(),
         streaming_text: Arc::new(StdMutex::new(String::new())),
         streaming_thought: Arc::new(StdMutex::new(String::new())),

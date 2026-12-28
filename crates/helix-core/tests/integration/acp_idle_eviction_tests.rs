@@ -389,6 +389,7 @@ async fn evict_idle_sessions_defers_active_turns_permissions_locks_and_teamwork(
     acp_manager.active_turns.lock().unwrap().insert(
         "s-turn".to_string(),
         ActiveTurnEntry {
+            turn_id: 0,
             started_at_ms: 0,
             streaming_text: Arc::new(StdMutex::new(String::new())),
             streaming_thought: Arc::new(StdMutex::new(String::new())),

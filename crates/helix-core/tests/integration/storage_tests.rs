@@ -119,6 +119,7 @@ async fn insert_message(
 
 fn mark_active_turn(mgr: &AcpSessionManager, session_id: &str) {
     let entry = ActiveTurnEntry {
+        turn_id: 0,
         started_at_ms: 0,
         streaming_text: Arc::new(StdMutex::new(String::new())),
         streaming_thought: Arc::new(StdMutex::new(String::new())),
