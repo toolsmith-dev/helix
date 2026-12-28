@@ -18,12 +18,34 @@ interface DocPageProps {
   onNavigate?: (path: string) => void;
 }
 
+async function copyTextToClipboard(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch {
+    // Clipboard API can be unavailable in non-secure contexts or denied by permissions.
+  }
+
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.select();
+  try {
+    document.execCommand('copy');
+  } finally {
+    document.body.removeChild(textarea);
+  }
+}
+
 export function DocPage({ slug, onNavigate }: DocPageProps) {
   const doc = getParsedDoc(slug);
   const { prev, next } = getAdjacentDocs(slug);
   const contentRef = useRef<HTMLDivElement>(null);
   const [activeTocId, setActiveTocId] = useState<string>('');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [copyStatus, setCopyStatus] = useState('');
   const [lightbox, setLightbox] = useState<{
     src: string;
     alt: string;
@@ -66,12 +88,28 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
 
     headingElements.forEach((el) => observer.observe(el));
     return () => observer.disconnect();
-  }, [doc]);
+  }, [slug]);
 
-  // Hydrate copy-code buttons, internal doc links, and screenshot lightbox clicks
+  // Hydrate copy buttons, heading permalinks, internal doc links, and screenshot lightbox clicks
   useEffect(() => {
     const container = contentRef.current;
     if (!container) return;
+
+    let active = true;
+    let feedbackTimer: number | null = null;
+    let copiedAnchor: HTMLAnchorElement | null = null;
+
+    const clearCopyFeedback = () => {
+      if (feedbackTimer !== null) {
+        window.clearTimeout(feedbackTimer);
+        feedbackTimer = null;
+      }
+      if (copiedAnchor) {
+        copiedAnchor.classList.remove('is-copied');
+        copiedAnchor = null;
+      }
+      setCopyStatus('');
+    };
 
     const handleClick = async (e: MouseEvent) => {
       const target = e.target as HTMLElement;
@@ -81,18 +119,7 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
       if (copyBtn) {
         const encoded = copyBtn.getAttribute('data-copy-code') || '';
         const text = decodeURIComponent(encoded);
-        try {
-          await navigator.clipboard.writeText(text);
-        } catch {
-          const ta = document.createElement('textarea');
-          ta.value = text;
-          ta.style.position = 'fixed';
-          ta.style.opacity = '0';
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand('copy');
-          document.body.removeChild(ta);
-        }
+        await copyTextToClipboard(text);
         copyBtn.textContent = 'Copied';
         copyBtn.classList.add('text-emerald-300', 'border-emerald-400/25', 'bg-emerald-500/10');
         setTimeout(() => {
@@ -113,6 +140,42 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
         return;
       }
 
+      // Heading permalink: copy the absolute section URL and reflect it in the address bar.
+      // Modified and non-primary clicks keep default browser behavior (new tab, etc.).
+      const headingAnchor = target.closest<HTMLAnchorElement>(
+        'a.heading-anchor[data-copy-heading-link]'
+      );
+      if (headingAnchor) {
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+          return;
+        }
+        const id = headingAnchor.getAttribute('data-copy-heading-link') || '';
+        if (!id) return;
+        e.preventDefault();
+        const sectionUrl = `${window.location.origin}${window.location.pathname}${window.location.search}#${id}`;
+        window.history.replaceState(window.history.state, '', `#${id}`);
+        try {
+          await copyTextToClipboard(sectionUrl);
+        } catch {
+          return;
+        }
+        if (!active) return;
+
+        clearCopyFeedback();
+        headingAnchor.classList.add('is-copied');
+        copiedAnchor = headingAnchor;
+        setCopyStatus('Link copied');
+        feedbackTimer = window.setTimeout(() => {
+          feedbackTimer = null;
+          if (copiedAnchor === headingAnchor) {
+            headingAnchor.classList.remove('is-copied');
+            copiedAnchor = null;
+          }
+          setCopyStatus('');
+        }, 1600);
+        return;
+      }
+
       // Internal doc links inside markdown
       const anchor = target.closest<HTMLAnchorElement>('a[href]');
       if (anchor && onNavigate) {
@@ -127,8 +190,12 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
     };
 
     container.addEventListener('click', handleClick);
-    return () => container.removeEventListener('click', handleClick);
-  }, [doc, onNavigate]);
+    return () => {
+      active = false;
+      container.removeEventListener('click', handleClick);
+      clearCopyFeedback();
+    };
+  }, [slug, onNavigate]);
 
   if (!doc) {
     return (
@@ -288,6 +355,10 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
             className="doc-prose"
             dangerouslySetInnerHTML={{ __html: doc.html }}
           />
+
+          <p role="status" aria-live="polite" className="sr-only">
+            {copyStatus}
+          </p>
 
           {/* Embedded Demo Video if present */}
           {doc.demoVideo && (
