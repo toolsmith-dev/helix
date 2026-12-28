@@ -659,6 +659,15 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     anchorId: "setting-onboarding-wizard",
   }),
   makeSetting({
+    id: "captain:default-child-agent",
+    tab: "captain",
+    section: "Child Session Defaults",
+    label: "Default child agent",
+    description: "Optional default agent, model, reasoning level, or mode for Captain-spawned child sessions and Teamwork runs (defaults to Inherit from Captain).",
+    keywords: ["captain", "child", "default", "agent", "model", "reasoning", "effort", "mode", "inherit", "teamwork", "workstream"],
+    anchorId: "setting-captain-default-child-agent",
+  }),
+  makeSetting({
     id: "captain:max-concurrent-local-workstreams",
     tab: "captain",
     section: "Resource Management & Concurrency",

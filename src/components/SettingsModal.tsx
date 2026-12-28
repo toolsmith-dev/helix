@@ -66,11 +66,13 @@ import {
   getQuickChatPermissionPolicy,
   getServerUpdateConfig,
   getTerminalConfig,
+  listAgentConnections,
   listAvailableShells,
   listHindsightBanks,
   listSecrets,
   ensureHindsightBank,
   pickExecutableFile,
+  probeAgentConfigOptions,
   setAutostartEnabled,
   testMemoryConnection,
   updateAppControlConfig,
@@ -112,6 +114,7 @@ import {
   type CustomThemeId,
 } from "../themes";
 import type {
+  AgentConnection,
   BrowserConfig,
   DetectedShell,
   HindsightBank,
@@ -120,6 +123,7 @@ import type {
   MemoryHealth,
   PermissionPolicy,
   SecretSummary,
+  SessionConfigOption,
   TerminalConfig,
 } from "../types";
 import { cn } from "../lib/utils";
@@ -381,6 +385,65 @@ export default function SettingsModal({
   const [captainPromptDraft, setCaptainPromptDraft] = useState(
     settings.captainCustomInstructions,
   );
+  const [captainChildAgents, setCaptainChildAgents] = useState<
+    AgentConnection[]
+  >([]);
+  const [captainChildConfigOptions, setCaptainChildConfigOptions] = useState<
+    SessionConfigOption[]
+  >([]);
+  const [isProbingCaptainChildAgent, setIsProbingCaptainChildAgent] =
+    useState(false);
+
+  useEffect(() => {
+    if (activeTab !== "captain") return;
+    let active = true;
+    listAgentConnections()
+      .then((list) => {
+        if (active) setCaptainChildAgents(Array.isArray(list) ? list : []);
+      })
+      .catch(() => {
+        if (active) setCaptainChildAgents([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab]);
+
+  const effectiveCaptainChildProbeAgentId = useMemo(() => {
+    if (settings.captainDefaultChildAgentId) {
+      const exists = captainChildAgents.some(
+        (a) => a.id === settings.captainDefaultChildAgentId,
+      );
+      return exists ? settings.captainDefaultChildAgentId : "";
+    }
+    const def = captainChildAgents.find((a) => a.is_default);
+    return def ? def.id : (captainChildAgents[0]?.id ?? "");
+  }, [settings.captainDefaultChildAgentId, captainChildAgents]);
+
+  useEffect(() => {
+    if (activeTab !== "captain" || !effectiveCaptainChildProbeAgentId) {
+      setCaptainChildConfigOptions([]);
+      setIsProbingCaptainChildAgent(false);
+      return;
+    }
+    let active = true;
+    setIsProbingCaptainChildAgent(true);
+    probeAgentConfigOptions(effectiveCaptainChildProbeAgentId)
+      .then((opts) => {
+        if (active) {
+          setCaptainChildConfigOptions(Array.isArray(opts) ? opts : []);
+        }
+      })
+      .catch(() => {
+        if (active) setCaptainChildConfigOptions([]);
+      })
+      .finally(() => {
+        if (active) setIsProbingCaptainChildAgent(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, effectiveCaptainChildProbeAgentId]);
   useEffect(() => {
     setActiveTab(resolveTab(initialTab));
   }, [initialTab, isDesktopApp]);
@@ -1562,6 +1625,179 @@ export default function SettingsModal({
                         </Button>
                       </div>
                     )}
+                  </div>
+                </div>
+
+                <div
+                  data-testid="settings-captain-child-defaults-section"
+                  className="pt-3 space-y-2 border-t border-border/60"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                        <Bot className="h-4 w-4 text-primary" />
+                        {t("settings:captain.childDefaultsTitle")}
+                      </h3>
+                      <p className="text-xs text-muted-foreground">
+                        {t("settings:captain.childDefaultsDescription")}
+                      </p>
+                    </div>
+                    {(settings.captainDefaultChildAgentId !== null ||
+                      Object.keys(settings.captainDefaultChildConfigOptions)
+                        .length > 0) && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        data-testid="reset-captain-child-defaults-button"
+                        onClick={() =>
+                          onUpdateSettings({
+                            captainDefaultChildAgentId: null,
+                            captainDefaultChildConfigOptions: {},
+                          })
+                        }
+                        className="shrink-0 h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                      >
+                        <RotateCcw className="h-3 w-3 mr-1" />
+                        {t("settings:captain.resetChildDefaults")}
+                      </Button>
+                    )}
+                  </div>
+
+                  <div className="border-t border-border/60 divide-y divide-border/60">
+                    <div
+                      data-setting-id="setting-captain-default-child-agent"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <label
+                          htmlFor="setting-captain-default-child-agent"
+                          className="block text-sm font-medium text-foreground"
+                        >
+                          {t("settings:captain.defaultChildAgentLabel")}
+                        </label>
+                        <p className="text-xs text-muted-foreground">
+                          {t("settings:captain.defaultChildAgentDescription")}
+                        </p>
+                      </div>
+                      <SearchableConfigSelect
+                        id="setting-captain-default-child-agent"
+                        ariaLabel={t("settings:captain.defaultChildAgentLabel")}
+                        optionName={t("settings:captain.defaultChildAgentLabel")}
+                        value={settings.captainDefaultChildAgentId ?? ""}
+                        choices={[
+                          {
+                            value: "",
+                            name: t("settings:captain.inheritFromCaptain"),
+                          },
+                          ...captainChildAgents.map((agent) => ({
+                            value: agent.id,
+                            name: agent.is_default
+                              ? `${agent.name} (${t("settings:captain.defaultAgentBadge")})`
+                              : agent.name,
+                          })),
+                          ...(settings.captainDefaultChildAgentId &&
+                          !captainChildAgents.some(
+                            (a) => a.id === settings.captainDefaultChildAgentId,
+                          )
+                            ? [
+                                {
+                                  value: settings.captainDefaultChildAgentId,
+                                  name: t("settings:captain.unavailableAgent", {
+                                    id: settings.captainDefaultChildAgentId,
+                                  }),
+                                },
+                              ]
+                            : []),
+                        ]}
+                        onChange={(val) => {
+                          const nextAgentId = val.trim() ? val.trim() : null;
+                          const changed =
+                            nextAgentId !== settings.captainDefaultChildAgentId;
+                          onUpdateSettings(
+                            changed
+                              ? {
+                                  captainDefaultChildAgentId: nextAgentId,
+                                  captainDefaultChildConfigOptions: {},
+                                }
+                              : { captainDefaultChildAgentId: nextAgentId },
+                          );
+                        }}
+                        triggerClassName="w-full sm:w-64"
+                      />
+                    </div>
+
+                    {isProbingCaptainChildAgent ? (
+                      <div className="py-3 text-xs text-muted-foreground">
+                        {t("settings:captain.loadingAgentOptions")}
+                      </div>
+                    ) : captainChildConfigOptions.filter(
+                        (opt) => opt.options.length > 0,
+                      ).length > 0 ? (
+                      captainChildConfigOptions
+                        .filter((opt) => opt.options.length > 0)
+                        .map((opt) => {
+                          const currentVal =
+                            settings.captainDefaultChildConfigOptions[opt.id] ??
+                            "";
+                          const defaultChoiceLabel =
+                            settings.captainDefaultChildAgentId
+                              ? t("settings:captain.agentDefaultChoice")
+                              : t("settings:captain.inheritFromCaptain");
+                          return (
+                            <div
+                              key={opt.id}
+                              data-setting-id={`setting-captain-child-config-${opt.id}`}
+                              className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <label
+                                  htmlFor={`setting-captain-child-config-${opt.id}`}
+                                  className="block text-sm font-medium text-foreground"
+                                >
+                                  {opt.name}
+                                </label>
+                              </div>
+                              <SearchableConfigSelect
+                                id={`setting-captain-child-config-${opt.id}`}
+                                ariaLabel={opt.name}
+                                optionName={opt.name}
+                                value={currentVal}
+                                choices={[
+                                  {
+                                    value: "",
+                                    name: defaultChoiceLabel,
+                                  },
+                                  ...opt.options.map((c) => ({
+                                    value: c.value,
+                                    name: c.name,
+                                    description: c.description ?? undefined,
+                                    group: c.group ?? undefined,
+                                  })),
+                                ]}
+                                onChange={(val) => {
+                                  const next = {
+                                    ...settings.captainDefaultChildConfigOptions,
+                                  };
+                                  if (val.trim()) {
+                                    next[opt.id] = val.trim();
+                                  } else {
+                                    delete next[opt.id];
+                                  }
+                                  onUpdateSettings({
+                                    captainDefaultChildConfigOptions: next,
+                                  });
+                                }}
+                                triggerClassName="w-full sm:w-64"
+                              />
+                            </div>
+                          );
+                        })
+                    ) : effectiveCaptainChildProbeAgentId ? (
+                      <div className="py-3 text-xs text-muted-foreground">
+                        {t("settings:captain.noAgentOptionsHint")}
+                      </div>
+                    ) : null}
                   </div>
                 </div>
 

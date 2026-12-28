@@ -236,7 +236,18 @@
     "resourceManagementDescription": "限制同时运行的本地 Captain 工作流和团队协作任务数量，并在主机内存或 CPU 紧张时将额外任务排队。",
     "maxConcurrentWorkstreamsLabel": "最大并发本地工作流数",
     "maxConcurrentWorkstreamsDescription": "允许同时运行的本地工作流上限（1–12）。超出部分将按先进先出顺序排队等待空闲槽位。",
-    "resetToDefault": "恢复默认"
+    "resetToDefault": "恢复默认",
+    "childDefaultsTitle": "子会话默认设置",
+    "childDefaultsDescription": "为 Captain 创建的子会话和团队协作任务选择可选的默认智能体、模型、思考级别或模式。",
+    "defaultChildAgentLabel": "默认子智能体",
+    "defaultChildAgentDescription": "当 Captain 启动子工作流或团队协作任务且未显式指定时使用的智能体。",
+    "inheritFromCaptain": "继承自 Captain",
+    "agentDefaultChoice": "智能体默认",
+    "defaultAgentBadge": "默认",
+    "unavailableAgent": "不可用的智能体（{{id}}）",
+    "loadingAgentOptions": "正在加载智能体模型与配置选项…",
+    "noAgentOptionsHint": "该智能体未提供可配置的模型或模式选项。",
+    "resetChildDefaults": "重置为继承"
   },
   "shortcuts": {
     "workspaceTitle": "工作区导航快捷键",

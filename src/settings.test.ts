@@ -531,4 +531,44 @@ describe("sidebar navigation visibility & workspace shortcuts", () => {
         .captainDelegationPreference,
     ).toBe("teamwork");
   });
+
+  it("defaults, sanitizes, and persists captainDefaultChildAgentId and captainDefaultChildConfigOptions", () => {
+    expect(DEFAULT_SETTINGS.captainDefaultChildAgentId).toBeNull();
+    expect(DEFAULT_SETTINGS.captainDefaultChildConfigOptions).toEqual({});
+
+    const sanitized = sanitizeSettings({
+      captainDefaultChildAgentId: "  agent-a  ",
+      captainDefaultChildConfigOptions: {
+        " model ": " claude-sonnet-4 ",
+        thought_level: "high",
+        "": "drop-empty-key",
+        mode: "   ",
+        numericVal: 123,
+      },
+    });
+    expect(sanitized.captainDefaultChildAgentId).toBe("agent-a");
+    expect(sanitized.captainDefaultChildConfigOptions).toEqual({
+      model: "claude-sonnet-4",
+      thought_level: "high",
+    });
+
+    const sanitizedBlank = sanitizeSettings({
+      captainDefaultChildAgentId: "   ",
+      captainDefaultChildConfigOptions: ["not", "a", "record"],
+    });
+    expect(sanitizedBlank.captainDefaultChildAgentId).toBeNull();
+    expect(sanitizedBlank.captainDefaultChildConfigOptions).toEqual({});
+
+    saveSettings({
+      ...DEFAULT_SETTINGS,
+      captainDefaultChildAgentId: "agent-b",
+      captainDefaultChildConfigOptions: { model: "gpt-5", thought_level: "medium" },
+    });
+    const loaded = loadSettings();
+    expect(loaded.captainDefaultChildAgentId).toBe("agent-b");
+    expect(loaded.captainDefaultChildConfigOptions).toEqual({
+      model: "gpt-5",
+      thought_level: "medium",
+    });
+  });
 });

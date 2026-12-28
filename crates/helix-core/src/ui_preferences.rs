@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -327,6 +327,14 @@ pub struct UiSettings {
     pub voice_live_streaming: bool,
     #[serde(default)]
     pub voice_prewarm_model: bool,
+    /// Optional default agent connection ID for Captain-spawned child sessions & Teamwork runs.
+    /// `None` means "Inherit from Captain".
+    #[serde(default)]
+    pub captain_default_child_agent_id: Option<String>,
+    /// Optional default ACP config options (e.g. model, thought_level, mode) for Captain-spawned
+    /// child sessions & Teamwork runs.
+    #[serde(default)]
+    pub captain_default_child_config_options: HashMap<String, String>,
 }
 
 impl Default for UiSettings {
@@ -372,6 +380,8 @@ impl Default for UiSettings {
             captain_delegation_preference: default_captain_delegation_preference(),
             voice_live_streaming: false,
             voice_prewarm_model: false,
+            captain_default_child_agent_id: None,
+            captain_default_child_config_options: HashMap::new(),
         }
     }
 }
@@ -420,6 +430,26 @@ impl UiSettings {
                 crate::captain_wakeups::MIN_WAKEUP_INTERVAL_SECONDS as u32,
                 crate::captain_wakeups::MAX_WAKEUP_INTERVAL_SECONDS as u32,
             );
+        self.captain_default_child_agent_id = self
+            .captain_default_child_agent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        self.captain_default_child_config_options = self
+            .captain_default_child_config_options
+            .into_iter()
+            .filter_map(|(k, v)| {
+                let tk = k.trim();
+                let tv = v.trim();
+                if tk.is_empty() || tv.is_empty() {
+                    None
+                } else {
+                    Some((tk.to_string(), tv.to_string()))
+                }
+            })
+            .take(64)
+            .collect();
         self
     }
 }

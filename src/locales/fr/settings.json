@@ -236,7 +236,18 @@
     "resourceManagementDescription": "Limitez les flux de travail locaux Captain et exécutions Teamwork simultanés, et mettez en file les lancements supplémentaires lorsque la mémoire ou le CPU sont sollicités.",
     "maxConcurrentWorkstreamsLabel": "Flux de travail locaux simultanés max",
     "maxConcurrentWorkstreamsDescription": "Nombre maximal de flux de travail locaux exécutés en même temps (1–12). Les exécutions supplémentaires attendent en FIFO qu'un créneau se libère.",
-    "resetToDefault": "Réinitialiser par défaut"
+    "resetToDefault": "Réinitialiser par défaut",
+    "childDefaultsTitle": "Paramètres par défaut des sessions enfants",
+    "childDefaultsDescription": "Choisissez un agent, un modèle, un niveau de réflexion ou un mode par défaut facultatif pour les sessions enfants et les exécutions Teamwork lancées par Captain.",
+    "defaultChildAgentLabel": "Agent enfant par défaut",
+    "defaultChildAgentDescription": "Agent utilisé lorsque Captain crée un flux de travail enfant ou lance Teamwork sans spécification explicite.",
+    "inheritFromCaptain": "Hériter de Captain",
+    "agentDefaultChoice": "Par défaut de l'agent",
+    "defaultAgentBadge": "Par défaut",
+    "unavailableAgent": "Agent indisponible ({{id}})",
+    "loadingAgentOptions": "Chargement des options de modèle et de configuration de l'agent…",
+    "noAgentOptionsHint": "Cet agent ne propose aucune option configurable de modèle ou de mode.",
+    "resetChildDefaults": "Réinitialiser sur Hériter"
   },
   "shortcuts": {
     "workspaceTitle": "Raccourcis de navigation de l'espace de travail",
