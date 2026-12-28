@@ -6670,12 +6670,38 @@ pub async fn run_ephemeral_acp_prompt(
     }
 }
 
+const MAX_SESSION_OPEN_GENERATION_RETRIES: usize = 4;
+
+enum EnsureAcpSessionAttempt {
+    Ready(CachedAcpSession, u64),
+    StaleCatalogGeneration,
+}
+
 async fn ensure_acp_session(
     sink: Option<&Arc<dyn EventSink>>,
     db: &Db,
     acp_manager: &Arc<AcpSessionManager>,
     session_id: &str,
 ) -> Result<(CachedAcpSession, u64), String> {
+    for attempt in 0..MAX_SESSION_OPEN_GENERATION_RETRIES {
+        match ensure_acp_session_attempt(sink, db, acp_manager, session_id).await? {
+            EnsureAcpSessionAttempt::Ready(cached, generation) => return Ok((cached, generation)),
+            EnsureAcpSessionAttempt::StaleCatalogGeneration => {
+                if attempt + 1 >= MAX_SESSION_OPEN_GENERATION_RETRIES {
+                    break;
+                }
+            }
+        }
+    }
+    Err("Agent connection changed while opening the ACP session; retry".to_string())
+}
+
+async fn ensure_acp_session_attempt(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: &str,
+) -> Result<EnsureAcpSessionAttempt, String> {
     let connect_lock = {
         let mut locks = acp_manager.session_connect_locks.lock().await;
         locks
@@ -6713,7 +6739,10 @@ async fn ensure_acp_session(
         let mut map = acp_manager.sessions.lock().await;
         if let Some(cached) = map.get(session_id) {
             if cached.agent_id == agent_id && !worktree_missing {
-                return Ok((cached.clone(), current_generation));
+                return Ok(EnsureAcpSessionAttempt::Ready(
+                    cached.clone(),
+                    current_generation,
+                ));
             }
         }
         map.remove(session_id).map(|stale| stale.client)
@@ -6722,8 +6751,12 @@ async fn ensure_acp_session(
         let _ = stale_client.close().await;
     }
 
-    let agent = fetch_agent_connection(db, &agent_id).await?;
+    // Sample the catalog generation BEFORE loading the agent row: invalidations
+    // bump the generation after mutating the agent row, so any update that
+    // lands after this sample forces a retry, and any update before it is
+    // visible in the fetched agent config.
     let catalog_generation = catalog_generation_snapshot(acp_manager, &agent_id).await;
+    let agent = fetch_agent_connection(db, &agent_id).await?;
     let project = match session.project_id.as_deref() {
         Some(pid) => Some(fetch_project(db, pid).await?),
         None => None,
@@ -7174,6 +7207,14 @@ async fn ensure_acp_session(
     let context_sent = opened.context_sent;
     let resume_failed = opened.resume_failed;
 
+    // If the agent connection was updated/deleted while the open was in flight,
+    // drop the stale client immediately and retry instead of applying config or
+    // emitting events from an outdated agent.
+    if catalog_generation_snapshot(acp_manager, &agent_id).await != catalog_generation {
+        let _ = client.close().await;
+        return Ok(EnsureAcpSessionAttempt::StaleCatalogGeneration);
+    }
+
     let acp_session_id = new_res.session_id.clone();
     if agent.transport == "devin-cloud" {
         if let Some(discovered_org) = client.resolved_org_id() {
@@ -7346,17 +7387,6 @@ async fn ensure_acp_session(
         }
     }
 
-    // A fallback `session/new` after a failed resume must not overwrite the
-    // session's persisted resolved config with the fresh-session defaults.
-    if !resume_failed {
-        persist_session_resolved_config(
-            db,
-            session_id,
-            &resolved_config_from_options(&config_options),
-        )
-        .await;
-    }
-
     client.drain_notifications(500).await;
     let available_cmds = client.available_commands();
     if !available_cmds.is_empty() {
@@ -7380,7 +7410,7 @@ async fn ensure_acp_session(
     let catalog_fingerprint = agent_catalog_fingerprint(&agent, &cwd);
     let fetched_at_ms = Utc::now().timestamp_millis();
     let catalog_runtime = acp_manager.catalog_runtime();
-    store_agent_catalog(
+    let catalog_stored = store_agent_catalog(
         db,
         &catalog_runtime,
         &agent_id,
@@ -7391,43 +7421,13 @@ async fn ensure_acp_session(
         catalog_generation,
     )
     .await;
-
-    if let Err(e) = query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
-        .bind(&acp_session_id)
-        .bind(session_id)
-        .execute(db)
-        .await
-    {
+    if !catalog_stored {
         let _ = client.close().await;
-        let formatted = record_acp_lifecycle_error(
-            acp_manager,
-            sink,
-            session_id,
-            "session persist",
-            Some(&agent.id),
-            Some(&agent.name),
-            &e.to_string(),
-            None,
-            None,
-        );
-        return Err(formatted);
-    }
-
-    if agent.transport == "devin-cloud" {
-        if let Some(bg_rx) = client.subscribe_background_frames() {
-            spawn_devin_background_listener(
-                db.clone(),
-                sink.cloned(),
-                acp_manager.active_turns.clone(),
-                session_id.to_string(),
-                Arc::downgrade(&client),
-                bg_rx,
-            );
-        }
+        return Ok(EnsureAcpSessionAttempt::StaleCatalogGeneration);
     }
 
     let cached = CachedAcpSession {
-        agent_id,
+        agent_id: agent_id.clone(),
         client,
         acp_session_id,
         config_options,
@@ -7444,18 +7444,90 @@ async fn ensure_acp_session(
         last_activity: Arc::new(StdMutex::new(std::time::Instant::now())),
     };
 
-    if let Some(ref target) = mem_target_for_session {
-        let ver = crate::memory::current_memory_version_for(&target.target_key);
-        acp_manager.record_session_memory_version(session_id, &target.target_key, ver);
+    // Insert under the same generation lock invalidation/eviction uses. If the
+    // generation changed while the open was in flight, never cache the stale
+    // client: close it and let the wrapper retry with the current agent config.
+    let (accepted, previous) = {
+        let generations = acp_manager.catalog_generation.lock().await;
+        if generations.get(&agent_id).copied().unwrap_or(0) != catalog_generation {
+            (false, None)
+        } else {
+            let previous = acp_manager
+                .sessions
+                .lock()
+                .await
+                .insert(session_id.to_string(), cached.clone());
+            (true, previous)
+        }
+    };
+    if !accepted {
+        let _ = cached.client.close().await;
+        return Ok(EnsureAcpSessionAttempt::StaleCatalogGeneration);
     }
-
-    let previous = acp_manager
-        .sessions
-        .lock()
-        .await
-        .insert(session_id.to_string(), cached.clone());
     if let Some(prev) = previous {
         let _ = prev.client.close().await;
+    }
+
+    if let Err(e) = query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
+        .bind(&cached.acp_session_id)
+        .bind(session_id)
+        .execute(db)
+        .await
+    {
+        let removed = {
+            let mut map = acp_manager.sessions.lock().await;
+            let matches = map
+                .get(session_id)
+                .is_some_and(|entry| Arc::ptr_eq(&entry.client, &cached.client));
+            if matches {
+                map.remove(session_id)
+            } else {
+                None
+            }
+        };
+        drop(removed);
+        let _ = cached.client.close().await;
+        let formatted = record_acp_lifecycle_error(
+            acp_manager,
+            sink,
+            session_id,
+            "session persist",
+            Some(&cached.agent_id),
+            Some(&agent.name),
+            &e.to_string(),
+            None,
+            None,
+        );
+        return Err(formatted);
+    }
+
+    // A fallback `session/new` after a failed resume must not overwrite the
+    // session's persisted resolved config with the fresh-session defaults.
+    if !resume_failed {
+        persist_session_resolved_config(
+            db,
+            session_id,
+            &resolved_config_from_options(&cached.config_options),
+        )
+        .await;
+    }
+
+    if agent.transport == "devin-cloud" {
+        if let Some(bg_rx) = cached.client.subscribe_background_frames() {
+            spawn_devin_background_listener(
+                db.clone(),
+                sink.cloned(),
+                acp_manager.active_turns.clone(),
+                session_id.to_string(),
+                Arc::downgrade(&cached.client),
+                bg_rx,
+            );
+        }
+    }
+
+    if let Some(target) = &mem_target_for_session {
+        let ver = crate::memory::current_memory_version_for(&target.target_key);
+        acp_manager.record_session_memory_version(session_id, &target.target_key, ver);
     }
 
     // Enforce the idle LRU eviction cap immediately when a new ACP process is cached
@@ -7472,7 +7544,7 @@ async fn ensure_acp_session(
         },
     );
 
-    Ok((cached, catalog_generation))
+    Ok(EnsureAcpSessionAttempt::Ready(cached, catalog_generation))
 }
 
 async fn format_client_diagnostics_suffix(client: &AcpClient) -> String {

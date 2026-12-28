@@ -15,10 +15,11 @@ use helix_core::secrets::SecretStore;
 use helix_core::service::{
     self, clear_session_config_overrides, connect_acp_session, create_agent_connection,
     create_session, find_session_config_option, get_session_config_overrides,
-    invalidate_agent_catalog, is_agent_catalog_refresh_inflight, merge_session_config_overrides,
-    probe_agent_config_options, remove_session_config_overrides, resolve_session_config_options,
-    send_prompt, set_session_config_option, set_session_config_override, switch_session_context,
-    update_agent_connection, update_session_agent, update_session_project, AcpSessionManager,
+    invalidate_agent_catalog, is_agent_catalog_refresh_inflight, list_agent_acp_sessions,
+    merge_session_config_overrides, probe_agent_config_options, remove_session_config_overrides,
+    resolve_session_config_options, send_prompt, set_session_config_option,
+    set_session_config_override, switch_session_context, update_agent_connection,
+    update_session_agent, update_session_project, AcpSessionManager,
 };
 use helix_core::storage::{
     execute_cleanup_with_grace, StorageCleanupOperation, StorageCleanupRequest,
@@ -149,6 +150,9 @@ struct MockAgentState {
     initialize_count: AtomicUsize,
     session_new_count: AtomicUsize,
     session_resume_count: AtomicUsize,
+    session_list_count: AtomicUsize,
+    prompt_count: AtomicUsize,
+    active_connections: AtomicUsize,
     set_config_calls: StdMutex<Vec<(String, String, String)>>,
     reject_set_config: AtomicBool,
     fail_initialize: AtomicBool,
@@ -166,6 +170,9 @@ impl MockAgentState {
             initialize_count: AtomicUsize::new(0),
             session_new_count: AtomicUsize::new(0),
             session_resume_count: AtomicUsize::new(0),
+            session_list_count: AtomicUsize::new(0),
+            prompt_count: AtomicUsize::new(0),
+            active_connections: AtomicUsize::new(0),
             set_config_calls: StdMutex::new(Vec::new()),
             reject_set_config: AtomicBool::new(false),
             fail_initialize: AtomicBool::new(false),
@@ -198,6 +205,7 @@ async fn start_mock_acp_agent(state: Arc<MockAgentState>) -> MockAcpAgent {
                 let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
                     return;
                 };
+                state.active_connections.fetch_add(1, Ordering::SeqCst);
                 let mut current_options: Vec<SessionConfigOption> = Vec::new();
                 while let Some(Ok(msg)) = ws.next().await {
                     let WsMessage::Text(text) = msg else { continue };
@@ -343,7 +351,19 @@ async fn start_mock_acp_agent(state: Arc<MockAgentState>) -> MockAcpAgent {
                                 }
                             }
                         }
+                        "session/list" => {
+                            state.session_list_count.fetch_add(1, Ordering::SeqCst);
+                            if let Some(id_val) = id {
+                                let resp = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id_val,
+                                    "result": { "sessions": [] }
+                                });
+                                let _ = ws.send(WsMessage::Text(resp.to_string().into())).await;
+                            }
+                        }
                         "session/prompt" => {
+                            state.prompt_count.fetch_add(1, Ordering::SeqCst);
                             let sid = req
                                 .pointer("/params/sessionId")
                                 .and_then(Value::as_str)
@@ -399,6 +419,7 @@ async fn start_mock_acp_agent(state: Arc<MockAgentState>) -> MockAcpAgent {
                         }
                     }
                 }
+                state.active_connections.fetch_sub(1, Ordering::SeqCst);
             });
         }
     });
@@ -1212,6 +1233,24 @@ async fn agent_connection_update_and_delete_invalidate_catalog() {
         0,
         "deleting an agent connection must remove persisted catalog"
     );
+}
+
+ async fn wait_for_active_connections(
+    state: &Arc<MockAgentState>,
+    expected: usize,
+    timeout_ms: u64,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+    while state.active_connections.load(Ordering::SeqCst) != expected {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "active mock connections did not reach {} in {}ms (currently {})",
+            expected,
+            timeout_ms,
+            state.active_connections.load(Ordering::SeqCst)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 async fn wait_for_refresh_idle(
@@ -2255,7 +2294,7 @@ async fn clear_overrides_during_ensure_open_does_not_resurrect_snapshot_override
 }
 
 #[tokio::test]
-async fn prompt_catalog_update_rejected_after_agent_update_during_ensure() {
+async fn prompt_open_racing_agent_update_retries_without_accepting_stale_catalog() {
     let db = init_memory_db().await.unwrap();
     let state_a = MockAgentState::new(default_catalog(), default_catalog());
     *state_a.prompt_config_options.lock().unwrap() = Some(mock_catalog(
@@ -2307,31 +2346,33 @@ async fn prompt_catalog_update_rejected_after_agent_update_during_ensure() {
     prompt_handle
         .await
         .unwrap()
-        .expect("prompt should complete on the existing client");
+        .expect("prompt should complete after retrying onto agent B");
 
-    assert!(
-        !acp.probed_options.lock().await.contains_key(&agent.id),
-        "prompt-path options from the old agent must not be accepted after invalidation; got {:?}",
-        acp.probed_options.lock().await.get(&agent.id)
+    assert_eq!(
+        state_a.prompt_count.load(Ordering::SeqCst),
+        0,
+        "prompt must not run on the stale agent A client"
     );
-    assert!(
-        !acp.probed_catalog_meta.lock().await.contains_key(&agent.id),
-        "prompt-path metadata from the old agent must not be accepted after invalidation"
+    assert_eq!(
+        state_b.prompt_count.load(Ordering::SeqCst),
+        1,
+        "prompt must run on the retried agent B client"
     );
-    assert_eq!(catalog_row_count(&db, &agent.id).await, 0);
-    if let Some(entry) = acp.sessions.lock().await.get(&session.id) {
-        assert_ne!(
-            option_value(&entry.config_options, "model").as_deref(),
-            Some(OLD_PROMPT_MODEL),
-            "cached session config must not accept stale prompt options after invalidation"
-        );
-    }
+    assert_eq!(state_a.initialize_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state_a.session_new_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state_b.initialize_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state_b.session_new_count.load(Ordering::SeqCst), 1);
+    wait_for_active_connections(&state_a, 0, 5_000).await;
+    wait_for_active_connections(&state_b, 1, 5_000).await;
 
-    // Next connect must use agent B's config and section, not be suppressed by A.
-    let b_options = connect_acp_session(None, &db, &acp, session.id.clone())
+    let probed = acp
+        .probed_options
+        .lock()
         .await
-        .unwrap();
-    let model_opt = find_session_config_option(&b_options, "model").unwrap();
+        .get(&agent.id)
+        .cloned()
+        .expect("retried agent B catalog should be cached");
+    let model_opt = find_session_config_option(&probed, "model").unwrap();
     assert!(
         model_opt.options.iter().any(|c| c.value == B_MODEL),
         "expected catalog from updated agent B: {:?}",
@@ -2339,9 +2380,32 @@ async fn prompt_catalog_update_rejected_after_agent_update_during_ensure() {
     );
     assert!(
         !model_opt.options.iter().any(|c| c.value == OLD_PROMPT_MODEL),
-        "old agent prompt options must not leak into B: {:?}",
+        "old agent A prompt options must not leak into B: {:?}",
         model_opt.options
     );
+    assert!(
+        acp.probed_catalog_meta.lock().await.contains_key(&agent.id),
+        "retried agent B catalog metadata should be cached"
+    );
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 1);
+    {
+        let sessions = acp.sessions.lock().await;
+        assert_eq!(sessions.len(), 1, "only the agent B client may be cached");
+        let entry = sessions.get(&session.id).expect("agent B session cached");
+        assert_ne!(
+            option_value(&entry.config_options, "model").as_deref(),
+            Some(OLD_PROMPT_MODEL),
+            "cached session config must not contain stale agent A prompt options"
+        );
+    }
+
+    // Connect must keep using agent B's cached session/catalog.
+    let b_options = connect_acp_session(None, &db, &acp, session.id.clone())
+        .await
+        .unwrap();
+    let model_opt = find_session_config_option(&b_options, "model").unwrap();
+    assert!(model_opt.options.iter().any(|c| c.value == B_MODEL));
+    assert!(!model_opt.options.iter().any(|c| c.value == OLD_PROMPT_MODEL));
     assert_eq!(state_b.initialize_count.load(Ordering::SeqCst), 1);
     assert_eq!(state_b.session_new_count.load(Ordering::SeqCst), 1);
     assert_eq!(catalog_row_count(&db, &agent.id).await, 1);
@@ -2452,4 +2516,131 @@ async fn prompt_catalog_update_populates_metadata_and_stale_hit_schedules_refres
         .cloned()
         .expect("refresh should hydrate metadata");
     assert!(refreshed_meta.fetched_at_ms > 0);
+}
+
+#[tokio::test]
+async fn list_agent_acp_sessions_open_racing_agent_update_retries_without_stale_cache() {
+    let db = init_memory_db().await.unwrap();
+    let state_a = MockAgentState::new(default_catalog(), default_catalog());
+    let mock_a = start_mock_acp_agent(Arc::clone(&state_a)).await;
+    let state_b = MockAgentState::new(
+        mock_catalog(&[DEFAULT_MODEL, CHOSEN_MODEL, B_MODEL], DEFAULT_MODEL),
+        default_catalog(),
+    );
+    let mock_b = start_mock_acp_agent(Arc::clone(&state_b)).await;
+    let agent = create_mock_agent(&db, &mock_a).await;
+    let session = create_session(
+        &db,
+        None,
+        "List Open Race".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let acp = ephemeral_manager();
+
+    let gate = ProbeGate::new();
+    *state_a.probe_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let db_task = db.clone();
+    let acp_task = Arc::clone(&acp);
+    let sid = session.id.clone();
+    let list_handle = tokio::spawn(async move {
+        list_agent_acp_sessions(None, &db_task, &acp_task, sid).await
+    });
+    gate.wait_entered(5_000).await;
+    assert_eq!(state_a.initialize_count.load(Ordering::SeqCst), 1);
+    assert!(
+        acp.sessions.lock().await.get(&session.id).is_none(),
+        "session must not be cached while its first open is still in flight"
+    );
+
+    // Update the agent connection while A's session/new is blocked in flight.
+    update_agent_connection(
+        &db,
+        &acp,
+        agent.id.clone(),
+        agent.name.clone(),
+        agent.transport.clone(),
+        json!({ "url": mock_b.url }).to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 0);
+
+    // Let A's stale open finish: ensure must reject it, close the client, and
+    // retry against config B rather than caching A under the new generation.
+    gate.release.notify_one();
+    let listed = list_handle
+        .await
+        .unwrap()
+        .expect("list_agent_acp_sessions should succeed after retrying against config B");
+    assert!(listed.is_empty());
+    assert_eq!(state_a.initialize_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state_a.session_new_count.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        state_a.session_list_count.load(Ordering::SeqCst),
+        0,
+        "stale config A client must not serve session/list"
+    );
+    assert_eq!(state_b.initialize_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state_b.session_new_count.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        state_b.session_list_count.load(Ordering::SeqCst),
+        1,
+        "retried config B client must be cached and serve session/list"
+    );
+    wait_for_active_connections(&state_a, 0, 5_000).await;
+    wait_for_active_connections(&state_b, 1, 5_000).await;
+
+    {
+        let sessions = acp.sessions.lock().await;
+        assert_eq!(
+            sessions.len(),
+            1,
+            "only the current-generation client may remain in the session cache"
+        );
+        let cached = sessions
+            .get(&session.id)
+            .expect("session should be cached with the retried client");
+        assert_eq!(cached.agent_id, agent.id);
+    }
+
+    // A cache hit must reuse the B client (new generation), not a stale A client.
+    let sink: Arc<dyn EventSink> = Arc::new(RecordingSink::default());
+    send_prompt(
+        Some(sink),
+        &db,
+        &acp,
+        session.id.clone(),
+        "hello".to_string(),
+        None,
+    )
+    .await
+    .expect("prompt after retry");
+    assert_eq!(
+        state_a.prompt_count.load(Ordering::SeqCst),
+        0,
+        "prompt must not run on the stale config A client"
+    );
+    assert_eq!(
+        state_b.prompt_count.load(Ordering::SeqCst),
+        1,
+        "prompt must reuse the cached config B client"
+    );
+    assert_eq!(
+        state_b.initialize_count.load(Ordering::SeqCst),
+        1,
+        "prompt should be a cache hit on config B, not a new open"
+    );
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 1);
+    let (options_json,): (String,) = sqlx::query_as(
+        "SELECT options_json FROM agent_config_catalogs WHERE agent_connection_id = ?",
+    )
+    .bind(&agent.id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(options_json.contains(B_MODEL));
+    assert!(!options_json.contains(EXTRA_MODEL));
 }
