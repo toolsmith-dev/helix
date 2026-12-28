@@ -1509,14 +1509,7 @@ async fn execute_remote_delegation(
     .execute(db)
     .await;
 
-    let _ = service::create_message(
-        db,
-        child_session.id.clone(),
-        "user".to_string(),
-        input.prompt.clone(),
-        None,
-    )
-    .await;
+    let _ = service::create_agent_prompt_message(db, &child_session.id, &input.prompt).await;
 
     let mut git_cleanup = DelegateGitCleanupGuard::new();
 

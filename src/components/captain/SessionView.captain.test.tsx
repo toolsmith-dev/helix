@@ -253,6 +253,88 @@ describe("SessionView Captain Mode integration", () => {
     respondPermissionMock.mockResolvedValue(undefined);
   });
 
+  it("renders flagged agent-authored user prompts as markdown and leaves normal user messages plain", async () => {
+    const childSession: Session = {
+      id: "child-1",
+      project_id: "proj-1",
+      parent_session_id: "cap-1",
+      title: "Child Workstream",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-12-25T00:00:00Z",
+      updated_at: "2026-12-25T00:00:00Z",
+    };
+    const agentPrompt = [
+      "## Review plan",
+      "",
+      "Please **verify** the `SessionView` path:",
+      "",
+      "1. Read the component",
+      "2. Check the bubble",
+      "",
+      "```ts",
+      "const ok = true;",
+      "```",
+    ].join("\n");
+    const plainUserText = "**plain** user message with `code`";
+    const childMessages: Message[] = [
+      {
+        id: "m-agent-prompt",
+        session_id: "child-1",
+        role: "user",
+        content: agentPrompt,
+        visibility: "visible",
+        metadata_json: JSON.stringify({ renderMarkdown: true }),
+        created_at: "2026-12-25T00:00:01Z",
+      },
+      {
+        id: "m-human-prompt",
+        session_id: "child-1",
+        role: "user",
+        content: plainUserText,
+        visibility: "visible",
+        created_at: "2026-12-25T00:00:02Z",
+      },
+    ];
+    listMessagesMock.mockResolvedValue(childMessages);
+
+    render(<SessionView session={childSession} settings={DEFAULT_SETTINGS} />);
+
+    const markdownRoot = await waitFor(() => {
+      const root = document.querySelector('[data-markdown-root="true"]');
+      expect(root).not.toBeNull();
+      return root as HTMLElement;
+    });
+
+    // Only the flagged message renders markdown: heading, bold, inline + fenced code, list.
+    expect(document.querySelectorAll('[data-markdown-root="true"]')).toHaveLength(1);
+    expect(markdownRoot.querySelector("h2")).toHaveTextContent("Review plan");
+    expect(markdownRoot.querySelector("strong")).toHaveTextContent("verify");
+    expect(markdownRoot.querySelector("ol")?.querySelectorAll("li")).toHaveLength(2);
+    expect(markdownRoot.querySelector("pre")).toHaveTextContent("const ok = true;");
+
+    const containers = screen.getAllByTestId("collapsible-user-message-content");
+    const markdownContainer = containers.find((el) =>
+      el.querySelector('[data-markdown-root="true"]'),
+    );
+    const plainContainer = containers.find(
+      (el) => el.textContent === plainUserText,
+    );
+    expect(markdownContainer).toBeTruthy();
+    expect(plainContainer).toBeTruthy();
+    // Markdown bubble/container must not inherit whitespace-pre-wrap; plain bubble keeps it.
+    expect(markdownContainer?.className).not.toContain("whitespace-pre-wrap");
+    expect(markdownContainer?.parentElement?.className).not.toContain(
+      "whitespace-pre-wrap",
+    );
+    expect(plainContainer?.className).toContain("whitespace-pre-wrap");
+    expect(plainContainer?.querySelector('[data-markdown-root="true"]')).toBeNull();
+    expect(plainContainer?.querySelector("strong")).toBeNull();
+    expect(screen.queryByText("verify")).not.toBeNull();
+    // Read-only child session keeps message actions hidden.
+    expect(screen.queryByLabelText("Remember message")).toBeNull();
+  });
+
   it("renders clean Captain thread, workstreams drawer, internal log panel, live captain-message, and forwarded child permissions", async () => {
     const onOpenSession = vi.fn();
 

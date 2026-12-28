@@ -30,6 +30,7 @@ export function buildTimelineMessagesWithTeamworkPrompt(
     session_id: run.session_id,
     role: "user",
     content: trimmedGoal,
+    metadata_json: JSON.stringify({ renderMarkdown: true }),
     created_at: timestamp,
   };
 

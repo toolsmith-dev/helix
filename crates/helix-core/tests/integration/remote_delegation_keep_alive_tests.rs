@@ -632,6 +632,14 @@ async fn delegate_remote_task_dispatches_to_remote_helix_with_keep_alive_and_ret
     assert_eq!(msgs[0].role, "user");
     assert_eq!(msgs[1].role, "assistant");
     assert_eq!(msgs[1].content, "Remote delegation complete!");
+    let prompt_meta: Value = serde_json::from_str(
+        msgs[0]
+            .metadata_json
+            .as_deref()
+            .expect("remote delegation prompt metadata_json"),
+    )
+    .unwrap();
+    assert_eq!(prompt_meta["renderMarkdown"], json!(true));
 
     // Verify peer received keep_alive: true and empty run_id (standalone outside Teamwork)
     let specs = received_specs.lock().unwrap();

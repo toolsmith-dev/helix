@@ -1414,6 +1414,109 @@ async fn sessions_crud_filtering_self_target_and_inline_approvals() {
 }
 
 #[tokio::test]
+async fn agent_authored_prompts_persist_render_markdown_metadata() {
+    let h = WorkspaceHarness::start(true, true).await;
+    let agent = service::create_agent_connection(
+        &h.db,
+        "Claude Code".to_string(),
+        "stdio".to_string(),
+        r#"{"command":"claude"}"#.to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let caller = service::create_session(
+        &h.db,
+        None,
+        "Captain Caller".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+
+    // app_create_session persists its prompt as a markdown-rendered visible user message.
+    let created = h
+        .call_tool(
+            Some(&caller.id),
+            "app_create_session",
+            json!({
+                "title": "Markdown child task",
+                "agentId": agent.id,
+                "prompt": "## Task\n\n**Investigate** `SessionView`\n\n1. First step\n2. Second step"
+            }),
+        )
+        .await;
+    assert!(
+        created["result"].get("isError").is_none(),
+        "app_create_session should succeed: {}",
+        created
+    );
+    let created_data = parse_tool_text(&created)["data"].clone();
+    let child_id = created_data["session"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let child_msgs = service::list_messages_for_session(&h.db, child_id.clone())
+        .await
+        .unwrap();
+    let child_user_msg = child_msgs
+        .iter()
+        .find(|m| m.role == "user")
+        .expect("app_create_session prompt must be persisted as a user message");
+    assert_eq!(child_user_msg.visibility, "visible");
+    let child_meta: Value = serde_json::from_str(
+        child_user_msg
+            .metadata_json
+            .as_deref()
+            .expect("prompt metadata_json"),
+    )
+    .unwrap();
+    assert_eq!(child_meta["renderMarkdown"], json!(true));
+
+    // app_send_prompt persists its prompt with the same flag.
+    let target = service::create_session(
+        &h.db,
+        None,
+        "Existing Session".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let sent = h
+        .call_tool(
+            Some(&caller.id),
+            "app_send_prompt",
+            json!({
+                "sessionId": target.id,
+                "prompt": "**Follow up** with `details`"
+            }),
+        )
+        .await;
+    assert!(
+        sent["result"].get("isError").is_none(),
+        "app_send_prompt should succeed: {}",
+        sent
+    );
+    let target_msgs = service::list_messages_for_session(&h.db, target.id.clone())
+        .await
+        .unwrap();
+    let sent_user_msg = target_msgs
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .expect("app_send_prompt must persist a user message");
+    assert_eq!(sent_user_msg.visibility, "visible");
+    let sent_meta: Value = serde_json::from_str(
+        sent_user_msg
+            .metadata_json
+            .as_deref()
+            .expect("prompt metadata_json"),
+    )
+    .unwrap();
+    assert_eq!(sent_meta["renderMarkdown"], json!(true));
+}
+
+#[tokio::test]
 async fn projects_crud_and_delete_approval_denial() {
     let h = WorkspaceHarness::start(true, true).await;
     let caller = service::create_session(&h.db, None, "Caller".to_string(), None)

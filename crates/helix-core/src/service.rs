@@ -3233,6 +3233,30 @@ pub async fn create_message(
         .await
 }
 
+/// Metadata JSON persisted on visible `user` messages authored by agent tools
+/// (child-session prompts, delegated prompts, Teamwork goals, remote delegations)
+/// so the UI renders their markdown body inside the user bubble.
+pub(crate) const AGENT_PROMPT_METADATA_JSON: &str = r#"{"renderMarkdown":true}"#;
+
+/// Persist an agent-authored prompt as a visible `user` message flagged for
+/// markdown rendering in the UI.
+pub(crate) async fn create_agent_prompt_message(
+    db: &Db,
+    session_id: &str,
+    content: &str,
+) -> Result<Message, String> {
+    create_message_with_visibility(
+        db,
+        session_id,
+        "user",
+        content,
+        "[]",
+        crate::models::MESSAGE_VISIBILITY_VISIBLE,
+        Some(AGENT_PROMPT_METADATA_JSON),
+    )
+    .await
+}
+
 pub async fn create_message_with_store(
     db: &Db,
     acp_manager: &AcpSessionManager,

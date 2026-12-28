@@ -1980,6 +1980,14 @@ async fn start_teamwork_run_persists_goal_prompt_as_user_message_without_duplica
         user_msgs[0].content,
         "Build a Pomodoro timer\nwith sound alerts"
     );
+    let goal_meta: Value = serde_json::from_str(
+        user_msgs[0]
+            .metadata_json
+            .as_deref()
+            .expect("teamwork goal metadata_json"),
+    )
+    .unwrap();
+    assert_eq!(goal_meta["renderMarkdown"], json!(true));
 
     // Automation / task-queue callers insert the user message beforehand;
     // starting a run with the exact same preceding user message must not duplicate it.

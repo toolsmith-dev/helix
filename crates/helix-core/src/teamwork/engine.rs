@@ -982,11 +982,12 @@ pub(super) async fn persist_teamwork_goal_user_message(
         .await
         .map_err(|e| e.to_string())?;
     query(
-        "INSERT INTO messages (id, session_id, role, content, attachments, created_at) VALUES (?, ?, 'user', ?, '[]', ?)",
+        "INSERT INTO messages (id, session_id, role, content, attachments, metadata_json, created_at) VALUES (?, ?, 'user', ?, '[]', ?, ?)",
     )
     .bind(&msg_id)
     .bind(session_id)
     .bind(trimmed)
+    .bind(crate::service::AGENT_PROMPT_METADATA_JSON)
     .bind(&created_at)
     .execute(db)
     .await

@@ -812,7 +812,7 @@ async fn dispatch_prompt_async(
     session_id: String,
     prompt: String,
 ) -> Result<(), AppControlError> {
-    service::create_message(ctx.db, session_id.clone(), "user".to_string(), prompt.clone(), None)
+    service::create_agent_prompt_message(ctx.db, &session_id, &prompt)
         .await
         .map_err(AppControlError::action_failed)?;
 
@@ -1978,15 +1978,9 @@ pub async fn handle_create_session(
             .map(str::trim)
             .is_some_and(|w| !w.is_empty());
 
-        service::create_message(
-            ctx.db,
-            session.id.clone(),
-            "user".to_string(),
-            prompt.to_string(),
-            None,
-        )
-        .await
-        .map_err(AppControlError::action_failed)?;
+        service::create_agent_prompt_message(ctx.db, &session.id, prompt)
+            .await
+            .map_err(AppControlError::action_failed)?;
 
         let worker_node_name = if let Some(ref nid) = session.worker_node_id {
             crate::worker_nodes::get_worker_node(ctx.db, nid)
