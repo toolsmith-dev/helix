@@ -3278,4 +3278,53 @@ describe("SessionView Captain Mode integration", () => {
     });
     expect(sendPromptMock).not.toHaveBeenCalled();
   });
+
+  it("shows non-interrupting Captain queue placeholder and Queue submit pill while mid-turn", async () => {
+    listMessagesMock.mockResolvedValue([]);
+    getCaptainLiveStateMock.mockResolvedValue({
+      sessionId: "cap-1",
+      state: "thinking",
+      summary: "Captain is working…",
+      activeChildCount: 0,
+      activeTurnKind: "user",
+      consecutiveWakeups: 0,
+      loopGuardPaused: false,
+      updatedAt: "2026-12-26T00:00:00Z",
+    });
+
+    render(
+      <SessionView
+        session={{ ...captainSession, agent_connection_id: "agent-1" }}
+        projectName="Helix"
+        initialIsLoading
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const textarea = await screen.findByPlaceholderText(
+      /Captain is working… send anytime to queue next/i,
+    );
+    fireEvent.change(textarea, {
+      target: { value: "Also check PR #42 once you finish" },
+    });
+
+    const queueBtn = await screen.findByTestId("composer-queue-submit-btn");
+    expect(queueBtn.textContent).toContain("Queue");
+    expect(queueBtn).toHaveAttribute("aria-label", "Queue message");
+
+    fireEvent.click(queueBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("pending-messages-bar")).toBeTruthy();
+    });
+    expect(
+      screen.getByText("Also check PR #42 once you finish"),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/Queued — will send next \(won't interrupt current turn\)/i),
+    ).toBeTruthy();
+    expect(cancelPromptMock).not.toHaveBeenCalled();
+    expect(sendPromptMock).not.toHaveBeenCalled();
+  });
 });

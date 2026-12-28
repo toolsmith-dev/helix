@@ -21,6 +21,11 @@ use crate::worker_nodes::{self, RemoteWorkerTelemetry, ResourceGuardThresholds};
 
 pub const EVENT_WORKSTREAM_QUEUE_UPDATED: &str = "workstream-queue-updated";
 pub const DEFAULT_PRESSURE_POLL_INTERVAL: Duration = Duration::from_secs(5);
+/// Maximum number of concurrent local lightweight helper sessions (`session_kind = 'helper'`).
+/// Kept separate from `max_concurrent_local_workstreams` so Captain can still launch quick
+/// research/triage helpers when all coding workstream slots are busy, while preventing
+/// runaway helper storms.
+pub const MAX_CONCURRENT_LIGHTWEIGHT_HELPERS: usize = 6;
 
 /// Why a local workstream is currently held in the resource queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,12 +360,25 @@ impl Drop for InFlightWorkstreamGuard {
     }
 }
 
+/// RAII guard that removes a lightweight helper session from `in_flight_helpers` on drop.
+pub struct InFlightHelperGuard {
+    governor: Arc<LocalWorkstreamGovernor>,
+    session_id: String,
+}
+
+impl Drop for InFlightHelperGuard {
+    fn drop(&mut self) {
+        self.governor.unmark_helper_in_flight(&self.session_id);
+    }
+}
+
 /// Local host concurrency governor and FIFO resource queue for top-level local workstreams
 /// (local `app_create_session` with a prompt and local `app_start_teamwork`).
 pub struct LocalWorkstreamGovernor {
     admission_lock: TokioMutex<()>,
     queue: StdMutex<VecDeque<QueuedWorkstreamEntry>>,
     in_flight_sessions: StdMutex<HashSet<String>>,
+    in_flight_helpers: StdMutex<HashSet<String>>,
     monitor_running: AtomicBool,
     poll_interval: StdMutex<Duration>,
     metrics_override: StdMutex<Option<HostResourceMetrics>>,
@@ -380,6 +398,7 @@ impl LocalWorkstreamGovernor {
             admission_lock: TokioMutex::new(()),
             queue: StdMutex::new(VecDeque::new()),
             in_flight_sessions: StdMutex::new(HashSet::new()),
+            in_flight_helpers: StdMutex::new(HashSet::new()),
             monitor_running: AtomicBool::new(false),
             poll_interval: StdMutex::new(DEFAULT_PRESSURE_POLL_INTERVAL),
             metrics_override: StdMutex::new(None),
@@ -536,6 +555,33 @@ impl LocalWorkstreamGovernor {
             .unwrap_or_default()
     }
 
+    pub fn mark_helper_in_flight(&self, session_id: &str) {
+        if let Ok(mut set) = self.in_flight_helpers.lock() {
+            set.insert(session_id.to_string());
+        }
+    }
+
+    pub fn unmark_helper_in_flight(&self, session_id: &str) {
+        if let Ok(mut set) = self.in_flight_helpers.lock() {
+            set.remove(session_id);
+        }
+    }
+
+    pub fn track_helper_in_flight(self: &Arc<Self>, session_id: String) -> InFlightHelperGuard {
+        self.mark_helper_in_flight(&session_id);
+        InFlightHelperGuard {
+            governor: Arc::clone(self),
+            session_id,
+        }
+    }
+
+    pub fn in_flight_helper_session_ids(&self) -> HashSet<String> {
+        self.in_flight_helpers
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
+    }
+
     /// Check whether this launch belongs to an already-admitted Teamwork orchestrator
     /// spawning internal worker/planner tasks. Those are governed by Teamwork's own
     /// `max_parallel_workers` and must never deadlock on the top-level local cap.
@@ -632,16 +678,39 @@ impl LocalWorkstreamGovernor {
 
         // Planning sessions bypass the workstream governor so brainstorming
         // is never queued behind active execution workstreams or resource guards.
-        let is_planning: bool = sqlx::query_scalar::<_, String>(
+        // Lightweight helper sessions (`session_kind = 'helper'`) also bypass coding
+        // workstream slots so Captain can spin up quick research/triage helpers even
+        // when all coding slots are full, subject to a separate helper cap.
+        let session_kind_opt: Option<String> = sqlx::query_scalar::<_, String>(
             "SELECT session_kind FROM sessions WHERE id = ? LIMIT 1",
         )
         .bind(&req.session_id)
         .fetch_optional(&db)
         .await
         .ok()
-        .flatten()
-        .is_some_and(|k| k.eq_ignore_ascii_case(crate::models::SESSION_KIND_PLANNING));
-        if is_planning {
+        .flatten();
+        if session_kind_opt
+            .as_deref()
+            .is_some_and(|k| k.eq_ignore_ascii_case(crate::models::SESSION_KIND_PLANNING))
+        {
+            return Ok(SubmitWorkstreamOutcome::Admitted {
+                bypassed_governor: true,
+            });
+        }
+        if session_kind_opt
+            .as_deref()
+            .is_some_and(|k| k.eq_ignore_ascii_case(crate::models::SESSION_KIND_HELPER))
+        {
+            let _guard = self.admission_lock.lock().await;
+            let active_helpers =
+                host_resources::count_active_local_helpers(&db, Some(&acp_manager)).await;
+            if active_helpers >= MAX_CONCURRENT_LIGHTWEIGHT_HELPERS {
+                return Err(format!(
+                    "Lightweight helper concurrency limit reached ({}/{} active helpers). Wait for an active helper to finish before spawning another.",
+                    active_helpers, MAX_CONCURRENT_LIGHTWEIGHT_HELPERS
+                ));
+            }
+            self.mark_helper_in_flight(&req.session_id);
             return Ok(SubmitWorkstreamOutcome::Admitted {
                 bypassed_governor: true,
             });

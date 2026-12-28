@@ -91,6 +91,7 @@ pub fn normalize_remote_sync_mode(value: Option<&str>) -> Result<Option<String>,
 pub const SESSION_KIND_STANDARD: &str = "standard";
 pub const SESSION_KIND_CAPTAIN: &str = "captain";
 pub const SESSION_KIND_PLANNING: &str = "planning";
+pub const SESSION_KIND_HELPER: &str = "helper";
 
 pub const WORKSTREAM_STATUS_READY: &str = "ready";
 pub const WORKSTREAM_STATUS_MERGED: &str = "merged";
@@ -187,8 +188,9 @@ pub fn normalize_session_kind(value: Option<&str>) -> Result<String, String> {
         "standard" => Ok(SESSION_KIND_STANDARD.to_string()),
         "captain" => Ok(SESSION_KIND_CAPTAIN.to_string()),
         "planning" => Ok(SESSION_KIND_PLANNING.to_string()),
+        "helper" => Ok(SESSION_KIND_HELPER.to_string()),
         other => Err(format!(
-            "Invalid session_kind '{}'. Expected 'standard', 'captain', or 'planning'.",
+            "Invalid session_kind '{}'. Expected 'standard', 'captain', 'planning', or 'helper'.",
             other
         )),
     }

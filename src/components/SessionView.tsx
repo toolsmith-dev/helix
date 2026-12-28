@@ -12484,11 +12484,14 @@ export default function SessionView({
           paused={pendingQueue.paused}
           priorityId={pendingQueue.priorityId}
           compact={isInactiveTile}
+          isBusy={isLoading}
           error={pendingCancelError}
           statusHint={
             isCaptainReviewingWakeup
               ? t("composer.queuedAfterCaptainReview")
-              : undefined
+              : isCaptainSession && isLoading
+                ? t("composer.queuedCaptainNext")
+                : undefined
           }
           onDismissError={() => setPendingCancelError(null)}
           onSendNow={(id) => void handleSendNow(id)}
@@ -12927,6 +12930,8 @@ export default function SessionView({
                       ? t("composer.placeholderTeamworkNote")
                     : isCaptainReviewingWakeup
                       ? t("composer.placeholderCaptainReviewing")
+                    : isCaptainSession && isLoading
+                      ? t("composer.placeholderCaptainWorkingQueue")
                     : isLoading && onBtwQuestion
                       ? agentHasBtw
                         ? t("composer.placeholderWorkingHelixBtw")
@@ -13525,19 +13530,21 @@ export default function SessionView({
                   ) && (
                     <Button
                       type="submit"
-                      size="icon"
-                      className="h-8 w-8 rounded-full shrink-0"
+                      size="xs"
+                      data-testid="composer-queue-submit-btn"
+                      className="h-8 px-2.5 rounded-full shrink-0 gap-1"
                       aria-label={t("composer.queueMessage")}
                       title={
                         isConnectingAgent
                           ? t("composer.connectingToAgent")
                           : isCaptainReviewingWakeup
                             ? t("composer.queueAfterReview")
-                            : t("composer.queueMessage")
+                            : t("composer.queueNonInterrupting")
                       }
                       disabled={isConnectingAgent}
                     >
-                      <ArrowUp className="h-4 w-4" />
+                      <Clock className="h-3 w-3 shrink-0" />
+                      <span>{t("composer.queue")}</span>
                     </Button>
                   )
                 )}

@@ -50,6 +50,8 @@
     "clearCompleted": "Limpiar completados",
     "completed": "Completados ({{count}})",
     "projectCaptain": "Captain del proyecto",
+    "helper": "Asistente",
+    "helperTooltip": "Asistente asíncrono ligero — omite el worktree y los espacios de trabajo de código, y se archiva automáticamente al terminar",
     "emptyNoActiveWithArchived": "No hay flujos de trabajo activos. Los completados se archivan abajo.",
     "emptyNoneYet": "Aún no hay flujos de trabajo activos. Pide a Captain que aborde una tarea y la delegará aquí.",
     "status": {

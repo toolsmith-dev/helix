@@ -18,6 +18,7 @@ export interface PendingMessagesBarProps {
   paused?: boolean;
   priorityId?: string | null;
   compact?: boolean;
+  isBusy?: boolean;
   error?: string | null;
   statusHint?: string;
   onDismissError?: () => void;
@@ -52,6 +53,7 @@ export default function PendingMessagesBar({
   paused = false,
   priorityId = null,
   compact = false,
+  isBusy = false,
   error = null,
   statusHint,
   onDismissError,
@@ -86,7 +88,7 @@ export default function PendingMessagesBar({
         <span className="text-[10px] text-muted-foreground/80">
           {paused
             ? "Stopped — click Send now to resume"
-            : (statusHint ?? "Sends automatically when current turn finishes")}
+            : (statusHint ?? "Queued — will send next when current turn finishes")}
         </span>
       </div>
 
@@ -176,7 +178,11 @@ export default function PendingMessagesBar({
                   data-testid="pending-send-now-btn"
                   disabled={isPromoting}
                   onClick={() => onSendNow(msg.id)}
-                  title="Send now"
+                  title={
+                    isBusy
+                      ? "Interrupt current turn and send now"
+                      : "Send now"
+                  }
                   className={cn(
                     "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
                     isPromoting

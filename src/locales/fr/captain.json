@@ -50,6 +50,8 @@
     "clearCompleted": "Effacer les terminés",
     "completed": "Terminés ({{count}})",
     "projectCaptain": "Captain du projet",
+    "helper": "Assistant",
+    "helperTooltip": "Assistant asynchrone léger — sans worktree ni emplacement de flux de code, archivé automatiquement une fois terminé",
     "emptyNoActiveWithArchived": "Aucun flux de travail actif. Les flux terminés sont archivés ci-dessous.",
     "emptyNoneYet": "Aucun flux de travail actif pour le moment. Demandez à Captain de traiter une tâche et il la déléguera ici.",
     "status": {

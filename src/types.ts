@@ -341,7 +341,7 @@ export interface Skill {
 
 export type RemoteSyncMode = "existing_path" | "git_bundle" | "none";
 
-export type SessionKind = "standard" | "captain" | "planning";
+export type SessionKind = "standard" | "captain" | "planning" | "helper";
 
 export type MessageVisibility = "visible" | "internal";
 
@@ -522,6 +522,7 @@ export interface CaptainWorkstreamSummary {
   workerNodeId?: string | null;
   workerNodeName?: string | null;
   isTeamwork?: boolean;
+  isHelper?: boolean;
   lastMessagePreview: string | null;
   teamworkStatus?: string | null;
   teamworkRunId?: string | null;
