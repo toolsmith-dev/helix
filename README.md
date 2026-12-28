@@ -5,20 +5,36 @@
 <h1 align="center">Helix</h1>
 
 <p align="center">
-  <strong>One local-first workspace for every AI coding agent.</strong><br />
-  Connect Claude Code, Codex, Antigravity, Devin Cloud, Hermes, Gemini CLI, OpenCode, Jcode, and any Agent Client Protocol (ACP) agent in a native desktop app or self-hosted headless server &amp; mobile PWA.
+  <strong>The open-source, zero-telemetry Rust control plane for every AI coding agent.</strong><br />
+  <em>Your subscriptions. Zero token markup. Zero telemetry.</em><br />
+  Connect Claude Code, Codex, Antigravity, Devin, Hermes, Gemini CLI, DeepSeek Harness, OpenCode, and any Agent Client Protocol (ACP) agent in a native Tauri v2 desktop app or self-hosted headless server &amp; mobile PWA.
 </p>
 
 <p align="center">
   <a href="https://toolsmith-dev.github.io/helix/">Website &amp; Docs</a> •
   <a href="https://github.com/toolsmith-dev/helix/releases/latest">Download Latest Release</a> •
   <a href="#quick-install">Quick Install</a> •
+  <a href="docs/helix-vs-t3code.md">Helix vs. T3 Code</a> •
   <a href="https://github.com/toolsmith-dev/helix/discussions">Discussions</a>
 </p>
 
 <p align="center">
   <img src="website/public/og-image.png" alt="Helix — Every Coding Agent. Collapsed into Helix." width="100%" />
 </p>
+
+## Why Helix?
+
+| Pillar | What You Get |
+|---|---|
+| **Rust + Tauri v2 + SQLite** | Native desktop binary and headless Axum server (`helix-server`) — no Electron RAM bloat or V8 heap limits, even with dozens of concurrent sessions and subagents. |
+| **Zero Telemetry & Local-First** | MIT-licensed, 100% local SQLite storage, zero analytics or phoning home, encrypted local Secrets vault, and zero machine caps. |
+| **Captains + Multi-Model Teamwork DAGs** | Autonomous **Captain** orchestrator plus visual **Execution Graph (DAG)** runs that route Planner, Implementer, Tester, and Reviewer roles across *different* models/agents in isolated git worktrees with crash-resilient resume. |
+| **Remote Linux Workers & Virtual Desktops** | Dispatch builds, tests, and Teamwork roles to peer machines, Proxmox/VPS VMs, SSH tunnels, or Docker/Podman containers with auto git-bundle sync and per-session X11 virtual displays (`helix-space`) streamed live inside Helix (**Screen** panel, zero extra open ports). |
+| **14 Built-in ACP Presets + Local Models** | Claude Code, Codex, Antigravity, Devin (Cloud / CLI / Desktop), Hermes, Gemini CLI, OpenCode, Oh My Pi (OMP), Jcode, DeepSeek Harness, and custom/local ACP agents — with live `/model` & `/effort` switching, mid-session handoff, and one-click history import from Claude Code, Codex, and Gemini CLI. |
+| **Mobile PWA + Telegram** | Self-host `helix-server` (or toggle Remote Access inside the desktop app), pair any phone via QR code for an installable Mobile PWA, and get **Telegram** notifications & remote control with disconnect-resilient background execution. |
+| **5 Full UI Languages** | First-class localization across **English (`en`)**, **简体中文 (`zh-CN`)**, **Español (`es`)**, **Deutsch (`de`)**, and **Français (`fr`)**. |
+
+> Comparing agent workspaces? Read our honest, side-by-side breakdown: **[Helix vs. T3 Code](docs/helix-vs-t3code.md)**.
 
 ## Core Features at a Glance
 
