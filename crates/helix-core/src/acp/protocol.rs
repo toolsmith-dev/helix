@@ -1002,26 +1002,86 @@ pub fn extract_tool_locations(update: &Value) -> Vec<String> {
     out
 }
 
+pub const MAX_LIVE_TOOL_FIELD_BYTES: usize = 64 * 1024;
+const LIVE_TOOL_TRUNCATED_SUFFIX: &str = "\n... [truncated]";
+const LIVE_TOOL_TRUNCATED_PREFIX: &str = "... [truncated]\n";
+
+fn truncate_utf8_head_at_or_before(value: &str, max_bytes: usize) -> &str {
+    if value.len() <= max_bytes {
+        return value;
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !value.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &value[..cut]
+}
+
+fn truncate_utf8_tail_at_or_after(value: &str, max_bytes: usize) -> &str {
+    if value.len() <= max_bytes {
+        return value;
+    }
+    let mut start = value.len() - max_bytes;
+    while start < value.len() && !value.is_char_boundary(start) {
+        start += 1;
+    }
+    &value[start..]
+}
+
+fn cap_live_tool_field_head(value: String) -> String {
+    if value.len() <= MAX_LIVE_TOOL_FIELD_BYTES {
+        return value;
+    }
+    let body_budget = MAX_LIVE_TOOL_FIELD_BYTES.saturating_sub(LIVE_TOOL_TRUNCATED_SUFFIX.len());
+    let mut out = String::with_capacity(MAX_LIVE_TOOL_FIELD_BYTES);
+    out.push_str(truncate_utf8_head_at_or_before(&value, body_budget));
+    out.push_str(LIVE_TOOL_TRUNCATED_SUFFIX);
+    out
+}
+
+fn cap_live_tool_field_tail(value: String) -> String {
+    if value.len() <= MAX_LIVE_TOOL_FIELD_BYTES {
+        return value;
+    }
+    let body_budget = MAX_LIVE_TOOL_FIELD_BYTES.saturating_sub(LIVE_TOOL_TRUNCATED_PREFIX.len());
+    let mut out = String::with_capacity(MAX_LIVE_TOOL_FIELD_BYTES);
+    out.push_str(LIVE_TOOL_TRUNCATED_PREFIX);
+    out.push_str(truncate_utf8_tail_at_or_after(&value, body_budget));
+    out
+}
+
+pub(crate) fn cap_live_tool_title(value: String) -> String {
+    cap_live_tool_field_head(value)
+}
+
+pub(crate) fn cap_live_tool_command(value: String) -> String {
+    cap_live_tool_field_head(value)
+}
+
+pub(crate) fn cap_live_tool_output(value: String) -> String {
+    cap_live_tool_field_tail(value)
+}
+
 fn extract_tool_command(update: &Value) -> Option<String> {
     let input = update.get("rawInput").or_else(|| update.get("args"))?;
     if let Some(s) = input.as_str() {
         let trimmed = s.trim();
         if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
+            return Some(cap_live_tool_command(trimmed.to_string()));
         }
     }
     for key in ["CommandLine", "command", "cmd", "script", "path"] {
         if let Some(s) = input.get(key).and_then(|v| v.as_str()) {
             let trimmed = s.trim();
             if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
+                return Some(cap_live_tool_command(trimmed.to_string()));
             }
         }
     }
     if let Some(obj) = input.as_object() {
         if !obj.is_empty() {
             if let Ok(pretty) = serde_json::to_string_pretty(input) {
-                return Some(pretty);
+                return Some(cap_live_tool_command(pretty));
             }
         }
     }
@@ -1032,7 +1092,7 @@ fn extract_tool_output(update: &Value) -> Option<String> {
     if let Some(raw_out) = update.get("rawOutput") {
         if let Some(s) = raw_out.as_str() {
             if !s.trim().is_empty() {
-                return Some(s.to_string());
+                return Some(cap_live_tool_output(s.to_string()));
             }
         } else if let Some(obj) = raw_out.as_object() {
             let stdout = obj
@@ -1046,21 +1106,25 @@ fn extract_tool_output(update: &Value) -> Option<String> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             match (stdout, stderr) {
-                (Some(out), Some(err)) => return Some(format!("{}\n[stderr] {}", out, err)),
-                (Some(out), None) => return Some(out.to_string()),
-                (None, Some(err)) => return Some(format!("[stderr] {}", err)),
+                (Some(out), Some(err)) => {
+                    return Some(cap_live_tool_output(format!("{}\n[stderr] {}", out, err)));
+                }
+                (Some(out), None) => return Some(cap_live_tool_output(out.to_string())),
+                (None, Some(err)) => {
+                    return Some(cap_live_tool_output(format!("[stderr] {}", err)));
+                }
                 (None, None) => {}
             }
             for key in ["output", "text", "content"] {
                 if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
                     if !s.trim().is_empty() {
-                        return Some(s.to_string());
+                        return Some(cap_live_tool_output(s.to_string()));
                     }
                 }
             }
             if !obj.is_empty() {
                 if let Ok(pretty) = serde_json::to_string_pretty(raw_out) {
-                    return Some(pretty);
+                    return Some(cap_live_tool_output(pretty));
                 }
             }
         }
@@ -1069,7 +1133,7 @@ fn extract_tool_output(update: &Value) -> Option<String> {
     if let Some(content) = update.get("content") {
         if let Some(s) = content.as_str() {
             if !s.trim().is_empty() {
-                return Some(s.to_string());
+                return Some(cap_live_tool_output(s.to_string()));
             }
         } else if let Some(arr) = content.as_array() {
             let parts: Vec<String> = arr
@@ -1084,7 +1148,7 @@ fn extract_tool_output(update: &Value) -> Option<String> {
                 .filter(|s| !s.trim().is_empty())
                 .collect();
             if !parts.is_empty() {
-                return Some(parts.join("\n"));
+                return Some(cap_live_tool_output(parts.join("\n")));
             }
         }
     }
@@ -1481,7 +1545,7 @@ pub fn parse_session_update_envelope(line: &str) -> Option<ParsedSessionUpdate> 
                 let name = update
                     .get("name")
                     .and_then(|v| v.as_str())
-                    .map(String::from);
+                    .map(|s| cap_live_tool_title(s.to_string()));
                 let mut title = update
                     .get("title")
                     .and_then(|v| v.as_str())
@@ -1513,6 +1577,7 @@ pub fn parse_session_update_envelope(line: &str) -> Option<ParsedSessionUpdate> 
                     .get("kind")
                     .and_then(|v| v.as_str())
                     .map(String::from);
+                let title = cap_live_tool_title(title);
                 let command = extract_tool_command(update);
                 let output = extract_tool_output(update);
                 let locations = extract_tool_locations(update);

@@ -1,10 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { listen } from "@tauri-apps/api/event";
 import SessionView from "./SessionView";
 import { clearNativeBrowserCacheForTest } from "./BrowserPanel";
 import { clearAllSessionSidePanelStates } from "../utils/sessionSidePanelState";
+import {
+  CONSOLE_ENTRIES_CHUNK,
+  INITIAL_ACP_LOG_ENTRIES,
+  INITIAL_CONSOLE_ENTRIES,
+} from "../utils/tailWindow";
+import {
+  MAX_ACP_LOG_RAW_CHARS,
+  MAX_CONSOLE_ENTRY_TEXT_CHARS,
+  MAX_LIVE_SUBAGENT_FIELD_CHARS,
+} from "../utils/payloadCaps";
 import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
 import type { Session, SessionGitDiffView } from "../types";
@@ -2713,5 +2723,470 @@ describe("SessionView (panels, browser & git)", () => {
     expect(screen.queryByTestId("diff-base-branch")).not.toBeInTheDocument();
     expect(screen.queryByTestId("diff-scope-branch")).not.toBeInTheDocument();
     expect(screen.queryByTestId("diff-scope-working-tree")).not.toBeInTheDocument();
+  });
+
+  describe("ACP Console / ACP Log windowing and scroll-follow", () => {
+    const consoleEntry = (i: number) => ({
+      sessionId: "s1",
+      timestamp: `2026-12-28T18:00:${String(i % 60).padStart(2, "0")}Z`,
+      source: "info",
+      title: `step-${i}`,
+      text: `console-${i}`,
+    });
+    const logEntry = (i: number, raw?: string) => ({
+      sessionId: "s1",
+      timestamp: `2026-12-28T18:00:${String(i % 60).padStart(2, "0")}Z`,
+      direction: "in",
+      summary: `log-${i}`,
+      raw: raw ?? `RAW-${i}`,
+    });
+
+    const setupListeners = () => {
+      const handlers: Record<string, (event: { payload: unknown }) => void> =
+        {};
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        handlers[eventName] = cb as (event: { payload: unknown }) => void;
+        return () => {};
+      });
+      return handlers;
+    };
+
+    const openConsoleTab = async (user: UserEvent) => {
+      await user.click(
+        await screen.findByRole("button", { name: "Toggle side panel" }),
+      );
+      await user.click(
+        within(screen.getByLabelText("Side panel launcher")).getByRole(
+          "button",
+          { name: /ACP Console/i },
+        ),
+      );
+    };
+
+    const openLogTab = async (user: UserEvent) => {
+      await user.click(
+        await screen.findByRole("button", { name: "Toggle side panel" }),
+      );
+      await user.click(
+        within(screen.getByLabelText("Side panel launcher")).getByRole(
+          "button",
+          { name: /ACP Log/i },
+        ),
+      );
+    };
+
+    const mockScrollMetrics = (
+      el: HTMLElement,
+      getScrollHeight: () => number,
+      clientHeight = 500,
+      initialScrollTop = 0,
+    ) => {
+      let top = initialScrollTop;
+      Object.defineProperty(el, "scrollHeight", {
+        get: getScrollHeight,
+        configurable: true,
+      });
+      Object.defineProperty(el, "clientHeight", {
+        value: clientHeight,
+        configurable: true,
+      });
+      Object.defineProperty(el, "scrollTop", {
+        get: () => top,
+        set: (value: number) => {
+          top = value;
+        },
+        configurable: true,
+      });
+    };
+
+    it("renders ACP Console tail-only, loads earlier in chunks, and preserves scroll position", async () => {
+      const user = userEvent.setup();
+      const handlers = setupListeners();
+      const total = 120;
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+      await waitFor(() => expect(handlers["acp-console"]).toBeDefined());
+
+      act(() => {
+        for (let i = 0; i < total; i++) {
+          handlers["acp-console"]({ payload: consoleEntry(i) });
+        }
+      });
+
+      await openConsoleTab(user);
+      expect(
+        screen.getByRole("button", { name: `ACP Console (${total})` }),
+      ).toBeInTheDocument();
+
+      const scroll = screen.getByTestId("acp-console-scroll");
+      const renderedCount = () =>
+        scroll.querySelectorAll('[data-testid="acp-console-entry"]').length;
+
+      // Only the tail window is mounted initially.
+      expect(renderedCount()).toBe(INITIAL_CONSOLE_ENTRIES);
+      expect(screen.getByText("console-119")).toBeInTheDocument();
+      expect(
+        screen.getByText(`console-${total - INITIAL_CONSOLE_ENTRIES}`),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText(
+          `console-${total - INITIAL_CONSOLE_ENTRIES - 1}`,
+        ),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText("console-0")).not.toBeInTheDocument();
+
+      mockScrollMetrics(
+        scroll,
+        () => renderedCount() * 100,
+        500,
+        800,
+      );
+      const firstHidden = total - INITIAL_CONSOLE_ENTRIES;
+      const loadBtn = screen.getByRole("button", {
+        name: new RegExp(`Load earlier \\(${firstHidden} hidden\\)`, "i"),
+      });
+      await user.click(loadBtn);
+
+      const afterFirst = Math.min(
+        total,
+        INITIAL_CONSOLE_ENTRIES + CONSOLE_ENTRIES_CHUNK,
+      );
+      expect(renderedCount()).toBe(afterFirst);
+      expect(screen.getByText(`console-${total - afterFirst}`)).toBeInTheDocument();
+      expect(
+        screen.queryByText(`console-${total - afterFirst - 1}`),
+      ).not.toBeInTheDocument();
+      // Prepended rows are compensated so the reading position stays put.
+      expect(scroll.scrollTop).toBe(800 + CONSOLE_ENTRIES_CHUNK * 100);
+      const remaining = total - afterFirst;
+      const secondLoadBtn = screen.getByRole("button", {
+        name: new RegExp(`Load earlier \\(${remaining} hidden\\)`, "i"),
+      });
+      await user.click(secondLoadBtn);
+
+      expect(renderedCount()).toBe(total);
+      expect(screen.getByText("console-0")).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: /Load earlier/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("auto-follows near the bottom and shows Jump to latest without yanking when scrolled up", async () => {
+      const user = userEvent.setup();
+      const handlers = setupListeners();
+      let emitted = 0;
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+      await waitFor(() => expect(handlers["acp-console"]).toBeDefined());
+
+      act(() => {
+        for (let i = 0; i < 80; i++) {
+          emitted += 1;
+          handlers["acp-console"]({ payload: consoleEntry(i) });
+        }
+      });
+
+      await openConsoleTab(user);
+      const scroll = screen.getByTestId("acp-console-scroll");
+      mockScrollMetrics(scroll, () => emitted * 100, 500, emitted * 100 - 500);
+      fireEvent.scroll(scroll);
+
+      expect(
+        screen.queryByRole("button", { name: "Jump to latest messages" }),
+      ).not.toBeInTheDocument();
+
+      // Near bottom + autoScrollChat on -> live append follows to the bottom.
+      act(() => {
+        emitted += 1;
+        handlers["acp-console"]({ payload: consoleEntry(emitted - 1) });
+      });
+      expect(scroll.scrollTop).toBe(emitted * 100);
+      expect(screen.getByText("console-80")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "ACP Console (81)" }),
+      ).toBeInTheDocument();
+
+      // Scroll up: follow stops, no yank, affordance appears.
+      scroll.scrollTop = 200;
+      fireEvent.scroll(scroll);
+      const jumpBtn = screen.getByRole("button", {
+        name: "Jump to latest messages",
+      });
+      expect(jumpBtn).toHaveTextContent("Jump to latest");
+
+      act(() => {
+        emitted += 1;
+        handlers["acp-console"]({ payload: consoleEntry(emitted - 1) });
+      });
+      expect(scroll.scrollTop).toBe(200);
+      expect(screen.getByText("console-81")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Jump to latest messages" }),
+      ).toHaveTextContent("New messages");
+      expect(
+        screen.getByRole("button", { name: "ACP Console (82)" }),
+      ).toBeInTheDocument();
+
+      // Jumping to latest scrolls to the bottom and re-enables follow.
+      fireEvent.click(
+        screen.getByRole("button", { name: "Jump to latest messages" }),
+      );
+      expect(scroll.scrollTop).toBe(emitted * 100);
+      expect(
+        screen.queryByRole("button", { name: "Jump to latest messages" }),
+      ).not.toBeInTheDocument();
+
+      act(() => {
+        emitted += 1;
+        handlers["acp-console"]({ payload: consoleEntry(emitted - 1) });
+      });
+      expect(scroll.scrollTop).toBe(emitted * 100);
+    });
+
+    it("does not auto-follow ACP Console when autoScrollChat is off", async () => {
+      const user = userEvent.setup();
+      const handlers = setupListeners();
+      let emitted = 0;
+      render(
+        <SessionView
+          session={baseSession}
+          settings={{ ...DEFAULT_SETTINGS, autoScrollChat: false }}
+          onBack={vi.fn()}
+        />,
+      );
+      await waitFor(() => expect(handlers["acp-console"]).toBeDefined());
+
+      act(() => {
+        for (let i = 0; i < 60; i++) {
+          emitted += 1;
+          handlers["acp-console"]({ payload: consoleEntry(i) });
+        }
+      });
+
+      await openConsoleTab(user);
+      const scroll = screen.getByTestId("acp-console-scroll");
+      const bottom = () => emitted * 100 - 500;
+      mockScrollMetrics(scroll, () => emitted * 100, 500, bottom());
+      fireEvent.scroll(scroll);
+
+      act(() => {
+        emitted += 1;
+        handlers["acp-console"]({ payload: consoleEntry(emitted - 1) });
+      });
+      expect(scroll.scrollTop).toBe(bottom() - 100);
+      const jumpBtn = screen.getByRole("button", {
+        name: "Jump to latest messages",
+      });
+      expect(jumpBtn).toHaveTextContent("New messages");
+
+      fireEvent.click(jumpBtn);
+      expect(scroll.scrollTop).toBe(emitted * 100);
+
+      // Even after jumping to bottom, autoScrollChat off suppresses following.
+      act(() => {
+        emitted += 1;
+        handlers["acp-console"]({ payload: consoleEntry(emitted - 1) });
+      });
+      expect(scroll.scrollTop).toBe((emitted - 1) * 100);
+      expect(
+        screen.getByRole("button", { name: "Jump to latest messages" }),
+      ).toBeInTheDocument();
+    });
+
+    it("windows ACP Log, lazily mounts raw only when open, and keeps open state stable across appends/windowing", async () => {
+      const user = userEvent.setup();
+      const handlers = setupListeners();
+      const total = 40;
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+      await waitFor(() => expect(handlers["acp-log"]).toBeDefined());
+
+      act(() => {
+        for (let i = 0; i < total; i++) {
+          handlers["acp-log"]({ payload: logEntry(i) });
+        }
+      });
+
+      await openLogTab(user);
+      expect(
+        screen.getByRole("button", { name: `ACP Log (${total})` }),
+      ).toBeInTheDocument();
+      const scroll = screen.getByTestId("acp-log-scroll");
+      expect(
+        scroll.querySelectorAll('[data-testid="acp-log-entry"]').length,
+      ).toBe(INITIAL_ACP_LOG_ENTRIES);
+      expect(screen.getByText("log-39")).toBeInTheDocument();
+      expect(screen.getByText("log-10")).toBeInTheDocument();
+      expect(screen.queryByText("log-0")).not.toBeInTheDocument();
+
+      // Closed rows never mount their raw payload.
+      expect(screen.queryByText("RAW-39")).not.toBeInTheDocument();
+      expect(scroll.querySelectorAll("pre")).toHaveLength(0);
+
+      // Keyboard toggling (Enter/Space) opens and closes the same controlled row.
+      const summary39 = screen.getByText("log-39").closest("summary")!;
+      fireEvent.keyDown(summary39, { key: "Enter" });
+      expect(screen.getByText("RAW-39")).toBeInTheDocument();
+      fireEvent.keyDown(summary39, { key: " " });
+      expect(screen.queryByText("RAW-39")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByText("log-39"));
+      expect(screen.getByText("RAW-39")).toBeInTheDocument();
+
+      // Live append keeps count accurate and leaves the open row attached to log-39.
+      act(() => {
+        handlers["acp-log"]({ payload: logEntry(40) });
+      });
+      expect(
+        screen.getByRole("button", { name: "ACP Log (41)" }),
+      ).toBeInTheDocument();
+      expect(screen.getByText("log-40")).toBeInTheDocument();
+      expect(screen.queryByText("RAW-40")).not.toBeInTheDocument();
+      expect(screen.getByText("RAW-39")).toBeInTheDocument();
+
+      // Load earlier does not move open state onto a different entry.
+      fireEvent.click(
+        screen.getByRole("button", { name: /Load earlier/i }),
+      );
+      expect(screen.getByText("log-0")).toBeInTheDocument();
+      expect(screen.getByText("RAW-39")).toBeInTheDocument();
+      expect(screen.queryByText("RAW-0")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByText("log-0"));
+      expect(screen.getByText("RAW-0")).toBeInTheDocument();
+      expect(
+        scroll.querySelectorAll('[data-testid="acp-log-entry"]').length,
+      ).toBe(total + 1);
+      expect(
+        screen.queryByRole("button", { name: /Load earlier/i }),
+      ).not.toBeInTheDocument();
+
+      // Toggling closed unmounts raw again.
+      fireEvent.click(screen.getByText("log-39"));
+      expect(screen.queryByText("RAW-39")).not.toBeInTheDocument();
+      expect(screen.getByText("RAW-0")).toBeInTheDocument();
+    });
+
+    it("caps oversized hydrated console/live-state payloads before rendering", async () => {
+      const user = userEvent.setup();
+      const handlers = setupListeners();
+      const hugeConsole = `${"A".repeat(MAX_CONSOLE_ENTRY_TEXT_CHARS + 1000)}CONSOLE-TAIL`;
+      const hugeRaw = "B".repeat(MAX_ACP_LOG_RAW_CHARS + 1000);
+      vi.mocked(api.getSessionLiveState).mockResolvedValue({
+        sessionId: "s1",
+        isRunning: false,
+        startedAtMs: 0,
+        streamingText: "",
+        streamingThought: "",
+        toolCalls: [],
+        plan: [],
+        subagents: [],
+        consoleEntries: [
+          {
+            sessionId: "s1",
+            timestamp: "2026-12-28T18:00:00Z",
+            source: "info",
+            title: "hydrated",
+            text: hugeConsole,
+          },
+        ],
+        acpLogs: [
+          {
+            sessionId: "s1",
+            timestamp: "2026-12-28T18:00:00Z",
+            direction: "in",
+            summary: "Hydrated huge log",
+            raw: hugeRaw,
+          },
+        ],
+      });
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+      await waitFor(() => expect(handlers["acp-log"]).toBeDefined());
+
+      await openConsoleTab(user);
+      const consolePre = screen
+        .getByTestId("acp-console-entry")
+        .querySelector("pre");
+      expect(consolePre?.textContent).toBeTruthy();
+      expect(consolePre!.textContent!.length).toBeLessThanOrEqual(
+        MAX_CONSOLE_ENTRY_TEXT_CHARS,
+      );
+      expect(consolePre!.textContent!.startsWith("... [truncated]\n")).toBe(
+        true,
+      );
+      expect(consolePre!.textContent!.endsWith("CONSOLE-TAIL")).toBe(true);
+
+      fireEvent.click(screen.getByRole("button", { name: "Add side panel tab" }));
+      fireEvent.click(
+        within(screen.getByLabelText("Side panel launcher")).getByRole(
+          "button",
+          { name: /ACP Log/i },
+        ),
+      );
+      expect(screen.getByText("Hydrated huge log")).toBeInTheDocument();
+      expect(screen.queryByText(hugeRaw)).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByText("Hydrated huge log"));
+      const logPre = screen
+        .getByTestId("acp-log-entry")
+        .querySelector("pre");
+      expect(logPre?.textContent).toBeTruthy();
+      expect(logPre!.textContent!.length).toBeLessThanOrEqual(
+        MAX_ACP_LOG_RAW_CHARS,
+      );
+      expect(logPre!.textContent!.endsWith("\n... [truncated]")).toBe(true);
+    });
+
+    it("caps oversized hydrated live subagent fields before rendering the Subagents panel", async () => {
+      const user = userEvent.setup();
+      setupListeners();
+      const hugePrompt = `PROMPT-HEAD-${"p".repeat(
+        MAX_LIVE_SUBAGENT_FIELD_CHARS + 512,
+      )}`;
+      const hugeOutput = `${"o".repeat(
+        MAX_LIVE_SUBAGENT_FIELD_CHARS + 512,
+      )}SUBAGENT-TAIL-MARKER`;
+      vi.mocked(api.getSessionLiveState).mockResolvedValue({
+        sessionId: "s1",
+        isRunning: true,
+        startedAtMs: 1,
+        streamingText: "",
+        streamingThought: "",
+        toolCalls: [],
+        plan: [],
+        subagents: [
+          {
+            sessionId: "child-hydrated",
+            parentSessionId: "s1",
+            title: "Hydrated Child",
+            status: "completed",
+            prompt: hugePrompt,
+            output: hugeOutput,
+          },
+        ],
+        compactions: [],
+        pendingPermissions: [],
+        consoleEntries: [],
+        acpLogs: [],
+      });
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+      await user.click(
+        await screen.findByRole("button", { name: "Toggle side panel" }),
+      );
+      const launcher = screen.getByLabelText("Side panel launcher");
+      await user.click(
+        within(launcher).getByRole("button", { name: /Subagents/i }),
+      );
+      await waitFor(() => {
+        expect(document.body.textContent).toContain("SUBAGENT-TAIL-MARKER");
+      });
+      const panelText = document.body.textContent ?? "";
+      expect(panelText).toContain("PROMPT-HEAD-");
+      expect(panelText).not.toContain(
+        "p".repeat(MAX_LIVE_SUBAGENT_FIELD_CHARS + 100),
+      );
+      expect(panelText).not.toContain(
+        "o".repeat(MAX_LIVE_SUBAGENT_FIELD_CHARS + 100),
+      );
+    });
   });
 });
