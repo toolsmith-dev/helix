@@ -275,7 +275,7 @@ import {
   extractInlineAskQuestionsForToolMessage,
   extractPendingQuestions,
   extractQuestionsForAssistantMessage,
-  findLaterAnswerForQuestions,
+  findLaterAnswerMessageForQuestions,
   findPendingQuestionToolIndex,
   InlineQuestionCard,
   normalizePersistedAskQuestionToolCall,
@@ -419,6 +419,7 @@ import {
   type ChatMessageBadges,
 } from "../utils/chatMessageBadges";
 import { stripMarkdownToPlainText } from "../utils/stripMarkdown";
+import { isMarkdownUserMessage } from "../utils/messageMetadata";
 import SentQuoteBadge from "./SentQuoteBadge";
 import CollapsibleUserMessage from "./CollapsibleUserMessage";
 import { Button } from "./ui/button";
@@ -10367,14 +10368,17 @@ export default function SessionView({
               )}
               {visibleEntries.map((entry) => {
                 if (entry.kind === "inlineQuestion") {
+                  const inlineAnswered = answeredInlineQuestions[entry.msg.id];
+                  const laterAnswerMessage = inlineAnswered
+                    ? null
+                    : findLaterAnswerMessageForQuestions(
+                        messages,
+                        entry.idx,
+                        entry.questions,
+                        answeredUserIndices,
+                      );
                   const laterAnswer =
-                    answeredInlineQuestions[entry.msg.id] ??
-                    findLaterAnswerForQuestions(
-                      messages,
-                      entry.idx,
-                      entry.questions,
-                      answeredUserIndices,
-                    );
+                    inlineAnswered ?? laterAnswerMessage?.content.trim() ?? null;
                   const cardNode = (
                     <div
                       key={`inline-question-${entry.msg.id}`}
@@ -10385,6 +10389,9 @@ export default function SessionView({
                         <AnsweredQuestionCard
                           questions={entry.questions}
                           answerContent={laterAnswer}
+                          renderMarkdown={isMarkdownUserMessage(
+                            laterAnswerMessage?.metadata_json,
+                          )}
                           sessionId={session.id}
                           onOpenFile={openWorkspaceFile}
                           knownFiles={teamworkArtifacts}
@@ -10680,6 +10687,9 @@ export default function SessionView({
                   const cleanContent = parsedBadges.badges
                     ? parsedBadges.cleanContent
                     : legacySkill.cleanContent;
+                  const renderUserMarkdown = isMarkdownUserMessage(
+                    msg.metadata_json,
+                  );
                   const hasBadges = Boolean(
                     msgBadges?.command ||
                       msgBadges?.skill ||
@@ -10699,6 +10709,7 @@ export default function SessionView({
                         <AnsweredQuestionCard
                           questions={answeredQuestions}
                           answerContent={cleanContent}
+                          renderMarkdown={renderUserMarkdown}
                           sessionId={session.id}
                           onOpenFile={openWorkspaceFile}
                           knownFiles={teamworkArtifacts}
@@ -10721,11 +10732,14 @@ export default function SessionView({
                   return (
                     <>
                     <div
-                      className={
+                      className={cn(
                         isCommentOnly
                           ? "px-2 py-1 rounded-full bg-secondary helix-glass-bubble border-border/70"
-                          : "max-w-[75%] min-w-0 px-4 py-2 rounded-2xl whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-br-none space-y-2 bg-secondary helix-glass-bubble text-secondary-foreground border-border/70"
-                      }
+                          : "max-w-[75%] min-w-0 px-4 py-2 rounded-2xl break-words [overflow-wrap:anywhere] rounded-br-none space-y-2 bg-secondary helix-glass-bubble text-secondary-foreground border-border/70",
+                        !isCommentOnly &&
+                          !renderUserMarkdown &&
+                          "whitespace-pre-wrap",
+                      )}
                     >
                       {(msgComments.length > 0 || msgDiffComments.length > 0) && (
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -10938,6 +10952,10 @@ export default function SessionView({
                         <CollapsibleUserMessage
                           content={cleanContent}
                           forceExpanded={highlightedMessageId === msg.id}
+                          renderMarkdown={renderUserMarkdown}
+                          sessionId={session.id}
+                          onOpenFile={openWorkspaceFile}
+                          knownFiles={teamworkArtifacts}
                         />
                       )}
                     </div>

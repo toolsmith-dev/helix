@@ -1,22 +1,24 @@
 use std::process::Command;
+use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
 use helix_core::automations::{
     claim_due_automations, create_automation, delete_automation, get_automation, list_automations,
     preview_cron_schedule, reconcile_interrupted_automation_runs, render_prompt_template,
-    toggle_automation_enabled, update_automation, CreateAutomationInput, CronSchedule,
-    UpdateAutomationInput, EXECUTION_MODE_PROMPT, RUN_STATUS_FAILED, RUN_STATUS_RUNNING,
+    spawn_automation_execution, toggle_automation_enabled, update_automation,
+    CreateAutomationInput, CronSchedule, UpdateAutomationInput, EXECUTION_MODE_PROMPT,
+    RUN_STATUS_FAILED, RUN_STATUS_RUNNING, RUN_TRIGGER_MANUAL,
 };
 use helix_core::db::init_memory_db;
 use helix_core::service;
 use helix_core::task_queue::{
     approve_queued_task, build_task_branch_name, cancel_queued_task, claim_next_queued_task,
     collect_worktree_diff, create_queued_task, get_project_task_queue_config, get_queued_task,
-    link_queued_task_pr, list_queued_tasks, prepare_task_worktree,
+    link_queued_task_pr, list_queued_tasks, prepare_task_worktree, process_task_queue_tick,
     reconcile_interrupted_queued_tasks, retry_queued_task, update_project_task_queue_config,
-    CreateQueuedTaskInput, UpdateProjectTaskQueueConfigInput, TASK_STATUS_CANCELLED,
-    TASK_STATUS_DONE, TASK_STATUS_FAILED, TASK_STATUS_NEEDS_REVIEW, TASK_STATUS_QUEUED,
-    TASK_STATUS_RUNNING,
+    update_queued_task, CreateQueuedTaskInput, UpdateProjectTaskQueueConfigInput,
+    UpdateQueuedTaskInput, TASK_STATUS_CANCELLED, TASK_STATUS_DONE, TASK_STATUS_FAILED,
+    TASK_STATUS_NEEDS_REVIEW, TASK_STATUS_QUEUED, TASK_STATUS_RUNNING,
 };
 use sqlx::query;
 
@@ -117,6 +119,10 @@ async fn automation_crud_crash_safe_due_claiming_and_reconcile() {
 
     assert!(created.enabled);
     assert!(created.next_run_at.is_some());
+    assert!(
+        !created.render_markdown,
+        "human-created automations must stay plain"
+    );
 
     let listed = list_automations(&db, None).await.unwrap();
     assert_eq!(listed.len(), 1);
@@ -252,10 +258,15 @@ async fn task_queue_crash_safe_claiming_concurrency_retry_and_cancel() {
             source_issue_title: None,
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: false,
         },
     )
     .await
     .unwrap();
+    assert!(
+        !t_low.render_markdown,
+        "human-created queued tasks must stay plain"
+    );
 
     let t_urgent = create_queued_task(
         &db,
@@ -279,6 +290,7 @@ async fn task_queue_crash_safe_claiming_concurrency_retry_and_cancel() {
             source_issue_title: Some("Urgent bug".to_string()),
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: false,
         },
     )
     .await
@@ -306,6 +318,7 @@ async fn task_queue_crash_safe_claiming_concurrency_retry_and_cancel() {
             source_issue_title: None,
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: false,
         },
     )
     .await
@@ -373,6 +386,306 @@ async fn task_queue_crash_safe_claiming_concurrency_retry_and_cancel() {
 }
 
 #[tokio::test]
+async fn task_queue_execution_persists_render_markdown_only_for_flagged_tasks() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(service::AcpSessionManager::default());
+    let project = service::create_project(
+        &db,
+        "Render Flag Project".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    update_project_task_queue_config(
+        &db,
+        &project.id,
+        UpdateProjectTaskQueueConfigInput {
+            max_concurrency: Some(2),
+            auto_start: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let make_task = |title: &str, prompt: &str, render_markdown: bool| CreateQueuedTaskInput {
+        project_id: project.id.clone(),
+        title: title.to_string(),
+        description: String::new(),
+        prompt: prompt.to_string(),
+        priority: 0,
+        execution_mode: EXECUTION_MODE_PROMPT.to_string(),
+        agent_connection_id: None,
+        config_options_json: "{}".to_string(),
+        team_preset_id: None,
+        target_node_id: None,
+        use_worktree: Some(false),
+        max_retries: 0,
+        source_provider: None,
+        source_issue_key: None,
+        source_issue_url: None,
+        source_issue_title: None,
+        origin_connector_id: None,
+        origin_platform: None,
+        render_markdown,
+    };
+
+    let flagged = create_queued_task(&db, None, make_task("Agent Task", "**Agent** prompt", true))
+        .await
+        .unwrap();
+    let plain = create_queued_task(&db, None, make_task("Human Task", "**Human** prompt", false))
+        .await
+        .unwrap();
+
+    let started = process_task_queue_tick(
+        db.clone(),
+        acp.clone(),
+        None,
+        Some(project.id.clone()),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(started.len(), 2);
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let (flagged_msgs, plain_msgs) = loop {
+        let flagged_now = get_queued_task(&db, &flagged.id).await.unwrap();
+        let plain_now = get_queued_task(&db, &plain.id).await.unwrap();
+        if let (Some(fsid), Some(psid)) = (flagged_now.session_id, plain_now.session_id) {
+            let f_msgs = service::list_messages_for_session(&db, fsid).await.unwrap();
+            let p_msgs = service::list_messages_for_session(&db, psid).await.unwrap();
+            if !f_msgs.is_empty() && !p_msgs.is_empty() {
+                break (f_msgs, p_msgs);
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for queued task prompt messages"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+
+    let flagged_user = flagged_msgs
+        .iter()
+        .find(|m| m.role == "user")
+        .expect("flagged queued task prompt message");
+    let flagged_meta: serde_json::Value = serde_json::from_str(
+        flagged_user
+            .metadata_json
+            .as_deref()
+            .expect("flagged queued task prompt metadata_json"),
+    )
+    .unwrap();
+    assert_eq!(flagged_meta["renderMarkdown"], serde_json::json!(true));
+
+    let plain_user = plain_msgs
+        .iter()
+        .find(|m| m.role == "user")
+        .expect("plain queued task prompt message");
+    assert!(
+        plain_user.metadata_json.is_none(),
+        "human-created queued task prompt must stay plain, got {:?}",
+        plain_user.metadata_json
+    );
+}
+
+#[tokio::test]
+async fn update_queued_task_clears_render_markdown_when_prompt_is_edited_by_human() {
+    let db = init_memory_db().await.unwrap();
+    let project = service::create_project(
+        &db,
+        "Render Update Project".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let task = create_queued_task(
+        &db,
+        None,
+        CreateQueuedTaskInput {
+            project_id: project.id.clone(),
+            title: "Agent Task".to_string(),
+            description: String::new(),
+            prompt: "**Agent** prompt".to_string(),
+            priority: 0,
+            execution_mode: EXECUTION_MODE_PROMPT.to_string(),
+            agent_connection_id: None,
+            config_options_json: "{}".to_string(),
+            team_preset_id: None,
+            target_node_id: None,
+            use_worktree: Some(false),
+            max_retries: 1,
+            source_provider: None,
+            source_issue_key: None,
+            source_issue_url: None,
+            source_issue_title: None,
+            origin_connector_id: None,
+            origin_platform: None,
+            render_markdown: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(task.render_markdown);
+
+    let renamed = update_queued_task(
+        &db,
+        None,
+        &task.id,
+        UpdateQueuedTaskInput {
+            title: Some("Renamed Task".to_string()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        renamed.render_markdown,
+        "editing metadata without changing the prompt should preserve the flag"
+    );
+
+    let human_edited = update_queued_task(
+        &db,
+        None,
+        &task.id,
+        UpdateQueuedTaskInput {
+            prompt: Some("**Human** edited prompt".to_string()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        !human_edited.render_markdown,
+        "human prompt edits must clear the markdown flag"
+    );
+}
+
+#[tokio::test]
+async fn automation_execution_persists_render_markdown_only_for_flagged_automations() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(service::AcpSessionManager::default());
+
+    let make_automation = |name: &str, prompt: &str, render_markdown: bool| CreateAutomationInput {
+        name: name.to_string(),
+        prompt_template: prompt.to_string(),
+        cron_expression: "0 9 * * *".to_string(),
+        timezone: "UTC".to_string(),
+        enabled: true,
+        execution_mode: EXECUTION_MODE_PROMPT.to_string(),
+        use_worktree: false,
+        render_markdown,
+        ..Default::default()
+    };
+    let flagged_auto =
+        create_automation(&db, make_automation("Agent Auto", "**Agent** automation", true))
+            .await
+            .unwrap();
+    let plain_auto =
+        create_automation(&db, make_automation("Human Auto", "**Human** automation", false))
+            .await
+            .unwrap();
+    assert!(flagged_auto.render_markdown);
+    assert!(!plain_auto.render_markdown);
+
+    let flagged_run = spawn_automation_execution(
+        db.clone(),
+        Arc::clone(&acp),
+        None,
+        flagged_auto.clone(),
+        RUN_TRIGGER_MANUAL,
+    )
+    .await
+    .unwrap();
+    let plain_run = spawn_automation_execution(
+        db.clone(),
+        Arc::clone(&acp),
+        None,
+        plain_auto.clone(),
+        RUN_TRIGGER_MANUAL,
+    )
+    .await
+    .unwrap();
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let (flagged_msgs, plain_msgs) = loop {
+        let f_runs = helix_core::automations::list_automation_runs(&db, &flagged_auto.id, Some(1))
+            .await
+            .unwrap();
+        let p_runs = helix_core::automations::list_automation_runs(&db, &plain_auto.id, Some(1))
+            .await
+            .unwrap();
+        let f_sid = f_runs
+            .iter()
+            .find(|r| r.id == flagged_run.id)
+            .and_then(|r| r.session_id.clone());
+        let p_sid = p_runs
+            .iter()
+            .find(|r| r.id == plain_run.id)
+            .and_then(|r| r.session_id.clone());
+        if let (Some(fsid), Some(psid)) = (f_sid, p_sid) {
+            let f_msgs = service::list_messages_for_session(&db, fsid).await.unwrap();
+            let p_msgs = service::list_messages_for_session(&db, psid).await.unwrap();
+            if !f_msgs.is_empty() && !p_msgs.is_empty() {
+                break (f_msgs, p_msgs);
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for automation prompt messages"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+
+    let flagged_user = flagged_msgs
+        .iter()
+        .find(|m| m.role == "user")
+        .expect("flagged automation prompt message");
+    let flagged_meta: serde_json::Value = serde_json::from_str(
+        flagged_user
+            .metadata_json
+            .as_deref()
+            .expect("flagged automation prompt metadata_json"),
+    )
+    .unwrap();
+    assert_eq!(flagged_meta["renderMarkdown"], serde_json::json!(true));
+
+    let plain_user = plain_msgs
+        .iter()
+        .find(|m| m.role == "user")
+        .expect("plain automation prompt message");
+    assert!(
+        plain_user.metadata_json.is_none(),
+        "human-created automation prompt must stay plain, got {:?}",
+        plain_user.metadata_json
+    );
+
+    // Human prompt edits clear the flag; MCP updates re-flag via Some(true).
+    let human_updated = update_automation(
+        &db,
+        &flagged_auto.id,
+        UpdateAutomationInput {
+            prompt_template: Some("**Human** edited automation".to_string()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!human_updated.render_markdown);
+}
+
+#[tokio::test]
 async fn task_queue_worktree_isolation_diff_and_merge_approval() {
     let tmp = std::env::temp_dir().join(format!(
         "helix_task_wt_test_{}",
@@ -426,6 +739,7 @@ async fn task_queue_worktree_isolation_diff_and_merge_approval() {
             source_issue_title: None,
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: false,
         },
     )
     .await

@@ -451,6 +451,21 @@ async fn inbox_aggregation_collects_all_five_action_needed_sources_and_inline_re
         .await
         .unwrap();
     assert!(reply.notification.dismissed_at.is_some());
+    let human_msgs = service::list_messages_for_session(&db, sess.id.clone())
+        .await
+        .unwrap();
+    for expected in ["Additive", "Yes, go ahead"] {
+        let msg = human_msgs
+            .iter()
+            .find(|m| m.role == "user" && m.content == expected)
+            .unwrap_or_else(|| panic!("missing human inbox reply '{}'", expected));
+        assert!(
+            msg.metadata_json.is_none(),
+            "human inbox reply '{}' must stay plain, got {:?}",
+            expected,
+            msg.metadata_json
+        );
+    }
 
     // Remaining action_needed items: only TeamworkBlocked + TaskNeedsReview
     let remaining = list_action_needed_items(&db, &acp, Some(&proj.id))

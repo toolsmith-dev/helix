@@ -427,6 +427,7 @@ async fn delegate_to_project_creates_reuses_and_enforces_one_level_guard() {
         serde_json::from_str(first_msg.metadata_json.as_deref().unwrap()).unwrap();
     assert_eq!(meta["delegatedByCaptainId"], json!(workspace_captain.id));
     assert_eq!(meta["delegationId"], json!(del1_id));
+    assert_eq!(meta["renderMarkdown"], json!(true));
 
     // 2. Delegating again to Alpha by projectName + task alias reuses the existing Project Captain
     //    and supersedes the previous active delegation.

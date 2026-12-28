@@ -571,6 +571,7 @@ const AUTOMATION_SELECT_COLS: &str = "a.id, a.name, a.description, a.project_id,
     a.trigger_type, a.webhook_trigger_id, a.webhook_provider,
     (a.webhook_secret_ciphertext IS NOT NULL AND a.webhook_secret_nonce IS NOT NULL) AS has_webhook_secret,
     a.webhook_secret_preview, a.event_filter_json, a.rate_limit_per_minute,
+    a.render_markdown,
     a.created_at, a.updated_at";
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -604,6 +605,9 @@ pub struct Automation {
     pub webhook_secret_preview: Option<String>,
     pub event_filter_json: String,
     pub rate_limit_per_minute: i64,
+    /// True only for agent/MCP-authored automation prompts (app_manage_automation).
+    #[serde(default)]
+    pub render_markdown: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -710,6 +714,9 @@ pub struct CreateAutomationInput {
     pub event_filter_json: String,
     #[serde(default)]
     pub rate_limit_per_minute: Option<i64>,
+    /// Set true only by agent/MCP callers when replacing the prompt template.
+    #[serde(default)]
+    pub render_markdown: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -738,6 +745,9 @@ pub struct UpdateAutomationInput {
     pub webhook_secret: Option<String>,
     pub event_filter_json: Option<String>,
     pub rate_limit_per_minute: Option<i64>,
+    /// `Some(true)` only when an agent/MCP tool replaces the prompt template;
+    /// `None` from human UI clears the flag when a prompt is edited.
+    pub render_markdown: Option<bool>,
 }
 
 fn normalize_execution_mode(mode: &str) -> Result<String, String> {
@@ -926,9 +936,9 @@ pub async fn create_automation_with_secrets(
             last_run_at, next_run_at, last_status,
             trigger_type, webhook_trigger_id, webhook_provider,
             webhook_secret_ciphertext, webhook_secret_nonce, webhook_secret_preview,
-            event_filter_json, rate_limit_per_minute,
+            event_filter_json, rate_limit_per_minute, render_markdown,
             created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&name)
@@ -961,6 +971,7 @@ pub async fn create_automation_with_secrets(
     .bind(&secret_preview)
     .bind(&event_filter_json)
     .bind(rate_limit_per_minute)
+    .bind(input.render_markdown)
     .bind(&now)
     .bind(&now)
     .execute(db)
@@ -1049,6 +1060,7 @@ pub async fn update_automation_with_secrets(
         Some(opt) => normalize_optional_str(opt),
         None => existing.team_preset_id,
     };
+    let prompt_template_updated = input.prompt_template.is_some();
     let prompt_template = match input.prompt_template {
         Some(p) => {
             let t = p.trim().to_string();
@@ -1058,6 +1070,11 @@ pub async fn update_automation_with_secrets(
             t
         }
         None => existing.prompt_template,
+    };
+    let render_markdown = match input.render_markdown {
+        Some(v) => v,
+        None if prompt_template_updated => false,
+        None => existing.render_markdown,
     };
     let cron_expression = input
         .cron_expression
@@ -1118,7 +1135,7 @@ pub async fn update_automation_with_secrets(
             notify_on_completion = ?, notify_on_failure = ?,
             next_run_at = ?,
             trigger_type = ?, webhook_trigger_id = ?, webhook_provider = ?,
-            event_filter_json = ?, rate_limit_per_minute = ?,
+            event_filter_json = ?, rate_limit_per_minute = ?, render_markdown = ?,
             updated_at = ?
          WHERE id = ?",
     )
@@ -1145,6 +1162,7 @@ pub async fn update_automation_with_secrets(
     .bind(&webhook_provider)
     .bind(&event_filter_json)
     .bind(rate_limit_per_minute)
+    .bind(render_markdown)
     .bind(&now)
     .bind(id)
     .execute(db)
@@ -1607,16 +1625,28 @@ pub async fn evaluate_prompt_run_output(
     Err(EMPTY_OUTPUT_DIAGNOSTIC_ERROR.to_string())
 }
 
-async fn insert_session_message(db: &Db, session_id: &str, role: &str, content: &str) {
+async fn insert_session_message(
+    db: &Db,
+    session_id: &str,
+    role: &str,
+    content: &str,
+    render_markdown: bool,
+) {
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
+    let metadata_json = if role == "user" {
+        crate::service::agent_prompt_metadata_json(render_markdown)
+    } else {
+        None
+    };
     let _ = query(
-        "INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO messages (id, session_id, role, content, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(session_id)
     .bind(role)
     .bind(content)
+    .bind(metadata_json)
     .bind(&now)
     .execute(db)
     .await;
@@ -1767,6 +1797,7 @@ pub async fn spawn_automation_execution_with_context(
             source_issue_title,
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: automation.render_markdown,
         };
 
         match task_queue::create_queued_task(&db, sink.as_ref(), create_input).await {
@@ -1958,7 +1989,14 @@ async fn execute_automation_run(
         }
     }
 
-    insert_session_message(&db, &session.id, "user", &run.resolved_prompt).await;
+    insert_session_message(
+        &db,
+        &session.id,
+        "user",
+        &run.resolved_prompt,
+        automation.render_markdown,
+    )
+    .await;
 
     let config_overrides: HashMap<String, String> =
         serde_json::from_str(&automation.config_options_json).unwrap_or_default();
@@ -1977,12 +2015,13 @@ async fn execute_automation_run(
             config_options: config_overrides,
             detach: false,
             propagate_skills: None,
+            render_markdown: automation.render_markdown,
         };
         match delegate_remote_task(sink.clone(), &db, &acp_manager, delegate_input).await {
             Ok(res) => {
                 let ok = res.status == "completed";
                 if !res.output.trim().is_empty() {
-                    insert_session_message(&db, &session.id, "assistant", &res.output).await;
+                    insert_session_message(&db, &session.id, "assistant", &res.output, false).await;
                 }
                 finish_automation_run(
                     &db,
@@ -2054,6 +2093,7 @@ async fn execute_automation_run(
             } else {
                 Some(config_overrides)
             },
+            render_markdown: automation.render_markdown,
         };
         match teamwork::engine::start_teamwork_run(
             sink.clone(),

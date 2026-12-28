@@ -1958,6 +1958,7 @@ async fn start_teamwork_run_persists_goal_prompt_as_user_message_without_duplica
             auto_merge_worktrees: Some(true),
             auto_roles: false,
             inherited_config_options: None,
+            render_markdown: true,
         },
     )
     .await
@@ -1980,6 +1981,14 @@ async fn start_teamwork_run_persists_goal_prompt_as_user_message_without_duplica
         user_msgs[0].content,
         "Build a Pomodoro timer\nwith sound alerts"
     );
+    let goal_meta: Value = serde_json::from_str(
+        user_msgs[0]
+            .metadata_json
+            .as_deref()
+            .expect("teamwork goal metadata_json"),
+    )
+    .unwrap();
+    assert_eq!(goal_meta["renderMarkdown"], json!(true));
 
     // Automation / task-queue callers insert the user message beforehand;
     // starting a run with the exact same preceding user message must not duplicate it.
@@ -2012,6 +2021,7 @@ async fn start_teamwork_run_persists_goal_prompt_as_user_message_without_duplica
             auto_merge_worktrees: Some(true),
             auto_roles: false,
             inherited_config_options: None,
+            render_markdown: false,
         },
     )
     .await
@@ -2030,4 +2040,56 @@ async fn start_teamwork_run_persists_goal_prompt_as_user_message_without_duplica
     let pre_user_msgs: Vec<_> = pre_msgs.iter().filter(|m| m.role == "user").collect();
     assert_eq!(pre_user_msgs.len(), 1);
     assert_eq!(pre_user_msgs[0].content, "Run nightly audit");
+    assert!(
+        pre_user_msgs[0].metadata_json.is_none(),
+        "pre-inserted plain prompt metadata must remain absent after dedupe"
+    );
+
+    // A human/default Teamwork run (render_markdown=false) inserts a plain goal message.
+    let human_sess = create_session(
+        &db,
+        None,
+        "Human Teamwork Goal".into(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let run3 = helix_core::teamwork::engine::start_teamwork_run(
+        None,
+        db.clone(),
+        acp.clone(),
+        helix_core::teamwork::StartTeamworkRunInput {
+            session_id: human_sess.id.clone(),
+            goal_prompt: "**Human** typed `goal`".into(),
+            preset_id: None,
+            roles: None,
+            max_parallel_workers: Some(2),
+            max_retries: Some(1),
+            auto_run_plan: Some(false),
+            auto_approve_workers: Some(true),
+            auto_merge_worktrees: Some(true),
+            auto_roles: false,
+            inherited_config_options: None,
+            render_markdown: false,
+        },
+    )
+    .await
+    .expect("human/default start_teamwork_run should succeed");
+    let _ = helix_core::teamwork::engine::cancel_teamwork_run(
+        None,
+        db.clone(),
+        acp.clone(),
+        run3.id.clone(),
+    )
+    .await;
+    let human_msgs = helix_core::service::list_messages_for_session(&db, human_sess.id.clone())
+        .await
+        .unwrap();
+    let human_user_msgs: Vec<_> = human_msgs.iter().filter(|m| m.role == "user").collect();
+    assert_eq!(human_user_msgs.len(), 1);
+    assert_eq!(human_user_msgs[0].content, "**Human** typed `goal`");
+    assert!(
+        human_user_msgs[0].metadata_json.is_none(),
+        "human/default Teamwork goal must not be flagged for markdown"
+    );
 }

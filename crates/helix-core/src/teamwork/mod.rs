@@ -321,6 +321,10 @@ pub struct StartTeamworkRunInput {
     pub auto_roles: bool,
     #[serde(default)]
     pub inherited_config_options: Option<HashMap<String, String>>,
+    /// Agent/MCP-authored goals opt into markdown rendering in the user bubble.
+    /// Defaults to false so human UI/composer goals stay plain text.
+    #[serde(default)]
+    pub render_markdown: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

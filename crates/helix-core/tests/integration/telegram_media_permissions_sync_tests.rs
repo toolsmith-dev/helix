@@ -1038,6 +1038,7 @@ async fn event_hub_forwards_proactive_notifications_and_mirrors_desktop_replies(
             source_issue_title: None,
             origin_connector_id: Some(conn1.id.clone()),
             origin_platform: Some(PLATFORM_TELEGRAM.to_string()),
+            render_markdown: false,
         },
     )
     .await

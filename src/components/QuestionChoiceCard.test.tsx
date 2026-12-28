@@ -656,6 +656,41 @@ describe("stripRenderedQuestionsFromContent", () => {
     }
   });
 
+  it("renders custom answers as markdown only when flagged", () => {
+    const questions = [
+      {
+        question: "Which verification command should I use?",
+        options: ["cargo check"],
+        isMultiSelect: false,
+      },
+    ];
+    const customAnswer = "**Use** `cargo test`";
+
+    const flagged = render(
+      <AnsweredQuestionCard
+        questions={questions}
+        answerContent={customAnswer}
+        renderMarkdown
+      />,
+    );
+    expect(screen.getByText("Use").tagName).toBe("STRONG");
+    expect(screen.getByText("cargo test").tagName).toBe("CODE");
+    expect(screen.getByText("Use").closest('[data-markdown-root="true"]')).not.toBeNull();
+    flagged.unmount();
+
+    render(
+      <AnsweredQuestionCard
+        questions={questions}
+        answerContent={customAnswer}
+      />,
+    );
+    const literal = screen.getByText(customAnswer);
+    expect(literal.className).toContain("whitespace-pre-wrap");
+    expect(screen.queryByText("Use")).not.toBeInTheDocument();
+    expect(screen.queryByText("cargo test")).not.toBeInTheDocument();
+    expect(literal.closest('[data-markdown-root="true"]')).toBeNull();
+  });
+
   it("renders InlineQuestionCard with 1-click option reply and custom answer support", async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn();

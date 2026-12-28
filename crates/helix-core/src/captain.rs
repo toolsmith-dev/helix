@@ -4543,6 +4543,7 @@ pub async fn handle_captain_delegate_to_project(
         "delegatedByCaptainId": caller.id,
         "delegationId": delegation_id,
         "title": title,
+        "renderMarkdown": true,
     })
     .to_string();
     let _ = crate::service::create_message_with_visibility(

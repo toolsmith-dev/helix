@@ -116,6 +116,7 @@ async fn delete_session_cancels_linked_running_queued_task_and_teamwork_run() {
             source_issue_title: None,
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: false,
         },
     )
     .await
@@ -207,6 +208,7 @@ async fn reconcile_merged_needs_review_tasks_marks_merged_branch_done_and_cleans
             source_issue_title: None,
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: false,
         },
     )
     .await
@@ -301,6 +303,7 @@ async fn reconcile_merged_needs_review_tasks_skips_zero_commit_and_dirty_worktre
             source_issue_title: None,
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: false,
         },
     )
     .await
@@ -345,6 +348,7 @@ async fn reconcile_merged_needs_review_tasks_skips_zero_commit_and_dirty_worktre
             source_issue_title: None,
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: false,
         },
     )
     .await

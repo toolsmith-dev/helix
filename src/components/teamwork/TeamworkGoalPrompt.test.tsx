@@ -178,5 +178,31 @@ describe("buildTimelineMessagesWithTeamworkPrompt", () => {
     ]);
     expect(result[2].role).toBe("user");
     expect(result[2].content).toBe("Build teamwork feature");
+    // Historical synthetic goals have no persisted origin metadata and stay plain.
+    expect(result[2].metadata_json).toBeUndefined();
+  });
+
+  it("preserves persisted markdown metadata when a matching goal message already exists", () => {
+    const persistedMetadata = JSON.stringify({ renderMarkdown: true });
+    const msgs: Message[] = [
+      {
+        id: "m0",
+        session_id: "s1",
+        role: "user",
+        content: "Build teamwork feature",
+        metadata_json: persistedMetadata,
+        created_at: "2026-12-24T10:05:00Z",
+      },
+      {
+        id: "m1",
+        session_id: "s1",
+        role: "assistant",
+        content: "Plan created",
+        created_at: "2026-12-24T10:06:00Z",
+      },
+    ];
+    const result = buildTimelineMessagesWithTeamworkPrompt(msgs, baseRun);
+    expect(result).toBe(msgs);
+    expect(result[0].metadata_json).toBe(persistedMetadata);
   });
 });

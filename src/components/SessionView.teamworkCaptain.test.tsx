@@ -245,6 +245,10 @@ describe("SessionView (teamwork & captain)", () => {
     await waitFor(() => {
       expect(api.startTeamworkRun).toHaveBeenCalledTimes(1);
     });
+    // Human composer-started Teamwork goals must not opt into markdown rendering.
+    expect(vi.mocked(api.startTeamworkRun).mock.calls[0][0]).not.toHaveProperty(
+      "renderMarkdown",
+    );
 
     // Simulate teamwork:run_updated -> completed
     act(() => {

@@ -173,6 +173,11 @@ async fn captain_can_manage_automations_task_queue_presets_sessions_usage_and_sy
             .expect("create automation");
     let auto_id = created_auto["automation"]["id"].as_str().unwrap().to_string();
     assert_eq!(created_auto["automation"]["targetNodeId"], linux.id);
+    assert_eq!(
+        created_auto["automation"]["renderMarkdown"],
+        true,
+        "app_manage_automation (agent/MCP path) must flag prompts for markdown"
+    );
 
     let list_auto_args = json!({ "automationId": auto_id });
     let listed_auto =
