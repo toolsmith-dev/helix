@@ -4539,7 +4539,10 @@ export default function SessionView({
     };
   }, [isLoading]);
 
-  useEffect(() => {
+  // Layout effect so the scroll correction lands in the same commit as the DOM
+  // update. A passive effect runs after paint, which leaves bottom-anchored rows
+  // (footer, Thought process, ToolCallGroup) shifted by one delta for a frame.
+  useLayoutEffect(() => {
     if (messages.length === 0) return;
 
     if (!hasInitialScrolledRef.current) {
@@ -4589,7 +4592,7 @@ export default function SessionView({
   }, [
     messages,
     streamingThought,
-    toolCalls.length,
+    toolCalls,
     activeTeamworkRun?.id,
     activeTeamworkRun?.status,
     activeSettings.autoScrollChat,

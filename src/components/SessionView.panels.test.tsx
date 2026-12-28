@@ -848,6 +848,246 @@ describe("SessionView (panels, browser & git)", () => {
     });
   });
 
+  describe("streaming auto-scroll stability", () => {
+    it("keeps the viewport pinned to the bottom before paint as streaming deltas commit", async () => {
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "m-u1",
+          session_id: "s1",
+          role: "user",
+          content: "Initial question",
+          attachments: "[]",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: "m-a1",
+          session_id: "s1",
+          role: "assistant",
+          content: "Initial answer",
+          attachments: "[]",
+          created_at: "2026-01-01T00:00:01Z",
+        },
+      ]);
+
+      const listeners: Record<string, (event: { payload: unknown }) => void> = {};
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        listeners[eventName] = cb as (event: { payload: unknown }) => void;
+        return () => {};
+      });
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+      expect(await screen.findByText("Initial answer")).toBeInTheDocument();
+      await waitFor(() => {
+        expect(listeners["prompt-update"]).toBeDefined();
+      });
+
+      const readingColumn = screen.getByTestId("reading-column");
+      const viewport = readingColumn.parentElement
+        ?.parentElement as HTMLDivElement;
+      const CLIENT_HEIGHT = 500;
+      // Simulate layout growth from the streaming assistant message only, so
+      // unrelated text swaps (e.g. the status pill label) don't change height.
+      const measureScrollHeight = () => {
+        const streamingMessage = readingColumn.querySelector(
+          '[data-message-id^="streaming-"]',
+        );
+        const streamedLength = streamingMessage?.textContent?.length ?? 0;
+        return 700 + streamedLength * 2;
+      };
+      const maxScrollTop = () =>
+        Math.max(0, measureScrollHeight() - CLIENT_HEIGHT);
+      let currentScrollTop = 0;
+      Object.defineProperty(viewport, "clientHeight", {
+        configurable: true,
+        get: () => CLIENT_HEIGHT,
+      });
+      Object.defineProperty(viewport, "scrollHeight", {
+        configurable: true,
+        get: measureScrollHeight,
+      });
+      Object.defineProperty(viewport, "scrollTop", {
+        configurable: true,
+        get: () => currentScrollTop,
+        set: (value: number) => {
+          currentScrollTop = Math.max(
+            0,
+            Math.min(value, maxScrollTop()),
+          );
+        },
+      });
+      // Start pinned to the bottom of the overflowed history.
+      currentScrollTop = maxScrollTop();
+      expect(currentScrollTop).toBeGreaterThan(0);
+
+      // MutationObserver microtasks run right after React mutates the DOM and
+      // before passive effects — the same boundary where the browser paints.
+      // A post-paint scroll (useEffect) leaves rows below the streaming text
+      // shifted down by the new text height for one frame before snapping back.
+      const frameScrollTops: Array<{
+        scrollTop: number;
+        maxScrollTop: number;
+      }> = [];
+      const observer = new MutationObserver(() => {
+        frameScrollTops.push({
+          scrollTop: currentScrollTop,
+          maxScrollTop: maxScrollTop(),
+        });
+      });
+      observer.observe(readingColumn, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
+
+      for (const delta of [
+        "Streaming first chunk. ",
+        "\n\nSecond **streaming** chunk with a new paragraph.",
+      ]) {
+        // Deliberately not wrapped in act(): streaming deltas arrive outside
+        // React events, so React commits asynchronously as in the running app.
+        listeners["prompt-update"]({
+          payload: { session_id: "s1", type: "delta", delta },
+        });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      observer.disconnect();
+
+      expect(frameScrollTops.length).toBeGreaterThanOrEqual(2);
+      const maxTop = maxScrollTop();
+      for (const frame of frameScrollTops) {
+        expect(frame.maxScrollTop).toBeLessThanOrEqual(maxTop);
+        expect(frame.scrollTop).toBe(frame.maxScrollTop);
+      }
+      expect(frameScrollTops[frameScrollTops.length - 1].maxScrollTop).toBe(
+        maxScrollTop(),
+      );
+    });
+
+    it("mounts the live tool preview without unpinning the viewport before paint", async () => {
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "m-u1",
+          session_id: "s1",
+          role: "user",
+          content: "Initial question",
+          attachments: "[]",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+        {
+          id: "m-a1",
+          session_id: "s1",
+          role: "assistant",
+          content: "Initial answer",
+          attachments: "[]",
+          created_at: "2026-01-01T00:00:01Z",
+        },
+      ]);
+
+      const listeners: Record<string, (event: { payload: unknown }) => void> = {};
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        listeners[eventName] = cb as (event: { payload: unknown }) => void;
+        return () => {};
+      });
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+      expect(await screen.findByText("Initial answer")).toBeInTheDocument();
+      await waitFor(() => {
+        expect(listeners["prompt-update"]).toBeDefined();
+      });
+
+      const readingColumn = screen.getByTestId("reading-column");
+      const viewport = readingColumn.parentElement
+        ?.parentElement as HTMLDivElement;
+      const CLIENT_HEIGHT = 500;
+      const measureScrollHeight = () => {
+        const preview = readingColumn.querySelector(
+          '[data-testid="tool-call-group-active-preview"]',
+        );
+        const previewHeight = preview ? preview.children.length * 29 : 0;
+        return 900 + previewHeight;
+      };
+      const maxScrollTop = () =>
+        Math.max(0, measureScrollHeight() - CLIENT_HEIGHT);
+      let currentScrollTop = 0;
+      Object.defineProperty(viewport, "clientHeight", {
+        configurable: true,
+        get: () => CLIENT_HEIGHT,
+      });
+      Object.defineProperty(viewport, "scrollHeight", {
+        configurable: true,
+        get: measureScrollHeight,
+      });
+      Object.defineProperty(viewport, "scrollTop", {
+        configurable: true,
+        get: () => currentScrollTop,
+        set: (value: number) => {
+          currentScrollTop = Math.max(0, Math.min(value, maxScrollTop()));
+        },
+      });
+      currentScrollTop = maxScrollTop();
+
+      const frameScrollTops: Array<{
+        scrollTop: number;
+        maxScrollTop: number;
+      }> = [];
+      const observer = new MutationObserver(() => {
+        frameScrollTops.push({
+          scrollTop: currentScrollTop,
+          maxScrollTop: maxScrollTop(),
+        });
+      });
+      observer.observe(readingColumn, {
+        childList: true,
+        characterData: true,
+        attributes: true,
+        subtree: true,
+      });
+
+      const streamToolCall = async (
+        toolCallId: string,
+        title: string,
+      ) => {
+        listeners["prompt-update"]({
+          payload: {
+            session_id: "s1",
+            type: "toolCall",
+            toolCallId,
+            name: "run_command",
+            title,
+            status: "in_progress",
+            kind: "execute",
+            command: "npm test",
+          },
+        });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      };
+
+      await streamToolCall("tc-1", "Run tests");
+      await streamToolCall("tc-2", "Lint");
+      await waitFor(() => {
+        expect(
+          readingColumn.querySelector(
+            '[data-testid="tool-call-group-active-preview"]',
+          ),
+        ).not.toBeNull();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      observer.disconnect();
+
+      const previewFrames = frameScrollTops.filter(
+        (frame) => frame.maxScrollTop > 400,
+      );
+      expect(previewFrames.length).toBeGreaterThanOrEqual(1);
+      for (const frame of frameScrollTops) {
+        expect(frame.scrollTop).toBe(frame.maxScrollTop);
+      }
+      expect(currentScrollTop).toBe(maxScrollTop());
+    });
+  });
+
   it("handles native-browser-agent-open visible:false silently and visible:true with background-tab deferral", async () => {
     clearNativeBrowserCacheForTest();
     const listeners = new Map<string, (event: { payload: unknown }) => void>();

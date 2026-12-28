@@ -1380,6 +1380,183 @@ async fn agent_connection_update_and_delete_invalidate_catalog() {
     );
 }
 
+#[tokio::test]
+async fn defaults_only_update_keeps_cached_session_alive_and_updates_new_session_defaults() {
+    let db = init_memory_db().await.unwrap();
+    let state = MockAgentState::new(default_catalog(), default_catalog());
+    *state.prompt_config_options.lock().unwrap() = Some(mock_catalog(
+        &[DEFAULT_MODEL, CHOSEN_MODEL, LIVE_MODEL],
+        LIVE_MODEL,
+    ));
+    let mock = start_mock_acp_agent(Arc::clone(&state)).await;
+    let agent = create_mock_agent(&db, &mock).await;
+    let session = create_session(
+        &db,
+        None,
+        "Defaults Update".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let acp = ephemeral_manager();
+
+    send_prompt(None, &db, &acp, session.id.clone(), "initial".to_string(), None)
+        .await
+        .expect("initial prompt opens and caches the session");
+    assert_eq!(state.initialize_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state.session_new_count.load(Ordering::SeqCst), 1);
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 1);
+    assert_eq!(state.active_connections.load(Ordering::SeqCst), 1);
+    let row_before = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert!(row_before.acp_session_id.is_some());
+    assert_eq!(row_before.resolved_model.as_deref(), Some(DEFAULT_MODEL));
+    let cached_before = acp
+        .sessions
+        .lock()
+        .await
+        .get(&session.id)
+        .cloned()
+        .expect("session should be cached after the initial prompt");
+    assert_eq!(
+        option_value(&cached_before.config_options, "model").as_deref(),
+        Some(LIVE_MODEL)
+    );
+
+    // Block the next turn mid-prompt on the cached client.
+    let gate = ProbeGate::new();
+    *state.prompt_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let db_task = db.clone();
+    let acp_task = Arc::clone(&acp);
+    let sid = session.id.clone();
+    let prompt_handle = tokio::spawn(async move {
+        send_prompt(None, &db_task, &acp_task, sid, "mid-turn".to_string(), None).await
+    });
+    gate.wait_entered(5_000).await;
+
+    // Name + default-config-only update (transport/config unchanged).
+    let updated = update_agent_connection(
+        &db,
+        &acp,
+        agent.id.clone(),
+        "Renamed Mock OMP".to_string(),
+        agent.transport.clone(),
+        agent.config.clone(),
+        Some(json!({ "model": CHOSEN_MODEL }).to_string()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.name, "Renamed Mock OMP");
+    assert!(updated.default_config_options.contains(CHOSEN_MODEL));
+
+    {
+        let sessions = acp.sessions.lock().await;
+        let cached = sessions
+            .get(&session.id)
+            .expect("defaults-only update must not evict the cached session");
+        assert!(
+            Arc::ptr_eq(&cached.client, &cached_before.client),
+            "cached client must stay open across a defaults-only update"
+        );
+        assert_eq!(
+            option_value(&cached.config_options, "model").as_deref(),
+            Some(LIVE_MODEL),
+            "existing session must keep its current config"
+        );
+    }
+    assert_eq!(state.active_connections.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        catalog_row_count(&db, &agent.id).await,
+        0,
+        "defaults-only update must invalidate persisted catalog"
+    );
+    assert!(!acp.probed_options.lock().await.contains_key(&agent.id));
+    assert!(!acp.probed_catalog_meta.lock().await.contains_key(&agent.id));
+    assert!(!acp.probed_available_commands.lock().await.contains_key(&agent.id));
+    assert!(!acp.probed_mcp_http.lock().await.contains_key(&agent.id));
+    assert!(!acp.probed_supports_images.lock().await.contains_key(&agent.id));
+
+    gate.release.notify_one();
+    prompt_handle
+        .await
+        .unwrap()
+        .expect("in-flight prompt must complete after defaults-only update");
+    assert_eq!(state.prompt_count.load(Ordering::SeqCst), 2);
+
+    // Prompt-end catalog guard must reject the stale catalog write but keep
+    // the cached client because its runtime config did not change.
+    assert!(
+        acp.sessions.lock().await.contains_key(&session.id),
+        "prompt-end guard must not evict a client after defaults-only invalidation"
+    );
+    assert_eq!(state.initialize_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state.session_new_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state.active_connections.load(Ordering::SeqCst), 1);
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 0);
+    assert!(!acp.probed_options.lock().await.contains_key(&agent.id));
+    let row_after = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert_eq!(row_after.acp_session_id, row_before.acp_session_id);
+    assert_eq!(row_after.resolved_model, row_before.resolved_model);
+    assert_eq!(row_after.config_overrides, row_before.config_overrides);
+
+    // New sessions/probes must see the updated default model.
+    let new_session = create_session(
+        &db,
+        None,
+        "Updated Defaults".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let resolved = resolve_session_config_options(
+        &db,
+        &acp,
+        &new_session,
+        Some(Duration::from_secs(5)),
+    )
+    .await;
+    assert_eq!(
+        option_value(&resolved, "model").as_deref(),
+        Some(CHOSEN_MODEL),
+        "new session probe must apply the updated agent default"
+    );
+    assert_eq!(state.initialize_count.load(Ordering::SeqCst), 2);
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 1);
+
+    let new_options = connect_acp_session(None, &db, &acp, new_session.id.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        option_value(&new_options, "model").as_deref(),
+        Some(CHOSEN_MODEL)
+    );
+    send_prompt(
+        None,
+        &db,
+        &acp,
+        new_session.id.clone(),
+        "new session".to_string(),
+        None,
+    )
+    .await
+    .expect("new session prompt should open with updated defaults");
+    assert_eq!(state.initialize_count.load(Ordering::SeqCst), 3);
+    assert_eq!(state.session_new_count.load(Ordering::SeqCst), 3);
+    assert!(
+        state
+            .set_config_calls()
+            .iter()
+            .any(|(_, cfg, val)| cfg == "model" && val == CHOSEN_MODEL),
+        "new session must apply the updated default model"
+    );
+    let new_row = service::get_session(&db, new_session.id.clone()).await.unwrap();
+    assert_eq!(new_row.resolved_model.as_deref(), Some(CHOSEN_MODEL));
+    let old_row = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert_eq!(old_row.acp_session_id, row_before.acp_session_id);
+    assert_eq!(old_row.resolved_model.as_deref(), Some(DEFAULT_MODEL));
+    assert_eq!(state.active_connections.load(Ordering::SeqCst), 2);
+    assert!(acp.sessions.lock().await.contains_key(&session.id));
+}
+
  async fn wait_gate_entered(gate: &SessionOpenPostInsertGate, timeout_ms: u64) {
     tokio::time::timeout(Duration::from_millis(timeout_ms), gate.entered.notified())
         .await
@@ -2988,6 +3165,117 @@ async fn fresh_open_post_insert_race_rolls_back_stale_state_and_defers_side_effe
     .unwrap();
     assert!(options_json.contains(B_MODEL));
     assert!(!options_json.contains(OLD_PROMPT_MODEL));
+}
+
+#[tokio::test]
+async fn fresh_open_post_insert_race_with_defaults_only_update_drops_stale_client() {
+    let db = init_memory_db().await.unwrap();
+    let acp = ephemeral_manager();
+    let state = MockAgentState::new(default_catalog(), default_catalog());
+    let mock = start_mock_acp_agent(Arc::clone(&state)).await;
+    let agent = create_mock_agent(&db, &mock).await;
+    let session = create_session(
+        &db,
+        None,
+        "Defaults Post Insert Race".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+
+    let gate_a = Arc::new(SessionOpenPostInsertGate::new());
+    *acp.session_open_post_insert_gate.lock().await = Some(Arc::clone(&gate_a));
+    let db_task = db.clone();
+    let acp_task = Arc::clone(&acp);
+    let sid = session.id.clone();
+    let prompt_handle = tokio::spawn(async move {
+        send_prompt(None, &db_task, &acp_task, sid, "hello".to_string(), None).await
+    });
+    wait_gate_entered(&gate_a, 5_000).await;
+    assert_eq!(state.initialize_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state.session_new_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state.active_connections.load(Ordering::SeqCst), 1);
+    let cached_a = acp
+        .sessions
+        .lock()
+        .await
+        .get(&session.id)
+        .cloned()
+        .expect("fresh-open client A should be inserted before commit");
+    let row = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert!(row.acp_session_id.is_none());
+
+    let gate_b = Arc::new(SessionOpenPostInsertGate::new());
+    *acp.session_open_post_insert_gate.lock().await = Some(Arc::clone(&gate_b));
+
+    // Defaults-only update while A is inserted but not yet committed.
+    update_agent_connection(
+        &db,
+        &acp,
+        agent.id.clone(),
+        agent.name.clone(),
+        agent.transport.clone(),
+        agent.config.clone(),
+        Some(json!({ "model": CHOSEN_MODEL }).to_string()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 0);
+    {
+        let sessions = acp.sessions.lock().await;
+        let cached = sessions
+            .get(&session.id)
+            .expect("defaults-only update must not evict the in-flight client");
+        assert!(Arc::ptr_eq(&cached.client, &cached_a.client));
+    }
+    assert_eq!(state.active_connections.load(Ordering::SeqCst), 1);
+
+    // Release A: its stale commit must remove exactly its own cache entry,
+    // close A, and retry against the updated defaults instead of leaving a
+    // stale-generation client cached.
+    gate_a.release.notify_one();
+    wait_gate_entered(&gate_b, 5_000).await;
+    {
+        let sessions = acp.sessions.lock().await;
+        assert_eq!(
+            sessions.len(),
+            1,
+            "only the retried client may remain cached after the stale commit"
+        );
+        let cached = sessions
+            .get(&session.id)
+            .expect("retried client should be inserted");
+        assert!(
+            !Arc::ptr_eq(&cached.client, &cached_a.client),
+            "stale client A must be replaced by the retried client"
+        );
+    }
+    assert_eq!(state.initialize_count.load(Ordering::SeqCst), 2);
+    assert_eq!(state.session_new_count.load(Ordering::SeqCst), 2);
+    wait_for_active_connections(&state, 1, 5_000).await;
+    let row = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert!(
+        row.acp_session_id.is_none(),
+        "gated retry must not persist acp_session_id before commit"
+    );
+
+    gate_b.release.notify_one();
+    prompt_handle
+        .await
+        .unwrap()
+        .expect("prompt should complete on the retried client");
+    let row = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert!(row.acp_session_id.is_some());
+    assert_eq!(row.resolved_model.as_deref(), Some(CHOSEN_MODEL));
+    assert_eq!(state.prompt_count.load(Ordering::SeqCst), 1);
+    assert!(
+        state
+            .set_config_calls()
+            .iter()
+            .any(|(_, cfg, val)| cfg == "model" && val == CHOSEN_MODEL),
+        "retried open must apply the updated default model"
+    );
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 1);
 }
 
 #[tokio::test]
