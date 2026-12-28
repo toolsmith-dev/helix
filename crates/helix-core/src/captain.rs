@@ -2042,7 +2042,12 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
 - Whenever the user shares a lasting preference, workflow rule, architecture decision, or project convention, proactively call `memory_retain(content, tags?)` so it survives `/compact` and `/new` fresh threads.\n\
 - Keep saved memories crisp, atomic, and factual (1–2 sentences). Never store ephemeral turn-by-turn status or secrets.\n\
 - Before asking the user to repeat a preference or past decision, check `memory_recall` or `memory_list`.\n\n\
-### 6. YOUR CURRENT SCOPE\n\
+### 6. CONTEXT PRESSURE & COMPACT NUDGE\n\
+- Watch the `Context: ~N turns · ~X% of window` line in `<workspace_state>` each turn. It reflects live session context pressure (turns run and estimated context-window usage).\n\
+- **Compact nudge trigger**: when the thread reaches ~300+ turns OR ~65%+ of its context window, at a natural pause (after a milestone or status report — never mid-task), post ONE card via `captain_post_message(kind: \"milestone\", needsAttention: true, suggestedActions: [{{\"label\": \"Compact this thread\", \"prompt\": \"/compact\"}}, {{\"label\": \"Start new thread\", \"prompt\": \"/new\"}}])`. Clicking `\"Compact this thread\"` sends `/compact`; clicking `\"Start new thread\"` sends `/new`.\n\
+- **Carryover before new thread**: before offering `\"Start new thread\"` in the nudge, save a concise carryover summary to long-term memory via `memory_retain(content, tags: [\"captain\", \"carryover\"])` covering in-flight workstreams, pending releases, and open decisions so a fresh thread starts with full continuity.\n\
+- **Anti-nag**: offer the compact nudge at most once per ~150 turns, and never re-offer it if the user recently dismissed or ignored it (or already compacted or started a new thread).\n\n\
+### 7. YOUR CURRENT SCOPE\n\
 {}\n\
 </captain_mode>\n\n",
         scope_block
@@ -4552,6 +4557,38 @@ pub fn emit_captain_memory_saved(
     }
 }
 
+/// Compute rounded context window usage percentage clamped to `0..=100`.
+pub fn compute_context_percent(
+    context_used: Option<i64>,
+    context_size: Option<i64>,
+) -> Option<i64> {
+    match (context_used, context_size) {
+        (Some(used), Some(size)) if size > 0 => {
+            let clamped_used = used.max(0);
+            let pct = ((clamped_used as f64 / size as f64) * 100.0).round() as i64;
+            Some(pct.clamp(0, 100))
+        }
+        _ => None,
+    }
+}
+
+/// Format the `<workspace_state>` context pressure summary line.
+/// Returns `None` when no turns have been recorded and context usage is unknown.
+pub fn format_workspace_context_line(turns: i64, context_percent: Option<i64>) -> Option<String> {
+    let safe_turns = turns.max(0);
+    if safe_turns == 0 && context_percent.is_none() {
+        return None;
+    }
+    match context_percent {
+        Some(pct) => Some(format!(
+            "Context: ~{} turns · ~{}% of window",
+            safe_turns,
+            pct.clamp(0, 100)
+        )),
+        None => Some(format!("Context: ~{} turns", safe_turns)),
+    }
+}
+
 /// Build a compact, deterministic `<workspace_state>` block from SQLite/runtime
 /// state so Captain always sees active workstreams, pending attention items, and
 /// workspace projects without relying on conversation history or burning a tool call.
@@ -4948,9 +4985,33 @@ pub async fn build_captain_live_workspace_state(
     )
     .await;
 
+    // Context pressure signal: turns + latest non-null context usage (cheap indexed subqueries).
+    let (ctx_turns, ctx_used, ctx_size): (i64, Option<i64>, Option<i64>) =
+        sqlx::query_as(
+            "SELECT
+                (SELECT COUNT(*) FROM session_turn_metrics WHERE session_id = ?1),
+                (SELECT context_used FROM session_turn_metrics
+                 WHERE session_id = ?1 AND context_used IS NOT NULL
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1),
+                (SELECT context_size FROM session_turn_metrics
+                 WHERE session_id = ?1 AND context_size IS NOT NULL AND context_size > 0
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1)",
+        )
+        .bind(&session.id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or((0, None, None));
+    let ctx_percent = compute_context_percent(ctx_used, ctx_size);
+
     let mut out = String::from("<workspace_state>\n");
     out.push_str(&host_snapshot.format_workspace_state_line());
     out.push('\n');
+    if let Some(ctx_line) = format_workspace_context_line(ctx_turns, ctx_percent) {
+        out.push_str(&ctx_line);
+        out.push('\n');
+    }
     if !workstream_lines.is_empty() {
         out.push_str("Workstreams:\n");
         for line in &workstream_lines {

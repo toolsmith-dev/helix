@@ -4,6 +4,7 @@ use helix_core::service::{
     create_project, create_session, get_session_stats, get_usage_report, record_turn_metric,
     TurnMetricInput,
 };
+use serde_json::json;
 
 #[tokio::test]
 async fn usage_report_aggregates_and_filters_by_timeframe() {
@@ -177,6 +178,7 @@ async fn get_session_stats_aggregates_turns_and_latest_context() {
     assert_eq!(empty_stats.total_tokens, 0);
     assert_eq!(empty_stats.context_used, None);
     assert_eq!(empty_stats.context_size, None);
+    assert_eq!(empty_stats.last_compacted_at, None);
 
     let t1 = (Utc::now() - Duration::minutes(10)).to_rfc3339();
     let t2 = Utc::now().to_rfc3339();
@@ -242,4 +244,74 @@ async fn get_session_stats_aggregates_turns_and_latest_context() {
     assert_eq!(stats.total_tokens, 1600);
     assert_eq!(stats.context_used, Some(12000));
     assert_eq!(stats.context_size, Some(200000));
+    assert_eq!(stats.last_compacted_at, None);
+
+    async fn insert_compaction_message(
+        db: &helix_core::db::Db,
+        id: &str,
+        session_id: &str,
+        status: &str,
+        created_at: &str,
+    ) {
+        sqlx::query(
+            "INSERT INTO messages
+                (id, session_id, role, content, attachments, visibility, metadata_json, created_at)
+             VALUES (?, ?, 'compaction', ?, '[]', 'visible', NULL, ?)",
+        )
+        .bind(id)
+        .bind(session_id)
+        .bind(json!({ "compactionId": id, "status": status }).to_string())
+        .bind(created_at)
+        .execute(db)
+        .await
+        .expect("insert compaction message");
+    }
+
+    // Failed compactions do not count as the last successful compaction.
+    insert_compaction_message(
+        &db,
+        "comp-failed-old",
+        &s1.id,
+        "failed",
+        "2026-01-01T00:00:00Z",
+    )
+    .await;
+    let stats = get_session_stats(&db, s1.id.clone()).await.unwrap();
+    assert_eq!(stats.last_compacted_at, None);
+
+    insert_compaction_message(
+        &db,
+        "comp-completed-1",
+        &s1.id,
+        "completed",
+        "2026-01-02T00:00:00Z",
+    )
+    .await;
+    insert_compaction_message(
+        &db,
+        "comp-failed-new",
+        &s1.id,
+        "failed",
+        "2026-01-03T00:00:00Z",
+    )
+    .await;
+    let stats = get_session_stats(&db, s1.id.clone()).await.unwrap();
+    assert_eq!(
+        stats.last_compacted_at.as_deref(),
+        Some("2026-01-02T00:00:00Z")
+    );
+
+    insert_compaction_message(
+        &db,
+        "comp-completed-2",
+        &s1.id,
+        "COMPLETED",
+        "2026-01-04T00:00:00Z",
+    )
+    .await;
+    let stats = get_session_stats(&db, s1.id.clone()).await.unwrap();
+    assert_eq!(
+        stats.last_compacted_at.as_deref(),
+        Some("2026-01-04T00:00:00Z")
+    );
 }

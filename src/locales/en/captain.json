@@ -239,5 +239,24 @@
     "preCheck": "Pre-check {{progress}}",
     "wakeOn": "Wake on {{label}}",
     "cancelling": "Cancelling…"
+  },
+  "contextHealth": {
+    "close": "Close context health details",
+    "ariaLabel": "{{turns}} turns · {{health}} ({{pct}}%)",
+    "ariaLabelNoPct": "{{turns}} turns · {{health}}",
+    "health": {
+      "ok": "context OK",
+      "amber": "context pressure",
+      "red": "context critical"
+    },
+    "tooltip": {
+      "title": "Context health",
+      "turns": "Turns",
+      "messages": "Messages",
+      "estimatedInputTokens": "Estimated input tokens",
+      "estimateLabel": "(estimate)",
+      "windowPercent": "Of context window",
+      "lastCompacted": "Last compacted"
+    }
   }
 }
