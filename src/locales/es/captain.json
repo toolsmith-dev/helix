@@ -124,6 +124,14 @@
       "openWorkstreamAria": "Abrir flujo de trabajo {{title}}",
       "openProjectCaptainTitle": "Abrir sesión de Captain del proyecto",
       "openWorkstreamTitle": "Abrir sesión del flujo de trabajo"
+    },
+    "stopConfirm": {
+      "title": "¿Detener flujo de trabajo?",
+      "description": "Detener «{{title}}» cancelará de inmediato la respuesta actual del agente.",
+      "hint": "También se borrarán los permisos y preguntas pendientes de este flujo de trabajo.",
+      "keepRunning": "Seguir ejecutando",
+      "confirm": "Detener flujo de trabajo",
+      "closeAria": "Cerrar confirmación de detención del flujo de trabajo"
     }
   },
   "messageCard": {

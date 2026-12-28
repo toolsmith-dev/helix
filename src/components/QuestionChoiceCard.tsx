@@ -505,12 +505,12 @@ export function extractInlineAskQuestionsForToolMessage(
  * inline unanswered question (e.g. after the user sent an unrelated message or
  * image attachment first, and later clicked an option on the inline card).
  */
-export function findLaterAnswerForQuestions(
+export function findLaterAnswerMessageForQuestions(
   messages: Message[],
   toolIndex: number,
   questions: ParsedQuestion[],
   excludeUserIndices?: Set<number>,
-): string | null {
+): Message | null {
   if (questions.length === 0) return null;
   for (let i = toolIndex + 1; i < messages.length; i++) {
     const msg = messages[i];
@@ -519,10 +519,26 @@ export function findLaterAnswerForQuestions(
     const text = msg.content.trim();
     if (!text) continue;
     if (doesUserReplyAnswerQuestions(questions, text)) {
-      return text;
+      return msg;
     }
   }
   return null;
+}
+
+export function findLaterAnswerForQuestions(
+  messages: Message[],
+  toolIndex: number,
+  questions: ParsedQuestion[],
+  excludeUserIndices?: Set<number>,
+): string | null {
+  return (
+    findLaterAnswerMessageForQuestions(
+      messages,
+      toolIndex,
+      questions,
+      excludeUserIndices,
+    )?.content.trim() ?? null
+  );
 }
 
 export function extractPendingQuestions(messages: Message[]): ParsedQuestion[] {
@@ -1291,6 +1307,8 @@ interface AnsweredQuestionCardProps {
   sessionId?: string;
   onOpenFile?: (path: string, range?: FileOpenRange) => void;
   knownFiles?: Array<{ name: string; path: string }>;
+  /** Render free-form custom answers as markdown (agent-authored answers only). */
+  renderMarkdown?: boolean;
 }
 
 export function AnsweredQuestionCard({
@@ -1299,6 +1317,7 @@ export function AnsweredQuestionCard({
   sessionId,
   onOpenFile,
   knownFiles,
+  renderMarkdown = false,
 }: AnsweredQuestionCardProps) {
   const [showAllOptions, setShowAllOptions] = useState(false);
   const matched = matchAnsweredQuestions(questions, answerContent);
@@ -1405,12 +1424,33 @@ export function AnsweredQuestionCard({
               })}
 
               {customAnswer && (
-                <div className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-primary/50 bg-primary/10 text-foreground text-left">
-                  <span className="flex items-center gap-2 min-w-0">
+                <div
+                  className={cn(
+                    "w-full flex justify-between gap-2 px-3 py-2 rounded-lg border border-primary/50 bg-primary/10 text-foreground text-left",
+                    renderMarkdown ? "items-start" : "items-center",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "flex gap-2 min-w-0",
+                      renderMarkdown ? "items-start" : "items-center",
+                    )}
+                  >
                     <Check className="h-4 w-4 text-primary shrink-0" />
-                    <span className="break-words whitespace-pre-wrap">
-                      {customAnswer}
-                    </span>
+                    {renderMarkdown ? (
+                      <MarkdownMessage
+                        content={customAnswer}
+                        variant="compact"
+                        sessionId={sessionId}
+                        onOpenFile={onOpenFile}
+                        knownFiles={knownFiles}
+                        className="min-w-0 flex-1 text-xs text-foreground"
+                      />
+                    ) : (
+                      <span className="break-words whitespace-pre-wrap">
+                        {customAnswer}
+                      </span>
+                    )}
                   </span>
                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-medium shrink-0">
                     Custom

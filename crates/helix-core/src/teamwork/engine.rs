@@ -957,6 +957,7 @@ pub(super) async fn persist_teamwork_goal_user_message(
     session_id: &str,
     goal: &str,
     created_at: chrono::DateTime<Utc>,
+    render_markdown: bool,
 ) -> Result<(), String> {
     let trimmed = goal.trim();
     if trimmed.is_empty() {
@@ -982,11 +983,12 @@ pub(super) async fn persist_teamwork_goal_user_message(
         .await
         .map_err(|e| e.to_string())?;
     query(
-        "INSERT INTO messages (id, session_id, role, content, attachments, created_at) VALUES (?, ?, 'user', ?, '[]', ?)",
+        "INSERT INTO messages (id, session_id, role, content, attachments, metadata_json, created_at) VALUES (?, ?, 'user', ?, '[]', ?, ?)",
     )
     .bind(&msg_id)
     .bind(session_id)
     .bind(trimmed)
+    .bind(crate::service::agent_prompt_metadata_json(render_markdown))
     .bind(&created_at)
     .execute(db)
     .await
@@ -1060,7 +1062,7 @@ pub async fn start_teamwork_run(
     .await
     .map_err(|e| e.to_string())?;
 
-    persist_teamwork_goal_user_message(&db, &input.session_id, &goal, now).await?;
+    persist_teamwork_goal_user_message(&db, &input.session_id, &goal, now, input.render_markdown).await?;
 
     let run = get_teamwork_run(&db, &run_id).await?;
     emit_run_updated(sink.as_ref(), &run);

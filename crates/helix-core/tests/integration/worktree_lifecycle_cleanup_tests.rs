@@ -416,6 +416,7 @@ async fn queued_task_approve_and_cancel_clean_up_safe_worktrees() {
             source_issue_title: None,
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: false,
         },
     )
     .await
@@ -462,6 +463,7 @@ async fn queued_task_approve_and_cancel_clean_up_safe_worktrees() {
             source_issue_title: None,
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: false,
         },
     )
     .await
@@ -506,6 +508,7 @@ async fn queued_task_approve_and_cancel_clean_up_safe_worktrees() {
             source_issue_title: None,
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: false,
         },
     )
     .await

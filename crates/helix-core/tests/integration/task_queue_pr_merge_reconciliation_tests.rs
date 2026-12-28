@@ -136,6 +136,7 @@ async fn create_needs_review_task_with_commits(
             source_issue_title: None,
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: false,
         },
     )
     .await
@@ -533,6 +534,7 @@ async fn reconcile_tasks_for_merged_pr_marks_matching_pr_url_done_and_emits_even
             source_issue_title: None,
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: false,
         },
     )
     .await

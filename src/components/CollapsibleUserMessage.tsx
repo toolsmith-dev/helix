@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { cn } from "../lib/utils";
+import MarkdownMessage, { type FileOpenRange } from "./MarkdownMessage";
 
 /**
  * Default collapsed height threshold matching Tailwind `max-h-56` (14rem = 224px).
@@ -37,12 +38,24 @@ export interface CollapsibleUserMessageProps {
    */
   forceExpanded?: boolean;
   className?: string;
+  /**
+   * Render the message body as markdown (for agent-authored prompts). Defaults
+   * to plain text so human-authored chat bubbles stay unchanged.
+   */
+  renderMarkdown?: boolean;
+  sessionId?: string;
+  onOpenFile?: (path: string, range?: FileOpenRange) => void;
+  knownFiles?: Array<{ name: string; path: string }>;
 }
 
 export default function CollapsibleUserMessage({
   content,
   forceExpanded = false,
   className,
+  renderMarkdown = false,
+  sessionId,
+  onOpenFile,
+  knownFiles,
 }: CollapsibleUserMessageProps) {
   const contentId = useId();
   const textRef = useRef<HTMLDivElement | null>(null);
@@ -113,12 +126,23 @@ export default function CollapsibleUserMessage({
         ref={textRef}
         data-testid="collapsible-user-message-content"
         className={cn(
-          "relative min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]",
+          "relative min-w-0 break-words [overflow-wrap:anywhere]",
+          !renderMarkdown && "whitespace-pre-wrap",
           isCollapsed && "max-h-56 overflow-hidden",
           className,
         )}
       >
-        {content}
+        {renderMarkdown ? (
+          <MarkdownMessage
+            content={content}
+            variant="compact"
+            sessionId={sessionId}
+            onOpenFile={onOpenFile}
+            knownFiles={knownFiles}
+          />
+        ) : (
+          content
+        )}
         {isCollapsed && (
           <div
             aria-hidden="true"

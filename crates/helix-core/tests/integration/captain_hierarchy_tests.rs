@@ -295,7 +295,7 @@ async fn workspace_state_injects_project_captains_for_workspace_captain_only() {
 async fn delegate_to_project_creates_reuses_and_enforces_one_level_guard() {
     let db = init_memory_db().await.expect("init db");
     let acp = Arc::new(AcpSessionManager::default());
-    let (sink, _events) = RecordingSink::new();
+    let (sink, events) = RecordingSink::new();
     let sink_dyn: Arc<dyn EventSink> = sink;
 
     let alpha = service::create_project(
@@ -373,6 +373,29 @@ async fn delegate_to_project_creates_reuses_and_enforces_one_level_guard() {
         "delegated Project Captain must remain standalone with parent_session_id = NULL"
     );
 
+    // Lazily creating a delegated Project Captain emits one created event for the
+    // Workspace Captain's workstream list.
+    {
+        let evs = events.lock().unwrap();
+        let created: Vec<_> = evs
+            .iter()
+            .filter(|(name, payload)| {
+                name == "captain-child-event"
+                    && payload["captainSessionId"] == json!(workspace_captain.id)
+                    && payload["childSessionId"] == json!(alpha_pc_id)
+                    && payload["eventKind"] == json!("created")
+            })
+            .collect();
+        assert_eq!(
+            created.len(),
+            1,
+            "expected one captain-child-event created for new delegated Project Captain"
+        );
+        assert_eq!(created[0].1["childTitle"], json!("Alpha Captain"));
+        assert_eq!(created[0].1["projectId"], json!(alpha.id));
+        assert_eq!(created[0].1["projectName"], json!("Alpha"));
+    }
+
     // Delegation link is persisted as active.
     let row1: CaptainDelegation =
         sqlx::query_as("SELECT * FROM captain_delegations WHERE id = ?")
@@ -404,6 +427,7 @@ async fn delegate_to_project_creates_reuses_and_enforces_one_level_guard() {
         serde_json::from_str(first_msg.metadata_json.as_deref().unwrap()).unwrap();
     assert_eq!(meta["delegatedByCaptainId"], json!(workspace_captain.id));
     assert_eq!(meta["delegationId"], json!(del1_id));
+    assert_eq!(meta["renderMarkdown"], json!(true));
 
     // 2. Delegating again to Alpha by projectName + task alias reuses the existing Project Captain
     //    and supersedes the previous active delegation.
@@ -441,6 +465,22 @@ async fn delegate_to_project_creates_reuses_and_enforces_one_level_guard() {
             .unwrap();
     assert_eq!(row2.status, CAPTAIN_DELEGATION_STATUS_ACTIVE);
 
+    // Reusing a delegated Project Captain also emits exactly one created event so
+    // the Workstreams drawer refreshes without event spam.
+    {
+        let evs = events.lock().unwrap();
+        let created_for_alpha: Vec<_> = evs
+            .iter()
+            .filter(|(name, payload)| {
+                name == "captain-child-event"
+                    && payload["captainSessionId"] == json!(workspace_captain.id)
+                    && payload["childSessionId"] == json!(alpha_pc_id)
+                    && payload["eventKind"] == json!("created")
+            })
+            .collect();
+        assert_eq!(created_for_alpha.len(), 2);
+    }
+
     // 3. Pre-existing Project Captain on Beta is reused (created = false).
     let existing_beta_pc = service::create_session_with_worker_and_kind(
         &db,
@@ -465,6 +505,23 @@ async fn delegate_to_project_creates_reuses_and_enforces_one_level_guard() {
     .unwrap();
     assert_eq!(del_beta["created"], json!(false));
     assert_eq!(del_beta["projectCaptainSessionId"], json!(existing_beta_pc.id));
+
+    {
+        let evs = events.lock().unwrap();
+        let beta_created: Vec<_> = evs
+            .iter()
+            .filter(|(name, payload)| {
+                name == "captain-child-event"
+                    && payload["captainSessionId"] == json!(workspace_captain.id)
+                    && payload["childSessionId"] == json!(existing_beta_pc.id)
+                    && payload["eventKind"] == json!("created")
+            })
+            .collect();
+        assert_eq!(beta_created.len(), 1);
+        assert_eq!(beta_created[0].1["childTitle"], json!("Existing Beta Captain"));
+        assert_eq!(beta_created[0].1["projectId"], json!(beta.id));
+        assert_eq!(beta_created[0].1["projectName"], json!("Beta"));
+    }
 
     // 4. Strict 1-level hierarchy guard: Project Captain calling captain_delegate_to_project
     //    is rejected with PERMISSION_DENIED and creates no delegation row.

@@ -267,12 +267,25 @@ async fn delegate_remote_task_uses_default_workspace_fallback_without_project_ma
             config_options: HashMap::new(),
             detach: false,
             propagate_skills: None,
+            render_markdown: false,
         },
     )
     .await
     .unwrap();
 
     assert_eq!(res.status, "completed");
+    let child_messages = service::list_messages_for_session(&db, res.session_id.clone())
+        .await
+        .unwrap();
+    let child_prompt = child_messages
+        .iter()
+        .find(|m| m.role == "user")
+        .expect("remote delegation child should persist a user prompt");
+    assert!(
+        child_prompt.metadata_json.is_none(),
+        "human/default remote delegation prompt must stay plain, got {:?}",
+        child_prompt.metadata_json
+    );
     let specs = received_specs.lock().unwrap();
     assert_eq!(specs.len(), 1);
     assert_eq!(specs[0].working_dir, "~/helix-workspaces/Helix-ACP");
@@ -490,6 +503,27 @@ async fn worker_mcp_lists_nodes_dispatches_and_emits_remote_worker_updates() {
         assert!(tokio::time::Instant::now() < deadline, "Timed out waiting for worker completion");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+
+    // 4b. worker_dispatch (agent/MCP path) persists the child prompt flagged for markdown.
+    let child_session_id = dispatch_json["sessionId"]
+        .as_str()
+        .expect("worker_dispatch result should include sessionId")
+        .to_string();
+    let child_messages = service::list_messages_for_session(&db, child_session_id)
+        .await
+        .unwrap();
+    let child_prompt = child_messages
+        .iter()
+        .find(|m| m.role == "user")
+        .expect("worker_dispatch child should persist a user prompt");
+    let child_meta: Value = serde_json::from_str(
+        child_prompt
+            .metadata_json
+            .as_deref()
+            .expect("worker_dispatch prompt metadata_json"),
+    )
+    .unwrap();
+    assert_eq!(child_meta["renderMarkdown"], json!(true));
 
     // 5. Verify remote-worker-update events were emitted for the Remote Workers badge
     let events = sink.events.lock().unwrap();

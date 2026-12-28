@@ -153,6 +153,9 @@ pub struct QueuedTask {
     pub origin_connector_id: Option<String>,
     #[serde(default)]
     pub origin_platform: Option<String>,
+    /// True only for agent/MCP-authored prompts (app_enqueue_task).
+    #[serde(default)]
+    pub render_markdown: bool,
     pub started_at: Option<DateTime<Utc>>,
     pub completed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
@@ -207,6 +210,10 @@ pub struct CreateQueuedTaskInput {
     pub origin_connector_id: Option<String>,
     #[serde(default)]
     pub origin_platform: Option<String>,
+    /// Set true only by agent/MCP callers (app_enqueue_task). Human UI/task
+    /// automation callers leave this false so their prompts stay plain.
+    #[serde(default)]
+    pub render_markdown: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -482,9 +489,9 @@ pub async fn create_queued_task(
             execution_mode, agent_connection_id, config_options_json, team_preset_id,
             target_node_id, use_worktree,
             source_provider, source_issue_key, source_issue_url, source_issue_title,
-            origin_connector_id, origin_platform,
+            origin_connector_id, origin_platform, render_markdown,
             attempt_count, max_retries, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&input.project_id)
@@ -510,6 +517,7 @@ pub async fn create_queued_task(
     .bind(normalize_optional_str(input.source_issue_title))
     .bind(normalize_optional_str(input.origin_connector_id))
     .bind(normalize_optional_str(input.origin_platform))
+    .bind(input.render_markdown)
     .bind(max_retries)
     .bind(&now)
     .bind(&now)
@@ -599,6 +607,7 @@ pub async fn create_queued_task_from_issue(
             source_issue_title: Some(summary.title.clone()),
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: false,
         },
     )
     .await
@@ -629,6 +638,7 @@ pub async fn update_queued_task(
         .description
         .map(|s| s.trim().to_string())
         .unwrap_or(existing.description);
+    let prompt_updated = input.prompt.is_some();
     let prompt = match input.prompt {
         Some(p) => {
             let trimmed = p.trim().to_string();
@@ -671,6 +681,13 @@ pub async fn update_queued_task(
         .max_retries
         .unwrap_or(existing.max_retries)
         .clamp(0, 10);
+    // A human edit of the prompt replaces agent-authored content, so clear the
+    // markdown flag unless the prompt was left untouched.
+    let render_markdown = if prompt_updated {
+        false
+    } else {
+        existing.render_markdown
+    };
     let now = Utc::now();
 
     query(
@@ -678,7 +695,7 @@ pub async fn update_queued_task(
             title = ?, description = ?, prompt = ?, priority = ?,
             execution_mode = ?, agent_connection_id = ?, config_options_json = ?,
             team_preset_id = ?, target_node_id = ?, use_worktree = ?,
-            max_retries = ?, updated_at = ?
+            max_retries = ?, render_markdown = ?, updated_at = ?
          WHERE id = ?",
     )
     .bind(&title)
@@ -692,6 +709,7 @@ pub async fn update_queued_task(
     .bind(&target_node_id)
     .bind(use_worktree)
     .bind(max_retries)
+    .bind(render_markdown)
     .bind(&now)
     .bind(id)
     .execute(db)
@@ -1918,16 +1936,28 @@ pub async fn approve_queued_task(
 // Task Execution & Background Queue Runner
 // ---------------------------------------------------------------------------
 
-async fn insert_session_message(db: &Db, session_id: &str, role: &str, content: &str) {
+async fn insert_session_message(
+    db: &Db,
+    session_id: &str,
+    role: &str,
+    content: &str,
+    render_markdown: bool,
+) {
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
+    let metadata_json = if role == "user" {
+        crate::service::agent_prompt_metadata_json(render_markdown)
+    } else {
+        None
+    };
     let _ = query(
-        "INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO messages (id, session_id, role, content, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(session_id)
     .bind(role)
     .bind(content)
+    .bind(metadata_json)
     .bind(&now)
     .execute(db)
     .await;
@@ -2286,7 +2316,7 @@ async fn execute_claimed_task(
         emit_task_updated(sink.as_ref(), &updated_task);
     }
 
-    insert_session_message(&db, &session.id, "user", &task.prompt).await;
+    insert_session_message(&db, &session.id, "user", &task.prompt, task.render_markdown).await;
     let config_overrides: HashMap<String, String> =
         serde_json::from_str(&task.config_options_json).unwrap_or_default();
 
@@ -2304,6 +2334,7 @@ async fn execute_claimed_task(
             config_options: config_overrides,
             detach: false,
             propagate_skills: None,
+            render_markdown: task.render_markdown,
         };
         match delegate_remote_task(sink.clone(), &db, &acp_manager, delegate_input).await {
             Ok(res) => {
@@ -2313,7 +2344,7 @@ async fn execute_claimed_task(
                     .execute(&db)
                     .await;
                 if !res.output.trim().is_empty() {
-                    insert_session_message(&db, &session.id, "assistant", &res.output).await;
+                    insert_session_message(&db, &session.id, "assistant", &res.output, false).await;
                 }
                 if res.status == "completed" {
                     mark_task_needs_review(
@@ -2361,6 +2392,7 @@ async fn execute_claimed_task(
             } else {
                 Some(config_overrides)
             },
+            render_markdown: task.render_markdown,
         };
         match teamwork::engine::start_teamwork_run(
             sink.clone(),
@@ -2446,7 +2478,7 @@ async fn execute_claimed_task(
     {
         Ok(res) => {
             if !res.output_text.trim().is_empty() {
-                insert_session_message(&db, &session.id, "assistant", &res.output_text).await;
+                insert_session_message(&db, &session.id, "assistant", &res.output_text, false).await;
             }
             let diff_json = collect_worktree_diff(&task.id, &effective_dir, wt_branch_opt)
                 .ok()

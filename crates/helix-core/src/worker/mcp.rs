@@ -422,6 +422,7 @@ async fn handle_dispatch(
             config_options: HashMap::new(),
             detach: !wait,
             propagate_skills,
+            render_markdown: true,
         },
         None,
         Arc::new(CliContainerRuntime),
