@@ -2,10 +2,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use helix_core::service::{
+use helix_core::acp::omp::{
     OMP_CAPTAIN_READ_ONLY_TOOLS, OMP_TODO_MIDRUN_NUDGES_OVERLAY_FILENAME,
     OMP_TODO_MIDRUN_NUDGES_OVERLAY_YAML, augment_stdio_args_for_session,
     augment_stdio_for_omp_todo_overlay, ensure_omp_todo_overlay_file, is_omp_stdio_command,
+    teamwork_worker_extra_env,
 };
 
 struct TempDir {
@@ -103,6 +104,29 @@ fn detects_omp_commands_only() {
 }
 
 #[test]
+fn teamwork_worker_extra_env_disables_hindsight_only_for_omp_workers() {
+    for worker in [true, false] {
+        for omp in [true, false] {
+            let env = teamwork_worker_extra_env(worker, omp);
+            if worker && omp {
+                let env = env.unwrap();
+                assert_eq!(
+                    env.get("HINDSIGHT_AUTO_RECALL").map(String::as_str),
+                    Some("false")
+                );
+                assert_eq!(
+                    env.get("HINDSIGHT_AUTO_RETAIN").map(String::as_str),
+                    Some("false")
+                );
+                assert_eq!(env.len(), 2);
+            } else {
+                assert!(env.is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn overlay_file_contains_only_backoff_setting_and_is_repaired_when_stale() {
     let dir = TempDir::new("overlay-file");
     let path = ensure_omp_todo_overlay_file(dir.path()).unwrap();
@@ -136,7 +160,7 @@ fn omp_captain_session_gets_existing_tools_guard_and_config_overlay() {
     let (_home, _omp_home, overlay_dir, env) = omp_test_dirs();
     let cwd = TempDir::new("cwd-captain");
 
-    let captain_args = augment_stdio_args_for_session("omp", vec!["acp".to_string()], None, true);
+    let captain_args = augment_stdio_args_for_session("omp", vec!["acp".to_string()], true);
     assert_eq!(
         captain_args,
         vec![
@@ -183,8 +207,7 @@ fn omp_child_session_gets_config_overlay_for_all_command_forms() {
         let (_home, _omp_home, overlay_dir, env) = omp_test_dirs();
         let cwd = TempDir::new("cwd-child");
 
-        let child_args =
-            augment_stdio_args_for_session(command, vec!["acp".to_string()], None, false);
+        let child_args = augment_stdio_args_for_session(command, vec!["acp".to_string()], false);
         assert_eq!(child_args, vec!["acp".to_string()]);
 
         let (args, out_env) = augment_stdio_for_omp_todo_overlay(
