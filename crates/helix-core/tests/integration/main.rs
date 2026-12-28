@@ -21,6 +21,7 @@ mod captain_mode_e2e;
 mod captain_mode_phase1;
 mod captain_mode_phase2;
 mod captain_planning_tests;
+mod captain_review_latency_and_priority_tests;
 mod captain_teamwork_orchestration_tests;
 mod captain_teamwork_workstream_status_tests;
 mod captain_tool_guardrail_tests;

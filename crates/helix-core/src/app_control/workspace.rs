@@ -29,6 +29,8 @@ const DEFAULT_STATUS_MESSAGE_LIMIT: usize = 10;
 const MAX_STATUS_MESSAGE_LIMIT: usize = 50;
 const STREAMING_PREVIEW_MAX_CHARS: usize = 2000;
 const MESSAGE_PREVIEW_MAX_CHARS: usize = 1500;
+const LAST_ASSISTANT_MESSAGE_MAX_CHARS: usize = 4000;
+const COMPACT_TOOL_PREVIEW_MAX_CHARS: usize = 240;
 
 /// Execution context for backend workspace and configuration tools.
 pub struct WorkspaceContext<'a> {
@@ -1013,6 +1015,41 @@ pub async fn handle_list_sessions(
     }))
 }
 
+fn is_tool_message_role(role: &str) -> bool {
+    matches!(role, "tool" | "tool_call" | "tool_result" | "toolResult")
+}
+
+fn format_compact_tool_content(content: &str) -> String {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+        if let Some(obj) = parsed.as_object() {
+            let title = obj
+                .get("title")
+                .or_else(|| obj.get("toolName"))
+                .or_else(|| obj.get("name"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let status = obj
+                .get("status")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(t) = title {
+                let summary = match status {
+                    Some(st) => format!("[tool: {} ({})]", t, st),
+                    None => format!("[tool: {}]", t),
+                };
+                return truncate_chars(&summary, COMPACT_TOOL_PREVIEW_MAX_CHARS);
+            }
+        }
+    }
+    truncate_chars(trimmed, COMPACT_TOOL_PREVIEW_MAX_CHARS)
+}
+
 pub async fn handle_get_session_status(
     ctx: &WorkspaceContext<'_>,
     args: &Map<String, Value>,
@@ -1030,6 +1067,8 @@ pub async fn handle_get_session_status(
     let message_limit = opt_i64_val(args, "messageLimit")
         .map(|n| n.clamp(0, MAX_STATUS_MESSAGE_LIMIT as i64) as usize)
         .unwrap_or(DEFAULT_STATUS_MESSAGE_LIMIT);
+    let include_changes = opt_bool_val(args, "includeChanges").unwrap_or(false);
+    let include_tool_outputs = opt_bool_val(args, "includeToolOutputs").unwrap_or(false);
 
     let session = resolve_session(ctx.db, session_query, project_name).await?;
     let project_names = project_name_map(ctx.db).await?;
@@ -1040,14 +1079,41 @@ pub async fn handle_get_session_status(
         .map_err(AppControlError::internal)?;
     let pending_questions = extract_pending_ask_questions(&all_messages);
 
-    let start_idx = all_messages.len().saturating_sub(message_limit);
-    let recent_messages: Vec<Value> = all_messages[start_idx..]
+    let last_assistant_message: Option<String> = all_messages
+        .iter()
+        .rev()
+        .find(|m| {
+            m.role == "assistant"
+                && m.visibility == crate::models::MESSAGE_VISIBILITY_VISIBLE
+                && !m.content.trim().is_empty()
+        })
+        .or_else(|| {
+            all_messages
+                .iter()
+                .rev()
+                .find(|m| m.role == "assistant" && !m.content.trim().is_empty())
+        })
+        .map(|m| {
+            crate::captain::extract_tail_summary(&m.content, LAST_ASSISTANT_MESSAGE_MAX_CHARS)
+        });
+
+    let filtered_messages: Vec<&Message> = all_messages
+        .iter()
+        .filter(|m| include_changes || m.role != "changes")
+        .collect();
+    let start_idx = filtered_messages.len().saturating_sub(message_limit);
+    let recent_messages: Vec<Value> = filtered_messages[start_idx..]
         .iter()
         .map(|m| {
+            let content = if is_tool_message_role(&m.role) && !include_tool_outputs {
+                format_compact_tool_content(&m.content)
+            } else {
+                truncate_chars(&m.content, MESSAGE_PREVIEW_MAX_CHARS)
+            };
             json!({
                 "id": m.id,
                 "role": m.role,
-                "content": truncate_chars(&m.content, MESSAGE_PREVIEW_MAX_CHARS),
+                "content": content,
                 "createdAt": m.created_at.to_rfc3339(),
             })
         })
@@ -1109,6 +1175,7 @@ pub async fn handle_get_session_status(
         "pendingQuestions": pending_questions,
         "streamingTextPreview": streaming_text_preview,
         "streamingThoughtPreview": streaming_thought_preview,
+        "lastAssistantMessage": last_assistant_message,
         "totalMessageCount": all_messages.len(),
         "recentMessages": recent_messages,
         "teamwork": teamwork_summary,

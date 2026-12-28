@@ -19,6 +19,7 @@ export interface PendingMessagesBarProps {
   priorityId?: string | null;
   compact?: boolean;
   error?: string | null;
+  statusHint?: string;
   onDismissError?: () => void;
   onSendNow: (id: string) => void;
   onRemove: (id: string) => void;
@@ -52,6 +53,7 @@ export default function PendingMessagesBar({
   priorityId = null,
   compact = false,
   error = null,
+  statusHint,
   onDismissError,
   onSendNow,
   onRemove,
@@ -84,7 +86,7 @@ export default function PendingMessagesBar({
         <span className="text-[10px] text-muted-foreground/80">
           {paused
             ? "Stopped — click Send now to resume"
-            : "Sends automatically when current turn finishes"}
+            : (statusHint ?? "Sends automatically when current turn finishes")}
         </span>
       </div>
 
