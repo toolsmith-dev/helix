@@ -1935,18 +1935,23 @@ pub async fn apply_effective_session_config_to_options(
     options: &mut [SessionConfigOption],
 ) -> bool {
     let had_resolved = session_has_persisted_resolved_config(session);
-    if let Some(agent) = agent {
-        let merged_defaults: HashMap<String, String> = merge_default_config_options(
-            &agent.default_config_options,
-            project.map(|p| p.default_config_options.as_str()),
-        )
-        .into_iter()
-        .collect();
-        apply_config_option_values(options, &merged_defaults);
-    }
     let connector_defaults =
         crate::connectors::get_connector_default_config_options_for_session(db, &session.id).await;
-    apply_config_option_values(options, &connector_defaults);
+    if let Some(agent) = agent {
+        let agent_defaults = parse_default_config_options_map(&agent.default_config_options);
+        let project_defaults = project
+            .map(|p| parse_default_config_options_map(&p.default_config_options))
+            .unwrap_or_default();
+        let resolved_defaults = resolve_default_config_options_for_catalog(
+            options,
+            &[&agent_defaults, &project_defaults, &connector_defaults],
+        );
+        apply_config_option_values(options, &resolved_defaults);
+    } else {
+        let resolved_defaults =
+            resolve_default_config_options_for_catalog(options, &[&connector_defaults]);
+        apply_config_option_values(options, &resolved_defaults);
+    }
     if had_resolved {
         apply_persisted_resolved_config_to_options(options, session);
     }
@@ -5590,34 +5595,107 @@ fn summarize_acp_message(raw: &str) -> String {
     raw.chars().take(120).collect()
 }
 
-pub fn parse_default_config_options(raw: &str) -> Vec<(String, String)> {
-    merge_default_config_options(raw, None)
-}
-
-pub fn merge_default_config_options(
-    agent_raw: &str,
-    project_raw: Option<&str>,
-) -> Vec<(String, String)> {
-    let mut merged: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for raw in [Some(agent_raw), project_raw].into_iter().flatten() {
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw) {
-            for (k, v) in map {
-                if let Some(s) = v.as_str() {
-                    let trimmed = s.trim().to_string();
-                    if !trimmed.is_empty() {
-                        merged.insert(k, trimmed);
-                    }
+fn parse_default_config_options_map(raw: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw) {
+        for (k, v) in obj {
+            if let Some(s) = v.as_str() {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    map.insert(k, trimmed.to_string());
                 }
             }
         }
     }
-    let mut pairs: Vec<(String, String)> = merged.into_iter().collect();
+    map
+}
+
+fn sort_default_config_options(mut merged: HashMap<String, String>) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = merged.drain().collect();
     pairs.sort_by(|(a, _), (b, _)| {
         let a_is_model = a == "model";
         let b_is_model = b == "model";
         b_is_model.cmp(&a_is_model).then_with(|| a.cmp(b))
     });
     pairs
+}
+
+pub fn parse_default_config_options(raw: &str) -> Vec<(String, String)> {
+    merge_default_config_options(raw, None)
+}
+
+/// Raw merge of agent and project default config JSON (project values win).
+/// Does not validate against any agent catalog; callers applying these values
+/// to an ACP agent should use `merge_default_config_options_for_catalog` (or
+/// the layered `resolve_default_config_options_for_catalog`).
+pub fn merge_default_config_options(
+    agent_raw: &str,
+    project_raw: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut merged = parse_default_config_options_map(agent_raw);
+    if let Some(raw) = project_raw {
+        merged.extend(parse_default_config_options_map(raw));
+    }
+    sort_default_config_options(merged)
+}
+
+/// Validate a single config value against an agent's config catalog. Returns
+/// the trimmed value when the option id exists in the catalog and, for select
+/// options with advertised choices, the value is one of those choices.
+/// Invalid values return `None` so callers skip them instead of sending values
+/// the target agent does not understand.
+pub fn catalog_config_option_value(
+    options: &[SessionConfigOption],
+    option_id: &str,
+    raw_value: &str,
+) -> Option<String> {
+    let clean = raw_value.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let option = options.iter().find(|opt| opt.id == option_id)?;
+    if option.kind.eq_ignore_ascii_case("select")
+        && !option.options.is_empty()
+        && !option.options.iter().any(|choice| choice.value == clean)
+    {
+        return None;
+    }
+    Some(clean.to_string())
+}
+
+/// Resolve layered default config values (e.g. agent, project, connector) in
+/// precedence order against an agent catalog. Later layers override earlier
+/// layers only with catalog-valid values; an invalid value is ignored so it
+/// never clobbers a valid lower-precedence default such as the agent
+/// connection's own default.
+pub fn resolve_default_config_options_for_catalog(
+    options: &[SessionConfigOption],
+    layers: &[&HashMap<String, String>],
+) -> HashMap<String, String> {
+    let mut resolved = HashMap::new();
+    for layer in layers {
+        for (option_id, value) in *layer {
+            if let Some(valid) = catalog_config_option_value(options, option_id, value) {
+                resolved.insert(option_id.clone(), valid);
+            }
+        }
+    }
+    resolved
+}
+
+/// Merge raw agent and project default config JSON scoped to the target
+/// agent's catalog. Invalid project values fall back to valid agent defaults;
+/// unknown option ids and invalid select values from either source are skipped.
+pub fn merge_default_config_options_for_catalog(
+    options: &[SessionConfigOption],
+    agent_raw: &str,
+    project_raw: Option<&str>,
+) -> HashMap<String, String> {
+    let agent_defaults = parse_default_config_options_map(agent_raw);
+    let project_defaults = project_raw
+        .map(parse_default_config_options_map)
+        .unwrap_or_default();
+    resolve_default_config_options_for_catalog(options, &[&agent_defaults, &project_defaults])
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -7350,33 +7428,34 @@ async fn ensure_acp_session_attempt(
 
     let session_overrides = get_session_config_overrides(db, acp_manager, &session.id).await;
     let session_override_ids: HashSet<String> = session_overrides.keys().cloned().collect();
-    let mut effective_config: HashMap<String, String> = HashMap::new();
-    if context_sent {
+    // Only send config values the agent's own catalog advertises. Invalid
+    // project/connector defaults are skipped instead of clobbering valid agent
+    // defaults (and no set_config_option is sent for unknown ids/values).
+    let effective_config: HashMap<String, String> = if context_sent {
         // A resumed ACP session already carries its own current config (e.g. OMP
         // restores its model from the session file). Only explicit per-session
         // overrides may modify it; agent/project/connector defaults are for new
         // sessions and must never clobber a resumed chat's model.
-        for (k, v) in &session_overrides {
-            effective_config.insert(k.clone(), v.clone());
-        }
+        resolve_default_config_options_for_catalog(&catalog_options, &[&session_overrides])
     } else {
-        let merged_defaults = merge_default_config_options(
-            &agent.default_config_options,
-            project.as_ref().map(|p| p.default_config_options.as_str()),
-        );
-        for (k, v) in merged_defaults {
-            effective_config.insert(k, v);
-        }
-        for (k, v) in
+        let agent_defaults = parse_default_config_options_map(&agent.default_config_options);
+        let project_defaults = project
+            .as_ref()
+            .map(|p| parse_default_config_options_map(&p.default_config_options))
+            .unwrap_or_default();
+        let connector_defaults =
             crate::connectors::get_connector_default_config_options_for_session(db, session_id)
-                .await
-        {
-            effective_config.insert(k, v);
-        }
-        for (k, v) in &session_overrides {
-            effective_config.insert(k.clone(), v.clone());
-        }
-    }
+                .await;
+        resolve_default_config_options_for_catalog(
+            &catalog_options,
+            &[
+                &agent_defaults,
+                &project_defaults,
+                &connector_defaults,
+                &session_overrides,
+            ],
+        )
+    };
     let mut failed_override_ids: Vec<String> = Vec::new();
     for (config_id, value) in effective_config {
         match client
@@ -10232,12 +10311,11 @@ pub async fn switch_session_context(
             )
             .await
             .unwrap_or_default();
-            let merged_defaults: HashMap<String, String> = merge_default_config_options(
+            let merged_defaults = merge_default_config_options_for_catalog(
+                &opts,
                 &agent.default_config_options,
                 project.as_ref().map(|p| p.default_config_options.as_str()),
-            )
-            .into_iter()
-            .collect();
+            );
             apply_config_option_values(&mut opts, &merged_defaults);
             opts
         } else {

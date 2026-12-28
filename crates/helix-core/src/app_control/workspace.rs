@@ -1667,12 +1667,11 @@ async fn resolve_agent_options_for_create(
         cached
     };
     if let Ok(agent) = service::get_agent_connection(ctx.db, agent_id.to_string()).await {
-        let defaults: HashMap<String, String> = service::merge_default_config_options(
+        let defaults = service::merge_default_config_options_for_catalog(
+            &options,
             &agent.default_config_options,
             project.map(|p| p.default_config_options.as_str()),
-        )
-        .into_iter()
-        .collect();
+        );
         service::apply_config_option_values(&mut options, &defaults);
     }
     Ok(options)
@@ -4413,10 +4412,11 @@ pub async fn handle_list_agents(
             let mut item = serialize_agent_redacted(agent);
             let mut options = probed.get(&agent.id).cloned().unwrap_or_default();
             if !options.is_empty() {
-                let defaults: HashMap<String, String> =
-                    service::merge_default_config_options(&agent.default_config_options, None)
-                        .into_iter()
-                        .collect();
+                let defaults = service::merge_default_config_options_for_catalog(
+                    &options,
+                    &agent.default_config_options,
+                    None,
+                );
                 service::apply_config_option_values(&mut options, &defaults);
             }
             if let Some(obj) = item.as_object_mut() {
