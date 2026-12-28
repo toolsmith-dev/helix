@@ -66,6 +66,7 @@ mod notifications_inbox_snooze_tests;
 mod omp_todo_overlay_tests;
 mod pending_messages_preemption_tests;
 mod pending_messages_tests;
+mod plan_partial_frame_tests;
 mod pr_feedback_and_diff_revert_tests;
 mod pr_filter_preferences;
 mod project_default_worktree_tests;
