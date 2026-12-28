@@ -3037,9 +3037,12 @@ async fn dispatch_command_core(
         }
         "get_directory_git_diff" => {
             let dir = str_arg(args, "dir")?;
-            let res = tokio::task::spawn_blocking(move || service::get_directory_git_diff(&dir))
-                .await
-                .map_err(|e| format!("Git diff task failed: {}", e))??;
+            let ignore_whitespace = opt_bool_arg(args, "ignoreWhitespace")?.unwrap_or(true);
+            let res = tokio::task::spawn_blocking(move || {
+                service::get_directory_git_diff_with_options(&dir, ignore_whitespace)
+            })
+            .await
+            .map_err(|e| format!("Git diff task failed: {}", e))??;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "get_session_git_diff_view" => {
@@ -3051,12 +3054,14 @@ async fn dispatch_command_core(
                 .get("baseBranch")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
+            let ignore_whitespace = opt_bool_arg(args, "ignoreWhitespace")?.unwrap_or(true);
             let res = service::get_session_git_diff_view_with_base(
                 db,
                 acp,
                 str_arg(args, "sessionId")?,
                 scope,
                 base_branch,
+                ignore_whitespace,
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
@@ -3070,12 +3075,14 @@ async fn dispatch_command_core(
                 .get("baseBranch")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
+            let ignore_whitespace = opt_bool_arg(args, "ignoreWhitespace")?.unwrap_or(true);
             let res = tokio::task::spawn_blocking(move || {
                 service::get_directory_git_diff_view(
                     &dir,
                     requested_scope,
                     base_branch.as_deref(),
                     false,
+                    ignore_whitespace,
                 )
             })
             .await

@@ -315,6 +315,18 @@
       "expandAll": "Tout déplier",
       "collapseAll": "Tout replier"
     },
+    "viewMode": {
+      "ariaLabel": "Mode d’affichage du diff",
+      "unified": "Unifié",
+      "split": "Côte à côte",
+      "unifiedTitle": "Afficher les modifications en ligne, les unes sous les autres",
+      "splitTitle": "Afficher les modifications côte à côte (ancien vs nouveau)"
+    },
+    "hideWhitespace": {
+      "label": "Masquer les espaces",
+      "title": "Ignorer les modifications portant uniquement sur les espaces. Le rétablissement d’un fichier conserve les espaces ; le rétablissement de bloc est désactivé tant que cette option est active.",
+      "emptyHint": "Les modifications portant uniquement sur les espaces sont masquées."
+    },
     "checkpoints": {
       "titleWithCount": "Points de contrôle worktree ({{count}})",
       "ariaLabel": "Points de contrôle worktree",
@@ -408,6 +420,7 @@
       "revertedHunk": "Bloc annulé dans {{path}}",
       "revertHunkAriaLabel": "Annuler le bloc {{index}} dans {{path}}",
       "revertHunkTitle": "Ignorer ce bloc",
+      "revertHunkDisabledTitle": "Désactivez « Masquer les espaces » pour annuler des blocs individuellement",
       "revertHunk": "Annuler le bloc"
     },
     "notes": {

@@ -315,6 +315,18 @@
       "expandAll": "全部展开",
       "collapseAll": "全部折叠"
     },
+    "viewMode": {
+      "ariaLabel": "差异显示模式",
+      "unified": "统一视图",
+      "split": "并排视图",
+      "unifiedTitle": "将更改上下内联显示",
+      "splitTitle": "并排显示更改（旧内容与新内容）"
+    },
+    "hideWhitespace": {
+      "label": "隐藏空白",
+      "title": "忽略仅包含空白字符的更改。还原文件时仍会保留空白；开启此选项时，逐块还原功能将被禁用。",
+      "emptyHint": "仅空白字符的更改已隐藏。"
+    },
     "checkpoints": {
       "titleWithCount": "工作树检查点 ({{count}})",
       "ariaLabel": "工作树检查点",
@@ -408,6 +420,7 @@
       "revertedHunk": "已还原 {{path}} 中的代码区块",
       "revertHunkAriaLabel": "还原 {{path}} 中的第 {{index}} 个代码区块",
       "revertHunkTitle": "放弃此代码区块",
+      "revertHunkDisabledTitle": "关闭“隐藏空白”后可还原单个代码区块",
       "revertHunk": "还原区块"
     },
     "notes": {

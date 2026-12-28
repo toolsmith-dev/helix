@@ -2725,6 +2725,71 @@ describe("SessionView (panels, browser & git)", () => {
     expect(screen.queryByTestId("diff-scope-working-tree")).not.toBeInTheDocument();
   });
 
+  it("refetches the session diff with ignoreWhitespace=false when Hide whitespace is toggled off", async () => {
+    const user = userEvent.setup();
+    window.localStorage.removeItem("helix_diff_hide_whitespace");
+    vi.mocked(api.getSessionGitDiffView).mockImplementation(
+      async (_sid, _scope, ignoreWhitespace) => ({
+        scope: "workingTree",
+        branch: "main",
+        baseBranch: null,
+        mergeBase: null,
+        hasWorktree: false,
+        isGit: true,
+        files:
+          ignoreWhitespace === false
+            ? [
+                {
+                  path: "ws-only.txt",
+                  status: "modified",
+                  added: 1,
+                  removed: 1,
+                  diff: "@@ -1 +1 @@\n-alpha beta\n+alpha  beta",
+                },
+              ]
+            : [],
+      }),
+    );
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+    await openReviewPanel(user);
+    await waitFor(() => {
+      expect(api.getSessionGitDiffView).toHaveBeenCalledWith("s1", "auto");
+    });
+    expect(screen.getByText("No working-tree changes.")).toBeInTheDocument();
+    expect(screen.getByTestId("diff-hide-whitespace")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    await user.click(screen.getByTestId("diff-hide-whitespace"));
+    expect(window.localStorage.getItem("helix_diff_hide_whitespace")).toBe(
+      "false",
+    );
+    await waitFor(() => {
+      expect(api.getSessionGitDiffView).toHaveBeenLastCalledWith(
+        "s1",
+        "auto",
+        false,
+      );
+      expect(screen.getByText("ws-only.txt")).toBeInTheDocument();
+      expect(screen.getByText("-alpha beta")).toBeInTheDocument();
+      expect(screen.getByText("+alpha beta")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("diff-hide-whitespace")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    await user.click(screen.getByTestId("diff-hide-whitespace"));
+    await waitFor(() => {
+      expect(api.getSessionGitDiffView).toHaveBeenLastCalledWith("s1", "auto");
+      expect(screen.queryByText("ws-only.txt")).not.toBeInTheDocument();
+      expect(screen.getByText("No working-tree changes.")).toBeInTheDocument();
+    });
+    window.localStorage.removeItem("helix_diff_hide_whitespace");
+  });
+
   describe("ACP Console / ACP Log windowing and scroll-follow", () => {
     const consoleEntry = (i: number) => ({
       sessionId: "s1",

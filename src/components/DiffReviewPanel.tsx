@@ -48,8 +48,21 @@ import {
   parseUnifiedDiff,
   type DiffLineComment,
   type DiffLineSide,
+  type ParsedDiffHunk,
   type ParsedDiffLine,
 } from "../utils/diffComments";
+import {
+  DIFF_TRUNCATED_MARKER,
+  buildSplitDiffRows,
+  filterChangesForWhitespace,
+  getDiffLineCode,
+  loadDiffViewMode,
+  loadHideWhitespace,
+  saveDiffViewMode,
+  saveHideWhitespace,
+  stripDiffTruncationMarker,
+  type DiffViewMode,
+} from "../utils/diffView";
 
 export type DiffOmissionReason =
   | "pruned"
@@ -60,7 +73,6 @@ export type DiffOmissionReason =
   | "too_many_files"
   | "omitted";
 
-const DIFF_TRUNCATED_MARKER = "... [diff truncated]";
 const LARGE_PR_FILE_THRESHOLD = 8;
 const LARGE_DIFF_LINE_THRESHOLD = 300;
 
@@ -192,37 +204,6 @@ export function parseChangesPayload(rawContent: string): FileChangeEntry[] {
   }
 }
 
-function stripDiffTruncationMarker(diff: string): {
-  lines: string[];
-  hadMarker: boolean;
-} {
-  if (!diff) return { lines: [], hadMarker: false };
-  const trimmedEnd = diff.trimEnd();
-  if (trimmedEnd === DIFF_TRUNCATED_MARKER) {
-    return { lines: [], hadMarker: true };
-  }
-  if (trimmedEnd.endsWith(`\n${DIFF_TRUNCATED_MARKER}`)) {
-    const withoutMarker = trimmedEnd.slice(
-      0,
-      trimmedEnd.length - (`\n${DIFF_TRUNCATED_MARKER}`).length,
-    );
-    return {
-      lines: withoutMarker ? withoutMarker.split("\n") : [],
-      hadMarker: true,
-    };
-  }
-  if (trimmedEnd.endsWith(DIFF_TRUNCATED_MARKER)) {
-    const withoutMarker = trimmedEnd
-      .slice(0, trimmedEnd.length - DIFF_TRUNCATED_MARKER.length)
-      .trimEnd();
-    return {
-      lines: withoutMarker ? withoutMarker.split("\n") : [],
-      hadMarker: true,
-    };
-  }
-  return { lines: diff.split("\n"), hadMarker: false };
-}
-
 function DiffReasonBadge({
   reason,
   rawReason,
@@ -313,6 +294,7 @@ interface DiffReviewPanelProps {
   onDiffCommentsChange?: (comments: DiffLineComment[]) => void;
   onSendDiffComments?: (comments: DiffLineComment[]) => Promise<void> | void;
   enableInlineComments?: boolean;
+  onHideWhitespaceChange?: (hideWhitespace: boolean) => void;
   onRevertFile?: (filePath: string) => Promise<void>;
   onRevertHunk?: (filePath: string, hunkPatch: string) => Promise<void>;
   onFixFailingChecks?: () => Promise<string | void>;
@@ -342,6 +324,143 @@ interface ActiveLineSelection {
   startLine: number;
   endLine: number;
   editingCommentId?: string;
+}
+
+interface DiffLineNotesProps {
+  activeSelection: ActiveLineSelection | null;
+  anchoredNotes: DiffLineComment[];
+  showEditor: boolean;
+  noteDraft: string;
+  onNoteDraftChange: (value: string) => void;
+  onSaveEditor: () => void;
+  onCancelEditor: () => void;
+  onEditNote: (note: DiffLineComment) => void;
+  onDeleteNote: (noteId: string) => void;
+}
+
+function DiffLineNotes({
+  activeSelection,
+  anchoredNotes,
+  showEditor,
+  noteDraft,
+  onNoteDraftChange,
+  onSaveEditor,
+  onCancelEditor,
+  onEditNote,
+  onDeleteNote,
+}: DiffLineNotesProps) {
+  const { t } = useTranslation("git");
+  if (anchoredNotes.length === 0 && !(showEditor && activeSelection)) {
+    return null;
+  }
+  return (
+    <>
+      {/* Anchored saved review notes on this line */}
+      {anchoredNotes.map((note) => (
+        <div
+          key={note.id}
+          data-testid="diff-anchored-note"
+          className="mx-2 my-1.5 rounded-lg border border-sky-500/30 bg-card/95 px-2.5 py-2 font-sans text-xs shadow-xs"
+        >
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <span className="inline-flex items-center gap-1.5 text-[10px] font-medium text-sky-600 dark:text-sky-400">
+              <MessageSquare className="h-3 w-3 shrink-0" />
+              <span className="font-mono">{formatDiffLineRange(note)}</span>
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                aria-label={t("diffReview.notes.editNoteAriaLabel", {
+                  path: note.filePath,
+                  range: formatDiffLineRange(note),
+                })}
+                onClick={() => onEditNote(note)}
+                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+              >
+                <Pencil className="h-2.5 w-2.5" />
+                <span>{t("diffReview.notes.edit")}</span>
+              </button>
+              <button
+                type="button"
+                aria-label={t("diffReview.notes.deleteNoteAriaLabel", {
+                  path: note.filePath,
+                  range: formatDiffLineRange(note),
+                })}
+                onClick={() => onDeleteNote(note.id)}
+                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
+              >
+                <Trash2 className="h-2.5 w-2.5" />
+                <span>{t("diffReview.notes.delete")}</span>
+              </button>
+            </div>
+          </div>
+          <p className="text-xs text-foreground whitespace-pre-wrap break-words">
+            {note.comment}
+          </p>
+        </div>
+      ))}
+
+      {/* Inline note editor */}
+      {showEditor && activeSelection && (
+        <div
+          data-testid="diff-note-editor"
+          className="mx-2 my-1.5 rounded-lg border border-sky-500/45 bg-card p-2.5 font-sans text-xs shadow-sm space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-sky-600 dark:text-sky-400">
+              <MessageSquare className="h-3 w-3 shrink-0" />
+              <span className="font-mono">
+                {activeSelection.filePath}:{formatDiffLineRange(activeSelection)}
+              </span>
+            </span>
+            <span className="text-[10px] text-muted-foreground">
+              {t("diffReview.notes.expandRangeHint")}
+            </span>
+          </div>
+          <textarea
+            autoFocus
+            rows={2}
+            aria-label={t("diffReview.notes.editorAriaLabel")}
+            placeholder={t("diffReview.notes.editorPlaceholder")}
+            value={noteDraft}
+            onChange={(e) => onNoteDraftChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                onCancelEditor();
+              } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                onSaveEditor();
+              }
+            }}
+            className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-sky-500/60 resize-y"
+          />
+          <div className="flex items-center justify-end gap-1.5">
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={onCancelEditor}
+              className="h-6 px-2 text-[11px]"
+            >
+              {t("diffReview.fileRow.cancel")}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              disabled={!noteDraft.trim()}
+              onClick={onSaveEditor}
+              className="h-6 px-2.5 text-[11px]"
+            >
+              {activeSelection.editingCommentId
+                ? t("diffReview.notes.updateNote")
+                : t("diffReview.notes.addNote")}
+            </Button>
+          </div>
+        </div>
+      )}
+    </>
+  );
 }
 
 function splitPath(fullPath: string): { name: string; dir: string } {
@@ -383,6 +502,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   onDiffCommentsChange,
   onSendDiffComments,
   enableInlineComments,
+  onHideWhitespaceChange,
   onRevertFile,
   onRevertHunk,
   onFixFailingChecks,
@@ -415,6 +535,25 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   const [viewedFiles, setViewedFiles] = useState<Record<string, boolean>>(() =>
     loadViewedFiles(reviewScopeKey),
   );
+  const [viewMode, setViewMode] = useState<DiffViewMode>(() =>
+    loadDiffViewMode(),
+  );
+  const changeViewMode = (mode: DiffViewMode) => {
+    setViewMode(mode);
+    saveDiffViewMode(mode);
+  };
+  const [hideWhitespace, setHideWhitespace] = useState<boolean>(() =>
+    loadHideWhitespace(),
+  );
+  const changeHideWhitespace = () => {
+    const next = !hideWhitespace;
+    setHideWhitespace(next);
+    if (next) {
+      setConfirmRevertHunkKey(null);
+    }
+    saveHideWhitespace(next);
+    onHideWhitespaceChange?.(next);
+  };
   const [showCheckpointsList, setShowCheckpointsList] = useState(false);
   const [isCreatingCheckpoint, setIsCreatingCheckpoint] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -426,6 +565,10 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   const [isCreatingPr, setIsCreatingPr] = useState(false);
   const [commitStatus, setCommitStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const fileRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const filteredChanges = useMemo(
+    () => (hideWhitespace ? filterChangesForWhitespace(changes) : changes),
+    [changes, hideWhitespace],
+  );
 
   // Inline diff review notes state (supports controlled or uncontrolled usage)
   const [internalComments, setInternalComments] = useState<DiffLineComment[]>([]);
@@ -467,9 +610,9 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   // Auto-collapse lockfiles, huge diffs (>300 lines) on large PRs (>8 files), and already-viewed files
   useEffect(() => {
     const initialViewed = loadViewedFiles(reviewScopeKey);
-    const isLargePr = changes.length > LARGE_PR_FILE_THRESHOLD;
+    const isLargePr = filteredChanges.length > LARGE_PR_FILE_THRESHOLD;
     const autoMap: Record<string, boolean> = {};
-    for (const entry of changes) {
+    for (const entry of filteredChanges) {
       if (initialViewed[entry.path]) {
         autoMap[entry.path] = true;
         continue;
@@ -485,7 +628,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
       }
     }
     setCollapsed(autoMap);
-  }, [changes, reviewScopeKey]);
+  }, [filteredChanges, reviewScopeKey]);
 
   useEffect(() => {
     if (!focusedPath) return;
@@ -529,8 +672,8 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   const resolvedScope = diffScope === "branch" ? "branch" : "workingTree";
   const fileMetaMap = fileMeta ?? null;
   const allEntriesCommittedOnly =
-    changes.length > 0 &&
-    changes.every((entry) => {
+    filteredChanges.length > 0 &&
+    filteredChanges.every((entry) => {
       const meta = fileMetaMap?.[entry.path];
       return Boolean(meta && meta.committed && !meta.uncommitted);
     });
@@ -651,7 +794,63 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
     </div>
   ) : null;
 
-  if (changes.length === 0) {
+  const renderDiffViewControls = () => (
+    <div className="flex items-center gap-2 flex-wrap">
+      <div
+        role="group"
+        aria-label={t("diffReview.viewMode.ariaLabel")}
+        className="inline-flex items-center rounded-md border border-border/70 bg-background/60 p-0.5 text-[10px] shrink-0"
+      >
+        <button
+          type="button"
+          data-testid="diff-view-mode-unified"
+          aria-pressed={viewMode === "unified"}
+          title={t("diffReview.viewMode.unifiedTitle")}
+          onClick={() => changeViewMode("unified")}
+          className={cn(
+            "rounded px-1.5 py-0.5 transition-colors",
+            viewMode === "unified"
+              ? "bg-primary/15 text-primary font-medium"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          {t("diffReview.viewMode.unified")}
+        </button>
+        <button
+          type="button"
+          data-testid="diff-view-mode-split"
+          aria-pressed={viewMode === "split"}
+          title={t("diffReview.viewMode.splitTitle")}
+          onClick={() => changeViewMode("split")}
+          className={cn(
+            "rounded px-1.5 py-0.5 transition-colors",
+            viewMode === "split"
+              ? "bg-primary/15 text-primary font-medium"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          {t("diffReview.viewMode.split")}
+        </button>
+      </div>
+      <button
+        type="button"
+        data-testid="diff-hide-whitespace"
+        aria-pressed={hideWhitespace}
+        title={t("diffReview.hideWhitespace.title")}
+        onClick={changeHideWhitespace}
+        className={cn(
+          "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] transition-colors shrink-0",
+          hideWhitespace
+            ? "border-primary/30 bg-primary/15 text-primary font-medium"
+            : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground",
+        )}
+      >
+        {t("diffReview.hideWhitespace.label")}
+      </button>
+    </div>
+  );
+
+  if (filteredChanges.length === 0) {
     return (
       <div className="flex h-full flex-col gap-3 p-4 text-xs">
         {remoteWorkerName && (
@@ -690,6 +889,9 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           </div>
         )}
         {branchContext}
+        <div className="flex items-center justify-between gap-2 flex-wrap rounded-md border border-border/70 bg-muted/30 px-2.5 py-1.5">
+          {renderDiffViewControls()}
+        </div>
         {isRefreshing ? (
           <div
             data-testid="diff-loading"
@@ -702,6 +904,11 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-muted-foreground">
             <FileDiff className="h-6 w-6 opacity-50" />
             <p>{resolvedEmptyMessage}</p>
+            {hideWhitespace && changes.length > 0 && (
+              <p className="text-[11px] text-muted-foreground">
+                {t("diffReview.hideWhitespace.emptyHint")}
+              </p>
+            )}
             {onRefresh && !remoteWorkerName && (
               <Button
                 type="button"
@@ -788,18 +995,20 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
     );
   }
 
-  const totalAdded = changes.reduce((sum, c) => sum + (c.added ?? 0), 0);
-  const totalRemoved = changes.reduce((sum, c) => sum + (c.removed ?? 0), 0);
+  const totalAdded = filteredChanges.reduce((sum, c) => sum + (c.added ?? 0), 0);
+  const totalRemoved = filteredChanges.reduce((sum, c) => sum + (c.removed ?? 0), 0);
   const viewedCount = reviewScopeKey
-    ? changes.filter((c) => viewedFiles[c.path]).length
+    ? filteredChanges.filter((c) => viewedFiles[c.path]).length
     : 0;
   const viewedPercent =
-    changes.length > 0 ? Math.round((viewedCount / changes.length) * 100) : 0;
+    filteredChanges.length > 0
+      ? Math.round((viewedCount / filteredChanges.length) * 100)
+      : 0;
 
   const normalizedQuery = fileQuery.trim().toLowerCase();
   const visibleChanges = normalizedQuery
-    ? changes.filter((c) => c.path.toLowerCase().includes(normalizedQuery))
-    : changes;
+    ? filteredChanges.filter((c) => c.path.toLowerCase().includes(normalizedQuery))
+    : filteredChanges;
   const allCollapsed =
     visibleChanges.length > 0 &&
     visibleChanges.every((c) => collapsed[c.path] === true);
@@ -811,11 +1020,12 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
     }
     setCollapsed(next);
   };
-  const prunedCount = changes.filter(
+  const prunedCount = filteredChanges.filter(
     (c) => getDiffOmissionReason(c) === "pruned",
   ).length;
   const allDiffsOmitted =
-    prunedCount > 0 && changes.every((c) => !c.diff || !c.diff.trim());
+    prunedCount > 0 &&
+    filteredChanges.every((c) => !c.diff || !c.diff.trim());
 
   const renderCreatePrButton = () =>
     onCreatePr ? (
@@ -918,7 +1128,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-medium text-foreground">
-              {t("diffReview.summary.filesChanged", { count: changes.length })}
+              {t("diffReview.summary.filesChanged", { count: filteredChanges.length })}
             </span>
             <span className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
               <span className="text-emerald-600 dark:text-emerald-400">+{totalAdded}</span>
@@ -927,6 +1137,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {renderDiffViewControls()}
             {onRefresh && !remoteWorkerName && (
               <button
                 type="button"
@@ -949,13 +1160,13 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums"
                 aria-label={t("diffReview.summary.viewedAriaLabel", {
                   viewed: viewedCount,
-                  total: changes.length,
+                  total: filteredChanges.length,
                 })}
               >
                 <span className="font-medium text-foreground">
                   {t("diffReview.summary.viewedCount", {
                     viewed: viewedCount,
-                    total: changes.length,
+                    total: filteredChanges.length,
                   })}
                 </span>
               </span>
@@ -981,7 +1192,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 </span>
               </button>
             )}
-            {changes.length > 5 && (
+            {filteredChanges.length > 5 && (
               <button
                 type="button"
                 onClick={() => setShowFileJumpList((v) => !v)}
@@ -997,7 +1208,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 <span>{t("diffReview.summary.jumpToFile")}</span>
               </button>
             )}
-            {changes.length > 1 && (
+            {filteredChanges.length > 1 && (
               <button
                 type="button"
                 onClick={toggleAllCollapsed}
@@ -1113,12 +1324,12 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
         )}
 
       {/* Collapsible File Jump Index for multi-file PRs */}
-      {showFileJumpList && changes.length > 5 && (
+      {showFileJumpList && filteredChanges.length > 5 && (
         <div
           aria-label={t("diffReview.fileIndex.ariaLabel")}
           className="rounded-md border border-border bg-card/60 max-h-52 overflow-y-auto divide-y divide-border/50"
         >
-          {changes.map((entry) => {
+          {filteredChanges.map((entry) => {
             const { name, dir } = splitPath(entry.path);
             const isViewed = Boolean(reviewScopeKey && viewedFiles[entry.path]);
             const fileComments =
@@ -1169,13 +1380,13 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
         </div>
       )}
 
-      {changes.length > 3 && (
+      {filteredChanges.length > 3 && (
         <div className="relative">
           <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2" />
           <Input
             aria-label={t("diffReview.fileIndex.filterAriaLabel")}
             placeholder={t("diffReview.fileIndex.filterPlaceholder", {
-              count: changes.length,
+              count: filteredChanges.length,
             })}
             value={fileQuery}
             onChange={(e) => setFileQuery(e.target.value)}
@@ -1450,9 +1661,11 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           const handleSelectLine = (
             pl: ParsedDiffLine,
             shiftKey: boolean,
+            sideOverride?: DiffLineSide,
           ) => {
             if (!inlineCommentingEnabled) return;
-            const side: DiffLineSide = pl.type === "del" ? "old" : "new";
+            const side: DiffLineSide =
+              sideOverride ?? (pl.type === "del" ? "old" : "new");
             const lineNum = side === "old" ? pl.oldLine : pl.newLine;
             if (lineNum === null) return;
 
@@ -1518,6 +1731,222 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
             }
             setActiveSelection(null);
             setNoteDraft("");
+          };
+
+          const editNote = (note: DiffLineComment) => {
+            setActiveSelection({
+              filePath: note.filePath,
+              side: note.side,
+              anchorLine: note.startLine,
+              startLine: note.startLine,
+              endLine: note.endLine,
+              editingCommentId: note.id,
+            });
+            setNoteDraft(note.comment);
+          };
+
+          const cancelNoteEditor = () => {
+            setActiveSelection(null);
+            setNoteDraft("");
+          };
+
+          const deleteNote = (noteId: string) => {
+            updateDraftComments((prev) =>
+              prev.filter((item) => item.id !== noteId),
+            );
+          };
+
+          const splitRows =
+            viewMode === "split" ? buildSplitDiffRows(parsedLines) : [];
+
+          const truncatedFooter = isTruncated ? (
+            <div className="flex items-center gap-2 border-t border-amber-500/20 bg-amber-500/10 px-3 py-2 font-sans text-[11px] text-amber-700 dark:text-amber-300">
+              <Scissors className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {t("diffReview.omission.messages.truncatedFooter")}
+              </span>
+            </div>
+          ) : null;
+
+          const renderHunkRevertControls = (
+            hunk: ParsedDiffHunk | null,
+            hunkKey: string | null,
+          ) => {
+            if (!hunk || !hunkKey || !onRevertHunk || !canRevertEntry) {
+              return null;
+            }
+            if (hideWhitespace) {
+              // View-only whitespace-ignored hunks cannot be safely applied by git apply --reverse.
+              return (
+                <span className="inline-flex items-center gap-1 font-sans shrink-0 ml-2">
+                  <button
+                    type="button"
+                    disabled
+                    aria-label={t("diffReview.hunk.revertHunkAriaLabel", {
+                      index: hunk.index + 1,
+                      path: entry.path,
+                    })}
+                    title={t("diffReview.hunk.revertHunkDisabledTitle")}
+                    className="inline-flex items-center gap-1 rounded border border-border/60 bg-background/50 px-1.5 py-0 text-[10px] font-medium text-muted-foreground/60 opacity-60 cursor-not-allowed"
+                  >
+                    <RotateCcw className="h-2.5 w-2.5" />
+                    <span>{t("diffReview.hunk.revertHunk")}</span>
+                  </button>
+                </span>
+              );
+            }
+            const revertHunk = onRevertHunk;
+            return (
+              <span className="inline-flex items-center gap-1 font-sans shrink-0 ml-2">
+                {confirmRevertHunkKey === hunkKey ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={revertingHunkKey === hunkKey}
+                      onClick={async () => {
+                        if (hideWhitespace) return;
+                        setRevertingHunkKey(hunkKey);
+                        setActionStatus(null);
+                        try {
+                          await revertHunk(entry.path, hunk.patch);
+                          setConfirmRevertHunkKey(null);
+                          setActionStatus({
+                            ok: true,
+                            text: t("diffReview.hunk.revertedHunk", {
+                              path: entry.path,
+                            }),
+                          });
+                        } catch (err) {
+                          setActionStatus({
+                            ok: false,
+                            text: String(err),
+                          });
+                        } finally {
+                          setRevertingHunkKey(null);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0 text-[10px] font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-500/25"
+                    >
+                      {revertingHunkKey === hunkKey ? (
+                        <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                      ) : (
+                        <RotateCcw className="h-2.5 w-2.5" />
+                      )}
+                      <span>{t("diffReview.fileRow.confirm")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRevertHunkKey(null)}
+                      className="rounded border border-border bg-background/80 px-1.5 py-0 text-[10px] text-muted-foreground hover:text-foreground"
+                    >
+                      {t("diffReview.fileRow.cancel")}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label={t("diffReview.hunk.revertHunkAriaLabel", {
+                      index: hunk.index + 1,
+                      path: entry.path,
+                    })}
+                    title={t("diffReview.hunk.revertHunkTitle")}
+                    onClick={() => setConfirmRevertHunkKey(hunkKey)}
+                    className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-background/70 px-1.5 py-0 text-[10px] font-medium text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/40 transition-colors"
+                  >
+                    <RotateCcw className="h-2.5 w-2.5" />
+                    <span>{t("diffReview.hunk.revertHunk")}</span>
+                  </button>
+                )}
+              </span>
+            );
+          };
+
+          const renderSplitCell = (
+            side: DiffLineSide,
+            line: ParsedDiffLine | null,
+          ) => {
+            const lineNumber = line
+              ? side === "old"
+                ? line.oldLine
+                : line.newLine
+              : null;
+            const testId =
+              side === "old" ? "diff-split-old-cell" : "diff-split-new-cell";
+            if (!line || lineNumber === null) {
+              return (
+                <div
+                  data-testid={testId}
+                  data-side={side}
+                  data-empty="true"
+                  aria-hidden="true"
+                  className="min-w-0 bg-muted/15"
+                />
+              );
+            }
+            const isCommentable =
+              inlineCommentingEnabled &&
+              (line.type === "add" ||
+                line.type === "del" ||
+                line.type === "context");
+            const isSelected = Boolean(
+              activeSelection &&
+                activeSelection.filePath === entry.path &&
+                activeSelection.side === side &&
+                lineNumber >= activeSelection.startLine &&
+                lineNumber <= activeSelection.endLine,
+            );
+            let cellClass = "text-foreground/85";
+            if (line.type === "add") {
+              cellClass =
+                "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300";
+            } else if (line.type === "del") {
+              cellClass = "bg-rose-500/15 text-rose-800 dark:text-rose-300";
+            }
+            const code = getDiffLineCode(line);
+            return (
+              <div
+                data-testid={testId}
+                data-side={side}
+                data-line-number={lineNumber}
+                className={cn(
+                  "group/line min-w-0 flex items-stretch",
+                  cellClass,
+                  isSelected &&
+                    "bg-sky-500/20 ring-1 ring-inset ring-sky-500/40",
+                )}
+              >
+                {isCommentable && (
+                  <button
+                    type="button"
+                    aria-label={t("diffReview.hunk.addNoteAriaLabel", {
+                      path: entry.path,
+                      side,
+                      line: lineNumber,
+                    })}
+                    title={t("diffReview.hunk.addNoteTitle")}
+                    onClick={(e) => handleSelectLine(line, e.shiftKey, side)}
+                    className={cn(
+                      "w-6 shrink-0 flex items-center justify-center border-r border-border/40 text-sky-600 dark:text-sky-400 hover:bg-sky-500/20 transition-opacity select-none",
+                      isSelected
+                        ? "opacity-100 bg-sky-500/20"
+                        : "opacity-0 group-hover/line:opacity-100 focus-visible:opacity-100",
+                    )}
+                  >
+                    <Plus className="h-3 w-3" />
+                  </button>
+                )}
+                <span
+                  aria-hidden="true"
+                  data-testid="diff-split-line-number"
+                  className="w-9 shrink-0 select-none px-1.5 text-right text-[10px] text-muted-foreground/65 border-r border-border/30 tabular-nums"
+                >
+                  {lineNumber}
+                </span>
+                <div className="min-w-0 flex-1 overflow-x-auto whitespace-pre px-2.5">
+                  <span title={code || undefined}>{code || " "}</span>
+                </div>
+              </div>
+            );
           };
 
           return (
@@ -1749,7 +2178,14 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
               </div>
 
               {!isCollapsed && (
-                <div className="overflow-x-auto border-t border-border/60 bg-[hsl(var(--code-bg))] font-mono text-[11px] leading-5">
+                <div
+                  data-testid={
+                    viewMode === "split" && lines.length > 0
+                      ? "diff-split-view"
+                      : undefined
+                  }
+                  className="overflow-x-auto border-t border-border/60 bg-[hsl(var(--code-bg))] font-mono text-[11px] leading-5"
+                >
                   {lines.length === 0 ? (
                     omissionReason === "pruned" ? (
                       <div className="flex items-center gap-2 bg-muted/20 px-3 py-2.5 font-sans text-[11px] text-muted-foreground">
@@ -1789,6 +2225,123 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                         {emptyDiffMessage}
                       </div>
                     )
+                  ) : viewMode === "split" ? (
+                    <>
+                      {splitRows.map((row) => {
+                        if (row.kind === "hunk" && row.headerLine) {
+                          const pl = row.headerLine;
+                          const hunk = hunks[pl.hunkIndex] ?? null;
+                          const hunkKey = hunk
+                            ? `${entry.path}#hunk-${hunk.index}`
+                            : null;
+                          return (
+                            <div
+                              key={row.key}
+                              data-testid="diff-hunk-header"
+                              className="group/line flex items-stretch sticky left-0 w-full min-w-0 bg-sky-500/10 text-sky-700 dark:text-sky-400"
+                            >
+                              <div className="flex-1 px-2.5 flex items-center justify-between gap-2 min-w-0">
+                                <span
+                                  className="truncate min-w-0"
+                                  title={pl.raw}
+                                >
+                                  {getDiffLineCode(pl) || " "}
+                                </span>
+                                {renderHunkRevertControls(hunk, hunkKey)}
+                              </div>
+                            </div>
+                          );
+                        }
+                        if (row.kind === "meta" && row.headerLine) {
+                          const pl = row.headerLine;
+                          return (
+                            <div
+                              key={row.key}
+                              data-testid="diff-meta-row"
+                              className="flex items-stretch min-w-0 text-muted-foreground/80"
+                            >
+                              <div className="flex-1 px-2.5 flex items-center justify-between gap-2 min-w-0">
+                                <span
+                                  className="truncate min-w-0"
+                                  title={pl.raw}
+                                >
+                                  {getDiffLineCode(pl) || " "}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        }
+                        const oldLine = row.oldLine;
+                        const newLine = row.newLine;
+                        const oldLineNumber = oldLine?.oldLine ?? null;
+                        const newLineNumber = newLine?.newLine ?? null;
+                        const oldAnchoredNotes =
+                          oldLineNumber !== null
+                            ? fileDraftNotes.filter(
+                                (n) =>
+                                  n.side === "old" &&
+                                  n.endLine === oldLineNumber &&
+                                  n.id !== activeSelection?.editingCommentId,
+                              )
+                            : [];
+                        const newAnchoredNotes =
+                          newLineNumber !== null
+                            ? fileDraftNotes.filter(
+                                (n) =>
+                                  n.side === "new" &&
+                                  n.endLine === newLineNumber &&
+                                  n.id !== activeSelection?.editingCommentId,
+                              )
+                            : [];
+                        const showOldEditor = Boolean(
+                          activeSelection &&
+                            activeSelection.filePath === entry.path &&
+                            activeSelection.side === "old" &&
+                            oldLineNumber === activeSelection.endLine,
+                        );
+                        const showNewEditor = Boolean(
+                          activeSelection &&
+                            activeSelection.filePath === entry.path &&
+                            activeSelection.side === "new" &&
+                            newLineNumber === activeSelection.endLine,
+                        );
+                        return (
+                          <React.Fragment key={row.key}>
+                            <div
+                              data-testid="diff-split-row"
+                              data-row-kind={row.kind}
+                              className="grid grid-cols-2 items-stretch divide-x divide-border/40"
+                            >
+                              {renderSplitCell("old", oldLine)}
+                              {renderSplitCell("new", newLine)}
+                            </div>
+                            <DiffLineNotes
+                              activeSelection={activeSelection}
+                              anchoredNotes={oldAnchoredNotes}
+                              showEditor={showOldEditor}
+                              noteDraft={noteDraft}
+                              onNoteDraftChange={setNoteDraft}
+                              onSaveEditor={handleSaveNote}
+                              onCancelEditor={cancelNoteEditor}
+                              onEditNote={editNote}
+                              onDeleteNote={deleteNote}
+                            />
+                            <DiffLineNotes
+                              activeSelection={activeSelection}
+                              anchoredNotes={newAnchoredNotes}
+                              showEditor={showNewEditor}
+                              noteDraft={noteDraft}
+                              onNoteDraftChange={setNoteDraft}
+                              onSaveEditor={handleSaveNote}
+                              onCancelEditor={cancelNoteEditor}
+                              onEditNote={editNote}
+                              onDeleteNote={deleteNote}
+                            />
+                          </React.Fragment>
+                        );
+                      })}
+                      {truncatedFooter}
+                    </>
                   ) : (
                     <>
                       {parsedLines.map((pl) => {
@@ -1893,225 +2446,26 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                                 >
                                   {pl.raw || " "}
                                 </span>
-                                {isHunk && hunk && hunkKey && onRevertHunk && canRevertEntry && (
-                                  <span className="inline-flex items-center gap-1 font-sans shrink-0 ml-2">
-                                    {confirmRevertHunkKey === hunkKey ? (
-                                      <>
-                                        <button
-                                          type="button"
-                                          disabled={revertingHunkKey === hunkKey}
-                                          onClick={async () => {
-                                            setRevertingHunkKey(hunkKey);
-                                            setActionStatus(null);
-                                            try {
-                                              await onRevertHunk(entry.path, hunk.patch);
-                                              setConfirmRevertHunkKey(null);
-                                              setActionStatus({
-                                                ok: true,
-                                                text: t(
-                                                  "diffReview.hunk.revertedHunk",
-                                                  { path: entry.path },
-                                                ),
-                                              });
-                                            } catch (err) {
-                                              setActionStatus({
-                                                ok: false,
-                                                text: String(err),
-                                              });
-                                            } finally {
-                                              setRevertingHunkKey(null);
-                                            }
-                                          }}
-                                          className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0 text-[10px] font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-500/25"
-                                        >
-                                          {revertingHunkKey === hunkKey ? (
-                                            <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                                          ) : (
-                                            <RotateCcw className="h-2.5 w-2.5" />
-                                          )}
-                                          <span>
-                                            {t("diffReview.fileRow.confirm")}
-                                          </span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setConfirmRevertHunkKey(null)}
-                                          className="rounded border border-border bg-background/80 px-1.5 py-0 text-[10px] text-muted-foreground hover:text-foreground"
-                                        >
-                                          {t("diffReview.fileRow.cancel")}
-                                        </button>
-                                      </>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        aria-label={t(
-                                          "diffReview.hunk.revertHunkAriaLabel",
-                                          {
-                                            index: hunk.index + 1,
-                                            path: entry.path,
-                                          },
-                                        )}
-                                        title={t("diffReview.hunk.revertHunkTitle")}
-                                        onClick={() => setConfirmRevertHunkKey(hunkKey)}
-                                        className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-background/70 px-1.5 py-0 text-[10px] font-medium text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/40 transition-colors"
-                                      >
-                                        <RotateCcw className="h-2.5 w-2.5" />
-                                        <span>
-                                          {t("diffReview.hunk.revertHunk")}
-                                        </span>
-                                      </button>
-                                    )}
-                                  </span>
-                                )}
+                                {isHunk &&
+                                  renderHunkRevertControls(hunk, hunkKey)}
                               </div>
                             </div>
 
-                            {/* Anchored saved review notes on this line */}
-                            {anchoredNotes.map((note) => (
-                              <div
-                                key={note.id}
-                                data-testid="diff-anchored-note"
-                                className="mx-2 my-1.5 rounded-lg border border-sky-500/30 bg-card/95 px-2.5 py-2 font-sans text-xs shadow-xs"
-                              >
-                                <div className="flex items-center justify-between gap-2 mb-1">
-                                  <span className="inline-flex items-center gap-1.5 text-[10px] font-medium text-sky-600 dark:text-sky-400">
-                                    <MessageSquare className="h-3 w-3 shrink-0" />
-                                    <span className="font-mono">
-                                      {formatDiffLineRange(note)}
-                                    </span>
-                                  </span>
-                                  <div className="flex items-center gap-1">
-                                    <button
-                                      type="button"
-                                      aria-label={t(
-                                        "diffReview.notes.editNoteAriaLabel",
-                                        {
-                                          path: note.filePath,
-                                          range: formatDiffLineRange(note),
-                                        },
-                                      )}
-                                      onClick={() => {
-                                        setActiveSelection({
-                                          filePath: note.filePath,
-                                          side: note.side,
-                                          anchorLine: note.startLine,
-                                          startLine: note.startLine,
-                                          endLine: note.endLine,
-                                          editingCommentId: note.id,
-                                        });
-                                        setNoteDraft(note.comment);
-                                      }}
-                                      className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-                                    >
-                                      <Pencil className="h-2.5 w-2.5" />
-                                      <span>{t("diffReview.notes.edit")}</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      aria-label={t(
-                                        "diffReview.notes.deleteNoteAriaLabel",
-                                        {
-                                          path: note.filePath,
-                                          range: formatDiffLineRange(note),
-                                        },
-                                      )}
-                                      onClick={() =>
-                                        updateDraftComments((prev) =>
-                                          prev.filter((item) => item.id !== note.id),
-                                        )
-                                      }
-                                      className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
-                                    >
-                                      <Trash2 className="h-2.5 w-2.5" />
-                                      <span>{t("diffReview.notes.delete")}</span>
-                                    </button>
-                                  </div>
-                                </div>
-                                <p className="text-xs text-foreground whitespace-pre-wrap break-words">
-                                  {note.comment}
-                                </p>
-                              </div>
-                            ))}
-
-                            {/* Inline note editor */}
-                            {showEditorHere && activeSelection && (
-                              <div
-                                data-testid="diff-note-editor"
-                                className="mx-2 my-1.5 rounded-lg border border-sky-500/45 bg-card p-2.5 font-sans text-xs shadow-sm space-y-2"
-                              >
-                                <div className="flex items-center justify-between gap-2 flex-wrap">
-                                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-sky-600 dark:text-sky-400">
-                                    <MessageSquare className="h-3 w-3 shrink-0" />
-                                    <span className="font-mono">
-                                      {entry.path}:{formatDiffLineRange(activeSelection)}
-                                    </span>
-                                  </span>
-                                  <span className="text-[10px] text-muted-foreground">
-                                    {t("diffReview.notes.expandRangeHint")}
-                                  </span>
-                                </div>
-                                <textarea
-                                  autoFocus
-                                  rows={2}
-                                  aria-label={t("diffReview.notes.editorAriaLabel")}
-                                  placeholder={t(
-                                    "diffReview.notes.editorPlaceholder",
-                                  )}
-                                  value={noteDraft}
-                                  onChange={(e) => setNoteDraft(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Escape") {
-                                      e.preventDefault();
-                                      setActiveSelection(null);
-                                      setNoteDraft("");
-                                    } else if (
-                                      e.key === "Enter" &&
-                                      (e.metaKey || e.ctrlKey)
-                                    ) {
-                                      e.preventDefault();
-                                      handleSaveNote();
-                                    }
-                                  }}
-                                  className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-sky-500/60 resize-y"
-                                />
-                                <div className="flex items-center justify-end gap-1.5">
-                                  <Button
-                                    type="button"
-                                    size="xs"
-                                    variant="ghost"
-                                    onClick={() => {
-                                      setActiveSelection(null);
-                                      setNoteDraft("");
-                                    }}
-                                    className="h-6 px-2 text-[11px]"
-                                  >
-                                    {t("diffReview.fileRow.cancel")}
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    size="xs"
-                                    disabled={!noteDraft.trim()}
-                                    onClick={handleSaveNote}
-                                    className="h-6 px-2.5 text-[11px]"
-                                  >
-                                    {activeSelection.editingCommentId
-                                      ? t("diffReview.notes.updateNote")
-                                      : t("diffReview.notes.addNote")}
-                                  </Button>
-                                </div>
-                              </div>
-                            )}
+                            <DiffLineNotes
+                              activeSelection={activeSelection}
+                              anchoredNotes={anchoredNotes}
+                              showEditor={showEditorHere}
+                              noteDraft={noteDraft}
+                              onNoteDraftChange={setNoteDraft}
+                              onSaveEditor={handleSaveNote}
+                              onCancelEditor={cancelNoteEditor}
+                              onEditNote={editNote}
+                              onDeleteNote={deleteNote}
+                            />
                           </React.Fragment>
                         );
                       })}
-                      {isTruncated && (
-                        <div className="flex items-center gap-2 border-t border-amber-500/20 bg-amber-500/10 px-3 py-2 font-sans text-[11px] text-amber-700 dark:text-amber-300">
-                          <Scissors className="h-3.5 w-3.5 shrink-0" />
-                          <span>
-                            {t("diffReview.omission.messages.truncatedFooter")}
-                          </span>
-                        </div>
-                      )}
+                      {truncatedFooter}
                     </>
                   )}
                 </div>

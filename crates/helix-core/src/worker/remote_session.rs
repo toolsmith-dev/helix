@@ -4482,6 +4482,7 @@ pub async fn get_remote_session_git_diff_view(
     session: &Session,
     scope: crate::service::SessionGitDiffScope,
     base_branch: Option<&str>,
+    ignore_whitespace: bool,
 ) -> Result<crate::service::SessionGitDiffView, String> {
     let endpoint = resolve_endpoint_for_bound_session(db, acp_manager, session).await?;
     let scope_value = scope.as_str();
@@ -4498,7 +4499,11 @@ pub async fn get_remote_session_git_diff_view(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let mut session_payload = json!({ "sessionId": rsid, "scope": scope_value });
+        let mut session_payload = json!({
+            "sessionId": rsid,
+            "scope": scope_value,
+            "ignoreWhitespace": ignore_whitespace
+        });
         if let Some(base) = base_branch {
             session_payload["baseBranch"] = json!(base);
         }
@@ -4511,6 +4516,9 @@ pub async fn get_remote_session_git_diff_view(
         {
             return Ok(view);
         }
+        // Legacy view fallback: peers that predate `get_session_git_diff_view` cannot
+        // honor `ignoreWhitespace`; the Review panel applies client-side whitespace
+        // filtering to legacy responses.
         if let Ok(files) = peer_rpc_call::<Vec<FileChangeEntry>>(
             &endpoint,
             "get_session_git_diff",
@@ -4540,7 +4548,11 @@ pub async fn get_remote_session_git_diff_view(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "Remote session has no remote_working_dir configured".to_string())?;
-    let mut dir_payload = json!({ "dir": dir, "scope": scope_value });
+    let mut dir_payload = json!({
+        "dir": dir,
+        "scope": scope_value,
+        "ignoreWhitespace": ignore_whitespace
+    });
     if let Some(base) = base_branch {
         dir_payload["baseBranch"] = json!(base);
     }
@@ -4553,6 +4565,8 @@ pub async fn get_remote_session_git_diff_view(
     {
         return Ok(view);
     }
+    // Legacy view fallback: older peers ignore `ignoreWhitespace`; the Review panel
+    // applies client-side whitespace filtering to legacy responses.
     let files = peer_rpc_call::<Vec<FileChangeEntry>>(
         &endpoint,
         "get_directory_git_diff",

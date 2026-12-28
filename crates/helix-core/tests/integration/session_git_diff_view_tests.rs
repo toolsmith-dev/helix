@@ -461,6 +461,7 @@ async fn detached_head_unborn_and_non_git_dirs_fall_back_gracefully() {
         SessionGitDiffScope::Auto,
         None,
         false,
+        true,
     );
     assert_eq!(detached_view.scope, SessionGitDiffScope::WorkingTree);
     assert_eq!(detached_view.branch, None);
@@ -481,6 +482,7 @@ async fn detached_head_unborn_and_non_git_dirs_fall_back_gracefully() {
         SessionGitDiffScope::Auto,
         None,
         false,
+        true,
     );
     assert_eq!(unborn_view.scope, SessionGitDiffScope::WorkingTree);
     assert_eq!(unborn_view.branch.as_deref(), Some("main"));
@@ -500,6 +502,7 @@ async fn detached_head_unborn_and_non_git_dirs_fall_back_gracefully() {
         SessionGitDiffScope::Branch,
         Some("main"),
         false,
+        true,
     );
     assert_eq!(plain_view.scope, SessionGitDiffScope::WorkingTree);
     assert!(plain_view.files.is_empty());
@@ -864,6 +867,7 @@ async fn full_ref_binding_and_override_also_select_newer_origin_merge_base() {
         session.id,
         None,
         Some("refs/heads/main".to_string()),
+        true,
     )
     .await
     .unwrap();
@@ -996,6 +1000,7 @@ async fn explicit_full_refs_preserve_branch_names_starting_with_origin() {
             session.id,
             None,
             Some(override_ref.to_string()),
+            true,
         )
         .await
         .unwrap();
@@ -1087,6 +1092,7 @@ fn working_tree_symlinks_render_link_target_instead_of_target_contents() {
         SessionGitDiffScope::Auto,
         None,
         false,
+        true,
     );
     let entry = file_in(&view, "link.txt").expect("untracked symlink entry");
     assert_eq!(entry.status, "added");
@@ -1133,4 +1139,187 @@ fn legacy_remote_diff_view_is_git_only_when_there_is_positive_evidence() {
     );
     assert!(files_only.is_git);
     assert_eq!(files_only.files.len(), 1);
+}
+
+#[tokio::test]
+async fn whitespace_only_working_tree_changes_are_hidden_by_default_and_visible_when_disabled() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+    let tmp = TempDirGuard::new("helix-whitespace-working-tree-diff");
+    init_repo(tmp.path(), "main");
+
+    write_file(tmp.path(), "ws-only.txt", "alpha beta\nline2\n");
+    write_file(
+        tmp.path(),
+        "mixed.txt",
+        "a b\nreal\nc d\nkeep1\nkeep2\nkeep3\nkeep4\nreal2\nend\n",
+    );
+    write_file(tmp.path(), "real.txt", "before\n");
+    commit_all(tmp.path(), "base");
+
+    write_file(tmp.path(), "ws-only.txt", "alpha  beta\nline2 \n");
+    write_file(
+        tmp.path(),
+        "mixed.txt",
+        "a  b\nreal\nc  d\nkeep1\nkeep2\nkeep3\nkeep4\nreal2_2\nend\n",
+    );
+    write_file(tmp.path(), "real.txt", "after\n");
+    // New/untracked files have no old side and must remain visible.
+    write_file(tmp.path(), "untracked.txt", "   \t\n");
+
+    let (project, session) = create_project_and_session(&db, tmp.path(), "Whitespace diff").await;
+
+    let view = service::get_session_git_diff_view(&db, &acp, session.id.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(view.scope, SessionGitDiffScope::WorkingTree);
+    assert!(
+        file_in(&view, "ws-only.txt").is_none(),
+        "whitespace-only modified file should be omitted when ignore is on"
+    );
+    assert!(file_in(&view, "real.txt").is_some());
+
+    let mixed = file_in(&view, "mixed.txt").expect("mixed file real hunk");
+    assert_eq!(mixed.added, 1);
+    assert_eq!(mixed.removed, 1);
+    assert!(
+        mixed.diff.contains("@@ -5,5 +5,5 @@"),
+        "real hunk header should retain accurate old/new line numbers: {}",
+        mixed.diff
+    );
+    assert!(mixed.diff.contains("-real2"), "diff was {}", mixed.diff);
+    assert!(mixed.diff.contains("+real2_2"), "diff was {}", mixed.diff);
+    assert!(
+        !mixed.diff.contains("a  b") && !mixed.diff.contains("c  d"),
+        "whitespace-only changes leaked into mixed diff: {}",
+        mixed.diff
+    );
+
+    let untracked = file_in(&view, "untracked.txt").expect("new whitespace file stays visible");
+    assert_eq!(untracked.status, "added");
+    assert_eq!(untracked.added, 1);
+    assert_eq!(untracked.removed, 0);
+    assert!(untracked.diff.contains("+   \t"), "diff was {}", untracked.diff);
+
+    // Disabling the option reproduces the unfiltered diff (including whitespace-only changes).
+    let unfiltered = service::get_session_git_diff_view_with_base(
+        &db,
+        &acp,
+        session.id,
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    let ws = file_in(&unfiltered, "ws-only.txt").expect("unfiltered whitespace file");
+    assert_eq!(ws.status, "modified");
+    assert_eq!(ws.added, 2);
+    assert_eq!(ws.removed, 2);
+    assert!(ws.diff.contains("-alpha beta"));
+    assert!(ws.diff.contains("+alpha  beta"));
+    assert!(ws.diff.contains("-line2"));
+    assert!(ws.diff.contains("+line2 "));
+
+    let mixed_unfiltered = file_in(&unfiltered, "mixed.txt").unwrap();
+    assert!(mixed_unfiltered.diff.contains("-a b"));
+    assert!(mixed_unfiltered.diff.contains("+a  b"));
+    assert!(mixed_unfiltered.diff.contains("-real2"));
+    assert!(mixed_unfiltered.diff.contains("+real2_2"));
+    assert!(file_in(&unfiltered, "untracked.txt").is_some());
+    assert_eq!(project.id, session.project_id.unwrap());
+}
+
+#[tokio::test]
+async fn branch_diff_hides_whitespace_only_committed_changes_and_keeps_real_hunks() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+    let tmp = TempDirGuard::new("helix-whitespace-branch-diff");
+    init_repo(tmp.path(), "main");
+
+    write_file(tmp.path(), "ws-only.txt", "one two\n");
+    write_file(
+        tmp.path(),
+        "mixed.txt",
+        "first\nsecond\nthird\nfourth\nfifth\nsixth\nseventh\n",
+    );
+    let base_sha = commit_all(tmp.path(), "base");
+
+    run_git(tmp.path(), &["checkout", "-q", "-b", "feat/whitespace"]);
+    write_file(tmp.path(), "ws-only.txt", "one   two\n");
+    write_file(
+        tmp.path(),
+        "mixed.txt",
+        "first \nsecond\nthird\nfourth\nfifth\nsixth\nseventh_changed\n",
+    );
+    write_file(tmp.path(), "real.txt", "real\n");
+    let head_sha = commit_all(tmp.path(), "whitespace and real changes");
+
+    let (_project, session) =
+        create_project_and_session(&db, tmp.path(), "Branch whitespace diff").await;
+    let view = service::get_session_git_diff_view(
+        &db,
+        &acp,
+        session.id.clone(),
+        Some("branch".to_string()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(view.scope, SessionGitDiffScope::Branch);
+    assert_eq!(view.branch.as_deref(), Some("feat/whitespace"));
+    assert_eq!(view.base_branch.as_deref(), Some("main"));
+    assert_eq!(view.merge_base.as_deref(), Some(base_sha.as_str()));
+
+    assert!(
+        file_in(&view, "ws-only.txt").is_none(),
+        "committed whitespace-only change should be omitted when ignore is on"
+    );
+    let mixed = file_in(&view, "mixed.txt").expect("committed real change retained");
+    assert_eq!(mixed.added, 1);
+    assert_eq!(mixed.removed, 1);
+    assert!(
+        mixed.diff.contains("@@ -4,4 +4,4 @@"),
+        "hunk header should be adjusted for the removed whitespace-only line: {}",
+        mixed.diff
+    );
+    assert!(mixed.diff.contains("-seventh"), "diff was {}", mixed.diff);
+    assert!(mixed.diff.contains("+seventh_changed"), "diff was {}", mixed.diff);
+    assert!(
+        !mixed.diff.contains("first "),
+        "whitespace-only line change leaked: {}",
+        mixed.diff
+    );
+    let real = file_in(&view, "real.txt").expect("added file");
+    assert_eq!(real.status, "added");
+    assert_eq!(run_git(tmp.path(), &["rev-parse", "HEAD"]), head_sha);
+
+    // Working-tree scope shows no changes because everything is committed.
+    let working_view = service::get_session_git_diff_view(
+        &db,
+        &acp,
+        session.id.clone(),
+        Some("workingTree".to_string()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(working_view.scope, SessionGitDiffScope::WorkingTree);
+    assert!(working_view.files.is_empty());
+
+    // Disabling the option includes the committed whitespace-only modification.
+    let unfiltered = service::get_session_git_diff_view_with_base(
+        &db,
+        &acp,
+        session.id,
+        Some("branch".to_string()),
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    let ws = file_in(&unfiltered, "ws-only.txt").expect("whitespace diff visible when disabled");
+    assert_eq!(ws.status, "modified");
+    assert_eq!(ws.added, 1);
+    assert_eq!(ws.removed, 1);
+    assert!(ws.diff.contains("-one two"));
+    assert!(ws.diff.contains("+one   two"));
 }
