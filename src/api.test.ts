@@ -1136,6 +1136,7 @@ describe("api Tauri invoke wrappers", () => {
       uiMode: "advanced" as const,
       onboardingCompleted: false,
       maxConcurrentLocalWorkstreams: 3,
+      maxConsecutiveAutonomousWakeups: 10,
       resourceGuardMaxRamPercent: 85,
       resourceGuardMaxCpuPercent: 90,
       resourceGuardMinFreeDiskGb: 10,
@@ -1146,6 +1147,11 @@ describe("api Tauri invoke wrappers", () => {
     await api.updateUiSettings(sampleSettings);
     expect(mockedInvoke).toHaveBeenCalledWith("update_ui_settings", {
       settings: sampleSettings,
+    });
+
+    await api.resumeCaptainMonitoring("cap-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("resume_captain_monitoring", {
+      sessionId: "cap-1",
     });
 
     await api.getHostResourceSnapshot();

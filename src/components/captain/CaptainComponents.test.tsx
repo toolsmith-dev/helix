@@ -118,6 +118,57 @@ describe("CaptainMessageCard", () => {
     ).toBeTruthy();
   });
 
+  it("shows Resume monitoring on paused loop_guard cards and calls the handler with loading state", async () => {
+    let resolveResume = () => {};
+    const onResumeMonitoring = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveResume = resolve;
+        }),
+    );
+    const message: Message = {
+      id: "msg-loop-resume",
+      session_id: "cap-1",
+      role: "assistant",
+      content: "Autonomous background updates paused after 2 wakeups.",
+      visibility: "visible",
+      metadata_json: JSON.stringify({ captainMessageKind: "loop_guard" }),
+      created_at: "2026-12-25T00:06:30Z",
+    };
+
+    const { rerender } = render(
+      <CaptainMessageCard
+        message={message}
+        sessionId="cap-1"
+        loopGuardPaused={true}
+        onResumeMonitoring={onResumeMonitoring}
+      />,
+    );
+
+    const btn = screen.getByTestId("captain-resume-monitoring-btn");
+    expect(btn).toHaveTextContent("Resume monitoring");
+    fireEvent.click(btn);
+    expect(onResumeMonitoring).toHaveBeenCalledTimes(1);
+    expect(btn).toBeDisabled();
+    expect(btn).toHaveTextContent("Resuming…");
+
+    resolveResume();
+    await waitFor(() => {
+      expect(btn).not.toBeDisabled();
+      expect(btn).toHaveTextContent("Resume monitoring");
+    });
+
+    rerender(
+      <CaptainMessageCard
+        message={message}
+        sessionId="cap-1"
+        loopGuardPaused={false}
+        onResumeMonitoring={onResumeMonitoring}
+      />,
+    );
+    expect(screen.queryByTestId("captain-resume-monitoring-btn")).toBeNull();
+  });
+
   it("renders inline Acknowledge button on active Milestone and Alert cards with loading state and transitions to Acknowledged", async () => {
     let resolveAck = () => {};
     const onAck = vi.fn(
@@ -403,6 +454,39 @@ describe("CaptainStatusBar", () => {
       screen.getByRole("button", { name: "Toggle Captain Internal Log" }),
     );
     expect(onToggleInternalLog).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Resume monitoring in the loop-guard banner and invokes the callback once", async () => {
+    const onResumeMonitoring = vi.fn().mockResolvedValue(undefined);
+    const liveState: CaptainLiveState = {
+      sessionId: "cap-1",
+      state: "awaiting_user",
+      summary: "Autonomous updates paused after 2 cycles — reply to resume",
+      activeChildCount: 0,
+      activeTurnKind: null,
+      consecutiveWakeups: 2,
+      loopGuardPaused: true,
+      recentTraces: [],
+      updatedAt: "2026-12-25T00:06:00Z",
+    };
+
+    render(
+      <CaptainStatusBar
+        liveState={liveState}
+        workstreamCount={0}
+        runningWorkstreamCount={0}
+        onToggleWorkstreams={vi.fn()}
+        onToggleInternalLog={vi.fn()}
+        onResumeMonitoring={onResumeMonitoring}
+      />,
+    );
+
+    const btn = screen.getByTestId("captain-loop-guard-resume-btn");
+    expect(btn).toHaveTextContent("Resume monitoring");
+    fireEvent.click(btn);
+    await waitFor(() => {
+      expect(onResumeMonitoring).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("shows amber attention indicator and awaiting_user summary when a workstream needs approval", () => {

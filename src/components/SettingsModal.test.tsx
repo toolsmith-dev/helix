@@ -1922,6 +1922,61 @@ describe("SettingsModal", () => {
     expect(onUpdateSettings).toHaveBeenCalledWith({ uiMode: "advanced" });
   });
 
+  it("renders the autonomous wakeup loop-guard limit in the Captain tab and clamps updates", () => {
+    const onUpdateSettings = vi.fn();
+    const { rerender } = render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="captain"
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByLabelText(
+      "Max consecutive autonomous wakeups",
+    ) as HTMLInputElement;
+    expect(input.value).toBe("10");
+
+    fireEvent.change(input, { target: { value: "25" } });
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      maxConsecutiveAutonomousWakeups: 25,
+    });
+    onUpdateSettings.mockClear();
+
+    fireEvent.change(input, { target: { value: "5000" } });
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      maxConsecutiveAutonomousWakeups: 1000,
+    });
+    onUpdateSettings.mockClear();
+
+    fireEvent.change(input, { target: { value: "-5" } });
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      maxConsecutiveAutonomousWakeups: 0,
+    });
+
+    rerender(
+      <SettingsModal
+        settings={{ ...DEFAULT_SETTINGS, maxConsecutiveAutonomousWakeups: 0 }}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="captain"
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(input.value).toBe("0");
+    expect(screen.getByText("Unlimited")).toBeInTheDocument();
+  });
+
   it("renders Resource Management & Concurrency controls in the Captain tab and updates clamped settings", () => {
     const onUpdateSettings = vi.fn();
     const { rerender } = render(

@@ -39,6 +39,10 @@
     "workstreamCount_other": "{{count}} flux de travail",
     "log": "Journal"
   },
+  "loopGuard": {
+    "resumeMonitoring": "Reprendre le suivi",
+    "resuming": "Reprise…"
+  },
   "workstreams": {
     "title": "Flux de travail actifs",
     "refresh": "Actualiser les flux de travail",

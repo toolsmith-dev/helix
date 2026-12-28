@@ -39,6 +39,10 @@
     "workstreamCount_other": "{{count}} 个工作流",
     "log": "日志"
   },
+  "loopGuard": {
+    "resumeMonitoring": "恢复监控",
+    "resuming": "正在恢复…"
+  },
   "workstreams": {
     "title": "活跃工作流",
     "refresh": "刷新工作流",

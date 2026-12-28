@@ -301,6 +301,7 @@ pub fn run() {
                         app_dir.clone(),
                     ),
                 );
+                helix_core::service::load_captain_loop_guard_settings(&pool, &acp_manager).await;
                 acp_manager.start_idle_reaper();
                 helix_core::storage::spawn_auto_retention_task(pool.clone(), acp_manager.clone());
                 // Pre-warm shell/registry PATH discovery off the async executor so the first
@@ -518,6 +519,7 @@ pub fn run() {
             commands::update_storage_retention_config,
             commands::list_messages_for_session,
             commands::get_captain_live_state,
+            commands::resume_captain_monitoring,
             commands::list_captain_workstreams,
             commands::list_captain_plans,
             commands::list_all_workstreams,

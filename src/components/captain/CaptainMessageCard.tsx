@@ -11,6 +11,7 @@ import {
   Info,
   Loader2,
   PauseCircle,
+  Play,
 } from "lucide-react";
 import type {
   CaptainMessageKind,
@@ -101,6 +102,8 @@ interface CaptainMessageCardProps {
   notificationStatus?: "active" | "acknowledged" | null;
   onAcknowledgeNotification?: (notificationId: string) => void | Promise<void>;
   onTriggerSuggestedAction?: (prompt: string) => void | Promise<void>;
+  onResumeMonitoring?: () => void | Promise<void>;
+  loopGuardPaused?: boolean;
   isCaptainRunning?: boolean;
   hasSubsequentUserReply?: boolean;
 }
@@ -204,6 +207,8 @@ export default function CaptainMessageCard({
   notificationStatus,
   onAcknowledgeNotification,
   onTriggerSuggestedAction,
+  onResumeMonitoring,
+  loopGuardPaused = false,
   isCaptainRunning = false,
   hasSubsequentUserReply = false,
 }: CaptainMessageCardProps) {
@@ -213,6 +218,7 @@ export default function CaptainMessageCard({
     [message.metadata_json],
   );
   const [isAcknowledging, setIsAcknowledging] = useState(false);
+  const [isResumingMonitoring, setIsResumingMonitoring] = useState(false);
   const [sendingActionIndex, setSendingActionIndex] = useState<number | null>(null);
   const sendingActionRef = useRef(false);
   const mountedRef = useRef(true);
@@ -260,6 +266,18 @@ export default function CaptainMessageCard({
       sendingActionRef.current = false;
       if (mountedRef.current) {
         setSendingActionIndex(null);
+      }
+    }
+  };
+
+  const handleResumeMonitoring = async () => {
+    if (!onResumeMonitoring || isResumingMonitoring) return;
+    setIsResumingMonitoring(true);
+    try {
+      await onResumeMonitoring();
+    } finally {
+      if (mountedRef.current) {
+        setIsResumingMonitoring(false);
       }
     }
   };
@@ -383,6 +401,30 @@ export default function CaptainMessageCard({
           knownFiles={knownFiles}
         />
       </div>
+
+      {kind === "loop_guard" && loopGuardPaused && onResumeMonitoring && (
+        <div className="pt-1">
+          <button
+            type="button"
+            data-testid="captain-resume-monitoring-btn"
+            disabled={isResumingMonitoring}
+            aria-busy={isResumingMonitoring || undefined}
+            onClick={() => void handleResumeMonitoring()}
+            className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 px-2.5 py-1 text-xs font-medium text-amber-800 dark:text-amber-300 transition-colors cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-amber-500/50 disabled:opacity-60 disabled:cursor-wait"
+          >
+            {isResumingMonitoring ? (
+              <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+            ) : (
+              <Play className="h-3 w-3 shrink-0" />
+            )}
+            <span>
+              {isResumingMonitoring
+                ? t("loopGuard.resuming")
+                : t("loopGuard.resumeMonitoring")}
+            </span>
+          </button>
+        </div>
+      )}
 
       {relatedIds.length > 0 && (
         <div

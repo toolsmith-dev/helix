@@ -700,6 +700,17 @@ pub async fn get_captain_live_state(
 }
 
 #[tauri::command]
+pub async fn resume_captain_monitoring(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+) -> Result<helix_core::captain::CaptainLiveState, String> {
+    let sink = sink_for(&app);
+    service::resume_captain_monitoring(Some(sink), &db, acp_manager.inner(), session_id).await
+}
+
+#[tauri::command]
 pub async fn list_captain_workstreams(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
@@ -2091,7 +2102,13 @@ pub async fn update_ui_settings(
     settings: helix_core::ui_preferences::UiSettings,
 ) -> Result<helix_core::ui_preferences::UiSettings, String> {
     let sink = sink_for(&app);
-    let updated = service::update_ui_settings(&db, settings, Some(&sink)).await?;
+    let updated = service::update_ui_settings_with_captain(
+        &db,
+        &acp_manager,
+        settings,
+        Some(&sink),
+    )
+    .await?;
     acp_manager.workstream_governor.trigger_drain(
         Some(sink),
         db.inner().clone(),

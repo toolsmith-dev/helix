@@ -42,6 +42,7 @@ vi.mock("../../backend", async (importOriginal) => {
 
 const listMessagesMock = vi.fn();
 const getCaptainLiveStateMock = vi.fn();
+const resumeCaptainMonitoringMock = vi.fn();
 const listCaptainWorkstreamsMock = vi.fn();
 const listCaptainPlansMock = vi.fn();
 const createMessageMock = vi.fn();
@@ -67,6 +68,8 @@ vi.mock("../../api", async (importOriginal) => {
     ...stubbed,
     listMessagesForSession: (...args: unknown[]) => listMessagesMock(...args),
     getCaptainLiveState: (...args: unknown[]) => getCaptainLiveStateMock(...args),
+    resumeCaptainMonitoring: (...args: unknown[]) =>
+      resumeCaptainMonitoringMock(...args),
     listCaptainWorkstreams: (...args: unknown[]) =>
       listCaptainWorkstreamsMock(...args),
     listCaptainPlans: (...args: unknown[]) => listCaptainPlansMock(...args),
@@ -352,6 +355,65 @@ describe("SessionView Captain Mode integration", () => {
       expect(
         screen.getByText("Internal reasoning hidden from main chat."),
       ).toBeTruthy();
+    });
+  });
+
+  it("resumes Captain monitoring from the paused loop-guard card and clears the paused live state", async () => {
+    const pausedLive: CaptainLiveState = {
+      sessionId: "cap-1",
+      state: "awaiting_user",
+      summary: "Autonomous updates paused after 2 cycles — reply to resume",
+      activeChildCount: 0,
+      activeTurnKind: null,
+      consecutiveWakeups: 2,
+      loopGuardPaused: true,
+      recentTraces: [],
+      updatedAt: "2026-12-25T00:02:00Z",
+    };
+    const resumedLive: CaptainLiveState = {
+      ...pausedLive,
+      state: "idle",
+      summary: "",
+      consecutiveWakeups: 0,
+      loopGuardPaused: false,
+      updatedAt: "2026-12-25T00:02:05Z",
+    };
+    getCaptainLiveStateMock.mockResolvedValue(pausedLive);
+    resumeCaptainMonitoringMock.mockResolvedValue(resumedLive);
+    const loopGuardMessage: Message = {
+      id: "m-loop-guard",
+      session_id: "cap-1",
+      role: "assistant",
+      content:
+        "Autonomous background updates paused after 2 consecutive wakeups without user input. Send any message to resume Captain monitoring.",
+      visibility: "visible",
+      metadata_json: JSON.stringify({ captainMessageKind: "loop_guard" }),
+      created_at: "2026-12-25T00:01:30Z",
+    };
+    listMessagesMock.mockImplementation(async () => [loopGuardMessage]);
+    listCaptainWorkstreamsMock.mockResolvedValue([]);
+    listCaptainPlansMock.mockResolvedValue([]);
+    getSessionStatsMock.mockResolvedValue(null);
+    getSessionGitBranchMock.mockResolvedValue(null);
+    listNotificationsMock.mockResolvedValue([]);
+
+    render(
+      <SessionView session={captainSession} settings={DEFAULT_SETTINGS} />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-loop-guard-banner")).toBeTruthy();
+      expect(screen.getByTestId("captain-resume-monitoring-btn")).toBeTruthy();
+      expect(screen.getByTestId("captain-loop-guard-resume-btn")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId("captain-resume-monitoring-btn"));
+    await waitFor(() => {
+      expect(resumeCaptainMonitoringMock).toHaveBeenCalledWith("cap-1");
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("captain-loop-guard-banner")).toBeNull();
+      expect(screen.queryByTestId("captain-resume-monitoring-btn")).toBeNull();
     });
   });
 

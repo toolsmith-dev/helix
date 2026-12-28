@@ -456,6 +456,7 @@ import {
   getSessionGitDiff,
   getSessionLiveState,
   getCaptainLiveState,
+  resumeCaptainMonitoring,
   clearSessionLogs,
   getSessionStats,
   getTeamworkRunSnapshot,
@@ -7974,6 +7975,30 @@ export default function SessionView({
     onConsumeInitialDraft?.();
   }, [session.id, initialQuote, initialParentContext, initialTeamwork]);
 
+  const handleResumeCaptainMonitoring = useCallback(async () => {
+    if (!isCaptainSession) return;
+    try {
+      const live = await resumeCaptainMonitoring(session.id);
+      if (!mountedRef.current || sessionIdRef.current !== session.id) return;
+      if (live) {
+        captainLiveStateRef.current = live;
+        setCaptainLiveState(live);
+        if (Array.isArray(live.recentTraces)) {
+          setCaptainLiveTraces(live.recentTraces);
+        }
+      } else {
+        setCaptainLiveState((prev) =>
+          prev
+            ? { ...prev, loopGuardPaused: false, consecutiveWakeups: 0 }
+            : prev,
+        );
+      }
+      void refreshCaptainWakeups();
+    } catch {
+      // ignore transient errors; live state events will reconcile
+    }
+  }, [isCaptainSession, session.id, refreshCaptainWakeups]);
+
   const handleTriggerCaptainSuggestedAction = useCallback(
     async (prompt: string) => {
       const trimmed = prompt.trim();
@@ -11068,6 +11093,10 @@ export default function SessionView({
                           notificationStatus={notifState.status}
                           onAcknowledgeNotification={handleAcknowledgeCaptainNotification}
                           onTriggerSuggestedAction={handleTriggerCaptainSuggestedAction}
+                          onResumeMonitoring={handleResumeCaptainMonitoring}
+                          loopGuardPaused={Boolean(
+                            captainLiveState?.loopGuardPaused,
+                          )}
                           isCaptainRunning={
                             isLoading || Boolean(captainLiveState?.activeTurnKind)
                           }
@@ -11583,6 +11612,7 @@ export default function SessionView({
                   }
                 }}
                 internalLogOpen={showSidePanel && sidePanelTab === "captain-log"}
+                onResumeMonitoring={handleResumeCaptainMonitoring}
               />
             )}
           </div>
