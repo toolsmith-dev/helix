@@ -122,30 +122,15 @@ function StubPlanningChat({
 }
 
 describe("CaptainPlanDrawer helpers", () => {
-  it("sends only the trimmed topic as the visible starter prompt for every mode", () => {
-    const grill = buildPlanningStarterPrompt({
-      mode: "grill_me",
+  it("sends only the trimmed topic as the visible starter prompt", () => {
+    const prompt = buildPlanningStarterPrompt({
       topic: "  Refactor auth middleware  ",
-      projectName: "Alpha API",
     });
-    expect(grill).toBe("Refactor auth middleware");
-    expect(grill).not.toContain("/grill-me");
-    expect(grill).not.toContain("Alpha API");
-    expect(grill).not.toContain("Guidelines");
-    expect(grill).not.toContain("Target project");
-
-    const spec = buildPlanningStarterPrompt({
-      mode: "draft_spec",
-      topic: "Add webhook retries",
-      projectName: "Alpha API",
-    });
-    expect(spec).toBe("Add webhook retries");
-
-    const freeform = buildPlanningStarterPrompt({
-      mode: "freeform",
-      topic: "Explore caching options",
-    });
-    expect(freeform).toBe("Explore caching options");
+    expect(prompt).toBe("Refactor auth middleware");
+    expect(prompt).not.toContain("/grill-me");
+    expect(prompt).not.toContain("Alpha API");
+    expect(prompt).not.toContain("Guidelines");
+    expect(prompt).not.toContain("Target project");
   });
 
   it("extracts latest substantive visible assistant message and formats handoff", () => {

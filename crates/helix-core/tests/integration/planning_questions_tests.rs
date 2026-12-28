@@ -8,6 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use helix_core::acp::client::AcpClient;
+use helix_core::acp::protocol::AvailableCommand;
 use helix_core::acp::transports::{
     Result as TransportResult, ServerRequestHandler, TrafficLogger, Transport,
 };
@@ -16,7 +17,9 @@ use helix_core::captain::{
     build_planning_system_prompt, is_planning_ask_user_tool_call,
     should_auto_approve_planning_ask_user_tool_call, ASK_USER_TOOL_NAME,
 };
-use helix_core::db::init_memory_db;
+use helix_core::db::{
+    get_session_pending_context, init_memory_db, set_session_pending_context,
+};
 use helix_core::events::EventSink;
 use helix_core::models::{
     SESSION_KIND_CAPTAIN, SESSION_KIND_PLANNING,
@@ -1311,6 +1314,18 @@ async fn planning_hidden_context_is_injected_for_leading_slash_topic() {
     let acp_manager = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
         SecretStore::ephemeral(),
     )));
+    let project = service::create_project(
+        &db,
+        "Plan Target".to_string(),
+        String::new(),
+        "Use strict TypeScript.".to_string(),
+        "/tmp/slash-plan".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
     let agent = service::create_agent_connection(
         &db,
         "OMP".to_string(),
@@ -1322,7 +1337,7 @@ async fn planning_hidden_context_is_injected_for_leading_slash_topic() {
     .expect("create agent");
     let plan = service::create_session_with_worker_kind_and_parent(
         &db,
-        None,
+        Some(project.id.clone()),
         "Grill Me: API Refactor".to_string(),
         Some(agent.id.clone()),
         None,
@@ -1342,11 +1357,25 @@ async fn planning_hidden_context_is_injected_for_leading_slash_topic() {
     )
     .await
     .unwrap();
+    let handoff = "Handoff brief: keep the public API stable.";
+    set_session_pending_context(
+        &db,
+        &plan.id,
+        Some("compacted"),
+        Some(handoff),
+    )
+    .await
+    .expect("set pending context transfer");
 
     let transport = MockPlanningTransport::new(0, String::new(), plan.id.clone(), false);
     acp_manager.sessions.lock().await.insert(
         plan.id.clone(),
-        make_cached_session(transport.clone(), &agent.id, "/tmp/slash-plan", false),
+        make_cached_session(
+            transport.clone(),
+            &agent.id,
+            &project.working_dir,
+            false,
+        ),
     );
 
     service::send_prompt(
@@ -1362,9 +1391,17 @@ async fn planning_hidden_context_is_injected_for_leading_slash_topic() {
 
     let prompts = transport.prompts_received.lock().unwrap().clone();
     assert_eq!(prompts.len(), 1);
-    assert!(prompts[0].contains("<planning_mode>"));
-    assert!(prompts[0].contains("MUST use the structured question tool"));
-    assert!(prompts[0].ends_with(topic));
+    let first_prompt = &prompts[0];
+    assert!(first_prompt.contains("<planning_mode>"));
+    assert!(first_prompt.contains("MUST use the structured question tool"));
+    assert!(first_prompt.contains("Use strict TypeScript."));
+    assert!(first_prompt.contains("[Session Handoff Summary]"));
+    assert!(first_prompt.contains(handoff));
+    assert!(first_prompt.ends_with(topic));
+    assert!(
+        first_prompt.find("<planning_mode>").unwrap() < first_prompt.find(topic).unwrap(),
+        "hidden planning context should be prepended before the leading-slash topic"
+    );
 
     let messages = service::list_messages_for_session(&db, plan.id.clone())
         .await
@@ -1372,6 +1409,17 @@ async fn planning_hidden_context_is_injected_for_leading_slash_topic() {
     let user_messages: Vec<_> = messages.iter().filter(|m| m.role == "user").collect();
     assert_eq!(user_messages.len(), 1);
     assert_eq!(user_messages[0].content, topic);
+    assert!(messages.iter().all(|m| {
+        !m.content.contains("<planning_mode>")
+            && !m.content.contains("[Session Handoff Summary]")
+    }));
+
+    // Initial context (including pending transfer) was delivered and cleared.
+    let (mode, payload) = get_session_pending_context(&db, &plan.id)
+        .await
+        .expect("pending context");
+    assert_eq!(mode, None);
+    assert_eq!(payload, None);
 
     // Context is marked sent for planning, so the second turn is topic-only.
     service::send_prompt(
@@ -1388,6 +1436,200 @@ async fn planning_hidden_context_is_injected_for_leading_slash_topic() {
     assert_eq!(prompts.len(), 2);
     assert_eq!(prompts[1], "Next decision");
     assert!(!prompts[1].contains("<planning_mode>"));
+}
+
+#[tokio::test]
+async fn planning_native_slash_command_is_dispatched_without_planning_context() {
+    let db = init_memory_db().await.expect("init memory db");
+    let acp_manager = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+    let project = service::create_project(
+        &db,
+        "Native Slash Target".to_string(),
+        String::new(),
+        "Use strict TypeScript.".to_string(),
+        "/tmp/native-slash-plan".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+    let agent = service::create_agent_connection(
+        &db,
+        "OMP".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .expect("create agent");
+    let plan = service::create_session_with_worker_kind_and_parent(
+        &db,
+        Some(project.id.clone()),
+        "Grill Me: Native Command".to_string(),
+        Some(agent.id.clone()),
+        None,
+        Some(SESSION_KIND_PLANNING.to_string()),
+        None,
+    )
+    .await
+    .expect("create planning session");
+
+    let handoff = "Handoff brief: preserve native command dispatch.";
+    set_session_pending_context(
+        &db,
+        &plan.id,
+        Some("compacted"),
+        Some(handoff),
+    )
+    .await
+    .expect("set pending context transfer");
+
+    // Agent advertises a native slash command (with leading slash, as some
+    // ACP agents report it).
+    acp_manager.probed_available_commands.lock().await.insert(
+        agent.id.clone(),
+        vec![AvailableCommand {
+            name: "/compact".to_string(),
+            description: "Compact context".to_string(),
+            input_hint: None,
+        }],
+    );
+
+    let transport = MockPlanningTransport::new(0, String::new(), plan.id.clone(), false);
+    acp_manager.sessions.lock().await.insert(
+        plan.id.clone(),
+        make_cached_session(
+            transport.clone(),
+            &agent.id,
+            &project.working_dir,
+            false,
+        ),
+    );
+
+    let compact_prompt = "/compact keep API details";
+    service::send_prompt(
+        None,
+        &db,
+        &acp_manager,
+        plan.id.clone(),
+        compact_prompt.to_string(),
+        None,
+    )
+    .await
+    .expect("native compact prompt");
+
+    let prompts = transport.prompts_received.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(
+        prompts[0], compact_prompt,
+        "native slash command must dispatch unchanged without planning context"
+    );
+    assert!(!prompts[0].contains("<planning_mode>"));
+    assert!(!prompts[0].contains("Use strict TypeScript."));
+
+    // Context was not delivered, so it must not be marked sent or cleared.
+    let (mode, payload) = get_session_pending_context(&db, &plan.id)
+        .await
+        .expect("pending context after native command");
+    assert_eq!(mode.as_deref(), Some("compacted"));
+    assert_eq!(payload.as_deref(), Some(handoff));
+
+    service::send_prompt(
+        None,
+        &db,
+        &acp_manager,
+        plan.id.clone(),
+        "Outline the caching plan".to_string(),
+        None,
+    )
+    .await
+    .expect("planning prompt after native command");
+    let prompts = transport.prompts_received.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[1].contains("<planning_mode>"));
+    assert!(prompts[1].contains("Use strict TypeScript."));
+    assert!(prompts[1].contains("[Session Handoff Summary]"));
+    assert!(prompts[1].contains(handoff));
+    assert!(prompts[1].ends_with("Outline the caching plan"));
+
+    let (mode, payload) = get_session_pending_context(&db, &plan.id)
+        .await
+        .expect("pending context after delivered planning prompt");
+    assert_eq!(mode, None);
+    assert_eq!(payload, None);
+}
+
+#[tokio::test]
+async fn local_http_and_websocket_planning_sessions_get_planning_contract() {
+    for transport_name in ["http", "websocket"] {
+        let db = init_memory_db().await.expect("init memory db");
+        let acp_manager = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+            SecretStore::ephemeral(),
+        )));
+        let agent = service::create_agent_connection(
+            &db,
+            format!("Local {}", transport_name),
+            transport_name.to_string(),
+            "{\"url\":\"ws://127.0.0.1:9\"}".to_string(),
+            None,
+        )
+        .await
+        .expect("create agent");
+        let plan = service::create_session_with_worker_kind_and_parent(
+            &db,
+            None,
+            "Grill Me: Remote Transport".to_string(),
+            Some(agent.id.clone()),
+            None,
+            Some(SESSION_KIND_PLANNING.to_string()),
+            None,
+        )
+        .await
+        .expect("create planning session");
+
+        // Record the attached helix-app MCP descriptor as ensure_acp_session would.
+        acp_manager
+            .session_helix_app_mcp
+            .lock()
+            .unwrap()
+            .insert(plan.id.clone(), true);
+
+        let transport = MockPlanningTransport::new(0, String::new(), plan.id.clone(), false);
+        acp_manager.sessions.lock().await.insert(
+            plan.id.clone(),
+            make_cached_session(
+                transport.clone(),
+                &agent.id,
+                "/tmp/local-transport-plan",
+                false,
+            ),
+        );
+
+        let topic = "Plan caching";
+        service::send_prompt(
+            None,
+            &db,
+            &acp_manager,
+            plan.id.clone(),
+            topic.to_string(),
+            None,
+        )
+        .await
+        .expect("local http/websocket planning prompt");
+
+        let prompts = transport.prompts_received.lock().unwrap().clone();
+        assert_eq!(prompts.len(), 1);
+        assert!(
+            prompts[0].contains("<planning_mode>"),
+            "{} planning session with helix-app MCP attached must get the planning contract",
+            transport_name
+        );
+        assert!(prompts[0].contains("MUST use the structured question tool"));
+        assert!(prompts[0].ends_with(topic));
+    }
 }
 
 #[tokio::test]

@@ -40,7 +40,6 @@ function resolvePrefillStarterMode(
 export interface PlanningStarterModeMeta {
   id: PlanningStarterMode;
   label: string;
-  badge?: string;
   description: string;
   placeholder: string;
   titlePrefix: string;
@@ -50,7 +49,6 @@ export const PLANNING_STARTER_MODES: PlanningStarterModeMeta[] = [
   {
     id: "grill_me",
     label: "Grill Me",
-    badge: "/grill-me",
     description:
       "Relentless Q&A interview to stress-test your idea and lock down every decision before building.",
     placeholder:
@@ -99,11 +97,7 @@ export function derivePlanTitle(
   return `${modeMeta.titlePrefix}: ${snippet}`;
 }
 
-export function buildPlanningStarterPrompt(opts: {
-  mode?: PlanningStarterMode;
-  topic: string;
-  projectName?: string | null;
-}): string {
+export function buildPlanningStarterPrompt(opts: { topic: string }): string {
   // Planning instructions are injected server-side as hidden system context on
   // the first turn, so the visible user message is exactly the topic.
   return opts.topic.trim();
@@ -738,11 +732,6 @@ export default function CaptainPlanDrawer({
                             defaultValue: mode.label,
                           })}
                         </span>
-                        {mode.badge && (
-                          <span className="px-1.5 py-0.5 rounded bg-muted font-mono text-[10px] text-muted-foreground">
-                            {mode.badge}
-                          </span>
-                        )}
                       </div>
                       <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">
                         {t(`planDrawer.modes.${mode.id}.description`, {
