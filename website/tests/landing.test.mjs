@@ -174,6 +174,104 @@ test('linux worker docs page embeds the SVG architecture diagram instead of ASCI
   );
 });
 
+test('prerendered docs heading anchors are visible copy-link buttons matching headings and TOC', () => {
+  const docHtmlPath = path.join(
+    websiteRoot,
+    'dist',
+    'docs',
+    'remote-headless-pwa',
+    'index.html'
+  );
+  assert.ok(fs.existsSync(docHtmlPath), 'Missing prerendered remote-headless-pwa/index.html');
+  const docHtml = fs.readFileSync(docHtmlPath, 'utf-8');
+
+  const articleMatch = docHtml.match(
+    /<article\b[^>]*class="[^"]*\bdoc-prose\b[^"]*"[^>]*>([\s\S]*?)<\/article>/
+  );
+  assert.ok(articleMatch, 'Missing doc-prose article container');
+
+  const tocMatch = docHtml.match(
+    /<nav\b[^>]*aria-label="Table of contents"[^>]*>([\s\S]*?)<\/nav>/
+  );
+  assert.ok(tocMatch, 'Missing Table of contents navigation');
+  const tocIds = new Set(
+    [...tocMatch[1].matchAll(/href="#([^"]+)"/g)].map((match) => match[1])
+  );
+  assert.ok(tocIds.size > 0, 'Table of contents should contain section links');
+
+  const headings = [...articleMatch[1].matchAll(/<h([23])\b([^>]*)>([\s\S]*?)<\/h\1>/g)];
+  assert.ok(headings.length >= 2, 'Expected multiple h2/h3 sections in remote-headless-pwa');
+
+  for (const [, level, attrs, innerHtml] of headings) {
+    const idMatch = attrs.match(/\bid="([^"]+)"/);
+    assert.ok(idMatch, `h${level} heading is missing an id: ${innerHtml.slice(0, 80)}`);
+    const id = idMatch[1];
+
+    const anchorMatch = innerHtml.match(/<a\b([^>]*)>([\s\S]*?)<\/a>\s*$/);
+    assert.ok(anchorMatch, `Heading #${id} is missing its trailing anchor`);
+    const [, anchorAttrs, anchorHtml] = anchorMatch;
+
+    assert.match(anchorAttrs, /\bclass="heading-anchor"/, `Heading #${id} anchor class mismatch`);
+    assert.ok(
+      anchorAttrs.includes(`data-copy-heading-link="${id}"`),
+      `Heading #${id} anchor is missing matching data-copy-heading-link`
+    );
+    assert.ok(
+      anchorAttrs.includes(`href="#${id}"`),
+      `Heading #${id} anchor is missing matching href`
+    );
+    const ariaLabelMatch = anchorAttrs.match(/\baria-label="([^"]+)"/);
+    assert.ok(
+      ariaLabelMatch?.[1].startsWith('Copy link to '),
+      `Heading #${id} anchor needs a descriptive aria-label`
+    );
+    assert.ok(
+      anchorAttrs.includes('title="Copy link to section"'),
+      `Heading #${id} anchor needs a title`
+    );
+    assert.equal(
+      /\bopacity-0\b/.test(anchorAttrs),
+      false,
+      `Heading #${id} anchor must not be hidden with opacity-0`
+    );
+    assert.match(
+      anchorHtml,
+      /<svg\b[^>]*class="heading-anchor-icon"[^>]*>[\s\S]*?<path\b[^>]*\bd="[^"]+"[\s\S]*?<\/svg>/,
+      `Heading #${id} anchor is missing its link icon SVG`
+    );
+    assert.match(
+      anchorHtml,
+      /<svg\b[^>]*class="heading-anchor-check"[^>]*>[\s\S]*?<path\b[^>]*\bd="[^"]+"[\s\S]*?<\/svg>/,
+      `Heading #${id} anchor is missing its copied check icon SVG`
+    );
+    assert.ok(tocIds.has(id), `Heading #${id} is not linked by any Table of contents anchor`);
+  }
+
+  const assetsDir = path.join(websiteRoot, 'dist', 'assets');
+  const cssFile = fs
+    .readdirSync(assetsDir)
+    .find(
+      (name) =>
+        name.endsWith('.css') &&
+        fs.readFileSync(path.join(assetsDir, name), 'utf-8').includes('heading-anchor')
+    );
+  assert.ok(cssFile, 'Built CSS asset with heading-anchor rules not found');
+  const css = fs.readFileSync(path.join(assetsDir, cssFile), 'utf-8');
+  const headingAnchorRules = [...css.matchAll(/\.heading-anchor[^{}]*\{([^}]*)\}/g)];
+  assert.ok(headingAnchorRules.length > 0, 'Built CSS is missing heading-anchor rules');
+  for (const [, declarations] of headingAnchorRules) {
+    assert.equal(
+      /(?:^|;)\s*opacity\s*:\s*0(?:\D|$)/.test(declarations),
+      false,
+      'Built heading-anchor CSS must not hide anchors with opacity: 0'
+    );
+  }
+  assert.ok(
+    /\.heading-anchor\.is-copied[^{}]*\{[^}]*color:/.test(css),
+    'Built CSS is missing copied heading-anchor state'
+  );
+});
+
 test('prerendered landing page HTML includes orbital ACP agents, interactive sections, and videos', () => {
   assert.ok(fs.existsSync(distHtmlPath), 'website/dist/index.html must exist (run npm run build)');
   const html = fs.readFileSync(distHtmlPath, 'utf-8');
