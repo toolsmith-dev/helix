@@ -132,15 +132,10 @@ export function computeDerivedStats(stats: SessionStats): DerivedSessionStats {
           Math.round((stats.cachedReadTokens / stats.inputTokens) * 100),
         )
       : null;
-  const contextPercent =
-    stats.contextUsed !== null &&
-    stats.contextSize !== null &&
-    stats.contextSize > 0
-      ? Math.min(
-          100,
-          Math.round((stats.contextUsed / stats.contextSize) * 100),
-        )
-      : null;
+  const contextPercent = computeContextPercent(
+    stats.contextUsed,
+    stats.contextSize,
+  );
 
   return { avgTtftMs, tps, cacheHitPercent, contextPercent };
 }

@@ -237,10 +237,9 @@
     "cancelling": "Wird abgebrochen…"
   },
   "contextHealth": {
-    "title": "Kontextzustand",
     "close": "Kontextzustand-Details schließen",
-    "ariaLabel": "{{turns}} Runden · {{health}} ({{pct}}%)",
-    "ariaLabelNoPct": "{{turns}} Runden · {{health}}",
+    "ariaLabel": "{{turns}} Durchgänge · {{health}} ({{pct}}%)",
+    "ariaLabelNoPct": "{{turns}} Durchgänge · {{health}}",
     "health": {
       "ok": "Kontext OK",
       "amber": "Kontextdruck",
@@ -248,7 +247,7 @@
     },
     "tooltip": {
       "title": "Kontextzustand",
-      "turns": "Runden",
+      "turns": "Durchgänge",
       "messages": "Nachrichten",
       "estimatedInputTokens": "Geschätzte Eingabe-Tokens",
       "estimateLabel": "(geschätzt)",

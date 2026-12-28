@@ -237,7 +237,6 @@
     "cancelling": "Cancelling…"
   },
   "contextHealth": {
-    "title": "Context health",
     "close": "Close context health details",
     "ariaLabel": "{{turns}} turns · {{health}} ({{pct}}%)",
     "ariaLabelNoPct": "{{turns}} turns · {{health}}",

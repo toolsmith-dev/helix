@@ -237,7 +237,6 @@
     "cancelling": "Annulation…"
   },
   "contextHealth": {
-    "title": "Santé du contexte",
     "close": "Fermer les détails de santé du contexte",
     "ariaLabel": "{{turns}} tours · {{health}} ({{pct}}%)",
     "ariaLabelNoPct": "{{turns}} tours · {{health}}",
@@ -253,7 +252,7 @@
       "estimatedInputTokens": "Tokens d'entrée estimés",
       "estimateLabel": "(estimé)",
       "windowPercent": "De la fenêtre de contexte",
-      "lastCompacted": "Dernière compactation"
+      "lastCompacted": "Dernière compaction"
     }
   }
 }

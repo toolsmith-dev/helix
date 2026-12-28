@@ -73,8 +73,17 @@ export default function ContextHealthChip({
         setOpen(false);
       }
     };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false);
+      }
+    };
     document.addEventListener("pointerdown", handlePointerDown);
-    return () => document.removeEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
   }, [open]);
 
   const turns =
@@ -144,16 +153,12 @@ export default function ContextHealthChip({
         data-health={health}
         aria-label={ariaLabel}
         aria-expanded={open}
-        aria-describedby={open ? tooltipId : undefined}
+        aria-haspopup="dialog"
+        aria-controls={open ? tooltipId : undefined}
         onFocus={() => setOpen(true)}
         onClick={(e) => {
           e.stopPropagation();
           setOpen(true);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            setOpen(false);
-          }
         }}
         className={cn(
           "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] sm:text-[11px] leading-tight transition-colors shrink-0 max-w-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
@@ -185,7 +190,8 @@ export default function ContextHealthChip({
       {open && (
         <div
           id={tooltipId}
-          role="tooltip"
+          role="dialog"
+          aria-label={t("contextHealth.tooltip.title")}
           data-testid="context-health-tooltip"
           className="absolute bottom-full left-0 mb-2 w-64 sm:w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-card text-card-foreground shadow-xl p-3 z-50 space-y-2 text-xs"
         >
@@ -268,9 +274,9 @@ function healthVariantClass(health: ContextHealthState): string {
     case "ok":
       return "border-border/70 bg-muted/50 text-muted-foreground hover:bg-muted/80 hover:text-foreground/90";
     case "amber":
-      return "border-amber-500/40 bg-amber-500/12 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20";
+      return "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20";
     case "red":
-      return "border-destructive/40 bg-destructive/12 text-destructive hover:bg-destructive/20";
+      return "border-destructive/40 bg-destructive/15 text-destructive hover:bg-destructive/20";
   }
 }
 

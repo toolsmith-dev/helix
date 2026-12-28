@@ -139,6 +139,8 @@ describe("ContextHealthChip", () => {
     fireEvent.pointerEnter(chip, { pointerType: "mouse" });
     const tooltip = screen.getByTestId("context-health-tooltip");
     expect(tooltip).toBeInTheDocument();
+    expect(tooltip).toHaveAttribute("role", "dialog");
+    expect(tooltip).toHaveAttribute("aria-label", "Context health");
     const t = within(tooltip);
     expect(
       t.getByRole("button", { name: /Close context health details/i }),
@@ -175,8 +177,21 @@ describe("ContextHealthChip", () => {
 
     fireEvent.pointerEnter(chip, { pointerType: "mouse" });
     expect(screen.getByTestId("context-health-tooltip")).toBeInTheDocument();
-    fireEvent.keyDown(chip, { key: "Escape" });
+    const closeButton = screen.getByRole("button", {
+      name: /Close context health details/i,
+    });
+    closeButton.focus();
+    fireEvent.keyDown(closeButton, { key: "Escape" });
     expect(screen.queryByTestId("context-health-tooltip")).toBeNull();
+
+    fireEvent.click(chip);
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Close context health details/i,
+      }),
+    );
+    expect(screen.queryByTestId("context-health-tooltip")).toBeNull();
+
     fireEvent.pointerEnter(chip, { pointerType: "mouse" });
     fireEvent.pointerLeave(chip, { pointerType: "mouse" });
     expect(screen.queryByTestId("context-health-tooltip")).toBeNull();
@@ -184,43 +199,30 @@ describe("ContextHealthChip", () => {
 });
 
 describe("computeDerivedStats context percent", () => {
-  it("computes percent and clamps to 0..=100", () => {
-    expect(
-      computeDerivedStats({
-        ...baseStats(),
-        contextUsed: 50000,
-        contextSize: 100000,
-      }).contextPercent,
-    ).toBe(50);
-    expect(
-      computeDerivedStats({
-        ...baseStats(),
-        contextUsed: 100000,
-        contextSize: 100000,
-      }).contextPercent,
-    ).toBe(100);
-    expect(
-      computeDerivedStats({
-        ...baseStats(),
-        contextUsed: 150000,
-        contextSize: 100000,
-      }).contextPercent,
-    ).toBe(100);
-    expect(
-      computeDerivedStats({ ...baseStats(), contextUsed: null, contextSize: null })
-        .contextPercent,
-    ).toBeNull();
-    expect(
-      computeDerivedStats({ ...baseStats(), contextUsed: 50000, contextSize: null })
-        .contextPercent,
-    ).toBeNull();
-    expect(
-      computeDerivedStats({ ...baseStats(), contextUsed: null, contextSize: 100000 })
-        .contextPercent,
-    ).toBeNull();
-    expect(
-      computeDerivedStats({ ...baseStats(), contextUsed: 50000, contextSize: 0 })
-        .contextPercent,
-    ).toBeNull();
+  it("delegates to computeContextPercent for the production path and clamps edge inputs", () => {
+    const cases: Array<[number | null, number | null, number | null]> = [
+      [50000, 100000, 50],
+      [100000, 100000, 100],
+      [150000, 100000, 100],
+      [-5000, 100000, 0],
+      [null, null, null],
+      [50000, null, null],
+      [null, 100000, null],
+      [50000, 0, null],
+      [50000, -1, null],
+      [Number.NaN, 100000, null],
+      [50000, Number.POSITIVE_INFINITY, null],
+    ];
+
+    for (const [contextUsed, contextSize, expected] of cases) {
+      expect(computeContextPercent(contextUsed, contextSize)).toBe(expected);
+      expect(
+        computeDerivedStats({
+          ...baseStats(),
+          contextUsed,
+          contextSize,
+        }).contextPercent,
+      ).toBe(expected);
+    }
   });
 });

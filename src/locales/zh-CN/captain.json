@@ -237,7 +237,6 @@
     "cancelling": "正在取消…"
   },
   "contextHealth": {
-    "title": "上下文健康",
     "close": "关闭上下文健康详情",
     "ariaLabel": "{{turns}} 轮 · {{health}} ({{pct}}%)",
     "ariaLabelNoPct": "{{turns}} 轮 · {{health}}",
