@@ -93,5 +93,18 @@
     "devinMessages": "Messages Devin (utilisateur / agent)",
     "devinInsightsTooltip": "Taille de session Devin Cloud et unités de calcul consommées",
     "devinSizeBadge": "Taille {{size}}"
+  },
+  "fallback": {
+    "indicatorChip": "Secours : {{model}} · {{reason}}",
+    "indicatorTooltip": "Exécution sur le modèle de secours {{model}} ({{reason}})",
+    "indicatorTooltipWithOriginal": "Basculé de {{original}} vers {{model}} ({{reason}})",
+    "switchedToast": "Basculé vers {{model}} car {{reason}}",
+    "reasons": {
+      "credits": "crédits épuisés",
+      "quota": "quota dépassé",
+      "rateLimit": "limite de débit (429)",
+      "providerUnavailable": "fournisseur indisponible",
+      "auth": "authentification expirée"
+    }
   }
 }

@@ -200,6 +200,35 @@
       "description": "Restaura los controles de visualización del chat y el comportamiento de las sesiones a sus valores predeterminados. No afecta a otras pestañas.",
       "confirmPrompt": "¿Restablecer ajustes de chat?",
       "button": "Restablecer ajustes de chat"
+    },
+    "modelFallback": {
+      "title": "Respaldo automático de modelos",
+      "description": "Cambia automáticamente al siguiente modelo de respaldo cuando un proveedor falla a mitad de turno.",
+      "enableLabel": "Respaldo automático ante fallos del proveedor",
+      "enableDescription": "Desactivado por defecto. Al activarlo, los fallos recuperables del proveedor cambian al siguiente modelo de la cadena del agente y continúan el turno de forma segura.",
+      "triggersTitle": "Disparadores de fallos recuperables",
+      "triggers": {
+        "credits": "Créditos / cuota agotados",
+        "rateLimit": "Límite de velocidad (HTTP 429)",
+        "providerUnavailable": "Proveedor no disponible (5xx)",
+        "auth": "Autenticación expirada / no autorizada"
+      },
+      "chainsTitle": "Cadenas de respaldo por agente",
+      "chainsDescription": "Modelos de respaldo ordenados que se prueban cuando falla el modelo activo. Tras cambiar, la sesión permanece en el modelo de respaldo.",
+      "addButton": "Añadir modelo de respaldo",
+      "addModelShort": "Añadir modelo",
+      "emptyChains": "Aún no hay modelos de respaldo configurados. Haz clic en \"Añadir modelo de respaldo\" para configurar una cadena.",
+      "moveUpAria": "Subir modelo de respaldo",
+      "moveDownAria": "Bajar modelo de respaldo",
+      "removeAria": "Eliminar modelo de respaldo",
+      "modalTitle": "Añadir modelo de respaldo",
+      "agentLabel": "Conexión del agente",
+      "modelLabel": "Modelo de respaldo",
+      "refreshModels": "Actualizar modelos",
+      "modelPlaceholder": "Selecciona un modelo…",
+      "modelInputPlaceholder": "Introduce el ID del modelo…",
+      "probeWarning": "No se pudieron consultar los modelos ({{error}}). Puedes introducir el ID del modelo manualmente.",
+      "saveButton": "Añadir a la cadena"
     }
   },
   "captain": {

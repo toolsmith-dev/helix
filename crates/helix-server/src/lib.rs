@@ -2843,6 +2843,30 @@ async fn dispatch_command_core(
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "update_session_fallback_config" => {
+            let session_id = str_arg(args, "sessionId")?;
+            let fallback_disabled = args
+                .get("fallbackDisabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let fallback_models_override: Option<Vec<String>> = args
+                .get("fallbackModelsOverride")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let updated = service::update_session_fallback_config(
+                db,
+                session_id,
+                fallback_disabled,
+                fallback_models_override,
+            )
+            .await?;
+            if let Some(ref s) = sink {
+                s.emit(
+                    "session-updated",
+                    serde_json::to_value(&updated).unwrap_or_default(),
+                );
+            }
+            Ok(serde_json::to_value(updated).map_err(|e| e.to_string())?)
+        }
         "generate_session_handoff_summary" => {
             let res = Box::pin(service::generate_session_handoff_summary(
                 sink,

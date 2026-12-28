@@ -249,6 +249,18 @@ pub struct Session {
     pub resolved_effort_level: Option<String>,
     #[serde(default)]
     pub resolved_context_mode: Option<String>,
+    #[serde(default)]
+    pub active_model: Option<String>,
+    #[serde(default)]
+    pub fallback_used: bool,
+    #[serde(default)]
+    pub fallback_reason: Option<String>,
+    #[serde(default)]
+    pub original_model: Option<String>,
+    #[serde(default)]
+    pub fallback_disabled: bool,
+    #[serde(default)]
+    pub fallback_models_override: Option<String>,
     #[serde(default, skip_serializing)]
     pub config_overrides: String,
     pub created_at: DateTime<Utc>,

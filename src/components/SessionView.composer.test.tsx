@@ -2597,5 +2597,52 @@ describe("SessionView (composer)", () => {
 
       promptControl.resolve?.();
     });
+
+    it("renders composer fallback indicator chip from session fallback_used state and shows toast on modelFallback event", async () => {
+      let promptUpdateHandler: ((event: { payload: unknown }) => void) | undefined;
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        if (eventName === "prompt-update") {
+          promptUpdateHandler = cb as (event: { payload: unknown }) => void;
+        }
+        return () => {};
+      });
+
+      const fallbackSession = {
+        ...baseSession,
+        active_model: "claude-sonnet-4-6",
+        fallback_used: true,
+        fallback_reason: "credits",
+        original_model: "claude-opus-4-6",
+      };
+
+      render(<SessionView session={fallbackSession} onBack={vi.fn()} />);
+
+      const chip = await screen.findByTestId("session-fallback-indicator");
+      expect(chip).toHaveTextContent("Fallback: claude-sonnet-4-6 · credits exhausted");
+
+      await waitFor(() => {
+        expect(promptUpdateHandler).toBeDefined();
+      });
+      act(() => {
+        promptUpdateHandler?.({
+          payload: {
+            session_id: fallbackSession.id,
+            type: "modelFallback",
+            originalModel: "claude-opus-4-6",
+            activeModel: "claude-haiku-4-5",
+            reason: "rate_limit",
+            failureCategory: "rate_limit",
+          },
+        });
+      });
+
+      const toast = await screen.findByTestId("session-fallback-toast");
+      expect(toast).toHaveTextContent(
+        "Switched to claude-haiku-4-5 because rate limited (429)",
+      );
+      expect(screen.getByTestId("session-fallback-indicator")).toHaveTextContent(
+        "Fallback: claude-haiku-4-5 · rate limited (429)",
+      );
+    });
   });
 });

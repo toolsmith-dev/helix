@@ -850,6 +850,11 @@ fn serialize_session_summary(
         "projectName": project_name,
         "agentConnectionId": session.agent_connection_id,
         "resolvedModel": session.resolved_model,
+        "activeModel": session.active_model.as_ref().or(session.resolved_model.as_ref()),
+        "fallbackUsed": session.fallback_used,
+        "fallbackReason": session.fallback_reason,
+        "originalModel": session.original_model,
+        "fallbackDisabled": session.fallback_disabled,
         "resolvedMode": session.resolved_mode,
         "thoughtLevel": session.resolved_thought_level,
         "effortLevel": session.resolved_effort_level,
@@ -1363,7 +1368,16 @@ pub async fn handle_get_session_status(
         pending_permissions.len(),
     );
     if let Some(obj) = session_summary.as_object_mut() {
+        let effective_active_model = resolved
+            .model
+            .clone()
+            .or_else(|| session.active_model.clone())
+            .or_else(|| session.resolved_model.clone());
         obj.insert("resolvedModel".to_string(), json!(resolved.model));
+        obj.insert("activeModel".to_string(), json!(effective_active_model));
+        obj.insert("fallbackUsed".to_string(), json!(session.fallback_used));
+        obj.insert("fallbackReason".to_string(), json!(session.fallback_reason));
+        obj.insert("originalModel".to_string(), json!(session.original_model));
         obj.insert("resolvedMode".to_string(), json!(resolved.mode));
         obj.insert("thoughtLevel".to_string(), json!(resolved.thought_level));
         obj.insert("effortLevel".to_string(), json!(resolved.effort_level));
@@ -1392,6 +1406,10 @@ pub async fn handle_get_session_status(
         "teamwork": teamwork_summary,
         "configOptions": config_options,
         "resolvedModel": resolved.model,
+        "activeModel": resolved.model.clone().or_else(|| session.active_model.clone()).or_else(|| session.resolved_model.clone()),
+        "fallbackUsed": session.fallback_used,
+        "fallbackReason": session.fallback_reason,
+        "originalModel": session.original_model,
         "resolvedMode": resolved.mode,
         "thoughtLevel": resolved.thought_level,
         "effortLevel": resolved.effort_level,

@@ -571,4 +571,37 @@ describe("sidebar navigation visibility & workspace shortcuts", () => {
       thought_level: "medium",
     });
   });
+
+  it("defaults, sanitizes, and persists automatic model fallback settings", () => {
+    expect(DEFAULT_SETTINGS.autoFallbackEnabled).toBe(false);
+    expect(DEFAULT_SETTINGS.autoFallbackOnCredits).toBe(true);
+    expect(DEFAULT_SETTINGS.autoFallbackOnRateLimit).toBe(true);
+    expect(DEFAULT_SETTINGS.autoFallbackOnProviderUnavailable).toBe(true);
+    expect(DEFAULT_SETTINGS.autoFallbackOnAuth).toBe(true);
+    expect(DEFAULT_SETTINGS.agentFallbackModels).toEqual({});
+
+    const sanitized = sanitizeSettings({
+      autoFallbackEnabled: true,
+      autoFallbackOnAuth: false,
+      agentFallbackModels: {
+        " agent-1 ": [" model-b ", "", "model-b", "model-c"],
+        "": ["ignored"],
+      },
+    });
+    expect(sanitized.autoFallbackEnabled).toBe(true);
+    expect(sanitized.autoFallbackOnAuth).toBe(false);
+    expect(sanitized.agentFallbackModels).toEqual({
+      "agent-1": ["model-b", "model-c"],
+    });
+
+    saveSettings({
+      ...DEFAULT_SETTINGS,
+      autoFallbackEnabled: true,
+      agentFallbackModels: { "agent-1": ["model-b"] },
+    });
+    expect(loadSettings().autoFallbackEnabled).toBe(true);
+    expect(loadSettings().agentFallbackModels).toEqual({
+      "agent-1": ["model-b"],
+    });
+  });
 });

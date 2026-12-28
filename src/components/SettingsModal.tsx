@@ -141,6 +141,7 @@ import SecretFieldInput from "./SecretFieldInput";
 import AppearanceSettingsPanel from "./AppearanceSettingsPanel";
 import ChatMacrosSettingsPanel from "./ChatMacrosSettingsPanel";
 import VoiceSettingsPanel from "./VoiceSettingsPanel";
+import ModelFallbackSettingsSection from "./ModelFallbackSettingsSection";
 import SourceControlSettingsPanel from "./sourceControl/SourceControlSettingsPanel";
 import StorageSettingsPanel from "./StorageSettingsPanel";
 import WorkerNodesPanel from "./WorkerNodesPanel";
@@ -2179,6 +2180,11 @@ export default function SettingsModal({
                   }
                 />
                 </div>
+
+                <ModelFallbackSettingsSection
+                  settings={settings}
+                  onUpdateSettings={onUpdateSettings}
+                />
 
                 <div className="pt-3 space-y-2 border-t border-border/60">
                   <div>

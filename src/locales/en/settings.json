@@ -200,6 +200,35 @@
       "description": "Restore chat display toggles and session behavior to defaults. Other tabs are not affected.",
       "confirmPrompt": "Reset chat settings?",
       "button": "Reset chat settings"
+    },
+    "modelFallback": {
+      "title": "Automatic Model Fallback",
+      "description": "Automatically switch to the next fallback model when a provider fails mid-turn.",
+      "enableLabel": "Automatic fallback on provider failure",
+      "enableDescription": "Off by default. When enabled, recoverable provider failures switch to the next model in the agent chain and continue the turn safely.",
+      "triggersTitle": "Recoverable failure triggers",
+      "triggers": {
+        "credits": "Credits / quota exhausted",
+        "rateLimit": "Rate limited (HTTP 429)",
+        "providerUnavailable": "Provider unavailable (5xx)",
+        "auth": "Auth expired / unauthorized"
+      },
+      "chainsTitle": "Per-agent fallback chains",
+      "chainsDescription": "Ordered fallback models tried when the active model fails. Once switched, the session stays on the fallback model.",
+      "addButton": "Add fallback model",
+      "addModelShort": "Add model",
+      "emptyChains": "No fallback models configured yet. Click \"Add fallback model\" to configure an agent chain.",
+      "moveUpAria": "Move fallback model up",
+      "moveDownAria": "Move fallback model down",
+      "removeAria": "Remove fallback model",
+      "modalTitle": "Add Fallback Model",
+      "agentLabel": "Agent connection",
+      "modelLabel": "Fallback model",
+      "refreshModels": "Refresh models",
+      "modelPlaceholder": "Select a model…",
+      "modelInputPlaceholder": "Enter model ID…",
+      "probeWarning": "Could not probe models ({{error}}). You can enter a model ID manually.",
+      "saveButton": "Add to chain"
     }
   },
   "captain": {

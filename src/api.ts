@@ -774,6 +774,17 @@ export const setSessionConfigOption = (
 ): Promise<SessionConfigOption[]> =>
   invoke("set_session_config_option", { sessionId, configId, value });
 
+export const updateSessionFallbackConfig = (params: {
+  sessionId: string;
+  fallbackDisabled: boolean;
+  fallbackModelsOverride?: string[] | null;
+}): Promise<Session> =>
+  invoke("update_session_fallback_config", {
+    sessionId: params.sessionId,
+    fallbackDisabled: params.fallbackDisabled,
+    fallbackModelsOverride: params.fallbackModelsOverride ?? null,
+  });
+
 export const generateSessionHandoffSummary = (
   sessionId: string,
 ): Promise<string> =>

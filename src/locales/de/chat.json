@@ -93,5 +93,18 @@
     "devinMessages": "Devin-Nachrichten (Nutzer / Agent)",
     "devinInsightsTooltip": "Devin-Cloud-Sitzungsgröße und verbrauchte Autonomous Compute Units",
     "devinSizeBadge": "Größe {{size}}"
+  },
+  "fallback": {
+    "indicatorChip": "Fallback: {{model}} · {{reason}}",
+    "indicatorTooltip": "Läuft auf Fallback-Modell {{model}} ({{reason}})",
+    "indicatorTooltipWithOriginal": "Von {{original}} zu {{model}} gewechselt ({{reason}})",
+    "switchedToast": "Zu {{model}} gewechselt wegen {{reason}}",
+    "reasons": {
+      "credits": "Guthaben erschöpft",
+      "quota": "Kontingent überschritten",
+      "rateLimit": "Ratenlimit (429)",
+      "providerUnavailable": "Anbieter nicht verfügbar",
+      "auth": "Authentifizierung abgelaufen"
+    }
   }
 }
