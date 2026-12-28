@@ -1,0 +1,539 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use helix_core::db::{init_memory_db, Db};
+use helix_core::models::{Project, Session};
+use helix_core::service::{
+    self, AcpSessionManager, SessionGitDiffScope, SessionGitDiffView,
+};
+use helix_core::source_control::{upsert_project_source_control, SourceControlProviderKind};
+use uuid::Uuid;
+
+struct TempDirGuard(PathBuf);
+
+fn temp_root() -> PathBuf {
+    ["TMPDIR", "TMP", "TEMP"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .find(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Self {
+        let dir = temp_root().join(format!("{}-{}", prefix, Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn path_str(&self) -> String {
+        self.0.to_string_lossy().to_string()
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(args)
+        .output()
+        .expect("git command failed");
+    assert!(
+        out.status.success(),
+        "git {:?} failed: stdout={} stderr={}",
+        args,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn init_repo(dir: &Path, default_branch: &str) {
+    run_git(dir, &["init", "-q", "-b", default_branch]);
+    run_git(dir, &["config", "user.name", "Helix Test"]);
+    run_git(dir, &["config", "user.email", "test@helix.local"]);
+    run_git(dir, &["config", "core.autocrlf", "false"]);
+}
+
+fn write_file(dir: &Path, rel_path: &str, content: &str) {
+    let full = dir.join(rel_path);
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(full, content).unwrap();
+}
+
+fn commit_all(dir: &Path, message: &str) -> String {
+    run_git(dir, &["add", "-A"]);
+    run_git(dir, &["commit", "-q", "-m", message]);
+    run_git(dir, &["rev-parse", "HEAD"])
+}
+
+async fn create_project_and_session(
+    db: &Db,
+    working_dir: &Path,
+    title: &str,
+) -> (Project, Session) {
+    let project = service::create_project(
+        db,
+        "Diff Proj".to_string(),
+        String::new(),
+        String::new(),
+        working_dir.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let session = service::create_session(db, Some(project.id.clone()), title.to_string(), None)
+        .await
+        .unwrap();
+    (project, session)
+}
+
+fn file_in<'a>(view: &'a SessionGitDiffView, path: &str) -> Option<&'a service::FileChangeEntry> {
+    view.files.iter().find(|entry| entry.path == path)
+}
+
+#[tokio::test]
+async fn branch_diff_includes_committed_uncommitted_untracked_and_ignores_new_base_commits() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+    let tmp = TempDirGuard::new("helix-branch-diff");
+    init_repo(tmp.path(), "main");
+
+    write_file(tmp.path(), ".gitignore", "ignored.log\n");
+    write_file(tmp.path(), "src/app.ts", "line1\nline2\n");
+    write_file(tmp.path(), "keep.txt", "keep\n");
+    write_file(tmp.path(), "old name.txt", "alpha\nbeta\ngamma\ndelta\n");
+    write_file(tmp.path(), "delete-me.txt", "bye\n");
+    let initial_sha = commit_all(tmp.path(), "initial");
+
+    run_git(tmp.path(), &["checkout", "-q", "-b", "feat/worktree-diff"]);
+    write_file(tmp.path(), "src/app.ts", "line1\nline2\nline3\n");
+    write_file(tmp.path(), "feature.txt", "feature file\n");
+    run_git(tmp.path(), &["mv", "old name.txt", "new name.txt"]);
+    write_file(
+        tmp.path(),
+        "new name.txt",
+        "alpha\nbeta\ngamma\ndelta\nepsilon\n",
+    );
+    run_git(tmp.path(), &["rm", "-q", "delete-me.txt"]);
+    write_file(tmp.path(), "assets/logo.bin", "PNG\0\0binary");
+    commit_all(tmp.path(), "feature work");
+
+    // Advance main after the branch point: these changes must not appear in the branch diff.
+    run_git(tmp.path(), &["checkout", "-q", "main"]);
+    write_file(tmp.path(), "main-only.txt", "unrelated main change\n");
+    commit_all(tmp.path(), "main moves on");
+    run_git(tmp.path(), &["checkout", "-q", "feat/worktree-diff"]);
+
+    // Uncommitted working-tree changes (staged, unstaged, untracked, ignored, binary, oversized).
+    write_file(tmp.path(), "src/app.ts", "line1\nline2\nline3\nline4\n");
+    fs::remove_file(tmp.path().join("keep.txt")).unwrap();
+    write_file(tmp.path(), "staged-new.txt", "staged\n");
+    run_git(tmp.path(), &["add", "staged-new.txt"]);
+    write_file(tmp.path(), "notes with spaces.md", "notes\n");
+    write_file(tmp.path(), "docs/untracked file.txt", "docs\n");
+    fs::write(tmp.path().join("blob.dat"), b"BIN\0DATA").unwrap();
+    fs::write(tmp.path().join("large.log"), "x".repeat(256 * 1024 + 64)).unwrap();
+    write_file(tmp.path(), "ignored.log", "ignored\n");
+
+    let (project, session) = create_project_and_session(&db, tmp.path(), "Branch diff").await;
+
+    let view = service::get_session_git_diff_view(&db, &acp, session.id.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(view.scope, SessionGitDiffScope::Branch);
+    assert!(!view.has_worktree);
+    assert_eq!(view.branch.as_deref(), Some("feat/worktree-diff"));
+    assert_eq!(view.base_branch.as_deref(), Some("main"));
+    assert_eq!(view.merge_base.as_deref(), Some(initial_sha.as_str()));
+
+    let app = file_in(&view, "src/app.ts").expect("app.ts in branch diff");
+    assert_eq!(app.status, "modified");
+    assert_eq!(app.added, 2);
+    assert_eq!(app.removed, 0);
+    assert!(app.diff.contains("+line3"), "diff was {}", app.diff);
+    assert!(app.diff.contains("+line4"), "diff was {}", app.diff);
+
+    let feature = file_in(&view, "feature.txt").expect("committed feature file");
+    assert_eq!(feature.status, "added");
+    assert_eq!(feature.added, 1);
+
+    let renamed = file_in(&view, "new name.txt").expect("renamed file");
+    assert_eq!(renamed.status, "renamed");
+    assert_eq!(renamed.added, 1);
+    assert_eq!(renamed.removed, 0);
+    assert!(renamed.diff.contains("+epsilon"));
+
+    let deleted = file_in(&view, "delete-me.txt").expect("committed deletion");
+    assert_eq!(deleted.status, "deleted");
+    assert_eq!(deleted.removed, 1);
+    assert!(deleted.diff.contains("-bye"));
+
+    let deleted_keep = file_in(&view, "keep.txt").expect("uncommitted deletion");
+    assert_eq!(deleted_keep.status, "deleted");
+    assert_eq!(deleted_keep.removed, 1);
+
+    let staged = file_in(&view, "staged-new.txt").expect("staged new file");
+    assert_eq!(staged.status, "added");
+    assert_eq!(staged.added, 1);
+
+    let untracked_spaces =
+        file_in(&view, "notes with spaces.md").expect("untracked file with spaces");
+    assert_eq!(untracked_spaces.status, "added");
+
+    let untracked_docs =
+        file_in(&view, "docs/untracked file.txt").expect("untracked nested file with spaces");
+    assert_eq!(untracked_docs.status, "added");
+
+    let committed_binary = file_in(&view, "assets/logo.bin").expect("committed binary file");
+    assert_eq!(committed_binary.status, "added");
+    assert_eq!(committed_binary.diff, "");
+    assert_eq!(
+        committed_binary.diff_omitted_reason.as_deref(),
+        Some("Binary file")
+    );
+
+    let untracked_binary = file_in(&view, "blob.dat").expect("untracked binary file");
+    assert_eq!(untracked_binary.status, "added");
+    assert_eq!(untracked_binary.diff, "");
+    assert_eq!(
+        untracked_binary.diff_omitted_reason.as_deref(),
+        Some("Binary file")
+    );
+
+    let oversized = file_in(&view, "large.log").expect("oversized untracked file");
+    assert_eq!(oversized.status, "added");
+    assert_eq!(oversized.diff, "");
+    assert_eq!(
+        oversized.diff_omitted_reason.as_deref(),
+        Some("File too large")
+    );
+
+    assert!(file_in(&view, "main-only.txt").is_none());
+    assert!(file_in(&view, "ignored.log").is_none());
+
+    // Working-tree-only scope keeps branch/base metadata for the UI toggle but excludes
+    // changes already committed on the branch.
+    let working_view = service::get_session_git_diff_view(
+        &db,
+        &acp,
+        session.id.clone(),
+        Some("workingTree".to_string()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(working_view.scope, SessionGitDiffScope::WorkingTree);
+    assert_eq!(working_view.branch.as_deref(), Some("feat/worktree-diff"));
+    assert_eq!(working_view.base_branch.as_deref(), Some("main"));
+    assert_eq!(
+        working_view.merge_base.as_deref(),
+        Some(initial_sha.as_str())
+    );
+    let app_working = file_in(&working_view, "src/app.ts").expect("uncommitted app.ts change");
+    assert_eq!(app_working.added, 1);
+    assert_eq!(app_working.removed, 0);
+    assert!(file_in(&working_view, "keep.txt").is_some());
+    assert!(file_in(&working_view, "staged-new.txt").is_some());
+    assert!(file_in(&working_view, "notes with spaces.md").is_some());
+    assert!(file_in(&working_view, "blob.dat").is_some());
+    assert!(file_in(&working_view, "feature.txt").is_none());
+    assert!(file_in(&working_view, "new name.txt").is_none());
+    assert!(file_in(&working_view, "delete-me.txt").is_none());
+    assert!(file_in(&working_view, "assets/logo.bin").is_none());
+
+    let explicit_branch = service::get_session_git_diff_view(
+        &db,
+        &acp,
+        session.id.clone(),
+        Some("branch".to_string()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(explicit_branch.scope, SessionGitDiffScope::Branch);
+    assert_eq!(explicit_branch.files.len(), view.files.len());
+
+    assert!(
+        service::get_session_git_diff_view(&db, &acp, session.id, Some("bogus".to_string()))
+            .await
+            .is_err()
+    );
+
+    // Silence unused project warning while keeping the binding handy for clarity.
+    assert_eq!(project.id, session.project_id.unwrap());
+}
+
+#[tokio::test]
+async fn source_control_default_branch_binding_is_used_as_branch_base() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+    let tmp = TempDirGuard::new("helix-base-binding-diff");
+    init_repo(tmp.path(), "main");
+
+    write_file(tmp.path(), "README.md", "base\n");
+    commit_all(tmp.path(), "initial");
+
+    run_git(tmp.path(), &["checkout", "-q", "-b", "develop"]);
+    write_file(tmp.path(), "develop-only.txt", "develop\n");
+    let develop_sha = commit_all(tmp.path(), "develop work");
+
+    run_git(tmp.path(), &["checkout", "-q", "-b", "feature/from-develop"]);
+    write_file(tmp.path(), "feature.txt", "feature\n");
+    commit_all(tmp.path(), "feature work");
+
+    let (project, session) = create_project_and_session(&db, tmp.path(), "Binding diff").await;
+    upsert_project_source_control(
+        &db,
+        &project.id,
+        SourceControlProviderKind::Github,
+        "github.com",
+        "owner/repo",
+        "all",
+        "develop",
+        false,
+        true,
+    )
+    .await
+    .unwrap();
+
+    let view = service::get_session_git_diff_view(&db, &acp, session.id, None)
+        .await
+        .unwrap();
+    assert_eq!(view.scope, SessionGitDiffScope::Branch);
+    assert_eq!(view.branch.as_deref(), Some("feature/from-develop"));
+    assert_eq!(view.base_branch.as_deref(), Some("develop"));
+    assert_eq!(view.merge_base.as_deref(), Some(develop_sha.as_str()));
+    // Compared against develop (merge-base), not main: develop-only work is excluded.
+    assert!(file_in(&view, "feature.txt").is_some());
+    assert!(file_in(&view, "develop-only.txt").is_none());
+    assert!(file_in(&view, "README.md").is_none());
+}
+
+#[tokio::test]
+async fn worktree_session_auto_scope_includes_committed_branch_changes() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+    let tmp = TempDirGuard::new("helix-worktree-diff");
+    init_repo(tmp.path(), "main");
+    write_file(tmp.path(), "README.md", "base\n");
+    let initial_sha = commit_all(tmp.path(), "initial");
+
+    let (project, session) = create_project_and_session(&db, tmp.path(), "Worktree diff").await;
+    let session = service::create_or_reuse_session_worktree(&db, &acp, session.id, None)
+        .await
+        .unwrap();
+    let worktree_path = PathBuf::from(session.worktree_path.clone().expect("worktree path"));
+    let worktree_branch = session.worktree_branch.clone().expect("worktree branch");
+    assert_ne!(worktree_branch, "main");
+
+    // Committed work on the worktree branch.
+    fs::write(
+        worktree_path.join("README.md"),
+        "base\ncommitted change\n",
+    )
+    .unwrap();
+    commit_all(&worktree_path, "committed in worktree");
+
+    // Uncommitted + untracked work on top.
+    fs::write(
+        worktree_path.join("README.md"),
+        "base\ncommitted change\nuncommitted\n",
+    )
+    .unwrap();
+    write_file(&worktree_path, "untracked.txt", "untracked\n");
+
+    let view = service::get_session_git_diff_view(&db, &acp, session.id.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(view.scope, SessionGitDiffScope::Branch);
+    assert!(view.has_worktree);
+    assert_eq!(view.branch.as_deref(), Some(worktree_branch.as_str()));
+    assert_eq!(view.base_branch.as_deref(), Some("main"));
+    assert_eq!(view.merge_base.as_deref(), Some(initial_sha.as_str()));
+
+    let readme = file_in(&view, "README.md").expect("README committed + uncommitted changes");
+    assert_eq!(readme.status, "modified");
+    assert_eq!(readme.added, 2);
+    assert_eq!(readme.removed, 0);
+    assert!(readme.diff.contains("+committed change"));
+    assert!(readme.diff.contains("+uncommitted"));
+    let untracked = file_in(&view, "untracked.txt").expect("untracked file");
+    assert_eq!(untracked.status, "added");
+
+    let working_view = service::get_session_git_diff_view(
+        &db,
+        &acp,
+        session.id.clone(),
+        Some("workingTree".to_string()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(working_view.scope, SessionGitDiffScope::WorkingTree);
+    assert!(working_view.has_worktree);
+    let readme_working = file_in(&working_view, "README.md").expect("uncommitted README change");
+    assert_eq!(readme_working.added, 1);
+    assert_eq!(readme_working.removed, 0);
+    assert!(readme_working.diff.contains("+uncommitted"));
+    assert!(file_in(&working_view, "untracked.txt").is_some());
+
+    // The main checkout must remain untouched by worktree-only commits.
+    assert_eq!(run_git(tmp.path(), &["rev-parse", "HEAD"]), initial_sha);
+    assert_eq!(project.id, session.project_id.unwrap());
+}
+
+#[tokio::test]
+async fn session_on_default_branch_uses_working_tree_diff() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+    let tmp = TempDirGuard::new("helix-main-branch-diff");
+    init_repo(tmp.path(), "main");
+    write_file(tmp.path(), "README.md", "base\n");
+    commit_all(tmp.path(), "initial");
+
+    let (_project, session) = create_project_and_session(&db, tmp.path(), "Main diff").await;
+
+    write_file(tmp.path(), "README.md", "base\nwip\n");
+    write_file(tmp.path(), "untracked.txt", "untracked\n");
+
+    let view = service::get_session_git_diff_view(&db, &acp, session.id.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(view.scope, SessionGitDiffScope::WorkingTree);
+    assert_eq!(view.branch.as_deref(), Some("main"));
+    assert_eq!(view.base_branch, None);
+    assert_eq!(view.merge_base, None);
+    assert!(file_in(&view, "README.md").is_some());
+    assert!(file_in(&view, "untracked.txt").is_some());
+
+    commit_all(tmp.path(), "commit on main");
+    let clean_view = service::get_session_git_diff_view(&db, &acp, session.id, None)
+        .await
+        .unwrap();
+    assert_eq!(clean_view.scope, SessionGitDiffScope::WorkingTree);
+    assert!(clean_view.files.is_empty());
+}
+
+#[tokio::test]
+async fn detached_head_unborn_and_non_git_dirs_fall_back_gracefully() {
+    // Detached HEAD: no branch name, so branch diff is unavailable; working tree still works.
+    let detached = TempDirGuard::new("helix-detached-diff");
+    init_repo(detached.path(), "main");
+    write_file(detached.path(), "README.md", "base\n");
+    let head = commit_all(detached.path(), "initial");
+    run_git(detached.path(), &["checkout", "-q", "--detach", &head]);
+    write_file(detached.path(), "README.md", "base\nchanged\n");
+    write_file(detached.path(), "untracked.txt", "untracked\n");
+
+    let detached_view = service::get_directory_git_diff_view(
+        &detached.path_str(),
+        SessionGitDiffScope::Auto,
+        None,
+        false,
+    );
+    assert_eq!(detached_view.scope, SessionGitDiffScope::WorkingTree);
+    assert_eq!(detached_view.branch, None);
+    assert_eq!(detached_view.base_branch, None);
+    assert_eq!(detached_view.merge_base, None);
+    assert!(file_in(&detached_view, "README.md").is_some());
+    assert!(file_in(&detached_view, "untracked.txt").is_some());
+
+    // Unborn HEAD: staged and untracked files are reported as additions without errors.
+    let unborn = TempDirGuard::new("helix-unborn-diff");
+    init_repo(unborn.path(), "main");
+    write_file(unborn.path(), "staged.txt", "staged\n");
+    run_git(unborn.path(), &["add", "staged.txt"]);
+    write_file(unborn.path(), "untracked.txt", "untracked\n");
+
+    let unborn_view = service::get_directory_git_diff_view(
+        &unborn.path_str(),
+        SessionGitDiffScope::Auto,
+        None,
+        false,
+    );
+    assert_eq!(unborn_view.scope, SessionGitDiffScope::WorkingTree);
+    assert_eq!(unborn_view.branch.as_deref(), Some("main"));
+    assert_eq!(unborn_view.base_branch, None);
+    assert_eq!(unborn_view.merge_base, None);
+    let staged = file_in(&unborn_view, "staged.txt").expect("staged file in unborn repo");
+    assert_eq!(staged.status, "added");
+    assert_eq!(staged.added, 1);
+    let untracked = file_in(&unborn_view, "untracked.txt").expect("untracked file in unborn repo");
+    assert_eq!(untracked.status, "added");
+
+    // Non-git directory: empty working-tree view, no error.
+    let plain = TempDirGuard::new("helix-nongit-diff");
+    write_file(plain.path(), "file.txt", "hello\n");
+    let plain_view = service::get_directory_git_diff_view(
+        &plain.path_str(),
+        SessionGitDiffScope::Branch,
+        Some("main"),
+        false,
+    );
+    assert_eq!(plain_view.scope, SessionGitDiffScope::WorkingTree);
+    assert!(plain_view.files.is_empty());
+    assert_eq!(plain_view.branch, None);
+    assert_eq!(plain_view.base_branch, None);
+    assert!(!plain_view.is_git);
+}
+
+#[test]
+fn diff_scope_parsing_and_serialization_roundtrip() {
+    assert_eq!(
+        SessionGitDiffScope::parse(None).unwrap(),
+        SessionGitDiffScope::Auto
+    );
+    assert_eq!(
+        SessionGitDiffScope::parse(Some("")).unwrap(),
+        SessionGitDiffScope::Auto
+    );
+    assert_eq!(
+        SessionGitDiffScope::parse(Some("branch")).unwrap(),
+        SessionGitDiffScope::Branch
+    );
+    assert_eq!(
+        SessionGitDiffScope::parse(Some("working_tree")).unwrap(),
+        SessionGitDiffScope::WorkingTree
+    );
+    assert_eq!(
+        SessionGitDiffScope::parse(Some("workingTree")).unwrap(),
+        SessionGitDiffScope::WorkingTree
+    );
+    assert!(SessionGitDiffScope::parse(Some("bogus")).is_err());
+    assert_eq!(
+        serde_json::to_string(&SessionGitDiffScope::WorkingTree).unwrap(),
+        "\"workingTree\""
+    );
+
+    let view = SessionGitDiffView {
+        scope: SessionGitDiffScope::Branch,
+        branch: Some("feat/x".to_string()),
+        base_branch: Some("main".to_string()),
+        merge_base: Some("abc123".to_string()),
+        has_worktree: true,
+        is_git: true,
+        files: Vec::new(),
+    };
+    let json = serde_json::to_value(&view).unwrap();
+    assert_eq!(json["scope"], "branch");
+    assert_eq!(json["branch"], "feat/x");
+    assert_eq!(json["baseBranch"], "main");
+    assert_eq!(json["mergeBase"], "abc123");
+    assert_eq!(json["hasWorktree"], true);
+    assert_eq!(json["isGit"], true);
+    assert_eq!(json["files"], serde_json::json!([]));
+}

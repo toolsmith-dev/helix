@@ -1399,6 +1399,12 @@ describe("api Tauri invoke wrappers", () => {
     expect(mockedInvoke).toHaveBeenCalledWith("get_session_git_diff", {
       sessionId: "s1",
     });
+
+    await api.getSessionGitDiffView("s1", "branch");
+    expect(mockedInvoke).toHaveBeenCalledWith("get_session_git_diff_view", {
+      sessionId: "s1",
+      scope: "branch",
+    });
   });
 
   it("uses camelCase keys for Phase 1 Mission Control & project metadata commands", async () => {

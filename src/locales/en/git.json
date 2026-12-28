@@ -283,6 +283,16 @@
   },
   "diffReview": {
     "emptyDefault": "No file changes captured yet. Click Review on a Files Changed card in chat.",
+    "loading": "Loading changed files…",
+    "emptyBranch": "No changes compared to {{base}} yet.",
+    "emptyWorkingTree": "No working-tree changes.",
+    "branchContext": {
+      "ariaLabel": "Diff scope",
+      "workingTree": "working tree",
+      "branchScope": "Branch vs {{base}}",
+      "workingTreeScope": "Working tree",
+      "mergeBase": "merge base {{sha}}"
+    },
     "refreshGitDiffAriaLabel": "Refresh git diff",
     "refreshDiff": "Refresh diff",
     "summary": {

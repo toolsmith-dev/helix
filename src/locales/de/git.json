@@ -283,6 +283,16 @@
   },
   "diffReview": {
     "emptyDefault": "Noch keine Dateiänderungen erfasst. Klicke im Chat auf „Prüfen“ in einer Karte für geänderte Dateien.",
+    "loading": "Geänderte Dateien werden geladen…",
+    "emptyBranch": "Noch keine Änderungen gegenüber {{base}}.",
+    "emptyWorkingTree": "Keine Änderungen im Arbeitsverzeichnis.",
+    "branchContext": {
+      "ariaLabel": "Diff-Bereich",
+      "workingTree": "Arbeitsverzeichnis",
+      "branchScope": "Branch vs. {{base}}",
+      "workingTreeScope": "Arbeitsverzeichnis",
+      "mergeBase": "Merge-Basis {{sha}}"
+    },
     "refreshGitDiffAriaLabel": "Git-Diff aktualisieren",
     "refreshDiff": "Diff aktualisieren",
     "summary": {

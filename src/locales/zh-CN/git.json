@@ -283,6 +283,16 @@
   },
   "diffReview": {
     "emptyDefault": "尚未捕获到文件变更。请点击对话中“已更改文件”卡片上的“评审”。",
+    "loading": "正在加载已更改的文件…",
+    "emptyBranch": "与 {{base}} 相比暂无变更。",
+    "emptyWorkingTree": "工作区没有变更。",
+    "branchContext": {
+      "ariaLabel": "差异范围",
+      "workingTree": "工作区",
+      "branchScope": "分支对比 {{base}}",
+      "workingTreeScope": "工作区",
+      "mergeBase": "合并基点 {{sha}}"
+    },
     "refreshGitDiffAriaLabel": "刷新 Git 差异",
     "refreshDiff": "刷新差异",
     "summary": {

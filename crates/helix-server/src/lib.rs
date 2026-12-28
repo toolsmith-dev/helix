@@ -3042,6 +3042,37 @@ async fn dispatch_command_core(
                 .map_err(|e| format!("Git diff task failed: {}", e))??;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "get_session_git_diff_view" => {
+            let scope = args
+                .get("scope")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let res =
+                service::get_session_git_diff_view(db, acp, str_arg(args, "sessionId")?, scope)
+                    .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_directory_git_diff_view" => {
+            let dir = str_arg(args, "dir")?;
+            let requested_scope = service::SessionGitDiffScope::parse(
+                args.get("scope").and_then(|v| v.as_str()),
+            )?;
+            let base_branch = args
+                .get("baseBranch")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let res = tokio::task::spawn_blocking(move || {
+                service::get_directory_git_diff_view(
+                    &dir,
+                    requested_scope,
+                    base_branch.as_deref(),
+                    false,
+                )
+            })
+            .await
+            .map_err(|e| format!("Git diff task failed: {}", e))?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "send_prompt" => {
             let attachments: Option<Vec<service::PromptAttachment>> = args
                 .get("attachments")

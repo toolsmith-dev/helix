@@ -283,6 +283,16 @@
   },
   "diffReview": {
     "emptyDefault": "Aucune modification de fichier capturée pour le moment. Cliquez sur Examiner sur une carte Fichiers modifiés dans le chat.",
+    "loading": "Chargement des fichiers modifiés…",
+    "emptyBranch": "Aucune modification par rapport à {{base}} pour le moment.",
+    "emptyWorkingTree": "Aucune modification dans la copie de travail.",
+    "branchContext": {
+      "ariaLabel": "Portée du diff",
+      "workingTree": "copie de travail",
+      "branchScope": "Branche vs {{base}}",
+      "workingTreeScope": "Copie de travail",
+      "mergeBase": "base de fusion {{sha}}"
+    },
     "refreshGitDiffAriaLabel": "Actualiser le git diff",
     "refreshDiff": "Actualiser le diff",
     "summary": {

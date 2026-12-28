@@ -627,4 +627,100 @@ describe("DiffReviewPanel", () => {
     await user.click(screen.getByTestId("diff-restore-checkpoint-btn"));
     expect(onRequestRestoreCheckpoint).toHaveBeenCalledWith(cp);
   });
+
+  it("renders branch/base context, scope toggle, loading, error retry, and branch-aware empty states", async () => {
+    const user = userEvent.setup();
+    const onChangeDiffScope = vi.fn();
+    const onRefresh = vi.fn().mockResolvedValue(undefined);
+    const changes = [
+      {
+        path: "src/feature.ts",
+        status: "added",
+        added: 2,
+        removed: 0,
+        diff: "@@ -0,0 +1,2 @@\n+export const a = 1;\n+export const b = 2;",
+      },
+    ];
+    const branchProps = {
+      changes,
+      branch: "feat/diff-view",
+      baseBranch: "main",
+      mergeBase: "abcdef1234567890",
+      diffScope: "branch",
+      onChangeDiffScope,
+      onRefresh,
+    };
+    const { rerender } = render(<DiffReviewPanel {...branchProps} />);
+
+    expect(screen.getByTestId("diff-branch-context")).toBeInTheDocument();
+    expect(screen.getByTestId("diff-branch-name")).toHaveTextContent(
+      "feat/diff-view",
+    );
+    expect(screen.getByTestId("diff-base-branch")).toHaveTextContent("main");
+    expect(screen.getByTestId("diff-merge-base")).toHaveTextContent(
+      "@ abcdef12",
+    );
+    expect(screen.getByTestId("diff-scope-branch")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    await user.click(screen.getByTestId("diff-scope-working-tree"));
+    expect(onChangeDiffScope).toHaveBeenCalledWith("workingTree");
+
+    rerender(<DiffReviewPanel {...branchProps} diffScope="workingTree" />);
+    expect(screen.getByTestId("diff-branch-name")).toHaveTextContent(
+      "feat/diff-view",
+    );
+    expect(screen.queryByTestId("diff-base-branch")).not.toBeInTheDocument();
+    expect(screen.getByTestId("diff-scope-working-tree")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    rerender(
+      <DiffReviewPanel {...branchProps} changes={[]} isRefreshing={true} />,
+    );
+    expect(screen.getByTestId("diff-loading")).toBeInTheDocument();
+    expect(
+      screen.queryByText(/No changes compared to main yet/i),
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <DiffReviewPanel
+        {...branchProps}
+        changes={[]}
+        diffError="git exploded"
+        isRefreshing={false}
+      />,
+    );
+    expect(screen.getByTestId("diff-error-banner")).toHaveTextContent(
+      "git exploded",
+    );
+    await user.click(screen.getByRole("button", { name: /Refresh diff/i }));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <DiffReviewPanel
+        {...branchProps}
+        changes={[]}
+        diffError={null}
+        isRefreshing={false}
+      />,
+    );
+    expect(
+      screen.getByText("No changes compared to main yet."),
+    ).toBeInTheDocument();
+
+    rerender(
+      <DiffReviewPanel
+        {...branchProps}
+        changes={[]}
+        diffScope="workingTree"
+        diffError={null}
+        isRefreshing={false}
+      />,
+    );
+    expect(screen.getByText("No working-tree changes.")).toBeInTheDocument();
+  });
 });

@@ -10,6 +10,7 @@ import {
   FilePlus2,
   FileX2,
   FoldVertical,
+  GitBranch,
   GitCommitHorizontal,
   GitPullRequest,
   History,
@@ -318,6 +319,12 @@ interface DiffReviewPanelProps {
   remoteWorkerName?: string | null;
   remoteWorkerKind?: string | null;
   remoteWorkingDir?: string | null;
+  branch?: string | null;
+  baseBranch?: string | null;
+  mergeBase?: string | null;
+  diffScope?: "branch" | "workingTree" | string;
+  onChangeDiffScope?: (scope: "branch" | "workingTree") => void;
+  diffError?: string | null;
   onRefresh?: () => Promise<void> | void;
   isRefreshing?: boolean;
 }
@@ -380,11 +387,23 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   remoteWorkerName = null,
   remoteWorkerKind = null,
   remoteWorkingDir = null,
+  branch = null,
+  baseBranch = null,
+  mergeBase = null,
+  diffScope,
+  onChangeDiffScope,
+  diffError = null,
   onRefresh,
   isRefreshing = false,
 }) => {
   const { t } = useTranslation("git");
-  const resolvedEmptyMessage = emptyMessage ?? t("diffReview.emptyDefault");
+  const resolvedEmptyMessage =
+    emptyMessage ??
+    (diffScope === "branch" && baseBranch
+      ? t("diffReview.emptyBranch", { base: baseBranch })
+      : branch
+        ? t("diffReview.emptyWorkingTree")
+        : t("diffReview.emptyDefault"));
   const [viewedFiles, setViewedFiles] = useState<Record<string, boolean>>(() =>
     loadViewedFiles(reviewScopeKey),
   );
@@ -499,6 +518,120 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
     });
   };
 
+  const resolvedScope = diffScope === "branch" ? "branch" : "workingTree";
+  const canToggleScope = Boolean(
+    branch && baseBranch && mergeBase && onChangeDiffScope,
+  );
+  const showBranchContext = Boolean(branch || diffError);
+  const branchContext = showBranchContext ? (
+    <div className="space-y-1.5" data-testid="diff-branch-context">
+      {branch && (
+        <div className="rounded-md border border-border/70 bg-muted/30 px-2.5 py-2 md:py-1.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 min-w-0 text-[11px]">
+              <GitBranch
+                className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <span
+                className="font-medium text-foreground truncate"
+                data-testid="diff-branch-name"
+              >
+                {branch}
+              </span>
+              {resolvedScope === "branch" && baseBranch ? (
+                <>
+                  <span className="text-muted-foreground">vs</span>
+                  <span
+                    className="font-medium text-foreground truncate"
+                    data-testid="diff-base-branch"
+                  >
+                    {baseBranch}
+                  </span>
+                  {mergeBase && (
+                    <span
+                      className="font-mono text-[10px] text-muted-foreground"
+                      data-testid="diff-merge-base"
+                      title={t("diffReview.branchContext.mergeBase", {
+                        sha: mergeBase,
+                      })}
+                    >
+                      @ {mergeBase.slice(0, 8)}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="text-muted-foreground">
+                  · {t("diffReview.branchContext.workingTree")}
+                </span>
+              )}
+            </div>
+            {canToggleScope && (
+              <div
+                role="group"
+                aria-label={t("diffReview.branchContext.ariaLabel")}
+                className="inline-flex items-center rounded-md border border-border/70 bg-background/60 p-0.5 text-[10px] shrink-0"
+              >
+                <button
+                  type="button"
+                  data-testid="diff-scope-branch"
+                  aria-pressed={resolvedScope === "branch"}
+                  onClick={() => onChangeDiffScope?.("branch")}
+                  className={cn(
+                    "rounded px-1.5 py-0.5 transition-colors",
+                    resolvedScope === "branch"
+                      ? "bg-primary/15 text-primary font-medium"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {t("diffReview.branchContext.branchScope", {
+                    base: baseBranch,
+                  })}
+                </button>
+                <button
+                  type="button"
+                  data-testid="diff-scope-working-tree"
+                  aria-pressed={resolvedScope === "workingTree"}
+                  onClick={() => onChangeDiffScope?.("workingTree")}
+                  className={cn(
+                    "rounded px-1.5 py-0.5 transition-colors",
+                    resolvedScope === "workingTree"
+                      ? "bg-primary/15 text-primary font-medium"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {t("diffReview.branchContext.workingTreeScope")}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      {diffError && (
+        <div
+          role="alert"
+          data-testid="diff-error-banner"
+          className="flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive"
+        >
+          <span className="min-w-0 break-words">{diffError}</span>
+          {onRefresh && (
+            <button
+              type="button"
+              disabled={isRefreshing}
+              onClick={() => void onRefresh()}
+              className="inline-flex items-center gap-1 rounded px-1 py-0.5 hover:bg-destructive/10 disabled:opacity-50 shrink-0"
+            >
+              <RefreshCw
+                className={cn("h-3 w-3", isRefreshing && "animate-spin")}
+              />
+              <span>{t("diffReview.refreshDiff")}</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  ) : null;
+
   if (changes.length === 0) {
     return (
       <div className="flex h-full flex-col gap-3 p-4 text-xs">
@@ -537,25 +670,36 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
             )}
           </div>
         )}
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-muted-foreground">
-          <FileDiff className="h-6 w-6 opacity-50" />
-          <p>{resolvedEmptyMessage}</p>
-          {onRefresh && !remoteWorkerName && (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={isRefreshing}
-              onClick={() => void onRefresh()}
-              className="mt-1 gap-1.5"
-            >
-              <RefreshCw
-                className={cn("h-3 w-3", isRefreshing && "animate-spin")}
-              />
-              <span>{t("diffReview.refreshDiff")}</span>
-            </Button>
-          )}
-        </div>
+        {branchContext}
+        {isRefreshing ? (
+          <div
+            data-testid="diff-loading"
+            className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-muted-foreground"
+          >
+            <Loader2 className="h-5 w-5 animate-spin" />
+            <p>{t("diffReview.loading")}</p>
+          </div>
+        ) : diffError ? null : (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-muted-foreground">
+            <FileDiff className="h-6 w-6 opacity-50" />
+            <p>{resolvedEmptyMessage}</p>
+            {onRefresh && !remoteWorkerName && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={isRefreshing}
+                onClick={() => void onRefresh()}
+                className="mt-1 gap-1.5"
+              >
+                <RefreshCw
+                  className={cn("h-3 w-3", isRefreshing && "animate-spin")}
+                />
+                <span>{t("diffReview.refreshDiff")}</span>
+              </Button>
+            )}
+          </div>
+        )}
         {checkpoints && checkpoints.length > 0 && onRequestRestoreCheckpoint && (
           <div
             data-testid="diff-checkpoints-section"
@@ -710,6 +854,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           )}
         </div>
       )}
+      {branchContext}
       {/* Header summary + Viewed progress + Controls */}
       <div className="rounded-md border border-border/70 bg-muted/40 px-2.5 py-2 md:py-1.5 space-y-1.5">
         <div className="flex items-center justify-between gap-2 flex-wrap">

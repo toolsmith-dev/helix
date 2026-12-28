@@ -104,6 +104,8 @@ import type {
   RemoteDelegationSnapshot,
   Session,
   SessionConfigOption,
+  SessionGitDiffScope,
+  SessionGitDiffView,
   SwarmMemberSnapshot,
   TeamPreset,
   TeamPresetInput,
@@ -455,7 +457,7 @@ import {
   getPullRequestReviewThreads,
   getSession,
   getSessionGitBranch,
-  getSessionGitDiff,
+  getSessionGitDiffView,
   getSessionLiveState,
   getCaptainLiveState,
   resumeCaptainMonitoring,
@@ -2258,6 +2260,73 @@ export default function SessionView({
     session.remote_working_dir,
     refreshSessionGitBranch,
   ]);
+  const [reviewChanges, setReviewChanges] = useState<FileChangeEntry[]>([]);
+  const [reviewDiffView, setReviewDiffView] = useState<SessionGitDiffView | null>(
+    null,
+  );
+  const [reviewDiffScope, setReviewDiffScope] =
+    useState<SessionGitDiffScope>("auto");
+  const [reviewDiffError, setReviewDiffError] = useState<string | null>(null);
+  const [isRefreshingDiff, setIsRefreshingDiff] = useState(false);
+  const diffFetchSeqRef = useRef(0);
+
+  const refreshSessionDiff = useCallback(
+    async (
+      targetSessionId: string = session.id,
+      requestedScope?: SessionGitDiffScope,
+    ): Promise<SessionGitDiffView | null> => {
+      const scope = requestedScope ?? reviewDiffScope;
+      const seq = ++diffFetchSeqRef.current;
+      setIsRefreshingDiff(true);
+      try {
+        if (typeof getSessionGitDiffView !== "function") {
+          throw new Error("Git diff view is unavailable");
+        }
+        const view = await getSessionGitDiffView(targetSessionId, scope);
+        if (!view || typeof view !== "object" || !Array.isArray(view.files)) {
+          throw new Error("Git diff view returned an invalid response");
+        }
+        if (
+          !mountedRef.current ||
+          seq !== diffFetchSeqRef.current ||
+          sessionIdRef.current !== targetSessionId
+        ) {
+          return null;
+        }
+        setReviewDiffView(view);
+        if (view.isGit !== false) {
+          setReviewChanges(view.files);
+        }
+        setReviewDiffError(null);
+        return view;
+      } catch (err) {
+        if (
+          mountedRef.current &&
+          seq === diffFetchSeqRef.current &&
+          sessionIdRef.current === targetSessionId
+        ) {
+          setReviewDiffError(err instanceof Error ? err.message : String(err));
+        }
+        return null;
+      } finally {
+        if (seq === diffFetchSeqRef.current) {
+          setIsRefreshingDiff(false);
+        }
+      }
+    },
+    [session.id, reviewDiffScope],
+  );
+  const refreshSessionDiffRef = useRef(refreshSessionDiff);
+  refreshSessionDiffRef.current = refreshSessionDiff;
+
+  useEffect(() => {
+    diffFetchSeqRef.current += 1;
+    setReviewChanges([]);
+    setReviewDiffView(null);
+    setReviewDiffScope("auto");
+    setReviewDiffError(null);
+    setIsRefreshingDiff(false);
+  }, [session.id]);
   const [configOptions, setConfigOptions] = useState<SessionConfigOption[]>([]);
   const [supportsImages, setSupportsImages] = useState(true);
   const [isConnectingAgent, setIsConnectingAgent] = useState(false);
@@ -2424,6 +2493,7 @@ export default function SessionView({
         if (!res?.checkpoint || res.checkpoint.sessionId !== session.id) return;
         void refreshWorktreeState();
         void refreshSessionGitBranchRef.current(session.id);
+        void refreshSessionDiffRef.current(session.id);
       },
     );
     cpRestoredPromise?.then((fn) => {
@@ -2647,7 +2717,6 @@ export default function SessionView({
     useState<WorkerReachability>("checking");
   const [workerProbeTrigger, setWorkerProbeTrigger] = useState(0);
   const [workerPillOpenToken, setWorkerPillOpenToken] = useState(0);
-  const [isRefreshingDiff, setIsRefreshingDiff] = useState(false);
   const [pendingCancelError, setPendingCancelError] = useState<string | null>(
     null,
   );
@@ -3234,7 +3303,6 @@ export default function SessionView({
     null,
   );
   const [showSubagentPopover, setShowSubagentPopover] = useState(false);
-  const [reviewChanges, setReviewChanges] = useState<FileChangeEntry[]>([]);
   const [focusedDiffPath, setFocusedDiffPath] = useState<string | null>(null);
   const [focusedDiffRequestId, setFocusedDiffRequestId] = useState(0);
 
@@ -4044,6 +4112,7 @@ export default function SessionView({
         Array.isArray(event.payload.changes)
       ) {
         setReviewChanges(event.payload.changes);
+        void refreshSessionDiffRef.current(session.id);
       } else if (event.payload.type === "plan" && event.payload.entries) {
         syncRemoteTurnStart();
         setIsLoading(true);
@@ -4079,6 +4148,7 @@ export default function SessionView({
         isLoadingRef.current = false;
         setIsLoading(false);
         void refreshSessionGitBranchRef.current(session.id);
+        void refreshSessionDiffRef.current(session.id);
         if (!isLocalSendInFlightRef.current) {
           void loadMessages();
           setToolCalls([]);
@@ -4162,6 +4232,7 @@ export default function SessionView({
         isLoadingRef.current = false;
         setIsLoading(false);
         void refreshSessionGitBranchRef.current(session.id);
+        void refreshSessionDiffRef.current(session.id);
         if (!isLocalSendInFlightRef.current) {
           setToolCalls([]);
           setLiveSubagents([]);
@@ -4715,34 +4786,23 @@ export default function SessionView({
   }, [effectiveWorkerNodeId, workerProbeTrigger]);
 
   useEffect(() => {
-    if (!showSidePanel || sidePanelTab !== "changes" || !session.worker_node_id) {
+    if (!showSidePanel || sidePanelTab !== "changes") {
       return;
     }
-    if (typeof getSessionGitDiff !== "function") return;
-    let cancelled = false;
-    setIsRefreshingDiff(true);
+    if (typeof getSessionGitDiffView !== "function") {
+      return;
+    }
     void refreshSessionGitBranchRef.current(session.id);
-    Promise.resolve(getSessionGitDiff(session.id))
-      .then((next) => {
-        if (!cancelled && Array.isArray(next)) {
-          setReviewChanges(next);
-        }
-      })
-      .catch(() => {
-        // Ignore transient diff fetch errors on tab open; user can click Refresh
-      })
-      .finally(() => {
-        if (!cancelled) setIsRefreshingDiff(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+    void refreshSessionDiffRef.current(session.id);
   }, [
     showSidePanel,
     sidePanelTab,
     session.id,
     session.worker_node_id,
     session.remote_working_dir,
+    session.worktree_path,
+    session.worktree_branch,
+    reviewDiffScope,
   ]);
 
   useEffect(() => {
@@ -10525,6 +10585,7 @@ export default function SessionView({
               expandedChangeCards[msg.id] ?? activeSettings.expandFileDiffsByDefault;
             const openReview = (focusPath?: string) => {
               setReviewChanges(parsedChanges);
+              setReviewDiffScope("auto");
               setFocusedDiffPath(focusPath ?? parsedChanges[0]?.path ?? null);
               setFocusedDiffRequestId((n) => n + 1);
               openSidePanelTab("changes");
@@ -14420,6 +14481,14 @@ export default function SessionView({
                   changes={reviewChanges}
                   focusedPath={focusedDiffPath}
                   focusRequestId={focusedDiffRequestId}
+                  branch={reviewDiffView?.branch ?? null}
+                  baseBranch={reviewDiffView?.baseBranch ?? null}
+                  mergeBase={reviewDiffView?.mergeBase ?? null}
+                  diffScope={reviewDiffView?.scope}
+                  onChangeDiffScope={(nextScope) =>
+                    setReviewDiffScope(nextScope)
+                  }
+                  diffError={reviewDiffError}
                   remoteWorkerName={
                     effectiveWorkerNodeId
                       ? activeWorkerNode?.name ?? "Remote worker"
@@ -14433,19 +14502,8 @@ export default function SessionView({
                   }
                   isRefreshing={isRefreshingDiff}
                   onRefresh={async () => {
-                    if (!getSessionGitDiff) return;
-                    setIsRefreshingDiff(true);
                     void refreshSessionGitBranch(session.id);
-                    try {
-                      const next = await getSessionGitDiff(session.id);
-                      if (Array.isArray(next)) {
-                        setReviewChanges(next);
-                      }
-                    } catch (err) {
-                      setError(String(err));
-                    } finally {
-                      setIsRefreshingDiff(false);
-                    }
+                    await refreshSessionDiff(session.id);
                   }}
                   diffComments={isReadOnlyChildSession ? undefined : diffComments}
                   onDiffCommentsChange={
@@ -14531,7 +14589,12 @@ export default function SessionView({
                   onCommit={
                     isReadOnlyChildSession
                       ? undefined
-                      : (msg) => commitSessionChanges(session.id, msg)
+                      : async (msg) => {
+                          const sha = await commitSessionChanges(session.id, msg);
+                          setReviewDiffScope("auto");
+                          void refreshSessionDiffRef.current(session.id, "auto");
+                          return sha;
+                        }
                   }
                   onGenerateCommitMessage={
                     isReadOnlyChildSession

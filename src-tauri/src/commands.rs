@@ -3013,6 +3013,16 @@ pub async fn get_session_git_diff(
 }
 
 #[tauri::command]
+pub async fn get_session_git_diff_view(
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    scope: Option<String>,
+) -> Result<service::SessionGitDiffView, String> {
+    service::get_session_git_diff_view(&db, &acp_manager, session_id, scope).await
+}
+
+#[tauri::command]
 pub fn open_file_in_default_app(app: AppHandle, path: String) -> Result<(), String> {
     let clean = service::strip_windows_verbatim_prefix(std::path::Path::new(&path));
     app.opener()

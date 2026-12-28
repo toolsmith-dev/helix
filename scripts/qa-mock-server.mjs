@@ -1359,6 +1359,69 @@ function handleRpc(cmd, args) {
         : args?.sessionId === "ws-2"
           ? "feat/contrast-polish"
           : "main";
+    case "get_session_git_diff_view": {
+      const branchBySession = {
+        "ws-1": "fix/pr-59-review",
+        "ws-2": "feat/contrast-polish",
+      };
+      const branch = branchBySession[args?.sessionId] ?? "main";
+      const isBranchSession = Boolean(branchBySession[args?.sessionId]);
+      const branchFiles = [
+        {
+          path: "src/components/DiffReviewPanel.tsx",
+          status: "modified",
+          added: 3,
+          removed: 1,
+          diff: "@@ -512,3 +512,5 @@\n export const DiffReviewPanel = () => {\n-  const title = \"Files Changed\";\n+  const title = \"Changes\";\n+  const branchScope = \"branch\";\n   return <div>{title}</div>;\n }",
+        },
+        {
+          path: "src/components/SessionView.tsx",
+          status: "modified",
+          added: 2,
+          removed: 1,
+          diff: "@@ -4044,2 +4044,3 @@\n-  setReviewChanges(event.payload.changes);\n+  setReviewChanges(event.payload.changes);\n+  void refreshSessionDiffRef.current(session.id);",
+        },
+        {
+          path: "src/utils/branchDiff.ts",
+          status: "added",
+          added: 4,
+          removed: 0,
+          diff: "@@ -0,0 +1,4 @@\n+export function resolveBaseBranch() {\n+  return \"main\";\n+}\n+",
+        },
+        {
+          path: "docs/diff-viewer.md",
+          status: "deleted",
+          added: 0,
+          removed: 3,
+          diff: "@@ -1,3 +1,0 @@\n-# Diff viewer\n-\n-Outdated notes.",
+        },
+      ];
+      const workingTreeFiles = [
+        {
+          path: "src/components/SessionView.tsx",
+          status: "modified",
+          added: 1,
+          removed: 0,
+          diff: "@@ -4800,2 +4800,3 @@\n   if (!showSidePanel || sidePanelTab !== \"changes\") {\n     return;\n   }\n+  void refreshSessionDiffRef.current(session.id);",
+        },
+      ];
+      const resolvedScope =
+        isBranchSession && args?.scope !== "workingTree"
+          ? "branch"
+          : "workingTree";
+      return {
+        scope: resolvedScope,
+        branch,
+        baseBranch: isBranchSession ? "main" : null,
+        mergeBase: isBranchSession
+          ? "9f3c2a1b7d4e5f608192a3b4c5d6e7f8091a2b3c"
+          : null,
+        hasWorktree: isBranchSession,
+        isGit: true,
+        files:
+          resolvedScope === "branch" ? branchFiles : workingTreeFiles,
+      };
+    }
     case "browser_get_state":
       return { open: false, visible: false, url: null };
     case "check_session_agent_auth":

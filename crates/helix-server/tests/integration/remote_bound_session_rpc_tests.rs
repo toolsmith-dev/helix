@@ -717,6 +717,23 @@ async fn remote_bound_session_workspace_files_git_diff_and_pty_routing_e2e() {
     let diffs = diff_val.as_array().unwrap();
     assert!(diffs.iter().any(|d| d["path"] == "README.md" && d["status"] == "modified"));
 
+    let diff_view_val = rpc_post(
+        &client,
+        &coord_url,
+        &coord_token,
+        &coord_device_id,
+        "get_session_git_diff_view",
+        json!({ "sessionId": session.id, "scope": "auto" }),
+    )
+    .await;
+    assert_eq!(diff_view_val["scope"], "workingTree");
+    assert_eq!(diff_view_val["isGit"], true);
+    assert!(diff_view_val["branch"].as_str().is_some());
+    let view_files = diff_view_val["files"].as_array().unwrap();
+    assert!(view_files
+        .iter()
+        .any(|d| d["path"] == "README.md" && d["status"] == "modified"));
+
     // 5. Revert diff file routes to peer
     let _ = rpc_post(
         &client,
