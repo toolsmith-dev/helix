@@ -234,6 +234,43 @@ describe("api Tauri invoke wrappers", () => {
       content: "hello",
     });
 
+    await api.sendPrompt("s1", "team", undefined, {
+      requestTeamwork: true,
+      teamPresetId: null,
+      teamPresetName: null,
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("send_prompt", {
+      sessionId: "s1",
+      content: "team",
+      executionPreference: {
+        requestTeamwork: true,
+        teamPresetId: null,
+        teamPresetName: null,
+      },
+    });
+
+    await api.sendPrompt("s1", "standard", undefined, {
+      requestTeamwork: false,
+      delegationPreference: "standard",
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("send_prompt", {
+      sessionId: "s1",
+      content: "standard",
+      executionPreference: {
+        requestTeamwork: false,
+        delegationPreference: "standard",
+      },
+    });
+
+    await api.sendPrompt("s1", "auto", undefined, {
+      requestTeamwork: false,
+      delegationPreference: "auto",
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("send_prompt", {
+      sessionId: "s1",
+      content: "auto",
+    });
+
     await api.setDefaultAgentConnection("a2");
     expect(mockedInvoke).toHaveBeenCalledWith("set_default_agent_connection", {
       id: "a2",
@@ -1133,6 +1170,7 @@ describe("api Tauri invoke wrappers", () => {
       captainDefaultScope: "project" as const,
       captainAutoOpenWorkstreams: false,
       captainCustomInstructions: "",
+      captainDelegationPreference: "auto" as const,
       uiMode: "advanced" as const,
       onboardingCompleted: false,
       maxConcurrentLocalWorkstreams: 3,

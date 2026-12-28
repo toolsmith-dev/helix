@@ -2150,14 +2150,38 @@ pub struct PromptExecutionPreference {
     pub team_preset_id: Option<String>,
     #[serde(default)]
     pub team_preset_name: Option<String>,
+    /// Optional global Captain delegation preference (`"auto"`, `"standard"`, or `"teamwork"`).
+    #[serde(default)]
+    pub delegation_preference: Option<String>,
 }
 
 /// Builds a machine-readable `<execution_preference>` prompt prefix for a Captain turn
-/// when the user explicitly toggled Teamwork (and optionally a Team Preset) in the composer.
-/// Returns an empty string when no explicit Teamwork preference is requested.
+/// when the user explicitly toggled Teamwork / a Team Preset in the composer, or when a
+/// global Captain delegation preference (`standard` or `teamwork`) applies.
+/// Returns an empty string for `auto`, unknown, or missing preferences.
 pub fn build_captain_execution_preference_block(pref: &PromptExecutionPreference) -> String {
     if !pref.request_teamwork {
-        return String::new();
+        let delegation = pref
+            .delegation_preference
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_lowercase);
+        return match delegation.as_deref() {
+            Some("standard") => "<execution_preference>\n\
+The user's global Captain delegation preference is **standard child sessions**.\n\
+- Prefer delegating this turn to a single `app_create_session` unless the user explicitly asks for Teamwork or the task clearly needs multi-stage team planning + QA/review.\n\
+- Still use common sense: if the task is genuinely on the boundary (ambiguous scope or speed vs. multi-stage QA tradeoff), briefly confirm with `captain_ask_user` (e.g. \"Quick standard session\" vs. \"Agent Teamwork — plan + QA + review\") before spawning.\n\
+</execution_preference>\n\n"
+                .to_string(),
+            Some("teamwork") => "<execution_preference>\n\
+The user's global Captain delegation preference is **Agent Teamwork**.\n\
+- For implementation work, prefer `app_start_teamwork(...)` over a single `app_create_session` (pass `autoTeam: true` when no Team Preset is selected, or `presetId` with `autoTeam: false` when a preset is chosen).\n\
+- Simple Q&A or read-only investigations may still use a standard `app_create_session`.\n\
+- Still use common sense: if the task is genuinely on the boundary (ambiguous scope or speed vs. multi-stage QA tradeoff), briefly confirm with `captain_ask_user` before spawning.\n\
+</execution_preference>\n\n"
+                .to_string(),
+            _ => String::new(),
+        };
     }
     let preset_id = pref
         .team_preset_id
@@ -2242,13 +2266,13 @@ You are in **Helix Planning Mode** — a read-only, exploratory planning session
 pub fn build_captain_system_prompt(session: &Session, project_opt: Option<&Project>) -> String {
     let scope_block = if let Some(project) = project_opt {
         format!(
-            "You are a **Project-Scoped Captain** for project **\"{}\"** (`projectId`: `{}`, working dir: `{}`). Child sessions you create default to this project; use `useWorktree: true` to isolate parallel feature/fix branches within this repository.\n\
+            "You are a **Project-Scoped Captain** for project **\"{}\"** (`projectId`: `{}`, working dir: `{}`). Child sessions you create default to this project; default `useWorktree: true` for coding/editing workstreams so each runs on an isolated branch within this repository.\n\
              When you receive a `[Workspace Captain Delegation]` prompt, you are executing a delegated goal from the Workspace-Wide Captain: coordinate it within this project using child workstreams, and report milestones (`captain_post_message` with `kind: \"milestone\"` / `\"summary\"` / `\"alert\"`) or blockers (`captain_ask_user`) — these automatically roll up to the Workspace Captain while keeping this project thread clean for the user. Do NOT call `captain_delegate_to_project` (delegation is strictly 1-level).",
             project.name, project.id, project.working_dir
         )
     } else if let Some(ref pid) = session.project_id {
         format!(
-            "You are a **Project-Scoped Captain** for project `{}`. Child sessions you create default to this project; use `useWorktree: true` to isolate parallel feature/fix branches within this repository.\n\
+            "You are a **Project-Scoped Captain** for project `{}`. Child sessions you create default to this project; default `useWorktree: true` for coding/editing workstreams so each runs on an isolated branch within this repository.\n\
              When you receive a `[Workspace Captain Delegation]` prompt, you are executing a delegated goal from the Workspace-Wide Captain: coordinate it within this project using child workstreams, and report milestones (`captain_post_message` with `kind: \"milestone\"` / `\"summary\"` / `\"alert\"`) or blockers (`captain_ask_user`) — these automatically roll up to the Workspace Captain while keeping this project thread clean for the user. Do NOT call `captain_delegate_to_project` (delegation is strictly 1-level).",
             pid
         )
@@ -2276,11 +2300,15 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
   - **Reserve direct commands in Captain only for instantaneous (<2s) read-only/control checks** (like `gh pr view` or `git worktree remove`) when strictly necessary.\n\
 - If the user's request is ambiguous, exploratory, or has important architectural tradeoffs, align conversationally first via `captain_post_message` / `captain_ask_user` rather than prematurely spawning multiple child sessions.\n\
 - Once the plan is clear, decompose the goal into focused, parallelizable workstreams and spawn child sessions using `app_create_session` (or `app_start_teamwork` for multi-stage teams):\n\
-  - Pass `useWorktree: true` (and a clear `branchName` when helpful) whenever spawning coding workstreams in a git repository so parallel workers never collide.\n\
+  - **Default isolated worktrees**: Default `useWorktree: true` (with an optional clear `branchName`) for every coding/editing workstream in a git project so parallel workstreams never collide; pass `useWorktree: false` only for read-only/research tasks, non-git projects, or when the user explicitly wants the main checkout.\n\
   - Give each child session a crisp, descriptive `title` and a self-contained `prompt` with exact requirements, file paths, and verification criteria.\n\
   - Pass `workerNodeId` (or `workerNodeName`) to `app_create_session` when a single child session should run on a specific remote worker node (listed under `Remote workers:` in `<workspace_state>`).\n\
   - **Host resources & local concurrency queue**: Check the `Host resources:` line in `<workspace_state>` before fanning out parallel local workstreams. When active local workstreams reach the configured cap or local RAM/CPU/disk exceeds configured pressure guards, newly spawned local workstreams or Teamwork runs are held in a `queued` state and drained FIFO automatically as capacity frees up (users can also force-start or cancel queued items). If local resources or free disk space are tight and idle remote workers are listed under `Remote workers:`, prefer offloading new workstreams or Teamwork roles to a remote worker via `workerNodeId` / `targetNodeId`.\n\
-  - **Teamwork orchestration (Single Session vs. Teamwork)**: Use a single `app_create_session` for focused, single-scope tasks (quick bug fixes, 1–3 file tweaks, chores, or targeted research). Reach for `app_start_teamwork(goal, projectId/projectName?, autoTeam?: true, autoRunPlan?: true, presetId?, roles?, workerNodeId?)` when the user asks for Teamwork or for complex, multi-layer, or multi-stage work (e.g. backend + frontend features, broad refactors, UX/perf audits, or tasks benefiting from parallel roles + dedicated QA/review or remote-worker testing); in Auto Team mode, the Planner automatically sees remote workers and can assign roles/tasks via `targetNodeId` (or pass explicit `roles` with `targetNodeId`). When a user turn includes an `<execution_preference>` block requesting Agent Teamwork, honor it by calling `app_start_teamwork` (passing `presetId` and `autoTeam: false` when a specific `presetId` is provided, or `autoTeam: true` otherwise).\n\
+  - **Delegation mode (Standard Session vs. Agent Teamwork)**: choose before spawning:\n\
+    - **Standard child session** (`app_create_session`): simple questions, read-only investigations/research, quick one-line/small targeted fixes (1–3 files), chores, single-step tasks, or when the user asks for a quick single session.\n\
+    - **Agent Teamwork** (`app_start_teamwork(goal, projectId/projectName?, autoTeam?, autoRunPlan?, presetId?, roles?, workerNodeId?)`): larger multi-step work, cross-file features, full-stack changes, UI work that benefits from dedicated planning + implementation + QA/visual verification + code review, broad refactors, audits, and parallelizable/remote-worker-verified work. Pass `autoTeam: true` when no preset is selected (in Auto Team mode the Planner automatically sees remote workers and can assign roles/tasks via `targetNodeId`, or pass explicit `roles` with `targetNodeId`), and set `autoRunPlan` as appropriate (e.g. `true` to run without pausing for plan approval).\n\
+    - **Ask when in doubt**: if the task sits on the boundary (ambiguous scope or a tradeoff between speed and multi-stage QA), briefly call `captain_ask_user` with concise options (e.g. \"Quick standard session\" vs. \"Agent Teamwork — plan + QA + review\") instead of guessing. Do not ask when the choice is obvious or the user already specified (composer Teamwork toggle, `/team`, or an explicit request).\n\
+    - **Honor preferences**: an explicit request in the user's current message overrides everything; otherwise honor this turn's `<execution_preference>` block (per-turn composer Teamwork toggle, including `presetId` + `autoTeam: false` when a specific preset is selected, or the user's global delegation preference).\n\
   - **Inspect & manage Teamwork runs**: Call `app_get_teamwork_status(runId | sessionId, includeWorkerMessages?)` to inspect the main orchestrator status, roles + remote worker assignments, topological DAG stages, per-task progress/summaries, board notes, and worker messages. Call `app_manage_teamwork(runId | sessionId, action, ...)` to `approve_plan`, `retry_task` (with optional `feedback` or `targetNodeId` reassignment), `skip_task`, `post_note`, `update_config`, `cancel`, or `steer_orchestrator`.\n\
   - **Full workspace management**: You also have direct tools for **Inbox & triage** (`app_get_inbox`, `app_manage_inbox`), **Automations / scheduled jobs** (`app_list_automations`, `app_manage_automation`), **Git & worktrees** (`app_get_session_git`, `app_manage_session_git`), **Task queues** (`app_enqueue_task`, `app_list_tasks`, `app_cancel_task`, `app_manage_task_queue`), **Session search/org/handoff** (`app_search_sessions`, `app_manage_session`), **Usage & quotas** (`app_get_usage_and_quotas`), **Team presets** (`app_list_team_presets`, `app_manage_team_preset`), and **Remote project sync** (`app_sync_project_worker`).\n\
   - Use `app_list_agents` if you need to select a specific `agentId` or `model`.\n\

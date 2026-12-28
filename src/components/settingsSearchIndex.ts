@@ -632,6 +632,15 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     anchorId: "setting-captain-heartbeat-interval",
   }),
   makeSetting({
+    id: "captain:delegation-preference",
+    tab: "captain",
+    section: "Captain Mode",
+    label: "Captain delegation preference",
+    description: "Choose whether Captain defaults to auto heuristics, standard child sessions, or Agent Teamwork.",
+    keywords: ["captain", "delegation", "teamwork", "standard", "session", "heuristics", "agent teamwork", "auto team", "worktree"],
+    anchorId: "setting-captain-delegation-preference",
+  }),
+  makeSetting({
     id: "captain:prompt",
     tab: "captain",
     section: "Captain Mode",

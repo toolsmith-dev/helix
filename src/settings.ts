@@ -394,6 +394,29 @@ function parseWorkspaceShortcuts(raw: unknown): WorkspaceShortcuts {
 
 export type UiMode = "simple" | "advanced";
 
+export type CaptainDelegationPreference = "auto" | "standard" | "teamwork";
+
+const VALID_CAPTAIN_DELEGATION_PREFERENCES: Record<
+  CaptainDelegationPreference,
+  true
+> = {
+  auto: true,
+  standard: true,
+  teamwork: true,
+};
+
+function parseCaptainDelegationPreference(
+  value: unknown,
+): CaptainDelegationPreference {
+  return typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(
+      VALID_CAPTAIN_DELEGATION_PREFERENCES,
+      value,
+    )
+    ? (value as CaptainDelegationPreference)
+    : "auto";
+}
+
 export interface AppSettings {
   uiMode: UiMode;
   onboardingCompleted: boolean;
@@ -425,6 +448,7 @@ export interface AppSettings {
   captainDefaultScope: "project" | "workspace";
   captainAutoOpenWorkstreams: boolean;
   captainCustomInstructions: string;
+  captainDelegationPreference: CaptainDelegationPreference;
   maxConcurrentLocalWorkstreams: number;
   maxConsecutiveAutonomousWakeups: number;
   captainHeartbeatIntervalSeconds: number;
@@ -469,6 +493,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   captainDefaultScope: "project",
   captainAutoOpenWorkstreams: false,
   captainCustomInstructions: "",
+  captainDelegationPreference: "auto",
   maxConcurrentLocalWorkstreams: DEFAULT_MAX_CONCURRENT_LOCAL_WORKSTREAMS,
   maxConsecutiveAutonomousWakeups: DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
   captainHeartbeatIntervalSeconds: DEFAULT_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS,
@@ -591,6 +616,9 @@ export function sanitizeSettings(raw: unknown): AppSettings {
       typeof parsed.captainCustomInstructions === "string"
         ? parsed.captainCustomInstructions.slice(0, 8000)
         : DEFAULT_SETTINGS.captainCustomInstructions,
+    captainDelegationPreference: parseCaptainDelegationPreference(
+      parsed.captainDelegationPreference,
+    ),
     maxConcurrentLocalWorkstreams: parseMaxConcurrentLocalWorkstreams(
       parsed.maxConcurrentLocalWorkstreams,
     ),

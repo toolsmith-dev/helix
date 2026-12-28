@@ -102,6 +102,43 @@ async fn auto_team_planner_prompt_includes_remote_worker_nodes_and_target_node_i
     assert!(prompt.contains(&linux.id));
     assert!(prompt.contains("os: `linux`"));
     assert!(prompt.contains("targetNodeId"));
+    assert!(
+        prompt.contains("For file-editing implementation tasks, default to isolated worktrees (`useWorktree: true`)")
+            && prompt.contains("Leave `useWorktree: false` for read-only, QA/testing, or review tasks"),
+        "auto-team planner prompt should default file-editing tasks to isolated worktrees:\n{}",
+        prompt
+    );
+
+    // Preset-mode planner prompt shares the same worktree guidance.
+    let mut preset_cfg = TeamworkRunConfig::default();
+    preset_cfg.auto_roles = false;
+    preset_cfg.roles = vec![
+        helix_core::teamwork::TeamRoleConfig {
+            role: "planner".to_string(),
+            label: "Planner".to_string(),
+            agent_connection_id: None,
+            config_options: Default::default(),
+            instructions: "Plan".to_string(),
+            enabled: true,
+            target_node_id: None,
+        },
+        helix_core::teamwork::TeamRoleConfig {
+            role: "implementer".to_string(),
+            label: "Implementer".to_string(),
+            agent_connection_id: None,
+            config_options: Default::default(),
+            instructions: "Implement".to_string(),
+            enabled: true,
+            target_node_id: None,
+        },
+    ];
+    let preset_prompt = build_planner_prompt_with_nodes("Build a feature", &preset_cfg, &[]);
+    assert!(
+        preset_prompt.contains("For file-editing implementation tasks, default to isolated worktrees (`useWorktree: true`)")
+            && preset_prompt.contains("Leave `useWorktree: false` for read-only, QA/testing, or review tasks"),
+        "preset-mode planner prompt should default file-editing tasks to isolated worktrees:\n{}",
+        preset_prompt
+    );
 }
 
 #[tokio::test]
@@ -548,4 +585,69 @@ async fn captain_execution_preference_block_formats_auto_and_preset_modes() {
     let sys_prompt = build_captain_system_prompt(&dummy_session, None);
     assert!(sys_prompt.contains("<execution_preference>"));
     assert!(sys_prompt.contains("presetId"));
+    assert!(sys_prompt.contains("global delegation preference"));
+}
+
+#[tokio::test]
+async fn captain_execution_preference_block_formats_global_delegation_preference() {
+    use helix_core::captain::{
+        build_captain_execution_preference_block, PromptExecutionPreference,
+    };
+
+    // Missing / auto / empty / unknown delegation preference produces no block.
+    let auto_pref: PromptExecutionPreference =
+        serde_json::from_value(json!({ "delegationPreference": "auto" })).expect("auto pref");
+    assert!(build_captain_execution_preference_block(&auto_pref).is_empty());
+
+    let invalid_pref: PromptExecutionPreference =
+        serde_json::from_value(json!({ "delegationPreference": "bogus" })).expect("invalid pref");
+    assert!(build_captain_execution_preference_block(&invalid_pref).is_empty());
+
+    let empty_pref: PromptExecutionPreference =
+        serde_json::from_value(json!({ "delegationPreference": "  " })).expect("empty pref");
+    assert!(build_captain_execution_preference_block(&empty_pref).is_empty());
+
+    // camelCase deserialization of standard mode produces a concise advisory block.
+    let standard_pref: PromptExecutionPreference = serde_json::from_value(json!({
+        "requestTeamwork": false,
+        "delegationPreference": "standard"
+    }))
+    .expect("deserialize standard pref");
+    let standard_block = build_captain_execution_preference_block(&standard_pref);
+    assert!(standard_block.contains("<execution_preference>"));
+    assert!(standard_block.contains("global Captain delegation preference is **standard child sessions**"));
+    assert!(standard_block.contains("app_create_session"));
+    assert!(standard_block.contains("captain_ask_user"));
+    assert!(standard_block.contains("Quick standard session"));
+    assert!(standard_block.contains("</execution_preference>"));
+    assert!(!standard_block.contains("app_start_teamwork"));
+
+    // camelCase deserialization of teamwork mode prefers Agent Teamwork for implementation work.
+    let teamwork_pref: PromptExecutionPreference = serde_json::from_value(json!({
+        "requestTeamwork": false,
+        "delegationPreference": "teamwork"
+    }))
+    .expect("deserialize teamwork pref");
+    let teamwork_block = build_captain_execution_preference_block(&teamwork_pref);
+    assert!(teamwork_block.contains("<execution_preference>"));
+    assert!(teamwork_block.contains("global Captain delegation preference is **Agent Teamwork**"));
+    assert!(teamwork_block.contains("app_start_teamwork"));
+    assert!(teamwork_block.contains("autoTeam: true"));
+    assert!(teamwork_block.contains("autoTeam: false"));
+    assert!(teamwork_block.contains("Simple Q&A or read-only investigations may still use a standard `app_create_session`"));
+    assert!(teamwork_block.contains("captain_ask_user"));
+    assert!(teamwork_block.contains("</execution_preference>"));
+
+    // Composer Teamwork toggle / preset wins when both are present.
+    let both_pref: PromptExecutionPreference = serde_json::from_value(json!({
+        "requestTeamwork": true,
+        "delegationPreference": "standard",
+        "teamPresetId": "preset-fullstack-1",
+        "teamPresetName": "Full-Stack Squad"
+    }))
+    .expect("deserialize combined pref");
+    let both_block = build_captain_execution_preference_block(&both_pref);
+    assert!(both_block.contains("explicitly enabled **Agent Teamwork**"));
+    assert!(both_block.contains("Full-Stack Squad"));
+    assert!(!both_block.contains("standard child sessions"));
 }

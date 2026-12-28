@@ -2026,6 +2026,245 @@ describe("SessionView (teamwork & captain)", () => {
       });
     });
 
+    it("applies global Captain delegation preference when Teamwork toggle is off, omits it for auto, and lets composer Teamwork override", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+      const captainSession: Session = {
+        ...baseSession,
+        id: "captain-delegation-1",
+        project_id: null,
+        title: "Workspace Captain",
+        session_kind: "captain",
+      };
+
+      // Standard global preference
+      const standardView = render(
+        <SessionView
+          session={captainSession}
+          onBack={vi.fn()}
+          settings={{
+            ...DEFAULT_SETTINGS,
+            captainDelegationPreference: "standard",
+          }}
+        />,
+      );
+      await screen.findByTestId("session-captain-badge");
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "Quick one-line fix" },
+      });
+      await user.click(screen.getByRole("button", { name: /^send$/i }));
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledWith(
+          "captain-delegation-1",
+          "Quick one-line fix",
+          undefined,
+          { requestTeamwork: false, delegationPreference: "standard" },
+        );
+      });
+      standardView.unmount();
+      vi.mocked(api.sendPrompt).mockClear();
+
+      // Teamwork global preference
+      const teamworkView = render(
+        <SessionView
+          session={captainSession}
+          onBack={vi.fn()}
+          settings={{
+            ...DEFAULT_SETTINGS,
+            captainDelegationPreference: "teamwork",
+          }}
+        />,
+      );
+      await screen.findByTestId("session-captain-badge");
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "Build the dashboard" },
+      });
+      await user.click(screen.getByRole("button", { name: /^send$/i }));
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledWith(
+          "captain-delegation-1",
+          "Build the dashboard",
+          undefined,
+          { requestTeamwork: false, delegationPreference: "teamwork" },
+        );
+      });
+      teamworkView.unmount();
+      vi.mocked(api.sendPrompt).mockClear();
+
+      // Auto preference sends a normal prompt without executionPreference
+      const autoView = render(
+        <SessionView
+          session={captainSession}
+          onBack={vi.fn()}
+          settings={{ ...DEFAULT_SETTINGS, captainDelegationPreference: "auto" }}
+        />,
+      );
+      await screen.findByTestId("session-captain-badge");
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "Status check?" },
+      });
+      await user.click(screen.getByRole("button", { name: /^send$/i }));
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledWith(
+          "captain-delegation-1",
+          "Status check?",
+          undefined,
+        );
+      });
+      autoView.unmount();
+      vi.mocked(api.sendPrompt).mockClear();
+
+      // Composer Teamwork toggle takes precedence over the global standard preference
+      render(
+        <SessionView
+          session={captainSession}
+          onBack={vi.fn()}
+          settings={{
+            ...DEFAULT_SETTINGS,
+            captainDelegationPreference: "standard",
+          }}
+        />,
+      );
+      await screen.findByTestId("session-captain-badge");
+      await user.click(
+        screen.getByRole("switch", { name: /enable agent teamwork/i }),
+      );
+      fireEvent.change(
+        screen.getByPlaceholderText(
+          /describe a goal for captain to run with agent teamwork/i,
+        ),
+        { target: { value: "Refactor auth layers" } },
+      );
+      await user.click(screen.getByRole("button", { name: /^send$/i }));
+      await waitFor(() => {
+        expect(api.sendPrompt).toHaveBeenCalledWith(
+          "captain-delegation-1",
+          "Refactor auth layers",
+          undefined,
+          {
+            requestTeamwork: true,
+            teamPresetId: null,
+            teamPresetName: null,
+          },
+        );
+      });
+    });
+
+    it("embeds the shared execution_preference block in queued Captain prompts for global preference and Teamwork toggle", async () => {
+      const user = userEvent.setup();
+      const captainSession: Session = {
+        ...baseSession,
+        id: "captain-delegation-queue-1",
+        title: "Workspace Captain",
+        session_kind: "captain",
+      };
+      const mockBusyCaptain = () => {
+        vi.mocked(api.getCaptainLiveState).mockResolvedValue({
+          sessionId: captainSession.id,
+          state: "thinking",
+          summary: "Reviewing workstream updates…",
+          activeChildCount: 1,
+          activeTurnKind: "wakeup",
+          consecutiveWakeups: 1,
+          loopGuardPaused: false,
+          recentTraces: [],
+          updatedAt: "2026-12-28T00:00:00Z",
+        });
+      };
+      const queueResponse = {
+        items: [],
+        paused: false,
+        priorityId: null,
+      };
+
+      // Global teamwork preference queued while Captain is reviewing updates
+      mockBusyCaptain();
+      vi.mocked(api.enqueuePendingMessage).mockResolvedValueOnce(queueResponse);
+      const globalView = render(
+        <SessionView
+          session={captainSession}
+          onBack={vi.fn()}
+          settings={{
+            ...DEFAULT_SETTINGS,
+            captainDelegationPreference: "teamwork",
+          }}
+        />,
+      );
+      const queuedTextarea = (await screen.findByPlaceholderText(
+        "Reviewing updates… send anytime to queue next",
+      )) as HTMLTextAreaElement;
+      await user.type(queuedTextarea, "Ship the feature");
+      await user.click(screen.getByRole("button", { name: "Queue message" }));
+      await waitFor(() => {
+        expect(api.enqueuePendingMessage).toHaveBeenCalledWith(
+          captainSession.id,
+          expect.objectContaining({
+            text: "Ship the feature",
+            persistedUserContent: "Ship the feature",
+            promptText: expect.stringContaining(
+              "global Captain delegation preference is **Agent Teamwork**",
+            ),
+          }),
+        );
+      });
+      const globalQueuedInput = vi.mocked(api.enqueuePendingMessage).mock
+        .calls[0][1];
+      expect(globalQueuedInput.promptText).toContain("<execution_preference>");
+      expect(globalQueuedInput.promptText?.endsWith("Ship the feature")).toBe(
+        true,
+      );
+      expect(globalQueuedInput.persistedUserContent).not.toContain(
+        "<execution_preference>",
+      );
+      globalView.unmount();
+      vi.mocked(api.enqueuePendingMessage).mockClear();
+
+      // Composer Teamwork toggle queued while Captain is reviewing updates
+      mockBusyCaptain();
+      vi.mocked(api.enqueuePendingMessage).mockResolvedValueOnce(queueResponse);
+      render(
+        <SessionView
+          session={captainSession}
+          onBack={vi.fn()}
+          settings={{ ...DEFAULT_SETTINGS, captainDelegationPreference: "auto" }}
+        />,
+      );
+      const toggleTextarea = (await screen.findByPlaceholderText(
+        "Reviewing updates… send anytime to queue next",
+      )) as HTMLTextAreaElement;
+      await user.click(
+        screen.getByRole("switch", { name: /enable agent teamwork/i }),
+      );
+      await user.type(toggleTextarea, "Plan and build the feature");
+      await user.click(screen.getByRole("button", { name: "Queue message" }));
+      await waitFor(() => {
+        expect(api.enqueuePendingMessage).toHaveBeenCalledWith(
+          captainSession.id,
+          expect.objectContaining({
+            text: "Plan and build the feature",
+            persistedUserContent: "Plan and build the feature",
+            promptText: expect.stringContaining(
+              "No specific Team Preset was selected; pass `autoTeam: true` to `app_start_teamwork` so the Planner designs tailored roles automatically.",
+            ),
+          }),
+        );
+      });
+      const teamworkQueuedInput = vi.mocked(api.enqueuePendingMessage).mock
+        .calls[0][1];
+      expect(teamworkQueuedInput.promptText).toContain(
+        "explicitly enabled **Agent Teamwork**",
+      );
+      expect(
+        teamworkQueuedInput.promptText?.match(/Honor this preference/g),
+      ).toHaveLength(1);
+      expect(teamworkQueuedInput.promptText?.endsWith("Plan and build the feature")).toBe(
+        true,
+      );
+      expect(teamworkQueuedInput.persistedUserContent).not.toContain(
+        "<execution_preference>",
+      );
+    });
+
     it("opens TeamPresetModal from Captain Teamwork picker, auto-selects created preset, preserves draft, and supports editing presets", async () => {
       const user = userEvent.setup();
       const captainSession: Session = {

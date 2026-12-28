@@ -820,6 +820,7 @@ export interface PromptExecutionPreference {
   requestTeamwork: boolean;
   teamPresetId?: string | null;
   teamPresetName?: string | null;
+  delegationPreference?: "auto" | "standard" | "teamwork" | null;
 }
 
 export const sendPrompt = (
@@ -832,7 +833,11 @@ export const sendPrompt = (
   if (attachments && attachments.length > 0) {
     payload.attachments = attachments;
   }
-  if (executionPreference?.requestTeamwork) {
+  if (
+    executionPreference?.requestTeamwork ||
+    (executionPreference?.delegationPreference &&
+      executionPreference.delegationPreference !== "auto")
+  ) {
     payload.executionPreference = executionPreference;
   }
   return invoke("send_prompt", payload);

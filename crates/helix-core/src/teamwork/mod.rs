@@ -394,7 +394,7 @@ pub fn default_team_roles(default_agent_id: Option<String>) -> Vec<TeamRoleConfi
             label: "Planner".to_string(),
             agent_connection_id: default_agent_id.clone(),
             config_options: HashMap::new(),
-            instructions: "Decompose the goal into a clear, minimal DAG of tasks with explicit dependencies, acceptance criteria, and role assignments. Set use_worktree=true only for parallel tasks that would otherwise edit overlapping files.".to_string(),
+            instructions: "Decompose the goal into a clear, minimal DAG of tasks with explicit dependencies, acceptance criteria, and role assignments. Default file-editing implementation tasks to isolated worktrees (use_worktree=true), even when sequential (auto-merge lands them before dependent tasks); leave use_worktree=false for read-only, QA/testing, or review tasks.".to_string(),
             enabled: true,
             target_node_id: None,
         },

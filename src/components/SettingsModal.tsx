@@ -1445,6 +1445,66 @@ export default function SettingsModal({
                     </div>
 
                     <div
+                      data-setting-id="setting-captain-delegation-preference"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <label
+                          htmlFor="setting-captain-delegation-preference"
+                          className="block text-sm font-medium text-foreground"
+                        >
+                          {t("settings:captain.delegationPreferenceLabel")}
+                        </label>
+                        <p className="text-xs text-muted-foreground">
+                          {t("settings:captain.delegationPreferenceDescription")}
+                        </p>
+                      </div>
+                      <SearchableConfigSelect
+                        id="setting-captain-delegation-preference"
+                        dataTestId="setting-captain-delegation-preference"
+                        ariaLabel={t(
+                          "settings:captain.delegationPreferenceLabel",
+                        )}
+                        optionName={t(
+                          "settings:captain.delegationPreferenceLabel",
+                        )}
+                        value={settings.captainDelegationPreference}
+                        choices={[
+                          {
+                            value: "auto",
+                            name: t("settings:captain.delegationAuto"),
+                            description: t(
+                              "settings:captain.delegationAutoDescription",
+                            ),
+                          },
+                          {
+                            value: "standard",
+                            name: t("settings:captain.delegationStandard"),
+                            description: t(
+                              "settings:captain.delegationStandardDescription",
+                            ),
+                          },
+                          {
+                            value: "teamwork",
+                            name: t("settings:captain.delegationTeamwork"),
+                            description: t(
+                              "settings:captain.delegationTeamworkDescription",
+                            ),
+                          },
+                        ]}
+                        onChange={(val) =>
+                          onUpdateSettings({
+                            captainDelegationPreference:
+                              val === "standard" || val === "teamwork"
+                                ? val
+                                : "auto",
+                          })
+                        }
+                        triggerClassName="w-full sm:w-64"
+                      />
+                    </div>
+
+                    <div
                       id="setting-captain-prompt"
                       data-setting-id="setting-captain-prompt"
                       className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3"

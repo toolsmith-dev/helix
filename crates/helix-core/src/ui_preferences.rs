@@ -30,6 +30,7 @@ pub const DEFAULT_LOW_DISK_SPACE_WARNING_GB: u32 = 15;
 pub const MAX_LOW_DISK_SPACE_WARNING_GB: u32 = 1000;
 
 const VALID_CONTEXT_TRANSFER_DEFAULTS: [&str; 5] = ["ask", "compacted", "recent", "full", "fresh"];
+const VALID_CAPTAIN_DELEGATION_PREFERENCES: [&str; 3] = ["auto", "standard", "teamwork"];
 const VALID_SOUND_ALERT_PRESETS: [&str; 3] = ["soft-chime", "crisp-ping", "subtle-pop"];
 const VALID_COLOR_MODES: [&str; 3] = ["system", "dark", "light"];
 const VALID_ACCENT_COLORS: [&str; 9] = [
@@ -179,6 +180,10 @@ fn default_captain_heartbeat_interval_seconds() -> u32 {
     crate::captain_wakeups::DEFAULT_HEARTBEAT_INTERVAL_SECONDS as u32
 }
 
+fn default_captain_delegation_preference() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkspaceShortcuts {
@@ -315,6 +320,9 @@ pub struct UiSettings {
     /// (`wakeOn: "child_state_changed"`) when `intervalSeconds` is omitted.
     #[serde(default = "default_captain_heartbeat_interval_seconds")]
     pub captain_heartbeat_interval_seconds: u32,
+    /// Global default for Captain delegation mode (`"auto"`, `"standard"`, or `"teamwork"`).
+    #[serde(default = "default_captain_delegation_preference")]
+    pub captain_delegation_preference: String,
     #[serde(default)]
     pub voice_live_streaming: bool,
 }
@@ -359,6 +367,7 @@ impl Default for UiSettings {
                 default_max_consecutive_autonomous_wakeups(),
             captain_heartbeat_interval_seconds:
                 default_captain_heartbeat_interval_seconds(),
+            captain_delegation_preference: default_captain_delegation_preference(),
             voice_live_streaming: false,
         }
     }
@@ -379,6 +388,11 @@ impl UiSettings {
         }
         if !VALID_UI_MODES.contains(&self.ui_mode.as_str()) {
             self.ui_mode = default_ui_mode();
+        }
+        if !VALID_CAPTAIN_DELEGATION_PREFERENCES
+            .contains(&self.captain_delegation_preference.as_str())
+        {
+            self.captain_delegation_preference = default_captain_delegation_preference();
         }
         self.max_concurrent_local_workstreams = self
             .max_concurrent_local_workstreams
