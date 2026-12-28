@@ -893,16 +893,33 @@ fn serialize_project_summary(project: &Project, session_count: Option<usize>) ->
     obj
 }
 
+fn msg_has_captain_question_metadata(msg: &Message) -> bool {
+    msg.metadata_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|v| v.get("captainMessageKind").and_then(Value::as_str).map(String::from))
+        .is_some_and(|kind| kind == "question")
+}
+
 fn extract_pending_ask_questions_with_id(messages: &[Message]) -> (Option<Value>, Option<String>) {
+    let mut skipped_unrelated_tool = false;
     for msg in messages.iter().rev() {
         if msg.role == "user" {
             return (None, None);
         }
         if msg.role == "tool" {
             if let Some(payload) = crate::activity::parse_ask_question_payload(&msg.content) {
+                if skipped_unrelated_tool && !msg_has_captain_question_metadata(msg) {
+                    return (None, None);
+                }
                 return (Some(payload), Some(msg.id.clone()));
             }
-            return (None, None);
+            // Synthetic planning/Captain questions persist mid-turn while ACP
+            // tool calls are written at turn end. Allow skipping those later
+            // visible tool messages only for Captain/planning question metadata;
+            // standard sessions keep the existing latest-tool-only semantics.
+            skipped_unrelated_tool = true;
+            continue;
         }
     }
     (None, None)

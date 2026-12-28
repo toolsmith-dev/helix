@@ -318,6 +318,9 @@ pub struct AcpSessionManager {
     pub desktop_mcp: TokioMutex<Option<Arc<crate::desktop::mcp::DesktopMcpServer>>>,
     pub app_control: Arc<crate::app_control::AppControlManager>,
     pub app_control_mcp: TokioMutex<Option<Arc<crate::app_control::mcp::AppControlMcpServer>>>,
+    /// Session IDs for which `ensure_acp_session` actually attached the
+    /// helix-app MCP descriptor (HTTP or stdio proxy).
+    pub session_helix_app_mcp: Arc<StdMutex<HashMap<String, bool>>>,
     pub terminal_manager: Arc<crate::terminal::TerminalManager>,
     pub pty_manager: Arc<crate::terminal::PtySessionManager>,
     pub teamwork_mcp: TokioMutex<Option<Arc<crate::teamwork::mcp::TeamworkMcpServer>>>,
@@ -405,6 +408,7 @@ impl Default for AcpSessionManager {
             desktop_mcp: TokioMutex::new(None),
             app_control: Arc::new(crate::app_control::AppControlManager::default()),
             app_control_mcp: TokioMutex::new(None),
+            session_helix_app_mcp: Arc::new(StdMutex::new(HashMap::new())),
             terminal_manager: Arc::new(crate::terminal::TerminalManager::default()),
             pty_manager: Arc::new(crate::terminal::PtySessionManager::default()),
             teamwork_mcp: TokioMutex::new(None),
@@ -721,6 +725,9 @@ impl AcpSessionManager {
     /// ACP client was closed.
     pub async fn close_session_acp(&self, session_id: &str) -> bool {
         self.clear_session_memory_versions(session_id);
+        if let Ok(mut attachments) = self.session_helix_app_mcp.lock() {
+            attachments.remove(session_id);
+        }
         self.browser_pool.close_session(session_id).await;
         self.desktop_manager.destroy_session_if_active(session_id).await;
         if let Some(cached) = self.sessions.lock().await.remove(session_id) {
@@ -738,6 +745,9 @@ impl AcpSessionManager {
             map.drain().collect()
         };
         let count = drained.len();
+        if let Ok(mut attachments) = self.session_helix_app_mcp.lock() {
+            attachments.clear();
+        }
         if count == 0 {
             self.desktop_manager.destroy_all_active().await;
             return 0;
@@ -876,6 +886,9 @@ impl AcpSessionManager {
         let count = evicted.len();
         for (session_id, cached) in evicted {
             self.clear_session_memory_versions(&session_id);
+            if let Ok(mut attachments) = self.session_helix_app_mcp.lock() {
+                attachments.remove(&session_id);
+            }
             self.browser_pool.close_session(&session_id).await;
             self.desktop_manager.destroy_session_if_active(&session_id).await;
             eprintln!(
@@ -6988,6 +7001,9 @@ async fn ensure_acp_session_attempt(
         map.remove(session_id).map(|stale| stale.client)
     };
     if let Some(stale_client) = stale_client {
+        if let Ok(mut attachments) = acp_manager.session_helix_app_mcp.lock() {
+            attachments.remove(session_id);
+        }
         let _ = stale_client.close().await;
     }
 
@@ -7201,12 +7217,14 @@ async fn ensure_acp_session_attempt(
         }
     }
 
+    let mut helix_app_mcp_attached = false;
     if !is_cloud_agent {
         if let Some(descriptor) =
             resolve_app_control_mcp_descriptor(db, acp_manager, session_id, sink, supports_mcp_http)
                 .await
         {
             mcp_servers.push(descriptor);
+            helix_app_mcp_attached = true;
         }
 
         if let Some(descriptor) = resolve_source_control_mcp_descriptor(
@@ -7678,6 +7696,9 @@ async fn ensure_acp_session_attempt(
     if !accepted {
         let _ = cached.client.close().await;
         return Ok(EnsureAcpSessionAttempt::StaleCatalogGeneration);
+    }
+    if let Ok(mut attachments) = acp_manager.session_helix_app_mcp.lock() {
+        attachments.insert(session_id.to_string(), helix_app_mcp_attached);
     }
     if let Some(prev) = previous {
         let _ = prev.client.close().await;
@@ -11486,6 +11507,9 @@ async fn send_prompt_inner(
     let is_captain = session
         .session_kind
         .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN);
+    let is_planning = session
+        .session_kind
+        .eq_ignore_ascii_case(crate::models::SESSION_KIND_PLANNING);
     let effective_captain_turn_kind = if is_captain {
         Some(captain_turn_kind.unwrap_or(crate::captain::CaptainTurnKind::UserInitiated))
     } else {
@@ -11601,6 +11625,20 @@ async fn send_prompt_inner(
         .as_ref()
         .map(is_remote_or_cloud_agent)
         .unwrap_or(false);
+    // `ensure_acp_session` records whether the helix-app MCP descriptor was
+    // actually attached (HTTP or stdio proxy). Cached sessions seeded outside
+    // that path fall back to the transport: only `devin-cloud` skips MCP
+    // descriptors; local http/websocket and stdio agents get helix-app.
+    let helix_app_mcp_attached = acp_manager
+        .session_helix_app_mcp
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&session_id).copied())
+        .unwrap_or_else(|| {
+            agent_conn_opt
+                .as_ref()
+                .is_some_and(|a| a.transport != "devin-cloud")
+        });
     let helix_memory_active = agent_conn_opt
         .as_ref()
         .map(|a| crate::memory::resolve_agent_memory_status(a).helix_memory_active)
@@ -11636,7 +11674,7 @@ async fn send_prompt_inner(
     }
     let native_cmd_names: std::collections::HashSet<String> = native_cmds
         .iter()
-        .map(|c| c.name.to_lowercase())
+        .map(|c| c.name.trim_start_matches('/').to_lowercase())
         .collect();
 
     let agent_skills = crate::skills::list_agent_skills_for_dir(
@@ -11650,35 +11688,41 @@ async fn send_prompt_inner(
 
     let is_slash = is_slash_command(&original_content);
     let mut activated_body: Option<String> = None;
+    let mut is_native_slash_command = false;
     if is_slash {
         if let Some((cmd_name, args)) = crate::skills::parse_slash_invocation(&content) {
-            if !native_cmd_names.contains(&cmd_name.to_lowercase()) {
-                if let Some(skill) = agent_skills.iter().find(|s| {
-                    s.shadowed_by.is_none()
-                        && s.enabled
-                        && s.name.eq_ignore_ascii_case(cmd_name)
-                }) {
-                    if let Ok(body) = crate::skills::load_skill_body(&skill.file_path) {
-                        emit_console(
-                            sink.as_ref(),
-                            Some(&acp_manager.session_console_logs),
-                            &session_id,
-                            "info",
-                            None,
-                            format!("Activated skill /{}", skill.name),
-                        );
-                        activated_body = Some(crate::skills::format_activated_skill_prompt(
-                            skill, &body, args,
-                        ));
-                    }
+            if native_cmd_names.contains(&cmd_name.to_lowercase()) {
+                is_native_slash_command = true;
+            } else if let Some(skill) = agent_skills.iter().find(|s| {
+                s.shadowed_by.is_none()
+                    && s.enabled
+                    && s.name.eq_ignore_ascii_case(cmd_name)
+            }) {
+                if let Ok(body) = crate::skills::load_skill_body(&skill.file_path) {
+                    emit_console(
+                        sink.as_ref(),
+                        Some(&acp_manager.session_console_logs),
+                        &session_id,
+                        "info",
+                        None,
+                        format!("Activated skill /{}", skill.name),
+                    );
+                    activated_body = Some(crate::skills::format_activated_skill_prompt(
+                        skill, &body, args,
+                    ));
                 }
             }
         }
     }
     let skill_activated = activated_body.is_some();
+    // A planning topic that happens to start with `/` (e.g. `/api refactor`)
+    // is not a slash command: treat it like a normal first prompt. Native
+    // commands (e.g. `/compact`) and activated skills keep their dispatch path.
+    let is_planning_topic_slash =
+        is_slash && is_planning && !is_native_slash_command && !skill_activated;
 
     let mut memory_prefix = String::new();
-    if (!is_slash || skill_activated) && helix_memory_active {
+    if (!is_slash || skill_activated || is_planning_topic_slash) && helix_memory_active {
         if let (Some(ref target), Some(ref provider)) = (mem_target.as_ref(), mem_provider.as_ref())
         {
             let current_ver = crate::memory::current_memory_version_for(&target.target_key);
@@ -11807,6 +11851,19 @@ async fn send_prompt_inner(
     } else {
         String::new()
     };
+    // Planning `ask_user` is only available when helix-app MCP was attached
+    // (HTTP or stdio proxy). Omit the tool contract when it was not attached
+    // (e.g. devin-cloud skips all MCP descriptors).
+    let planning_system_context = if is_planning && needs_initial_context && helix_app_mcp_attached {
+        crate::captain::build_planning_system_prompt(&session, project_opt.as_ref())
+    } else {
+        String::new()
+    };
+    let session_system_context = if planning_system_context.is_empty() {
+        captain_system_context
+    } else {
+        format!("{}{}", captain_system_context, planning_system_context)
+    };
 
     // Auto-flush durable Captain memories before /compact so decisions survive compaction.
     if is_captain && is_compact_command(&original_content) {
@@ -11835,7 +11892,7 @@ async fn send_prompt_inner(
         String::new()
     };
 
-    let full_content = if is_slash {
+    let full_content = if is_slash && !is_planning_topic_slash {
         if let Some(activated) = activated_body {
             if needs_initial_context {
                 let terminal_context = if is_remote_agent {
@@ -11872,7 +11929,7 @@ async fn send_prompt_inner(
                 };
                 format!(
                     "{}{}{}{}{}{}{}{}{}",
-                    captain_system_context,
+                    session_system_context,
                     captain_live_workspace_state,
                     captain_execution_preference,
                     terminal_context,
@@ -11934,7 +11991,7 @@ async fn send_prompt_inner(
         };
         format!(
             "{}{}{}{}{}{}{}{}{}",
-            captain_system_context,
+            session_system_context,
             captain_live_workspace_state,
             captain_execution_preference,
             terminal_context,
@@ -11962,6 +12019,8 @@ async fn send_prompt_inner(
     let streaming_thought_cb = streaming_thought.clone();
     let turn_tool_calls = Arc::new(StdMutex::new(Vec::<PersistedToolCall>::new()));
     let turn_tool_calls_cb = turn_tool_calls.clone();
+    let suppressed_planning_ask_call_ids = Arc::new(StdMutex::new(HashSet::<String>::new()));
+    let suppressed_planning_ask_call_ids_cb = suppressed_planning_ask_call_ids.clone();
     let turn_mutation_tracker = Arc::new(StdMutex::new(TurnMutationTracker::default()));
     let turn_mutation_tracker_cb = turn_mutation_tracker.clone();
     let turn_mutation_tracker_perm = turn_mutation_tracker.clone();
@@ -12035,6 +12094,7 @@ async fn send_prompt_inner(
     let captain_manager_cb = acp_manager.captain_manager.clone();
     let captain_turn_id_cb = captain_turn_id.clone();
     let captain_turn_kind_cb = effective_captain_turn_kind;
+    let is_planning_cb = is_planning;
 
     let traffic_logger = make_session_traffic_logger(
         sink.clone(),
@@ -12056,6 +12116,7 @@ async fn send_prompt_inner(
     let console_logs_perm = acp_manager.session_console_logs.clone();
     let acp_logs_perm = acp_manager.session_acp_logs.clone();
     let is_captain_perm = is_captain;
+    let is_planning_perm = is_planning;
     let captain_manager_perm = acp_manager.captain_manager.clone();
     let captain_turn_id_perm = captain_turn_id.clone();
     let captain_turn_kind_perm = effective_captain_turn_kind;
@@ -12213,6 +12274,13 @@ async fn send_prompt_inner(
                 {
                     auto_reason = Some("Captain internal Helix MCP tool");
                 }
+                let planning_ask_user_auto = is_planning_perm
+                    && crate::captain::should_auto_approve_planning_ask_user_tool_call(
+                        parsed.tool_call.as_ref(),
+                        kind.as_deref(),
+                        tool_name.as_deref(),
+                        &title,
+                    );
                 if headless_policy_active.is_none() && auto_reason.is_none() {
                     if let Some(ref pid) = project_id_perm {
                         if let Ok(Some((policy,))) = query_as::<_, (String,)>(
@@ -12230,7 +12298,9 @@ async fn send_prompt_inner(
                                     deny_reason = Some("project policy (deny_all)");
                                 }
                                 "read_only" => {
-                                    if is_read_only_tool(kind.as_deref(), &tool_key) {
+                                    if is_read_only_tool(kind.as_deref(), &tool_key)
+                                        || planning_ask_user_auto
+                                    {
                                         auto_reason = Some("project policy (read_only)");
                                     } else {
                                         deny_reason = Some("project policy (read_only)");
@@ -12256,13 +12326,25 @@ async fn send_prompt_inner(
                                 deny_reason = Some("connector policy (deny-all)");
                             }
                             "safe" => {
-                                if is_read_only_tool(kind.as_deref(), &tool_key) {
+                                if is_read_only_tool(kind.as_deref(), &tool_key)
+                                    || planning_ask_user_auto
+                                {
                                     auto_reason = Some("connector policy (safe read-only)");
                                 }
                             }
                             _ => {}
                         }
                     }
+                }
+                // Planning structured-question auto-approval runs only after
+                // project/connector policies, so explicit deny_all policies
+                // keep precedence.
+                if headless_policy_active.is_none()
+                    && auto_reason.is_none()
+                    && deny_reason.is_none()
+                    && planning_ask_user_auto
+                {
+                    auto_reason = Some("Planning structured question tool");
                 }
                 if let Some(reason) = deny_reason {
                     emit_console(
@@ -13109,6 +13191,30 @@ async fn send_prompt_inner(
                     output,
                     locations,
                 } => {
+                    let skip_as_planning_ask_tool = if is_planning_cb {
+                        let already_suppressed = suppressed_planning_ask_call_ids_cb
+                            .lock()
+                            .map(|ids| ids.contains(&tool_call_id))
+                            .unwrap_or(false);
+                        if already_suppressed {
+                            true
+                        } else {
+                            let matched = !crate::captain::is_mutating_tool_kind(kind.as_deref())
+                                && crate::captain::is_planning_ask_user_tool_call(
+                                    None,
+                                    name.as_deref(),
+                                    &title,
+                                );
+                            if matched {
+                                if let Ok(mut ids) = suppressed_planning_ask_call_ids_cb.lock() {
+                                    ids.insert(tool_call_id.clone());
+                                }
+                            }
+                            matched
+                        }
+                    } else {
+                        false
+                    };
                     if let Ok(mut tracker) = turn_mutation_tracker_cb.lock() {
                         tracker.record_tool_call(
                             &tool_call_id,
@@ -13124,7 +13230,9 @@ async fn send_prompt_inner(
                         status.clone()
                     };
                     if let Ok(mut calls) = turn_tool_calls_cb.lock() {
-                        if let Some(existing) =
+                        if skip_as_planning_ask_tool {
+                            // The synthetic ask_question message is persisted by handle_planning_ask_user.
+                        } else if let Some(existing) =
                             calls.iter_mut().find(|c| c.tool_call_id == tool_call_id)
                         {
                             if title != "Tool call" || existing.title.is_empty() {
@@ -13247,7 +13355,7 @@ async fn send_prompt_inner(
                                 timestamp: Utc::now().to_rfc3339(),
                             },
                         );
-                    } else {
+                    } else if !skip_as_planning_ask_tool {
                         emit_event(
                             sink_cb.as_ref(),
                             "prompt-update",
@@ -13756,8 +13864,10 @@ async fn send_prompt_inner(
         }
     }
 
+    let initial_context_delivered =
+        !is_slash || skill_activated || is_planning_topic_slash;
     if let Some(entry) = acp_manager.sessions.lock().await.get_mut(&session_id) {
-        if !is_slash || skill_activated {
+        if initial_context_delivered {
             entry.context_sent = true;
             if let Some(ref target) = mem_target {
                 let ver = crate::memory::current_memory_version_for(&target.target_key);
@@ -13766,12 +13876,12 @@ async fn send_prompt_inner(
         }
         if compacted_this_turn {
             entry.needs_context_reinjection = true;
-        } else if !is_slash || skill_activated {
+        } else if initial_context_delivered {
             entry.needs_context_reinjection = false;
         }
     }
 
-    if (!is_slash || skill_activated)
+    if initial_context_delivered
         && (session.pending_context_mode.is_some() || session.pending_context_payload.is_some())
     {
         let _ = crate::db::clear_session_pending_context(db, &session_id).await;
@@ -22248,7 +22358,8 @@ pub async fn resolve_app_control_mcp_descriptor(
 ) -> Option<Value> {
     let app_ctrl_cfg = crate::app_control::load_app_control_config(db).await;
     let is_captain = crate::captain::is_captain_session(db, session_id).await;
-    if !app_ctrl_cfg.enabled && !is_captain {
+    let is_planning = crate::captain::is_planning_session(db, session_id).await;
+    if !app_ctrl_cfg.enabled && !is_captain && !is_planning {
         return None;
     }
 

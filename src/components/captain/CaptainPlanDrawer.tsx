@@ -40,7 +40,6 @@ function resolvePrefillStarterMode(
 export interface PlanningStarterModeMeta {
   id: PlanningStarterMode;
   label: string;
-  badge?: string;
   description: string;
   placeholder: string;
   titlePrefix: string;
@@ -50,7 +49,6 @@ export const PLANNING_STARTER_MODES: PlanningStarterModeMeta[] = [
   {
     id: "grill_me",
     label: "Grill Me",
-    badge: "/grill-me",
     description:
       "Relentless Q&A interview to stress-test your idea and lock down every decision before building.",
     placeholder:
@@ -99,48 +97,10 @@ export function derivePlanTitle(
   return `${modeMeta.titlePrefix}: ${snippet}`;
 }
 
-export function buildPlanningStarterPrompt(opts: {
-  mode: PlanningStarterMode;
-  topic: string;
-  projectName?: string | null;
-}): string {
-  const trimmedTopic = opts.topic.trim();
-  const projectLine = opts.projectName
-    ? `Target project: **${opts.projectName}**.\n\n`
-    : "";
-
-  switch (opts.mode) {
-    case "grill_me":
-      return [
-        "/grill-me",
-        "",
-        `${projectLine}Let's run a relentless Q&A interview to stress-test this idea and resolve every decision before implementation.`,
-        "",
-        "Guidelines:",
-        "- Stay strictly read-only — explore the codebase to ground your questions, but do NOT edit files or run destructive commands.",
-        "- Ask focused, high-leverage questions one decision at a time (use structured questions/options where helpful) until every edge case, trade-off, and acceptance criterion is locked down.",
-        "- Once all decisions are resolved, summarize the finalized implementation plan cleanly so I can hand it off to Captain.",
-        "",
-        `Topic:\n${trimmedTopic}`,
-      ].join("\n");
-    case "draft_spec":
-      return [
-        `${projectLine}Let's explore the codebase (read-only — do NOT edit files) and collaborate on a concrete implementation plan.`,
-        "",
-        "Please inspect the relevant files first, then propose a structured plan covering:",
-        "1. Goals & scope",
-        "2. Architecture & key files to change",
-        "3. Edge cases & trade-offs",
-        "4. Verification & test strategy",
-        "",
-        `Topic:\n${trimmedTopic}`,
-      ].join("\n");
-    case "freeform":
-    default:
-      return projectLine
-        ? `${projectLine}(Read-only planning scratchpad — do not edit files.)\n\n${trimmedTopic}`
-        : trimmedTopic;
-  }
+export function buildPlanningStarterPrompt(opts: { topic: string }): string {
+  // Planning instructions are injected server-side as hidden system context on
+  // the first turn, so the visible user message is exactly the topic.
+  return opts.topic.trim();
 }
 
 const PLACEHOLDER_ASSISTANT_PREFIX =
@@ -376,11 +336,6 @@ export default function CaptainPlanDrawer({
       const targetProject = targetProjectId
         ? projectById.get(targetProjectId)
         : null;
-      const targetProjectName =
-        targetProject?.name ??
-        (targetProjectId && targetProjectId === captainSession.project_id
-          ? currentProjectName ?? null
-          : null);
       const resolvedAgentId =
         defaultAgentId ??
         captainSession.agent_connection_id ??
@@ -396,9 +351,7 @@ export default function CaptainPlanDrawer({
         captainSession.id,
       );
       const starterPrompt = buildPlanningStarterPrompt({
-        mode: selectedMode,
         topic: trimmedTopic,
-        projectName: targetProjectName,
       });
       const nextPlans = [
         created,
@@ -779,11 +732,6 @@ export default function CaptainPlanDrawer({
                             defaultValue: mode.label,
                           })}
                         </span>
-                        {mode.badge && (
-                          <span className="px-1.5 py-0.5 rounded bg-muted font-mono text-[10px] text-muted-foreground">
-                            {mode.badge}
-                          </span>
-                        )}
                       </div>
                       <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">
                         {t(`planDrawer.modes.${mode.id}.description`, {

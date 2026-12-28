@@ -122,30 +122,15 @@ function StubPlanningChat({
 }
 
 describe("CaptainPlanDrawer helpers", () => {
-  it("builds starter prompts for grill_me, draft_spec, and freeform modes", () => {
-    const grill = buildPlanningStarterPrompt({
-      mode: "grill_me",
-      topic: "Refactor auth middleware",
-      projectName: "Alpha API",
+  it("sends only the trimmed topic as the visible starter prompt", () => {
+    const prompt = buildPlanningStarterPrompt({
+      topic: "  Refactor auth middleware  ",
     });
-    expect(grill).toContain("/grill-me");
-    expect(grill).toContain("Alpha API");
-    expect(grill).toContain("Refactor auth middleware");
-    expect(grill).toContain("read-only");
-
-    const spec = buildPlanningStarterPrompt({
-      mode: "draft_spec",
-      topic: "Add webhook retries",
-      projectName: "Alpha API",
-    });
-    expect(spec).toContain("concrete implementation plan");
-    expect(spec).toContain("Add webhook retries");
-
-    const freeform = buildPlanningStarterPrompt({
-      mode: "freeform",
-      topic: "Explore caching options",
-    });
-    expect(freeform).toBe("Explore caching options");
+    expect(prompt).toBe("Refactor auth middleware");
+    expect(prompt).not.toContain("/grill-me");
+    expect(prompt).not.toContain("Alpha API");
+    expect(prompt).not.toContain("Guidelines");
+    expect(prompt).not.toContain("Target project");
   });
 
   it("extracts latest substantive visible assistant message and formats handoff", () => {
@@ -342,14 +327,12 @@ describe("CaptainPlanDrawer component", () => {
       );
     });
 
-    // Embedded planning chat mounts with the auto-send starter prompt
+    // Embedded planning chat mounts with the auto-send starter prompt = topic only
     expect(
       await screen.findByTestId("stub-planning-chat-plan-freeform-1"),
     ).toBeInTheDocument();
     const autoSendEl = screen.getByTestId("stub-auto-send-prompt");
-    expect(autoSendEl.textContent).toContain("Alpha API");
-    expect(autoSendEl.textContent).toContain("Event bus architecture");
-    expect(autoSendEl.textContent).toContain("do not edit files");
+    expect(autoSendEl.textContent).toBe("Event bus architecture");
   });
 
   it("auto-defaults to current project in Project Captain and supports Draft Spec & Freeform modes", async () => {

@@ -42,6 +42,163 @@ pub fn is_captain_tool(name: &str) -> bool {
     CAPTAIN_TOOL_NAMES.contains(&name)
 }
 
+/// MCP tool name exposed to planning sessions for structured questions.
+/// Distinct from `captain_ask_user` so the Captain tool gate stays intact.
+pub const ASK_USER_TOOL_NAME: &str = "ask_user";
+
+/// Returns `true` when a tool name/title/metadata strictly identifies Helix's
+/// structured planning question tool (`ask_user`). Accepts exact `ask_user`,
+/// `helix-app` / `helix-mcp` MCP-prefixed names (`mcp__helix-app__ask_user`,
+/// `helix-app/ask_user`, `helix_app_ask_user`, etc.), and never matches an
+/// unrelated tool merely because its title mentions `ask_user`.
+pub fn is_planning_ask_user_tool_call(
+    tool_call: Option<&Value>,
+    tool_name: Option<&str>,
+    title: &str,
+) -> bool {
+    if let Some(name) = tool_name.map(str::trim).filter(|s| !s.is_empty()) {
+        return is_planning_ask_user_name(name);
+    }
+    if is_planning_ask_user_title(title) {
+        return true;
+    }
+    collect_planning_ask_user_metadata_matches(tool_call)
+}
+
+fn is_planning_ask_user_name(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    if low == ASK_USER_TOOL_NAME {
+        return true;
+    }
+    let unwrapped = low
+        .strip_prefix("mcp(")
+        .and_then(|s| s.strip_suffix(')'))
+        .unwrap_or(low.as_str());
+    let core = unwrapped.strip_prefix("mcp__").unwrap_or(unwrapped);
+    // Delimiter forms: mcp__helix-app__ask_user, helix_app__ask_user,
+    // helix-app/ask_user, helix-app:ask_user, mcp(helix-app/ask_user).
+    // If an explicit delimiter is present, require the final segment to be
+    // exactly `ask_user`; do not fall through to suffix matching.
+    for sep in ["__", "/", ":", "."] {
+        if let Some((server, tool)) = core.rsplit_once(sep) {
+            return tool.trim() == ASK_USER_TOOL_NAME
+                && is_helix_app_mcp_server_name(server);
+        }
+    }
+    // Collapsed underscore/hyphen forms: helix_app_ask_user, mcp__helix_app_ask_user.
+    for sep in ["_", "-"] {
+        let suffix = format!("{}{}", sep, ASK_USER_TOOL_NAME);
+        if let Some(server) = core.strip_suffix(&suffix) {
+            return !server.is_empty() && is_helix_app_mcp_server_name(server);
+        }
+    }
+    false
+}
+
+fn is_helix_app_mcp_server_name(raw: &str) -> bool {
+    let norm = raw.trim().to_ascii_lowercase().replace('_', "-");
+    matches!(
+        norm.as_str(),
+        "helix-app" | "helix-mcp" | "helix-app-mcp" | "mcp-helix-app"
+    )
+}
+
+fn is_planning_ask_user_title(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.starts_with("$ ") {
+        return false;
+    }
+    if is_planning_ask_user_name(&low) {
+        return true;
+    }
+    let trimmed = low.trim_end_matches([')', ']', '"', '\'', '`']);
+    if is_planning_ask_user_name(trimmed) {
+        return true;
+    }
+    matches!(trimmed, "run ask_user" | "call ask_user")
+}
+
+fn collect_planning_ask_user_metadata_matches(tool_call: Option<&Value>) -> bool {
+    let Some(tc) = tool_call else {
+        return false;
+    };
+    if let Some(meta) = tc.get("_meta") {
+        for key in ["toolName", "name"] {
+            if let Some(s) = meta.get(key).and_then(|v| v.as_str()) {
+                if is_planning_ask_user_name(s) {
+                    return true;
+                }
+            }
+        }
+        if let Some(tool_name) = meta
+            .get("claudeCode")
+            .and_then(|cc| cc.get("toolName"))
+            .and_then(|v| v.as_str())
+        {
+            if is_planning_ask_user_name(tool_name) {
+                return true;
+            }
+        }
+    }
+    if let Some(raw_input) = tc.get("rawInput").or_else(|| tc.get("args")) {
+        let server = ["server", "serverName", "mcpServer"]
+            .into_iter()
+            .find_map(|key| raw_input.get(key).and_then(|v| v.as_str()));
+        let tool = ["tool", "toolName"]
+            .into_iter()
+            .find_map(|key| raw_input.get(key).and_then(|v| v.as_str()));
+        if let Some(tool) = tool {
+            if is_planning_ask_user_name(tool) {
+                // A bare `ask_user` inside rawInput is only Helix's tool when
+                // the MCP server is explicitly helix-app/helix-mcp.
+                if !tool.trim().eq_ignore_ascii_case(ASK_USER_TOOL_NAME)
+                    || server.is_some_and(is_helix_app_mcp_server_name)
+                {
+                    return true;
+                }
+            }
+        }
+        if let (Some(server), Some(tool)) = (server, tool) {
+            if tool.trim().eq_ignore_ascii_case(ASK_USER_TOOL_NAME)
+                && is_helix_app_mcp_server_name(server)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` for ACP tool kinds that mutate files or execute commands.
+pub fn is_mutating_tool_kind(kind: Option<&str>) -> bool {
+    kind.map(|s| s.trim().to_ascii_lowercase())
+        .is_some_and(|k| matches!(k.as_str(), "edit" | "write" | "delete" | "move" | "execute"))
+}
+
+/// Permission auto-approval helper for planning sessions. Restricted to the
+/// exact planning `ask_user` tool on the helix-app MCP server, rejects mutating
+/// permission kinds, and must only run after project/connector policy checks.
+pub fn should_auto_approve_planning_ask_user_tool_call(
+    tool_call: Option<&Value>,
+    kind: Option<&str>,
+    tool_name: Option<&str>,
+    title: &str,
+) -> bool {
+    if is_mutating_tool_kind(kind) {
+        return false;
+    }
+    if let Some(name) = tool_name.map(str::trim).filter(|s| !s.is_empty()) {
+        if is_mutating_or_exec_tool_name(name) {
+            return false;
+        }
+        return is_planning_ask_user_name(name);
+    }
+    is_planning_ask_user_tool_call(tool_call, None, title)
+}
+
 fn is_helix_mcp_server_name(low: &str) -> bool {
     low.contains("helix_app")
         || low.contains("helix-app")
@@ -1817,6 +1974,17 @@ pub async fn is_captain_session(db: &Db, session_id: &str) -> bool {
         .unwrap_or(false)
 }
 
+pub async fn is_planning_session(db: &Db, session_id: &str) -> bool {
+    sqlx::query_scalar::<_, String>("SELECT session_kind FROM sessions WHERE id = ? LIMIT 1")
+        .bind(session_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .map(|kind| kind.eq_ignore_ascii_case(SESSION_KIND_PLANNING))
+        .unwrap_or(false)
+}
+
 /// Find the most recently active Captain session (`session_kind = 'captain'`) for the
 /// given scope (`None` => Workspace Captain with `project_id IS NULL`, `Some(pid)` =>
 /// Project-scoped Captain with `project_id = pid`).
@@ -2023,6 +2191,51 @@ pub fn build_captain_execution_preference_block(pref: &PromptExecutionPreference
          {}\
          </execution_preference>\n\n",
         preset_line
+    )
+}
+
+/// Hidden system context prepended server-side to the first prompt of every
+/// planning session. Never persisted as a visible user message.
+pub fn build_planning_system_prompt(session: &Session, project_opt: Option<&Project>) -> String {
+    let title_low = session.title.trim().to_ascii_lowercase();
+    let mode_guidance = if title_low.starts_with("grill me") {
+        "### Mode: Grill Me\n\
+- This is a relentless, decision-by-decision Q&A interview. Keep asking focused structured questions until every material decision, edge case, trade-off, and acceptance criterion is resolved.\n\
+- Do NOT produce the final plan until every decision is locked down.\n"
+    } else if title_low == "spec draft" || title_low.starts_with("spec:") {
+        "### Mode: Draft Spec\n\
+- Produce a concrete, implementation-ready specification: establish scope and constraints through structured questions, then document architecture, affected files/APIs, edge cases, and verification.\n"
+    } else if title_low == "brainstorm draft" || title_low.starts_with("brainstorm:") {
+        "### Mode: Freeform Brainstorm\n\
+- Explore options and trade-offs openly, use structured questions whenever presenting choices, and converge into a concise implementation plan.\n"
+    } else {
+        ""
+    };
+    let scope_line = if let Some(project) = project_opt {
+        format!(
+            "Project: **{}** (`projectId`: `{}`, working dir: `{}`).\n",
+            project.name, project.id, project.working_dir
+        )
+    } else if let Some(pid) = session.project_id.as_deref() {
+        format!("Project: `{}`.\n", pid)
+    } else {
+        String::new()
+    };
+
+    format!(
+        "<planning_mode>\n\
+You are in **Helix Planning Mode** — a read-only, exploratory planning session used to turn the user's topic into a concrete, decision-complete implementation plan.\n\
+{scope_line}\n\
+{mode_guidance}\
+### Planning rules\n\
+- **Read-only & exploratory**: inspect the codebase by reading files, searching, and gathering context, but do NOT edit or create files, commit, push, or run mutating/destructive commands.\n\
+- **One decision at a time**: ask a single focused, high-leverage question per turn; never bundle multiple unrelated questions.\n\
+- **MUST use the structured question tool**: call the `{}` tool (helix-app MCP; tool names may be prefixed, e.g. `mcp__helix-app__{}`) for every question or decision. Provide **2-5 concrete options** (add a short description when helpful; mark a recommended option with `(Recommended)`). NEVER present questions as markdown tables or plain-text option/question lists in your reply.\n\
+- **multiSelect**: set `multiSelect: true` when selecting multiple options is valid; otherwise `false`.\n\
+- **Wait for the answer**: after calling `{}`, end your turn so the user can answer; never continue on an assumed answer.\n\
+- **Final summary**: once every decision is resolved, summarize the final implementation plan cleanly (goals, architecture and key files, edge cases/trade-offs, and verification/test strategy) so it can be handed off to Captain. Do not ask more questions after the final plan is complete.\n\
+</planning_mode>\n\n",
+        ASK_USER_TOOL_NAME, ASK_USER_TOOL_NAME, ASK_USER_TOOL_NAME
     )
 }
 
@@ -4017,14 +4230,34 @@ pub async fn handle_captain_ask_user_with_arc(
     .await
 }
 
-async fn handle_captain_ask_user_inner(
+/// Structured question tool handler for planning sessions. Uses the same
+/// synthetic `ask_question` tool message + pending question plumbing as
+/// Captain, but skips Captain-only side effects (captain manager state,
+/// Captain events, inbox/activity nudges, and parent-Captain rollups).
+pub async fn handle_planning_ask_user(
     db: &Db,
-    acp_manager: &AcpSessionManager,
-    acp_weak: Option<Weak<AcpSessionManager>>,
-    sink: Option<&Arc<dyn EventSink>>,
     session_id: &str,
     args: &Map<String, Value>,
 ) -> Result<Value, AppControlError> {
+    if !is_planning_session(db, session_id).await {
+        return Err(AppControlError::permission_denied(
+            "ask_user is only available in planning sessions.",
+        ));
+    }
+    let msg = create_ask_question_message(db, session_id, args, None, None).await?;
+    Ok(json!({
+        "messageId": msg.id,
+        "status": "awaiting_user_reply",
+    }))
+}
+
+async fn create_ask_question_message(
+    db: &Db,
+    session_id: &str,
+    args: &Map<String, Value>,
+    related_session_id: Option<&str>,
+    turn_kind: Option<String>,
+) -> Result<Message, AppControlError> {
     let question = args
         .get("question")
         .and_then(Value::as_str)
@@ -4045,11 +4278,6 @@ async fn handle_captain_ask_user_inner(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let related_session_id = args
-        .get("relatedSessionId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
 
     let mut q_obj = Map::new();
     if let Some(h) = header {
@@ -4077,11 +4305,6 @@ async fn handle_captain_ask_user_inner(
     let content_json = serde_json::to_string(&tool_payload)
         .map_err(|e| AppControlError::internal(format!("Failed to serialize question: {}", e)))?;
 
-    let turn_kind = acp_manager
-        .captain_manager
-        .current_turn_info(session_id)
-        .map(|(_, k)| k.as_str().to_string());
-
     let mut meta = Map::new();
     meta.insert("captainMessageKind".to_string(), json!("question"));
     if let Some(rid) = related_session_id {
@@ -4093,7 +4316,7 @@ async fn handle_captain_ask_user_inner(
     let metadata_json = serde_json::to_string(&Value::Object(meta))
         .map_err(|e| AppControlError::internal(format!("Failed to serialize metadata: {}", e)))?;
 
-    let msg = crate::service::create_message_with_visibility(
+    crate::service::create_message_with_visibility(
         db,
         session_id,
         "tool",
@@ -4103,7 +4326,47 @@ async fn handle_captain_ask_user_inner(
         Some(&metadata_json),
     )
     .await
-    .map_err(AppControlError::internal)?;
+    .map_err(AppControlError::internal)
+}
+
+async fn handle_captain_ask_user_inner(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    acp_weak: Option<Weak<AcpSessionManager>>,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let related_session_id = args
+        .get("relatedSessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let header = args
+        .get("header")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let question = args
+        .get("question")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'question'."))?;
+
+    let turn_kind = acp_manager
+        .captain_manager
+        .current_turn_info(session_id)
+        .map(|(_, k)| k.as_str().to_string());
+
+    let msg = create_ask_question_message(
+        db,
+        session_id,
+        args,
+        related_session_id,
+        turn_kind,
+    )
+    .await?;
 
     acp_manager.captain_manager.mark_comms_tool_called(session_id);
     emit_captain_message(sink, session_id, msg.clone());
