@@ -1033,6 +1033,12 @@ export default function SessionView({
   const [captainWorkstreams, setCaptainWorkstreams] = useState<
     CaptainWorkstreamSummary[]
   >([]);
+  const captainWorkstreamsRequestSeqRef = useRef(0);
+  const captainWorkstreamsRefreshTimerRef = useRef<number | null>(null);
+  const captainPlansRequestSeqRef = useRef(0);
+  const captainWakeupsRequestSeqRef = useRef(0);
+  const captainInternalLogRequestSeqRef = useRef(0);
+  const captainNotificationsRequestSeqRef = useRef(0);
   const [captainPlans, setCaptainPlans] = useState<Session[]>([]);
   const [captainPlansLoading, setCaptainPlansLoading] = useState(false);
   const [showCaptainPlanDrawer, setShowCaptainPlanDrawer] = useState(false);
@@ -1103,50 +1109,98 @@ export default function SessionView({
 
   const refreshCaptainWorkstreams = useCallback(async () => {
     if (!isCaptainSession) return;
+    if (captainWorkstreamsRefreshTimerRef.current !== null) {
+      window.clearTimeout(captainWorkstreamsRefreshTimerRef.current);
+      captainWorkstreamsRefreshTimerRef.current = null;
+    }
+    const targetSessionId = session.id;
+    const requestSeq = ++captainWorkstreamsRequestSeqRef.current;
     setCaptainWorkstreamsLoading(true);
     try {
-      const list = await listCaptainWorkstreams(session.id);
-      if (mountedRef.current && sessionIdRef.current === session.id) {
-        setCaptainWorkstreams(Array.isArray(list) ? list : []);
+      const list = await listCaptainWorkstreams(targetSessionId);
+      if (
+        !mountedRef.current ||
+        sessionIdRef.current !== targetSessionId ||
+        requestSeq !== captainWorkstreamsRequestSeqRef.current
+      ) {
+        return;
       }
+      setCaptainWorkstreams(Array.isArray(list) ? list : []);
     } catch {
       // ignore transient errors
     } finally {
-      if (mountedRef.current) {
+      if (
+        mountedRef.current &&
+        sessionIdRef.current === targetSessionId &&
+        requestSeq === captainWorkstreamsRequestSeqRef.current
+      ) {
         setCaptainWorkstreamsLoading(false);
       }
     }
   }, [isCaptainSession, session.id]);
 
+  const scheduleCaptainWorkstreamsRefresh = useCallback(() => {
+    if (!isCaptainSession) return;
+    if (captainWorkstreamsRefreshTimerRef.current !== null) return;
+    captainWorkstreamsRefreshTimerRef.current = window.setTimeout(() => {
+      captainWorkstreamsRefreshTimerRef.current = null;
+      void refreshCaptainWorkstreams();
+    }, 60);
+  }, [isCaptainSession, refreshCaptainWorkstreams]);
+
+  const invalidateCaptainWorkstreamsRefresh = useCallback(() => {
+    captainWorkstreamsRequestSeqRef.current += 1;
+    setCaptainWorkstreamsLoading(false);
+  }, []);
+
   const refreshCaptainPlans = useCallback(async () => {
     if (!isCaptainSession || isPlanningDrawer) return;
+    const targetSessionId = session.id;
+    const requestSeq = ++captainPlansRequestSeqRef.current;
     setCaptainPlansLoading(true);
     try {
-      const list = await listCaptainPlans(session.id);
-      if (mountedRef.current && sessionIdRef.current === session.id) {
-        setCaptainPlans(Array.isArray(list) ? list : []);
+      const list = await listCaptainPlans(targetSessionId);
+      if (
+        !mountedRef.current ||
+        sessionIdRef.current !== targetSessionId ||
+        requestSeq !== captainPlansRequestSeqRef.current
+      ) {
+        return;
       }
+      setCaptainPlans(Array.isArray(list) ? list : []);
     } catch {
       // ignore transient errors
     } finally {
-      if (mountedRef.current) {
+      if (
+        mountedRef.current &&
+        sessionIdRef.current === targetSessionId &&
+        requestSeq === captainPlansRequestSeqRef.current
+      ) {
         setCaptainPlansLoading(false);
       }
     }
   }, [isCaptainSession, isPlanningDrawer, session.id]);
   const refreshCaptainWakeups = useCallback(async () => {
     if (!isCaptainSession) return;
+    const targetSessionId = session.id;
+    const requestSeq = ++captainWakeupsRequestSeqRef.current;
     try {
-      const list = await listCaptainWakeups(session.id);
-      if (mountedRef.current && sessionIdRef.current === session.id) {
-        setCaptainWakeups(Array.isArray(list) ? list : []);
+      const list = await listCaptainWakeups(targetSessionId);
+      if (
+        !mountedRef.current ||
+        sessionIdRef.current !== targetSessionId ||
+        requestSeq !== captainWakeupsRequestSeqRef.current
+      ) {
+        return;
       }
+      setCaptainWakeups(Array.isArray(list) ? list : []);
     } catch {
       // ignore transient errors
     }
   }, [isCaptainSession, session.id]);
   const handleCancelCaptainWakeup = useCallback(
     async (wakeupId: string) => {
+      captainWakeupsRequestSeqRef.current += 1;
       setCaptainWakeups((prev) => prev.filter((w) => w.id !== wakeupId));
       try {
         await cancelCaptainWakeup(session.id, wakeupId);
@@ -1160,20 +1214,31 @@ export default function SessionView({
   );
   const refreshCaptainInternalLog = useCallback(async () => {
     if (!isCaptainSession) return;
+    const targetSessionId = session.id;
+    const requestSeq = ++captainInternalLogRequestSeqRef.current;
     setCaptainInternalLogLoading(true);
     try {
-      const all = await listMessagesForSession(session.id, true);
-      if (mountedRef.current && sessionIdRef.current === session.id) {
-        setCaptainInternalMessages(
-          (Array.isArray(all) ? all : []).filter(
-            (m) => m.visibility === "internal",
-          ),
-        );
+      const all = await listMessagesForSession(targetSessionId, true);
+      if (
+        !mountedRef.current ||
+        sessionIdRef.current !== targetSessionId ||
+        requestSeq !== captainInternalLogRequestSeqRef.current
+      ) {
+        return;
       }
+      setCaptainInternalMessages(
+        (Array.isArray(all) ? all : []).filter(
+          (m) => m.visibility === "internal",
+        ),
+      );
     } catch {
       // ignore transient errors
     } finally {
-      if (mountedRef.current) {
+      if (
+        mountedRef.current &&
+        sessionIdRef.current === targetSessionId &&
+        requestSeq === captainInternalLogRequestSeqRef.current
+      ) {
         setCaptainInternalLogLoading(false);
       }
     }
@@ -1211,6 +1276,7 @@ export default function SessionView({
   );
   const handleDismissCaptainWorkstream = useCallback(
     async (childSessionId: string) => {
+      invalidateCaptainWorkstreamsRefresh();
       const nowIso = new Date().toISOString();
       setCaptainWorkstreams((prev) =>
         prev.map((w) =>
@@ -1225,10 +1291,11 @@ export default function SessionView({
         void refreshCaptainWorkstreams();
       }
     },
-    [refreshCaptainWorkstreams],
+    [invalidateCaptainWorkstreamsRefresh, refreshCaptainWorkstreams],
   );
   const handleRestoreCaptainWorkstream = useCallback(
     async (childSessionId: string) => {
+      invalidateCaptainWorkstreamsRefresh();
       setCaptainWorkstreams((prev) =>
         prev.map((w) =>
           w.sessionId === childSessionId ? { ...w, dismissedAt: null } : w,
@@ -1242,9 +1309,10 @@ export default function SessionView({
         void refreshCaptainWorkstreams();
       }
     },
-    [refreshCaptainWorkstreams],
+    [invalidateCaptainWorkstreamsRefresh, refreshCaptainWorkstreams],
   );
   const handleClearCompletedCaptainWorkstreams = useCallback(async () => {
+    invalidateCaptainWorkstreamsRefresh();
     const nowIso = new Date().toISOString();
     setCaptainWorkstreams((prev) =>
       prev.map((w) => {
@@ -1262,7 +1330,11 @@ export default function SessionView({
     } finally {
       void refreshCaptainWorkstreams();
     }
-  }, [session.id, refreshCaptainWorkstreams]);
+  }, [
+    invalidateCaptainWorkstreamsRefresh,
+    session.id,
+    refreshCaptainWorkstreams,
+  ]);
 
   const [captainMemoryGroups, setCaptainMemoryGroups] = useState<
     CaptainMemorySavedGroup[]
@@ -1351,6 +1423,7 @@ export default function SessionView({
     async (extraNotificationIds?: string[]) => {
       if (!isCaptainSession) return;
       const targetSessionId = session.id;
+      const requestSeq = ++captainNotificationsRequestSeqRef.current;
       const snapshotIds = new Set<string>(knownMessageNotifIdsRef.current);
       if (extraNotificationIds) {
         for (const id of extraNotificationIds) {
@@ -1377,7 +1450,12 @@ export default function SessionView({
             ? listDismissedInboxActionItems().catch(() => [])
             : Promise.resolve([]),
         ]);
-        if (captainNotifSessionIdRef.current !== targetSessionId) return;
+        if (
+          captainNotifSessionIdRef.current !== targetSessionId ||
+          requestSeq !== captainNotificationsRequestSeqRef.current
+        ) {
+          return;
+        }
         if (Array.isArray(notifs)) {
           setCaptainNotifications(notifs);
         }
@@ -1404,7 +1482,10 @@ export default function SessionView({
         setCaptainNotificationsLoaded(true);
       } catch {
         // Allow retry for IDs whose refresh failed
-        if (captainNotifSessionIdRef.current === targetSessionId) {
+        if (
+          captainNotifSessionIdRef.current === targetSessionId &&
+          requestSeq === captainNotificationsRequestSeqRef.current
+        ) {
           for (const id of snapshotIds) {
             requestedCaptainNotifIdsRef.current.delete(id);
           }
@@ -1512,6 +1593,7 @@ export default function SessionView({
   const handleAcknowledgeCaptainNotification = useCallback(
     async (notificationId: string) => {
       if (!notificationId) return;
+      captainNotificationsRequestSeqRef.current += 1;
       const nowIso = new Date().toISOString();
       setCaptainNotifications((prev) =>
         prev.map((n) =>
@@ -1585,6 +1667,18 @@ export default function SessionView({
 
     hydrateCaptainState();
 
+    const handleAppControlChanged = (event: Event) => {
+      if (!active) return;
+      const detail = (event as CustomEvent<{ scope?: string }>).detail;
+      if (detail?.scope === "sessions") {
+        scheduleCaptainWorkstreamsRefresh();
+      }
+    };
+    window.addEventListener(
+      "helix-app-control-changed",
+      handleAppControlChanged,
+    );
+
     listen("ws-reconnected", () => {
       if (!active) return;
       hydrateCaptainState();
@@ -1635,6 +1729,7 @@ export default function SessionView({
       const updated = event.payload;
       if (!updated) return;
       if (!updated.sessionId || updated.sessionId === session.id) {
+        captainNotificationsRequestSeqRef.current += 1;
         setCaptainNotifications((prev) => {
           const exists = prev.some((n) => n.id === updated.id);
           if (!exists) return [updated, ...prev];
@@ -1688,7 +1783,7 @@ export default function SessionView({
 
     listen<CaptainChildEventPayload>("captain-child-event", (event) => {
       if (!active || event.payload.captainSessionId !== session.id) return;
-      void refreshCaptainWorkstreams();
+      scheduleCaptainWorkstreamsRefresh();
     }).then((fn) => {
       if (!active) fn();
       else unlisteners.push(fn);
@@ -1696,7 +1791,7 @@ export default function SessionView({
 
     listen("workstream-queue-updated", () => {
       if (!active) return;
-      void refreshCaptainWorkstreams();
+      scheduleCaptainWorkstreamsRefresh();
     }).then((fn) => {
       if (!active) fn();
       else unlisteners.push(fn);
@@ -1704,7 +1799,7 @@ export default function SessionView({
 
     listen<TeamworkRun>("teamwork:run_updated", () => {
       if (!active) return;
-      void refreshCaptainWorkstreams();
+      scheduleCaptainWorkstreamsRefresh();
     }).then((fn) => {
       if (!active) fn();
       else unlisteners.push(fn);
@@ -1712,7 +1807,7 @@ export default function SessionView({
 
     listen<TeamworkTask>("teamwork:task_updated", () => {
       if (!active) return;
-      void refreshCaptainWorkstreams();
+      scheduleCaptainWorkstreamsRefresh();
     }).then((fn) => {
       if (!active) fn();
       else unlisteners.push(fn);
@@ -1736,6 +1831,14 @@ export default function SessionView({
 
     return () => {
       active = false;
+      window.removeEventListener(
+        "helix-app-control-changed",
+        handleAppControlChanged,
+      );
+      if (captainWorkstreamsRefreshTimerRef.current !== null) {
+        window.clearTimeout(captainWorkstreamsRefreshTimerRef.current);
+        captainWorkstreamsRefreshTimerRef.current = null;
+      }
       for (const unlisten of unlisteners) {
         try {
           unlisten();
@@ -1751,6 +1854,7 @@ export default function SessionView({
     refreshCaptainPlans,
     refreshCaptainWakeups,
     refreshCaptainNotifications,
+    scheduleCaptainWorkstreamsRefresh,
   ]);
 
   useEffect(() => {

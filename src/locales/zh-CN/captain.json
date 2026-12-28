@@ -124,6 +124,14 @@
       "openWorkstreamAria": "打开工作流 {{title}}",
       "openProjectCaptainTitle": "打开项目 Captain 会话",
       "openWorkstreamTitle": "打开工作流会话"
+    },
+    "stopConfirm": {
+      "title": "停止工作流？",
+      "description": "停止“{{title}}”将立即取消智能体当前正在生成的回复。",
+      "hint": "此工作流待处理的权限请求和问题也将被清除。",
+      "keepRunning": "继续运行",
+      "confirm": "停止工作流",
+      "closeAria": "关闭停止工作流确认"
     }
   },
   "messageCard": {

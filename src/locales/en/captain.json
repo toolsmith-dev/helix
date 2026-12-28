@@ -124,6 +124,14 @@
       "openWorkstreamAria": "Open workstream {{title}}",
       "openProjectCaptainTitle": "Open Project Captain session",
       "openWorkstreamTitle": "Open workstream session"
+    },
+    "stopConfirm": {
+      "title": "Stop workstream?",
+      "description": "Stopping \"{{title}}\" will immediately cancel the agent's current turn.",
+      "hint": "Pending permissions and questions for this workstream will also be cleared.",
+      "keepRunning": "Keep running",
+      "confirm": "Stop workstream",
+      "closeAria": "Close stop workstream confirmation"
     }
   },
   "messageCard": {

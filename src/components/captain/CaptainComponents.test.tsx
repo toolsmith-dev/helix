@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import CaptainMessageCard from "./CaptainMessageCard";
 import CaptainStatusBar from "./CaptainStatusBar";
@@ -518,7 +518,7 @@ describe("CaptainWorkstreamsDrawer", () => {
     ).toBeTruthy();
   });
 
-  it("renders status badges, worktree branches, and triggers open/cancel callbacks", () => {
+  it("renders status badges, worktree branches, and triggers open/stop confirmation callbacks", () => {
     const onOpenSession = vi.fn();
     const onCancelWorkstream = vi.fn();
 
@@ -542,12 +542,94 @@ describe("CaptainWorkstreamsDrawer", () => {
     );
     expect(onOpenSession).toHaveBeenCalledWith("ws-1");
 
+    fireEvent.click(screen.getByTestId("captain-workstream-stop-ws-1"));
+    expect(onCancelWorkstream).not.toHaveBeenCalled();
+    expect(onOpenSession).toHaveBeenCalledTimes(1);
+
+    const dialog = screen.getByRole("dialog", { name: "Stop workstream?" });
+    expect(within(dialog).getByText("Implement auth middleware")).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        'Stopping "Implement auth middleware" will immediately cancel the agent\'s current turn.',
+      ),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Stop workstream" }),
+    );
+    expect(onCancelWorkstream).toHaveBeenCalledTimes(1);
+    expect(onCancelWorkstream).toHaveBeenCalledWith("ws-1");
+    expect(onOpenSession).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("handles cancel, backdrop, X, Escape, and focus for the Stop confirmation modal", () => {
+    const onOpenSession = vi.fn();
+    const onCancelWorkstream = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={sampleWorkstreams}
+        onOpenSession={onOpenSession}
+        onCancelWorkstream={onCancelWorkstream}
+        onClose={onClose}
+      />,
+    );
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    const stopButton = screen.getByTestId("captain-workstream-stop-ws-1");
+    stopButton.focus();
+    fireEvent.click(stopButton);
+
+    expect(onCancelWorkstream).not.toHaveBeenCalled();
+    expect(onOpenSession).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    const dialog = screen.getByRole("dialog", { name: "Stop workstream?" });
+    expect(within(dialog).getByText("Implement auth middleware")).toBeTruthy();
+    const keepRunningButton = within(dialog).getByRole("button", {
+      name: "Keep running",
+    });
+    expect(document.activeElement).toBe(keepRunningButton);
+
+    fireEvent.click(keepRunningButton);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onCancelWorkstream).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(stopButton);
+
+    fireEvent.click(stopButton);
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Cancel workstream Implement auth middleware",
+        name: "Close stop workstream confirmation",
       }),
     );
-    expect(onCancelWorkstream).toHaveBeenCalledWith("ws-1");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onCancelWorkstream).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(stopButton);
+
+    fireEvent.click(stopButton);
+    fireEvent.click(screen.getByRole("dialog", { name: "Stop workstream?" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onCancelWorkstream).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(stopButton);
+    const escapeDialog = screen.getByRole("dialog", { name: "Stop workstream?" });
+    expect(
+      within(escapeDialog).getByRole("button", { name: "Keep running" }),
+    ).toBe(document.activeElement);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onCancelWorkstream).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(stopButton);
+
+    // Once the modal is closed, Escape still closes the drawer as before.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("renders all 6 state badges, active header state counts, and Clear completed button when ready/merged exist", () => {

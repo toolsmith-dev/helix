@@ -124,6 +124,14 @@
       "openWorkstreamAria": "Ouvrir le flux de travail {{title}}",
       "openProjectCaptainTitle": "Ouvrir la session Captain du projet",
       "openWorkstreamTitle": "Ouvrir la session du flux de travail"
+    },
+    "stopConfirm": {
+      "title": "Arrêter le flux de travail ?",
+      "description": "Arrêter « {{title}} » annulera immédiatement la réponse en cours de l'agent.",
+      "hint": "Les autorisations et questions en attente pour ce flux de travail seront également effacées.",
+      "keepRunning": "Laisser tourner",
+      "confirm": "Arrêter le flux de travail",
+      "closeAria": "Fermer la confirmation d'arrêt du flux de travail"
     }
   },
   "messageCard": {

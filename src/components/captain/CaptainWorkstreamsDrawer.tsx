@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import {
   AlertCircle,
+  AlertTriangle,
   Archive,
   ArrowUpRight,
   CheckCircle2,
@@ -32,6 +34,133 @@ import type {
 } from "../../types";
 import { cn } from "../../lib/utils";
 import { stripMarkdown } from "../../utils/stripMarkdown";
+import { Button } from "../ui/button";
+
+interface StopWorkstreamConfirmTarget {
+  sessionId: string;
+  title: string;
+  trigger: HTMLButtonElement | null;
+}
+
+interface CaptainStopWorkstreamConfirmModalProps {
+  target: StopWorkstreamConfirmTarget;
+  onCancel: () => void;
+  onConfirm: () => void;
+}
+
+function CaptainStopWorkstreamConfirmModal({
+  target,
+  onCancel,
+  onConfirm,
+}: CaptainStopWorkstreamConfirmModalProps) {
+  const { t } = useTranslation("captain");
+  const cancelButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const previousFocus = target.trigger;
+    cancelButtonRef.current?.focus();
+    return () => {
+      if (previousFocus && previousFocus.isConnected) {
+        previousFocus.focus();
+      }
+    };
+  }, [target]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      onCancel();
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [onCancel]);
+
+  if (typeof document === "undefined") {
+    return null;
+  }
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="captain-stop-workstream-title"
+      data-testid="captain-stop-workstream-dialog"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+      onClick={onCancel}
+    >
+      <div
+        className="w-full max-w-md rounded-xl border border-border bg-card text-card-foreground shadow-2xl p-5 space-y-4"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="h-9 w-9 rounded-lg bg-destructive/15 text-destructive flex items-center justify-center shrink-0">
+              <AlertTriangle className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <h2
+                id="captain-stop-workstream-title"
+                className="text-sm font-semibold text-foreground"
+              >
+                {t("workstreams.stopConfirm.title")}
+              </h2>
+              <p
+                className="text-xs text-muted-foreground mt-0.5 truncate max-w-[280px]"
+                title={target.title}
+              >
+                {target.title}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label={t("workstreams.stopConfirm.closeAria")}
+            onClick={onCancel}
+            className="rounded-md p-1 text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors shrink-0"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="text-xs text-muted-foreground space-y-2 leading-relaxed">
+          <p>
+            {t("workstreams.stopConfirm.description", {
+              title: target.title,
+            })}
+          </p>
+          <p className="text-[11px] text-muted-foreground/80">
+            {t("workstreams.stopConfirm.hint")}
+          </p>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <Button
+            ref={cancelButtonRef}
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onCancel}
+          >
+            {t("workstreams.stopConfirm.keepRunning")}
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            onClick={onConfirm}
+          >
+            <Square className="h-3.5 w-3.5 mr-1.5 fill-current" />
+            {t("workstreams.stopConfirm.confirm")}
+          </Button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
 
 interface CaptainWorkstreamsDrawerProps {
   workstreams: CaptainWorkstreamSummary[];
@@ -383,18 +512,30 @@ export default function CaptainWorkstreamsDrawer({
   const [enabledFilters, setEnabledFilters] = useState<
     Record<WorkstreamFilterKey, boolean>
   >(DEFAULT_WORKSTREAM_FILTERS);
+  const [stopConfirmTarget, setStopConfirmTarget] =
+    useState<StopWorkstreamConfirmTarget | null>(null);
+  const closeStopConfirm = useCallback(() => {
+    setStopConfirmTarget(null);
+  }, []);
+  const confirmStopWorkstream = useCallback(() => {
+    if (stopConfirmTarget && onCancelWorkstream) {
+      onCancelWorkstream(stopConfirmTarget.sessionId);
+    }
+    setStopConfirmTarget(null);
+  }, [onCancelWorkstream, stopConfirmTarget]);
 
   useEffect(() => {
     if (!onClose) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented) {
+        if (stopConfirmTarget) return;
         e.preventDefault();
         onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
+  }, [onClose, stopConfirmTarget]);
 
   const activeWorkstreams = useMemo(
     () => workstreams.filter((w) => !w.dismissedAt),
@@ -751,9 +892,14 @@ export default function CaptainWorkstreamsDrawer({
             {!isDismissed && !ws.isQueued && isRunning && onCancelWorkstream && (
               <button
                 type="button"
+                data-testid={`captain-workstream-stop-${ws.sessionId}`}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onCancelWorkstream(ws.sessionId);
+                  setStopConfirmTarget({
+                    sessionId: ws.sessionId,
+                    title: ws.title,
+                    trigger: e.currentTarget,
+                  });
                 }}
                 aria-label={t("workstreams.actions.cancelAria", {
                   title: ws.title,
@@ -1070,6 +1216,13 @@ export default function CaptainWorkstreamsDrawer({
           )}
         </div>
       </aside>
+      {stopConfirmTarget && (
+        <CaptainStopWorkstreamConfirmModal
+          target={stopConfirmTarget}
+          onCancel={closeStopConfirm}
+          onConfirm={confirmStopWorkstream}
+        />
+      )}
     </>
   );
 }
