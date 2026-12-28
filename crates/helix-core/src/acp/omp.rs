@@ -282,9 +282,9 @@ fn omp_yaml_todo_midrun_nudges_delta(value: &serde_yaml::Value) -> TodoMidrunNud
     let Some(todo) = root.get(serde_yaml::Value::String("todo".to_string())) else {
         return TodoMidrunNudgesDelta::Absent;
     };
-    if todo.is_null() {
-        return TodoMidrunNudgesDelta::Clear;
-    }
+    // OMP drops non-object values at group-only prefixes (e.g. `todo: null`) as
+    // group-shadow entries rather than treating them as a tombstone. Only a
+    // nested `todo.midRunNudges: null` clears a lower layer.
     let Some(todo_map) = todo.as_mapping() else {
         return TodoMidrunNudgesDelta::Absent;
     };

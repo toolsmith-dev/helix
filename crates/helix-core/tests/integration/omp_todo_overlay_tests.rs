@@ -648,8 +648,9 @@ fn overlay_injected_for_acp(
 
 #[test]
 fn falls_back_to_home_dot_omp_agent_when_pi_coding_agent_dir_unset() {
-    let (home, _omp_home, overlay_dir, mut env) = omp_test_dirs();
-    env.remove("PI_CODING_AGENT_DIR");
+    // `isolated_env` keeps an empty PI_CODING_AGENT_DIR sentinel, which resolves
+    // as unset while blocking a fallback to the host process environment.
+    let (home, _omp_home, overlay_dir, env) = omp_test_dirs();
     let cwd = TempDir::new("cwd-home-fallback");
     write_omp_config(
         &home.path().join(".omp").join("agent"),
@@ -758,6 +759,62 @@ fn higher_project_layer_non_null_wins_over_global_null_tombstone() {
     );
 
     assert!(!overlay_injected_for_acp(
+        cwd.path(),
+        env,
+        overlay_dir.path()
+    ));
+}
+
+#[test]
+fn project_todo_group_null_does_not_clear_global_explicit_value() {
+    let cwd = TempDir::new("cwd-project-todo-group-null");
+    write_omp_config(&cwd.path().join(".omp"), "config.yml", "todo: null\n");
+
+    let (_home, omp_home, overlay_dir, mut env) = omp_test_dirs();
+    set_omp_home(&mut env, omp_home.path());
+    write_omp_config(
+        &omp_home.path().join("agent"),
+        "config.yml",
+        "todo:\n  midRunNudges: off\n",
+    );
+    assert!(!overlay_injected_for_acp(
+        cwd.path(),
+        env.clone(),
+        overlay_dir.path()
+    ));
+
+    // Same via project legacy settings.json.
+    let cwd_legacy = TempDir::new("cwd-project-todo-group-null-legacy");
+    write_omp_config(
+        &cwd_legacy.path().join(".omp"),
+        "settings.json",
+        "{\"todo\":null}",
+    );
+    assert!(!overlay_injected_for_acp(
+        cwd_legacy.path(),
+        env,
+        overlay_dir.path()
+    ));
+}
+
+#[test]
+fn todo_group_null_alone_is_unset() {
+    // Project config only.
+    let (_home, _omp_home, overlay_dir, env) = omp_test_dirs();
+    let cwd = TempDir::new("cwd-project-todo-null-only");
+    write_omp_config(&cwd.path().join(".omp"), "config.yml", "todo: null\n");
+    assert!(overlay_injected_for_acp(
+        cwd.path(),
+        env.clone(),
+        overlay_dir.path()
+    ));
+
+    // Global config only.
+    let (_home, omp_home, overlay_dir, mut env) = omp_test_dirs();
+    set_omp_home(&mut env, omp_home.path());
+    let cwd = TempDir::new("cwd-global-todo-null-only");
+    write_omp_config(&omp_home.path().join("agent"), "config.yml", "todo: null\n");
+    assert!(overlay_injected_for_acp(
         cwd.path(),
         env,
         overlay_dir.path()
