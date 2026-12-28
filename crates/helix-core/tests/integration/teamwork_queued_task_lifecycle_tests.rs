@@ -115,6 +115,7 @@ async fn make_running_teamwork_queued_task(
             source_issue_title: None,
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: false,
         },
     )
     .await
@@ -393,6 +394,7 @@ async fn activity_guard_hides_needs_review_for_active_teamwork_runs_and_shows_wh
             source_issue_title: None,
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: false,
         },
     )
     .await
@@ -553,6 +555,7 @@ async fn cancel_and_restart_reconciliation_handle_teamwork_queued_tasks_cleanly(
             source_issue_title: None,
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: false,
         },
     )
     .await

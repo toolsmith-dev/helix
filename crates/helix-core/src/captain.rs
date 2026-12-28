@@ -4499,6 +4499,23 @@ pub async fn handle_captain_delegate_to_project(
 
     let _ = clear_workstream_dismissed_if_needed(db, &project_captain.id).await;
 
+    // Notify the Workspace Captain's frontend that its workstream list changed,
+    // both when the Project Captain was newly created and when it was reused.
+    emit_captain_child_event(
+        sink,
+        CaptainChildEventPayload {
+            captain_session_id: caller.id.clone(),
+            child_session_id: project_captain.id.clone(),
+            child_title: project_captain.title.clone(),
+            project_id: Some(project.id.clone()),
+            project_name: Some(project.name.clone()),
+            worktree_branch: project_captain.worktree_branch.clone(),
+            event_kind: "created".to_string(),
+            summary: None,
+            timestamp: Utc::now().to_rfc3339(),
+        },
+    );
+
     // Build delegated prompt for the Project Captain.
     let mut prompt_lines = vec![format!(
         "[Workspace Captain Delegation] (from Workspace Captain sessionId={})",
@@ -4526,6 +4543,7 @@ pub async fn handle_captain_delegate_to_project(
         "delegatedByCaptainId": caller.id,
         "delegationId": delegation_id,
         "title": title,
+        "renderMarkdown": true,
     })
     .to_string();
     let _ = crate::service::create_message_with_visibility(

@@ -135,6 +135,7 @@ async fn container_profile_session_falls_back_to_local_teamwork_with_all_role_ta
             auto_merge_worktrees: Some(false),
             auto_roles: false,
             inherited_config_options: None,
+            render_markdown: false,
         },
     )
     .await

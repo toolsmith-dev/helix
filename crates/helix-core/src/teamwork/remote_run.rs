@@ -1153,6 +1153,7 @@ pub async fn start_remote_native_teamwork_run(
         } else {
             Some(resolved_cfg.inherited_config_options.clone())
         },
+        render_markdown: input.render_markdown,
     };
 
     let remote_run: TeamworkRun = peer_rpc_call(
@@ -1178,6 +1179,7 @@ pub async fn start_remote_native_teamwork_run(
         &session.id,
         &mirrored.goal_prompt,
         mirrored.created_at,
+        input.render_markdown,
     )
     .await?;
 

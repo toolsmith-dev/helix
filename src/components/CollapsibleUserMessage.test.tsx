@@ -167,4 +167,74 @@ describe("CollapsibleUserMessage", () => {
       isLongUserMessageText(makeMultilineMessage(LONG_MESSAGE_NEWLINE_THRESHOLD + 1)),
     ).toBe(true);
   });
+
+  it("keeps plain-text rendering unchanged when renderMarkdown is omitted or false", () => {
+    const raw = "**bold** and `code`";
+    const { rerender } = render(<CollapsibleUserMessage content={raw} />);
+    const content = screen.getByTestId("collapsible-user-message-content");
+
+    expect(content).toHaveTextContent(raw);
+    expect(content.className).toContain("whitespace-pre-wrap");
+    expect(content.querySelector('[data-markdown-root="true"]')).toBeNull();
+    expect(content.querySelector("strong")).toBeNull();
+
+    rerender(<CollapsibleUserMessage content={raw} renderMarkdown={false} />);
+    expect(content.className).toContain("whitespace-pre-wrap");
+    expect(content.querySelector('[data-markdown-root="true"]')).toBeNull();
+  });
+
+  it("renders markdown inside the bubble when renderMarkdown is true", () => {
+    const markdown = [
+      "## Review plan",
+      "",
+      "Please **verify** the `SessionView` path:",
+      "",
+      "1. Read the component",
+      "2. Check the bubble",
+      "",
+      "```ts",
+      "const ok = true;",
+      "```",
+    ].join("\n");
+
+    render(<CollapsibleUserMessage content={markdown} renderMarkdown />);
+
+    const content = screen.getByTestId("collapsible-user-message-content");
+    const root = content.querySelector('[data-markdown-root="true"]');
+    expect(root).not.toBeNull();
+    expect(content.className).not.toContain("whitespace-pre-wrap");
+    expect(root?.querySelector("h2")).toHaveTextContent("Review plan");
+    expect(root?.querySelector("strong")).toHaveTextContent("verify");
+    expect(root?.querySelector("ol")?.querySelectorAll("li")).toHaveLength(2);
+    expect(root?.querySelector("pre")).toHaveTextContent("const ok = true;");
+  });
+
+  it("preserves collapse/expand behavior for long markdown prompts", async () => {
+    const user = userEvent.setup();
+    const longMarkdown = Array.from(
+      { length: LONG_MESSAGE_NEWLINE_THRESHOLD + 5 },
+      (_, idx) => `- Step ${idx + 1} of the agent prompt with **bold** text`,
+    ).join("\n");
+
+    render(<CollapsibleUserMessage content={longMarkdown} renderMarkdown />);
+
+    const content = screen.getByTestId("collapsible-user-message-content");
+    const toggle = screen.getByTestId("collapsible-user-message-toggle");
+    expect(content.className).toContain("max-h-56");
+    expect(content.className).toContain("overflow-hidden");
+    expect(screen.getByTestId("collapsible-user-message-fade")).toBeInTheDocument();
+    expect(toggle).toHaveTextContent("Show more");
+
+    await user.click(toggle);
+
+    expect(content.className).not.toContain("max-h-56");
+    expect(screen.queryByTestId("collapsible-user-message-fade")).toBeNull();
+    expect(toggle).toHaveTextContent("Show less");
+
+    await user.click(toggle);
+
+    expect(content.className).toContain("max-h-56");
+    expect(screen.getByTestId("collapsible-user-message-fade")).toBeInTheDocument();
+    expect(toggle).toHaveTextContent("Show more");
+  });
 });

@@ -603,6 +603,7 @@ async fn delegate_remote_task_dispatches_to_remote_helix_with_keep_alive_and_ret
             config_options: HashMap::new(),
             detach: false,
             propagate_skills: None,
+            render_markdown: true,
         },
     )
     .await
@@ -632,6 +633,14 @@ async fn delegate_remote_task_dispatches_to_remote_helix_with_keep_alive_and_ret
     assert_eq!(msgs[0].role, "user");
     assert_eq!(msgs[1].role, "assistant");
     assert_eq!(msgs[1].content, "Remote delegation complete!");
+    let prompt_meta: Value = serde_json::from_str(
+        msgs[0]
+            .metadata_json
+            .as_deref()
+            .expect("remote delegation prompt metadata_json"),
+    )
+    .unwrap();
+    assert_eq!(prompt_meta["renderMarkdown"], json!(true));
 
     // Verify peer received keep_alive: true and empty run_id (standalone outside Teamwork)
     let specs = received_specs.lock().unwrap();
@@ -745,6 +754,7 @@ async fn delegate_remote_task_rejects_disabled_node_and_supports_ssh_remote() {
             config_options: HashMap::new(),
             detach: false,
             propagate_skills: None,
+            render_markdown: false,
         },
     )
     .await
@@ -810,6 +820,7 @@ async fn delegate_remote_task_rejects_disabled_node_and_supports_ssh_remote() {
             config_options: HashMap::new(),
             detach: false,
             propagate_skills: None,
+            render_markdown: false,
         },
         Some(ssh_mgr),
         Arc::new(CliContainerRuntime),
@@ -922,6 +933,7 @@ async fn delegate_remote_task_detach_returns_running_and_streams_live_in_backgro
             config_options: HashMap::new(),
             detach: true,
             propagate_skills: None,
+            render_markdown: false,
         },
     )
     .await
@@ -1253,6 +1265,7 @@ async fn delegate_remote_task_hydrates_live_state_mid_flight_and_persists_before
             config_options: HashMap::new(),
             detach: true,
             propagate_skills: None,
+            render_markdown: false,
         },
     )
     .await

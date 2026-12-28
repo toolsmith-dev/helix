@@ -369,6 +369,7 @@ async fn connectors_crud_pairing_allowlist_bindings_links_and_origin_fields() {
             source_issue_title: None,
             origin_connector_id: Some(created.id.clone()),
             origin_platform: Some(PLATFORM_TELEGRAM.to_string()),
+            render_markdown: false,
         },
     )
     .await
@@ -685,6 +686,11 @@ async fn app_control_task_tools_and_dispatcher_auto_enable() {
     assert_eq!(
         enqueue_payload["data"]["task"]["originPlatform"],
         PLATFORM_TELEGRAM
+    );
+    assert_eq!(
+        enqueue_payload["data"]["task"]["renderMarkdown"],
+        true,
+        "app_enqueue_task (agent/MCP path) must flag the prompt for markdown"
     );
 
     // List tasks

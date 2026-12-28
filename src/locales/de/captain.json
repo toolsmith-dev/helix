@@ -124,6 +124,14 @@
       "openWorkstreamAria": "Workstream {{title}} öffnen",
       "openProjectCaptainTitle": "Projekt-Captain-Sitzung öffnen",
       "openWorkstreamTitle": "Workstream-Sitzung öffnen"
+    },
+    "stopConfirm": {
+      "title": "Workstream stoppen?",
+      "description": "Durch das Stoppen von „{{title}}“ wird die aktuelle Antwort des Agenten sofort abgebrochen.",
+      "hint": "Ausstehende Berechtigungen und Fragen für diesen Workstream werden ebenfalls gelöscht.",
+      "keepRunning": "Weiterlaufen lassen",
+      "confirm": "Workstream stoppen",
+      "closeAria": "Bestätigung zum Stoppen des Workstreams schließen"
     }
   },
   "messageCard": {

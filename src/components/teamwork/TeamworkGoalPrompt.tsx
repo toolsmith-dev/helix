@@ -30,6 +30,8 @@ export function buildTimelineMessagesWithTeamworkPrompt(
     session_id: run.session_id,
     role: "user",
     content: trimmedGoal,
+    // Synthetic historical goals have no persisted origin metadata; keep them
+    // plain rather than assuming they were agent-authored.
     created_at: timestamp,
   };
 

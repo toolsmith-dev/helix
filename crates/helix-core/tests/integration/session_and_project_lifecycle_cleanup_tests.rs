@@ -88,6 +88,7 @@ fn make_task_input(project_id: &str, title: &str) -> CreateQueuedTaskInput {
         source_issue_title: None,
         origin_connector_id: None,
         origin_platform: None,
+        render_markdown: false,
     }
 }
 

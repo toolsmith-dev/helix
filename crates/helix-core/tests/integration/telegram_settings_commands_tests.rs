@@ -884,6 +884,7 @@ async fn tasks_command_lists_tasks_with_cancel_and_retry_callbacks() {
             source_issue_title: None,
             origin_connector_id: Some(h.connector_id.clone()),
             origin_platform: Some(PLATFORM_TELEGRAM.to_string()),
+            render_markdown: false,
         },
     )
     .await
@@ -911,6 +912,7 @@ async fn tasks_command_lists_tasks_with_cancel_and_retry_callbacks() {
             source_issue_title: None,
             origin_connector_id: Some(h.connector_id.clone()),
             origin_platform: Some(PLATFORM_TELEGRAM.to_string()),
+            render_markdown: false,
         },
     )
     .await

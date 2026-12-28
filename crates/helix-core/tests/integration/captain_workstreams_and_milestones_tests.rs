@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 
 use chrono::Utc;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use tokio::sync::oneshot;
 
 use helix_core::activity::{
@@ -10,6 +11,7 @@ use helix_core::activity::{
     EVENT_PROJECT_ACTIVITY_UPDATED,
 };
 use helix_core::app_control::mcp::{captain_tool_definitions, AppControlMcpServer};
+use helix_core::app_control::workspace::{handle_start_teamwork, WorkspaceContext};
 use helix_core::app_control::{AppControlManager, APP_CONTROL_CHANGED_EVENT};
 use helix_core::captain::{
     build_captain_system_prompt, clear_completed_captain_workstreams, dismiss_captain_workstream,
@@ -18,6 +20,7 @@ use helix_core::captain::{
 };
 use helix_core::db::init_memory_db;
 use helix_core::events::EventSink;
+use helix_core::host_resources::HostResourceMetrics;
 use helix_core::models::{
     SESSION_KIND_CAPTAIN, WORKSTREAM_STATUS_FAILED, WORKSTREAM_STATUS_MERGED,
     WORKSTREAM_STATUS_READY,
@@ -27,9 +30,11 @@ use helix_core::notifications::{
     NOTIFICATION_KIND_CAPTAIN_MILESTONE, NOTIFICATION_URGENCY_ACTION_NEEDED,
     NOTIFICATION_URGENCY_INFO,
 };
+use helix_core::secrets::SecretStore;
 use helix_core::service::{self, AcpSessionManager, ActiveTurnEntry, PendingPermission};
 use helix_core::teamwork::engine::start_teamwork_run;
 use helix_core::teamwork::StartTeamworkRunInput;
+use helix_core::ui_preferences::UiSettings;
 
 struct RecordingSink {
     events: Arc<StdMutex<Vec<(String, Value)>>>,
@@ -1998,4 +2003,106 @@ async fn workstream_lifecycle_mutations_emit_session_updated_even_without_projec
     assert!(session_updates[1]["workstream_dismissed_at"].is_string());
     assert!(session_updates[2]["workstream_dismissed_at"].is_null());
     assert!(session_updates[3]["workstream_dismissed_at"].is_string());
+}
+
+#[tokio::test]
+async fn captain_teamwork_session_creation_emits_captain_child_event_created() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+    let gib: u64 = 1024 * 1024 * 1024;
+    acp.workstream_governor
+        .set_metrics_override(Some(HostResourceMetrics::from_raw(
+            20.0,
+            8,
+            32 * gib,
+            10 * gib,
+            22 * gib,
+        )));
+    acp.workstream_governor
+        .set_poll_interval(Duration::from_secs(60));
+
+    // Occupy the single local workstream slot so handle_start_teamwork takes the
+    // queue path after creating and parenting the child session.
+    service::update_ui_settings(
+        &db,
+        UiSettings {
+            max_concurrent_local_workstreams: 1,
+            resource_guard_max_ram_percent: 85,
+            resource_guard_max_cpu_percent: 90,
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let busy = service::create_session(&db, None, "Busy Local".to_string(), None)
+        .await
+        .unwrap();
+    acp.active_turns
+        .lock()
+        .unwrap()
+        .insert(busy.id.clone(), make_active_turn_entry());
+
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Workspace Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+
+    let (sink, events) = RecordingSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink;
+    let app_control = AppControlManager::default();
+    let ctx = WorkspaceContext {
+        db: &db,
+        acp_manager: Arc::clone(&acp),
+        app_control: &app_control,
+        sink: Some(&sink_dyn),
+        calling_session_id: Some(captain.id.as_str()),
+    };
+    let mut args = Map::new();
+    args.insert("goal".to_string(), json!("Build feature X"));
+    args.insert("title".to_string(), json!("Captain Teamwork Run"));
+
+    let res = handle_start_teamwork(&ctx, &args)
+        .await
+        .expect("handle_start_teamwork");
+    assert_eq!(res["ok"], json!(true));
+    assert_eq!(res["queued"], json!(true));
+    let child_id = res["sessionId"].as_str().unwrap().to_string();
+
+    let child = service::get_session(&db, child_id.clone()).await.unwrap();
+    assert_eq!(
+        child.parent_session_id.as_deref(),
+        Some(captain.id.as_str())
+    );
+
+    let workstreams = list_captain_workstreams(&db, &acp, &captain.id)
+        .await
+        .unwrap();
+    assert!(workstreams.iter().any(|w| w.session_id == child_id));
+
+    let evs = events.lock().unwrap();
+    let created: Vec<_> = evs
+        .iter()
+        .filter(|(name, payload)| {
+            name == "captain-child-event"
+                && payload["captainSessionId"] == json!(captain.id)
+                && payload["childSessionId"] == json!(child_id)
+                && payload["eventKind"] == json!("created")
+        })
+        .collect();
+    assert_eq!(
+        created.len(),
+        1,
+        "expected one captain-child-event created for Captain Teamwork session, events: {:?}",
+        &*evs
+    );
+    assert_eq!(created[0].1["childTitle"], json!("Captain Teamwork Run"));
 }

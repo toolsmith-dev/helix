@@ -184,6 +184,7 @@ async fn ws_broadcasts_live_sync_events_and_cancel_prompt_clears_ask_question() 
             source_issue_title: None,
             origin_connector_id: None,
             origin_platform: None,
+            render_markdown: false,
         },
     )
     .await

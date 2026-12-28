@@ -392,6 +392,11 @@ async fn disk_store_deduplicates_blobs_generates_thumbnails_and_cleans_up_on_del
         msg.attachments
     );
     assert!(msg.attachments.contains("\"hasThumbnail\":true"));
+    assert!(
+        msg.metadata_json.is_none(),
+        "human composer message via create_message_with_store must stay plain, got {:?}",
+        msg.metadata_json
+    );
 
     let stats = get_storage_stats(&db, store).await.unwrap();
     assert_eq!(stats.total_count, 3);
