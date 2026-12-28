@@ -1,9 +1,19 @@
-import { describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DiffReviewPanel, parseChangesPayload } from "./DiffReviewPanel";
+import {
+  encodeDiffCommentsForMessage,
+  formatDiffCommentsForAgent,
+  parseDiffCommentsFromMessage,
+  type DiffLineComment,
+} from "../utils/diffComments";
+import { DIFF_VIEW_MODE_STORAGE_KEY } from "../utils/diffView";
 
 describe("DiffReviewPanel", () => {
+  afterEach(() => {
+    window.localStorage.removeItem(DIFF_VIEW_MODE_STORAGE_KEY);
+  });
   it("renders empty state when there are no changes", () => {
     render(<DiffReviewPanel changes={[]} />);
     expect(
@@ -906,5 +916,405 @@ describe("DiffReviewPanel", () => {
     expect(screen.queryByTestId("diff-refreshing")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Refresh git diff" }));
     expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("defaults to unified view, toggles to split side-by-side rows, and back", async () => {
+    const user = userEvent.setup();
+    window.localStorage.clear();
+
+    render(
+      <DiffReviewPanel
+        changes={[
+          {
+            path: "src/app.ts",
+            status: "modified",
+            added: 2,
+            removed: 1,
+            diff: "@@ -10,2 +10,3 @@\n-const a = 1;\n+const a = 2;\n+const b = 3;\n return a;",
+          },
+        ]}
+      />,
+    );
+
+    const unifiedBtn = screen.getByTestId("diff-view-mode-unified");
+    const splitBtn = screen.getByTestId("diff-view-mode-split");
+    expect(unifiedBtn).toHaveAttribute("aria-pressed", "true");
+    expect(splitBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByTestId("diff-split-view")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("diff-split-row")).not.toBeInTheDocument();
+    expect(screen.getByText("-const a = 1;")).toBeInTheDocument();
+
+    await user.click(splitBtn);
+
+    expect(unifiedBtn).toHaveAttribute("aria-pressed", "false");
+    expect(splitBtn).toHaveAttribute("aria-pressed", "true");
+    expect(window.localStorage.getItem(DIFF_VIEW_MODE_STORAGE_KEY)).toBe(
+      "split",
+    );
+    expect(screen.getByTestId("diff-split-view")).toBeInTheDocument();
+    expect(screen.queryByText("-const a = 1;")).not.toBeInTheDocument();
+    expect(screen.getByTestId("diff-hunk-header")).toHaveTextContent(
+      "@@ -10,2 +10,3 @@",
+    );
+
+    const rows = screen.getAllByTestId("diff-split-row");
+    expect(rows).toHaveLength(3);
+    const cells = rows.map((row) => ({
+      old: within(row).getByTestId("diff-split-old-cell"),
+      next: within(row).getByTestId("diff-split-new-cell"),
+    }));
+
+    expect(cells[0].old).toHaveTextContent("const a = 1;");
+    expect(cells[0].old).toHaveAttribute("data-line-number", "10");
+    expect(cells[0].next).toHaveTextContent("const a = 2;");
+    expect(cells[0].next).toHaveAttribute("data-line-number", "10");
+
+    expect(cells[1].old).toHaveAttribute("data-empty", "true");
+    expect(cells[1].old).toBeEmptyDOMElement();
+    expect(cells[1].next).toHaveTextContent("const b = 3;");
+    expect(cells[1].next).toHaveAttribute("data-line-number", "11");
+
+    expect(cells[2].old).toHaveTextContent("return a;");
+    expect(cells[2].old).toHaveAttribute("data-line-number", "11");
+    expect(cells[2].next).toHaveTextContent("return a;");
+    expect(cells[2].next).toHaveAttribute("data-line-number", "12");
+
+    await user.click(unifiedBtn);
+    expect(unifiedBtn).toHaveAttribute("aria-pressed", "true");
+    expect(window.localStorage.getItem(DIFF_VIEW_MODE_STORAGE_KEY)).toBe(
+      "unified",
+    );
+    expect(screen.queryByTestId("diff-split-row")).not.toBeInTheDocument();
+    expect(screen.getByText("-const a = 1;")).toBeInTheDocument();
+  });
+
+  it("persists split mode in localStorage across remounts and falls back to unified for invalid values", async () => {
+    const user = userEvent.setup();
+    window.localStorage.clear();
+    const changes = [
+      {
+        path: "src/app.ts",
+        status: "modified" as const,
+        added: 1,
+        removed: 1,
+        diff: "@@ -1 +1 @@\n-old line\n+new line",
+      },
+    ];
+
+    const first = render(<DiffReviewPanel changes={changes} />);
+    await user.click(screen.getByTestId("diff-view-mode-split"));
+    expect(window.localStorage.getItem(DIFF_VIEW_MODE_STORAGE_KEY)).toBe(
+      "split",
+    );
+    first.unmount();
+
+    const second = render(<DiffReviewPanel changes={changes} />);
+    expect(screen.getByTestId("diff-view-mode-split")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("diff-split-view")).toBeInTheDocument();
+    expect(screen.getAllByTestId("diff-split-row")).toHaveLength(1);
+    expect(screen.getByText("new line")).toBeInTheDocument();
+    second.unmount();
+
+    window.localStorage.setItem(DIFF_VIEW_MODE_STORAGE_KEY, "sideways");
+    render(<DiffReviewPanel changes={changes} />);
+    expect(screen.getByTestId("diff-view-mode-unified")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.queryByTestId("diff-split-view")).not.toBeInTheDocument();
+    expect(screen.getByText("+new line")).toBeInTheDocument();
+  });
+
+  it("keeps file controls, hunk revert, and truncated footer working in split view", async () => {
+    const user = userEvent.setup();
+    const onRevertHunk = vi.fn().mockResolvedValue(undefined);
+    window.localStorage.setItem(DIFF_VIEW_MODE_STORAGE_KEY, "split");
+
+    render(
+      <DiffReviewPanel
+        changes={[
+          {
+            path: "src/app.ts",
+            status: "modified",
+            added: 1,
+            removed: 1,
+            diff: "@@ -1,2 +1,2 @@\n-old\n+new\n keep\n... [diff truncated]",
+          },
+          {
+            path: "src/rename.ts",
+            status: "renamed",
+            added: 0,
+            removed: 0,
+            diff: "",
+          },
+          {
+            path: "assets/logo.png",
+            status: "added",
+            added: 0,
+            removed: 0,
+            diff: "",
+            pruned: true,
+            diffOmittedReason: "Binary file",
+          },
+          {
+            path: "src/other.ts",
+            status: "modified",
+            added: 1,
+            removed: 0,
+            diff: "@@ -0,0 +1 @@\n+other",
+          },
+        ]}
+        fileMeta={{
+          "src/rename.ts": {
+            oldPath: "src/old-name.ts",
+            committed: true,
+            uncommitted: false,
+          },
+        }}
+        reviewScopeKey="split-scope"
+        branch="feat/split"
+        baseBranch="main"
+        mergeBase="abcdef1234567890"
+        diffScope="branch"
+        onRevertHunk={onRevertHunk}
+        onRevertFile={vi.fn().mockResolvedValue(undefined)}
+        onCommit={vi.fn().mockResolvedValue("abc1234")}
+        onCreatePr={vi.fn().mockResolvedValue("PR opened")}
+      />,
+    );
+
+    expect(screen.getByText("4 files changed")).toBeInTheDocument();
+    expect(screen.getAllByTestId("diff-split-view").length).toBeGreaterThanOrEqual(
+      1,
+    );
+    expect(screen.getByText("@@ -1,2 +1,2 @@")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Diff truncated to stay within storage size limits/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Renamed from src/old-name.ts — no content changes."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("diff-file-state-src/rename.ts"),
+    ).toHaveTextContent("Committed");
+    expect(
+      screen.queryByRole("button", { name: "Revert file src/rename.ts" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Binary file — text diff preview is not available."),
+    ).toBeInTheDocument();
+
+    // File filter still hides/shows split file entries
+    await user.type(screen.getByLabelText("Filter changed files"), "logo");
+    expect(screen.queryByText("@@ -1,2 +1,2 @@")).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Clear file filter" }),
+    );
+    expect(screen.getByText("@@ -1,2 +1,2 @@")).toBeInTheDocument();
+
+    // Hunk revert works from split rows
+    await user.click(
+      screen.getByRole("button", { name: "Revert hunk 1 in src/app.ts" }),
+    );
+    await user.click(screen.getByRole("button", { name: /^Confirm$/i }));
+    await waitFor(() => {
+      expect(onRevertHunk).toHaveBeenCalledWith(
+        "src/app.ts",
+        expect.stringContaining("@@ -1,2 +1,2 @@"),
+      );
+    });
+    expect(
+      await screen.findByText("Reverted hunk in src/app.ts"),
+    ).toBeInTheDocument();
+
+    // Collapse/expand and Viewed checkbox keep working in split mode
+    await user.click(screen.getByRole("button", { name: /^app\.ts/i }));
+    expect(screen.queryAllByText("keep")).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: /^app\.ts/i }));
+    expect(screen.getAllByText("keep")).toHaveLength(2);
+
+    await user.click(
+      screen.getByRole("checkbox", { name: "Mark src/app.ts as viewed" }),
+    );
+    expect(
+      screen.getByRole("checkbox", { name: "Mark src/app.ts as viewed" }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByText("Viewed 1 / 4")).toBeInTheDocument();
+    expect(screen.queryAllByText("keep")).toHaveLength(0);
+    expect(screen.getByPlaceholderText("Commit message...")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Push & PR/i })).toBeInTheDocument();
+  });
+
+  it("adds, edits, and sends inline comments on both old and new sides in split view", async () => {
+    const user = userEvent.setup();
+    const onSendDiffComments = vi.fn().mockResolvedValue(undefined);
+    window.localStorage.setItem(DIFF_VIEW_MODE_STORAGE_KEY, "split");
+
+    render(
+      <DiffReviewPanel
+        changes={[
+          {
+            path: "src/components/App.tsx",
+            status: "modified",
+            added: 2,
+            removed: 1,
+            diff: "@@ -5,3 +5,4 @@\n const ctx = 1;\n-const old = 1;\n+const cur = 1;\n+const extra = 2;\n return ctx;",
+          },
+        ]}
+        onSendDiffComments={onSendDiffComments}
+      />,
+    );
+
+    expect(screen.getByTestId("diff-split-view")).toBeInTheDocument();
+
+    // Old-side context line 5 (old/new numbers are both 5)
+    await user.click(
+      screen.getByRole("button", {
+        name: "Add note on src/components/App.tsx old line 5",
+      }),
+    );
+    expect(
+      screen.getByText("src/components/App.tsx:L5 (old)"),
+    ).toBeInTheDocument();
+    await user.type(
+      screen.getByLabelText("Diff review note"),
+      "Check old context",
+    );
+    await user.click(screen.getByRole("button", { name: "Add Note" }));
+    expect(screen.getAllByTestId("diff-anchored-note")).toHaveLength(1);
+    expect(screen.getByText("L5 (old)")).toBeInTheDocument();
+
+    // New-side context line 5 selects the new side, not the old side
+    await user.click(
+      screen.getByRole("button", {
+        name: "Add note on src/components/App.tsx new line 5",
+      }),
+    );
+    expect(screen.getByText("src/components/App.tsx:L5")).toBeInTheDocument();
+    await user.type(
+      screen.getByLabelText("Diff review note"),
+      "Check new context",
+    );
+    await user.click(screen.getByRole("button", { name: "Add Note" }));
+    expect(screen.getAllByTestId("diff-anchored-note")).toHaveLength(2);
+    expect(screen.getByText("L5")).toBeInTheDocument();
+
+    // New-side range on added lines 6-7
+    await user.click(
+      screen.getByRole("button", {
+        name: "Add note on src/components/App.tsx new line 6",
+      }),
+    );
+    await user.keyboard("{Shift>}");
+    await user.click(
+      screen.getByRole("button", {
+        name: "Add note on src/components/App.tsx new line 7",
+      }),
+    );
+    await user.keyboard("{/Shift}");
+    expect(
+      screen.getByText("src/components/App.tsx:L6-L7"),
+    ).toBeInTheDocument();
+    await user.type(
+      screen.getByLabelText("Diff review note"),
+      "Handle new lines",
+    );
+    await user.click(screen.getByRole("button", { name: "Add Note" }));
+    expect(screen.getAllByTestId("diff-anchored-note")).toHaveLength(3);
+
+    // Old-side range from the deleted line through the context line
+    await user.click(
+      screen.getByRole("button", {
+        name: "Add note on src/components/App.tsx old line 6",
+      }),
+    );
+    await user.keyboard("{Shift>}");
+    await user.click(
+      screen.getByRole("button", {
+        name: "Add note on src/components/App.tsx old line 7",
+      }),
+    );
+    await user.keyboard("{/Shift}");
+    expect(
+      screen.getByText("src/components/App.tsx:L6-L7 (old)"),
+    ).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Diff review note"), "Keep old guard");
+    await user.click(screen.getByRole("button", { name: "Add Note" }));
+    expect(screen.getAllByTestId("diff-anchored-note")).toHaveLength(4);
+
+    // Edit the saved old-side note
+    await user.click(
+      screen.getByRole("button", {
+        name: "Edit note on src/components/App.tsx L6-L7 (old)",
+      }),
+    );
+    const editor = screen.getByLabelText(
+      "Diff review note",
+    ) as HTMLTextAreaElement;
+    expect(editor.value).toBe("Keep old guard");
+    await user.clear(editor);
+    await user.type(editor, "Keep old guard updated");
+    await user.click(screen.getByRole("button", { name: "Update Note" }));
+    expect(screen.getByText("Keep old guard updated")).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: /Send Notes to Agent/i }),
+    );
+    await waitFor(() => {
+      expect(onSendDiffComments).toHaveBeenCalledTimes(1);
+    });
+    const sent = onSendDiffComments.mock.calls[0][0] as DiffLineComment[];
+    expect(sent).toHaveLength(4);
+    expect(sent).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          filePath: "src/components/App.tsx",
+          side: "old",
+          startLine: 5,
+          endLine: 5,
+          codeSnippet: " const ctx = 1;",
+          comment: "Check old context",
+        }),
+        expect.objectContaining({
+          filePath: "src/components/App.tsx",
+          side: "new",
+          startLine: 5,
+          endLine: 5,
+          codeSnippet: " const ctx = 1;",
+          comment: "Check new context",
+        }),
+        expect.objectContaining({
+          side: "new",
+          startLine: 6,
+          endLine: 7,
+          codeSnippet: "+const cur = 1;\n+const extra = 2;",
+          comment: "Handle new lines",
+        }),
+        expect.objectContaining({
+          side: "old",
+          startLine: 6,
+          endLine: 7,
+          codeSnippet: "-const old = 1;\n return ctx;",
+          comment: "Keep old guard updated",
+        }),
+      ]),
+    );
+
+    const encoded = encodeDiffCommentsForMessage(
+      sent,
+      "Please review these lines",
+    );
+    const parsed = parseDiffCommentsFromMessage(encoded);
+    expect(parsed.comments).toEqual(sent);
+    expect(parsed.cleanContent).toBe("Please review these lines");
+    const agentPrompt = formatDiffCommentsForAgent(parsed.comments);
+    expect(agentPrompt).toContain("src/components/App.tsx:L5 (old)");
+    expect(agentPrompt).toContain("src/components/App.tsx:L5`");
+    expect(agentPrompt).toContain("src/components/App.tsx:L6-L7`");
+    expect(agentPrompt).toContain("src/components/App.tsx:L6-L7 (old)");
+    expect(agentPrompt).toContain("Keep old guard updated");
   });
 });

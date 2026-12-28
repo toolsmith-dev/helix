@@ -315,6 +315,13 @@
       "expandAll": "全部展开",
       "collapseAll": "全部折叠"
     },
+    "viewMode": {
+      "ariaLabel": "差异显示模式",
+      "unified": "统一视图",
+      "split": "并排视图",
+      "unifiedTitle": "将更改上下内联显示",
+      "splitTitle": "并排显示更改（旧内容与新内容）"
+    },
     "checkpoints": {
       "titleWithCount": "工作树检查点 ({{count}})",
       "ariaLabel": "工作树检查点",

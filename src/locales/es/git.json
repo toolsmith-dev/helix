@@ -315,6 +315,13 @@
       "expandAll": "Expandir todo",
       "collapseAll": "Contraer todo"
     },
+    "viewMode": {
+      "ariaLabel": "Modo de visualización del diff",
+      "unified": "Unificado",
+      "split": "Lado a lado",
+      "unifiedTitle": "Mostrar los cambios en línea, uno debajo de otro",
+      "splitTitle": "Mostrar los cambios lado a lado (antiguo vs. nuevo)"
+    },
     "checkpoints": {
       "titleWithCount": "Puntos de control de worktree ({{count}})",
       "ariaLabel": "Puntos de control de worktree",

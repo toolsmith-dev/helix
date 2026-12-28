@@ -315,6 +315,13 @@
       "expandAll": "Alle ausklappen",
       "collapseAll": "Alle einklappen"
     },
+    "viewMode": {
+      "ariaLabel": "Diff-Anzeigemodus",
+      "unified": "Vereinheitlicht",
+      "split": "Nebeneinander",
+      "unifiedTitle": "Änderungen inline untereinander anzeigen",
+      "splitTitle": "Änderungen nebeneinander anzeigen (alt vs. neu)"
+    },
     "checkpoints": {
       "titleWithCount": "Worktree-Checkpoints ({{count}})",
       "ariaLabel": "Worktree-Checkpoints",
