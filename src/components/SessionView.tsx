@@ -242,6 +242,7 @@ import CaptainMessageCard, {
 import CaptainStatusBar from "./captain/CaptainStatusBar";
 import CaptainWakeupsPill from "./captain/CaptainWakeupsPill";
 import CaptainWorkstreamsDrawer, {
+  isActiveNonMergedWorkstream,
   resolveWorkstreamState,
 } from "./captain/CaptainWorkstreamsDrawer";
 import CaptainPlanDrawer from "./captain/CaptainPlanDrawer";
@@ -1054,6 +1055,12 @@ export default function SessionView({
   const activeCaptainWorkstreams = useMemo(
     () => captainWorkstreams.filter((w) => !w.dismissedAt),
     [captainWorkstreams],
+  );
+  const inFlightCaptainWorkstreamCount = useMemo(
+    () =>
+      activeCaptainWorkstreams.filter((w) => isActiveNonMergedWorkstream(w))
+        .length,
+    [activeCaptainWorkstreams],
   );
   const runningCaptainWorkstreamCount = useMemo(
     () =>
@@ -8640,8 +8647,11 @@ export default function SessionView({
                 <span className="hidden sm:inline">
                   {t("captain:header.workstreams")}
                 </span>
-                <span className="tabular-nums text-[11px] px-1 rounded bg-background/70">
-                  {activeCaptainWorkstreams.length}
+                <span
+                  data-testid="captain-workstreams-toggle-count"
+                  className="tabular-nums text-[11px] px-1 rounded bg-background/70"
+                >
+                  {inFlightCaptainWorkstreamCount}
                 </span>
                 {attentionCaptainWorkstreamCount > 0 && (
                   <span
@@ -11536,7 +11546,7 @@ export default function SessionView({
             {!isSimpleMode && (
               <CaptainStatusBar
                 liveState={captainLiveState}
-                workstreamCount={activeCaptainWorkstreams.length}
+                workstreamCount={inFlightCaptainWorkstreamCount}
                 runningWorkstreamCount={runningCaptainWorkstreamCount}
                 queuedWorkstreamCount={queuedCaptainWorkstreamCount}
                 attentionWorkstreamCount={attentionCaptainWorkstreamCount}

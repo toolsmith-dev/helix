@@ -2215,5 +2215,75 @@ describe("SessionView (teamwork & captain)", () => {
         screen.getByText("Please prioritize PR #420 next"),
       ).toBeInTheDocument();
     });
+
+    it("counts only active/in-flight workstreams (excluding merged) on the Captain Workstreams header badge", async () => {
+      const captainSession: Session = {
+        ...baseSession,
+        id: "captain-badge-count-1",
+        title: "Workspace Captain",
+        session_kind: "captain",
+      };
+      const baseWs = {
+        projectId: "p1",
+        projectName: "helix-acp",
+        agentConnectionId: "a1",
+        worktreePath: "/tmp/wt",
+        worktreeBranch: "feat/test",
+        isRunning: false,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        dismissedAt: null,
+        lastMessagePreview: "Working...",
+        createdAt: "2026-12-28T00:00:00Z",
+        updatedAt: "2026-12-28T00:01:00Z",
+      };
+      const mergedItems = Array.from({ length: 18 }, (_, i) => ({
+        ...baseWs,
+        sessionId: `ws-merged-${i + 1}`,
+        title: `Merged PR #${i + 1}`,
+        state: "merged" as const,
+        workstreamStatus: "merged",
+      }));
+      vi.mocked(api.listCaptainWorkstreams).mockResolvedValueOnce([
+        {
+          ...baseWs,
+          sessionId: "ws-running-1",
+          title: "Running workstream",
+          state: "running",
+          isRunning: true,
+        },
+        {
+          ...baseWs,
+          sessionId: "ws-ready-1",
+          title: "Ready workstream",
+          state: "ready",
+          workstreamStatus: "ready",
+        },
+        {
+          ...baseWs,
+          sessionId: "ws-failed-1",
+          title: "Failed workstream",
+          state: "failed",
+          workstreamStatus: "failed",
+        },
+        {
+          ...baseWs,
+          sessionId: "ws-queued-1",
+          title: "Queued workstream",
+          state: "idle",
+          isQueued: true,
+          queuePosition: 1,
+        },
+        ...mergedItems,
+      ]);
+
+      render(<SessionView session={captainSession} onBack={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("captain-workstreams-toggle-count"),
+        ).toHaveTextContent("4");
+      });
+    });
   });
 });

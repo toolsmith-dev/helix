@@ -536,12 +536,13 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(screen.getByText("Running")).toBeTruthy();
     expect(screen.getByText("Needs you")).toBeTruthy();
     expect(screen.getByText("Ready")).toBeTruthy();
-    expect(screen.getByText("Merged")).toBeTruthy();
     expect(screen.getByText("Failed")).toBeTruthy();
     expect(screen.getByText("Idle")).toBeTruthy();
+    // Merged is hidden by default until its filter pill is toggled ON
+    expect(screen.queryByTestId("captain-workstream-ws-merged")).toBeNull();
 
-    // Header active count & state summary
-    expect(screen.getByTestId("captain-workstreams-active-count").textContent).toBe("6");
+    // Header active count excludes merged (5 in-flight/active vs 1 merged)
+    expect(screen.getByTestId("captain-workstreams-active-count").textContent).toBe("5");
     const headerCounts = screen.getByTestId("captain-workstreams-header-counts").textContent ?? "";
     expect(headerCounts).toContain("1 needs you");
     expect(headerCounts).toContain("1 running");
@@ -549,6 +550,13 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(headerCounts).toContain("1 failed");
     expect(headerCounts).toContain("1 merged");
     expect(headerCounts).toContain("1 idle");
+
+    // Toggle Merged pill ON to reveal merged card and verify its dismiss button
+    const mergedFilterPill = screen.getByTestId("captain-workstreams-filter-merged");
+    expect(mergedFilterPill).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(mergedFilterPill);
+    expect(mergedFilterPill).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("Merged")).toBeTruthy();
 
     // Running card has no dismiss button
     expect(screen.queryByTestId("captain-workstream-dismiss-ws-running")).toBeNull();
@@ -723,7 +731,7 @@ describe("CaptainWorkstreamsDrawer", () => {
       />,
     );
 
-    expect(screen.getByTestId("captain-workstreams-queued-count")).toHaveTextContent(
+    expect(screen.getByTestId("captain-workstreams-filter-queued")).toHaveTextContent(
       "1 queued",
     );
     expect(screen.getByText("Queued · waiting for resources")).toBeTruthy();
@@ -1025,6 +1033,197 @@ describe("CaptainWorkstreamsDrawer", () => {
       screen.getByRole("button", { name: "Close workstreams drawer" }),
     );
     expect(onClose).toHaveBeenCalledTimes(3);
+  });
+
+  it("hides merged workstreams by default, toggles status filter pills cleanly, and sorts by priority group then updatedAt desc", () => {
+    const unsortedWorkstreams: CaptainWorkstreamSummary[] = [
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-merged-older",
+        title: "Older merged PR",
+        state: "merged",
+        workstreamStatus: "merged",
+        isRunning: false,
+        updatedAt: "2026-12-25T01:00:00Z",
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-ready-1",
+        title: "Ready PR task",
+        state: "ready",
+        workstreamStatus: "ready",
+        isRunning: false,
+        updatedAt: "2026-12-25T05:00:00Z",
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-queued-1",
+        title: "Queued task",
+        state: "idle",
+        isRunning: false,
+        isQueued: true,
+        queuePosition: 1,
+        updatedAt: "2026-12-25T06:00:00Z",
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-running-older",
+        title: "Running older task",
+        state: "running",
+        isRunning: true,
+        updatedAt: "2026-12-25T02:00:00Z",
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-running-newer",
+        title: "Running newer task",
+        state: "running",
+        isRunning: true,
+        updatedAt: "2026-12-25T04:00:00Z",
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-failed-1",
+        title: "Failed CI task",
+        state: "failed",
+        workstreamStatus: "failed",
+        isRunning: false,
+        updatedAt: "2026-12-25T01:30:00Z",
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-merged-newer",
+        title: "Newer merged PR",
+        state: "merged",
+        workstreamStatus: "merged",
+        isRunning: false,
+        updatedAt: "2026-12-25T07:00:00Z",
+      },
+    ];
+
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={unsortedWorkstreams}
+        onOpenSession={vi.fn()}
+        onClearCompleted={vi.fn()}
+      />,
+    );
+
+    // Active header count excludes the 2 merged items -> 5
+    expect(screen.getByTestId("captain-workstreams-active-count").textContent).toBe("5");
+
+    // Default aria-pressed states: failed/running/queued/ready ON, merged OFF
+    const failedPill = screen.getByTestId("captain-workstreams-filter-failed");
+    const runningPill = screen.getByTestId("captain-workstreams-filter-running");
+    const queuedPill = screen.getByTestId("captain-workstreams-filter-queued");
+    const readyPill = screen.getByTestId("captain-workstreams-filter-ready");
+    const mergedPill = screen.getByTestId("captain-workstreams-filter-merged");
+
+    expect(failedPill).toHaveAttribute("aria-pressed", "true");
+    expect(runningPill).toHaveAttribute("aria-pressed", "true");
+    expect(queuedPill).toHaveAttribute("aria-pressed", "true");
+    expect(readyPill).toHaveAttribute("aria-pressed", "true");
+    expect(mergedPill).toHaveAttribute("aria-pressed", "false");
+
+    // Merged cards are hidden by default; active cards sorted Failed -> Running (newer first) -> Queued -> Ready
+    const getVisibleIds = () =>
+      Array.from(
+        screen.getByTestId("captain-workstreams-active-list").children,
+      ).map((el) => el.getAttribute("data-testid"));
+
+    expect(getVisibleIds()).toEqual([
+      "captain-workstream-ws-failed-1",
+      "captain-workstream-ws-running-newer",
+      "captain-workstream-ws-running-older",
+      "captain-workstream-ws-queued-1",
+      "captain-workstream-ws-ready-1",
+    ]);
+
+    // Toggling Merged ON appends merged cards at the end, sorted by updatedAt desc
+    fireEvent.click(mergedPill);
+    expect(mergedPill).toHaveAttribute("aria-pressed", "true");
+    expect(getVisibleIds()).toEqual([
+      "captain-workstream-ws-failed-1",
+      "captain-workstream-ws-running-newer",
+      "captain-workstream-ws-running-older",
+      "captain-workstream-ws-queued-1",
+      "captain-workstream-ws-ready-1",
+      "captain-workstream-ws-merged-newer",
+      "captain-workstream-ws-merged-older",
+    ]);
+
+    // Toggling Running and Ready OFF hides those groups cleanly
+    fireEvent.click(runningPill);
+    fireEvent.click(readyPill);
+    expect(runningPill).toHaveAttribute("aria-pressed", "false");
+    expect(readyPill).toHaveAttribute("aria-pressed", "false");
+    expect(getVisibleIds()).toEqual([
+      "captain-workstream-ws-failed-1",
+      "captain-workstream-ws-queued-1",
+      "captain-workstream-ws-merged-newer",
+      "captain-workstream-ws-merged-older",
+    ]);
+
+    // Toggling Merged OFF hides merged cards again
+    fireEvent.click(mergedPill);
+    expect(mergedPill).toHaveAttribute("aria-pressed", "false");
+    expect(getVisibleIds()).toEqual([
+      "captain-workstream-ws-failed-1",
+      "captain-workstream-ws-queued-1",
+    ]);
+  });
+
+  it("shows helpful filtered-empty state with 1-tap Show merged button when only merged workstreams exist", () => {
+    const mergedOnly: CaptainWorkstreamSummary[] = [
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-m1",
+        title: "Merged PR #101",
+        state: "merged",
+        workstreamStatus: "merged",
+        isRunning: false,
+        updatedAt: "2026-12-25T02:00:00Z",
+      },
+      {
+        ...sampleWorkstreams[0],
+        sessionId: "ws-m2",
+        title: "Merged PR #102",
+        state: "merged",
+        workstreamStatus: "merged",
+        isRunning: false,
+        updatedAt: "2026-12-25T03:00:00Z",
+      },
+    ];
+
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={mergedOnly}
+        onOpenSession={vi.fn()}
+        onClearCompleted={vi.fn()}
+      />,
+    );
+
+    // Header active badge shows 0 while merged pill shows "2 merged" (OFF)
+    expect(screen.getByTestId("captain-workstreams-active-count").textContent).toBe("0");
+    expect(screen.getByTestId("captain-workstreams-filter-merged")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(screen.getByTestId("captain-workstreams-clear-completed")).toBeTruthy();
+
+    // Filtered empty state explains all caught up and offers 1-tap Show 2 merged
+    const emptyBox = screen.getByTestId("captain-workstreams-filtered-empty");
+    expect(emptyBox.textContent).toContain("All caught up");
+    expect(emptyBox.textContent).toContain("2 merged");
+
+    fireEvent.click(screen.getByTestId("captain-workstreams-show-merged"));
+    expect(screen.getByTestId("captain-workstreams-filter-merged")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.queryByTestId("captain-workstreams-filtered-empty")).toBeNull();
+    expect(screen.getByTestId("captain-workstream-ws-m2")).toBeTruthy();
+    expect(screen.getByTestId("captain-workstream-ws-m1")).toBeTruthy();
   });
 });
 

@@ -67,6 +67,14 @@
       "idle": "{{count}} inactivos",
       "queued": "{{count}} en cola"
     },
+    "filters": {
+      "groupAria": "Filtrar flujos de trabajo por estado",
+      "toggleAria": "Filtrar {{label}}",
+      "allCaughtUp": "Todo al día — toca {{mergedLabel}} arriba para ver los flujos de trabajo fusionados recientes.",
+      "showMerged": "Mostrar {{count}} fusionados",
+      "noMatching": "Ningún flujo de trabajo coincide con los filtros seleccionados.",
+      "resetFilters": "Restablecer filtros"
+    },
     "teamwork": {
       "progress": "Teamwork {{progress}}",
       "planning": "Teamwork planificando",

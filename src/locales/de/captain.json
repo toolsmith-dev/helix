@@ -67,6 +67,14 @@
       "idle": "{{count}} inaktiv",
       "queued": "{{count}} eingereiht"
     },
+    "filters": {
+      "groupAria": "Workstreams nach Status filtern",
+      "toggleAria": "Filter {{label}} umschalten",
+      "allCaughtUp": "Alles erledigt — tippe oben auf {{mergedLabel}}, um kürzlich gemergte Workstreams anzuzeigen.",
+      "showMerged": "{{count}} gemergte anzeigen",
+      "noMatching": "Keine Workstreams entsprechen den ausgewählten Statusfiltern.",
+      "resetFilters": "Filter zurücksetzen"
+    },
     "teamwork": {
       "progress": "Teamwork {{progress}}",
       "planning": "Teamwork plant",
