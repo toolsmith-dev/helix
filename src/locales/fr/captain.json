@@ -240,5 +240,24 @@
     "wakeOn": "Réveil sur {{label}}",
     "heartbeat": "Liveness des sessions enfants",
     "cancelling": "Annulation…"
+  },
+  "contextHealth": {
+    "close": "Fermer les détails de santé du contexte",
+    "ariaLabel": "{{turns}} tours · {{health}} ({{pct}}%)",
+    "ariaLabelNoPct": "{{turns}} tours · {{health}}",
+    "health": {
+      "ok": "contexte OK",
+      "amber": "pression contexte",
+      "red": "contexte critique"
+    },
+    "tooltip": {
+      "title": "Santé du contexte",
+      "turns": "Tours",
+      "messages": "Messages",
+      "estimatedInputTokens": "Tokens d'entrée estimés",
+      "estimateLabel": "(estimé)",
+      "windowPercent": "De la fenêtre de contexte",
+      "lastCompacted": "Dernière compaction"
+    }
   }
 }

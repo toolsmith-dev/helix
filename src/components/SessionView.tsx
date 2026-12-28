@@ -132,6 +132,7 @@ import {
   CaptainMemorySavedChip,
   type CaptainMemorySavedGroup,
 } from "./captain/CaptainMemorySavedChip";
+import ContextHealthChip from "./captain/ContextHealthChip";
 import TeamworkDagGraph, {
   computeDagStages,
 } from "./teamwork/TeamworkDagGraph";
@@ -3935,10 +3936,7 @@ export default function SessionView({
           }
           return [...prev, incoming];
         });
-        if (
-          incoming.status.toLowerCase() === "completed" &&
-          typeof incoming.afterTokens === "number"
-        ) {
+        if (incoming.status.toLowerCase() === "completed") {
           liveStatsUpdated = true;
           setSessionStats((prev) => applyCompactionToStats(prev, incoming));
         }
@@ -13387,6 +13385,15 @@ export default function SessionView({
           )}
         </form>
         </>
+        )}
+
+        {!isInactiveTile && (
+          <ContextHealthChip
+            sessionStats={sessionStats}
+            messageCount={conversationStats.messageCount}
+            isCaptainSession={isCaptainSession}
+            className="mt-1.5 ml-1.5"
+          />
         )}
 
         {!isSimpleMode && !isInactiveTile && !isMobileCompactComposer && (() => {

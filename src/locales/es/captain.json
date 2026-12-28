@@ -240,5 +240,24 @@
     "wakeOn": "Activar al {{label}}",
     "heartbeat": "Liveness de sesiones hijas",
     "cancelling": "Cancelando…"
+  },
+  "contextHealth": {
+    "close": "Cerrar detalles de salud del contexto",
+    "ariaLabel": "{{turns}} turnos · {{health}} ({{pct}}%)",
+    "ariaLabelNoPct": "{{turns}} turnos · {{health}}",
+    "health": {
+      "ok": "contexto OK",
+      "amber": "presión de contexto",
+      "red": "contexto crítico"
+    },
+    "tooltip": {
+      "title": "Salud del contexto",
+      "turns": "Turnos",
+      "messages": "Mensajes",
+      "estimatedInputTokens": "Tokens de entrada estimados",
+      "estimateLabel": "(estimado)",
+      "windowPercent": "De la ventana de contexto",
+      "lastCompacted": "Última compactación"
+    }
   }
 }

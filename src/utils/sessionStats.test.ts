@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyCompactionToStats,
   applyUsagePayload,
+  computeContextPercent,
   computeDerivedStats,
   createEmptySessionStats,
   formatCompactTokens,
@@ -65,8 +66,47 @@ describe("sessionStats", () => {
     const completed = applyCompactionToStats(before, {
       status: "completed",
       afterTokens: 20000,
+      completedAt: "2026-12-28T00:00:00Z",
     });
     expect(completed.contextUsed).toBe(20000);
+    expect(completed.lastCompactedAt).toBe("2026-12-28T00:00:00Z");
     expect(computeDerivedStats(completed).contextPercent).toBe(10);
+  });
+
+  it("records lastCompactedAt on completed compaction even without afterTokens", () => {
+    const before = {
+      ...createEmptySessionStats(),
+      contextUsed: 140000,
+      contextSize: 200000,
+    };
+
+    const failed = applyCompactionToStats(before, { status: "failed" });
+    expect(failed.lastCompactedAt).toBeNull();
+    expect(failed.contextUsed).toBe(140000);
+
+    const completedAt = "2026-12-28T01:02:03.000Z";
+    const completed = applyCompactionToStats(before, {
+      status: "completed",
+      completedAt,
+    });
+    expect(completed.contextUsed).toBe(140000);
+    expect(completed.lastCompactedAt).toBe(completedAt);
+
+    const live = applyCompactionToStats(before, { status: "completed" });
+    expect(live.lastCompactedAt).toEqual(expect.any(String));
+    expect(Number.isNaN(Date.parse(live.lastCompactedAt ?? ""))).toBe(false);
+  });
+
+  it("computes and clamps context percent", () => {
+    expect(computeContextPercent(60000, 100000)).toBe(60);
+    expect(computeContextPercent(80000, 100000)).toBe(80);
+    expect(computeContextPercent(0, 100000)).toBe(0);
+    expect(computeContextPercent(-5, 100000)).toBe(0);
+    expect(computeContextPercent(100000, 100000)).toBe(100);
+    expect(computeContextPercent(150000, 100000)).toBe(100);
+    expect(computeContextPercent(null, 100000)).toBeNull();
+    expect(computeContextPercent(50000, null)).toBeNull();
+    expect(computeContextPercent(50000, 0)).toBeNull();
+    expect(computeContextPercent(Number.NaN, 100000)).toBeNull();
   });
 });

@@ -4,9 +4,9 @@ use chrono::Utc;
 use serde_json::Value;
 
 use helix_core::captain::{
-    build_captain_live_workspace_state, build_captain_system_prompt,
+    build_captain_live_workspace_state, build_captain_system_prompt, compute_context_percent,
     extract_durable_memories_from_messages, flush_captain_memories_from_thread,
-    rollover_captain_session,
+    format_workspace_context_line, rollover_captain_session,
 };
 use helix_core::db::init_memory_db;
 use helix_core::events::EventSink;
@@ -214,6 +214,172 @@ async fn build_captain_live_workspace_state_includes_workstreams_attention_and_p
     assert!(
         state.contains("Projects: helix-acp"),
         "expected workspace projects list in state:\n{}",
+        state
+    );
+}
+
+#[tokio::test]
+async fn captain_system_prompt_teaches_context_pressure_compact_nudge() {
+    let db = init_memory_db().await.expect("init db");
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Workspace Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .expect("create captain");
+
+    let prompt = build_captain_system_prompt(&captain, None);
+    assert!(
+        prompt.contains("CONTEXT PRESSURE & COMPACT NUDGE"),
+        "prompt should include compact nudge section"
+    );
+    assert!(
+        prompt.contains("Context: ~N turns · ~X% of window"),
+        "prompt should reference the workspace_state context line"
+    );
+    assert!(
+        prompt.contains("~300+ turns") && prompt.contains("~65%+"),
+        "prompt should specify compact nudge thresholds"
+    );
+    assert!(
+        prompt.contains("\"label\": \"Compact this thread\", \"prompt\": \"/compact\""),
+        "prompt should map Compact this thread to /compact"
+    );
+    assert!(
+        prompt.contains("\"label\": \"Start new thread\", \"prompt\": \"/new\""),
+        "prompt should map Start new thread to /new"
+    );
+    assert!(
+        prompt.contains("memory_retain(content, tags: [\"captain\", \"carryover\"])"),
+        "prompt should require a memory carryover before starting a new thread"
+    );
+    assert!(
+        prompt.contains("at most once per ~150 turns")
+            && prompt.contains("natural pause")
+            && prompt.contains("never mid-task"),
+        "prompt should enforce anti-nag and natural-pause timing"
+    );
+}
+
+#[test]
+fn compute_context_percent_rounds_thresholds_and_clamps() {
+    assert_eq!(compute_context_percent(Some(59499), Some(100000)), Some(59));
+    assert_eq!(compute_context_percent(Some(59500), Some(100000)), Some(60));
+    assert_eq!(compute_context_percent(Some(79499), Some(100000)), Some(79));
+    assert_eq!(compute_context_percent(Some(79500), Some(100000)), Some(80));
+    assert_eq!(compute_context_percent(Some(80000), Some(100000)), Some(80));
+    assert_eq!(
+        compute_context_percent(Some(150000), Some(100000)),
+        Some(100)
+    );
+    assert_eq!(compute_context_percent(Some(-100), Some(100000)), Some(0));
+    assert_eq!(compute_context_percent(None, Some(100000)), None);
+    assert_eq!(compute_context_percent(Some(50000), None), None);
+    assert_eq!(compute_context_percent(Some(50000), Some(0)), None);
+}
+
+#[test]
+fn format_workspace_context_line_formats_and_clamps() {
+    assert_eq!(format_workspace_context_line(0, None), None);
+    assert_eq!(
+        format_workspace_context_line(12, None).as_deref(),
+        Some("Context: ~12 turns")
+    );
+    assert_eq!(
+        format_workspace_context_line(0, Some(50)).as_deref(),
+        Some("Context: ~0 turns · ~50% of window")
+    );
+    assert_eq!(
+        format_workspace_context_line(-5, Some(150)).as_deref(),
+        Some("Context: ~0 turns · ~100% of window")
+    );
+}
+
+#[tokio::test]
+async fn workspace_state_omits_context_line_without_turn_metrics() {
+    let db = init_memory_db().await.expect("init db");
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Workspace Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .expect("create captain");
+
+    let acp_manager = AcpSessionManager::with_secret_store(Arc::new(SecretStore::ephemeral()));
+    let state = build_captain_live_workspace_state(&db, &captain, Some(&acp_manager)).await;
+
+    assert!(
+        !state.contains("Context:"),
+        "expected no context pressure line without metrics:\n{}",
+        state
+    );
+}
+
+#[tokio::test]
+async fn workspace_state_includes_context_pressure_line() {
+    let db = init_memory_db().await.expect("init db");
+    let project = service::create_project(
+        &db,
+        "helix-acp".to_string(),
+        "".to_string(),
+        "".to_string(),
+        "C:\\dev\\helix-acp".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        Some(project.id.clone()),
+        "Project Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .expect("create captain");
+
+    service::record_turn_metric(
+        &db,
+        helix_core::service::TurnMetricInput {
+            session_id: captain.id.clone(),
+            project_id: Some(project.id.clone()),
+            agent_connection_id: None,
+            agent_name: None,
+            model_id: None,
+            steps: 1,
+            llm_ms: 100,
+            tool_ms: 0,
+            ttft_ms: Some(50),
+            input_tokens: 70000,
+            output_tokens: 0,
+            cached_read_tokens: 0,
+            total_tokens: 70000,
+            context_used: Some(70000),
+            context_size: Some(100000),
+            created_at: None,
+        },
+    )
+    .await
+    .expect("record turn metric");
+
+    let acp_manager = AcpSessionManager::with_secret_store(Arc::new(SecretStore::ephemeral()));
+    let state = build_captain_live_workspace_state(&db, &captain, Some(&acp_manager)).await;
+
+    assert!(
+        state.contains("Context: ~1 turns · ~70% of window"),
+        "expected context pressure line in workspace_state:\n{}",
         state
     );
 }
