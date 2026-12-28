@@ -13,12 +13,12 @@ use helix_core::events::EventSink;
 use helix_core::models::ContextTransferMode;
 use helix_core::secrets::SecretStore;
 use helix_core::service::{
-    self, connect_acp_session, create_agent_connection, create_session,
-    find_session_config_option, get_session_config_overrides, is_agent_catalog_refresh_inflight,
-    merge_session_config_overrides, remove_session_config_overrides,
-    resolve_session_config_options, send_prompt, set_session_config_option,
-    set_session_config_override, switch_session_context, update_agent_connection,
-    update_session_agent, update_session_project, AcpSessionManager,
+    self, clear_session_config_overrides, connect_acp_session, create_agent_connection,
+    create_session, find_session_config_option, get_session_config_overrides,
+    invalidate_agent_catalog, is_agent_catalog_refresh_inflight, merge_session_config_overrides,
+    probe_agent_config_options, remove_session_config_overrides, resolve_session_config_options,
+    send_prompt, set_session_config_option, set_session_config_override, switch_session_context,
+    update_agent_connection, update_session_agent, update_session_project, AcpSessionManager,
 };
 use helix_core::storage::{
     execute_cleanup_with_grace, StorageCleanupOperation, StorageCleanupRequest,
@@ -38,6 +38,10 @@ use uuid::Uuid;
 const DEFAULT_MODEL: &str = "provider-x/model-x";
 const CHOSEN_MODEL: &str = "provider-y/model-y";
 const EXTRA_MODEL: &str = "provider-z/model-z";
+const LIVE_MODEL: &str = "provider-live/model-live";
+const REFRESHED_MODEL: &str = "provider-refresh/model-refresh";
+const OLD_PROMPT_MODEL: &str = "provider-old/model-old";
+const B_MODEL: &str = "provider-b/model-b";
 
 fn model_choice(value: &str) -> ConfigOptionChoice {
     ConfigOptionChoice {
@@ -153,6 +157,7 @@ struct MockAgentState {
     resume_options: StdMutex<Vec<SessionConfigOption>>,
     available_commands: StdMutex<Vec<AvailableCommand>>,
     probe_gate: StdMutex<Option<Arc<ProbeGate>>>,
+    prompt_config_options: StdMutex<Option<Vec<SessionConfigOption>>>,
 }
 
 impl MockAgentState {
@@ -169,6 +174,7 @@ impl MockAgentState {
             resume_options: StdMutex::new(resume_options),
             available_commands: StdMutex::new(Vec::new()),
             probe_gate: StdMutex::new(None),
+            prompt_config_options: StdMutex::new(None),
         })
     }
 
@@ -343,6 +349,23 @@ async fn start_mock_acp_agent(state: Arc<MockAgentState>) -> MockAcpAgent {
                                 .and_then(Value::as_str)
                                 .unwrap_or("acp")
                                 .to_string();
+                            let prompt_opts = {
+                                state.prompt_config_options.lock().unwrap().clone()
+                            };
+                            if let Some(opts) = prompt_opts {
+                                let update = json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "session/update",
+                                    "params": {
+                                        "sessionId": sid,
+                                        "update": {
+                                            "sessionUpdate": "config_option_update",
+                                            "configOptions": opts
+                                        }
+                                    }
+                                });
+                                let _ = ws.send(WsMessage::Text(update.to_string().into())).await;
+                            }
                             let chunk = json!({
                                 "jsonrpc": "2.0",
                                 "method": "session/update",
@@ -2106,4 +2129,327 @@ async fn stale_catalog_concurrent_callers_single_refresh_and_notify_all_waiters(
         "only one background refresh probe should have run"
     );
     assert_eq!(mock_state.session_new_count.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn clear_overrides_during_connect_probe_does_not_resurrect_snapshot_overrides() {
+    let db = init_memory_db().await.unwrap();
+    let mock_state = MockAgentState::new(default_catalog(), default_catalog());
+    let mock = start_mock_acp_agent(Arc::clone(&mock_state)).await;
+    let agent = create_mock_agent(&db, &mock).await;
+    let session = create_session(
+        &db,
+        None,
+        "Clear During Connect Probe".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let acp = ephemeral_manager();
+    set_session_config_override(&db, &acp, &session.id, "model", CHOSEN_MODEL).await;
+    set_session_config_override(&db, &acp, &session.id, "thought_level", "high").await;
+
+    let gate = ProbeGate::new();
+    *mock_state.probe_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let db_task = db.clone();
+    let acp_task = Arc::clone(&acp);
+    let sid = session.id.clone();
+    let connect_handle = tokio::spawn(async move {
+        connect_acp_session(None, &db_task, &acp_task, sid).await
+    });
+    gate.wait_entered(5_000).await;
+
+    // Clear persisted + cached overrides while connect still holds its
+    // pre-clear Session snapshot and is blocked in the probe.
+    clear_session_config_overrides(&db, &acp, &session.id).await;
+    gate.release.notify_one();
+    let options = connect_handle
+        .await
+        .unwrap()
+        .expect("connect_acp_session after clear");
+    assert_eq!(
+        option_value(&options, "model").as_deref(),
+        Some(DEFAULT_MODEL),
+        "cleared model override must not be resurrected from the pre-lock Session snapshot"
+    );
+
+    let cached = get_session_config_overrides(&db, &acp, &session.id).await;
+    assert!(
+        cached.is_empty(),
+        "cache must not resurrect cleared overrides, got {:?}",
+        cached
+    );
+
+    // A subsequent override write must not union resurrected keys back to DB.
+    set_session_config_override(&db, &acp, &session.id, "mode", "plan").await;
+    let row = service::get_session(&db, session.id.clone()).await.unwrap();
+    let stored = parse_overrides(&row.config_overrides);
+    assert_eq!(
+        stored,
+        HashMap::from([("mode".to_string(), "plan".to_string())]),
+        "cleared model/thought overrides must stay gone after a later write"
+    );
+}
+
+#[tokio::test]
+async fn clear_overrides_during_ensure_open_does_not_resurrect_snapshot_overrides() {
+    let db = init_memory_db().await.unwrap();
+    let mock_state = MockAgentState::new(default_catalog(), default_catalog());
+    let mock = start_mock_acp_agent(Arc::clone(&mock_state)).await;
+    let agent = create_mock_agent(&db, &mock).await;
+    let session = create_session(
+        &db,
+        None,
+        "Clear During Ensure Open".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let acp = ephemeral_manager();
+    set_session_config_override(&db, &acp, &session.id, "model", CHOSEN_MODEL).await;
+    set_session_config_override(&db, &acp, &session.id, "thought_level", "high").await;
+
+    let gate = ProbeGate::new();
+    *mock_state.probe_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let db_task = db.clone();
+    let acp_task = Arc::clone(&acp);
+    let sid = session.id.clone();
+    let prompt_handle = tokio::spawn(async move {
+        send_prompt(None, &db_task, &acp_task, sid, "hello".to_string(), None).await
+    });
+    gate.wait_entered(5_000).await;
+
+    clear_session_config_overrides(&db, &acp, &session.id).await;
+    gate.release.notify_one();
+    prompt_handle.await.unwrap().expect("send_prompt after clear");
+
+    let calls = mock_state.set_config_calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "model" && val == CHOSEN_MODEL),
+        "cleared override must not be applied after ensure opened: {:?}",
+        calls
+    );
+    let cached_session = acp
+        .sessions
+        .lock()
+        .await
+        .get(&session.id)
+        .cloned()
+        .expect("session should be cached");
+    assert_eq!(
+        option_value(&cached_session.config_options, "model").as_deref(),
+        Some(DEFAULT_MODEL),
+        "cleared override must not resurrect in the cached session config"
+    );
+
+    set_session_config_override(&db, &acp, &session.id, "mode", "plan").await;
+    let row = service::get_session(&db, session.id.clone()).await.unwrap();
+    let stored = parse_overrides(&row.config_overrides);
+    assert_eq!(
+        stored,
+        HashMap::from([("mode".to_string(), "plan".to_string())]),
+        "later override write must not resurrect cleared model/thought keys"
+    );
+}
+
+#[tokio::test]
+async fn prompt_catalog_update_rejected_after_agent_update_during_ensure() {
+    let db = init_memory_db().await.unwrap();
+    let state_a = MockAgentState::new(default_catalog(), default_catalog());
+    *state_a.prompt_config_options.lock().unwrap() = Some(mock_catalog(
+        &[DEFAULT_MODEL, CHOSEN_MODEL, OLD_PROMPT_MODEL],
+        OLD_PROMPT_MODEL,
+    ));
+    let mock_a = start_mock_acp_agent(Arc::clone(&state_a)).await;
+    let state_b = MockAgentState::new(
+        mock_catalog(&[DEFAULT_MODEL, CHOSEN_MODEL, B_MODEL], DEFAULT_MODEL),
+        default_catalog(),
+    );
+    let mock_b = start_mock_acp_agent(Arc::clone(&state_b)).await;
+    let agent = create_mock_agent(&db, &mock_a).await;
+    let session = create_session(
+        &db,
+        None,
+        "Prompt Generation Race".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let acp = ephemeral_manager();
+
+    let gate = ProbeGate::new();
+    *state_a.probe_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let db_task = db.clone();
+    let acp_task = Arc::clone(&acp);
+    let sid = session.id.clone();
+    let prompt_handle = tokio::spawn(async move {
+        send_prompt(None, &db_task, &acp_task, sid, "hello".to_string(), None).await
+    });
+    gate.wait_entered(5_000).await;
+
+    update_agent_connection(
+        &db,
+        &acp,
+        agent.id.clone(),
+        agent.name.clone(),
+        agent.transport.clone(),
+        json!({ "url": mock_b.url }).to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 0);
+    assert!(!acp.probed_options.lock().await.contains_key(&agent.id));
+
+    gate.release.notify_one();
+    prompt_handle
+        .await
+        .unwrap()
+        .expect("prompt should complete on the existing client");
+
+    assert!(
+        !acp.probed_options.lock().await.contains_key(&agent.id),
+        "prompt-path options from the old agent must not be accepted after invalidation; got {:?}",
+        acp.probed_options.lock().await.get(&agent.id)
+    );
+    assert!(
+        !acp.probed_catalog_meta.lock().await.contains_key(&agent.id),
+        "prompt-path metadata from the old agent must not be accepted after invalidation"
+    );
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 0);
+    if let Some(entry) = acp.sessions.lock().await.get(&session.id) {
+        assert_ne!(
+            option_value(&entry.config_options, "model").as_deref(),
+            Some(OLD_PROMPT_MODEL),
+            "cached session config must not accept stale prompt options after invalidation"
+        );
+    }
+
+    // Next connect must use agent B's config and section, not be suppressed by A.
+    let b_options = connect_acp_session(None, &db, &acp, session.id.clone())
+        .await
+        .unwrap();
+    let model_opt = find_session_config_option(&b_options, "model").unwrap();
+    assert!(
+        model_opt.options.iter().any(|c| c.value == B_MODEL),
+        "expected catalog from updated agent B: {:?}",
+        model_opt.options
+    );
+    assert!(
+        !model_opt.options.iter().any(|c| c.value == OLD_PROMPT_MODEL),
+        "old agent prompt options must not leak into B: {:?}",
+        model_opt.options
+    );
+    assert_eq!(state_b.initialize_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state_b.session_new_count.load(Ordering::SeqCst), 1);
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 1);
+}
+
+#[tokio::test]
+async fn prompt_catalog_update_populates_metadata_and_stale_hit_schedules_refresh() {
+    let db = init_memory_db().await.unwrap();
+    let state = MockAgentState::new(default_catalog(), default_catalog());
+    let mock = start_mock_acp_agent(Arc::clone(&state)).await;
+    let agent = create_mock_agent(&db, &mock).await;
+    let session = create_session(
+        &db,
+        None,
+        "Prompt Catalog Metadata".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let acp = ephemeral_manager();
+
+    send_prompt(None, &db, &acp, session.id.clone(), "hello".to_string(), None)
+        .await
+        .expect("initial prompt");
+    assert_eq!(state.initialize_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state.session_new_count.load(Ordering::SeqCst), 1);
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 1);
+
+    // Clear catalog memory + DB but keep the live cached session; the next
+    // live ConfigOptions notification must repopulate probed_options AND meta.
+    invalidate_agent_catalog(&db, &acp, &agent.id).await;
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 0);
+    assert!(!acp.probed_options.lock().await.contains_key(&agent.id));
+    assert!(!acp.probed_catalog_meta.lock().await.contains_key(&agent.id));
+
+    let live_options = mock_catalog(&[DEFAULT_MODEL, LIVE_MODEL], LIVE_MODEL);
+    *state.prompt_config_options.lock().unwrap() = Some(live_options.clone());
+    send_prompt(None, &db, &acp, session.id.clone(), "again".to_string(), None)
+        .await
+        .expect("second prompt on cached session");
+    assert_eq!(state.initialize_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state.session_new_count.load(Ordering::SeqCst), 1);
+
+    let probed = acp
+        .probed_options
+        .lock()
+        .await
+        .get(&agent.id)
+        .cloned()
+        .expect("prompt config update should populate probed_options");
+    assert_eq!(option_value(&probed, "model").as_deref(), Some(LIVE_MODEL));
+    let meta = acp
+        .probed_catalog_meta
+        .lock()
+        .await
+        .get(&agent.id)
+        .cloned()
+        .expect("prompt config update should populate catalog metadata");
+    assert!(meta.fetched_at_ms > 0);
+    assert!(!meta.fingerprint.is_empty());
+
+    // Age the prompt-populated metadata; a cache hit must still schedule a
+    // refresh (previously meta == None / stale metadata skipped refresh).
+    acp.probed_catalog_meta
+        .lock()
+        .await
+        .get_mut(&agent.id)
+        .unwrap()
+        .fetched_at_ms = 0;
+    *state.new_options.lock().unwrap() = mock_catalog(&[DEFAULT_MODEL, REFRESHED_MODEL], REFRESHED_MODEL);
+    let cwd = acp
+        .sessions
+        .lock()
+        .await
+        .get(&session.id)
+        .unwrap()
+        .working_dir
+        .clone();
+    let stale_opts = probe_agent_config_options(&db, &acp, agent.id.clone(), Some(cwd))
+        .await
+        .expect("stale cache hit returns cached options immediately");
+    assert_eq!(
+        option_value(&stale_opts, "model").as_deref(),
+        Some(LIVE_MODEL),
+        "stale cache hit should return cached options before refresh completes"
+    );
+
+    wait_for_refresh_idle(&acp, &agent.id, 10_000).await;
+    assert_eq!(state.initialize_count.load(Ordering::SeqCst), 2);
+    assert_eq!(state.session_new_count.load(Ordering::SeqCst), 2);
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 1);
+    let refreshed = acp
+        .probed_options
+        .lock()
+        .await
+        .get(&agent.id)
+        .cloned()
+        .expect("refresh should hydrate probed_options");
+    assert_eq!(
+        option_value(&refreshed, "model").as_deref(),
+        Some(REFRESHED_MODEL)
+    );
+    let refreshed_meta = acp
+        .probed_catalog_meta
+        .lock()
+        .await
+        .get(&agent.id)
+        .cloned()
+        .expect("refresh should hydrate metadata");
+    assert!(refreshed_meta.fetched_at_ms > 0);
 }
