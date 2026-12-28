@@ -927,6 +927,7 @@ async fn remote_git_diff_view_passes_coordinator_base_branch_to_peer() {
     run_git(peer_repo.path(), &["config", "user.name", "Helix Test"]);
     run_git(peer_repo.path(), &["config", "user.email", "test@helix.local"]);
     fs::write(peer_repo.path().join("base.txt"), "base\n").unwrap();
+    fs::write(peer_repo.path().join("ws-only.txt"), "alpha beta\n").unwrap();
     run_git(peer_repo.path(), &["add", "."]);
     run_git(peer_repo.path(), &["commit", "-q", "-m", "base"]);
 
@@ -939,6 +940,8 @@ async fn remote_git_diff_view_passes_coordinator_base_branch_to_peer() {
     fs::write(peer_repo.path().join("feature.txt"), "feature\n").unwrap();
     run_git(peer_repo.path(), &["add", "."]);
     run_git(peer_repo.path(), &["commit", "-q", "-m", "feature work"]);
+    // Uncommitted whitespace-only modification; hidden by default and visible with ignoreWhitespace=false.
+    fs::write(peer_repo.path().join("ws-only.txt"), "alpha  beta\n").unwrap();
     let peer_repo_str = peer_repo.path().to_string_lossy().to_string();
 
     // Peer-local session has no source-control binding; only the RPC baseBranch override
@@ -1078,4 +1081,31 @@ async fn remote_git_diff_view_passes_coordinator_base_branch_to_peer() {
     let coord_files = coord_view["files"].as_array().unwrap();
     assert!(coord_files.iter().any(|f| f["path"] == "feature.txt"));
     assert!(coord_files.iter().all(|f| f["path"] != "release-only.txt"));
+    assert!(
+        coord_files.iter().all(|f| f["path"] != "ws-only.txt"),
+        "default ignoreWhitespace=true should propagate to the peer and hide whitespace-only files"
+    );
+
+    let coord_unfiltered = rpc_post(
+        &client,
+        &coord_url,
+        &coord_token,
+        &coord_device_id,
+        "get_session_git_diff_view",
+        json!({
+            "sessionId": session.id,
+            "scope": "auto",
+            "ignoreWhitespace": false
+        }),
+    )
+    .await;
+    let coord_unfiltered_files = coord_unfiltered["files"].as_array().unwrap();
+    let ws_entry = coord_unfiltered_files
+        .iter()
+        .find(|f| f["path"] == "ws-only.txt")
+        .expect("ignoreWhitespace=false should propagate to the peer");
+    assert_eq!(ws_entry["status"], "modified");
+    let ws_diff = ws_entry["diff"].as_str().unwrap();
+    assert!(ws_diff.contains("-alpha beta"), "diff was {}", ws_diff);
+    assert!(ws_diff.contains("+alpha  beta"), "diff was {}", ws_diff);
 }

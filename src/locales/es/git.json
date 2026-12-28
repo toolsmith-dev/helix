@@ -322,6 +322,11 @@
       "unifiedTitle": "Mostrar los cambios en línea, uno debajo de otro",
       "splitTitle": "Mostrar los cambios lado a lado (antiguo vs. nuevo)"
     },
+    "hideWhitespace": {
+      "label": "Ocultar espacios en blanco",
+      "title": "Ignorar los cambios que solo afectan a espacios en blanco. Al revertir un archivo se conservan los espacios; la reversión de fragmentos está desactivada mientras esta opción esté activa.",
+      "emptyHint": "Los cambios que solo afectan a espacios en blanco están ocultos."
+    },
     "checkpoints": {
       "titleWithCount": "Puntos de control de worktree ({{count}})",
       "ariaLabel": "Puntos de control de worktree",
@@ -415,6 +420,7 @@
       "revertedHunk": "Bloque revertido en {{path}}",
       "revertHunkAriaLabel": "Revertir bloque {{index}} en {{path}}",
       "revertHunkTitle": "Descartar este bloque",
+      "revertHunkDisabledTitle": "Desactiva «Ocultar espacios en blanco» para revertir fragmentos individuales",
       "revertHunk": "Revertir bloque"
     },
     "notes": {

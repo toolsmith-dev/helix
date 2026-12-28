@@ -322,6 +322,11 @@
       "unifiedTitle": "Show changes inline, one under another",
       "splitTitle": "Show changes side by side (old vs new)"
     },
+    "hideWhitespace": {
+      "label": "Hide whitespace",
+      "title": "Ignore whitespace-only changes. Reverting a file still restores its whitespace; per-hunk revert is disabled while this is on.",
+      "emptyHint": "Whitespace-only changes are hidden."
+    },
     "checkpoints": {
       "titleWithCount": "Worktree Checkpoints ({{count}})",
       "ariaLabel": "Worktree checkpoints",
@@ -415,6 +420,7 @@
       "revertedHunk": "Reverted hunk in {{path}}",
       "revertHunkAriaLabel": "Revert hunk {{index}} in {{path}}",
       "revertHunkTitle": "Discard this hunk",
+      "revertHunkDisabledTitle": "Turn off Hide whitespace to revert individual hunks",
       "revertHunk": "Revert hunk"
     },
     "notes": {

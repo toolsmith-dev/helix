@@ -19288,6 +19288,13 @@ pub fn compute_turn_file_changes_scoped(
 }
 
 pub fn get_directory_git_diff(dir: &str) -> Result<Vec<FileChangeEntry>, String> {
+    get_directory_git_diff_with_options(dir, true)
+}
+
+pub fn get_directory_git_diff_with_options(
+    dir: &str,
+    ignore_whitespace: bool,
+) -> Result<Vec<FileChangeEntry>, String> {
     let trimmed = dir.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
@@ -19326,7 +19333,24 @@ pub fn get_directory_git_diff(dir: &str) -> Result<Vec<FileChangeEntry>, String>
                 if old == new {
                     continue;
                 }
-                compute_simple_unified_diff(old, new)
+                if ignore_whitespace {
+                    if let Some(rev) = head_commit.as_deref() {
+                        if let Some((a, r, d)) = compute_git_whitespace_ignored_diff(
+                            &repo_root,
+                            rev,
+                            Some(&rel_path),
+                            &rel_path,
+                        ) {
+                            (a, r, d)
+                        } else {
+                            compute_simple_unified_diff(old, new)
+                        }
+                    } else {
+                        compute_simple_unified_diff(old, new)
+                    }
+                } else {
+                    compute_simple_unified_diff(old, new)
+                }
             }
             (None, Some(new)) => compute_simple_unified_diff("", new),
             (Some(old), None) => compute_simple_unified_diff(old, ""),
@@ -19802,10 +19826,71 @@ fn read_git_blob_content(repo_root: &str, rev: &str, rel_path: &str) -> GitFileC
     GitFileContent::Text(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Computes a view-only diff patch using git's `--ignore-all-space` semantics so
+/// whitespace-only changes are omitted and only real hunks are returned with exact
+/// old/new line numbers. Returns `None` when the git command fails so callers can
+/// fall back to the local line diff.
+fn compute_git_whitespace_ignored_diff(
+    repo_root: &str,
+    base_rev: &str,
+    old_path: Option<&str>,
+    new_path: &str,
+) -> Option<(usize, usize, String)> {
+    let mut cmd = git_command(repo_root);
+    cmd.args([
+        "--literal-pathspecs",
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-all-space",
+        "-M",
+        "--unified=3",
+        base_rev,
+        "--",
+    ]);
+    if let Some(old) = old_path {
+        if old != new_path {
+            cmd.arg(old);
+        }
+    }
+    cmd.arg(new_path);
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(start) = lines.iter().position(|line| line.starts_with("@@ ")) else {
+        // A successful diff with no hunks means the content change was whitespace-only.
+        return Some((0, 0, String::new()));
+    };
+    let end = lines[start..]
+        .iter()
+        .position(|line| line.starts_with("diff --git "))
+        .map(|offset| start + offset)
+        .unwrap_or(lines.len());
+    let patch_lines = &lines[start..end];
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    for line in patch_lines {
+        if line.starts_with('+') {
+            added += 1;
+        } else if line.starts_with('-') {
+            removed += 1;
+        }
+    }
+    if added == 0 && removed == 0 {
+        return Some((0, 0, String::new()));
+    }
+    Some((added, removed, patch_lines.join("\n")))
+}
+
 fn build_git_diff_entry(
     repo_root: &str,
     base_rev: Option<&str>,
     change: &GitChangedPath,
+    ignore_whitespace: bool,
 ) -> Option<FileChangeEntry> {
     let old = match (base_rev, change.old_path.as_deref()) {
         (Some(rev), Some(old_path)) => read_git_blob_content(repo_root, rev, old_path),
@@ -19859,11 +19944,36 @@ fn build_git_diff_entry(
     // Never drop an entry solely because its text diff is empty: content-identical renames,
     // empty added/deleted files, and mode-only changes are real changes that belong in the
     // file list. The UI renders these as an explicit "no content changes" row.
-    let (added, removed, diff) = if old_text == new_text {
-        (0, 0, String::new())
+    let (added, removed, diff, whitespace_only_ignored) = if old_text == new_text {
+        (0, 0, String::new(), false)
+    } else if ignore_whitespace && old_present && new_present {
+        match base_rev.and_then(|rev| {
+            compute_git_whitespace_ignored_diff(
+                repo_root,
+                rev,
+                change.old_path.as_deref(),
+                &change.new_path,
+            )
+        }) {
+            Some((a, r, d)) => {
+                let whitespace_only = a == 0 && r == 0;
+                (a, r, d, whitespace_only)
+            }
+            None => {
+                let (a, r, d) = compute_simple_unified_diff(old_text, new_text);
+                (a, r, d, false)
+            }
+        }
     } else {
-        compute_simple_unified_diff(old_text, new_text)
+        let (a, r, d) = compute_simple_unified_diff(old_text, new_text);
+        (a, r, d, false)
     };
+    if whitespace_only_ignored && status == "modified" {
+        // Whitespace-only modification: omit from the visible view when ignore is on.
+        // Content-identical mode changes and `git rm --cached` entries take the
+        // old_text == new_text branch above and stay visible.
+        return None;
+    }
 
     Some(FileChangeEntry {
         path: change.new_path.clone(),
@@ -19881,6 +19991,7 @@ fn collect_git_diff_files(
     base_rev: Option<&str>,
     head_commit: Option<&str>,
     branch_scope: bool,
+    ignore_whitespace: bool,
 ) -> (Vec<FileChangeEntry>, BTreeMap<String, SessionGitFileMeta>) {
     let mut changes: Vec<GitChangedPath> = Vec::new();
     let mut seen_paths = HashSet::new();
@@ -19965,7 +20076,8 @@ fn collect_git_diff_files(
     let mut files = Vec::new();
     let mut file_meta = BTreeMap::new();
     for change in &changes {
-        let Some(entry) = build_git_diff_entry(repo_root, base_rev, change) else {
+        let Some(entry) = build_git_diff_entry(repo_root, base_rev, change, ignore_whitespace)
+        else {
             continue;
         };
         let path_in_committed = committed_paths.contains(&change.new_path)
@@ -20015,6 +20127,7 @@ pub fn get_directory_git_diff_view(
     requested_scope: SessionGitDiffScope,
     project_default_branch: Option<&str>,
     has_worktree: bool,
+    ignore_whitespace: bool,
 ) -> SessionGitDiffView {
     let empty_view = |scope, branch, base_branch, merge_base, is_git| SessionGitDiffView {
         scope,
@@ -20067,8 +20180,13 @@ pub fn get_directory_git_diff_view(
     } else {
         head_commit.as_deref()
     };
-    let (files, file_meta) =
-        collect_git_diff_files(&repo_root, base_rev, head_commit.as_deref(), use_branch_scope);
+    let (files, file_meta) = collect_git_diff_files(
+        &repo_root,
+        base_rev,
+        head_commit.as_deref(),
+        use_branch_scope,
+        ignore_whitespace,
+    );
 
     SessionGitDiffView {
         scope,
@@ -20088,7 +20206,7 @@ pub async fn get_session_git_diff_view(
     session_id: String,
     scope: Option<String>,
 ) -> Result<SessionGitDiffView, String> {
-    get_session_git_diff_view_with_base(db, acp_manager, session_id, scope, None).await
+    get_session_git_diff_view_with_base(db, acp_manager, session_id, scope, None, true).await
 }
 
 pub async fn get_session_git_diff_view_with_base(
@@ -20097,6 +20215,7 @@ pub async fn get_session_git_diff_view_with_base(
     session_id: String,
     scope: Option<String>,
     base_branch_override: Option<String>,
+    ignore_whitespace: bool,
 ) -> Result<SessionGitDiffView, String> {
     let requested_scope = SessionGitDiffScope::parse(scope.as_deref())?;
     let session = fetch_session(db, &session_id).await?;
@@ -20126,6 +20245,7 @@ pub async fn get_session_git_diff_view_with_base(
             &session,
             requested_scope,
             project_default_branch.as_deref(),
+            ignore_whitespace,
         )
         .await;
     }
@@ -20153,6 +20273,7 @@ pub async fn get_session_git_diff_view_with_base(
             requested_scope,
             project_default_branch.as_deref(),
             has_worktree,
+            ignore_whitespace,
         )
     })
     .await

@@ -1,12 +1,18 @@
 import { afterEach, describe, expect, it } from "vitest";
+import type { FileChangeEntry } from "../types";
 import { parseUnifiedDiff } from "./diffComments";
 import {
+  DIFF_HIDE_WHITESPACE_STORAGE_KEY,
   DIFF_VIEW_MODE_STORAGE_KEY,
   buildSplitDiffRows,
+  filterChangeForWhitespace,
+  filterChangesForWhitespace,
   getDiffLineCode,
   isDiffViewMode,
   loadDiffViewMode,
+  loadHideWhitespace,
   saveDiffViewMode,
+  saveHideWhitespace,
 } from "./diffView";
 
 function splitRowsFor(diff: string) {
@@ -16,6 +22,7 @@ function splitRowsFor(diff: string) {
 describe("diffView", () => {
   afterEach(() => {
     window.localStorage.removeItem(DIFF_VIEW_MODE_STORAGE_KEY);
+    window.localStorage.removeItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY);
   });
 
   it("loads unified by default, persists valid modes, and rejects invalid stored values", () => {
@@ -251,5 +258,192 @@ describe("diffView", () => {
     const parsed = parseUnifiedDiff(["@@ -1 +1 @@", "-a", "+b", "plain"]).parsedLines;
     const rows = buildSplitDiffRows(parsed);
     expect(getDiffLineCode(rows[rows.length - 1].oldLine!)).toBe("plain");
+  });
+
+  it("loads hide-whitespace enabled by default, persists it, and only 0/false disables it", () => {
+    expect(loadHideWhitespace()).toBe(true);
+
+    saveHideWhitespace(false);
+    expect(window.localStorage.getItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY)).toBe(
+      "false",
+    );
+    expect(loadHideWhitespace()).toBe(false);
+
+    window.localStorage.setItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY, "0");
+    expect(loadHideWhitespace()).toBe(false);
+    window.localStorage.setItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY, "true");
+    expect(loadHideWhitespace()).toBe(true);
+    window.localStorage.setItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY, "1");
+    expect(loadHideWhitespace()).toBe(true);
+    window.localStorage.setItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY, "garbage");
+    expect(loadHideWhitespace()).toBe(true);
+
+    saveHideWhitespace(true);
+    expect(window.localStorage.getItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY)).toBe(
+      "true",
+    );
+  });
+
+  it("hides whitespace-only modified files, keeps added files, and leaves real diffs unchanged", () => {
+    const makeEntry = (
+      diff: string,
+      overrides: Partial<FileChangeEntry> = {},
+    ): FileChangeEntry => ({
+      path: "src/example.ts",
+      status: "modified",
+      added: 1,
+      removed: 1,
+      diff,
+      ...overrides,
+    });
+
+    const whitespaceOnly = makeEntry(
+      ["@@ -1,2 +1,2 @@", "-const x = 1;", "+const x  = 1;", " line2"].join(
+        "\n",
+      ),
+    );
+    expect(filterChangeForWhitespace(whitespaceOnly)).toBeNull();
+
+    const untouched = makeEntry("@@ -1 +1 @@\n-old\n+new");
+    expect(filterChangeForWhitespace(untouched)).toBe(untouched);
+
+    const added = makeEntry("@@ -0,0 +1 @@\n+   ", {
+      status: "added",
+      added: 1,
+      removed: 0,
+    });
+    expect(filterChangeForWhitespace(added)).toBe(added);
+
+    const renamed = makeEntry("@@ -1 +1 @@\n-old\n+old  ", {
+      status: "renamed",
+      added: 1,
+      removed: 1,
+    });
+    expect(filterChangeForWhitespace(renamed)).toMatchObject({
+      status: "renamed",
+      added: 0,
+      removed: 0,
+      diff: "",
+    });
+  });
+
+  it("keeps only real hunks and accurate old/new line numbers in mixed diffs", () => {
+    const mixed: FileChangeEntry = {
+      path: "src/example.ts",
+      status: "modified",
+      added: 4,
+      removed: 4,
+      diff: [
+        "@@ -1,5 +1,5 @@",
+        " keep1",
+        "-old ws",
+        "+old  ws",
+        " keep2",
+        "-real old",
+        "+real new",
+        " keep3",
+      ].join("\n"),
+    };
+
+    const filtered = filterChangeForWhitespace(mixed);
+    expect(filtered).not.toBeNull();
+    expect(filtered!.added).toBe(1);
+    expect(filtered!.removed).toBe(1);
+    expect(filtered!.diff).not.toContain("old ws");
+    expect(filtered!.diff).not.toContain("old  ws");
+    expect(filtered!.diff).toContain("@@ -3,3 +3,3 @@");
+
+    const reparsed = parseUnifiedDiff(filtered!.diff.split("\n"));
+    expect(
+      reparsed.parsedLines.map((line) => ({
+        type: line.type,
+        oldLine: line.oldLine,
+        newLine: line.newLine,
+        code: line.type === "hunk" ? line.raw : getDiffLineCode(line),
+      })),
+    ).toEqual([
+      { type: "hunk", oldLine: null, newLine: null, code: "@@ -3,3 +3,3 @@" },
+      { type: "context", oldLine: 3, newLine: 3, code: "keep2" },
+      { type: "del", oldLine: 4, newLine: null, code: "real old" },
+      { type: "add", oldLine: null, newLine: 4, code: "real new" },
+      { type: "context", oldLine: 5, newLine: 5, code: "keep3" },
+    ]);
+  });
+
+  it("matches whitespace-only lines across unequal change blocks and keeps pure deletions", () => {
+    const entry: FileChangeEntry = {
+      path: "src/example.ts",
+      status: "modified",
+      added: 2,
+      removed: 3,
+      diff: [
+        "@@ -1,3 +1,2 @@",
+        "-alpha beta",
+        "-real remove",
+        "-gamma",
+        "+alpha  beta",
+        "+gamma",
+      ].join("\n"),
+    };
+
+    const filtered = filterChangeForWhitespace(entry);
+    expect(filtered).not.toBeNull();
+    expect(filtered!.added).toBe(0);
+    expect(filtered!.removed).toBe(1);
+    expect(filtered!.diff).not.toContain("alpha");
+    expect(filtered!.diff).not.toContain("gamma");
+    expect(filtered!.diff).toContain("@@ -2,1 +1,0 @@");
+    expect(filtered!.diff).toContain("-real remove");
+
+    const parsed = parseUnifiedDiff(filtered!.diff.split("\n")).parsedLines;
+    const delLine = parsed.find((line) => line.type === "del");
+    expect(delLine?.oldLine).toBe(2);
+  });
+
+  it("preserves truncated diff markers when filtering leaves real changes", () => {
+    const entry: FileChangeEntry = {
+      path: "src/example.ts",
+      status: "modified",
+      added: 3,
+      removed: 3,
+      diff: [
+        "@@ -1,3 +1,3 @@",
+        "-ws old",
+        "+ws  old",
+        " keep",
+        "-real",
+        "+real2",
+        "... [diff truncated]",
+      ].join("\n"),
+    };
+
+    const filtered = filterChangeForWhitespace(entry);
+    expect(filtered).not.toBeNull();
+    expect(filtered!.added).toBe(1);
+    expect(filtered!.removed).toBe(1);
+    expect(filtered!.diff).toContain("@@ -2,2 +2,2 @@");
+    expect(filtered!.diff).toContain("-real");
+    expect(filtered!.diff).toContain("+real2");
+    expect(filtered!.diff.endsWith("\n... [diff truncated]")).toBe(true);
+  });
+
+  it("filters a list of changes and drops whitespace-only files from it", () => {
+    const changes: FileChangeEntry[] = [
+      {
+        path: "src/ws.ts",
+        status: "modified",
+        added: 1,
+        removed: 1,
+        diff: "@@ -1 +1 @@\n-const a = 1;\n+const a  = 1;",
+      },
+      {
+        path: "src/real.ts",
+        status: "modified",
+        added: 1,
+        removed: 1,
+        diff: "@@ -1 +1 @@\n-const a = 1;\n+const a = 2;",
+      },
+    ];
+    expect(filterChangesForWhitespace(changes)).toEqual([changes[1]]);
   });
 });

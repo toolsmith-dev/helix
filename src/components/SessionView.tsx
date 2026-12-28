@@ -345,6 +345,7 @@ import {
   parseDiffCommentsFromMessage,
   type DiffLineComment,
 } from "../utils/diffComments";
+import { loadHideWhitespace } from "../utils/diffView";
 import {
   dequeueNextPendingMessage,
   dequeuePendingMessageById,
@@ -2298,7 +2299,9 @@ export default function SessionView({
         if (typeof getSessionGitDiffView !== "function") {
           throw new Error("Git diff view is unavailable");
         }
-        const view = await getSessionGitDiffView(targetSessionId, scope);
+        const view = loadHideWhitespace()
+          ? await getSessionGitDiffView(targetSessionId, scope)
+          : await getSessionGitDiffView(targetSessionId, scope, false);
         if (!view || typeof view !== "object" || !Array.isArray(view.files)) {
           throw new Error("Git diff view returned an invalid response");
         }
@@ -14503,6 +14506,12 @@ export default function SessionView({
                     isReadOnlyChildSession ? undefined : setDiffComments
                   }
                   enableInlineComments={!isReadOnlyChildSession}
+                  onHideWhitespaceChange={() => {
+                    turnScopedChangesRef.current = [];
+                    void refreshSessionDiffRef.current(session.id, undefined, {
+                      preserveTurnChanges: false,
+                    });
+                  }}
                   onSendDiffComments={
                     isReadOnlyChildSession
                       ? undefined

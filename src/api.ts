@@ -440,10 +440,12 @@ export const getSessionGitDiff = (
 export const getSessionGitDiffView = (
   sessionId: string,
   scope?: SessionGitDiffScope,
+  ignoreWhitespace?: boolean,
 ): Promise<SessionGitDiffView> =>
   invoke("get_session_git_diff_view", {
     sessionId,
     ...(scope ? { scope } : {}),
+    ...(ignoreWhitespace !== undefined ? { ignoreWhitespace } : {}),
   });
 
 export const listSessionsForProject = (projectId: string): Promise<Session[]> =>

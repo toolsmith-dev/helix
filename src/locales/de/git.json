@@ -322,6 +322,11 @@
       "unifiedTitle": "Änderungen inline untereinander anzeigen",
       "splitTitle": "Änderungen nebeneinander anzeigen (alt vs. neu)"
     },
+    "hideWhitespace": {
+      "label": "Leerzeichen ausblenden",
+      "title": "Nur-Leerzeichen-Änderungen ignorieren. Beim Zurücksetzen einer Datei bleiben Leerzeichen erhalten; Hunk-Zurücksetzen ist deaktiviert, solange dies aktiv ist.",
+      "emptyHint": "Nur-Leerzeichen-Änderungen sind ausgeblendet."
+    },
     "checkpoints": {
       "titleWithCount": "Worktree-Checkpoints ({{count}})",
       "ariaLabel": "Worktree-Checkpoints",
@@ -415,6 +420,7 @@
       "revertedHunk": "Abschnitt in {{path}} zurückgesetzt",
       "revertHunkAriaLabel": "Abschnitt {{index}} in {{path}} zurücksetzen",
       "revertHunkTitle": "Diesen Abschnitt verwerfen",
+      "revertHunkDisabledTitle": "Deaktiviere „Leerzeichen ausblenden“, um einzelne Abschnitte zurückzusetzen",
       "revertHunk": "Abschnitt zurücksetzen"
     },
     "notes": {

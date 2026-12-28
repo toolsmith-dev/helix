@@ -8,11 +8,15 @@ import {
   parseDiffCommentsFromMessage,
   type DiffLineComment,
 } from "../utils/diffComments";
-import { DIFF_VIEW_MODE_STORAGE_KEY } from "../utils/diffView";
+import {
+  DIFF_HIDE_WHITESPACE_STORAGE_KEY,
+  DIFF_VIEW_MODE_STORAGE_KEY,
+} from "../utils/diffView";
 
 describe("DiffReviewPanel", () => {
   afterEach(() => {
     window.localStorage.removeItem(DIFF_VIEW_MODE_STORAGE_KEY);
+    window.localStorage.removeItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY);
   });
   it("renders empty state when there are no changes", () => {
     render(<DiffReviewPanel changes={[]} />);
@@ -564,25 +568,44 @@ describe("DiffReviewPanel", () => {
       />,
     );
 
-    // Hunk revert flow
-    await user.click(
-      screen.getByRole("button", { name: "Revert hunk 1 in src/utils/demo.ts" }),
-    );
-    await user.click(screen.getByRole("button", { name: /^Confirm$/i }));
-    await waitFor(() => {
-      expect(onRevertHunk).toHaveBeenCalledWith(
-        "src/utils/demo.ts",
-        expect.stringContaining("@@ -1,2 +1,2 @@"),
-      );
-    });
-
-    // File revert flow
+    // File-level revert remains available while whitespace is ignored.
     await user.click(
       screen.getByRole("button", { name: "Revert file src/utils/demo.ts" }),
     );
     await user.click(screen.getByRole("button", { name: /^Confirm$/i }));
     await waitFor(() => {
       expect(onRevertFile).toHaveBeenCalledWith("src/utils/demo.ts");
+    });
+
+    // Per-hunk revert is disabled while whitespace is ignored because the filtered
+    // patch is view-only and cannot be safely reverse-applied by `git apply`.
+    const disabledHunkRevert = screen.getByRole("button", {
+      name: "Revert hunk 1 in src/utils/demo.ts",
+    });
+    expect(disabledHunkRevert).toBeDisabled();
+    await user.click(disabledHunkRevert);
+    expect(onRevertHunk).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("button", { name: /^Confirm$/i }),
+    ).not.toBeInTheDocument();
+
+    // Turning off Hide whitespace re-enables per-hunk revert.
+    await user.click(screen.getByTestId("diff-hide-whitespace"));
+    expect(screen.getByTestId("diff-hide-whitespace")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    const enabledHunkRevert = screen.getByRole("button", {
+      name: "Revert hunk 1 in src/utils/demo.ts",
+    });
+    expect(enabledHunkRevert).toBeEnabled();
+    await user.click(enabledHunkRevert);
+    await user.click(screen.getByRole("button", { name: /^Confirm$/i }));
+    await waitFor(() => {
+      expect(onRevertHunk).toHaveBeenCalledWith(
+        "src/utils/demo.ts",
+        expect.stringContaining("@@ -1,2 +1,2 @@"),
+      );
     });
 
     // CI / PR quick actions
@@ -1115,7 +1138,15 @@ describe("DiffReviewPanel", () => {
     );
     expect(screen.getByText("@@ -1,2 +1,2 @@")).toBeInTheDocument();
 
-    // Hunk revert works from split rows
+    // Hunk revert is disabled while Hide whitespace is on; turn it off first.
+    expect(
+      screen.getByRole("button", { name: "Revert hunk 1 in src/app.ts" }),
+    ).toBeDisabled();
+    await user.click(screen.getByTestId("diff-hide-whitespace"));
+    expect(screen.getByTestId("diff-hide-whitespace")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
     await user.click(
       screen.getByRole("button", { name: "Revert hunk 1 in src/app.ts" }),
     );
@@ -1316,5 +1347,189 @@ describe("DiffReviewPanel", () => {
     expect(agentPrompt).toContain("src/components/App.tsx:L6-L7`");
     expect(agentPrompt).toContain("src/components/App.tsx:L6-L7 (old)");
     expect(agentPrompt).toContain("Keep old guard updated");
+  });
+
+  it("enables Hide whitespace by default and hides whitespace-only files in unified and split views", async () => {
+    const user = userEvent.setup();
+    window.localStorage.clear();
+    const onHideWhitespaceChange = vi.fn();
+    const changes = [
+      {
+        path: "src/ws.ts",
+        status: "modified",
+        added: 1,
+        removed: 1,
+        diff: "@@ -1 +1 @@\n-const legacy = 1;\n+const legacy  = 1;",
+      },
+      {
+        path: "src/real.ts",
+        status: "modified",
+        added: 1,
+        removed: 1,
+        diff: "@@ -1 +1 @@\n-const value = 1;\n+const value = 2;",
+      },
+    ];
+
+    render(
+      <DiffReviewPanel
+        changes={changes}
+        onHideWhitespaceChange={onHideWhitespaceChange}
+      />,
+    );
+
+    const hideBtn = screen.getByTestId("diff-hide-whitespace");
+    expect(hideBtn).toHaveAttribute("aria-pressed", "true");
+    expect(hideBtn).toHaveAttribute("title", expect.stringMatching(/whitespace/i));
+    expect(screen.getByText("1 file changed")).toBeInTheDocument();
+    expect(screen.queryByText("ws.ts")).not.toBeInTheDocument();
+    expect(screen.getByText("real.ts")).toBeInTheDocument();
+    expect(screen.getByText("-const value = 1;")).toBeInTheDocument();
+
+    // Unified: toggle off shows the whitespace-only file and persists the preference.
+    await user.click(hideBtn);
+    expect(hideBtn).toHaveAttribute("aria-pressed", "false");
+    expect(onHideWhitespaceChange).toHaveBeenLastCalledWith(false);
+    expect(window.localStorage.getItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY)).toBe(
+      "false",
+    );
+    expect(screen.getByText("2 files changed")).toBeInTheDocument();
+    expect(screen.getByText("ws.ts")).toBeInTheDocument();
+    expect(screen.getByText("+const legacy = 1;")).toBeInTheDocument();
+
+    // Split: still visible when disabled, hidden when re-enabled.
+    await user.click(screen.getByTestId("diff-view-mode-split"));
+    expect(screen.getAllByTestId("diff-split-view")).toHaveLength(2);
+    expect(screen.getAllByText("const legacy = 1;")).toHaveLength(2);
+    await user.click(hideBtn);
+    expect(hideBtn).toHaveAttribute("aria-pressed", "true");
+    expect(onHideWhitespaceChange).toHaveBeenLastCalledWith(true);
+    expect(window.localStorage.getItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY)).toBe(
+      "true",
+    );
+    expect(screen.queryByText("ws.ts")).not.toBeInTheDocument();
+    expect(screen.queryAllByText("const legacy = 1;")).toHaveLength(0);
+    expect(screen.getByText("1 file changed")).toBeInTheDocument();
+    expect(screen.getByText("real.ts")).toBeInTheDocument();
+    expect(screen.getByTestId("diff-split-view")).toBeInTheDocument();
+  });
+
+  it("persists Hide whitespace across remounts and treats only 0/false as disabled", async () => {
+    const user = userEvent.setup();
+    window.localStorage.clear();
+    const changes = [
+      {
+        path: "src/ws.ts",
+        status: "modified",
+        added: 1,
+        removed: 1,
+        diff: "@@ -1 +1 @@\n-const a = 1;\n+const a  = 1;",
+      },
+    ];
+
+    const first = render(<DiffReviewPanel changes={changes} />);
+    expect(screen.getByTestId("diff-hide-whitespace")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.queryByText("ws.ts")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("diff-hide-whitespace"));
+    expect(window.localStorage.getItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY)).toBe(
+      "false",
+    );
+    expect(screen.getByText("ws.ts")).toBeInTheDocument();
+    first.unmount();
+
+    const second = render(<DiffReviewPanel changes={changes} />);
+    expect(screen.getByTestId("diff-hide-whitespace")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(screen.getByText("ws.ts")).toBeInTheDocument();
+    second.unmount();
+
+    window.localStorage.setItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY, "0");
+    const third = render(<DiffReviewPanel changes={changes} />);
+    expect(screen.getByTestId("diff-hide-whitespace")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(screen.getByText("ws.ts")).toBeInTheDocument();
+    third.unmount();
+
+    window.localStorage.setItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY, "true");
+    render(<DiffReviewPanel changes={changes} />);
+    expect(screen.getByTestId("diff-hide-whitespace")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.queryByText("ws.ts")).not.toBeInTheDocument();
+  });
+
+  it("shows the existing empty-diff message with a whitespace-hidden hint when all changes are filtered", () => {
+    window.localStorage.clear();
+    render(
+      <DiffReviewPanel
+        branch="feat/whitespace"
+        changes={[
+          {
+            path: "src/ws.ts",
+            status: "modified",
+            added: 1,
+            removed: 1,
+            diff: "@@ -1 +1 @@\n-const a = 1;\n+const a  = 1;",
+          },
+        ]}
+      />,
+    );
+    expect(screen.queryByText("ws.ts")).not.toBeInTheDocument();
+    expect(screen.getByText("No working-tree changes.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Whitespace-only changes are hidden."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows only real hunks with accurate split line numbers in mixed whitespace diffs", async () => {
+    const user = userEvent.setup();
+    window.localStorage.clear();
+    render(
+      <DiffReviewPanel
+        changes={[
+          {
+            path: "src/mixed.ts",
+            status: "modified",
+            added: 4,
+            removed: 4,
+            diff: [
+              "@@ -1,5 +1,5 @@",
+              " keep1",
+              "-old ws",
+              "+old  ws",
+              " keep2",
+              "-real old",
+              "+real new",
+              " keep3",
+            ].join("\n"),
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("-real old")).toBeInTheDocument();
+    expect(screen.getByText("+real new")).toBeInTheDocument();
+    expect(screen.queryByText("-old ws")).not.toBeInTheDocument();
+    expect(screen.queryByText("+old  ws")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("diff-view-mode-split"));
+    const rows = screen.getAllByTestId("diff-split-row");
+    expect(rows).toHaveLength(3);
+    const changeRow = rows[1];
+    const oldCell = within(changeRow).getByTestId("diff-split-old-cell");
+    const newCell = within(changeRow).getByTestId("diff-split-new-cell");
+    expect(oldCell).toHaveTextContent("real old");
+    expect(oldCell).toHaveAttribute("data-line-number", "4");
+    expect(newCell).toHaveTextContent("real new");
+    expect(newCell).toHaveAttribute("data-line-number", "4");
+    expect(screen.queryByText("old ws")).not.toBeInTheDocument();
+    expect(screen.queryByText("old  ws")).not.toBeInTheDocument();
   });
 });

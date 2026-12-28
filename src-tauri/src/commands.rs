@@ -3018,8 +3018,17 @@ pub async fn get_session_git_diff_view(
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
     scope: Option<String>,
+    ignore_whitespace: Option<bool>,
 ) -> Result<service::SessionGitDiffView, String> {
-    service::get_session_git_diff_view(&db, &acp_manager, session_id, scope).await
+    service::get_session_git_diff_view_with_base(
+        &db,
+        &acp_manager,
+        session_id,
+        scope,
+        None,
+        ignore_whitespace.unwrap_or(true),
+    )
+    .await
 }
 
 #[tauri::command]

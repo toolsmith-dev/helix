@@ -52,10 +52,15 @@ import {
   type ParsedDiffLine,
 } from "../utils/diffComments";
 import {
+  DIFF_TRUNCATED_MARKER,
   buildSplitDiffRows,
+  filterChangesForWhitespace,
   getDiffLineCode,
   loadDiffViewMode,
+  loadHideWhitespace,
   saveDiffViewMode,
+  saveHideWhitespace,
+  stripDiffTruncationMarker,
   type DiffViewMode,
 } from "../utils/diffView";
 
@@ -68,7 +73,6 @@ export type DiffOmissionReason =
   | "too_many_files"
   | "omitted";
 
-const DIFF_TRUNCATED_MARKER = "... [diff truncated]";
 const LARGE_PR_FILE_THRESHOLD = 8;
 const LARGE_DIFF_LINE_THRESHOLD = 300;
 
@@ -200,37 +204,6 @@ export function parseChangesPayload(rawContent: string): FileChangeEntry[] {
   }
 }
 
-function stripDiffTruncationMarker(diff: string): {
-  lines: string[];
-  hadMarker: boolean;
-} {
-  if (!diff) return { lines: [], hadMarker: false };
-  const trimmedEnd = diff.trimEnd();
-  if (trimmedEnd === DIFF_TRUNCATED_MARKER) {
-    return { lines: [], hadMarker: true };
-  }
-  if (trimmedEnd.endsWith(`\n${DIFF_TRUNCATED_MARKER}`)) {
-    const withoutMarker = trimmedEnd.slice(
-      0,
-      trimmedEnd.length - (`\n${DIFF_TRUNCATED_MARKER}`).length,
-    );
-    return {
-      lines: withoutMarker ? withoutMarker.split("\n") : [],
-      hadMarker: true,
-    };
-  }
-  if (trimmedEnd.endsWith(DIFF_TRUNCATED_MARKER)) {
-    const withoutMarker = trimmedEnd
-      .slice(0, trimmedEnd.length - DIFF_TRUNCATED_MARKER.length)
-      .trimEnd();
-    return {
-      lines: withoutMarker ? withoutMarker.split("\n") : [],
-      hadMarker: true,
-    };
-  }
-  return { lines: diff.split("\n"), hadMarker: false };
-}
-
 function DiffReasonBadge({
   reason,
   rawReason,
@@ -321,6 +294,7 @@ interface DiffReviewPanelProps {
   onDiffCommentsChange?: (comments: DiffLineComment[]) => void;
   onSendDiffComments?: (comments: DiffLineComment[]) => Promise<void> | void;
   enableInlineComments?: boolean;
+  onHideWhitespaceChange?: (hideWhitespace: boolean) => void;
   onRevertFile?: (filePath: string) => Promise<void>;
   onRevertHunk?: (filePath: string, hunkPatch: string) => Promise<void>;
   onFixFailingChecks?: () => Promise<string | void>;
@@ -528,6 +502,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   onDiffCommentsChange,
   onSendDiffComments,
   enableInlineComments,
+  onHideWhitespaceChange,
   onRevertFile,
   onRevertHunk,
   onFixFailingChecks,
@@ -567,6 +542,18 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
     setViewMode(mode);
     saveDiffViewMode(mode);
   };
+  const [hideWhitespace, setHideWhitespace] = useState<boolean>(() =>
+    loadHideWhitespace(),
+  );
+  const changeHideWhitespace = () => {
+    const next = !hideWhitespace;
+    setHideWhitespace(next);
+    if (next) {
+      setConfirmRevertHunkKey(null);
+    }
+    saveHideWhitespace(next);
+    onHideWhitespaceChange?.(next);
+  };
   const [showCheckpointsList, setShowCheckpointsList] = useState(false);
   const [isCreatingCheckpoint, setIsCreatingCheckpoint] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -578,6 +565,10 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   const [isCreatingPr, setIsCreatingPr] = useState(false);
   const [commitStatus, setCommitStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const fileRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const filteredChanges = useMemo(
+    () => (hideWhitespace ? filterChangesForWhitespace(changes) : changes),
+    [changes, hideWhitespace],
+  );
 
   // Inline diff review notes state (supports controlled or uncontrolled usage)
   const [internalComments, setInternalComments] = useState<DiffLineComment[]>([]);
@@ -619,9 +610,9 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   // Auto-collapse lockfiles, huge diffs (>300 lines) on large PRs (>8 files), and already-viewed files
   useEffect(() => {
     const initialViewed = loadViewedFiles(reviewScopeKey);
-    const isLargePr = changes.length > LARGE_PR_FILE_THRESHOLD;
+    const isLargePr = filteredChanges.length > LARGE_PR_FILE_THRESHOLD;
     const autoMap: Record<string, boolean> = {};
-    for (const entry of changes) {
+    for (const entry of filteredChanges) {
       if (initialViewed[entry.path]) {
         autoMap[entry.path] = true;
         continue;
@@ -637,7 +628,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
       }
     }
     setCollapsed(autoMap);
-  }, [changes, reviewScopeKey]);
+  }, [filteredChanges, reviewScopeKey]);
 
   useEffect(() => {
     if (!focusedPath) return;
@@ -681,8 +672,8 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   const resolvedScope = diffScope === "branch" ? "branch" : "workingTree";
   const fileMetaMap = fileMeta ?? null;
   const allEntriesCommittedOnly =
-    changes.length > 0 &&
-    changes.every((entry) => {
+    filteredChanges.length > 0 &&
+    filteredChanges.every((entry) => {
       const meta = fileMetaMap?.[entry.path];
       return Boolean(meta && meta.committed && !meta.uncommitted);
     });
@@ -803,7 +794,63 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
     </div>
   ) : null;
 
-  if (changes.length === 0) {
+  const renderDiffViewControls = () => (
+    <div className="flex items-center gap-2 flex-wrap">
+      <div
+        role="group"
+        aria-label={t("diffReview.viewMode.ariaLabel")}
+        className="inline-flex items-center rounded-md border border-border/70 bg-background/60 p-0.5 text-[10px] shrink-0"
+      >
+        <button
+          type="button"
+          data-testid="diff-view-mode-unified"
+          aria-pressed={viewMode === "unified"}
+          title={t("diffReview.viewMode.unifiedTitle")}
+          onClick={() => changeViewMode("unified")}
+          className={cn(
+            "rounded px-1.5 py-0.5 transition-colors",
+            viewMode === "unified"
+              ? "bg-primary/15 text-primary font-medium"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          {t("diffReview.viewMode.unified")}
+        </button>
+        <button
+          type="button"
+          data-testid="diff-view-mode-split"
+          aria-pressed={viewMode === "split"}
+          title={t("diffReview.viewMode.splitTitle")}
+          onClick={() => changeViewMode("split")}
+          className={cn(
+            "rounded px-1.5 py-0.5 transition-colors",
+            viewMode === "split"
+              ? "bg-primary/15 text-primary font-medium"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          {t("diffReview.viewMode.split")}
+        </button>
+      </div>
+      <button
+        type="button"
+        data-testid="diff-hide-whitespace"
+        aria-pressed={hideWhitespace}
+        title={t("diffReview.hideWhitespace.title")}
+        onClick={changeHideWhitespace}
+        className={cn(
+          "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] transition-colors shrink-0",
+          hideWhitespace
+            ? "border-primary/30 bg-primary/15 text-primary font-medium"
+            : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground",
+        )}
+      >
+        {t("diffReview.hideWhitespace.label")}
+      </button>
+    </div>
+  );
+
+  if (filteredChanges.length === 0) {
     return (
       <div className="flex h-full flex-col gap-3 p-4 text-xs">
         {remoteWorkerName && (
@@ -842,6 +889,9 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           </div>
         )}
         {branchContext}
+        <div className="flex items-center justify-between gap-2 flex-wrap rounded-md border border-border/70 bg-muted/30 px-2.5 py-1.5">
+          {renderDiffViewControls()}
+        </div>
         {isRefreshing ? (
           <div
             data-testid="diff-loading"
@@ -854,6 +904,11 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-muted-foreground">
             <FileDiff className="h-6 w-6 opacity-50" />
             <p>{resolvedEmptyMessage}</p>
+            {hideWhitespace && changes.length > 0 && (
+              <p className="text-[11px] text-muted-foreground">
+                {t("diffReview.hideWhitespace.emptyHint")}
+              </p>
+            )}
             {onRefresh && !remoteWorkerName && (
               <Button
                 type="button"
@@ -940,18 +995,20 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
     );
   }
 
-  const totalAdded = changes.reduce((sum, c) => sum + (c.added ?? 0), 0);
-  const totalRemoved = changes.reduce((sum, c) => sum + (c.removed ?? 0), 0);
+  const totalAdded = filteredChanges.reduce((sum, c) => sum + (c.added ?? 0), 0);
+  const totalRemoved = filteredChanges.reduce((sum, c) => sum + (c.removed ?? 0), 0);
   const viewedCount = reviewScopeKey
-    ? changes.filter((c) => viewedFiles[c.path]).length
+    ? filteredChanges.filter((c) => viewedFiles[c.path]).length
     : 0;
   const viewedPercent =
-    changes.length > 0 ? Math.round((viewedCount / changes.length) * 100) : 0;
+    filteredChanges.length > 0
+      ? Math.round((viewedCount / filteredChanges.length) * 100)
+      : 0;
 
   const normalizedQuery = fileQuery.trim().toLowerCase();
   const visibleChanges = normalizedQuery
-    ? changes.filter((c) => c.path.toLowerCase().includes(normalizedQuery))
-    : changes;
+    ? filteredChanges.filter((c) => c.path.toLowerCase().includes(normalizedQuery))
+    : filteredChanges;
   const allCollapsed =
     visibleChanges.length > 0 &&
     visibleChanges.every((c) => collapsed[c.path] === true);
@@ -963,11 +1020,12 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
     }
     setCollapsed(next);
   };
-  const prunedCount = changes.filter(
+  const prunedCount = filteredChanges.filter(
     (c) => getDiffOmissionReason(c) === "pruned",
   ).length;
   const allDiffsOmitted =
-    prunedCount > 0 && changes.every((c) => !c.diff || !c.diff.trim());
+    prunedCount > 0 &&
+    filteredChanges.every((c) => !c.diff || !c.diff.trim());
 
   const renderCreatePrButton = () =>
     onCreatePr ? (
@@ -1070,7 +1128,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-medium text-foreground">
-              {t("diffReview.summary.filesChanged", { count: changes.length })}
+              {t("diffReview.summary.filesChanged", { count: filteredChanges.length })}
             </span>
             <span className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
               <span className="text-emerald-600 dark:text-emerald-400">+{totalAdded}</span>
@@ -1079,42 +1137,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <div
-              role="group"
-              aria-label={t("diffReview.viewMode.ariaLabel")}
-              className="inline-flex items-center rounded-md border border-border/70 bg-background/60 p-0.5 text-[10px] shrink-0"
-            >
-              <button
-                type="button"
-                data-testid="diff-view-mode-unified"
-                aria-pressed={viewMode === "unified"}
-                title={t("diffReview.viewMode.unifiedTitle")}
-                onClick={() => changeViewMode("unified")}
-                className={cn(
-                  "rounded px-1.5 py-0.5 transition-colors",
-                  viewMode === "unified"
-                    ? "bg-primary/15 text-primary font-medium"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {t("diffReview.viewMode.unified")}
-              </button>
-              <button
-                type="button"
-                data-testid="diff-view-mode-split"
-                aria-pressed={viewMode === "split"}
-                title={t("diffReview.viewMode.splitTitle")}
-                onClick={() => changeViewMode("split")}
-                className={cn(
-                  "rounded px-1.5 py-0.5 transition-colors",
-                  viewMode === "split"
-                    ? "bg-primary/15 text-primary font-medium"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {t("diffReview.viewMode.split")}
-              </button>
-            </div>
+            {renderDiffViewControls()}
             {onRefresh && !remoteWorkerName && (
               <button
                 type="button"
@@ -1137,13 +1160,13 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums"
                 aria-label={t("diffReview.summary.viewedAriaLabel", {
                   viewed: viewedCount,
-                  total: changes.length,
+                  total: filteredChanges.length,
                 })}
               >
                 <span className="font-medium text-foreground">
                   {t("diffReview.summary.viewedCount", {
                     viewed: viewedCount,
-                    total: changes.length,
+                    total: filteredChanges.length,
                   })}
                 </span>
               </span>
@@ -1169,7 +1192,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 </span>
               </button>
             )}
-            {changes.length > 5 && (
+            {filteredChanges.length > 5 && (
               <button
                 type="button"
                 onClick={() => setShowFileJumpList((v) => !v)}
@@ -1185,7 +1208,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 <span>{t("diffReview.summary.jumpToFile")}</span>
               </button>
             )}
-            {changes.length > 1 && (
+            {filteredChanges.length > 1 && (
               <button
                 type="button"
                 onClick={toggleAllCollapsed}
@@ -1301,12 +1324,12 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
         )}
 
       {/* Collapsible File Jump Index for multi-file PRs */}
-      {showFileJumpList && changes.length > 5 && (
+      {showFileJumpList && filteredChanges.length > 5 && (
         <div
           aria-label={t("diffReview.fileIndex.ariaLabel")}
           className="rounded-md border border-border bg-card/60 max-h-52 overflow-y-auto divide-y divide-border/50"
         >
-          {changes.map((entry) => {
+          {filteredChanges.map((entry) => {
             const { name, dir } = splitPath(entry.path);
             const isViewed = Boolean(reviewScopeKey && viewedFiles[entry.path]);
             const fileComments =
@@ -1357,13 +1380,13 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
         </div>
       )}
 
-      {changes.length > 3 && (
+      {filteredChanges.length > 3 && (
         <div className="relative">
           <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2" />
           <Input
             aria-label={t("diffReview.fileIndex.filterAriaLabel")}
             placeholder={t("diffReview.fileIndex.filterPlaceholder", {
-              count: changes.length,
+              count: filteredChanges.length,
             })}
             value={fileQuery}
             onChange={(e) => setFileQuery(e.target.value)}
@@ -1752,6 +1775,26 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
             if (!hunk || !hunkKey || !onRevertHunk || !canRevertEntry) {
               return null;
             }
+            if (hideWhitespace) {
+              // View-only whitespace-ignored hunks cannot be safely applied by git apply --reverse.
+              return (
+                <span className="inline-flex items-center gap-1 font-sans shrink-0 ml-2">
+                  <button
+                    type="button"
+                    disabled
+                    aria-label={t("diffReview.hunk.revertHunkAriaLabel", {
+                      index: hunk.index + 1,
+                      path: entry.path,
+                    })}
+                    title={t("diffReview.hunk.revertHunkDisabledTitle")}
+                    className="inline-flex items-center gap-1 rounded border border-border/60 bg-background/50 px-1.5 py-0 text-[10px] font-medium text-muted-foreground/60 opacity-60 cursor-not-allowed"
+                  >
+                    <RotateCcw className="h-2.5 w-2.5" />
+                    <span>{t("diffReview.hunk.revertHunk")}</span>
+                  </button>
+                </span>
+              );
+            }
             const revertHunk = onRevertHunk;
             return (
               <span className="inline-flex items-center gap-1 font-sans shrink-0 ml-2">
@@ -1761,6 +1804,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                       type="button"
                       disabled={revertingHunkKey === hunkKey}
                       onClick={async () => {
+                        if (hideWhitespace) return;
                         setRevertingHunkKey(hunkKey);
                         setActionStatus(null);
                         try {
