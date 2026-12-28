@@ -476,25 +476,69 @@ impl HostResourceSnapshot {
     }
 }
 
-/// Count currently active top-level local workstreams (non-Captain, non-remote sessions
-/// plus active local Teamwork runs without double-counting internal Teamwork workers).
+/// Count currently active top-level local workstreams: active sessions and Teamwork runs that
+/// are not Captain/Planning, have no `worker_node_id`, and do not use a remote/cloud agent
+/// connection (`agent_connection_id` or `remote_agent_connection_id`), without double-counting
+/// internal Teamwork workers.
 pub async fn count_active_local_workstreams(
     db: &Db,
     acp_manager: Option<&AcpSessionManager>,
 ) -> usize {
     // 1. Active local top-level Teamwork runs (planning or running on local host).
-    let active_local_teamwork_session_ids: HashSet<String> = sqlx::query_scalar::<_, String>(
-        "SELECT DISTINCT r.session_id \
+    let teamwork_rows: Vec<(
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT DISTINCT r.session_id, s.worker_node_id, r.worker_node_id, \
+                a.transport, a.config, ra.transport, ra.config \
          FROM teamwork_runs r \
          JOIN sessions s ON r.session_id = s.id \
-         WHERE r.status IN ('planning', 'running') \
-           AND (s.worker_node_id IS NULL OR TRIM(s.worker_node_id) = '')",
+         LEFT JOIN agent_connections a ON a.id = s.agent_connection_id \
+         LEFT JOIN agent_connections ra ON ra.id = s.remote_agent_connection_id \
+         WHERE r.status IN ('planning', 'running')",
     )
     .fetch_all(db)
     .await
-    .unwrap_or_default()
-    .into_iter()
-    .collect();
+    .unwrap_or_default();
+
+    let active_local_teamwork_session_ids: HashSet<String> = teamwork_rows
+        .into_iter()
+        .filter_map(
+            |(
+                session_id,
+                session_worker_node_id,
+                run_worker_node_id,
+                agent_transport,
+                agent_config,
+                remote_agent_transport,
+                remote_agent_config,
+            )| {
+                let worker_node_id = session_worker_node_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        run_worker_node_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    });
+                let is_remote = crate::service::is_remote_workstream_fields(
+                    worker_node_id,
+                    agent_transport.as_deref(),
+                    agent_config.as_deref(),
+                    remote_agent_transport.as_deref(),
+                    remote_agent_config.as_deref(),
+                );
+                (!is_remote).then_some(session_id)
+            },
+        )
+        .collect();
 
     let mut count = active_local_teamwork_session_ids.len();
 
@@ -525,8 +569,19 @@ pub async fn count_active_local_workstreams(
         if active_local_teamwork_session_ids.contains(&sid) || teamwork_bound_ids.contains(&sid) {
             continue;
         }
-        let row: Option<(String, Option<String>)> = sqlx::query_as(
-            "SELECT session_kind, worker_node_id FROM sessions WHERE id = ? LIMIT 1",
+        let row: Option<(
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        )> = sqlx::query_as(
+            "SELECT s.session_kind, s.worker_node_id, a.transport, a.config, ra.transport, ra.config \
+             FROM sessions s \
+             LEFT JOIN agent_connections a ON a.id = s.agent_connection_id \
+             LEFT JOIN agent_connections ra ON ra.id = s.remote_agent_connection_id \
+             WHERE s.id = ? LIMIT 1",
         )
         .bind(&sid)
         .fetch_optional(db)
@@ -534,7 +589,15 @@ pub async fn count_active_local_workstreams(
         .ok()
         .flatten();
 
-        let Some((session_kind, worker_node_id)) = row else {
+        let Some((
+            session_kind,
+            worker_node_id,
+            agent_transport,
+            agent_config,
+            remote_agent_transport,
+            remote_agent_config,
+        )) = row
+        else {
             // An in-flight session id not yet/no longer in DB shouldn't inflate counts.
             continue;
         };
@@ -544,10 +607,13 @@ pub async fn count_active_local_workstreams(
         {
             continue;
         }
-        let is_remote = worker_node_id
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|w| !w.is_empty());
+        let is_remote = crate::service::is_remote_workstream_fields(
+            worker_node_id.as_deref(),
+            agent_transport.as_deref(),
+            agent_config.as_deref(),
+            remote_agent_transport.as_deref(),
+            remote_agent_config.as_deref(),
+        );
         if is_remote {
             continue;
         }
@@ -740,8 +806,19 @@ pub async fn count_active_local_helpers(
 
     let mut count = 0usize;
     for sid in candidate_session_ids {
-        let row: Option<(String, Option<String>)> = sqlx::query_as(
-            "SELECT session_kind, worker_node_id FROM sessions WHERE id = ? LIMIT 1",
+        let row: Option<(
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        )> = sqlx::query_as(
+            "SELECT s.session_kind, s.worker_node_id, a.transport, a.config, ra.transport, ra.config \
+             FROM sessions s \
+             LEFT JOIN agent_connections a ON a.id = s.agent_connection_id \
+             LEFT JOIN agent_connections ra ON ra.id = s.remote_agent_connection_id \
+             WHERE s.id = ? LIMIT 1",
         )
         .bind(&sid)
         .fetch_optional(db)
@@ -749,16 +826,27 @@ pub async fn count_active_local_helpers(
         .ok()
         .flatten();
 
-        let Some((session_kind, worker_node_id)) = row else {
+        let Some((
+            session_kind,
+            worker_node_id,
+            agent_transport,
+            agent_config,
+            remote_agent_transport,
+            remote_agent_config,
+        )) = row
+        else {
             continue;
         };
         if !session_kind.eq_ignore_ascii_case(SESSION_KIND_HELPER) {
             continue;
         }
-        let is_remote = worker_node_id
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|w| !w.is_empty());
+        let is_remote = crate::service::is_remote_workstream_fields(
+            worker_node_id.as_deref(),
+            agent_transport.as_deref(),
+            agent_config.as_deref(),
+            remote_agent_transport.as_deref(),
+            remote_agent_config.as_deref(),
+        );
         if is_remote {
             continue;
         }

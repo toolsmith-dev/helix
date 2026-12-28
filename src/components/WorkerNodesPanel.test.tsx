@@ -1220,16 +1220,9 @@ describe("WorkerNodesPanel", () => {
     ).toBeInTheDocument();
   });
 
-  it("displays live CPU, RAM, Disk, and Active/Queued telemetry pills and saves per-node resource guard overrides", async () => {
+  it("displays live CPU, RAM, Disk, and worker-reported Active/Queued telemetry pills", async () => {
     const user = userEvent.setup({ delay: null });
-    const nodeWithGuards: WorkerNode = {
-      ...sampleNode,
-      maxConcurrentWorkstreams: 4,
-      resourceGuardMaxRamPercent: 80,
-      resourceGuardMaxCpuPercent: 85,
-      resourceGuardMinFreeDiskGb: 15,
-    };
-    vi.mocked(api.listWorkerNodes).mockResolvedValue([nodeWithGuards]);
+    vi.mocked(api.listWorkerNodes).mockResolvedValue([sampleNode]);
     vi.mocked(api.getWorkerNodesTelemetry).mockResolvedValue([
       {
         nodeId: "node-1",
@@ -1252,17 +1245,8 @@ describe("WorkerNodesPanel", () => {
         },
         activeWorkstreams: 1,
         queuedWorkstreams: 2,
-        effectiveMaxConcurrent: 4,
-        effectiveMaxRamPercent: 80,
-        effectiveMaxCpuPercent: 85,
-        effectiveMinFreeDiskGb: 15,
       },
     ]);
-    vi.mocked(api.updateWorkerNode).mockResolvedValue({
-      ...nodeWithGuards,
-      maxConcurrentWorkstreams: 6,
-      resourceGuardMaxRamPercent: 75,
-    });
 
     render(<WorkerNodesPanel />);
     await screen.findByText("Mac Mini");
@@ -1278,38 +1262,18 @@ describe("WorkerNodesPanel", () => {
     ).toHaveTextContent("82.4 GB free");
     expect(
       screen.getByTestId("worker-telemetry-workstreams-node-1"),
-    ).toHaveTextContent("1/4 active · 2 queued");
+    ).toHaveTextContent("1 active · 2 queued");
     expect(
-      screen.getByTestId("worker-custom-guards-badge-node-1"),
-    ).toBeInTheDocument();
+      screen.queryByTestId("worker-custom-guards-badge-node-1"),
+    ).not.toBeInTheDocument();
 
-    // Open Edit modal and verify per-node guard fields are hydrated & saved
+    // Remote worker work bypasses the coordinator governor; per-node guard overrides are gone.
     await user.click(screen.getByRole("button", { name: "Edit Mac Mini" }));
     const dialog = await screen.findByRole("dialog", {
       name: "Edit Worker Node",
     });
-    const maxConcurrentInput = within(dialog).getByLabelText("Max Concurrent");
-    const maxRamInput = within(dialog).getByLabelText("Max RAM %");
-    expect(maxConcurrentInput).toHaveValue(4);
-    expect(maxRamInput).toHaveValue(80);
-
-    await user.clear(maxConcurrentInput);
-    await user.type(maxConcurrentInput, "6");
-    await user.clear(maxRamInput);
-    await user.type(maxRamInput, "75");
-
-    await user.click(within(dialog).getByRole("button", { name: "Save Changes" }));
-
-    await waitFor(() => {
-      expect(api.updateWorkerNode).toHaveBeenCalledWith(
-        "node-1",
-        expect.objectContaining({
-          maxConcurrentWorkstreams: 6,
-          resourceGuardMaxRamPercent: 75,
-          resourceGuardMaxCpuPercent: 85,
-          resourceGuardMinFreeDiskGb: 15,
-        }),
-      );
-    });
+    expect(
+      within(dialog).queryByText("Resource Guards (Optional)"),
+    ).not.toBeInTheDocument();
   });
 });

@@ -783,8 +783,6 @@ pub struct CaptainWorkstreamSummary {
     pub queued_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_node_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker_node_name: Option<String>,
     #[serde(default)]
     pub is_teamwork: bool,
     #[serde(default)]
@@ -3218,10 +3216,7 @@ pub(crate) async fn derive_workstreams_for_sessions(
             queue_reason: queued_info.map(|q| q.reason.as_str().to_string()),
             queue_reason_detail: queued_info.map(|q| q.reason_detail.clone()),
             queued_at: queued_info.map(|q| q.enqueued_at.clone()),
-            worker_node_id: queued_info
-                .and_then(|q| q.worker_node_id.clone())
-                .or_else(|| child.worker_node_id.clone()),
-            worker_node_name: queued_info.and_then(|q| q.worker_node_name.clone()),
+            worker_node_id: child.worker_node_id.clone(),
             is_teamwork,
             is_helper,
             session_id: child.id,
@@ -5529,25 +5524,20 @@ pub async fn build_captain_live_workspace_state(
         out.push_str(&format!("Projects: {}\n", proj_list.join(", ")));
     }
     if include_workers {
-        let global_settings = crate::ui_preferences::get_ui_settings(db).await;
         let active_by_node =
             crate::host_resources::count_active_workstreams_by_node(db, acp_manager).await;
-        let queued_by_node = acp_manager
-            .map(|m| m.workstream_governor.queued_counts_by_node())
-            .unwrap_or_default();
         let mut worker_list: Vec<String> = Vec::with_capacity(enabled_worker_nodes.len());
         for n in &enabled_worker_nodes {
             let telemetry = acp_manager.and_then(|m| m.worker_telemetry.get(&n.id));
             let coord_active = active_by_node.get(&n.id).copied().unwrap_or(0);
             let remote_active = telemetry.as_ref().map(|t| t.active_workstreams).unwrap_or(0);
             let active = coord_active.max(remote_active);
-            let queued = queued_by_node.get(&n.id).copied().unwrap_or(0);
+            let queued = telemetry.as_ref().map(|t| t.queued_workstreams).unwrap_or(0);
             worker_list.push(format_remote_worker_state_entry(
                 n,
                 telemetry.as_ref(),
                 active,
                 queued,
-                &global_settings,
             ));
         }
         out.push_str(&format!("Remote workers: {}\n", worker_list.join(", ")));
@@ -5566,7 +5556,6 @@ pub fn format_remote_worker_state_entry(
     telemetry: Option<&crate::worker_nodes::RemoteWorkerTelemetry>,
     active_workstreams: usize,
     queued_workstreams: usize,
-    global_settings: &crate::ui_preferences::UiSettings,
 ) -> String {
     let os_label = node.os.as_deref().unwrap_or("unknown");
     let Some(t) = telemetry else {
@@ -5575,7 +5564,6 @@ pub fn format_remote_worker_state_entry(
             node.name, node.id, os_label, node.kind
         );
     };
-    let guards = node.effective_resource_guards(global_settings);
     let ram_used_gb = if t.ram_used_gb > 0.0 || t.ram_used_bytes == 0 {
         t.ram_used_gb
     } else {
@@ -5601,10 +5589,7 @@ pub fn format_remote_worker_state_entry(
     }
     let effective_active = active_workstreams.max(t.active_workstreams);
     let effective_queued = queued_workstreams.max(t.queued_workstreams);
-    parts.push(format!(
-        "{}/{} active",
-        effective_active, guards.max_concurrent_workstreams
-    ));
+    parts.push(format!("{} active", effective_active));
     parts.push(format!("{} queued", effective_queued));
     format!("{} ({})", node.name, parts.join(", "))
 }

@@ -7,6 +7,8 @@ use helix_core::acp::devin_api::{
 };
 use helix_core::acp::protocol::SessionUpdate;
 use helix_core::db::init_memory_db;
+use helix_core::host_resources::count_active_local_workstreams;
+use helix_core::secrets::SecretStore;
 use helix_core::service;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -709,10 +711,85 @@ fn remote_and_cloud_agents_skip_local_host_environment_context() {
         "stdio",
         r#"{"command":"ssh","args":["user@host","hermes","acp"]}"#
     )));
+    assert!(service::is_remote_or_cloud_agent(&mk(
+        "stdio",
+        r#"{"command":"/usr/bin/ssh","args":[]}"#
+    )));
+    assert!(service::is_remote_or_cloud_agent(&mk("HTTP", "{}")));
     assert!(!service::is_remote_or_cloud_agent(&mk(
         "stdio",
         r#"{"command":"agy","args":["acp"]}"#
     )));
+}
+
+#[tokio::test]
+async fn devin_cloud_session_classifies_remote_and_is_not_counted_local() {
+    let db = init_memory_db().await.expect("init db");
+    let acp = Arc::new(service::AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+    let devin = service::create_agent_connection(
+        &db,
+        "Devin Cloud".to_string(),
+        "devin-cloud".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .expect("devin agent");
+    let session = service::create_session(
+        &db,
+        None,
+        "Devin Cloud Session".to_string(),
+        Some(devin.id.clone()),
+    )
+    .await
+    .expect("devin session");
+
+    let local_agent = service::create_agent_connection(
+        &db,
+        "Local Agent".to_string(),
+        "stdio".to_string(),
+        r#"{"command":"agy","args":["acp"]}"#.to_string(),
+        None,
+    )
+    .await
+    .expect("local agent");
+    let local_session = service::create_session(
+        &db,
+        None,
+        "Local Session".to_string(),
+        Some(local_agent.id.clone()),
+    )
+    .await
+    .expect("local session");
+
+    assert!(service::is_remote_or_cloud_agent(&devin));
+    assert!(service::session_is_remote_workstream(&db, &session.id).await);
+    assert!(!service::session_is_remote_workstream(&db, &local_session.id).await);
+
+    {
+        let mut map = acp.active_turns.lock().unwrap();
+        map.insert(
+            session.id.clone(),
+            service::ActiveTurnEntry {
+                turn_id: 0,
+                started_at_ms: 0,
+                streaming_text: Arc::new(Mutex::new(String::new())),
+                streaming_thought: Arc::new(Mutex::new(String::new())),
+                tool_calls: Arc::new(Mutex::new(Vec::new())),
+                plan: Arc::new(Mutex::new(Vec::new())),
+                subagents: Arc::new(Mutex::new(Vec::new())),
+                compactions: Arc::new(Mutex::new(Vec::new())),
+            },
+        );
+    }
+    acp.workstream_governor.mark_in_flight(&session.id);
+    assert_eq!(
+        count_active_local_workstreams(&db, Some(&acp)).await,
+        0,
+        "active Devin Cloud session must not count as a local workstream"
+    );
 }
 
 #[tokio::test]

@@ -261,8 +261,6 @@ pub async fn handle_rpc_request(
 
 async fn handle_list_nodes(db: &Db, ctx: &WorkerDelegationContext) -> Result<Value, String> {
     let nodes = worker_nodes::list_worker_nodes(db).await?;
-    let global_settings = crate::ui_preferences::get_ui_settings(db).await;
-    let queued_by_node = ctx.workstream_governor.queued_counts_by_node();
 
     let mut enabled: Vec<Value> = Vec::new();
     for n in nodes.into_iter().filter(|n| n.enabled) {
@@ -279,8 +277,10 @@ async fn handle_list_nodes(db: &Db, ctx: &WorkerDelegationContext) -> Result<Val
         } else {
             ctx.worker_telemetry.get(&n.id)
         };
-        let guards = n.effective_resource_guards(&global_settings);
-        let queued_count = queued_by_node.get(&n.id).copied().unwrap_or(0);
+        let queued_count = telemetry
+            .as_ref()
+            .map(|t| t.queued_workstreams)
+            .unwrap_or(0);
         let telemetry_val = telemetry.map(|t| {
             json!({
                 "cpuUsagePercent": t.cpu_usage_percent,
@@ -295,7 +295,7 @@ async fn handle_list_nodes(db: &Db, ctx: &WorkerDelegationContext) -> Result<Val
                 "diskMount": t.disk_mount,
                 "activeSessions": t.active_sessions,
                 "activeWorkstreams": t.active_workstreams,
-                "queuedWorkstreams": queued_count.max(t.queued_workstreams),
+                "queuedWorkstreams": t.queued_workstreams,
                 "collectedAt": t.collected_at,
             })
         });
@@ -309,7 +309,6 @@ async fn handle_list_nodes(db: &Db, ctx: &WorkerDelegationContext) -> Result<Val
             "labels": n.labels,
             "defaultAgentConnectionId": n.default_agent_connection_id,
             "lastSeenAt": n.last_seen_at,
-            "maxConcurrentWorkstreams": guards.max_concurrent_workstreams,
             "queuedWorkstreams": queued_count,
             "telemetry": telemetry_val,
         }));

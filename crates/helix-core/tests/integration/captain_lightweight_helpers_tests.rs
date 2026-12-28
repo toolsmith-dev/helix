@@ -274,7 +274,6 @@ async fn lightweight_helpers_bypass_coding_workstream_cap_and_enforce_separate_h
                 parent_session_id: None,
                 is_remote: false,
                 worker_node_id: None,
-                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "build feature".to_string(),
@@ -315,7 +314,6 @@ async fn lightweight_helpers_bypass_coding_workstream_cap_and_enforce_separate_h
                     parent_session_id: None,
                     is_remote: false,
                     worker_node_id: None,
-                    worker_node_name: None,
                     calling_session_id: None,
                     payload: QueuedWorkstreamPayload::SessionPrompt {
                         prompt: "inspect logs".to_string(),
@@ -371,7 +369,6 @@ async fn lightweight_helpers_bypass_coding_workstream_cap_and_enforce_separate_h
                 parent_session_id: None,
                 is_remote: false,
                 worker_node_id: None,
-                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "one too many".to_string(),

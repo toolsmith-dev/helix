@@ -1,17 +1,36 @@
 use std::sync::{Arc, Mutex};
 
 use helix_core::captain::{build_captain_live_workspace_state, build_captain_system_prompt};
-use helix_core::db::init_memory_db;
+use helix_core::db::{init_memory_db, Db};
 use helix_core::host_resources::{
     count_active_local_workstreams, get_host_resource_snapshot, shared_sampler,
     HostResourceMetrics, HostResourceSnapshot,
 };
-use helix_core::models::SESSION_KIND_CAPTAIN;
+use helix_core::models::{AgentConnection, SESSION_KIND_CAPTAIN};
 use helix_core::secrets::SecretStore;
 use helix_core::service::{self, AcpSessionManager, ActiveTurnEntry};
 use helix_core::teamwork::TeamworkSessionBinding;
 use helix_core::ui_preferences::UiSettings;
-use helix_core::worker_nodes::{create_worker_node, UpsertWorkerNodeInput};
+use helix_core::worker_nodes::{
+    collect_local_worker_telemetry, create_worker_node, UpsertWorkerNodeInput,
+};
+
+async fn create_test_agent(
+    db: &Db,
+    name: &str,
+    transport: &str,
+    config: &str,
+) -> AgentConnection {
+    service::create_agent_connection(
+        db,
+        name.to_string(),
+        transport.to_string(),
+        config.to_string(),
+        None,
+    )
+    .await
+    .expect("create agent connection")
+}
 
 fn mark_session_active(acp_manager: &AcpSessionManager, session_id: &str) {
     let mut map = acp_manager.active_turns.lock().unwrap();
@@ -187,8 +206,363 @@ async fn count_active_local_workstreams_excludes_captain_remote_and_teamwork_wor
         },
     );
 
+    // Active remote/cloud agent sessions (Hermes gateway + Devin Cloud) and an active
+    // cloud-agent Teamwork run must not count as local workstreams either.
+    let hermes_agent = create_test_agent(&db, "Hermes", "hermes-gateway", "{}").await;
+    let devin_agent = create_test_agent(&db, "Devin Cloud", "devin-cloud", "{}").await;
+    let hermes_active =
+        service::create_session(&db, None, "Hermes Active".to_string(), Some(hermes_agent.id.clone()))
+            .await
+            .expect("hermes session");
+    let devin_active =
+        service::create_session(&db, None, "Devin Active".to_string(), Some(devin_agent.id.clone()))
+            .await
+            .expect("devin session");
+    let cloud_teamwork = service::create_session(
+        &db,
+        None,
+        "Cloud Teamwork".to_string(),
+        Some(hermes_agent.id.clone()),
+    )
+    .await
+    .expect("cloud teamwork session");
+    mark_session_active(&acp_manager, &hermes_active.id);
+    mark_session_active(&acp_manager, &devin_active.id);
+    acp_manager
+        .workstream_governor
+        .mark_in_flight(&devin_active.id);
+    let now = chrono::Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO teamwork_runs (id, session_id, goal_prompt, status, config_json, created_at, updated_at) \
+         VALUES (?, ?, ?, 'running', '{}', ?, ?)",
+    )
+    .bind("run-cloud-teamwork")
+    .bind(&cloud_teamwork.id)
+    .bind("Cloud teamwork")
+    .bind(&now)
+    .bind(&now)
+    .execute(&db)
+    .await
+    .expect("insert cloud teamwork run");
+
     let count = count_active_local_workstreams(&db, Some(&acp_manager)).await;
     assert_eq!(count, 1, "only the standalone local workstream should count");
+    assert_eq!(
+        collect_local_worker_telemetry(&db, Some(&acp_manager))
+            .await
+            .active_workstreams,
+        1,
+        "worker telemetry active_workstreams must be local-only"
+    );
+}
+
+#[tokio::test]
+async fn canonical_remote_workstream_predicate_covers_transports_and_session_fields() {
+    let db = init_memory_db().await.expect("init memory db");
+    let cases = [
+        ("devin-cloud", "{}", true),
+        ("hermes-gateway", "{}", true),
+        ("http", r#"{"url":"http://127.0.0.1:9"}"#, true),
+        ("websocket", r#"{"url":"ws://127.0.0.1:9"}"#, true),
+        (
+            "stdio",
+            r#"{"command":"ssh","args":["user@host","hermes","acp"]}"#,
+            true,
+        ),
+        ("stdio", r#"{"command":"/usr/bin/ssh","args":[]}"#, true),
+        ("stdio", r#"{"command":"agy","args":["acp"]}"#, false),
+    ];
+
+    for (idx, (transport, config, expected_remote)) in cases.iter().enumerate() {
+        let agent = create_test_agent(
+            &db,
+            &format!("Agent {}", idx),
+            transport,
+            config,
+        )
+        .await;
+        assert_eq!(
+            service::is_remote_or_cloud_agent(&agent),
+            *expected_remote,
+            "unexpected agent classification for transport '{}'",
+            transport
+        );
+        let session = service::create_session(
+            &db,
+            None,
+            format!("Session {}", idx),
+            Some(agent.id.clone()),
+        )
+        .await
+        .expect("create session");
+        assert_eq!(
+            service::session_is_remote_workstream(&db, &session.id).await,
+            *expected_remote,
+            "unexpected session classification for transport '{}'",
+            transport
+        );
+    }
+
+    let local_agent = create_test_agent(&db, "Local", "stdio", r#"{"command":"agy","args":["acp"]}"#).await;
+    let cloud_agent = create_test_agent(&db, "Devin", "devin-cloud", "{}").await;
+
+    // A local agent session with remote_agent_connection_id set is remote/cloud-bound.
+    let remote_agent_session = service::create_session(
+        &db,
+        None,
+        "Local With Remote Agent".to_string(),
+        Some(local_agent.id.clone()),
+    )
+    .await
+    .expect("session");
+    assert!(!service::session_is_remote_workstream(&db, &remote_agent_session.id).await);
+    sqlx::query("UPDATE sessions SET remote_agent_connection_id = ? WHERE id = ?")
+        .bind(&cloud_agent.id)
+        .bind(&remote_agent_session.id)
+        .execute(&db)
+        .await
+        .expect("set remote agent");
+    assert!(service::session_is_remote_workstream(&db, &remote_agent_session.id).await);
+
+    // A local agent session with a worker_node_id set is a remote-worker target.
+    let node = create_worker_node(
+        &db,
+        &SecretStore::ephemeral(),
+        UpsertWorkerNodeInput {
+            name: "Remote Worker".to_string(),
+            kind: "remote_helix".to_string(),
+            url: "http://127.0.0.1:9".to_string(),
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("worker node");
+    let worker_session = service::create_session(
+        &db,
+        None,
+        "Local With Worker Node".to_string(),
+        Some(local_agent.id.clone()),
+    )
+    .await
+    .expect("session");
+    sqlx::query("UPDATE sessions SET worker_node_id = ? WHERE id = ?")
+        .bind(&node.id)
+        .bind(&worker_session.id)
+        .execute(&db)
+        .await
+        .expect("set worker node");
+    assert!(service::session_is_remote_workstream(&db, &worker_session.id).await);
+    assert!(!service::is_local_workstream(
+        Some(&node.id),
+        None,
+        None
+    ));
+    assert!(service::is_local_workstream(None, Some(&local_agent), None));
+    assert!(!service::is_local_workstream(None, Some(&cloud_agent), None));
+}
+
+#[tokio::test]
+async fn count_active_local_workstreams_excludes_remote_cloud_agents_and_remote_workers_in_host_resources_line() {
+    let db = init_memory_db().await.expect("init memory db");
+    let acp_manager = AcpSessionManager::with_secret_store(Arc::new(SecretStore::ephemeral()));
+
+    service::update_ui_settings(
+        &db,
+        UiSettings {
+            max_concurrent_local_workstreams: 5,
+            resource_guard_max_ram_percent: 80,
+            resource_guard_max_cpu_percent: 88,
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .expect("save settings");
+
+    let local_agent =
+        create_test_agent(&db, "Local", "stdio", r#"{"command":"agy","args":["acp"]}"#).await;
+    let hermes_agent = create_test_agent(&db, "Hermes", "hermes-gateway", "{}").await;
+    let devin_agent = create_test_agent(&db, "Devin", "devin-cloud", "{}").await;
+    let http_agent = create_test_agent(&db, "HTTP", "http", r#"{"url":"http://127.0.0.1:9"}"#).await;
+    let ws_agent = create_test_agent(&db, "WS", "websocket", r#"{"url":"ws://127.0.0.1:9"}"#).await;
+    let ssh_agent =
+        create_test_agent(&db, "SSH", "stdio", r#"{"command":"/usr/bin/ssh","args":[]}"#).await;
+
+    let local_active = service::create_session(
+        &db,
+        None,
+        "Local Active".to_string(),
+        Some(local_agent.id.clone()),
+    )
+    .await
+    .expect("local active");
+    let local_teamwork = service::create_session(
+        &db,
+        None,
+        "Local Teamwork".to_string(),
+        Some(local_agent.id.clone()),
+    )
+    .await
+    .expect("local teamwork");
+    let hermes_active = service::create_session(
+        &db,
+        None,
+        "Hermes Active".to_string(),
+        Some(hermes_agent.id.clone()),
+    )
+    .await
+    .expect("hermes active");
+    let devin_active = service::create_session(
+        &db,
+        None,
+        "Devin Active".to_string(),
+        Some(devin_agent.id.clone()),
+    )
+    .await
+    .expect("devin active");
+    let http_active = service::create_session(
+        &db,
+        None,
+        "HTTP Active".to_string(),
+        Some(http_agent.id.clone()),
+    )
+    .await
+    .expect("http active");
+    let ws_active = service::create_session(
+        &db,
+        None,
+        "WS Active".to_string(),
+        Some(ws_agent.id.clone()),
+    )
+    .await
+    .expect("ws active");
+    let ssh_active = service::create_session(
+        &db,
+        None,
+        "SSH Active".to_string(),
+        Some(ssh_agent.id.clone()),
+    )
+    .await
+    .expect("ssh active");
+    let cloud_teamwork = service::create_session(
+        &db,
+        None,
+        "Cloud Teamwork".to_string(),
+        Some(devin_agent.id.clone()),
+    )
+    .await
+    .expect("cloud teamwork");
+
+    let worker_node = create_worker_node(
+        &db,
+        &acp_manager.secret_store,
+        UpsertWorkerNodeInput {
+            name: "Remote Linux".to_string(),
+            kind: "remote_helix".to_string(),
+            url: "http://127.0.0.1:9".to_string(),
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create worker node");
+    let remote_worker_active = service::create_session(
+        &db,
+        None,
+        "Remote Worker Active".to_string(),
+        Some(local_agent.id.clone()),
+    )
+    .await
+    .expect("remote worker active");
+    sqlx::query("UPDATE sessions SET worker_node_id = ? WHERE id = ?")
+        .bind(&worker_node.id)
+        .bind(&remote_worker_active.id)
+        .execute(&db)
+        .await
+        .expect("bind remote worker");
+
+    for sid in [
+        &local_active.id,
+        &local_teamwork.id,
+        &hermes_active.id,
+        &devin_active.id,
+        &http_active.id,
+        &ws_active.id,
+        &ssh_active.id,
+        &cloud_teamwork.id,
+        &remote_worker_active.id,
+    ] {
+        mark_session_active(&acp_manager, sid);
+    }
+    acp_manager
+        .workstream_governor
+        .mark_in_flight(&devin_active.id);
+    acp_manager
+        .workstream_governor
+        .mark_in_flight(&cloud_teamwork.id);
+
+    let now = chrono::Utc::now().to_rfc3339();
+    for (run_id, session_id, status) in [
+        ("run-local-tw", &local_teamwork.id, "running"),
+        ("run-cloud-tw", &cloud_teamwork.id, "planning"),
+        ("run-remote-tw", &remote_worker_active.id, "running"),
+    ] {
+        sqlx::query(
+            "INSERT INTO teamwork_runs (id, session_id, goal_prompt, status, config_json, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, '{}', ?, ?)",
+        )
+        .bind(run_id)
+        .bind(session_id)
+        .bind("Teamwork")
+        .bind(status)
+        .bind(&now)
+        .bind(&now)
+        .execute(&db)
+        .await
+        .expect("insert teamwork run");
+    }
+
+    assert_eq!(
+        count_active_local_workstreams(&db, Some(&acp_manager)).await,
+        2,
+        "only the local session and local Teamwork run should count"
+    );
+
+    let snap = get_host_resource_snapshot(&db, Some(&acp_manager)).await;
+    assert_eq!(snap.active_local_workstreams, 2);
+    assert_eq!(snap.queued_local_workstreams, 0);
+    let line = snap.format_workspace_state_line();
+    assert!(
+        line.contains("Local workstreams: 2/5 active, 0 queued"),
+        "unexpected host resources line: {}",
+        line
+    );
+
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Workspace Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .expect("create captain");
+    let ws_state = build_captain_live_workspace_state(&db, &captain, Some(&acp_manager)).await;
+    assert!(
+        ws_state.contains("Host resources: CPU ")
+            && ws_state.contains("Local workstreams: 2/5 active, 0 queued"),
+        "unexpected workspace_state:\n{}",
+        ws_state
+    );
+
+    let telemetry = collect_local_worker_telemetry(&db, Some(&acp_manager)).await;
+    assert_eq!(
+        telemetry.active_workstreams, 2,
+        "collect_local_worker_telemetry active_workstreams must be local-only"
+    );
+    assert_eq!(telemetry.queued_workstreams, 0);
 }
 
 #[tokio::test]

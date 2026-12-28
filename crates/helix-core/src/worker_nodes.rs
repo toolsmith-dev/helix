@@ -14,7 +14,6 @@ use crate::host_resources::{self, DiskSpaceInfo, HostResourceMetrics};
 use crate::models::AgentConnection;
 use crate::secrets::SecretStore;
 use crate::service::AcpSessionManager;
-use crate::ui_preferences::UiSettings;
 
 pub const WORKER_KIND_REMOTE_HELIX: &str = "remote_helix";
 pub const WORKER_KIND_CONTAINER_PROFILE: &str = "container_profile";
@@ -52,34 +51,9 @@ struct WorkerNodeRow {
     config_json: String,
     propagate_skills: bool,
     enabled: bool,
-    max_concurrent_workstreams: Option<i64>,
-    resource_guard_max_ram_percent: Option<i64>,
-    resource_guard_max_cpu_percent: Option<i64>,
-    resource_guard_min_free_disk_gb: Option<i64>,
     last_seen_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
-}
-
-/// Effective resource guard thresholds for either the local host or a specific remote worker node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResourceGuardThresholds {
-    pub max_concurrent_workstreams: u32,
-    pub resource_guard_max_ram_percent: u32,
-    pub resource_guard_max_cpu_percent: u32,
-    pub resource_guard_min_free_disk_gb: u32,
-}
-
-impl ResourceGuardThresholds {
-    pub fn from_global(settings: &UiSettings) -> Self {
-        Self {
-            max_concurrent_workstreams: settings.max_concurrent_local_workstreams.max(1),
-            resource_guard_max_ram_percent: settings.resource_guard_max_ram_percent.min(100),
-            resource_guard_max_cpu_percent: settings.resource_guard_max_cpu_percent.min(100),
-            resource_guard_min_free_disk_gb: settings.resource_guard_min_free_disk_gb,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,57 +76,9 @@ pub struct WorkerNode {
     #[serde(default)]
     pub propagate_skills: bool,
     pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_concurrent_workstreams: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resource_guard_max_ram_percent: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resource_guard_max_cpu_percent: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resource_guard_min_free_disk_gb: Option<u32>,
     pub last_seen_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-}
-
-impl WorkerNode {
-    /// Resolve effective resource guard thresholds for this worker node, inheriting any
-    /// `None` override from the global `UiSettings` defaults.
-    pub fn effective_resource_guards(&self, global: &UiSettings) -> ResourceGuardThresholds {
-        ResourceGuardThresholds {
-            max_concurrent_workstreams: self
-                .max_concurrent_workstreams
-                .filter(|v| *v > 0)
-                .unwrap_or_else(|| global.max_concurrent_local_workstreams.max(1)),
-            resource_guard_max_ram_percent: self
-                .resource_guard_max_ram_percent
-                .unwrap_or(global.resource_guard_max_ram_percent)
-                .min(100),
-            resource_guard_max_cpu_percent: self
-                .resource_guard_max_cpu_percent
-                .unwrap_or(global.resource_guard_max_cpu_percent)
-                .min(100),
-            resource_guard_min_free_disk_gb: self
-                .resource_guard_min_free_disk_gb
-                .unwrap_or(global.resource_guard_min_free_disk_gb),
-        }
-    }
-}
-
-fn sanitize_optional_u32_from_row(val: Option<i64>) -> Option<u32> {
-    val.and_then(|v| u32::try_from(v).ok())
-}
-
-fn sanitize_optional_concurrency(val: Option<u32>) -> Option<i64> {
-    val.filter(|v| *v > 0).map(|v| v.clamp(1, 64) as i64)
-}
-
-fn sanitize_optional_percent(val: Option<u32>) -> Option<i64> {
-    val.map(|v| v.min(100) as i64)
-}
-
-fn sanitize_optional_disk_gb(val: Option<u32>) -> Option<i64> {
-    val.map(|v| v.min(10_000) as i64)
 }
 
 impl From<WorkerNodeRow> for WorkerNode {
@@ -185,21 +111,6 @@ impl From<WorkerNodeRow> for WorkerNode {
             config_json: row.config_json,
             propagate_skills: row.propagate_skills,
             enabled: row.enabled,
-            max_concurrent_workstreams: sanitize_optional_u32_from_row(
-                row.max_concurrent_workstreams,
-            )
-            .filter(|v| *v > 0),
-            resource_guard_max_ram_percent: sanitize_optional_u32_from_row(
-                row.resource_guard_max_ram_percent,
-            )
-            .map(|v| v.min(100)),
-            resource_guard_max_cpu_percent: sanitize_optional_u32_from_row(
-                row.resource_guard_max_cpu_percent,
-            )
-            .map(|v| v.min(100)),
-            resource_guard_min_free_disk_gb: sanitize_optional_u32_from_row(
-                row.resource_guard_min_free_disk_gb,
-            ),
             last_seen_at: row.last_seen_at,
             created_at: row.created_at,
             updated_at: row.updated_at,
@@ -235,14 +146,6 @@ pub struct UpsertWorkerNodeInput {
     pub propagate_skills: bool,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
-    #[serde(default)]
-    pub max_concurrent_workstreams: Option<u32>,
-    #[serde(default)]
-    pub resource_guard_max_ram_percent: Option<u32>,
-    #[serde(default)]
-    pub resource_guard_max_cpu_percent: Option<u32>,
-    #[serde(default)]
-    pub resource_guard_min_free_disk_gb: Option<u32>,
 }
 
 fn default_worker_kind() -> String {
@@ -411,7 +314,7 @@ impl RemoteWorkerTelemetry {
     }
 }
 
-/// Combined live telemetry + coordinator queue/concurrency status for a single worker node.
+/// Combined live telemetry + remote-worker queue/concurrency status for a single worker node.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerNodeTelemetryStatus {
@@ -420,11 +323,8 @@ pub struct WorkerNodeTelemetryStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry: Option<RemoteWorkerTelemetry>,
     pub active_workstreams: usize,
+    /// Worker-reported queued local workstreams (the coordinator never queues remote work).
     pub queued_workstreams: usize,
-    pub effective_max_concurrent: u32,
-    pub effective_max_ram_percent: u32,
-    pub effective_max_cpu_percent: u32,
-    pub effective_min_free_disk_gb: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -923,13 +823,6 @@ pub async fn create_worker_node(
 
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
-    let max_concurrent_workstreams = sanitize_optional_concurrency(input.max_concurrent_workstreams);
-    let resource_guard_max_ram_percent =
-        sanitize_optional_percent(input.resource_guard_max_ram_percent);
-    let resource_guard_max_cpu_percent =
-        sanitize_optional_percent(input.resource_guard_max_cpu_percent);
-    let resource_guard_min_free_disk_gb =
-        sanitize_optional_disk_gb(input.resource_guard_min_free_disk_gb);
 
     query(
         r#"INSERT INTO worker_nodes (
@@ -937,10 +830,8 @@ pub async fn create_worker_node(
             environment_id, max_permission_mode,
             os, arch, version, labels_json, default_agent_connection_id,
             config_json, propagate_skills, enabled,
-            max_concurrent_workstreams, resource_guard_max_ram_percent,
-            resource_guard_max_cpu_percent, resource_guard_min_free_disk_gb,
             last_seen_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
     )
     .bind(&id)
     .bind(&name)
@@ -959,10 +850,6 @@ pub async fn create_worker_node(
     .bind(&config_json)
     .bind(input.propagate_skills)
     .bind(input.enabled)
-    .bind(max_concurrent_workstreams)
-    .bind(resource_guard_max_ram_percent)
-    .bind(resource_guard_max_cpu_percent)
-    .bind(resource_guard_min_free_disk_gb)
     .bind(&last_seen_at)
     .bind(&now)
     .bind(&now)
@@ -1071,21 +958,12 @@ pub async fn update_worker_node(
     }
 
     let now = Utc::now();
-    let max_concurrent_workstreams = sanitize_optional_concurrency(input.max_concurrent_workstreams);
-    let resource_guard_max_ram_percent =
-        sanitize_optional_percent(input.resource_guard_max_ram_percent);
-    let resource_guard_max_cpu_percent =
-        sanitize_optional_percent(input.resource_guard_max_cpu_percent);
-    let resource_guard_min_free_disk_gb =
-        sanitize_optional_disk_gb(input.resource_guard_min_free_disk_gb);
     query(
         r#"UPDATE worker_nodes SET
             name = ?, kind = ?, url = ?, auth_token_ciphertext = ?, auth_token_nonce = ?, device_id = ?,
             environment_id = ?, max_permission_mode = ?,
             os = ?, arch = ?, version = ?, labels_json = ?, default_agent_connection_id = ?,
             config_json = ?, propagate_skills = ?, enabled = ?,
-            max_concurrent_workstreams = ?, resource_guard_max_ram_percent = ?,
-            resource_guard_max_cpu_percent = ?, resource_guard_min_free_disk_gb = ?,
             last_seen_at = ?, updated_at = ?
         WHERE id = ?"#,
     )
@@ -1105,10 +983,6 @@ pub async fn update_worker_node(
     .bind(&config_json)
     .bind(input.propagate_skills)
     .bind(input.enabled)
-    .bind(max_concurrent_workstreams)
-    .bind(resource_guard_max_ram_percent)
-    .bind(resource_guard_max_cpu_percent)
-    .bind(resource_guard_min_free_disk_gb)
     .bind(&last_seen_at)
     .bind(&now)
     .bind(id)

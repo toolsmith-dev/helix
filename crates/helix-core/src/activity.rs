@@ -140,10 +140,6 @@ pub struct ActiveSessionBrief {
     pub queue_reason: Option<String>,
     #[serde(default)]
     pub queue_reason_detail: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker_node_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker_node_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1813,8 +1809,6 @@ async fn compute_rollup_for_projects(
                         queue_position: None,
                         queue_reason: None,
                         queue_reason_detail: None,
-                        worker_node_id: None,
-                        worker_node_name: None,
                     });
             }
         }
@@ -1855,8 +1849,6 @@ async fn compute_rollup_for_projects(
                     queue_position: Some(queued.position),
                     queue_reason: Some(queued.reason.as_str().to_string()),
                     queue_reason_detail: Some(queued.reason_detail),
-                    worker_node_id: queued.worker_node_id,
-                    worker_node_name: queued.worker_node_name,
                 });
             }
         }

@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use helix_core::captain::{build_captain_live_workspace_state, format_remote_worker_state_entry};
@@ -10,13 +10,11 @@ use helix_core::service::{self, AcpSessionManager};
 use helix_core::ui_preferences::{save_ui_settings, UiSettings};
 use helix_core::worker::delegate::WorkerDelegationContext;
 use helix_core::worker_nodes::{
-    create_worker_node, fetch_remote_worker_telemetry, get_worker_node, update_worker_node,
-    RemoteWorkerTelemetry, ResourceGuardThresholds, UpsertWorkerNodeInput, WorkerTelemetryCache,
-    WORKER_KIND_REMOTE_HELIX,
+    create_worker_node, fetch_remote_worker_telemetry, get_worker_node, RemoteWorkerTelemetry,
+    UpsertWorkerNodeInput, WorkerTelemetryCache, WORKER_KIND_REMOTE_HELIX,
 };
 use helix_core::workstream_governor::{
-    evaluate_remote_admission, AdmissionDecision, QueueReason, QueuedWorkstreamPayload,
-    SubmitWorkstreamOutcome, WorkstreamLaunchRequest,
+    QueuedWorkstreamPayload, SubmitWorkstreamOutcome, WorkstreamLaunchRequest,
 };
 use serde_json::json;
 
@@ -117,20 +115,20 @@ async fn remote_worker_telemetry_serialization_and_older_worker_fallback() {
 }
 
 #[tokio::test]
-async fn per_worker_guard_override_vs_global_default_inheritance() {
+async fn remote_worker_status_does_not_inherit_global_local_guard_thresholds() {
     let db = init_memory_db().await.expect("db");
-    let secret_store = SecretStore::ephemeral();
+    let acp = Arc::new(AcpSessionManager::default());
 
     let mut global = UiSettings::default();
     global.max_concurrent_local_workstreams = 3;
     global.resource_guard_max_ram_percent = 85;
     global.resource_guard_max_cpu_percent = 90;
     global.resource_guard_min_free_disk_gb = 10;
+    save_ui_settings(&db, global, None).await.expect("save");
 
-    // 1. Node with no overrides inherits all global defaults.
-    let node_default = create_worker_node(
+    let node = create_worker_node(
         &db,
-        &secret_store,
+        &acp.secret_store,
         UpsertWorkerNodeInput {
             name: "Default Linux".to_string(),
             kind: WORKER_KIND_REMOTE_HELIX.to_string(),
@@ -141,130 +139,93 @@ async fn per_worker_guard_override_vs_global_default_inheritance() {
     )
     .await
     .expect("create default node");
-    let eff = node_default.effective_resource_guards(&global);
-    assert_eq!(eff.max_concurrent_workstreams, 3);
-    assert_eq!(eff.resource_guard_max_ram_percent, 85);
-    assert_eq!(eff.resource_guard_max_cpu_percent, 90);
-    assert_eq!(eff.resource_guard_min_free_disk_gb, 10);
 
-    // 2. Node with partial overrides applies overrides and inherits unspecified fields.
-    let updated = update_worker_node(
-        &db,
-        &secret_store,
-        &node_default.id,
-        UpsertWorkerNodeInput {
-            name: "Beefy Linux".to_string(),
-            kind: WORKER_KIND_REMOTE_HELIX.to_string(),
-            url: "http://127.0.0.1:9991".to_string(),
-            enabled: true,
-            max_concurrent_workstreams: Some(6),
-            resource_guard_max_ram_percent: Some(75),
-            resource_guard_max_cpu_percent: None,
-            resource_guard_min_free_disk_gb: Some(25),
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("update node");
-    let reloaded = get_worker_node(&db, &updated.id).await.expect("reload");
-    let eff2 = reloaded.effective_resource_guards(&global);
-    assert_eq!(eff2.max_concurrent_workstreams, 6);
-    assert_eq!(eff2.resource_guard_max_ram_percent, 75);
-    assert_eq!(eff2.resource_guard_max_cpu_percent, 90); // inherited
-    assert_eq!(eff2.resource_guard_min_free_disk_gb, 25);
-}
+    let node_json = serde_json::to_value(&node).expect("serialize node");
+    assert!(node_json.get("maxConcurrentWorkstreams").is_none());
+    assert!(node_json.get("resourceGuardMaxRamPercent").is_none());
+    assert!(node_json.get("resourceGuardMaxCpuPercent").is_none());
+    assert!(node_json.get("resourceGuardMinFreeDiskGb").is_none());
 
-#[test]
-fn evaluate_remote_admission_rules() {
-    let thresholds = ResourceGuardThresholds {
-        max_concurrent_workstreams: 3,
-        resource_guard_max_ram_percent: 85,
-        resource_guard_max_cpu_percent: 90,
-        resource_guard_min_free_disk_gb: 10,
-    };
-
-    // active == 0 never starves on RAM/CPU alone
-    let hot_cpu_ram = sample_telemetry(98.0, 95.0, Some(50.0), 0, 0);
-    assert_eq!(
-        evaluate_remote_admission("Linux VM", 0, Some(&hot_cpu_ram), &thresholds),
-        AdmissionDecision::Admit
-    );
-
-    // Hard disk guard queues even when active == 0
-    let low_disk = sample_telemetry(10.0, 20.0, Some(4.2), 0, 0);
-    match evaluate_remote_admission("Linux VM", 0, Some(&low_disk), &thresholds) {
-        AdmissionDecision::Queue { reason, detail } => {
-            assert_eq!(reason, QueueReason::DiskPressure);
-            assert!(detail.contains("Linux VM"));
-            assert!(detail.contains("4.2 GB"));
-        }
-        other => panic!("expected DiskPressure, got {:?}", other),
-    }
-
-    // Concurrency limit reached
-    let healthy = sample_telemetry(20.0, 30.0, Some(80.0), 3, 0);
-    match evaluate_remote_admission("Linux VM", 3, Some(&healthy), &thresholds) {
-        AdmissionDecision::Queue { reason, detail } => {
-            assert_eq!(reason, QueueReason::ConcurrencyLimit);
-            assert!(detail.contains("3/3"));
-            assert!(detail.contains("Linux VM"));
-        }
-        other => panic!("expected ConcurrencyLimit, got {:?}", other),
-    }
-
-    // RAM pressure when active >= 1
-    let ram_hot = sample_telemetry(20.0, 88.0, Some(80.0), 1, 0);
-    match evaluate_remote_admission("Linux VM", 1, Some(&ram_hot), &thresholds) {
-        AdmissionDecision::Queue { reason, .. } => assert_eq!(reason, QueueReason::RamPressure),
-        other => panic!("expected RamPressure, got {:?}", other),
-    }
-
-    // CPU pressure when active >= 1
-    let cpu_hot = sample_telemetry(92.0, 40.0, Some(80.0), 1, 0);
-    match evaluate_remote_admission("Linux VM", 1, Some(&cpu_hot), &thresholds) {
-        AdmissionDecision::Queue { reason, .. } => assert_eq!(reason, QueueReason::CpuPressure),
-        other => panic!("expected CpuPressure, got {:?}", other),
-    }
-
-    // Combined RAM + CPU pressure -> ResourcePressure
-    match evaluate_remote_admission("Linux VM", 1, Some(&hot_cpu_ram), &thresholds) {
-        AdmissionDecision::Queue { reason, .. } => {
-            assert_eq!(reason, QueueReason::ResourcePressure)
-        }
-        other => panic!("expected ResourcePressure, got {:?}", other),
-    }
-
-    // Graceful fallback when telemetry is None (older worker): still enforces concurrency cap
-    assert_eq!(
-        evaluate_remote_admission("Legacy Box", 2, None, &thresholds),
-        AdmissionDecision::Admit
-    );
-    match evaluate_remote_admission("Legacy Box", 3, None, &thresholds) {
-        AdmissionDecision::Queue { reason, .. } => {
-            assert_eq!(reason, QueueReason::ConcurrencyLimit)
-        }
-        other => panic!("expected ConcurrencyLimit without telemetry, got {:?}", other),
-    }
+    let statuses = service::get_worker_nodes_telemetry(&db, &acp, false)
+        .await
+        .expect("telemetry statuses");
+    assert_eq!(statuses.len(), 1);
+    let status_json = serde_json::to_value(&statuses[0]).expect("serialize status");
+    assert!(status_json.get("effectiveMaxConcurrent").is_none());
+    assert!(status_json.get("effectiveMaxRamPercent").is_none());
+    assert!(status_json.get("effectiveMaxCpuPercent").is_none());
+    assert!(status_json.get("effectiveMinFreeDiskGb").is_none());
 }
 
 #[tokio::test]
-async fn remote_workstream_fifo_queuing_and_draining_independent_of_local() {
+async fn remote_workstreams_admit_immediately_regardless_of_node_limits_and_local_cap() {
     let db = init_memory_db().await.expect("db");
     let acp = Arc::new(AcpSessionManager::default());
+    let gib: u64 = 1024 * 1024 * 1024;
 
     let mut settings = UiSettings::default();
-    settings.max_concurrent_local_workstreams = 2;
+    settings.max_concurrent_local_workstreams = 1;
     settings.resource_guard_max_ram_percent = 85;
     settings.resource_guard_max_cpu_percent = 90;
     settings.resource_guard_min_free_disk_gb = 0;
     save_ui_settings(&db, settings, None).await.expect("settings");
 
-    // Local host healthy
+    // Local host is at cap (one admitted local workstream) and high RAM/CPU pressure.
     acp.workstream_governor.set_metrics_override(Some(
-        HostResourceMetrics::from_raw(15.0, 8, 16 * 1024 * 1024 * 1024, 4 * 1024 * 1024 * 1024, 12 * 1024 * 1024 * 1024),
+        HostResourceMetrics::from_raw(98.0, 8, 16 * gib, 15 * gib, gib),
     ));
 
-    // Create a remote worker node with max_concurrent_workstreams = 1
+    let project = service::create_project(
+        &db,
+        "Demo".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("project");
+
+    let local_active = service::create_session(
+        &db,
+        Some(project.id.clone()),
+        "Active Local".to_string(),
+        None,
+    )
+    .await
+    .expect("local active");
+    let local_first = acp
+        .workstream_governor
+        .submit_or_enqueue(
+            None,
+            db.clone(),
+            Arc::clone(&acp),
+            WorkstreamLaunchRequest {
+                session_id: local_active.id.clone(),
+                title: local_active.title.clone(),
+                project_id: Some(project.id.clone()),
+                project_name: Some(project.name.clone()),
+                parent_session_id: None,
+                is_remote: false,
+                worker_node_id: None,
+                calling_session_id: None,
+                payload: QueuedWorkstreamPayload::SessionPrompt {
+                    prompt: "busy".to_string(),
+                },
+            },
+        )
+        .await
+        .expect("submit local active");
+    assert!(matches!(
+        local_first,
+        SubmitWorkstreamOutcome::Admitted {
+            bypassed_governor: false
+        }
+    ));
+
+    // Remote node reports severe resource pressure and a queued local worker workstream.
     let node = create_worker_node(
         &db,
         &acp.secret_store,
@@ -273,29 +234,15 @@ async fn remote_workstream_fifo_queuing_and_draining_independent_of_local() {
             kind: WORKER_KIND_REMOTE_HELIX.to_string(),
             url: "http://127.0.0.1:9999".to_string(),
             enabled: true,
-            max_concurrent_workstreams: Some(1),
             ..Default::default()
         },
     )
     .await
     .expect("create node");
-
-    acp.workstream_governor
-        .set_remote_telemetry_override(&node.id, Some(Some(sample_telemetry(15.0, 30.0, Some(80.0), 0, 0))));
-
-    // Create 3 remote sessions + 1 local session in DB
-    let project = service::create_project(
-        &db,
-        "Demo".to_string(),
-        "".to_string(),
-        "".to_string(),
-        "".to_string(),
-        None,
-        None,
-        None,
-    )
-    .await
-    .expect("project");
+    acp.worker_telemetry.set(
+        &node.id,
+        sample_telemetry(98.0, 95.0, Some(1.5), 5, 3),
+    );
 
     let mut remote_sids = Vec::new();
     for i in 1..=3 {
@@ -315,163 +262,97 @@ async fn remote_workstream_fifo_queuing_and_draining_independent_of_local() {
             .expect("bind worker");
         remote_sids.push(s.id);
     }
-    let local_session = service::create_session(
+
+    // Remote worker workstreams admit immediately: no per-node cap, disk/RAM/CPU guard, or
+    // local cap/queue check applies.
+    for (idx, sid) in remote_sids.iter().enumerate() {
+        let out = acp
+            .workstream_governor
+            .submit_or_enqueue(
+                None,
+                db.clone(),
+                Arc::clone(&acp),
+                WorkstreamLaunchRequest {
+                    session_id: sid.clone(),
+                    title: format!("Remote Task {}", idx + 1),
+                    project_id: Some(project.id.clone()),
+                    project_name: Some(project.name.clone()),
+                    parent_session_id: None,
+                    is_remote: false,
+                    worker_node_id: Some(node.id.clone()),
+                    calling_session_id: None,
+                    payload: QueuedWorkstreamPayload::SessionPrompt {
+                        prompt: format!("task {}", idx + 1),
+                    },
+                },
+            )
+            .await
+            .expect("submit remote");
+        assert!(
+            matches!(
+                out,
+                SubmitWorkstreamOutcome::Admitted {
+                    bypassed_governor: true
+                }
+            ),
+            "remote worker workstream must bypass governor immediately, got {:?}",
+            out
+        );
+    }
+
+    assert_eq!(acp.workstream_governor.queued_count(), 0);
+    assert!(service::list_queued_workstreams(&acp).is_empty());
+    let in_flight = acp.workstream_governor.in_flight_session_ids();
+    assert_eq!(in_flight.len(), 1);
+    assert!(in_flight.contains(&local_active.id));
+    for sid in &remote_sids {
+        assert!(!in_flight.contains(sid), "remote session must not be tracked in-flight");
+    }
+
+    // Local workstreams remain governed by the local cap/pressure queue.
+    let local_queued = service::create_session(
         &db,
         Some(project.id.clone()),
-        "Local Task".to_string(),
+        "Queued Local".to_string(),
         None,
     )
     .await
-    .expect("local session");
-
-    let launched_order: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let launched_clone = Arc::clone(&launched_order);
-    acp.workstream_governor.set_launch_override(Some(Arc::new(move |entry| {
-        let log = Arc::clone(&launched_clone);
-        Box::pin(async move {
-            log.lock().unwrap().push(entry.session_id);
-        })
-    })));
-
-    // 1st remote workstream is admitted immediately
-    let out1 = acp
+    .expect("queued local");
+    let local_out = acp
         .workstream_governor
         .submit_or_enqueue(
             None,
             db.clone(),
             Arc::clone(&acp),
             WorkstreamLaunchRequest {
-                session_id: remote_sids[0].clone(),
-                title: "Remote Task 1".to_string(),
-                project_id: Some(project.id.clone()),
-                project_name: Some(project.name.clone()),
-                parent_session_id: None,
-                is_remote: true,
-                worker_node_id: Some(node.id.clone()),
-                worker_node_name: Some(node.name.clone()),
-                calling_session_id: None,
-                payload: QueuedWorkstreamPayload::SessionPrompt {
-                    prompt: "task 1".to_string(),
-                },
-            },
-        )
-        .await
-        .expect("submit 1");
-    assert!(matches!(
-        out1,
-        SubmitWorkstreamOutcome::Admitted {
-            bypassed_governor: false
-        }
-    ));
-
-    // 2nd and 3rd remote workstreams are queued FIFO with workerNodeId & workerNodeName
-    let out2 = acp
-        .workstream_governor
-        .submit_or_enqueue(
-            None,
-            db.clone(),
-            Arc::clone(&acp),
-            WorkstreamLaunchRequest {
-                session_id: remote_sids[1].clone(),
-                title: "Remote Task 2".to_string(),
-                project_id: Some(project.id.clone()),
-                project_name: Some(project.name.clone()),
-                parent_session_id: None,
-                is_remote: true,
-                worker_node_id: Some(node.id.clone()),
-                worker_node_name: Some(node.name.clone()),
-                calling_session_id: None,
-                payload: QueuedWorkstreamPayload::SessionPrompt {
-                    prompt: "task 2".to_string(),
-                },
-            },
-        )
-        .await
-        .expect("submit 2");
-    match out2 {
-        SubmitWorkstreamOutcome::Queued(summary) => {
-            assert_eq!(summary.position, 1);
-            assert_eq!(summary.reason, QueueReason::ConcurrencyLimit);
-            assert_eq!(summary.worker_node_id.as_deref(), Some(node.id.as_str()));
-            assert_eq!(summary.worker_node_name.as_deref(), Some("Linux Worker"));
-        }
-        other => panic!("expected Queued, got {:?}", other),
-    }
-
-    let out3 = acp
-        .workstream_governor
-        .submit_or_enqueue(
-            None,
-            db.clone(),
-            Arc::clone(&acp),
-            WorkstreamLaunchRequest {
-                session_id: remote_sids[2].clone(),
-                title: "Remote Task 3".to_string(),
-                project_id: Some(project.id.clone()),
-                project_name: Some(project.name.clone()),
-                parent_session_id: None,
-                is_remote: true,
-                worker_node_id: Some(node.id.clone()),
-                worker_node_name: Some(node.name.clone()),
-                calling_session_id: None,
-                payload: QueuedWorkstreamPayload::SessionPrompt {
-                    prompt: "task 3".to_string(),
-                },
-            },
-        )
-        .await
-        .expect("submit 3");
-    match out3 {
-        SubmitWorkstreamOutcome::Queued(summary) => {
-            assert_eq!(summary.position, 2);
-            assert_eq!(summary.worker_node_id.as_deref(), Some(node.id.as_str()));
-        }
-        other => panic!("expected Queued, got {:?}", other),
-    }
-
-    // Local workstream is still admitted immediately despite remote queue being non-empty
-    let out_local = acp
-        .workstream_governor
-        .submit_or_enqueue(
-            None,
-            db.clone(),
-            Arc::clone(&acp),
-            WorkstreamLaunchRequest {
-                session_id: local_session.id.clone(),
-                title: "Local Task".to_string(),
+                session_id: local_queued.id.clone(),
+                title: local_queued.title.clone(),
                 project_id: Some(project.id.clone()),
                 project_name: Some(project.name.clone()),
                 parent_session_id: None,
                 is_remote: false,
                 worker_node_id: None,
-                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
-                    prompt: "local".to_string(),
+                    prompt: "wait".to_string(),
                 },
             },
         )
         .await
-        .expect("submit local");
-    assert!(matches!(
-        out_local,
-        SubmitWorkstreamOutcome::Admitted {
-            bypassed_governor: false
-        }
-    ));
+        .expect("submit local queued");
+    assert!(matches!(local_out, SubmitWorkstreamOutcome::Queued(_)));
+    assert_eq!(acp.workstream_governor.queued_count(), 1);
 
-    // Finish 1st remote workstream and drain -> 2nd launches first (FIFO), 3rd remains queued
-    acp.workstream_governor.unmark_in_flight(&remote_sids[0]);
-    let drained1 = acp
+    // Draining back to calm resources only launches the local queue item.
+    acp.workstream_governor.unmark_in_flight(&local_active.id);
+    acp.workstream_governor.set_metrics_override(Some(
+        HostResourceMetrics::from_raw(20.0, 8, 16 * gib, 4 * gib, 12 * gib),
+    ));
+    let drained = acp
         .workstream_governor
         .drain_ready(None, db.clone(), Arc::clone(&acp))
         .await;
-    assert_eq!(drained1, 1);
-
-    // Wait briefly for spawned mock launcher to finish & trigger drain of 3rd
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    let launched = launched_order.lock().unwrap().clone();
-    assert_eq!(launched, vec![remote_sids[1].clone(), remote_sids[2].clone()]);
+    assert_eq!(drained, 1);
     assert_eq!(acp.workstream_governor.queued_count(), 0);
 }
 
@@ -479,7 +360,6 @@ async fn remote_workstream_fifo_queuing_and_draining_independent_of_local() {
 async fn captain_workspace_state_formats_remote_worker_telemetry_and_fallback() {
     let db = init_memory_db().await.expect("db");
     let acp = Arc::new(AcpSessionManager::default());
-    let global = UiSettings::default();
 
     let node = create_worker_node(
         &db,
@@ -502,7 +382,7 @@ async fn captain_workspace_state_formats_remote_worker_telemetry_and_fallback() 
     let node = get_worker_node(&db, &node.id).await.expect("reload");
 
     // 1. Without telemetry -> clean fallback format
-    let fallback = format_remote_worker_state_entry(&node, None, 0, 0, &global);
+    let fallback = format_remote_worker_state_entry(&node, None, 0, 0);
     assert_eq!(
         fallback,
         format!("Linux (id={}, os=linux, kind=remote_helix)", node.id)
@@ -512,11 +392,11 @@ async fn captain_workspace_state_formats_remote_worker_telemetry_and_fallback() 
     let mut tel = sample_telemetry(18.0, 26.0, Some(82.4), 1, 0);
     tel.ram_used_gb = 4.1;
     tel.ram_total_gb = 16.0;
-    let enriched = format_remote_worker_state_entry(&node, Some(&tel), 1, 0, &global);
+    let enriched = format_remote_worker_state_entry(&node, Some(&tel), 1, 0);
     assert_eq!(
         enriched,
         format!(
-            "Linux (id={}, os=linux, kind=remote_helix, CPU 18%, RAM 4.1/16.0 GB (26%), Disk 82.4 GB free, 1/3 active, 0 queued)",
+            "Linux (id={}, os=linux, kind=remote_helix, CPU 18%, RAM 4.1/16.0 GB (26%), Disk 82.4 GB free, 1 active, 0 queued)",
             node.id
         )
     );
@@ -542,7 +422,8 @@ async fn captain_workspace_state_formats_remote_worker_telemetry_and_fallback() 
             && state.contains("CPU 18%")
             && state.contains("RAM 4.1/16.0 GB (26%)")
             && state.contains("Disk 82.4 GB free")
-            && state.contains("1/3 active, 0 queued"),
+            && state.contains("1 active, 0 queued")
+            && !state.contains("1/3 active"),
         "unexpected workspace_state:\n{}",
         state
     );
