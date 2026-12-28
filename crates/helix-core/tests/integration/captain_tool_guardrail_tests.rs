@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use helix_core::acp::omp::OMP_CAPTAIN_READ_ONLY_TOOLS;
 use helix_core::acp::protocol::{
     ConfigOptionChoice, PermissionOption, SessionConfigOption, SessionNewResult,
 };
@@ -11,7 +12,6 @@ use helix_core::captain::{
 };
 use helix_core::service::{
     augment_stdio_args_for_session, augment_stdio_env_for_session, JCODE_CAPTAIN_DISABLED_TOOLS,
-    OMP_CAPTAIN_READ_ONLY_TOOLS,
 };
 use serde_json::json;
 

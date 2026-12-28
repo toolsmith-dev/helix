@@ -171,5 +171,25 @@
 }
 
 .doc-prose .heading-anchor {
-  @apply opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-zinc-500 hover:text-brand-400 no-underline text-base transition-opacity ml-1;
+  @apply inline-flex items-center justify-center align-middle shrink-0 rounded-md ml-1 p-1.5 text-zinc-400 hover:text-brand-300 hover:bg-white/[0.06] focus-visible:text-brand-300 focus-visible:bg-white/[0.06] no-underline transition-colors duration-150;
+}
+
+.doc-prose .heading-anchor svg {
+  @apply h-4 w-4 shrink-0;
+}
+
+.doc-prose .heading-anchor-check {
+  @apply hidden;
+}
+
+.doc-prose .heading-anchor.is-copied {
+  @apply text-emerald-300 bg-emerald-500/10;
+}
+
+.doc-prose .heading-anchor.is-copied .heading-anchor-icon {
+  @apply hidden;
+}
+
+.doc-prose .heading-anchor.is-copied .heading-anchor-check {
+  @apply block;
 }
