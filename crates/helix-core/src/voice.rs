@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -24,7 +24,8 @@ pub const VOICE_MODEL_DEFAULT_BASE_URL: &str =
 pub const VOICE_SAMPLE_RATE_HZ: u32 = 16_000;
 /// 5 minutes of 16 kHz mono 16-bit PCM = 16,000 * 2 * 300 = 9,600,000 bytes.
 pub const VOICE_MAX_PCM16_BYTES: usize = 16_000 * 2 * 300;
-const MODEL_IDLE_UNLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+pub const MODEL_IDLE_UNLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const MODEL_IDLE_REAPER_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy)]
 pub struct VoiceModelFileSpec {
@@ -1115,13 +1116,52 @@ impl LiveTranscriptSession {
 
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 struct LoadedVoiceModel {
-    model: ParakeetModel,
+    model: Option<ParakeetModel>,
     last_used: Instant,
 }
 
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 struct LoadedVoiceModel {
     last_used: Instant,
+}
+
+impl LoadedVoiceModel {
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    fn new(model: ParakeetModel) -> Self {
+        Self {
+            model: Some(model),
+            last_used: Instant::now(),
+        }
+    }
+
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    fn model_mut(&mut self) -> Result<&mut ParakeetModel, String> {
+        self.model
+            .as_mut()
+            .ok_or_else(|| "Voice model is not loaded".to_string())
+    }
+
+    fn touch(&mut self) {
+        self.last_used = Instant::now();
+    }
+}
+
+async fn evict_idle_model_slot(
+    loaded_model: &TokioMutex<Option<LoadedVoiceModel>>,
+    timeout: Duration,
+    now: Instant,
+) -> bool {
+    let mut guard = loaded_model.lock().await;
+    let stale = guard.as_ref().is_some_and(|loaded| {
+        now.saturating_duration_since(loaded.last_used) >= timeout
+    });
+    if !stale {
+        return false;
+    }
+    let removed = guard.take();
+    drop(guard);
+    drop(removed);
+    true
 }
 
 #[derive(Default)]
@@ -1141,6 +1181,19 @@ pub struct VoiceManager {
     download_state: Arc<TokioMutex<VoiceDownloadState>>,
     download_lock: Arc<TokioMutex<()>>,
     active_streams: Arc<TokioMutex<HashMap<String, Arc<LiveTranscriptSession>>>>,
+    idle_unload_timeout: Duration,
+    idle_reaper_interval: Duration,
+    idle_reaper_handle: StdMutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl Drop for VoiceManager {
+    fn drop(&mut self) {
+        if let Ok(mut handle) = self.idle_reaper_handle.lock() {
+            if let Some(handle) = handle.take() {
+                handle.abort();
+            }
+        }
+    }
 }
 
 impl Default for VoiceManager {
@@ -1163,7 +1216,20 @@ impl VoiceManager {
             download_state: Arc::new(TokioMutex::new(VoiceDownloadState::default())),
             download_lock: Arc::new(TokioMutex::new(())),
             active_streams: Arc::new(TokioMutex::new(HashMap::new())),
+            idle_unload_timeout: MODEL_IDLE_UNLOAD_TIMEOUT,
+            idle_reaper_interval: MODEL_IDLE_REAPER_INTERVAL,
+            idle_reaper_handle: StdMutex::new(None),
         }
+    }
+
+    pub fn with_idle_unload_timeout(mut self, timeout: Duration) -> Self {
+        self.idle_unload_timeout = timeout.max(Duration::from_millis(1));
+        self
+    }
+
+    pub fn with_idle_reaper_interval(mut self, interval: Duration) -> Self {
+        self.idle_reaper_interval = interval.max(Duration::from_millis(1));
+        self
     }
 
     pub fn model_dir(&self) -> PathBuf {
@@ -1233,16 +1299,79 @@ impl VoiceManager {
 
     pub async fn unload_model(&self) {
         let mut guard = self.loaded_model.lock().await;
-        *guard = None;
+        let removed = guard.take();
+        drop(guard);
+        drop(removed);
     }
 
     pub async fn evict_idle_model(&self) {
-        let mut guard = self.loaded_model.lock().await;
-        if let Some(loaded) = guard.as_ref() {
-            if loaded.last_used.elapsed() >= MODEL_IDLE_UNLOAD_TIMEOUT {
-                *guard = None;
+        let _ = self.evict_idle_model_at(Instant::now()).await;
+    }
+
+    /// Evicts the cached model if it has been idle for at least
+    /// `idle_unload_timeout` at `now`. Returns `true` if a model was unloaded.
+    pub async fn evict_idle_model_at(&self, now: Instant) -> bool {
+        evict_idle_model_slot(&self.loaded_model, self.idle_unload_timeout, now).await
+    }
+
+    /// Test seam: marks a synthetic model as loaded at `last_used` so idle
+    /// eviction can be tested without the ~636 MB ONNX weights on disk.
+    /// Never call from production code.
+    #[doc(hidden)]
+    pub async fn debug_set_model_loaded_at(&self, last_used: Instant) {
+        {
+            let mut guard = self.loaded_model.lock().await;
+            #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+            {
+                *guard = Some(LoadedVoiceModel {
+                    model: None,
+                    last_used,
+                });
+            }
+            #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+            {
+                *guard = Some(LoadedVoiceModel { last_used });
             }
         }
+        self.ensure_idle_reaper_started();
+    }
+
+    fn ensure_idle_reaper_started(&self) {
+        let mut handle_guard = match self.idle_reaper_handle.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if handle_guard.is_some() {
+            return;
+        }
+        let weak = Arc::downgrade(&self.loaded_model);
+        let timeout = self.idle_unload_timeout;
+        let interval = self.idle_reaper_interval.max(Duration::from_millis(1));
+        let handle = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let Some(loaded_model) = weak.upgrade() else {
+                    break;
+                };
+                evict_idle_model_slot(&loaded_model, timeout, Instant::now()).await;
+            }
+        });
+        *handle_guard = Some(handle);
+    }
+
+    fn selected_voice_model_id_from_config(&self) -> Option<String> {
+        let voice_root = self.models_root.parent()?;
+        let raw = std::fs::read_to_string(voice_root.join("config.json")).ok()?;
+        let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        value
+            .get("selectedModelId")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
     }
 
     pub async fn delete_model(&self) -> Result<VoiceModelStatus, String> {
@@ -1565,9 +1694,10 @@ impl VoiceManager {
         }
     }
 
-    /// Pre-warm the local voice model into memory ONLY if already installed on disk.
-    /// Never downloads the model and never touches the microphone.
-    /// Refreshes `last_used` so the existing 5-minute idle unload still reclaims RAM.
+    /// Pre-warm the local Parakeet model into memory ONLY if already installed on disk
+    /// and still selected by the persisted voice config. Never downloads the model and
+    /// never touches the microphone. The background idle reaper unloads it after
+    /// `MODEL_IDLE_UNLOAD_TIMEOUT` of voice inactivity.
     pub async fn prewarm(&self) -> Result<VoiceModelStatus, String> {
         if !is_voice_transcription_supported() {
             return Ok(self.get_status().await);
@@ -1578,14 +1708,21 @@ impl VoiceManager {
             return Ok(self.get_status().await);
         }
 
+        if let Some(selected) = self.selected_voice_model_id_from_config() {
+            if selected != VOICE_MODEL_ID {
+                return Ok(self.get_status().await);
+            }
+        }
+
         #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
         {
             // Fast path: if already loaded, just refresh `last_used`.
             {
                 let mut guard = self.loaded_model.lock().await;
                 if let Some(entry) = guard.as_mut() {
-                    entry.last_used = Instant::now();
+                    entry.touch();
                     drop(guard);
+                    self.ensure_idle_reaper_started();
                     return Ok(self.get_status().await);
                 }
             }
@@ -1595,18 +1732,16 @@ impl VoiceManager {
             tokio::task::spawn_blocking(move || -> Result<(), String> {
                 let mut guard = loaded_arc.blocking_lock();
                 if let Some(entry) = guard.as_mut() {
-                    entry.last_used = Instant::now();
+                    entry.touch();
                     return Ok(());
                 }
                 let model = load_parakeet_model(&model_dir)?;
-                *guard = Some(LoadedVoiceModel {
-                    model,
-                    last_used: Instant::now(),
-                });
+                *guard = Some(LoadedVoiceModel::new(model));
                 Ok(())
             })
             .await
             .map_err(|e| format!("Voice prewarm task panicked: {}", e))??;
+            self.ensure_idle_reaper_started();
         }
 
         Ok(self.get_status().await)
@@ -1641,16 +1776,21 @@ impl VoiceManager {
 
         #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
         {
+            {
+                let mut guard = self.loaded_model.lock().await;
+                if let Some(entry) = guard.as_mut() {
+                    entry.touch();
+                }
+            }
+            self.ensure_idle_reaper_started();
+
             let loaded_arc = self.loaded_model.clone();
             let model_dir = self.model_dir();
             let decoder: WordDecoderFn = Arc::new(move |samples: Vec<f32>| {
                 let mut guard = loaded_arc.blocking_lock();
                 if guard.is_none() {
                     let model = load_parakeet_model(&model_dir)?;
-                    *guard = Some(LoadedVoiceModel {
-                        model,
-                        last_used: Instant::now(),
-                    });
+                    *guard = Some(LoadedVoiceModel::new(model));
                 }
                 let entry = guard.as_mut().expect("model just loaded");
                 let params = ParakeetParams {
@@ -1658,10 +1798,10 @@ impl VoiceManager {
                     timestamp_granularity: Some(TimestampGranularity::Word),
                 };
                 let result = entry
-                    .model
+                    .model_mut()?
                     .transcribe_with(&samples, &params)
                     .map_err(|e| format!("Voice transcription failed: {}", e))?;
-                entry.last_used = Instant::now();
+                entry.touch();
                 Ok(extract_timed_words(&result, samples.len(), VOICE_SAMPLE_RATE_HZ))
             });
 
@@ -1796,6 +1936,7 @@ impl VoiceManager {
 
         #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
         {
+            self.ensure_idle_reaper_started();
             let model_dir = self.model_dir();
             let loaded_arc = self.loaded_model.clone();
             let started = Instant::now();
@@ -1804,19 +1945,16 @@ impl VoiceManager {
                 let mut guard = loaded_arc.blocking_lock();
                 if guard.is_none() {
                     let model = load_parakeet_model(&model_dir)?;
-                    *guard = Some(LoadedVoiceModel {
-                        model,
-                        last_used: Instant::now(),
-                    });
+                    *guard = Some(LoadedVoiceModel::new(model));
                 }
 
                 let entry = guard.as_mut().expect("model just loaded");
                 let params = ParakeetParams::default();
                 let result = entry
-                    .model
+                    .model_mut()?
                     .transcribe_with(&samples, &params)
                     .map_err(|e| format!("Voice transcription failed: {}", e))?;
-                entry.last_used = Instant::now();
+                entry.touch();
                 Ok(result.text.trim().to_string())
             })
             .await

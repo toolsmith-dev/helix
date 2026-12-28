@@ -325,6 +325,8 @@ pub struct UiSettings {
     pub captain_delegation_preference: String,
     #[serde(default)]
     pub voice_live_streaming: bool,
+    #[serde(default)]
+    pub voice_prewarm_model: bool,
 }
 
 impl Default for UiSettings {
@@ -369,6 +371,7 @@ impl Default for UiSettings {
                 default_captain_heartbeat_interval_seconds(),
             captain_delegation_preference: default_captain_delegation_preference(),
             voice_live_streaming: false,
+            voice_prewarm_model: false,
         }
     }
 }

@@ -1,9 +1,10 @@
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use helix_core::events::EventSink;
 use helix_core::voice::{
-    pcm16_le_to_f32, VoiceManager, VOICE_MAX_PCM16_BYTES, VOICE_MODEL_FILES, VOICE_MODEL_ID,
-    VOICE_SAMPLE_RATE_HZ,
+    pcm16_le_to_f32, VoiceManager, MODEL_IDLE_UNLOAD_TIMEOUT, VOICE_MAX_PCM16_BYTES,
+    VOICE_MODEL_FILES, VOICE_MODEL_ID, VOICE_SAMPLE_RATE_HZ,
 };
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -219,4 +220,93 @@ fn voice_transcription_support_matches_target_arch() {
         helix_core::voice::is_voice_transcription_supported(),
         expected
     );
+}
+
+#[tokio::test]
+async fn voice_manager_evicts_idle_model_only_after_timeout() {
+    let dir = temp_voice_dir("idle-evict");
+    let mgr = VoiceManager::new(dir.clone());
+    let now = Instant::now();
+
+    // 299s of inactivity keeps the model loaded.
+    mgr.debug_set_model_loaded_at(now - Duration::from_secs(299))
+        .await;
+    assert!(mgr.get_status().await.loaded);
+    assert!(
+        !mgr.evict_idle_model_at(now).await,
+        "model idle for less than the timeout must stay loaded"
+    );
+    assert!(mgr.get_status().await.loaded);
+
+    // Exactly at the timeout, eviction unloads it.
+    mgr.debug_set_model_loaded_at(now - MODEL_IDLE_UNLOAD_TIMEOUT)
+        .await;
+    assert!(mgr.evict_idle_model_at(now).await);
+    assert!(!mgr.get_status().await.loaded);
+
+    // Evicting when no model is loaded is a no-op.
+    assert!(!mgr.evict_idle_model_at(now).await);
+
+    // The public no-argument eviction helper also unloads a stale model.
+    mgr.debug_set_model_loaded_at(
+        Instant::now() - MODEL_IDLE_UNLOAD_TIMEOUT - Duration::from_secs(1),
+    )
+    .await;
+    assert!(mgr.get_status().await.loaded);
+    mgr.evict_idle_model().await;
+    assert!(!mgr.get_status().await.loaded);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn voice_model_idle_reaper_unloads_stale_model_in_background() {
+    let dir = temp_voice_dir("idle-reaper");
+    let mgr = VoiceManager::new(dir.clone())
+        .with_idle_unload_timeout(Duration::from_millis(200))
+        .with_idle_reaper_interval(Duration::from_millis(10));
+    let now = Instant::now();
+    mgr.debug_set_model_loaded_at(now - Duration::from_millis(400))
+        .await;
+    assert!(mgr.get_status().await.loaded);
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while mgr.get_status().await.loaded {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("idle reaper should unload the model without any UI action");
+    assert!(!mgr.get_status().await.loaded);
+
+    // A fresh load after eviction works and is retained (covered deterministically above).
+    mgr.debug_set_model_loaded_at(Instant::now()).await;
+    assert!(mgr.get_status().await.loaded);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn voice_prewarm_skips_parakeet_when_config_selects_another_model() {
+    let dir = temp_voice_dir("prewarm-selected");
+    let mgr = VoiceManager::new(dir.clone());
+    std::fs::create_dir_all(mgr.model_dir()).expect("create model dir");
+    for spec in VOICE_MODEL_FILES {
+        std::fs::write(mgr.model_dir().join(spec.filename), b"mock-weights")
+            .expect("write mock model file");
+    }
+    std::fs::write(
+        dir.join("voice").join("config.json"),
+        r#"{"selectedModelId":"qwen3-asr-0.6b-onnx-int4","computeDevice":"auto"}"#,
+    )
+    .expect("write voice config");
+
+    let status = mgr.prewarm().await.expect("prewarm returns status");
+    assert!(status.installed);
+    assert!(
+        !status.loaded,
+        "prewarm must not load Parakeet when another model is selected"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

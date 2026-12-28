@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import VoiceSettingsPanel from "./VoiceSettingsPanel";
 import * as api from "../api";
 import * as backend from "../backend";
+import { DEFAULT_SETTINGS, loadSettings } from "../settings";
 import type { VoiceModelStatus } from "../types";
 
 const notInstalled: VoiceModelStatus = {
@@ -161,5 +162,54 @@ describe("VoiceSettingsPanel", () => {
 
     fireEvent.click(toggle);
     expect(onUpdateSettings).toHaveBeenCalledWith({ voiceLiveStreaming: true });
+  });
+
+  it("renders the Parakeet startup preload toggle off by default and calls onUpdateSettings", async () => {
+    vi.spyOn(api, "getVoiceStatus").mockResolvedValue(installed);
+    const onUpdateSettings = vi.fn();
+    render(
+      <VoiceSettingsPanel
+        settings={{ ...DEFAULT_SETTINGS, voicePrewarmModel: false }}
+        onUpdateSettings={onUpdateSettings}
+      />,
+    );
+
+    const toggle = screen.getByRole("switch", {
+      name: /Preload NVIDIA Parakeet TDT 0.6B v3 \(INT8\) at startup/i,
+    });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(
+      screen.getByText(
+        /Preloads the ~636 MB ONNX model into memory at app startup/i,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/loads lazily on first dictation and unloads after 5 minutes idle/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/the switch is a no-op until it is installed/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(onUpdateSettings).toHaveBeenCalledWith({ voicePrewarmModel: true });
+  });
+
+  it("persists the Parakeet startup preload toggle via settings storage when no update handler is provided", async () => {
+    window.localStorage.clear();
+    vi.spyOn(api, "getVoiceStatus").mockResolvedValue(installed);
+    render(<VoiceSettingsPanel />);
+
+    const toggle = screen.getByRole("switch", {
+      name: /Preload NVIDIA Parakeet/i,
+    });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+
+    fireEvent.click(toggle);
+    expect(loadSettings().voicePrewarmModel).toBe(true);
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+
+    fireEvent.click(toggle);
+    expect(loadSettings().voicePrewarmModel).toBe(false);
+    expect(toggle).toHaveAttribute("aria-checked", "false");
   });
 });

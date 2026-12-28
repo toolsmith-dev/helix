@@ -73,6 +73,23 @@ export default function VoiceSettingsPanel({
       saveSettings({ ...current, voiceLiveStreaming: next });
     }
   };
+  const [localPrewarmModel, setLocalPrewarmModel] = useState<boolean>(
+    () => settings?.voicePrewarmModel ?? loadSettings().voicePrewarmModel,
+  );
+  const voicePrewarmModel =
+    settings !== undefined
+      ? Boolean(settings.voicePrewarmModel)
+      : localPrewarmModel;
+
+  const handleTogglePrewarmModel = (next: boolean) => {
+    setLocalPrewarmModel(next);
+    if (onUpdateSettings) {
+      onUpdateSettings({ voicePrewarmModel: next });
+    } else {
+      const current = loadSettings();
+      saveSettings({ ...current, voicePrewarmModel: next });
+    }
+  };
   const [status, setStatus] = useState<VoiceModelStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<"download" | "delete" | null>(
@@ -582,6 +599,40 @@ export default function VoiceSettingsPanel({
               Download Model (~670 MB)
             </Button>
           )}
+        </div>
+      </div>
+
+      <div className="rounded-lg border bg-card/50 p-4">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0 space-y-1">
+            <label
+              htmlFor="setting-voice-prewarm-model"
+              className="text-sm font-medium cursor-pointer"
+            >
+              {t("voice.preloadModelLabel")}
+            </label>
+            <p className="text-xs text-muted-foreground">
+              {t("voice.preloadModelDescription")}
+            </p>
+          </div>
+          <button
+            id="setting-voice-prewarm-model"
+            type="button"
+            role="switch"
+            aria-checked={voicePrewarmModel}
+            onClick={() => handleTogglePrewarmModel(!voicePrewarmModel)}
+            className={cn(
+              "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring mt-0.5",
+              voicePrewarmModel ? "bg-primary" : "bg-muted-foreground/30",
+            )}
+          >
+            <span
+              className={cn(
+                "pointer-events-none block h-4 w-4 rounded-full bg-background shadow-sm transition-transform",
+                voicePrewarmModel ? "translate-x-4" : "translate-x-0",
+              )}
+            />
+          </button>
         </div>
       </div>
 

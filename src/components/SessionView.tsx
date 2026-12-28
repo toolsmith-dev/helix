@@ -3123,13 +3123,21 @@ export default function SessionView({
     };
   }, [isDesktopVoiceEnv]);
 
-  // Pre-warm the local Parakeet model once on composer mount when voice is
-  // supported (installed-only on backend; never downloads or touches the mic).
+  // Preload the local Parakeet model only when the user opted in via Voice
+  // Settings (installed-only on backend; never downloads or touches the mic).
   useEffect(() => {
-    if (!voiceSupported || isInactiveTile || voicePrewarmedRef.current) return;
+    if (!activeSettings.voicePrewarmModel) return;
+    if (!isDesktopVoiceEnv || !voiceSupported || isInactiveTile) return;
+    if (voicePrewarmedRef.current) return;
     voicePrewarmedRef.current = true;
     void voicePrewarm().catch(() => {});
-  }, [voiceSupported, isInactiveTile]);
+  }, [
+    activeSettings.voicePrewarmModel,
+    isDesktopVoiceEnv,
+    voiceSupported,
+    isInactiveTile,
+  ]);
+
   const fileItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [attachments, setAttachmentsState] = useState<PromptAttachment[]>(() =>
     getSessionDraftAttachments(session.id),
