@@ -17,7 +17,7 @@ use helix_core::worker_nodes::{
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Notify};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 #[derive(Default)]
@@ -27,14 +27,34 @@ impl EventSink for NoopEventSink {
     fn emit(&self, _event: &str, _payload: Value) {}
 }
 
+#[derive(Default)]
+struct RecordingEventSink {
+    events: Arc<Mutex<Vec<(String, Value)>>>,
+}
+
+impl EventSink for RecordingEventSink {
+    fn emit(&self, event: &str, payload: Value) {
+        self.events
+            .lock()
+            .unwrap()
+            .push((event.to_string(), payload));
+    }
+}
+
 struct MockRemotePeer {
     base_url: String,
     get_session_live: Arc<AtomicBool>,
     dispatched_prompts: Arc<Mutex<Vec<String>>>,
     followup_prompts: Arc<Mutex<Vec<String>>>,
+    followup_started: Arc<Notify>,
+    followup_release: Arc<Notify>,
 }
 
 async fn start_mock_remote_peer() -> MockRemotePeer {
+    start_mock_remote_peer_with_followup_gate(false).await
+}
+
+async fn start_mock_remote_peer_with_followup_gate(gate_followups: bool) -> MockRemotePeer {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://127.0.0.1:{}", addr.port());
@@ -42,10 +62,14 @@ async fn start_mock_remote_peer() -> MockRemotePeer {
     let get_session_live = Arc::new(AtomicBool::new(true));
     let dispatched_prompts = Arc::new(Mutex::new(Vec::<String>::new()));
     let followup_prompts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let followup_started = Arc::new(Notify::new());
+    let followup_release = Arc::new(Notify::new());
 
     let get_session_live_srv = Arc::clone(&get_session_live);
     let dispatched_prompts_srv = Arc::clone(&dispatched_prompts);
     let followup_prompts_srv = Arc::clone(&followup_prompts);
+    let followup_started_srv = Arc::clone(&followup_started);
+    let followup_release_srv = Arc::clone(&followup_release);
 
     tokio::spawn(async move {
         loop {
@@ -56,6 +80,8 @@ async fn start_mock_remote_peer() -> MockRemotePeer {
             let get_session_live = Arc::clone(&get_session_live_srv);
             let dispatched_prompts = Arc::clone(&dispatched_prompts_srv);
             let followup_prompts = Arc::clone(&followup_prompts_srv);
+            let followup_started = Arc::clone(&followup_started_srv);
+            let followup_release = Arc::clone(&followup_release_srv);
 
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 8192];
@@ -207,6 +233,11 @@ async fn start_mock_remote_peer() -> MockRemotePeer {
                         .to_string();
                     followup_prompts.lock().unwrap().push(prompt_content);
 
+                    if gate_followups {
+                        followup_started.notify_one();
+                        followup_release.notified().await;
+                    }
+
                     let ws_tx_bg = ws_tx.clone();
                     tokio::spawn(async move {
                         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -248,6 +279,8 @@ async fn start_mock_remote_peer() -> MockRemotePeer {
         get_session_live,
         dispatched_prompts,
         followup_prompts,
+        followup_started,
+        followup_release,
     }
 }
 
@@ -516,5 +549,91 @@ async fn remote_send_prompt_matches_local_contract_by_not_inserting_user_message
         msgs.iter()
             .any(|m| m.role == "assistant" && m.content == "Initial remote response."),
         "assistant response should still be persisted"
+    );
+}
+
+#[tokio::test]
+async fn remote_bound_turn_emits_sessions_app_control_changed_on_start_and_finish() {
+    let peer = start_mock_remote_peer_with_followup_gate(true).await;
+    let (db, acp, session) = setup_remote_session(peer.base_url.clone()).await;
+
+    // Establish the live remote session so the next prompt uses the follow-up path.
+    service::send_prompt(
+        None,
+        &db,
+        &acp,
+        session.id.clone(),
+        "Initial remote prompt".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink: Arc<dyn EventSink> = Arc::new(RecordingEventSink {
+        events: Arc::clone(&events),
+    });
+
+    let db_bg = db.clone();
+    let acp_bg = Arc::clone(&acp);
+    let session_id = session.id.clone();
+    let sink_bg = Arc::clone(&sink);
+    let send_handle = tokio::spawn(async move {
+        service::send_prompt(
+            Some(sink_bg),
+            &db_bg,
+            &acp_bg,
+            session_id,
+            "Run the follow-up tests".to_string(),
+            None,
+        )
+        .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), peer.followup_started.notified())
+        .await
+        .expect("mock remote peer should receive the follow-up prompt");
+    assert!(
+        acp.active_turns.lock().unwrap().contains_key(&session.id),
+        "remote-bound turn should be registered in active_turns while gated"
+    );
+
+    let sessions_payloads = |events: &Mutex<Vec<(String, Value)>>| -> Vec<Value> {
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(event, _)| event == helix_core::app_control::APP_CONTROL_CHANGED_EVENT)
+            .filter(|(_, payload)| payload["scope"] == "sessions")
+            .map(|(_, payload)| payload.clone())
+            .collect()
+    };
+
+    let start_payloads = sessions_payloads(&events);
+    assert_eq!(
+        start_payloads,
+        vec![json!({ "scope": "sessions" })],
+        "expected one sessions app-control-changed event when the remote turn starts"
+    );
+
+    peer.followup_release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), send_handle)
+        .await
+        .expect("remote-bound turn should finish after releasing the gate")
+        .expect("send_prompt task should not panic")
+        .expect("send_prompt should succeed");
+
+    assert!(
+        !acp.active_turns.lock().unwrap().contains_key(&session.id),
+        "remote-bound turn should be removed from active_turns after completion"
+    );
+    let finish_payloads = sessions_payloads(&events);
+    assert_eq!(
+        finish_payloads,
+        vec![
+            json!({ "scope": "sessions" }),
+            json!({ "scope": "sessions" })
+        ],
+        "expected start and finish sessions app-control-changed events"
     );
 }

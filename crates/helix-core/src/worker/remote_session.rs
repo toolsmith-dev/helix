@@ -78,9 +78,10 @@ use crate::models::{
     REMOTE_SYNC_MODE_EXISTING_PATH, REMOTE_SYNC_MODE_GIT_BUNDLE, REMOTE_SYNC_MODE_NONE,
 };
 use crate::service::{
-    self, AcpConsoleEvent, AcpLogEvent, AcpSessionManager, ActiveTurnEntry, FileChangeEntry,
-    PersistedCompaction, PersistedSubagent, PersistedToolCall, PromptAttachment, RevertDiffResult,
-    SessionLiveState, SessionRemoteDirectoryListing, WorkspaceFileContent, WorkspaceFileDownload,
+    self, AcpConsoleEvent, AcpLogEvent, AcpSessionManager, ActiveTurnEntry, ActiveTurnGuard,
+    FileChangeEntry, PersistedCompaction, PersistedSubagent, PersistedToolCall, PromptAttachment,
+    RevertDiffResult, SessionLiveState, SessionRemoteDirectoryListing, WorkspaceFileContent,
+    WorkspaceFileDownload,
 };
 use crate::teamwork::executor::{build_peer_events_ws_url, build_peer_events_ws_url_with_ticket};
 use crate::terminal::{PtyScrollback, PtySessionInfo};
@@ -358,26 +359,6 @@ impl RemotePtyManager {
         )
         .await?;
         Ok(())
-    }
-}
-
-struct RemoteActiveTurnGuard {
-    active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
-    session_id: String,
-    turn_id: u64,
-}
-
-impl Drop for RemoteActiveTurnGuard {
-    fn drop(&mut self) {
-        if let Ok(mut map) = self.active_turns.lock() {
-            let should_remove = map
-                .get(&self.session_id)
-                .map(|entry| entry.turn_id == self.turn_id)
-                .unwrap_or(false);
-            if should_remove {
-                map.remove(&self.session_id);
-            }
-        }
     }
 }
 
@@ -1602,14 +1583,14 @@ pub async fn send_remote_bound_prompt_with_timing(
         subagents: Arc::new(StdMutex::new(Vec::new())),
         compactions: Arc::new(StdMutex::new(Vec::new())),
     };
-    let active_turn_guard = RemoteActiveTurnGuard {
-        active_turns: Arc::clone(&acp_manager.active_turns),
-        session_id: session.id.clone(),
+    let active_turn_guard = ActiveTurnGuard::register(
+        Arc::clone(&acp_manager.active_turns),
+        session.id.clone(),
         turn_id,
-    };
-    if let Ok(mut active) = acp_manager.active_turns.lock() {
-        active.insert(session.id.clone(), active_turn.clone());
-    }
+        active_turn.clone(),
+        None,
+        sink.clone(),
+    );
     if let Some(ref pid) = session.project_id {
         crate::activity::emit_project_activity_updated(db, acp_manager, sink.as_ref(), pid).await;
     }
