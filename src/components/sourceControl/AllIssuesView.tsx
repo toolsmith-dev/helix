@@ -61,6 +61,11 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { cn } from "../../lib/utils";
+import {
+  hasOpenModalDialog,
+  isComposingEvent,
+  isEditableElement,
+} from "../../utils/keyboard";
 import IssueDetailView from "./IssueDetailView";
 import IssueFilterPresetsMenu from "./IssueFilterPresetsMenu";
 import QueueIssueTaskModal, {
@@ -124,17 +129,6 @@ export interface AllIssuesViewProps {
 
 function issueItemKey(item: CrossProjectIssueItem): string {
   return `${item.projectId}:${item.issue.key}`;
-}
-
-function isEditableElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  return (
-    tag === "INPUT" ||
-    tag === "TEXTAREA" ||
-    tag === "SELECT" ||
-    target.isContentEditable
-  );
 }
 
 export default function AllIssuesView({
@@ -749,8 +743,9 @@ export default function AllIssuesView({
   // Keyboard shortcuts: j/k, Enter, o, /, r, Esc
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isComposingEvent(e)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (document.querySelector('[role="dialog"]')) return;
+      if (hasOpenModalDialog()) return;
 
       if (e.key === "Escape") {
         if (document.activeElement === searchInputRef.current) {
@@ -782,16 +777,21 @@ export default function AllIssuesView({
         return;
       }
 
-      if (e.key === "j" || e.key === "k") {
+      if (
+        e.key === "j" ||
+        e.key === "k" ||
+        e.key === "ArrowDown" ||
+        e.key === "ArrowUp"
+      ) {
         if (orderedVisibleItems.length === 0) return;
         e.preventDefault();
         const curIdx = selectedKey
           ? orderedVisibleItems.findIndex((i) => issueItemKey(i) === selectedKey)
           : -1;
-        const nextIdx =
-          e.key === "j"
-            ? Math.min(orderedVisibleItems.length - 1, curIdx + 1)
-            : Math.max(0, curIdx <= 0 ? 0 : curIdx - 1);
+        const isDown = e.key === "j" || e.key === "ArrowDown";
+        const nextIdx = isDown
+          ? Math.min(orderedVisibleItems.length - 1, curIdx + 1)
+          : Math.max(0, curIdx <= 0 ? 0 : curIdx - 1);
         const nextItem = orderedVisibleItems[nextIdx];
         if (nextItem) {
           const nextKey = issueItemKey(nextItem);

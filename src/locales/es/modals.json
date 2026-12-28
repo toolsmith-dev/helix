@@ -256,5 +256,38 @@
     "importing": "Importando…",
     "importButton_one": "Importar {{count}} sesión",
     "importButton_other": "Importar {{count}} sesiones"
+  },
+  "shortcuts": {
+    "title": "Atajos de teclado",
+    "subtitle": "Referencia rápida para navegación, redactor y triaje en Helix.",
+    "closeAria": "Cerrar atajos de teclado",
+    "close": "Cerrar",
+    "editInSettings": "Editar en Configuración",
+    "footerHint": "Pulsa ? fuera de campos de texto para abrir esta referencia.",
+    "sections": {
+      "globalWorkspace": "Global y espacio de trabajo",
+      "navigationTabs": "Navegación y pestañas",
+      "composer": "Redactor",
+      "triage": "Bandeja / Incidencias / PRs"
+    },
+    "items": {
+      "commandPalette": "Abrir paleta de comandos / búsqueda",
+      "openSettings": "Abrir Configuración",
+      "newQuickChat": "Nuevo chat rápido",
+      "newTeamwork": "Nueva sesión de Agent Teamwork",
+      "jumpAttention": "Ir al siguiente elemento pendiente",
+      "voiceDictation": "Iniciar / detener dictado por voz",
+      "directTabJump": "Ir directamente a la pestaña 1–9",
+      "sendMessage": "Enviar mensaje",
+      "insertNewline": "Insertar nueva línea en el mensaje",
+      "slashCommands": "Abrir selector de comandos /",
+      "mentionFiles": "Mencionar archivos del espacio de trabajo",
+      "triageNavigate": "Mover selección arriba / abajo",
+      "triageOpen": "Abrir o previsualizar elemento seleccionado",
+      "triageApprove": "Aprobar rápidamente el elemento seleccionado",
+      "triageDismiss": "Descartar o denegar el elemento seleccionado",
+      "triageReplyOrSearch": "Responder al elemento o enfocar búsqueda",
+      "triageOpenExternal": "Abrir el elemento seleccionado en el navegador"
+    }
   }
 }

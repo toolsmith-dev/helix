@@ -1470,6 +1470,75 @@ describe("SettingsModal", () => {
     });
   });
 
+  it("renders Phase 1 Workspace & Composer shortcut groups, records rebinding, and shows conflict warnings", async () => {
+    const user = userEvent.setup();
+    const onUpdateSettings = vi.fn();
+
+    const { rerender } = render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="shortcuts"
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Workspace & Panels")).toBeInTheDocument();
+    expect(screen.getByText("Composer")).toBeInTheDocument();
+
+    const sidebarRecorder = screen.getByRole("button", {
+      name: "Configure Toggle Left Sidebar shortcut",
+    });
+    expect(sidebarRecorder).toHaveTextContent("Ctrl+B");
+
+    await user.click(sidebarRecorder);
+    fireEvent.keyDown(window, {
+      key: "b",
+      code: "KeyB",
+      altKey: true,
+    });
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      workspaceShortcuts: {
+        ...DEFAULT_SETTINGS.workspaceShortcuts,
+        toggleSidebar: "Alt+B",
+      },
+    });
+
+    // Rerender with two actions sharing the same chord and verify conflict warning appears
+    rerender(
+      <SettingsModal
+        settings={{
+          ...DEFAULT_SETTINGS,
+          workspaceShortcuts: {
+            ...DEFAULT_SETTINGS.workspaceShortcuts,
+            toggleSidebar: "Ctrl+J",
+            toggleTerminal: "Ctrl+J",
+          },
+        }}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="shortcuts"
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("shortcut-conflict-toggleSidebar")).toHaveTextContent(
+      "Conflicts with Toggle Terminal Panel",
+    );
+    expect(screen.getByTestId("shortcut-conflict-toggleTerminal")).toHaveTextContent(
+      "Conflicts with Toggle Left Sidebar",
+    );
+  });
+
   it("mounts ConnectorsSettingsPanel under the Connectors tab", async () => {
     const user = userEvent.setup();
     render(

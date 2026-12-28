@@ -233,7 +233,77 @@
     "clearShortcutTitle": "Tastenkürzel entfernen",
     "resetToDefaultTitle": "Auf {{value}} zurücksetzen",
     "generalTitle": "Allgemeine & Chat-Tastenkürzel",
-    "generalDescription": "Integrierte Tastenkürzel für schnelle Navigation und Bearbeitung."
+    "generalDescription": "Integrierte Tastenkürzel für schnelle Navigation und Bearbeitung.",
+    "groups": {
+      "workspacePanels": "Arbeitsbereich & Panels",
+      "composer": "Eingabefeld"
+    },
+    "conflictWarning": "Konflikt mit {{others}}",
+    "configureAria": "Tastenkürzel für {{label}} konfigurieren",
+    "clearAria": "Tastenkürzel für {{label}} löschen",
+    "resetAria": "Tastenkürzel für {{label}} zurücksetzen",
+    "items": {
+      "missionControl": {
+        "label": "Mission Control",
+        "description": "Projektübergreifende Kommandozentrale und Aufgabenwarteschlange öffnen"
+      },
+      "inbox": {
+        "label": "Posteingang",
+        "description": "Posteingang für offene Aktionen & Benachrichtigungen öffnen"
+      },
+      "pullRequests": {
+        "label": "Pull Requests",
+        "description": "Projektübergreifenden Pull-Requests-Posteingang öffnen"
+      },
+      "issues": {
+        "label": "Issues & Arbeitselemente",
+        "description": "Projektübergreifenden Issues-Posteingang öffnen"
+      },
+      "toggleSidebar": {
+        "label": "Linke Seitenleiste umschalten",
+        "description": "Projekt- & Sitzungsleiste ein-/ausblenden (gibt Ctrl+B im Terminal unter Win/Linux für tmux frei)"
+      },
+      "toggleTerminal": {
+        "label": "Terminal-Panel umschalten",
+        "description": "Interaktives Terminal-Seitenpanel öffnen oder schließen"
+      },
+      "toggleDiffReview": {
+        "label": "Diff-Prüfpanel umschalten",
+        "description": "Seitenpanel für Dateiänderungen & Diff-Prüfung öffnen oder schließen"
+      },
+      "previousTab": {
+        "label": "Vorheriger Tab",
+        "description": "Zum vorherigen geöffneten Arbeitsbereich-Tab wechseln"
+      },
+      "nextTab": {
+        "label": "Nächster Tab",
+        "description": "Zum nächsten geöffneten Arbeitsbereich-Tab wechseln"
+      },
+      "openShortcutsModal": {
+        "label": "Tastenkürzel-Übersicht öffnen",
+        "description": "Alle Tastenkürzel anzeigen (öffnet auch mit ? außerhalb von Textfeldern)"
+      },
+      "cycleMode": {
+        "label": "Modus / Berechtigungen wechseln",
+        "description": "Aktiven Agentenmodus oder Berechtigungsstufe im Eingabefeld durchschalten"
+      },
+      "decreaseEffort": {
+        "label": "Denktiefe / Aufwand verringern",
+        "description": "Aktuelle Denk- oder Aufwandsstufe herabsetzen"
+      },
+      "increaseEffort": {
+        "label": "Denktiefe / Aufwand erhöhen",
+        "description": "Aktuelle Denk- oder Aufwandsstufe heraufsetzen"
+      },
+      "openModelPicker": {
+        "label": "Modellauswahl öffnen",
+        "description": "Agenten- & Modellauswahl öffnen und Suchfeld fokussieren"
+      },
+      "stopTurn": {
+        "label": "Laufende Antwort stoppen",
+        "description": "Laufende Antwort abbrechen (zweimal Esc innerhalb von 600 ms bei vorhandenem Entwurf)"
+      }
+    }
   },
   "memory": {
     "title": "Memory-Anbieter",

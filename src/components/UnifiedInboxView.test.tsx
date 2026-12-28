@@ -1340,4 +1340,27 @@ describe("UnifiedInboxView", () => {
     expect(filterToolbar.className).toContain("block");
     expect(filterToolbar.className).not.toContain("hidden");
   });
+
+  it("supports j/k keyboard navigation alongside ArrowDown/ArrowUp and renders the keyboard legend bar", async () => {
+    const onOpenSession = vi.fn();
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={onOpenSession}
+      />,
+    );
+
+    await screen.findByTestId("inbox-action-list");
+    expect(screen.getByTestId("inbox-keyboard-legend")).toBeInTheDocument();
+
+    // 'j' moves down to second item (pending_question s-q), Enter jumps to it
+    fireEvent.keyDown(window, { key: "j" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(onOpenSession).toHaveBeenCalledWith("s-q", "p1");
+
+    // 'k' moves back up to first item (pending_permission s-perm), Enter jumps to it
+    fireEvent.keyDown(window, { key: "k" });
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(onOpenSession).toHaveBeenCalledWith("s-perm", "p1");
+  });
 });

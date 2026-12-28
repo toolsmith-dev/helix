@@ -233,7 +233,77 @@
     "clearShortcutTitle": "Borrar atajo",
     "resetToDefaultTitle": "Restablecer a {{value}}",
     "generalTitle": "Atajos generales y de chat",
-    "generalDescription": "Atajos integrados de navegación rápida y edición."
+    "generalDescription": "Atajos integrados de navegación rápida y edición.",
+    "groups": {
+      "workspacePanels": "Espacio de trabajo y paneles",
+      "composer": "Redactor"
+    },
+    "conflictWarning": "En conflicto con {{others}}",
+    "configureAria": "Configurar atajo de {{label}}",
+    "clearAria": "Borrar atajo de {{label}}",
+    "resetAria": "Restablecer atajo de {{label}}",
+    "items": {
+      "missionControl": {
+        "label": "Control de Misión",
+        "description": "Abrir el centro de mando multiproyecto y la cola de tareas"
+      },
+      "inbox": {
+        "label": "Bandeja de entrada",
+        "description": "Abrir la bandeja de Acción necesaria y notificaciones"
+      },
+      "pullRequests": {
+        "label": "Pull Requests",
+        "description": "Abrir la bandeja multiproyecto de Pull Requests"
+      },
+      "issues": {
+        "label": "Incidencias y tareas",
+        "description": "Abrir la bandeja multiproyecto de incidencias y tareas"
+      },
+      "toggleSidebar": {
+        "label": "Alternar barra lateral izquierda",
+        "description": "Mostrar u ocultar la barra de proyectos y sesiones (cede Ctrl+B en la terminal en Win/Linux para tmux)"
+      },
+      "toggleTerminal": {
+        "label": "Alternar panel de terminal",
+        "description": "Abrir o cerrar el panel lateral de terminal interactiva"
+      },
+      "toggleDiffReview": {
+        "label": "Alternar panel de revisión de cambios",
+        "description": "Abrir o cerrar el panel lateral de archivos modificados y diff"
+      },
+      "previousTab": {
+        "label": "Pestaña anterior",
+        "description": "Cambiar a la pestaña abierta anterior"
+      },
+      "nextTab": {
+        "label": "Pestaña siguiente",
+        "description": "Cambiar a la siguiente pestaña abierta"
+      },
+      "openShortcutsModal": {
+        "label": "Abrir guía de atajos",
+        "description": "Mostrar todos los atajos de teclado (también se abre con ? fuera de campos de texto)"
+      },
+      "cycleMode": {
+        "label": "Cambiar modo / permisos",
+        "description": "Alternar el modo del agente o nivel de permisos con el foco en el redactor"
+      },
+      "decreaseEffort": {
+        "label": "Reducir razonamiento / esfuerzo",
+        "description": "Disminuir el nivel actual de razonamiento o esfuerzo"
+      },
+      "increaseEffort": {
+        "label": "Aumentar razonamiento / esfuerzo",
+        "description": "Incrementar el nivel actual de razonamiento o esfuerzo"
+      },
+      "openModelPicker": {
+        "label": "Abrir selector de modelo",
+        "description": "Abrir el selector de agente y modelo enfocando su búsqueda"
+      },
+      "stopTurn": {
+        "label": "Detener respuesta en curso",
+        "description": "Cancelar la respuesta activa (doble Esc en 600 ms si el redactor tiene borrador)"
+      }
+    }
   },
   "memory": {
     "title": "Proveedor de memoria",

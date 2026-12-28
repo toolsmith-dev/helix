@@ -1612,4 +1612,105 @@ describe("App (simple mode, preferences & windows)", () => {
     await user.click(dismissBtn);
     expect(api.dismissCaptainWorkstream).toHaveBeenCalledWith("ws-simple-1");
   });
+
+  it("handles Phase 1 App shortcuts: Mod+B sidebar toggle (yielding in terminal), Mod+Shift+[/] tab cycling, desktop Mod+1-9 jump, ?/Mod+/ cheat-sheet modal, and IME guard", async () => {
+    render(<App />);
+
+    await waitFor(() => {
+      expect(api.listProjects).toHaveBeenCalled();
+    });
+
+    // Sidebar starts open on desktop -> Mod+B toggles it closed and back open
+    const toggleSidebarBtn = screen.getByRole("button", {
+      name: "Toggle sidebar",
+    });
+    expect(toggleSidebarBtn).toHaveAttribute("aria-pressed", "true");
+
+    // IME composing event must be ignored
+    fireEvent.keyDown(window, {
+      key: "b",
+      code: "KeyB",
+      ctrlKey: true,
+      isComposing: true,
+    });
+    expect(toggleSidebarBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Terminal focus yields Ctrl+B (e.g. for tmux on Win/Linux)
+    const termPanel = document.createElement("div");
+    termPanel.setAttribute("data-terminal-panel", "true");
+    const termTextarea = document.createElement("textarea");
+    termTextarea.className = "xterm-helper-textarea";
+    termPanel.appendChild(termTextarea);
+    document.body.appendChild(termPanel);
+    try {
+      termTextarea.focus();
+      fireEvent.keyDown(termTextarea, {
+        key: "b",
+        code: "KeyB",
+        ctrlKey: true,
+      });
+      expect(toggleSidebarBtn).toHaveAttribute("aria-pressed", "true");
+    } finally {
+      termPanel.remove();
+    }
+
+    // Outside terminal -> Mod+B toggles sidebar
+    fireEvent.keyDown(window, { key: "b", code: "KeyB", ctrlKey: true });
+    expect(toggleSidebarBtn).toHaveAttribute("aria-pressed", "false");
+    fireEvent.keyDown(window, { key: "b", code: "KeyB", ctrlKey: true });
+    expect(toggleSidebarBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Open Inbox alongside Mission Control so there are 2 tabs to cycle and direct-jump
+    fireEvent.keyDown(window, {
+      key: "i",
+      code: "KeyI",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    expect(await screen.findByTestId("unified-inbox-view")).toBeInTheDocument();
+
+    // Mod+Shift+[ switches back to previous tab (Mission Control)
+    fireEvent.keyDown(window, {
+      key: "{",
+      code: "BracketLeft",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    expect(
+      await screen.findByTestId("mission-control-view"),
+    ).toBeInTheDocument();
+
+    // Mod+Shift+] switches forward to next tab (Inbox)
+    fireEvent.keyDown(window, {
+      key: "}",
+      code: "BracketRight",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    expect(await screen.findByTestId("unified-inbox-view")).toBeInTheDocument();
+
+    // Desktop-only Mod+1 jumps directly to tab 1 (Mission Control)
+    fireEvent.keyDown(window, {
+      key: "1",
+      code: "Digit1",
+      ctrlKey: true,
+    });
+    expect(
+      await screen.findByTestId("mission-control-view"),
+    ).toBeInTheDocument();
+
+    // Pressing ? outside editable elements opens the Keyboard Shortcuts cheat-sheet modal
+    fireEvent.keyDown(window, { key: "?" });
+    expect(
+      await screen.findByRole("dialog", { name: "Keyboard Shortcuts" }),
+    ).toBeInTheDocument();
+
+    // Mod+/ toggles it closed
+    fireEvent.keyDown(window, { key: "/", code: "Slash", ctrlKey: true });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Keyboard Shortcuts" }),
+      ).not.toBeInTheDocument();
+    });
+  });
 });

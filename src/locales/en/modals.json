@@ -256,5 +256,38 @@
     "importing": "Importing…",
     "importButton_one": "Import {{count}} Session",
     "importButton_other": "Import {{count}} Sessions"
+  },
+  "shortcuts": {
+    "title": "Keyboard Shortcuts",
+    "subtitle": "Quick reference for Helix navigation, composer controls, and triage.",
+    "closeAria": "Close keyboard shortcuts",
+    "close": "Close",
+    "editInSettings": "Edit in Settings",
+    "footerHint": "Press ? anywhere outside text inputs to open this reference.",
+    "sections": {
+      "globalWorkspace": "Global & Workspace",
+      "navigationTabs": "Navigation & Tabs",
+      "composer": "Composer",
+      "triage": "Inbox / Issues / PRs"
+    },
+    "items": {
+      "commandPalette": "Open command palette / search",
+      "openSettings": "Open Settings",
+      "newQuickChat": "New quick chat",
+      "newTeamwork": "New Agent Teamwork session",
+      "jumpAttention": "Jump to next attention item",
+      "voiceDictation": "Start / stop voice dictation",
+      "directTabJump": "Jump directly to tab 1–9",
+      "sendMessage": "Send message",
+      "insertNewline": "Insert new line in message",
+      "slashCommands": "Trigger slash command picker",
+      "mentionFiles": "Mention workspace files",
+      "triageNavigate": "Move selection up / down",
+      "triageOpen": "Open or preview selected item",
+      "triageApprove": "Quick-approve selected item",
+      "triageDismiss": "Dismiss or deny selected item",
+      "triageReplyOrSearch": "Reply to item or focus search",
+      "triageOpenExternal": "Open selected item in browser"
+    }
   }
 }

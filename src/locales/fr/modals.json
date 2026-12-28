@@ -256,5 +256,38 @@
     "importing": "Importation…",
     "importButton_one": "Importer {{count}} session",
     "importButton_other": "Importer {{count}} sessions"
+  },
+  "shortcuts": {
+    "title": "Raccourcis clavier",
+    "subtitle": "Référence rapide pour la navigation, la saisie et le triage dans Helix.",
+    "closeAria": "Fermer les raccourcis clavier",
+    "close": "Fermer",
+    "editInSettings": "Modifier dans les paramètres",
+    "footerHint": "Appuyez sur ? hors champ de texte pour ouvrir cette référence.",
+    "sections": {
+      "globalWorkspace": "Global et espace de travail",
+      "navigationTabs": "Navigation et onglets",
+      "composer": "Zone de saisie",
+      "triage": "Boîte de réception / Tickets / PR"
+    },
+    "items": {
+      "commandPalette": "Ouvrir la palette de commandes / recherche",
+      "openSettings": "Ouvrir les paramètres",
+      "newQuickChat": "Nouvelle discussion rapide",
+      "newTeamwork": "Nouvelle session Agent Teamwork",
+      "jumpAttention": "Aller au prochain élément à traiter",
+      "voiceDictation": "Démarrer / arrêter la dictée vocale",
+      "directTabJump": "Accéder directement à l'onglet 1–9",
+      "sendMessage": "Envoyer le message",
+      "insertNewline": "Insérer un saut de ligne",
+      "slashCommands": "Ouvrir le sélecteur de commandes /",
+      "mentionFiles": "Mentionner des fichiers de l'espace de travail",
+      "triageNavigate": "Déplacer la sélection haut / bas",
+      "triageOpen": "Ouvrir ou prévisualiser l'élément sélectionné",
+      "triageApprove": "Approuver rapidement l'élément sélectionné",
+      "triageDismiss": "Ignorer ou refuser l'élément sélectionné",
+      "triageReplyOrSearch": "Répondre à l'élément ou cibler la recherche",
+      "triageOpenExternal": "Ouvrir l'élément sélectionné dans le navigateur"
+    }
   }
 }

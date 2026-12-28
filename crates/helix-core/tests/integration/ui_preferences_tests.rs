@@ -447,6 +447,9 @@ async fn ui_settings_persists_sidebar_visibility_and_workspace_shortcuts() {
             inbox: "Alt+2".to_string(),
             pull_requests: "".to_string(),
             issues: "Ctrl+Shift+9".to_string(),
+            toggle_sidebar: "Alt+B".to_string(),
+            open_model_picker: "Ctrl+Shift+O".to_string(),
+            ..Default::default()
         },
         ..Default::default()
     };

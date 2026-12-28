@@ -32,7 +32,10 @@
     "askBtw": "Ask BTW",
     "askSideQuestion": "Ask side question",
     "captainTeamworkTooltip": "Ask Captain to orchestrate this message using Agent Teamwork (optional Team Preset).",
-    "voiceDictation": "Voice dictation"
+    "voiceDictation": "Voice dictation",
+    "modeSwitched": "Mode: {{mode}}",
+    "effortSwitched": "Thinking: {{level}}",
+    "pressEscAgainToStop": "Press Esc again to stop generation"
   },
   "emptyState": {
     "startConversation": "Start a conversation",
@@ -43,7 +46,9 @@
     "backToChat": "Back to Chat",
     "backToChatAria": "Back to chat",
     "toggleSidePanel": "Toggle side panel",
-    "collapseSidePanel": "Collapse side panel"
+    "collapseSidePanel": "Collapse side panel",
+    "terminal": "Terminal",
+    "toggleDiffReview": "Diff review"
   },
   "messageActions": {
     "saveToMemory": "Save to memory",

@@ -125,5 +125,13 @@
       "ariaLabel": "Responder a {{title}}",
       "submit": "Responder"
     }
+  },
+  "keyboardLegend": {
+    "navigate": "Navegar",
+    "open": "Abrir",
+    "approve": "Aprobar",
+    "dismiss": "Descartar",
+    "reply": "Responder",
+    "shortcuts": "Atajos"
   }
 }
