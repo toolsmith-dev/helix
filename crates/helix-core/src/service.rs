@@ -1389,6 +1389,29 @@ pub fn resolved_config_from_options(options: &[SessionConfigOption]) -> Resolved
     }
 }
 
+/// Fill resolved fields missing from the agent's returned catalog with the
+/// session's previously persisted selections. Resume/load responses (and some
+/// legacy responses) may omit configOptions entirely or partially; an explicit
+/// persisted override must not be wiped just because the catalog was omitted.
+fn resolved_config_with_persisted_fallback(
+    resolved: ResolvedSessionConfig,
+    session: &Session,
+) -> ResolvedSessionConfig {
+    ResolvedSessionConfig {
+        model: resolved.model.or_else(|| session.resolved_model.clone()),
+        mode: resolved.mode.or_else(|| session.resolved_mode.clone()),
+        thought_level: resolved
+            .thought_level
+            .or_else(|| session.resolved_thought_level.clone()),
+        effort_level: resolved
+            .effort_level
+            .or_else(|| session.resolved_effort_level.clone()),
+        context_mode: resolved
+            .context_mode
+            .or_else(|| session.resolved_context_mode.clone()),
+    }
+}
+
 fn override_for_aliases(
     overrides: &HashMap<String, String>,
     aliases: &[&str],
@@ -5640,27 +5663,18 @@ pub fn merge_default_config_options(
 }
 
 /// Validate a single config value against an agent's config catalog. Returns
-/// the trimmed value when the option id exists in the catalog and, for select
-/// options with advertised choices, the value is one of those choices.
-/// Invalid values return `None` so callers skip them instead of sending values
-/// the target agent does not understand.
+/// the canonical value when the option id exists in the catalog and passes the
+/// same validation used for explicit overrides (`validate_config_option_value`):
+/// select values must match an advertised choice (case-insensitive value/name
+/// and unique-prefix canonicalization). Invalid values return `None` so callers
+/// skip them instead of sending values the target agent does not understand.
 pub fn catalog_config_option_value(
     options: &[SessionConfigOption],
     option_id: &str,
     raw_value: &str,
 ) -> Option<String> {
-    let clean = raw_value.trim();
-    if clean.is_empty() {
-        return None;
-    }
     let option = options.iter().find(|opt| opt.id == option_id)?;
-    if option.kind.eq_ignore_ascii_case("select")
-        && !option.options.is_empty()
-        && !option.options.iter().any(|choice| choice.value == clean)
-    {
-        return None;
-    }
-    Some(clean.to_string())
+    validate_config_option_value(option, raw_value).ok()
 }
 
 /// Resolve layered default config values (e.g. agent, project, connector) in
@@ -7428,15 +7442,17 @@ async fn ensure_acp_session_attempt(
 
     let session_overrides = get_session_config_overrides(db, acp_manager, &session.id).await;
     let session_override_ids: HashSet<String> = session_overrides.keys().cloned().collect();
-    // Only send config values the agent's own catalog advertises. Invalid
-    // project/connector defaults are skipped instead of clobbering valid agent
-    // defaults (and no set_config_option is sent for unknown ids/values).
+    // Agent/project/connector defaults are scoped to the agent's catalog so an
+    // invalid default never clobbers a valid agent default or is sent as an
+    // unknown id/value. Explicit persisted per-session overrides are always
+    // preserved, even when a resume/load response advertises an empty or
+    // partial configOptions catalog.
     let effective_config: HashMap<String, String> = if context_sent {
         // A resumed ACP session already carries its own current config (e.g. OMP
         // restores its model from the session file). Only explicit per-session
         // overrides may modify it; agent/project/connector defaults are for new
         // sessions and must never clobber a resumed chat's model.
-        resolve_default_config_options_for_catalog(&catalog_options, &[&session_overrides])
+        session_overrides.clone()
     } else {
         let agent_defaults = parse_default_config_options_map(&agent.default_config_options);
         let project_defaults = project
@@ -7446,15 +7462,14 @@ async fn ensure_acp_session_attempt(
         let connector_defaults =
             crate::connectors::get_connector_default_config_options_for_session(db, session_id)
                 .await;
-        resolve_default_config_options_for_catalog(
+        let mut effective = resolve_default_config_options_for_catalog(
             &catalog_options,
-            &[
-                &agent_defaults,
-                &project_defaults,
-                &connector_defaults,
-                &session_overrides,
-            ],
-        )
+            &[&agent_defaults, &project_defaults, &connector_defaults],
+        );
+        for (config_id, value) in &session_overrides {
+            effective.insert(config_id.clone(), value.clone());
+        }
+        effective
     };
     let mut failed_override_ids: Vec<String> = Vec::new();
     for (config_id, value) in effective_config {
@@ -7673,12 +7688,9 @@ async fn ensure_acp_session_attempt(
                     // A fallback `session/new` after a failed resume must not
                     // overwrite the persisted resolved config with defaults.
                     if !resume_failed {
-                        persist_session_resolved_config(
-                            db,
-                            session_id,
-                            &resolved_config_from_options(&cached.config_options),
-                        )
-                        .await;
+                        let resolved = resolved_config_from_options(&cached.config_options);
+                        let resolved = resolved_config_with_persisted_fallback(resolved, &session);
+                        persist_session_resolved_config(db, session_id, &resolved).await;
                     }
                     if !failed_override_ids.is_empty() {
                         remove_session_config_overrides(

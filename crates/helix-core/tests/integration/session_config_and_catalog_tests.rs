@@ -254,6 +254,8 @@ struct MockAgentState {
     resume_error: StdMutex<Option<String>>,
     new_options: StdMutex<Vec<SessionConfigOption>>,
     resume_options: StdMutex<Vec<SessionConfigOption>>,
+    resume_models: StdMutex<Option<Value>>,
+    resume_modes: StdMutex<Option<Value>>,
     available_commands: StdMutex<Vec<AvailableCommand>>,
     probe_gate: StdMutex<Option<Arc<ProbeGate>>>,
     prompt_gate: StdMutex<Option<Arc<ProbeGate>>>,
@@ -276,6 +278,8 @@ impl MockAgentState {
             resume_error: StdMutex::new(None),
             new_options: StdMutex::new(new_options),
             resume_options: StdMutex::new(resume_options),
+            resume_models: StdMutex::new(None),
+            resume_modes: StdMutex::new(None),
             available_commands: StdMutex::new(Vec::new()),
             probe_gate: StdMutex::new(None),
             prompt_gate: StdMutex::new(None),
@@ -393,20 +397,33 @@ async fn start_mock_acp_agent(state: Arc<MockAgentState>) -> MockAcpAgent {
                             }
                             current_options = state.resume_options.lock().unwrap().clone();
                             let commands = state.available_commands.lock().unwrap().clone();
+                            let legacy_models = state.resume_models.lock().unwrap().clone();
+                            let legacy_modes = state.resume_modes.lock().unwrap().clone();
                             let sid = req
                                 .pointer("/params/sessionId")
                                 .and_then(Value::as_str)
                                 .unwrap_or("acp-resumed")
                                 .to_string();
                             if let Some(id_val) = id {
+                                let mut result = json!({
+                                    "sessionId": sid,
+                                    "configOptions": current_options,
+                                    "availableCommands": commands
+                                });
+                                if let Some(models) = legacy_models {
+                                    if let Some(obj) = result.as_object_mut() {
+                                        obj.insert("models".to_string(), models);
+                                    }
+                                }
+                                if let Some(modes) = legacy_modes {
+                                    if let Some(obj) = result.as_object_mut() {
+                                        obj.insert("modes".to_string(), modes);
+                                    }
+                                }
                                 let resp = json!({
                                     "jsonrpc": "2.0",
                                     "id": id_val,
-                                    "result": {
-                                        "sessionId": sid,
-                                        "configOptions": current_options,
-                                        "availableCommands": commands
-                                    }
+                                    "result": result
                                 });
                                 let _ = ws.send(WsMessage::Text(resp.to_string().into())).await;
                             }
@@ -3904,4 +3921,202 @@ async fn switch_session_context_scopes_project_defaults_to_target_agent_catalog(
     let stored = service::get_session(&db, session.id.clone()).await.unwrap();
     assert_eq!(stored.resolved_model.as_deref(), Some(OMP_AGENT_MODEL));
     assert_eq!(stored.resolved_thought_level.as_deref(), Some("medium"));
+}
+
+#[tokio::test]
+async fn resume_with_empty_config_options_still_applies_persisted_override() {
+    let db = init_memory_db().await.unwrap();
+    let mock_state = MockAgentState::new(default_catalog(), Vec::new());
+    let mock = start_mock_acp_agent(Arc::clone(&mock_state)).await;
+    let agent = create_mock_agent(&db, &mock).await;
+    let session = create_session(
+        &db,
+        None,
+        "Empty Resume Override".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let acp_first = ephemeral_manager();
+    acp_first
+        .probed_options
+        .lock()
+        .await
+        .insert(agent.id.clone(), default_catalog());
+    set_session_config_option(
+        None,
+        &db,
+        &acp_first,
+        session.id.clone(),
+        "model".to_string(),
+        CHOSEN_MODEL.to_string(),
+    )
+    .await
+    .unwrap();
+    query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
+        .bind("omp-empty-resume")
+        .bind(&session.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let acp_restarted = ephemeral_manager();
+    let sink = Arc::new(RecordingSink::default());
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    send_prompt(
+        Some(sink_dyn),
+        &db,
+        &acp_restarted,
+        session.id.clone(),
+        "continue".to_string(),
+        None,
+    )
+    .await
+    .expect("resume with empty configOptions should still run prompt");
+
+    assert_eq!(mock_state.session_resume_count.load(Ordering::SeqCst), 1);
+    assert_eq!(mock_state.session_new_count.load(Ordering::SeqCst), 0);
+    let calls = mock_state.set_config_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "model" && val == CHOSEN_MODEL),
+        "persisted explicit override must still be sent on empty-catalog resume: {:?}",
+        calls
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "model" && val == DEFAULT_MODEL),
+        "agent default must not be applied on resume: {:?}",
+        calls
+    );
+    assert!(
+        ui_events_contain(&sink, &format!("Applied default model = {}", CHOSEN_MODEL)),
+        "override application should be reported"
+    );
+
+    let after = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert_eq!(
+        after.resolved_model.as_deref(),
+        Some(CHOSEN_MODEL),
+        "persisted resolved model must survive an empty resume catalog"
+    );
+    assert_eq!(
+        parse_overrides(&after.config_overrides)
+            .get("model")
+            .map(String::as_str),
+        Some(CHOSEN_MODEL),
+        "persisted explicit override must survive an empty resume catalog"
+    );
+}
+
+#[tokio::test]
+async fn resume_with_legacy_models_modes_keeps_override_for_other_option() {
+    let db = init_memory_db().await.unwrap();
+    let mock_state = MockAgentState::new(default_catalog(), Vec::new());
+    *mock_state.resume_models.lock().unwrap() = Some(json!({
+        "currentModelId": DEFAULT_MODEL,
+        "availableModels": [
+            { "modelId": DEFAULT_MODEL, "name": "Model X" },
+            { "modelId": CHOSEN_MODEL, "name": "Model Y" }
+        ]
+    }));
+    *mock_state.resume_modes.lock().unwrap() = Some(json!({
+        "currentModeId": "default",
+        "availableModes": [
+            { "id": "default", "name": "Default" },
+            { "id": "plan", "name": "Plan" }
+        ]
+    }));
+    let mock = start_mock_acp_agent(Arc::clone(&mock_state)).await;
+    let agent = create_mock_agent(&db, &mock).await;
+    let session = create_session(
+        &db,
+        None,
+        "Legacy Resume Override".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let acp_first = ephemeral_manager();
+    acp_first
+        .probed_options
+        .lock()
+        .await
+        .insert(agent.id.clone(), default_catalog());
+    set_session_config_option(
+        None,
+        &db,
+        &acp_first,
+        session.id.clone(),
+        "thought_level".to_string(),
+        "high".to_string(),
+    )
+    .await
+    .unwrap();
+    query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
+        .bind("omp-legacy-resume")
+        .bind(&session.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let acp_restarted = ephemeral_manager();
+    send_prompt(
+        None,
+        &db,
+        &acp_restarted,
+        session.id.clone(),
+        "continue".to_string(),
+        None,
+    )
+    .await
+    .expect("legacy models/modes resume should still run prompt");
+
+    assert_eq!(mock_state.session_resume_count.load(Ordering::SeqCst), 1);
+    assert_eq!(mock_state.session_new_count.load(Ordering::SeqCst), 0);
+    let calls = mock_state.set_config_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "thought_level" && val == "high"),
+        "explicit override for an option outside the legacy models/modes catalog must still be sent: {:?}",
+        calls
+    );
+    assert!(
+        !calls.iter().any(|(_, cfg, _)| cfg == "model"),
+        "resume must not re-apply synthesized legacy model values as defaults: {:?}",
+        calls
+    );
+
+    let after = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert_eq!(
+        parse_overrides(&after.config_overrides)
+            .get("thought_level")
+            .map(String::as_str),
+        Some("high"),
+        "persisted explicit override must survive legacy resume response"
+    );
+    assert_eq!(
+        after.resolved_thought_level.as_deref(),
+        Some("high"),
+        "persisted resolved thought level must survive partial legacy resume catalog"
+    );
+    let cached_opts = acp_restarted
+        .sessions
+        .lock()
+        .await
+        .get(&session.id)
+        .expect("resumed session should be cached")
+        .config_options
+        .clone();
+    assert_eq!(
+        option_value(&cached_opts, "model").as_deref(),
+        Some(DEFAULT_MODEL)
+    );
+    assert_eq!(
+        option_value(&cached_opts, "mode").as_deref(),
+        Some("default")
+    );
 }
