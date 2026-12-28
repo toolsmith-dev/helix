@@ -1719,6 +1719,7 @@ pub async fn handle_create_session(
     }
     let reasoning_arg = thought_level_arg.or(effort_level_arg);
     let use_worktree_arg = opt_bool_val(args, "useWorktree");
+    let lightweight = opt_bool_val(args, "lightweight").unwrap_or(false);
     let branch_name_arg = opt_str(args, "branchName");
     let worker_node_ref = opt_str(args, "workerNodeId").or_else(|| opt_str(args, "workerNodeName"));
     let parent_session_id_arg = opt_str(args, "parentSessionId");
@@ -1902,7 +1903,17 @@ pub async fn handle_create_session(
         session.parent_session_id = Some(parent_id.clone());
     }
 
-    let should_use_worktree = if session.worker_node_id.is_some() {
+    if lightweight {
+        sqlx::query("UPDATE sessions SET session_kind = ? WHERE id = ?")
+            .bind(crate::models::SESSION_KIND_HELPER)
+            .bind(&session.id)
+            .execute(ctx.db)
+            .await
+            .map_err(|e| AppControlError::internal(e.to_string()))?;
+        session.session_kind = crate::models::SESSION_KIND_HELPER.to_string();
+    }
+
+    let should_use_worktree = if lightweight || session.worker_node_id.is_some() {
         false
     } else {
         match use_worktree_arg {
@@ -2045,7 +2056,13 @@ pub async fn handle_create_session(
                     } else {
                         Some(acp.workstream_governor.track_in_flight(sid.clone()))
                     };
+                    let helper_guard = if lightweight {
+                        Some(acp.workstream_governor.track_helper_in_flight(sid.clone()))
+                    } else {
+                        None
+                    };
                     let _ = service::send_prompt(sink.clone(), &db, &acp, sid, prompt_str, None).await;
+                    drop(helper_guard);
                     drop(flight_guard);
                     acp.workstream_governor
                         .trigger_drain(sink, db, Arc::clone(&acp));
@@ -2094,6 +2111,7 @@ pub async fn handle_create_session(
         "session": serialize_session_summary(&session, &project_names, prompt_dispatched, 0),
         "promptDispatched": prompt_dispatched,
         "queued": false,
+        "lightweight": lightweight,
         "focused": focused,
     });
     attach_create_config_fields(&mut payload, create_options.as_deref(), &session);

@@ -50,6 +50,8 @@
     "clearCompleted": "清除已完成",
     "completed": "已完成 ({{count}})",
     "projectCaptain": "项目 Captain",
+    "helper": "轻量助手",
+    "helperTooltip": "轻量异步助手 — 无需独立 worktree，不占用编码工作流并发名额，完成后自动归档",
     "emptyNoActiveWithArchived": "暂无活跃工作流。已完成的工作流已归档在下方。",
     "emptyNoneYet": "暂无活跃工作流。让 Captain 处理任务后，委派的工作流会显示在这里。",
     "status": {

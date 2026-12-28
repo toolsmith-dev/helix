@@ -50,6 +50,8 @@
     "clearCompleted": "Abgeschlossene leeren",
     "completed": "Abgeschlossen ({{count}})",
     "projectCaptain": "Projekt-Captain",
+    "helper": "Helfer",
+    "helperTooltip": "Leichtgewichtiger asynchroner Helfer — ohne Worktree und Coding-Workstream-Slot, wird nach Abschluss automatisch archiviert",
     "emptyNoActiveWithArchived": "Keine aktiven Workstreams. Abgeschlossene Workstreams sind unten archiviert.",
     "emptyNoneYet": "Noch keine aktiven Workstreams. Bitte Captain um eine Aufgabe, und er delegiert sie hierher.",
     "status": {

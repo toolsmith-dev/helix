@@ -16,7 +16,7 @@ use crate::models::{
     CaptainDelegation, Message, Project, Session, CAPTAIN_DELEGATION_STATUS_ACTIVE,
     CAPTAIN_DELEGATION_STATUS_COMPLETED, CAPTAIN_DELEGATION_STATUS_FAILED,
     CAPTAIN_DELEGATION_STATUS_SUPERSEDED, MESSAGE_VISIBILITY_VISIBLE, SESSION_KIND_CAPTAIN,
-    SESSION_KIND_PLANNING,
+    SESSION_KIND_HELPER, SESSION_KIND_PLANNING,
 };
 use crate::service::AcpSessionManager;
 
@@ -787,6 +787,8 @@ pub struct CaptainWorkstreamSummary {
     pub worker_node_name: Option<String>,
     #[serde(default)]
     pub is_teamwork: bool,
+    #[serde(default)]
+    pub is_helper: bool,
     pub last_message_preview: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teamwork_status: Option<String>,
@@ -940,6 +942,7 @@ pub struct CaptainChildPermissionMeta {
     pub project_id: Option<String>,
     pub project_name: Option<String>,
     pub worktree_branch: Option<String>,
+    pub is_helper: bool,
 }
 
 pub struct CaptainManager {
@@ -1787,6 +1790,24 @@ impl CaptainManager {
                 };
 
                 let now = Utc::now().to_rfc3339();
+                if meta.is_helper && event_kind == CaptainChildEventKind::TurnCompleted {
+                    let dismissed_now = Utc::now();
+                    if sqlx::query(
+                        "UPDATE sessions SET workstream_dismissed_at = COALESCE(workstream_dismissed_at, ?) WHERE id = ?",
+                    )
+                    .bind(dismissed_now)
+                    .bind(&meta.child_session_id)
+                    .execute(db)
+                    .await
+                    .is_ok()
+                    {
+                        if let Ok(updated) =
+                            crate::service::get_session(db, meta.child_session_id.clone()).await
+                        {
+                            emit_workstream_session_updated(sink, &updated);
+                        }
+                    }
+                }
                 emit_captain_child_event(
                     sink,
                     CaptainChildEventPayload {
@@ -2295,6 +2316,8 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
 ### 2. DELEGATION DISCIPLINE & FAST, NON-BLOCKING TURNS\n\
 - You are an **orchestrator**, not a direct coder. Do NOT edit project source files, run long builds/tests, or do heavy implementation directly in this Captain session.\n\
 - **Keep Captain turns fast (seconds, not minutes)** so the main Captain chat never blocks the user:\n\
+  - **Thin-router budget (1–2 fast tool rounds max)**: Batch independent read/control tool calls in parallel rather than serializing them one by one. If a request requires multi-step investigation, reading multiple files/PRs/logs, or bulk session inspection/restarts, immediately delegate it to a child helper session (`app_create_session` with `lightweight: true`), post a brief acknowledgment via `captain_post_message`, and end your turn right away.\n\
+  - **Lightweight async helpers (`lightweight: true`)**: Pass `lightweight: true` to `app_create_session` for quick research, triage, log/PR analysis, or multi-step orchestration checks. Lightweight helpers skip git worktrees (`useWorktree: false`), do NOT consume a local coding workstream slot (so you can still spin one up even when all coding workstreams are busy), wake you normally when done, and auto-archive out of Active Workstreams once finished.\n\
   - **NEVER run long-running or blocking shell commands directly in the Captain session** — including package installers (`winget`, `brew`, `apt`, `npm install`, etc.), builds, test suites, downloads, video rendering, or multi-step local environment setup.\n\
   - **Always delegate execution work** — including local machine setup, installs, builds, research, and code edits — to a child session (`app_create_session`) or Teamwork run (`app_start_teamwork`), post a quick acknowledgment via `captain_post_message`, and end your turn immediately so the user can keep chatting freely.\n\
   - **Reserve direct commands in Captain only for instantaneous (<2s) read-only/control checks** (like `gh pr view` or `git worktree remove`) when strictly necessary.\n\
@@ -2771,6 +2794,7 @@ pub async fn resolve_captain_child_meta(
         None
     };
 
+    let is_helper = session_kind.eq_ignore_ascii_case(SESSION_KIND_HELPER);
     Some(CaptainChildPermissionMeta {
         captain_session_id,
         child_session_id: child_session_id.to_string(),
@@ -2778,6 +2802,7 @@ pub async fn resolve_captain_child_meta(
         project_id,
         project_name,
         worktree_branch,
+        is_helper,
     })
 }
 
@@ -3030,6 +3055,7 @@ pub(crate) async fn derive_workstreams_for_sessions(
     let mut out = Vec::with_capacity(children.len());
     for child in children {
         let is_project_captain = child.session_kind.eq_ignore_ascii_case(SESSION_KIND_CAPTAIN);
+        let is_helper = child.session_kind.eq_ignore_ascii_case(SESSION_KIND_HELPER);
         let (project_name, project_accent_color) = child
             .project_id
             .as_deref()
@@ -3197,6 +3223,7 @@ pub(crate) async fn derive_workstreams_for_sessions(
                 .or_else(|| child.worker_node_id.clone()),
             worker_node_name: queued_info.and_then(|q| q.worker_node_name.clone()),
             is_teamwork,
+            is_helper,
             session_id: child.id,
             title: child.title,
             project_id: child.project_id,

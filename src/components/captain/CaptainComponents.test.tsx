@@ -1476,6 +1476,40 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(screen.getByTestId("captain-workstream-ws-m2")).toBeTruthy();
     expect(screen.getByTestId("captain-workstream-ws-m1")).toBeTruthy();
   });
+
+  it("renders a Helper badge on lightweight helper workstreams", () => {
+    const helperWorkstream: CaptainWorkstreamSummary = {
+      sessionId: "ws-helper-1",
+      title: "Quick PR Triage",
+      projectId: "proj-1",
+      projectName: "Helix",
+      agentConnectionId: "agent-1",
+      worktreePath: null,
+      worktreeBranch: null,
+      isRunning: true,
+      hasPendingPermission: false,
+      hasPendingQuestion: false,
+      state: "running",
+      isHelper: true,
+      lastMessagePreview: "Checking open PRs…",
+      createdAt: "2026-12-25T00:00:00Z",
+      updatedAt: "2026-12-25T00:01:00Z",
+    };
+
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={[helperWorkstream]}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const card = screen.getByTestId("captain-workstream-ws-helper-1");
+    expect(card).toHaveAttribute("data-helper", "true");
+    const badge = screen.getByTestId(
+      "captain-workstream-helper-badge-ws-helper-1",
+    );
+    expect(badge.textContent).toContain("Helper");
+  });
 });
 
 describe("CaptainStatusBar queued workstreams chip", () => {

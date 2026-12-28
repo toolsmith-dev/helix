@@ -50,6 +50,8 @@
     "clearCompleted": "Clear completed",
     "completed": "Completed ({{count}})",
     "projectCaptain": "Project Captain",
+    "helper": "Helper",
+    "helperTooltip": "Lightweight async helper — skips worktree and coding workstream slots, auto-archives when done",
     "emptyNoActiveWithArchived": "No active workstreams. Completed workstreams are archived below.",
     "emptyNoneYet": "No active workstreams yet. Ask Captain to tackle a task and it will delegate here.",
     "status": {

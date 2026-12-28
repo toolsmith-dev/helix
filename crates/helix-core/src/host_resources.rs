@@ -10,7 +10,7 @@ use sysinfo::{
 };
 
 use crate::db::Db;
-use crate::models::{SESSION_KIND_CAPTAIN, SESSION_KIND_PLANNING};
+use crate::models::{SESSION_KIND_CAPTAIN, SESSION_KIND_HELPER, SESSION_KIND_PLANNING};
 use crate::service::AcpSessionManager;
 use crate::ui_preferences::UiSettings;
 
@@ -540,6 +540,7 @@ pub async fn count_active_local_workstreams(
         };
         if session_kind.eq_ignore_ascii_case(SESSION_KIND_CAPTAIN)
             || session_kind.eq_ignore_ascii_case(SESSION_KIND_PLANNING)
+            || session_kind.eq_ignore_ascii_case(SESSION_KIND_HELPER)
         {
             continue;
         }
@@ -624,6 +625,7 @@ pub async fn count_active_workstreams_for_node(
         };
         if session_kind.eq_ignore_ascii_case(SESSION_KIND_CAPTAIN)
             || session_kind.eq_ignore_ascii_case(SESSION_KIND_PLANNING)
+            || session_kind.eq_ignore_ascii_case(SESSION_KIND_HELPER)
         {
             continue;
         }
@@ -698,6 +700,7 @@ pub async fn count_active_workstreams_by_node(
         };
         if session_kind.eq_ignore_ascii_case(SESSION_KIND_CAPTAIN)
             || session_kind.eq_ignore_ascii_case(SESSION_KIND_PLANNING)
+            || session_kind.eq_ignore_ascii_case(SESSION_KIND_HELPER)
         {
             continue;
         }
@@ -711,6 +714,58 @@ pub async fn count_active_workstreams_by_node(
     }
 
     counts
+}
+
+/// Count currently active lightweight helper sessions (`session_kind = 'helper'`)
+/// across live ACP turns and in-flight governor helper guards.
+pub async fn count_active_local_helpers(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+) -> usize {
+    let Some(mgr) = acp_manager else {
+        return 0;
+    };
+
+    let mut candidate_session_ids: HashSet<String> = mgr
+        .active_turns
+        .lock()
+        .ok()
+        .map(|g| g.keys().cloned().collect())
+        .unwrap_or_default();
+    candidate_session_ids.extend(mgr.workstream_governor.in_flight_helper_session_ids());
+
+    if candidate_session_ids.is_empty() {
+        return 0;
+    }
+
+    let mut count = 0usize;
+    for sid in candidate_session_ids {
+        let row: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT session_kind, worker_node_id FROM sessions WHERE id = ? LIMIT 1",
+        )
+        .bind(&sid)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+
+        let Some((session_kind, worker_node_id)) = row else {
+            continue;
+        };
+        if !session_kind.eq_ignore_ascii_case(SESSION_KIND_HELPER) {
+            continue;
+        }
+        let is_remote = worker_node_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|w| !w.is_empty());
+        if is_remote {
+            continue;
+        }
+        count += 1;
+    }
+
+    count
 }
 
 /// Collect a live [`HostResourceSnapshot`] with an explicit queued workstream count and

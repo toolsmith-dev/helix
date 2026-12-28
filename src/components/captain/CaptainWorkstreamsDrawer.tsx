@@ -27,6 +27,7 @@ import {
   Square,
   Users,
   X,
+  Zap,
 } from "lucide-react";
 import type {
   CaptainWorkstreamState,
@@ -713,6 +714,7 @@ export default function CaptainWorkstreamsDrawer({
     const StatusIcon = status.Icon;
     const isRunning = !ws.isQueued && (status.state === "running" || ws.isRunning);
     const isProjectCaptain = Boolean(ws.isProjectCaptain);
+    const isHelper = Boolean(ws.isHelper);
     const nestedActiveCount = ws.nestedActiveWorkstreamCount ?? 0;
     const nestedTotalCount = Math.max(
       ws.nestedWorkstreamCount ?? 0,
@@ -735,6 +737,7 @@ export default function CaptainWorkstreamsDrawer({
         data-testid={`captain-workstream-${ws.sessionId}`}
         data-workstream-state={ws.isQueued ? "queued" : status.state}
         data-project-captain={isProjectCaptain ? "true" : undefined}
+        data-helper={isHelper ? "true" : undefined}
         data-dismissed={isDismissed ? "true" : undefined}
         className={cn(
           "group rounded-xl border p-2.5 space-y-1.5 transition-colors min-w-0",
@@ -780,6 +783,7 @@ export default function CaptainWorkstreamsDrawer({
 
         {/* Row 2: Metadata badges */}
         {(isProjectCaptain ||
+          isHelper ||
           (ws.isQueued && typeof ws.queuePosition === "number") ||
           teamworkBadge ||
           ws.projectName ||
@@ -792,6 +796,16 @@ export default function CaptainWorkstreamsDrawer({
               >
                 <Compass className="h-2.5 w-2.5 shrink-0" />
                 <span>{t("workstreams.projectCaptain")}</span>
+              </span>
+            )}
+            {isHelper && (
+              <span
+                data-testid={`captain-workstream-helper-badge-${ws.sessionId}`}
+                title={t("workstreams.helperTooltip")}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[10px] font-medium"
+              >
+                <Zap className="h-2.5 w-2.5 shrink-0" />
+                <span>{t("workstreams.helper")}</span>
               </span>
             )}
             {ws.isQueued && typeof ws.queuePosition === "number" && (

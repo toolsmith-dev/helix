@@ -117,4 +117,23 @@ describe("PendingMessagesBar", () => {
     const sendingBtn = screen.getByRole("button", { name: /sending/i });
     expect(sendingBtn).toBeDisabled();
   });
+
+  it("clarifies non-interrupting queue hint and interrupt tooltip on Send now when busy", () => {
+    render(
+      <PendingMessagesBar
+        messages={[makePending({ id: "p1", text: "Queued follow-up" })]}
+        isBusy
+        onSendNow={vi.fn()}
+        onRemove={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByText("Queued — will send next when current turn finishes"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("pending-send-now-btn")).toHaveAttribute(
+      "title",
+      "Interrupt current turn and send now",
+    );
+  });
 });

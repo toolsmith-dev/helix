@@ -487,6 +487,7 @@ pub fn app_control_workspace_tool_definitions() -> Value {
                     "effortLevel": { "type": "string", "description": "Alias for thoughtLevel." },
                     "contextMode": { "type": "string", "enum": ["recent", "full", "compacted", "fresh"], "description": "Optional context transfer mode stored on the session and used for the next prompt/session open when context has not yet been sent. For remote-worker sessions, create-time model/mode/thought validation still uses the local/probed agent catalog." },
                     "useWorktree": { "type": "boolean", "description": "When true, create an isolated git worktree for the new session before dispatching the prompt." },
+                    "lightweight": { "type": "boolean", "description": "When true, create a lightweight async helper session (session_kind='helper') for quick research, triage, or orchestration. Forces useWorktree=false, does not consume a local coding workstream slot (subject to a separate helper concurrency cap), wakes Captain on completion, and auto-archives out of Active Workstreams when finished." },
                     "branchName": { "type": "string", "description": "Optional git branch name when useWorktree is true." },
                     "workerNodeId": { "type": "string", "description": "Optional remote worker node ID or name to run this session on a remote worker." },
                     "workerNodeName": { "type": "string", "description": "Optional remote worker node name (alias for workerNodeId)." },
@@ -2539,6 +2540,7 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "effortLevel",
                     "contextMode",
                     "useWorktree",
+                    "lightweight",
                     "branchName",
                     "workerNodeId",
                     "workerNodeName",
@@ -2567,6 +2569,7 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                 validate_enum(&cm, "contextMode", &["recent", "full", "compacted", "fresh"])?;
             }
             let _ = opt_bool(obj, "useWorktree")?;
+            let _ = opt_bool(obj, "lightweight")?;
             if let Some(ref b) = opt_non_empty_str(obj, "branchName")? {
                 if b.chars().count() > 160 {
                     return Err(AppControlError::invalid_params(
