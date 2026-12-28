@@ -4,6 +4,8 @@ export const INITIAL_CONSOLE_ENTRIES = 50;
 export const CONSOLE_ENTRIES_CHUNK = 50;
 export const INITIAL_ACP_LOG_ENTRIES = 30;
 export const ACP_LOG_ENTRIES_CHUNK = 30;
+export const INITIAL_TRANSCRIPT_UNITS = 30;
+export const TRANSCRIPT_UNITS_CHUNK = 30;
 
 export function useStableEntryKey<T extends object>(): (item: T) => number {
   const idsRef = useRef(new WeakMap<T, number>());
@@ -18,67 +20,98 @@ export function useStableEntryKey<T extends object>(): (item: T) => number {
   }, []);
 }
 
-export interface UseTailWindowOptions {
+export interface UseTailWindowOptions<T> {
   /** Number of trailing entries rendered initially. */
   initialCount: number;
   /** Number of additional entries revealed by each "Load earlier" click. */
   chunkSize: number;
   /** Resets the window (for example on session/worker change). */
   resetKey?: unknown;
+  /**
+   * Optional stable key used to track the pinned first visible entry across
+   * list rebuilds. Defaults to entry object identity (`items.indexOf`).
+   */
+  getKey?: (item: T) => unknown;
 }
 
 export interface TailWindowResult<T> {
   visibleItems: T[];
-  /** Number of entries before the visible window. */
+  /** Number of entries before the visible window in the current backing list. */
   hiddenCount: number;
   totalCount: number;
   hasEarlier: boolean;
   /** Reveal one earlier chunk while keeping the currently visible range. */
   loadEarlier: () => void;
-  /** Freeze the current first visible entry so appends never drop it while scrolled up. */
+  /** Freeze the current first visible entry so appends don't drop it while scrolled up. */
   pinStart: () => void;
-  /** Return to trailing-window mode when follow returns to the bottom. */
+  /**
+   * Drop the pinned anchor when follow returns to the bottom. Earlier entries
+   * the user already loaded stay visible (windowSize stays expanded) until
+   * `resetKey` changes / the panel unmounts.
+   */
   releaseStart: () => void;
 }
 
-interface TailWindowState<T> {
+interface TailWindowState {
   resetKey: unknown;
   windowSize: number;
-  anchor: T | null;
+  anchored: boolean;
+  anchorKey: unknown;
 }
 
 /**
- * Tail-only windowing for append-only log lists.
+ * Tail-only windowing for append-only lists (and grouped transcript units).
  *
  * Normally renders the trailing `initialCount` entries. When the user scrolls
  * away from the bottom, `pinStart()` anchors the first visible entry by
- * identity so live appends at the tail never drop the entry being read (even
- * when the backing state array evicts its oldest entries at its cap).
+ * identity/key so live appends at the tail never drop the entry being read.
+ * If the anchor is evicted from the front of a capped ring buffer, the window
+ * falls back to the oldest surviving entries (`startIndex = 0`) instead of
+ * snapping back to the tail.
  */
 export function useTailWindow<T>(
   items: T[],
-  options: UseTailWindowOptions,
+  options: UseTailWindowOptions<T>,
 ): TailWindowResult<T> {
   const initial = Math.max(1, options.initialCount);
   const chunk = Math.max(1, options.chunkSize);
   const resetKey = options.resetKey;
+  const getKey = options.getKey;
 
-  const [state, setState] = useState<TailWindowState<T>>(() => ({
+  const [state, setState] = useState<TailWindowState>(() => ({
     resetKey,
     windowSize: initial,
-    anchor: null,
+    anchored: false,
+    anchorKey: null,
   }));
 
   let current = state;
-  if (state.resetKey !== resetKey) {
-    current = { resetKey, windowSize: initial, anchor: null };
+  if (
+    state.resetKey !== resetKey ||
+    (state.anchored && items.length === 0)
+  ) {
+    current = {
+      resetKey,
+      windowSize: initial,
+      anchored: false,
+      anchorKey: null,
+    };
     setState(current);
   }
 
-  const anchorIndex =
-    current.anchor !== null ? items.indexOf(current.anchor) : -1;
+  const anchorIndex = current.anchored
+    ? items.findIndex((item) =>
+        Object.is(getKey ? getKey(item) : item, current.anchorKey),
+      )
+    : -1;
   const tailStart = Math.max(0, items.length - current.windowSize);
-  const startIndex = anchorIndex >= 0 ? anchorIndex : tailStart;
+  const anchorEvicted =
+    current.anchored && anchorIndex < 0 && items.length > 0;
+  const startIndex = anchorEvicted
+    ? 0
+    : anchorIndex >= 0
+      ? anchorIndex
+      : tailStart;
   const visibleItems = useMemo(
     () => items.slice(startIndex),
     [items, startIndex],
@@ -91,65 +124,103 @@ export function useTailWindow<T>(
 
   const loadEarlier = useCallback(() => {
     setState((prev) => {
-      const base =
+      const base: TailWindowState =
         prev.resetKey === resetKey
           ? prev
-          : { resetKey, windowSize: initial, anchor: null };
+          : {
+              resetKey,
+              windowSize: initial,
+              anchored: false,
+              anchorKey: null,
+            };
       const latestItems = itemsRef.current;
-      const anchorIdx =
-        base.anchor !== null ? latestItems.indexOf(base.anchor) : -1;
+      const keyOf = (item: T): unknown => (getKey ? getKey(item) : item);
+      const anchorIdx = base.anchored
+        ? latestItems.findIndex((item) =>
+            Object.is(keyOf(item), base.anchorKey),
+          )
+        : -1;
       const currentStart =
-        anchorIdx >= 0
-          ? anchorIdx
-          : Math.max(0, latestItems.length - base.windowSize);
+        base.anchored && anchorIdx < 0
+          ? 0
+          : anchorIdx >= 0
+            ? anchorIdx
+            : Math.max(0, latestItems.length - base.windowSize);
       if (currentStart <= 0) return base;
       const nextStart = Math.max(0, currentStart - chunk);
       return {
         resetKey,
-        windowSize: Math.max(base.windowSize, latestItems.length - nextStart),
-        anchor: latestItems[nextStart] ?? null,
+        windowSize: Math.max(
+          base.windowSize,
+          latestItems.length - nextStart,
+        ),
+        anchored: true,
+        anchorKey: keyOf(latestItems[nextStart]),
       };
     });
-  }, [chunk, initial, resetKey]);
+  }, [chunk, getKey, initial, resetKey]);
 
   const pinStart = useCallback(() => {
     const first = visibleItemsRef.current[0];
     if (first === undefined) return;
     setState((prev) => {
-      const base =
+      const base: TailWindowState =
         prev.resetKey === resetKey
           ? prev
-          : { resetKey, windowSize: initial, anchor: null };
-      if (base.anchor === first) return base;
+          : {
+              resetKey,
+              windowSize: initial,
+              anchored: false,
+              anchorKey: null,
+            };
       const latestItems = itemsRef.current;
-      const firstIdx = latestItems.indexOf(first);
+      const keyOf = (item: T): unknown => (getKey ? getKey(item) : item);
+      const firstKey = keyOf(first);
+      const firstIdx = latestItems.findIndex((item) =>
+        Object.is(keyOf(item), firstKey),
+      );
       if (firstIdx < 0) return base;
+      if (base.anchored && Object.is(base.anchorKey, firstKey)) return base;
       return {
         resetKey,
-        windowSize: Math.max(base.windowSize, latestItems.length - firstIdx),
-        anchor: first,
+        windowSize: Math.max(
+          base.windowSize,
+          latestItems.length - firstIdx,
+        ),
+        anchored: true,
+        anchorKey: firstKey,
       };
     });
-  }, [initial, resetKey]);
+  }, [getKey, initial, resetKey]);
 
   const releaseStart = useCallback(() => {
     setState((prev) => {
-      if (prev.resetKey !== resetKey) {
-        return { resetKey, windowSize: initial, anchor: null };
-      }
-      if (prev.anchor === null) return prev;
+      const base: TailWindowState =
+        prev.resetKey === resetKey
+          ? prev
+          : {
+              resetKey,
+              windowSize: initial,
+              anchored: false,
+              anchorKey: null,
+            };
+      if (!base.anchored) return base;
       const latestItems = itemsRef.current;
-      const anchorIdx = latestItems.indexOf(prev.anchor);
+      const keyOf = (item: T): unknown => (getKey ? getKey(item) : item);
+      const anchorIdx = latestItems.findIndex((item) =>
+        Object.is(keyOf(item), base.anchorKey),
+      );
       return {
         resetKey,
         windowSize:
           anchorIdx >= 0
-            ? Math.max(prev.windowSize, latestItems.length - anchorIdx)
-            : prev.windowSize,
-        anchor: null,
+            ? Math.max(base.windowSize, latestItems.length - anchorIdx)
+            : Math.max(base.windowSize, latestItems.length),
+        anchored: false,
+        anchorKey: null,
       };
     });
-  }, [initial, resetKey]);
+  }, [getKey, initial, resetKey]);
 
   return {
     visibleItems,

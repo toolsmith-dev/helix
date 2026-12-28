@@ -361,9 +361,11 @@ import { appendConsoleEntry } from "../utils/consoleEntries";
 import {
   appendAcpLogEntry,
   capLiveToolCall,
+  capLiveSubagentState,
   MAX_SESSION_CONSOLE_ENTRIES,
   normalizeAcpLogEntries,
   normalizeConsoleEntries,
+  normalizeLiveSubagents,
 } from "../utils/payloadCaps";
 import { hasScrollOverflow, isElementNearBottom } from "../utils/scrollFollow";
 import { AcpConsolePanel, AcpLogPanel } from "./SessionLogPanels";
@@ -3653,7 +3655,7 @@ export default function SessionView({
                 : "working",
         );
         setPlanEntries(liveState.plan ?? []);
-        setLiveSubagents(liveState.subagents ?? []);
+        setLiveSubagents(normalizeLiveSubagents(liveState.subagents ?? []));
         setLiveCompactions(liveState.compactions ?? []);
         setPendingPermissions(liveState.pendingPermissions ?? []);
         if (liveState.streamingText) {
@@ -4036,7 +4038,7 @@ export default function SessionView({
       ) {
         syncRemoteTurnStart();
         setIsLoading(true);
-        const incoming = event.payload.subagent;
+        const incoming = capLiveSubagentState(event.payload.subagent);
         setLiveSubagents((prev) => {
           const idx = prev.findIndex((s) => s.sessionId === incoming.sessionId);
           if (idx >= 0) {
@@ -6141,7 +6143,7 @@ export default function SessionView({
             setStreamingThought(live.streamingThought ?? "");
             setToolCalls((live.toolCalls ?? []).map(capLiveToolCall));
             setPlanEntries(live.plan ?? []);
-            setLiveSubagents(live.subagents ?? []);
+            setLiveSubagents(normalizeLiveSubagents(live.subagents ?? []));
             setLiveCompactions(live.compactions ?? []);
             setPendingPermissions(live.pendingPermissions ?? []);
             if (live.streamingText) {

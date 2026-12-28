@@ -9,7 +9,8 @@ use helix_core::db::init_memory_db;
 use helix_core::events::{EventHub, EventSink, FanoutEventSink};
 use helix_core::service::{
     disconnect_session_acp, get_session_live_state, AcpConsoleEvent, AcpLogEvent,
-    AcpSessionManager, MAX_SESSION_ACP_LOGS, MAX_SESSION_CONSOLE_ENTRIES,
+    AcpSessionManager, ActiveTurnEntry, PendingPermission, PersistedSubagent,
+    MAX_LIVE_SUBAGENT_FIELD_BYTES, MAX_SESSION_ACP_LOGS, MAX_SESSION_CONSOLE_ENTRIES,
     MAX_SESSION_CONSOLE_ENTRY_TEXT_BYTES,
 };
 
@@ -270,6 +271,8 @@ fn acp_tool_call_stdout_stderr_output_keeps_stderr_tail() {
 
 #[test]
 fn acp_tool_call_truncation_respects_utf8_boundaries_in_both_directions() {
+    let suffix = "\n... [truncated]";
+    let prefix = "... [truncated]\n";
     let emoji_command = format!("cmd {}", "🚀".repeat(MAX_LIVE_TOOL_FIELD_BYTES / 4 + 256));
     let emoji_output = format!(
         "{}🚀end",
@@ -285,16 +288,25 @@ fn acp_tool_call_truncation_respects_utf8_boundaries_in_both_directions() {
     }));
 
     let command = command.expect("command");
+    let command_budget = MAX_LIVE_TOOL_FIELD_BYTES - suffix.len();
+    let mut expected_command = String::from("cmd ");
+    while expected_command.len() + "🚀".len() <= command_budget {
+        expected_command.push_str("🚀");
+    }
+    expected_command.push_str(suffix);
+    assert_eq!(command, expected_command);
     assert!(command.len() <= MAX_LIVE_TOOL_FIELD_BYTES);
-    assert!(command.starts_with("cmd 🚀"));
-    assert!(command.ends_with("\n... [truncated]"));
 
     let output = output.expect("output");
+    let output_budget = MAX_LIVE_TOOL_FIELD_BYTES - prefix.len();
+    let mut start = emoji_output.len() - output_budget;
+    while start < emoji_output.len() && !emoji_output.is_char_boundary(start) {
+        start += 1;
+    }
+    let expected_output = format!("{}{}", prefix, &emoji_output[start..]);
+    assert_eq!(output, expected_output);
     assert!(output.len() <= MAX_LIVE_TOOL_FIELD_BYTES);
-    assert!(output.starts_with("... [truncated]\n"));
     assert!(output.ends_with("🚀end"));
-    // Every byte before the prefix was cut on a char boundary: re-slicing must stay valid.
-    assert!(output.is_char_boundary(output.len()));
 }
 
 #[tokio::test]
@@ -360,21 +372,126 @@ async fn acp_session_manager_caps_non_coalesced_console_entry_from_tail_utf8_saf
         timestamp: "2026-01-01T00:00:00Z".to_string(),
         source: "info".to_string(),
         title: Some("huge".to_string()),
-        text: large,
+        text: large.clone(),
     });
 
     let console = mgr.get_console_entries(sid);
     assert_eq!(console.len(), 1);
     let text = &console[0].text;
+    let prefix = "... [truncated]\n";
+    let tail_budget = MAX_SESSION_CONSOLE_ENTRY_TEXT_BYTES - prefix.len();
+    let mut start = large.len() - tail_budget;
+    while start < large.len() && !large.is_char_boundary(start) {
+        start += 1;
+    }
+    let expected = format!("{}{}", prefix, &large[start..]);
+    assert_eq!(text, &expected);
     assert!(text.len() <= MAX_SESSION_CONSOLE_ENTRY_TEXT_BYTES);
-    assert!(text.starts_with("... [truncated]\n"));
     assert!(text.ends_with(marker));
-    assert!(text.is_char_boundary(0));
+    assert_eq!(text.matches("... [truncated]").count(), 1);
 
     // Live-state hydration must expose the same capped text.
     let live = get_session_live_state(&mgr, sid.to_string())
         .await
         .expect("live state with buffered console output");
-    assert!(live.console_entries[0].text.len() <= MAX_SESSION_CONSOLE_ENTRY_TEXT_BYTES);
-    assert!(live.console_entries[0].text.ends_with(marker));
+    assert_eq!(live.console_entries[0].text, *text);
+}
+
+#[tokio::test]
+async fn live_state_normalizes_oversized_subagent_fields_and_pending_permission_raw_input() {
+    let mgr = AcpSessionManager::default();
+    let sid = "session-live-payload-caps";
+    let huge_output = format!(
+        "{}🚀SUBAGENT-END",
+        "o".repeat(MAX_LIVE_SUBAGENT_FIELD_BYTES + 2048)
+    );
+    let huge_prompt = format!(
+        "PROMPT-START {}",
+        "p".repeat(MAX_LIVE_SUBAGENT_FIELD_BYTES + 2048)
+    );
+    let subagent = PersistedSubagent {
+        session_id: "child-live".to_string(),
+        parent_session_id: Some(sid.to_string()),
+        title: Some("Child".to_string()),
+        description: Some(format!(
+            "DESC-START {}",
+            "d".repeat(MAX_LIVE_SUBAGENT_FIELD_BYTES + 1024)
+        )),
+        status: "running".to_string(),
+        stop_reason: None,
+        error: Some(format!(
+            "ERR-START {}",
+            "e".repeat(MAX_LIVE_SUBAGENT_FIELD_BYTES + 1024)
+        )),
+        cwd: Some("/repo".to_string()),
+        prompt: Some(huge_prompt),
+        output: Some(huge_output),
+    };
+
+    mgr.active_turns.lock().unwrap().insert(
+        sid.to_string(),
+        ActiveTurnEntry {
+            turn_id: 1,
+            started_at_ms: 1,
+            streaming_text: Arc::new(Mutex::new(String::new())),
+            streaming_thought: Arc::new(Mutex::new(String::new())),
+            tool_calls: Arc::new(Mutex::new(Vec::new())),
+            plan: Arc::new(Mutex::new(Vec::new())),
+            subagents: Arc::new(Mutex::new(vec![subagent])),
+            compactions: Arc::new(Mutex::new(Vec::new())),
+        },
+    );
+
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    mgr.pending_permissions.lock().await.insert(
+        "perm-1".to_string(),
+        PendingPermission {
+            session_id: sid.to_string(),
+            project_id: None,
+            tool_name: "write_file".to_string(),
+            event_payload: json!({
+                "requestId": "perm-1",
+                "sessionId": sid,
+                "title": "Permission".repeat(100),
+                "toolName": "write_file",
+                "rawInput": {
+                    "path": "/repo/file.txt",
+                    "content": "z".repeat(32 * 1024),
+                    "nested": ["q".repeat(20 * 1024)]
+                }
+            }),
+            created_at: chrono::Utc::now(),
+            tx,
+        },
+    );
+
+    let live = get_session_live_state(&mgr, sid.to_string())
+        .await
+        .expect("active turn live state");
+    let subagent = &live.subagents[0];
+    let output = subagent.output.as_deref().expect("output");
+    assert!(output.len() <= MAX_LIVE_SUBAGENT_FIELD_BYTES);
+    assert!(output.starts_with("... [truncated]\n"));
+    assert!(output.ends_with("🚀SUBAGENT-END"));
+    let prompt = subagent.prompt.as_deref().expect("prompt");
+    assert!(prompt.len() <= MAX_LIVE_SUBAGENT_FIELD_BYTES);
+    assert!(prompt.starts_with("PROMPT-START "));
+    assert!(prompt.ends_with("\n... [truncated]"));
+    let description = subagent.description.as_deref().expect("description");
+    assert!(description.len() <= MAX_LIVE_SUBAGENT_FIELD_BYTES);
+    assert!(description.starts_with("DESC-START "));
+    assert!(description.ends_with("\n... [truncated]"));
+    let error = subagent.error.as_deref().expect("error");
+    assert!(error.len() <= MAX_LIVE_SUBAGENT_FIELD_BYTES);
+    assert!(error.starts_with("ERR-START "));
+    assert!(error.ends_with("\n... [truncated]"));
+
+    let raw_input = &live.pending_permissions[0]["rawInput"];
+    let content = raw_input["content"].as_str().expect("content string");
+    assert!(content.len() <= 16 * 1024);
+    assert!(content.starts_with('z'));
+    assert!(content.ends_with("\n... [truncated]"));
+    let nested = raw_input["nested"][0].as_str().expect("nested string");
+    assert!(nested.len() <= 16 * 1024);
+    assert!(nested.ends_with("\n... [truncated]"));
 }

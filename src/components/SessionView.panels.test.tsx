@@ -13,6 +13,7 @@ import {
 import {
   MAX_ACP_LOG_RAW_CHARS,
   MAX_CONSOLE_ENTRY_TEXT_CHARS,
+  MAX_LIVE_SUBAGENT_FIELD_CHARS,
 } from "../utils/payloadCaps";
 import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
@@ -2264,6 +2265,13 @@ describe("SessionView (panels, browser & git)", () => {
       expect(screen.queryByText("RAW-39")).not.toBeInTheDocument();
       expect(scroll.querySelectorAll("pre")).toHaveLength(0);
 
+      // Keyboard toggling (Enter/Space) opens and closes the same controlled row.
+      const summary39 = screen.getByText("log-39").closest("summary")!;
+      fireEvent.keyDown(summary39, { key: "Enter" });
+      expect(screen.getByText("RAW-39")).toBeInTheDocument();
+      fireEvent.keyDown(summary39, { key: " " });
+      expect(screen.queryByText("RAW-39")).not.toBeInTheDocument();
+
       fireEvent.click(screen.getByText("log-39"));
       expect(screen.getByText("RAW-39")).toBeInTheDocument();
 
@@ -2370,6 +2378,60 @@ describe("SessionView (panels, browser & git)", () => {
         MAX_ACP_LOG_RAW_CHARS,
       );
       expect(logPre!.textContent!.endsWith("\n... [truncated]")).toBe(true);
+    });
+
+    it("caps oversized hydrated live subagent fields before rendering the Subagents panel", async () => {
+      const user = userEvent.setup();
+      setupListeners();
+      const hugePrompt = `PROMPT-HEAD-${"p".repeat(
+        MAX_LIVE_SUBAGENT_FIELD_CHARS + 512,
+      )}`;
+      const hugeOutput = `${"o".repeat(
+        MAX_LIVE_SUBAGENT_FIELD_CHARS + 512,
+      )}SUBAGENT-TAIL-MARKER`;
+      vi.mocked(api.getSessionLiveState).mockResolvedValue({
+        sessionId: "s1",
+        isRunning: true,
+        startedAtMs: 1,
+        streamingText: "",
+        streamingThought: "",
+        toolCalls: [],
+        plan: [],
+        subagents: [
+          {
+            sessionId: "child-hydrated",
+            parentSessionId: "s1",
+            title: "Hydrated Child",
+            status: "completed",
+            prompt: hugePrompt,
+            output: hugeOutput,
+          },
+        ],
+        compactions: [],
+        pendingPermissions: [],
+        consoleEntries: [],
+        acpLogs: [],
+      });
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+      await user.click(
+        await screen.findByRole("button", { name: "Toggle side panel" }),
+      );
+      const launcher = screen.getByLabelText("Side panel launcher");
+      await user.click(
+        within(launcher).getByRole("button", { name: /Subagents/i }),
+      );
+      await waitFor(() => {
+        expect(document.body.textContent).toContain("SUBAGENT-TAIL-MARKER");
+      });
+      const panelText = document.body.textContent ?? "";
+      expect(panelText).toContain("PROMPT-HEAD-");
+      expect(panelText).not.toContain(
+        "p".repeat(MAX_LIVE_SUBAGENT_FIELD_CHARS + 100),
+      );
+      expect(panelText).not.toContain(
+        "o".repeat(MAX_LIVE_SUBAGENT_FIELD_CHARS + 100),
+      );
     });
   });
 });

@@ -1,6 +1,12 @@
-import type { AcpConsoleEntry, AcpLogEntry, ToolCallState } from "../types";
+import type {
+  AcpConsoleEntry,
+  AcpLogEntry,
+  AcpSubagentState,
+  ToolCallState,
+} from "../types";
 
 export const MAX_LIVE_TOOL_FIELD_CHARS = 64 * 1024;
+export const MAX_LIVE_SUBAGENT_FIELD_CHARS = 64 * 1024;
 export const MAX_CONSOLE_ENTRY_TEXT_CHARS = 64 * 1024;
 export const MAX_ACP_LOG_RAW_CHARS = 16 * 1024;
 export const MAX_SESSION_CONSOLE_ENTRIES = 500;
@@ -66,6 +72,45 @@ export function capLiveToolFieldTail(value?: string): string | undefined {
     MAX_LIVE_TOOL_FIELD_CHARS,
     LIVE_TOOL_TRUNCATED_PREFIX,
   );
+}
+
+export function capLiveSubagentState(
+  subagent: AcpSubagentState,
+): AcpSubagentState {
+  const title = capLiveToolFieldHead(subagent.title);
+  const description = capLiveToolFieldHead(subagent.description);
+  const stopReason = capLiveToolFieldHead(subagent.stopReason);
+  const error = capLiveToolFieldHead(subagent.error);
+  const cwd = capLiveToolFieldHead(subagent.cwd);
+  const prompt = capLiveToolFieldHead(subagent.prompt);
+  const output = capLiveToolFieldTail(subagent.output);
+  if (
+    title === subagent.title &&
+    description === subagent.description &&
+    stopReason === subagent.stopReason &&
+    error === subagent.error &&
+    cwd === subagent.cwd &&
+    prompt === subagent.prompt &&
+    output === subagent.output
+  ) {
+    return subagent;
+  }
+  return {
+    ...subagent,
+    title,
+    description,
+    stopReason,
+    error,
+    cwd,
+    prompt,
+    output,
+  };
+}
+
+export function normalizeLiveSubagents(
+  subagents: readonly AcpSubagentState[],
+): AcpSubagentState[] {
+  return subagents.map((subagent) => capLiveSubagentState(subagent));
 }
 
 export function capLiveToolCall(tc: ToolCallState): ToolCallState {

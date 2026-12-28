@@ -23,6 +23,7 @@ import type {
 } from "../types";
 import { readSubagentActivity } from "../api";
 import { cn } from "../lib/utils";
+import { capLiveSubagentState } from "../utils/payloadCaps";
 import MarkdownMessage from "./MarkdownMessage";
 import { Button } from "./ui/button";
 
@@ -687,8 +688,9 @@ export function extractSubagentRuns(
     }
     if (msg.role === "subagent") {
       try {
-        const sub = JSON.parse(msg.content) as AcpSubagentState;
-        if (sub && typeof sub.sessionId === "string" && sub.sessionId) {
+        const parsed = JSON.parse(msg.content) as AcpSubagentState;
+        if (parsed && typeof parsed.sessionId === "string" && parsed.sessionId) {
+          const sub = capLiveSubagentState(parsed);
           acpSubagentsById.set(sub.sessionId, sub);
         }
       } catch {
@@ -709,8 +711,9 @@ export function extractSubagentRuns(
     recordToolCall(tc);
   }
 
-  for (const sub of liveSubagents) {
-    if (sub && sub.sessionId) {
+  for (const rawSub of liveSubagents) {
+    if (rawSub && rawSub.sessionId) {
+      const sub = capLiveSubagentState(rawSub);
       acpSubagentsById.set(sub.sessionId, sub);
     }
   }

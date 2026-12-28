@@ -258,6 +258,12 @@ export function AcpLogPanel({
                       event.preventDefault();
                       toggleOpen(key);
                     }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        toggleOpen(key);
+                      }
+                    }}
                   >
                     <span className="text-muted-foreground mr-2">
                       {entry.timestamp.slice(11, 19)}

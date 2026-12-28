@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
-import type { AcpConsoleEntry, AcpLogEntry, ToolCallState } from "../types";
+import type {
+  AcpConsoleEntry,
+  AcpLogEntry,
+  AcpSubagentState,
+  ToolCallState,
+} from "../types";
 import {
   ACP_LOG_TRUNCATED_SUFFIX,
   appendAcpLogEntry,
   capAcpLogEntry,
   capConsoleEntryText,
+  capLiveSubagentState,
   capLiveToolCall,
   capLiveToolFieldHead,
   capLiveToolFieldTail,
@@ -13,11 +19,13 @@ import {
   LIVE_TOOL_TRUNCATED_SUFFIX,
   MAX_ACP_LOG_RAW_CHARS,
   MAX_CONSOLE_ENTRY_TEXT_CHARS,
+  MAX_LIVE_SUBAGENT_FIELD_CHARS,
   MAX_LIVE_TOOL_FIELD_CHARS,
   MAX_SESSION_ACP_LOGS,
   MAX_SESSION_CONSOLE_ENTRIES,
   normalizeAcpLogEntries,
   normalizeConsoleEntries,
+  normalizeLiveSubagents,
 } from "./payloadCaps";
 
 const makeConsoleEntry = (text: string): AcpConsoleEntry => ({
@@ -102,6 +110,19 @@ describe("live payload caps", () => {
     ).toBe("short text");
   });
 
+  it("treats a backend-capped ACP log raw as a fixed point", () => {
+    const backendCapped = `${"x".repeat(
+      MAX_ACP_LOG_RAW_CHARS - ACP_LOG_TRUNCATED_SUFFIX.length,
+    )}${ACP_LOG_TRUNCATED_SUFFIX}`;
+    const entry = makeLogEntry(1, backendCapped);
+    expect(backendCapped.length).toBe(MAX_ACP_LOG_RAW_CHARS);
+    expect(capAcpLogEntry(entry)).toBe(entry);
+    expect(normalizeAcpLogEntries([entry])[0]).toBe(entry);
+    expect(
+      capAcpLogEntry(capAcpLogEntry(entry)).raw,
+    ).toBe(backendCapped);
+  });
+
   it("caps ACP log raw from the head and trims hydrated logs to the last 200", () => {
     const logs = Array.from({ length: MAX_SESSION_ACP_LOGS + 5 }, (_, i) =>
       makeLogEntry(i, i === MAX_SESSION_ACP_LOGS + 4
@@ -129,6 +150,60 @@ describe("live payload caps", () => {
     expect(appended[appended.length - 1].raw.length).toBeLessThanOrEqual(
       MAX_ACP_LOG_RAW_CHARS,
     );
+  });
+
+  it("caps subagent output from the tail and prompt/description from the head", () => {
+    const subagent: AcpSubagentState = {
+      sessionId: "child-1",
+      status: "failed",
+      title: `Title ${"t".repeat(MAX_LIVE_SUBAGENT_FIELD_CHARS + 64)}`,
+      description: `Description ${"d".repeat(
+        MAX_LIVE_SUBAGENT_FIELD_CHARS + 64,
+      )}`,
+      prompt: `Prompt ${"p".repeat(MAX_LIVE_SUBAGENT_FIELD_CHARS + 64)}`,
+      output: `${"o".repeat(MAX_LIVE_SUBAGENT_FIELD_CHARS + 64)}FINAL-SUBAGENT`,
+      error: `Error ${"e".repeat(MAX_LIVE_SUBAGENT_FIELD_CHARS + 64)}`,
+    };
+
+    const capped = capLiveSubagentState(subagent);
+    expect(capped).not.toBe(subagent);
+    expect(capped.output?.length).toBeLessThanOrEqual(
+      MAX_LIVE_SUBAGENT_FIELD_CHARS,
+    );
+    expect(capped.output?.startsWith(LIVE_TOOL_TRUNCATED_PREFIX)).toBe(true);
+    expect(capped.output?.endsWith("FINAL-SUBAGENT")).toBe(true);
+    expect(capped.prompt?.length).toBeLessThanOrEqual(
+      MAX_LIVE_SUBAGENT_FIELD_CHARS,
+    );
+    expect(capped.prompt?.startsWith("Prompt ")).toBe(true);
+    expect(capped.prompt?.endsWith(LIVE_TOOL_TRUNCATED_SUFFIX)).toBe(true);
+    expect(capped.description?.startsWith("Description ")).toBe(true);
+    expect(capped.description?.endsWith(LIVE_TOOL_TRUNCATED_SUFFIX)).toBe(true);
+    expect(capped.error?.endsWith(LIVE_TOOL_TRUNCATED_SUFFIX)).toBe(true);
+
+    const small: AcpSubagentState = {
+      sessionId: "child-small",
+      status: "running",
+      prompt: "small prompt",
+      output: "small output",
+    };
+    expect(capLiveSubagentState(small)).toBe(small);
+    expect(normalizeLiveSubagents([small])).toEqual([small]);
+  });
+
+  it("does not split surrogate pairs when capping subagent fields", () => {
+    const output = `HEAD${"🚀".repeat(MAX_LIVE_SUBAGENT_FIELD_CHARS)}END`;
+    const capped = capLiveSubagentState({
+      sessionId: "child-utf8",
+      status: "running",
+      output,
+    }).output!;
+    expect(capped.length).toBeLessThanOrEqual(MAX_LIVE_SUBAGENT_FIELD_CHARS);
+    expect(capped.startsWith(LIVE_TOOL_TRUNCATED_PREFIX)).toBe(true);
+    expect(capped.endsWith("END")).toBe(true);
+    const firstBody = capped.charCodeAt(LIVE_TOOL_TRUNCATED_PREFIX.length);
+    expect(firstBody >= 0xd800 && firstBody <= 0xdbff).toBe(true);
+    expect(firstBody >= 0xdc00 && firstBody <= 0xdfff).toBe(false);
   });
 
   it("normalizes hydrated console entries: trims count and keeps tail of oversized text", () => {

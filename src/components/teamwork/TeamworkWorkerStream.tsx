@@ -41,6 +41,8 @@ import { JumpToLatestButton } from "../JumpToLatestButton";
 import {
   CONSOLE_ENTRIES_CHUNK,
   INITIAL_CONSOLE_ENTRIES,
+  INITIAL_TRANSCRIPT_UNITS,
+  TRANSCRIPT_UNITS_CHUNK,
   useStableEntryKey,
   useTailWindow,
 } from "../../utils/tailWindow";
@@ -72,6 +74,18 @@ interface TeamworkWorkerStreamProps {
   onOpenWorkspaceFile?: (path: string) => void;
   /** Mirrors activeSettings.autoScrollChat; defaults to the app default (true). */
   autoScrollChat?: boolean;
+}
+
+type WorkerTranscriptEntry =
+  | { kind: "message"; key: string; msg: Message }
+  | {
+      kind: "toolRun";
+      key: string;
+      items: Array<{ key: string; tc: ToolCallState }>;
+    };
+
+function getTranscriptEntryKey(entry: WorkerTranscriptEntry): string {
+  return entry.kind === "toolRun" ? entry.key : `message:${entry.msg.id}`;
 }
 
 function parseToolMessage(content: string): ToolCallState | null {
@@ -513,6 +527,59 @@ export default function TeamworkWorkerStream({
     onScrollAway: consoleWindow.pinStart,
     onReturnToBottom: consoleWindow.releaseStart,
   });
+
+  const { groupedMessages, allParsedToolCalls } = useMemo(() => {
+    const units: WorkerTranscriptEntry[] = [];
+    const parsedTools: ToolCallState[] = [];
+    let pendingTools: Array<{ key: string; tc: ToolCallState }> = [];
+    const flushPendingTools = () => {
+      if (pendingTools.length > 0) {
+        units.push({
+          kind: "toolRun",
+          key: `tool-run-${pendingTools[0].key}`,
+          items: pendingTools,
+        });
+        pendingTools = [];
+      }
+    };
+    for (const m of messages) {
+      if (m.role === "tool") {
+        const tc = parseToolMessage(m.content);
+        if (tc) {
+          parsedTools.push(tc);
+          pendingTools.push({ key: m.id, tc });
+        }
+        continue;
+      }
+      flushPendingTools();
+      units.push({ kind: "message", key: m.id, msg: m });
+    }
+    flushPendingTools();
+    return { groupedMessages: units, allParsedToolCalls: parsedTools };
+  }, [messages]);
+
+  const transcriptWindow = useTailWindow(groupedMessages, {
+    initialCount: INITIAL_TRANSCRIPT_UNITS,
+    chunkSize: TRANSCRIPT_UNITS_CHUNK,
+    resetKey: workerSessionId,
+    getKey: getTranscriptEntryKey,
+  });
+  const hiddenTranscriptMessageCount = useMemo(
+    () =>
+      groupedMessages
+        .slice(0, transcriptWindow.hiddenCount)
+        .reduce(
+          (sum, entry) =>
+            sum + (entry.kind === "toolRun" ? entry.items.length : 1),
+          0,
+        ),
+    [groupedMessages, transcriptWindow.hiddenCount],
+  );
+  const captureTranscriptScroll = useLoadEarlierScrollRestore(
+    transcriptContainerRef,
+    transcriptWindow.visibleItems.length,
+  );
+
   const streamContentKey = useMemo(
     () => ({ messages, streamingText, streamingThought, liveToolCalls }),
     [messages, streamingText, streamingThought, liveToolCalls],
@@ -528,6 +595,8 @@ export default function TeamworkWorkerStream({
     contentKey: streamContentKey,
     resetKey: workerSessionId,
     hasContent: hasStreamContent,
+    onScrollAway: transcriptWindow.pinStart,
+    onReturnToBottom: transcriptWindow.releaseStart,
   });
 
   useEffect(() => {
@@ -588,37 +657,6 @@ export default function TeamworkWorkerStream({
 
   const roleMeta = getRoleVisualMeta(task.assigned_role);
   const isRunning = isTaskRunning(task.status);
-
-  // Build grouped message entries so consecutive tool calls (e.g. repeated Run manage_task) collapse cleanly
-  const groupedMessages: Array<
-    | { kind: "message"; msg: Message }
-    | { kind: "toolRun"; key: string; items: Array<{ key: string; tc: ToolCallState }> }
-  > = [];
-  const allParsedToolCalls: ToolCallState[] = [];
-  let pendingTools: Array<{ key: string; tc: ToolCallState }> = [];
-  const flushPendingTools = () => {
-    if (pendingTools.length > 0) {
-      groupedMessages.push({
-        kind: "toolRun",
-        key: `tool-run-${pendingTools[0].key}`,
-        items: pendingTools,
-      });
-      pendingTools = [];
-    }
-  };
-  for (const m of messages) {
-    if (m.role === "tool") {
-      const tc = parseToolMessage(m.content);
-      if (tc) {
-        allParsedToolCalls.push(tc);
-        pendingTools.push({ key: m.id, tc });
-      }
-      continue;
-    }
-    flushPendingTools();
-    groupedMessages.push({ kind: "message", msg: m });
-  }
-  flushPendingTools();
 
   const collapsedLiveToolCalls = collapseConsecutiveToolCalls(
     liveToolCalls.map((tc) => ({ key: tc.toolCallId, tc })),
@@ -809,7 +847,22 @@ export default function TeamworkWorkerStream({
           </div>
         ) : (
           <>
-            {groupedMessages.map((entry) => {
+            {transcriptWindow.hasEarlier && (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  data-testid="worker-transcript-load-earlier"
+                  onClick={() => {
+                    captureTranscriptScroll();
+                    transcriptWindow.loadEarlier();
+                  }}
+                  className="px-2 py-0.5 rounded border border-border bg-muted/40 text-[10px] text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
+                >
+                  Load earlier ({hiddenTranscriptMessageCount} hidden)
+                </button>
+              </div>
+            )}
+            {transcriptWindow.visibleItems.map((entry) => {
               if (entry.kind === "toolRun") {
                 const collapsedRun = collapseConsecutiveToolCalls(
                   entry.items,
@@ -818,7 +871,12 @@ export default function TeamworkWorkerStream({
                   (item) => item.key,
                 );
                 return (
-                  <div key={entry.key} className="space-y-1.5">
+                  <div
+                    key={entry.key}
+                    data-testid="worker-transcript-entry"
+                    data-transcript-kind="tool-run"
+                    className="space-y-1.5"
+                  >
                     {collapsedRun.map((runEntry) =>
                       runEntry.kind === "single" ? (
                         <ToolCallItem
@@ -851,6 +909,7 @@ export default function TeamworkWorkerStream({
                 return (
                   <details
                     key={m.id}
+                    data-testid="worker-transcript-entry"
                     className="rounded-lg border border-border/60 bg-muted/20 px-2.5 py-1.5 text-[11px]"
                   >
                     <summary className="cursor-pointer font-medium text-muted-foreground select-none">
@@ -867,10 +926,11 @@ export default function TeamworkWorkerStream({
                   const parsed = JSON.parse(m.content);
                   if (Array.isArray(parsed) && parsed.length > 0) {
                     return (
-                      <WorkerChangesCard
-                        key={m.id}
-                        entries={parsed as FileChangeEntry[]}
-                      />
+                      <div key={m.id} data-testid="worker-transcript-entry">
+                        <WorkerChangesCard
+                          entries={parsed as FileChangeEntry[]}
+                        />
+                      </div>
                     );
                   }
                 } catch {
@@ -883,10 +943,11 @@ export default function TeamworkWorkerStream({
                   const parsed = JSON.parse(m.content);
                   if (Array.isArray(parsed) && parsed.length > 0) {
                     return (
-                      <PlanChecklistCard
-                        key={m.id}
-                        entries={parsed as PlanEntry[]}
-                      />
+                      <div key={m.id} data-testid="worker-transcript-entry">
+                        <PlanChecklistCard
+                          entries={parsed as PlanEntry[]}
+                        />
+                      </div>
                     );
                   }
                 } catch {
@@ -898,6 +959,7 @@ export default function TeamworkWorkerStream({
                 return (
                   <div
                     key={m.id}
+                    data-testid="worker-transcript-entry"
                     className="rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-destructive text-[11px]"
                   >
                     {m.content}
@@ -907,6 +969,7 @@ export default function TeamworkWorkerStream({
               return (
                 <div
                   key={m.id}
+                  data-testid="worker-transcript-entry"
                   className="rounded-lg border border-border/70 bg-background/70 p-2.5"
                 >
                   <MarkdownMessage content={m.content} />

@@ -178,7 +178,7 @@ export function useScrollFollow({
       setShowJumpToLatest(false);
       setHasUnreadBelow(false);
       onReturnRef.current?.();
-      if (el && enabled) {
+      if (el && enabled && hasContent) {
         scrollElementToBottom(el);
       }
       return;
