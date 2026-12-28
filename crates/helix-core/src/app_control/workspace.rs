@@ -7,7 +7,7 @@ use sqlx::query_as;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::acp::protocol::{PermissionOption, SessionConfigOption};
+use crate::acp::protocol::{AvailableCommand, PermissionOption, SessionConfigOption};
 use crate::db::Db;
 use crate::events::EventSink;
 use crate::memory::{
@@ -1123,7 +1123,15 @@ pub async fn handle_list_sessions(
         .map(|s| {
             let is_running = active_ids.contains(&s.id);
             let pending_count = perm_counts.get(&s.id).copied().unwrap_or(0);
-            serialize_session_summary(s, &project_names, is_running, pending_count)
+            let mut item = serialize_session_summary(s, &project_names, is_running, pending_count);
+            if is_running {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("completionState".to_string(), json!("running"));
+                    obj.insert("completionError".to_string(), Value::Null);
+                    obj.insert("failureCategory".to_string(), Value::Null);
+                }
+            }
+            item
         })
         .collect();
 
@@ -1191,7 +1199,12 @@ pub async fn handle_get_session_status(
 
     let session = resolve_session(ctx.db, session_query, project_name).await?;
     let project_names = project_name_map(ctx.db).await?;
-    let live_state = service::get_session_live_state(&ctx.acp_manager, session.id.clone()).await;
+    let live_state = service::get_session_live_state_for_session(
+        ctx.db,
+        &ctx.acp_manager,
+        session.id.clone(),
+    )
+    .await;
 
     let all_messages = service::list_messages_for_session(ctx.db, session.id.clone())
         .await
@@ -1279,10 +1292,17 @@ pub async fn handle_get_session_status(
     };
 
     let live_completion = ctx.acp_manager.get_completion_state(&session.id);
+    let remote_live_completion = live_state.as_ref().and_then(|ls| {
+        ls.completion_state
+            .clone()
+            .map(|state| (state, ls.completion_error.clone(), ls.failure_category.clone()))
+    });
     let (completion_state, completion_error, failure_category) = if is_running {
         ("running".to_string(), None, None)
     } else if let Some(record) = live_completion {
         (record.state, record.error, record.failure_category)
+    } else if let Some((state, error, category)) = remote_live_completion {
+        (state, error, category)
     } else if let Some(state) = session.completion_state.clone() {
         (
             state,
@@ -1415,6 +1435,50 @@ async fn ensure_captain_child_target(
     )))
 }
 
+async fn describe_worker_node(ctx: &WorkspaceContext<'_>, session: &Session) -> Option<String> {
+    let node_id = session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let name = service::get_worker_node(ctx.db, node_id.to_string())
+        .await
+        .ok()
+        .map(|n| n.name)
+        .unwrap_or_else(|| node_id.to_string());
+    Some(format!("'{}' ({})", name, node_id))
+}
+
+async fn session_commands_for_compact(
+    ctx: &WorkspaceContext<'_>,
+    session: &Session,
+) -> Vec<AvailableCommand> {
+    let mut commands = service::list_session_available_commands(
+        &ctx.acp_manager,
+        session.id.clone(),
+    )
+    .await
+    .unwrap_or_default();
+    if commands.is_empty() {
+        if let Some(agent_id) = session
+            .agent_connection_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            commands = ctx
+                .acp_manager
+                .probed_available_commands
+                .lock()
+                .await
+                .get(agent_id)
+                .cloned()
+                .unwrap_or_default();
+        }
+    }
+    commands
+}
+
 pub async fn handle_get_session_config_options(
     ctx: &WorkspaceContext<'_>,
     args: &Map<String, Value>,
@@ -1435,7 +1499,17 @@ pub async fn handle_get_session_config_options(
     let overrides = session_config_overrides(&ctx.acp_manager, &session.id).await;
     let resolved = effective_resolved_config(&session, &config_options, &overrides);
     let permission_policy = effective_permission_policy(ctx, &session).await;
-    let agent_name = match session.agent_connection_id.as_deref() {
+    let local_agent_id = session
+        .agent_connection_id
+        .clone()
+        .filter(|s| !s.trim().is_empty());
+    let effective_agent_id = local_agent_id.clone().or_else(|| {
+        session
+            .remote_agent_connection_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+    });
+    let agent_name = match local_agent_id.as_deref() {
         Some(agent_id) => service::get_agent_connection(ctx.db, agent_id.to_string())
             .await
             .ok()
@@ -1444,8 +1518,9 @@ pub async fn handle_get_session_config_options(
     };
     Ok(json!({
         "sessionId": session.id,
-        "agentConnectionId": session.agent_connection_id,
+        "agentConnectionId": effective_agent_id,
         "agentName": agent_name,
+        "workerNodeId": session.worker_node_id,
         "configOptions": config_options,
         "availableModels": config_option_choices(&config_options, "model"),
         "availableModes": config_option_choices(&config_options, "mode"),
@@ -6326,8 +6401,12 @@ pub async fn handle_manage_session(
         }
         "compact" => {
             let session = resolve_session(ctx.db, sid, opt_str(args, "projectName")).await?;
-            if is_self_session(ctx, &session.id) {
-                return Err(AppControlError::self_target_forbidden("app_manage_session"));
+            ensure_captain_child_target(ctx, &session, "app_manage_session").await?;
+            if let Some(worker_info) = describe_worker_node(ctx, &session).await {
+                return Err(AppControlError::action_failed(format!(
+                    "Action 'compact' is only supported for local sessions. Session '{}' is bound to remote worker {}.",
+                    session.title, worker_info
+                )));
             }
             if session
                 .agent_connection_id
@@ -6337,15 +6416,10 @@ pub async fn handle_manage_session(
                 .is_none()
             {
                 return Err(AppControlError::action_failed(
-                    "Session has no agent connection to compact through.",
+                    "Session has no local agent connection to compact through.",
                 ));
             }
-            let mut commands = service::list_session_available_commands(
-                &ctx.acp_manager,
-                session.id.clone(),
-            )
-            .await
-            .unwrap_or_default();
+            let mut commands = session_commands_for_compact(ctx, &session).await;
             if commands.is_empty() {
                 service::connect_acp_session(
                     ctx.sink.cloned(),
@@ -6360,12 +6434,7 @@ pub async fn handle_manage_session(
                         e
                     ))
                 })?;
-                commands = service::list_session_available_commands(
-                    &ctx.acp_manager,
-                    session.id.clone(),
-                )
-                .await
-                .unwrap_or_default();
+                commands = session_commands_for_compact(ctx, &session).await;
             }
             let supports_compact = commands
                 .iter()
@@ -6396,6 +6465,7 @@ pub async fn handle_manage_session(
                 "action": "compact",
                 "sessionId": updated_session.id,
                 "compacted": true,
+                "awaited": true,
                 "session": serialize_session_summary(&updated_session, &project_names, false, 0),
                 "contextPercent": context_percent,
             }))
@@ -6409,19 +6479,12 @@ pub async fn handle_manage_session(
                     )
                 })?;
             let session = resolve_session(ctx.db, sid, opt_str(args, "projectName")).await?;
-            if is_self_session(ctx, &session.id) {
-                return Err(AppControlError::self_target_forbidden("app_manage_session"));
-            }
-            if session
-                .worker_node_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .is_some()
-            {
-                return Err(AppControlError::invalid_params(
-                    "Action 'switch_agent' is only supported for local sessions.",
-                ));
+            ensure_captain_child_target(ctx, &session, "app_manage_session").await?;
+            if let Some(worker_info) = describe_worker_node(ctx, &session).await {
+                return Err(AppControlError::invalid_params(format!(
+                    "Action 'switch_agent' is only supported for local sessions. Session '{}' is bound to remote worker {}.",
+                    session.title, worker_info
+                )));
             }
             let target_agent = resolve_agent_connection(ctx.db, raw_agent).await?;
             if session.agent_connection_id.as_deref() == Some(target_agent.id.as_str()) {

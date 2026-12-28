@@ -860,6 +860,37 @@ fn truncate_completion_error(text: &str) -> String {
     }
 }
 
+/// Detect terminal error text that an agent emitted as ordinary assistant content
+/// (some CLIs report credits/quota exhaustion as a normal `end_turn` reply).
+/// Only anchored/unambiguous error messages are accepted so normal replies
+/// mentioning "rate limit", "quota limit", or "tool error" stay completed.
+pub fn classify_terminal_content(text: &str) -> Option<&'static str> {
+    let lower = text.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    const ANCHORS: &[(&str, &str)] = &[
+        ("ai credits balance is too low to continue", "credits"),
+        ("credit balance is too low to continue", "credits"),
+        ("credits balance is too low", "credits"),
+        ("you have exceeded your quota for this plan", "quota"),
+        ("you have exceeded your quota", "quota"),
+        ("quota exceeded", "quota"),
+        ("quota has been exceeded", "quota"),
+        ("insufficient quota", "quota"),
+        ("out of quota", "quota"),
+        ("insufficient credits", "credits"),
+        ("out of credits", "credits"),
+        ("credits exhausted", "credits"),
+    ];
+    for (prefix, category) in ANCHORS {
+        if lower.starts_with(prefix) {
+            return Some(category);
+        }
+    }
+    None
+}
+
 /// Derive `(completionState, completionError, failureCategory)` for a finished turn.
 pub fn classify_turn_completion(
     was_cancelled: bool,
@@ -875,34 +906,48 @@ pub fn classify_turn_completion(
         );
     }
 
-    let mut combined = String::new();
-    let mut last_error: Option<String> = None;
-    for msg in error_messages {
-        let trimmed = msg.trim();
-        if !trimmed.is_empty() {
-            last_error = Some(trimmed.to_string());
-            combined.push_str(trimmed);
-            combined.push('\n');
-        }
-    }
-    if !final_content.trim().is_empty() {
-        combined.push_str(final_content);
-        combined.push('\n');
-    }
-
     let stop_failed = matches!(
         stop_reason.trim().to_ascii_lowercase().as_str(),
         "error" | "failed"
     );
 
-    if let Some(category) = classify_failure_text(&combined) {
+    let mut last_error: Option<String> = None;
+    let mut errors_combined = String::new();
+    for msg in error_messages {
+        let trimmed = msg.trim();
+        if !trimmed.is_empty() {
+            last_error = Some(trimmed.to_string());
+            errors_combined.push_str(trimmed);
+            errors_combined.push('\n');
+        }
+    }
+
+    let content = final_content.trim();
+    // Explicit error notifications are authoritative regardless of stop reason.
+    let category_from_errors = classify_failure_text(&errors_combined);
+    // Failed stop reasons may carry the real diagnostic in assistant content.
+    let category_from_failed_content = if stop_failed && !content.is_empty() {
+        classify_failure_text(content).or_else(|| classify_terminal_content(content))
+    } else {
+        None
+    };
+    // Normal end_turn content is only checked for anchored CLI terminal-error strings.
+    let category_from_terminal_content = if !stop_failed && !content.is_empty() {
+        classify_terminal_content(content)
+    } else {
+        None
+    };
+
+    if let Some(category) = category_from_errors
+        .or(category_from_failed_content)
+        .or(category_from_terminal_content)
+    {
         let state = match category {
             "credits" => "credits_exceeded",
             "quota" => "quota_exceeded",
             _ => "failed",
         };
         let error = last_error.or_else(|| {
-            let content = final_content.trim();
             if content.is_empty() {
                 None
             } else {
@@ -978,13 +1023,53 @@ pub fn is_mode_config_option(opt: &SessionConfigOption) -> bool {
         .unwrap_or_default();
     let id = normalized_config_key(&opt.id);
     let name = opt.name.to_ascii_lowercase();
-    cat == "mode"
+    let explicit_mode = cat == "mode"
         || matches!(
             id.as_str(),
             "mode" | "permissionmode" | "approvalmode" | "approvalpolicy" | "permissions"
-        )
-        || (!name.is_empty()
-            && (name.contains("mode") || name.contains("permission") || name.contains("approval")))
+        );
+    if explicit_mode {
+        return true;
+    }
+    // Category/id classification outranks fuzzy name matching, and known
+    // non-mode categories/ids suppress name-based "mode" matches (e.g. "Thinking mode").
+    let non_mode_hint = matches!(
+        cat.as_str(),
+        "thought"
+            | "thoughtlevel"
+            | "thinking"
+            | "thinkinglevel"
+            | "effort"
+            | "reasoning"
+            | "reasoningeffort"
+    ) || matches!(
+        id.as_str(),
+        "thought"
+            | "thoughtlevel"
+            | "thinking"
+            | "thinkinglevel"
+            | "reasoninglevel"
+            | "effort"
+            | "effortlevel"
+            | "reasoning"
+            | "reasoningeffort"
+    ) || cat.contains("context")
+        || cat.contains("compact")
+        || id.contains("context")
+        || id.contains("compact");
+    if non_mode_hint {
+        return false;
+    }
+    if name.contains("thinking")
+        || name.contains("thought")
+        || name.contains("effort")
+        || name.contains("reasoning")
+        || name.contains("context")
+        || name.contains("compact")
+    {
+        return false;
+    }
+    !name.is_empty() && (name.contains("mode") || name.contains("permission") || name.contains("approval"))
 }
 
 pub fn is_thought_config_option(opt: &SessionConfigOption) -> bool {
@@ -1242,10 +1327,48 @@ pub fn resolved_config_with_overrides(
     resolved
 }
 
+/// Cache key + remote identifiers for a remote-bound session's agent config catalog.
+async fn remote_config_target_for_session(
+    db: &Db,
+    session: &Session,
+) -> Option<(String, String, String)> {
+    let node_id = session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let agent_id = match session
+        .remote_agent_connection_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(id) => id.to_string(),
+        None => crate::worker_nodes::get_worker_node(db, &node_id)
+            .await
+            .ok()?
+            .default_agent_connection_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())?,
+    };
+    Some((
+        format!("remote-config:{}:{}", node_id, agent_id),
+        node_id,
+        agent_id,
+    ))
+}
+
 /// Resolve the effective config option catalog for a session:
 /// live cached options, else probed agent options merged with agent/project/connector
 /// defaults and in-memory session overrides. When `probe_timeout` is set and the agent
 /// has not been probed yet, a short live probe is attempted (failures fall back to empty).
+///
+/// For a live cached agent session, `cached.config_options` is authoritative and
+/// pending overrides are NOT re-applied over it (rejected live changes stay rejected).
+/// For remote-worker-bound sessions, the catalog is fetched from the worker's agent
+/// probe (cached in `probed_options` under a remote-scoped key) and local overrides
+/// are applied on top.
 pub async fn resolve_session_config_options(
     db: &Db,
     acp_manager: &AcpSessionManager,
@@ -1254,7 +1377,48 @@ pub async fn resolve_session_config_options(
 ) -> Vec<SessionConfigOption> {
     let live = acp_manager.sessions.lock().await.get(&session.id).cloned();
     if let Some(cached) = live {
-        let mut options = cached.config_options.clone();
+        return cached.config_options.clone();
+    }
+
+    if let Some((cache_key, node_id, remote_agent_id)) =
+        remote_config_target_for_session(db, session).await
+    {
+        let mut options = acp_manager
+            .probed_options
+            .lock()
+            .await
+            .get(&cache_key)
+            .cloned()
+            .unwrap_or_default();
+        if options.is_empty() {
+            if let Some(timeout) = probe_timeout {
+                let remote_working_dir = session.remote_working_dir.clone();
+                if let Ok(Ok(probed)) = tokio::time::timeout(
+                    timeout,
+                    crate::worker_nodes::probe_worker_agent_config_options(
+                        db,
+                        &acp_manager.secret_store,
+                        &node_id,
+                        &remote_agent_id,
+                        remote_working_dir.as_deref(),
+                    ),
+                )
+                .await
+                {
+                    if !probed.is_empty() {
+                        acp_manager
+                            .probed_options
+                            .lock()
+                            .await
+                            .insert(cache_key.clone(), probed.clone());
+                        options = probed;
+                    }
+                }
+            }
+        }
+        if options.is_empty() {
+            return options;
+        }
         if let Some(overrides) = acp_manager
             .session_config_overrides
             .lock()
@@ -1967,6 +2131,7 @@ pub async fn delete_project(
         acp_manager.clear_session_logs(sid);
         acp_manager.clear_session_memory_versions(sid);
         acp_manager.pending_messages.clear_session(sid);
+        acp_manager.clear_completion_state(sid);
     }
     if let Ok(mut active) = acp_manager.active_turns.lock() {
         for sid in &ids {
@@ -2486,6 +2651,7 @@ pub async fn update_session_agent(
     acp_manager.session_connect_locks.lock().await.remove(&id);
     acp_manager.clear_session_logs(&id);
     acp_manager.clear_session_memory_versions(&id);
+    acp_manager.clear_completion_state(&id);
 
     let now = Utc::now();
     query(
@@ -2528,6 +2694,7 @@ pub async fn update_session_project(
     acp_manager.session_connect_locks.lock().await.remove(&id);
     acp_manager.clear_session_logs(&id);
     acp_manager.clear_session_memory_versions(&id);
+    acp_manager.clear_completion_state(&id);
 
     let resolved_agent_id = if apply_project_default_agent {
         match project.as_ref() {
@@ -2711,6 +2878,7 @@ pub async fn delete_session_with_events(
         acp_manager.clear_session_logs(child_id);
         acp_manager.clear_session_memory_versions(child_id);
         acp_manager.pending_messages.clear_session(child_id);
+        acp_manager.clear_completion_state(child_id);
         acp_manager.pty_manager.close_for_session(child_id);
         acp_manager.browser_pool.close_session(child_id).await;
         acp_manager.desktop_manager.destroy_session_if_active(child_id).await;
@@ -2741,6 +2909,7 @@ pub async fn delete_session_with_events(
     acp_manager.clear_session_logs(&id);
     acp_manager.clear_session_memory_versions(&id);
     acp_manager.pending_messages.clear_session(&id);
+    acp_manager.clear_completion_state(&id);
 
     let _ = acp_manager
         .clear_pending_permissions_for_sessions(&deleted_session_ids)
@@ -5966,6 +6135,7 @@ async fn ensure_acp_session(
         .get(session_id)
         .cloned()
         .unwrap_or_default();
+    let session_override_ids: HashSet<String> = session_overrides.keys().cloned().collect();
     let mut effective_config: HashMap<String, String> = merged_defaults.into_iter().collect();
     for (k, v) in connector_defaults {
         effective_config.insert(k, v);
@@ -5973,6 +6143,7 @@ async fn ensure_acp_session(
     for (k, v) in session_overrides {
         effective_config.insert(k, v);
     }
+    let mut failed_override_ids: Vec<String> = Vec::new();
     for (config_id, value) in effective_config {
         match client
             .set_config_option(acp_session_id.clone(), config_id.clone(), value.clone())
@@ -6005,6 +6176,9 @@ async fn ensure_acp_session(
                 );
             }
             Err(err) => {
+                if session_override_ids.contains(&config_id) {
+                    failed_override_ids.push(config_id.clone());
+                }
                 eprintln!(
                     "[acp] failed to apply default config option {}={}: {}",
                     config_id, value, err
@@ -6017,6 +6191,17 @@ async fn ensure_acp_session(
                     None,
                     format!("Failed default {} = {}: {}", config_id, value, err),
                 );
+            }
+        }
+    }
+    if !failed_override_ids.is_empty() {
+        let mut overrides = acp_manager.session_config_overrides.lock().await;
+        if let Some(entry) = overrides.get_mut(session_id) {
+            for failed_id in &failed_override_ids {
+                entry.remove(failed_id);
+            }
+            if entry.is_empty() {
+                overrides.remove(session_id);
             }
         }
     }
@@ -6703,17 +6888,10 @@ pub async fn set_session_config_option(
     config_id: String,
     value: String,
 ) -> Result<Vec<SessionConfigOption>, String> {
-    {
-        let mut overrides = acp_manager.session_config_overrides.lock().await;
-        overrides
-            .entry(session_id.clone())
-            .or_default()
-            .insert(config_id.clone(), value.clone());
-    }
-
     let live_cached = acp_manager.sessions.lock().await.get(&session_id).cloned();
     if let Some(cached) = live_cached {
         cached.touch_activity();
+        // Only record the override AFTER the live agent accepts the change.
         let updated = cached
             .client
             .set_config_option(cached.acp_session_id.clone(), config_id.clone(), value.clone())
@@ -6739,6 +6917,13 @@ pub async fn set_session_config_option(
         };
 
         let result = updated_options.unwrap_or(updated);
+        {
+            let mut overrides = acp_manager.session_config_overrides.lock().await;
+            overrides
+                .entry(session_id.clone())
+                .or_default()
+                .insert(config_id.clone(), value.clone());
+        }
         persist_session_resolved_config(
             db,
             &session_id,
@@ -6749,6 +6934,73 @@ pub async fn set_session_config_option(
     }
 
     let session = fetch_session(db, &session_id).await?;
+
+    // Remote-worker-bound session: apply live through the worker when it has a
+    // remote session, else store an override consumed on next dispatch.
+    if let Some((cache_key, _node_id, _remote_agent_id)) =
+        remote_config_target_for_session(db, &session).await
+    {
+        let has_remote_session = session
+            .remote_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some();
+        let options = if has_remote_session {
+            let updated = crate::worker::remote_session::set_remote_session_config_option(
+                db,
+                acp_manager,
+                &session,
+                config_id.clone(),
+                value.clone(),
+            )
+            .await?;
+            acp_manager
+                .probed_options
+                .lock()
+                .await
+                .insert(cache_key.clone(), updated.clone());
+            updated
+        } else {
+            let mut options = resolve_session_config_options(
+                db,
+                acp_manager,
+                &session,
+                Some(std::time::Duration::from_secs(5)),
+            )
+            .await;
+            if options.is_empty() {
+                return Err(format!(
+                    "Could not load remote agent config catalog for worker '{}'.",
+                    session.worker_node_id.as_deref().unwrap_or("unknown")
+                ));
+            }
+            let mut applied = HashMap::new();
+            applied.insert(config_id.clone(), value.clone());
+            apply_config_option_values(&mut options, &applied);
+            acp_manager
+                .probed_options
+                .lock()
+                .await
+                .insert(cache_key.clone(), options.clone());
+            options
+        };
+        {
+            let mut overrides = acp_manager.session_config_overrides.lock().await;
+            overrides
+                .entry(session_id.clone())
+                .or_default()
+                .insert(config_id.clone(), value.clone());
+        }
+        persist_session_resolved_config(
+            db,
+            &session_id,
+            &resolved_config_from_options(&options),
+        )
+        .await;
+        return Ok(options);
+    }
+
     let agent_id = session
         .agent_connection_id
         .clone()
@@ -6782,6 +7034,17 @@ pub async fn set_session_config_option(
         .cloned()
     {
         apply_config_option_values(&mut options, &overrides);
+    }
+
+    let mut applied = HashMap::new();
+    applied.insert(config_id.clone(), value.clone());
+    apply_config_option_values(&mut options, &applied);
+    {
+        let mut overrides = acp_manager.session_config_overrides.lock().await;
+        overrides
+            .entry(session_id.clone())
+            .or_default()
+            .insert(config_id.clone(), value.clone());
     }
 
     persist_session_resolved_config(
@@ -8618,6 +8881,7 @@ pub async fn switch_session_context(
         .lock()
         .await
         .remove(&session_id);
+    acp_manager.clear_completion_state(&session_id);
     acp_manager.clear_session_logs(&session_id);
 
     if let (Some(cfg_id), Some(val)) = (target_model_config_id.clone(), target_model_value.clone())
@@ -9776,7 +10040,7 @@ async fn send_prompt_inner(
             .filter(|s| !s.is_empty())
             .is_some()
     {
-        let cancelled = crate::worker::remote_session::send_remote_bound_prompt_with_outcome(
+        match crate::worker::remote_session::send_remote_bound_prompt_with_outcome(
             sink,
             db,
             acp_manager,
@@ -9784,14 +10048,30 @@ async fn send_prompt_inner(
             content,
             attachments,
         )
-        .await?;
-        let state = if cancelled { "cancelled" } else { "completed" };
-        let category = if cancelled { Some("user_cancel") } else { None };
-        record_session_completion(acp_manager, db, &session_id, state, None, category).await;
-        return Ok(TurnCompletion {
-            cancelled,
-            final_content: String::new(),
-        });
+        .await
+        {
+            Ok(cancelled) => {
+                return Ok(TurnCompletion {
+                    cancelled,
+                    final_content: String::new(),
+                });
+            }
+            Err(err) => {
+                // Covers failures that abort before the remote turn loop starts
+                // (e.g. missing/disabled worker node).
+                let (state, category) = completion_state_for_failure_text(&err);
+                record_session_completion(
+                    acp_manager,
+                    db,
+                    &session_id,
+                    state,
+                    Some(&err),
+                    category,
+                )
+                .await;
+                return Err(err);
+            }
+        }
     }
     let is_captain = session
         .session_kind
@@ -10285,6 +10565,15 @@ async fn send_prompt_inner(
         .map(|mut set| set.remove(&session_id))
         .unwrap_or(false)
     {
+        record_session_completion(
+            acp_manager,
+            db,
+            &session_id,
+            "cancelled",
+            None,
+            Some("user_cancel"),
+        )
+        .await;
         emit_event(
             sink.as_ref(),
             "prompt-update",
@@ -23543,6 +23832,7 @@ pub async fn disconnect_session_acp(
     acp_manager.desktop_manager.destroy_session_if_active(&session_id).await;
     acp_manager.clear_session_logs(&session_id);
     acp_manager.clear_session_memory_versions(&session_id);
+    acp_manager.clear_completion_state(&session_id);
     Ok(())
 }
 
@@ -23559,6 +23849,7 @@ pub async fn terminate_devin_session(
         let _ = stale.client.close().await;
     }
     acp_manager.clear_session_memory_versions(&session_id);
+    acp_manager.clear_completion_state(&session_id);
     Ok(())
 }
 

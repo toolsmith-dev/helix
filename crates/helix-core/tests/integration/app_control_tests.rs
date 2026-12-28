@@ -7,7 +7,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use serde_json::{json, Value};
 use sqlx::query;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
 use helix_core::acp::client::AcpClient;
@@ -36,6 +36,10 @@ use helix_core::service::{
     PendingPermission, TurnMetricInput,
 };
 use helix_core::terminal::{save_terminal_config, TerminalConfig};
+use helix_core::worker::CreateSessionWorkerOptions;
+use helix_core::worker_nodes::{
+    create_worker_node, UpsertWorkerNodeInput, WORKER_KIND_REMOTE_HELIX,
+};
 
 struct RecordingSink {
     events: Arc<Mutex<Vec<(String, Value)>>>,
@@ -2616,7 +2620,11 @@ async fn seed_captain_and_child(
     (captain, child)
 }
 
-struct MockCompletionTransport;
+#[derive(Default)]
+struct MockCompletionTransport {
+    reject_config: bool,
+    prompts: Option<Arc<Mutex<Vec<String>>>>,
+}
 
 #[async_trait]
 impl Transport for MockCompletionTransport {
@@ -2654,6 +2662,52 @@ impl Transport for MockCompletionTransport {
             .get("id")
             .and_then(|id| id.as_u64())
             .unwrap_or(1);
+        let method = parsed
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+
+        if method == "session/set_config_option" {
+            if self.reject_config {
+                return Ok(json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {
+                        "code": -32000,
+                        "message": "Rejected by mock agent"
+                    }
+                })
+                .to_string());
+            }
+            let config_id = parsed
+                .get("params")
+                .and_then(|p| p.get("configId"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let value = parsed
+                .get("params")
+                .and_then(|p| p.get("value"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let mut options = sample_captain_config_options();
+            let normalized = config_id.replace('_', "").to_ascii_lowercase();
+            for opt in &mut options {
+                let opt_id = opt.id.replace('_', "").to_ascii_lowercase();
+                let matches = opt_id == normalized
+                    || (normalized == "effort"
+                        && matches!(opt_id.as_str(), "thoughtlevel" | "effortlevel"));
+                if matches {
+                    opt.current_value = value.to_string();
+                }
+            }
+            return Ok(json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": { "configOptions": options }
+            })
+            .to_string());
+        }
+
         let prompt_text = parsed
             .get("params")
             .and_then(|p| p.get("prompt"))
@@ -2663,6 +2717,13 @@ impl Transport for MockCompletionTransport {
             .and_then(|t| t.as_str())
             .unwrap_or("")
             .to_string();
+        if method == "session/prompt" {
+            if let Some(prompts) = &self.prompts {
+                if let Ok(mut guard) = prompts.lock() {
+                    guard.push(prompt_text.clone());
+                }
+            }
+        }
 
         if prompt_text.contains("errcredits") {
             return Ok(json!({
@@ -2686,8 +2747,15 @@ impl Transport for MockCompletionTransport {
                 "You have exceeded your quota for this plan.",
                 "end_turn",
             )
+        } else if prompt_text.contains("keywords") {
+            (
+                "The docs explain rate limit handling, tool error recovery, and quota limit policies.",
+                "end_turn",
+            )
         } else if prompt_text.contains("cancel") {
             ("", "cancelled")
+        } else if prompt_text.contains("/compact") {
+            ("Context compacted successfully.", "end_turn")
         } else {
             ("Normal completion", "end_turn")
         };
@@ -2722,14 +2790,31 @@ impl Transport for MockCompletionTransport {
 }
 
 async fn insert_mock_cached_session(h: &WorkspaceHarness, agent_id: &str, session_id: &str) {
-    let client = Arc::new(AcpClient::from_transport(Arc::new(MockCompletionTransport)));
+    insert_mock_cached_session_custom(
+        h,
+        agent_id,
+        session_id,
+        Vec::new(),
+        MockCompletionTransport::default(),
+    )
+    .await;
+}
+
+async fn insert_mock_cached_session_custom(
+    h: &WorkspaceHarness,
+    agent_id: &str,
+    session_id: &str,
+    config_options: Vec<SessionConfigOption>,
+    transport: MockCompletionTransport,
+) {
+    let client = Arc::new(AcpClient::from_transport(Arc::new(transport)));
     h._acp.sessions.lock().await.insert(
         session_id.to_string(),
         CachedAcpSession {
             agent_id: agent_id.to_string(),
             client,
             acp_session_id: "acp-mock-session".to_string(),
-            config_options: Vec::new(),
+            config_options,
             context_sent: true,
             needs_context_reinjection: false,
             supports_images: false,
@@ -3658,6 +3743,30 @@ async fn credits_and_quota_failures_are_classified_on_status_and_live_state() {
     assert_eq!(data["completionState"], "completed");
     assert_eq!(data["failureCategory"], Value::Null);
 
+    // A normal reply containing "rate limit", "tool error", and "quota limit"
+    // must stay completed (no broad substring classification of assistant text).
+    service::send_prompt(
+        None,
+        &h.db,
+        &h._acp,
+        session.id.clone(),
+        "keywords please".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let status = h
+        .call_tool(None, "app_get_session_status", json!({ "sessionId": session.id }))
+        .await;
+    let data = parse_tool_text(&status)["data"].clone();
+    assert_eq!(data["completionState"], "completed");
+    assert!(data["completionError"].is_null());
+    assert_eq!(data["failureCategory"], Value::Null);
+    let persisted = service::get_session(&h.db, session.id.clone()).await.unwrap();
+    assert_eq!(persisted.completion_state.as_deref(), Some("completed"));
+    assert!(persisted.completion_error.is_none());
+    assert!(persisted.failure_category.is_none());
+
     // Credits message in assistant text -> credits_exceeded / credits.
     service::send_prompt(
         None,
@@ -3789,6 +3898,11 @@ async fn manage_session_supports_compact_and_switch_agent_in_same_worktree() {
         .probed_options
         .lock()
         .await
+        .insert(agent_a.id.clone(), sample_captain_config_options());
+    h._acp
+        .probed_options
+        .lock()
+        .await
         .insert(agent_b.id.clone(), sample_captain_config_options());
     let project = service::create_project(
         &h.db,
@@ -3809,6 +3923,36 @@ async fn manage_session_supports_compact_and_switch_agent_in_same_worktree() {
         "Switch Child",
     )
     .await;
+    let unrelated = service::create_session(
+        &h.db,
+        Some(project.id.clone()),
+        "Unrelated Session".to_string(),
+        Some(agent_a.id.clone()),
+    )
+    .await
+    .unwrap();
+    let non_captain_caller = service::create_session(
+        &h.db,
+        Some(project.id.clone()),
+        "Non-Captain Caller".to_string(),
+        Some(agent_a.id.clone()),
+    )
+    .await
+    .unwrap();
+    let non_captain_child = service::create_session(
+        &h.db,
+        Some(project.id.clone()),
+        "Non-Captain Child".to_string(),
+        Some(agent_a.id.clone()),
+    )
+    .await
+    .unwrap();
+    query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
+        .bind(&non_captain_caller.id)
+        .bind(&non_captain_child.id)
+        .execute(&h.db)
+        .await
+        .unwrap();
     let worktree_branch = "feat/keep-worktree-branch".to_string();
     let worktree_path = std::env::temp_dir()
         .join("helix-switch-agent-worktree")
@@ -3841,10 +3985,75 @@ async fn manage_session_supports_compact_and_switch_agent_in_same_worktree() {
     assert_eq!(compact["result"]["isError"], true);
     let compact_payload = parse_tool_text(&compact);
     assert_eq!(compact_payload["error"]["code"], "ACTION_FAILED");
-    assert!(compact_payload["error"]["message"]
+    let compact_message = compact_payload["error"]["message"]
         .as_str()
-        .unwrap_or("")
-        .contains("compact"));
+        .unwrap_or("");
+    assert!(
+        compact_message.contains("does not advertise /compact support."),
+        "expected unsupported /compact error, got: {}",
+        compact_message
+    );
+    assert!(!compact_message.contains("Missing command"));
+
+    // Compact/switch_agent are Captain child-scoped: non-child targets are rejected.
+    let non_child_compact = h
+        .call_tool(
+            Some(&captain.id),
+            "app_manage_session",
+            json!({ "action": "compact", "sessionId": unrelated.id }),
+        )
+        .await;
+    assert_eq!(non_child_compact["result"]["isError"], true);
+    assert_eq!(
+        parse_tool_text(&non_child_compact)["error"]["code"],
+        "PERMISSION_DENIED"
+    );
+    let non_child_switch = h
+        .call_tool(
+            Some(&captain.id),
+            "app_manage_session",
+            json!({
+                "action": "switch_agent",
+                "sessionId": unrelated.id,
+                "agentConnectionId": agent_b.id
+            }),
+        )
+        .await;
+    assert_eq!(non_child_switch["result"]["isError"], true);
+    assert_eq!(
+        parse_tool_text(&non_child_switch)["error"]["code"],
+        "PERMISSION_DENIED"
+    );
+
+    // Non-Captain callers cannot mutate even their own child sessions.
+    let non_captain_compact = h
+        .call_tool(
+            Some(&non_captain_caller.id),
+            "app_manage_session",
+            json!({ "action": "compact", "sessionId": non_captain_child.id }),
+        )
+        .await;
+    assert_eq!(non_captain_compact["result"]["isError"], true);
+    assert_eq!(
+        parse_tool_text(&non_captain_compact)["error"]["code"],
+        "PERMISSION_DENIED"
+    );
+    let non_captain_switch = h
+        .call_tool(
+            Some(&non_captain_caller.id),
+            "app_manage_session",
+            json!({
+                "action": "switch_agent",
+                "sessionId": non_captain_child.id,
+                "agentConnectionId": agent_b.id
+            }),
+        )
+        .await;
+    assert_eq!(non_captain_switch["result"]["isError"], true);
+    assert_eq!(
+        parse_tool_text(&non_captain_switch)["error"]["code"],
+        "PERMISSION_DENIED"
+    );
 
     // Compact cannot target the calling session itself.
     let self_compact = h
@@ -3923,6 +4132,611 @@ async fn manage_session_supports_compact_and_switch_agent_in_same_worktree() {
         .await
         .unwrap();
     assert!(messages.iter().any(|m| m.role == "handoff" && m.id == handoff_message_id));
+}
+
+#[tokio::test]
+async fn set_session_config_option_live_rejection_rolls_back_override() {
+    let h = WorkspaceHarness::start(true, true).await;
+    let agent = service::create_agent_connection(
+        &h.db,
+        "Rejecting Agent".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    h._acp
+        .probed_options
+        .lock()
+        .await
+        .insert(agent.id.clone(), sample_captain_config_options());
+    let project = service::create_project(
+        &h.db,
+        "Reject Project".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        Some(agent.id.clone()),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let (captain, child) = seed_captain_and_child(
+        &h,
+        &agent.id,
+        Some(project.id.clone()),
+        "Reject Child",
+    )
+    .await;
+    insert_mock_cached_session_custom(
+        &h,
+        &agent.id,
+        &child.id,
+        sample_captain_config_options(),
+        MockCompletionTransport {
+            reject_config: true,
+            prompts: None,
+        },
+    )
+    .await;
+
+    let rejected = h
+        .call_tool(
+            Some(&captain.id),
+            "app_set_session_config_option",
+            json!({ "sessionId": child.id, "configId": "model", "value": "Opus 4" }),
+        )
+        .await;
+    assert_eq!(
+        rejected["result"]["isError"], true,
+        "expected live rejection: {}",
+        rejected
+    );
+    let rejected_payload = parse_tool_text(&rejected);
+    assert_eq!(rejected_payload["error"]["code"], "ACTION_FAILED");
+    assert!(rejected_payload["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Rejected by mock agent"));
+
+    // Rejected change must not leak into overrides or cached/status values.
+    {
+        let overrides = h._acp.session_config_overrides.lock().await;
+        assert!(
+            !overrides
+                .get(&child.id)
+                .map(|m| m.contains_key("model"))
+                .unwrap_or(false),
+            "rejected override persisted: {:?}",
+            overrides.get(&child.id)
+        );
+    }
+    {
+        let sessions = h._acp.sessions.lock().await;
+        let cached = sessions.get(&child.id).expect("cached session");
+        let model = cached
+            .config_options
+            .iter()
+            .find(|o| o.id == "model")
+            .expect("cached model option");
+        assert_eq!(model.current_value, "claude-sonnet-4");
+    }
+    let status = h
+        .call_tool(
+            Some(&captain.id),
+            "app_get_session_status",
+            json!({ "sessionId": child.id }),
+        )
+        .await;
+    let status_data = parse_tool_text(&status)["data"].clone();
+    assert_eq!(status_data["resolvedModel"], "claude-sonnet-4");
+    assert_eq!(status_data["session"]["resolvedModel"], "claude-sonnet-4");
+    let listed = status_data["configOptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == "model")
+        .expect("model option");
+    assert_eq!(listed["currentValue"], "claude-sonnet-4");
+    let persisted = service::get_session(&h.db, child.id.clone()).await.unwrap();
+    assert_ne!(persisted.resolved_model.as_deref(), Some("claude-opus-4"));
+}
+
+#[tokio::test]
+async fn manage_session_compact_succeeds_and_awaits_compact_turn() {
+    let h = WorkspaceHarness::start(true, true).await;
+    let agent = service::create_agent_connection(
+        &h.db,
+        "Compact Agent".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    h._acp
+        .probed_options
+        .lock()
+        .await
+        .insert(agent.id.clone(), sample_captain_config_options());
+    h._acp.probed_available_commands.lock().await.insert(
+        agent.id.clone(),
+        vec![helix_core::acp::protocol::AvailableCommand {
+            name: "compact".to_string(),
+            description: "Compact context".to_string(),
+            input_hint: None,
+        }],
+    );
+    let project = service::create_project(
+        &h.db,
+        "Compact Project".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        Some(agent.id.clone()),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let (captain, child) = seed_captain_and_child(
+        &h,
+        &agent.id,
+        Some(project.id.clone()),
+        "Compact Child",
+    )
+    .await;
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    insert_mock_cached_session_custom(
+        &h,
+        &agent.id,
+        &child.id,
+        sample_captain_config_options(),
+        MockCompletionTransport {
+            reject_config: false,
+            prompts: Some(Arc::clone(&prompts)),
+        },
+    )
+    .await;
+
+    let compact = h
+        .call_tool(
+            Some(&captain.id),
+            "app_manage_session",
+            json!({ "action": "compact", "sessionId": child.id }),
+        )
+        .await;
+    assert!(
+        compact["result"].get("isError").is_none(),
+        "compact failed: {}",
+        compact
+    );
+    let data = parse_tool_text(&compact)["data"].clone();
+    assert_eq!(data["ok"], true);
+    assert_eq!(data["action"], "compact");
+    assert_eq!(data["compacted"], true);
+    assert_eq!(data["awaited"], true);
+    {
+        let recorded = prompts.lock().unwrap().clone();
+        assert!(
+            recorded.iter().any(|p| p == "/compact"),
+            "expected /compact prompt, got {:?}",
+            recorded
+        );
+    }
+    let status = h
+        .call_tool(
+            Some(&captain.id),
+            "app_get_session_status",
+            json!({ "sessionId": child.id }),
+        )
+        .await;
+    let status_data = parse_tool_text(&status)["data"].clone();
+    assert_eq!(status_data["completionState"], "completed");
+}
+
+#[tokio::test]
+async fn pre_prompt_cancellation_records_cancelled_completion() {
+    let h = WorkspaceHarness::start(true, true).await;
+    let agent = service::create_agent_connection(
+        &h.db,
+        "Precancel Agent".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    h._acp
+        .probed_options
+        .lock()
+        .await
+        .insert(agent.id.clone(), sample_captain_config_options());
+    let session = service::create_session(
+        &h.db,
+        None,
+        "Precancel Test".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    insert_mock_cached_session(&h, &agent.id, &session.id).await;
+    h._acp
+        .pre_prompt_cancels
+        .lock()
+        .unwrap()
+        .insert(session.id.clone());
+    service::send_prompt(
+        None,
+        &h.db,
+        &h._acp,
+        session.id.clone(),
+        "will be cancelled".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let status = h
+        .call_tool(None, "app_get_session_status", json!({ "sessionId": session.id }))
+        .await;
+    let data = parse_tool_text(&status)["data"].clone();
+    assert_eq!(data["completionState"], "cancelled");
+    assert_eq!(data["failureCategory"], "user_cancel");
+    assert!(data["completionError"].is_null());
+}
+
+async fn start_remote_control_peer(
+    initial_options: Vec<SessionConfigOption>,
+) -> (String, Arc<Mutex<Vec<Value>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://127.0.0.1:{}", addr.port());
+    let options_state = Arc::new(Mutex::new(initial_options));
+    let set_calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+
+    let options_state_srv = Arc::clone(&options_state);
+    let set_calls_srv = Arc::clone(&set_calls);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let options_state = Arc::clone(&options_state_srv);
+            let set_calls = Arc::clone(&set_calls_srv);
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end: Option<usize> = None;
+                let mut content_length: usize = 0;
+                loop {
+                    let Ok(n) = stream.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let hdr = String::from_utf8_lossy(&raw[..pos]);
+                            for line in hdr.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_length = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(he) = header_end {
+                        if raw.len() >= he + content_length {
+                            break;
+                        }
+                    }
+                }
+                let req_str = String::from_utf8_lossy(&raw).to_string();
+                let req_line = req_str.lines().next().unwrap_or("");
+                let body_str = header_end
+                    .map(|he| String::from_utf8_lossy(&raw[he..]).to_string())
+                    .unwrap_or_default();
+
+                let (status, body) = if req_line.starts_with("GET /api/health") {
+                    (
+                        "200 OK",
+                        json!({ "ok": true, "environmentId": "env-app-control-remote" })
+                            .to_string(),
+                    )
+                } else if req_line.starts_with("POST /api/rpc/probe_agent_config_options") {
+                    (
+                        "200 OK",
+                        serde_json::to_string(&*options_state.lock().unwrap()).unwrap(),
+                    )
+                } else if req_line.starts_with("POST /api/rpc/set_session_config_option") {
+                    let body: Value = serde_json::from_str(&body_str).unwrap_or(Value::Null);
+                    let config_id = body.get("configId").and_then(Value::as_str).unwrap_or("");
+                    let value = body.get("value").and_then(Value::as_str).unwrap_or("");
+                    let mut options = options_state.lock().unwrap();
+                    let normalized = config_id.replace('_', "").to_ascii_lowercase();
+                    for opt in options.iter_mut() {
+                        let opt_id = opt.id.replace('_', "").to_ascii_lowercase();
+                        let matches = opt_id == normalized
+                            || (normalized == "effort"
+                                && matches!(opt_id.as_str(), "thoughtlevel" | "effortlevel"));
+                        if matches {
+                            opt.current_value = value.to_string();
+                        }
+                    }
+                    let serialized = serde_json::to_string(&*options).unwrap();
+                    drop(options);
+                    set_calls.lock().unwrap().push(body);
+                    ("200 OK", serialized)
+                } else if req_line.starts_with("POST /api/rpc/get_session_live_state") {
+                    (
+                        "200 OK",
+                        json!({
+                            "sessionId": "remote-sid",
+                            "isRunning": false,
+                            "startedAtMs": 0,
+                            "streamingText": "",
+                            "streamingThought": "",
+                            "toolCalls": [],
+                            "plan": [],
+                            "subagents": [],
+                            "compactions": [],
+                            "pendingPermissions": [],
+                            "consoleEntries": [],
+                            "acpLogs": [],
+                            "completionState": "credits_exceeded",
+                            "completionError": "AI credits balance is too low to continue",
+                            "failureCategory": "credits"
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    ("404 Not Found", json!({ "error": "not found" }).to_string())
+                };
+                let response = format!(
+                    "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    status,
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+
+    (base_url, set_calls)
+}
+
+#[tokio::test]
+async fn remote_worker_child_status_config_and_compact_scoping() {
+    let h = WorkspaceHarness::start(true, true).await;
+    let (peer_url, set_calls) = start_remote_control_peer(sample_captain_config_options()).await;
+    let node = create_worker_node(
+        &h.db,
+        &h._acp.secret_store,
+        UpsertWorkerNodeInput {
+            name: "Remote Test Worker".to_string(),
+            kind: WORKER_KIND_REMOTE_HELIX.to_string(),
+            url: peer_url,
+            auth_token: Some("tok-remote-test".to_string()),
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let project = service::create_project(
+        &h.db,
+        "Remote Project".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let captain = service::create_session_with_worker_and_kind(
+        &h.db,
+        Some(project.id.clone()),
+        "Remote Captain".to_string(),
+        None,
+        None,
+        Some("captain".to_string()),
+    )
+    .await
+    .unwrap();
+    let remote_child = service::create_session_with_worker(
+        &h.db,
+        Some(project.id.clone()),
+        "Remote Child".to_string(),
+        Some("remote-agent-1".to_string()),
+        Some(CreateSessionWorkerOptions {
+            worker_node_id: Some(node.id.clone()),
+            remote_working_dir: Some("/remote/repo".to_string()),
+            remote_sync_mode: Some("existing_path".to_string()),
+            save_project_mapping: Some(false),
+        }),
+    )
+    .await
+    .unwrap();
+    query("UPDATE sessions SET parent_session_id = ?, remote_session_id = 'remote-sid' WHERE id = ?")
+        .bind(&captain.id)
+        .bind(&remote_child.id)
+        .execute(&h.db)
+        .await
+        .unwrap();
+
+    // M1/M4 remote status resolves remote config catalog and uses remote live completion.
+    let status = h
+        .call_tool(
+            Some(&captain.id),
+            "app_get_session_status",
+            json!({ "sessionId": remote_child.id }),
+        )
+        .await;
+    assert!(
+        status["result"].get("isError").is_none(),
+        "remote status failed: {}",
+        status
+    );
+    let data = parse_tool_text(&status)["data"].clone();
+    assert_eq!(data["configOptions"].as_array().unwrap().len(), 3);
+    assert_eq!(data["resolvedModel"], "claude-sonnet-4");
+    assert_eq!(data["resolvedMode"], "default");
+    assert_eq!(data["completionState"], "credits_exceeded");
+    assert_eq!(data["failureCategory"], "credits");
+    assert!(data["completionError"]
+        .as_str()
+        .unwrap_or("")
+        .contains("AI credits balance is too low"));
+    assert_eq!(data["session"]["completionState"], "credits_exceeded");
+
+    // M3 remote catalog identifies the remote agent + worker node.
+    let catalog = h
+        .call_tool(
+            Some(&captain.id),
+            "app_get_session_config_options",
+            json!({ "sessionId": remote_child.id }),
+        )
+        .await;
+    assert!(
+        catalog["result"].get("isError").is_none(),
+        "remote catalog failed: {}",
+        catalog
+    );
+    let catalog_data = parse_tool_text(&catalog)["data"].clone();
+    assert_eq!(catalog_data["agentConnectionId"], "remote-agent-1");
+    assert_eq!(catalog_data["workerNodeId"], node.id);
+    assert_eq!(
+        catalog_data["availableModels"],
+        json!(["claude-sonnet-4", "claude-opus-4"])
+    );
+    assert_eq!(catalog_data["availableModes"], json!(["default", "plan"]));
+
+    // M2 remote live config change is forwarded to the bound worker and reflected afterwards.
+    let set = h
+        .call_tool(
+            Some(&captain.id),
+            "app_set_session_config_option",
+            json!({ "sessionId": remote_child.id, "configId": "model", "value": "Opus 4" }),
+        )
+        .await;
+    assert!(
+        set["result"].get("isError").is_none(),
+        "remote set failed: {}",
+        set
+    );
+    let set_data = parse_tool_text(&set)["data"].clone();
+    assert_eq!(set_data["value"], "claude-opus-4");
+    assert_eq!(set_data["resolvedModel"], "claude-opus-4");
+    {
+        let calls = set_calls.lock().unwrap().clone();
+        assert!(
+            calls.iter().any(|c| c["sessionId"] == "remote-sid"
+                && c["configId"] == "model"
+                && c["value"] == "claude-opus-4"),
+            "expected remote set_session_config_option call, got {:?}",
+            calls
+        );
+    }
+    let after_set = h
+        .call_tool(
+            Some(&captain.id),
+            "app_get_session_status",
+            json!({ "sessionId": remote_child.id }),
+        )
+        .await;
+    let after_set_data = parse_tool_text(&after_set)["data"].clone();
+    assert_eq!(after_set_data["resolvedModel"], "claude-opus-4");
+
+    // R4 remote compact returns an actionable local-only error mentioning the worker.
+    let compact = h
+        .call_tool(
+            Some(&captain.id),
+            "app_manage_session",
+            json!({ "action": "compact", "sessionId": remote_child.id }),
+        )
+        .await;
+    assert_eq!(compact["result"]["isError"], true);
+    let compact_payload = parse_tool_text(&compact);
+    assert_eq!(compact_payload["error"]["code"], "ACTION_FAILED");
+    let compact_message = compact_payload["error"]["message"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        compact_message.contains("only supported for local sessions"),
+        "got: {}",
+        compact_message
+    );
+    assert!(
+        compact_message.contains("Remote Test Worker"),
+        "got: {}",
+        compact_message
+    );
+}
+
+#[test]
+fn completion_and_config_option_heuristics_prefer_explicit_signals() {
+    // Normal end_turn replies mentioning keywords stay completed.
+    let (state, error, category) = service::classify_turn_completion(
+        false,
+        "end_turn",
+        "Check the rate limit docs and the tool error example.",
+        &[],
+    );
+    assert_eq!(state, "completed");
+    assert!(error.is_none());
+    assert!(category.is_none());
+
+    // Anchored real credits/quota terminal content is still classified.
+    let (state, error, category) = service::classify_turn_completion(
+        false,
+        "end_turn",
+        "AI credits balance is too low to continue",
+        &[],
+    );
+    assert_eq!(state, "credits_exceeded");
+    assert_eq!(category.as_deref(), Some("credits"));
+    assert!(error.unwrap().contains("AI credits balance is too low"));
+
+    // Explicit error notifications are authoritative even with end_turn.
+    let (state, _error, category) = service::classify_turn_completion(
+        false,
+        "end_turn",
+        "",
+        &["HTTP 429 rate limit exceeded".to_string()],
+    );
+    assert_eq!(state, "failed");
+    assert_eq!(category.as_deref(), Some("rate_limit"));
+
+    // Category/id classification outranks fuzzy name matching.
+    let thinking_mode = SessionConfigOption {
+        id: "thinking".to_string(),
+        name: "Thinking mode".to_string(),
+        category: Some("thought".to_string()),
+        kind: "select".to_string(),
+        current_value: "medium".to_string(),
+        options: vec![],
+    };
+    assert!(!service::is_mode_config_option(&thinking_mode));
+    assert!(service::is_thought_config_option(&thinking_mode));
+    let actual_mode = SessionConfigOption {
+        id: "mode".to_string(),
+        name: "Mode".to_string(),
+        category: Some("mode".to_string()),
+        kind: "select".to_string(),
+        current_value: "default".to_string(),
+        options: vec![],
+    };
+    assert!(service::is_mode_config_option(&actual_mode));
+    assert!(!service::is_thought_config_option(&actual_mode));
 }
 
 #[test]

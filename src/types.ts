@@ -634,7 +634,6 @@ export interface Session {
   resolved_thought_level?: string | null;
   resolved_effort_level?: string | null;
   resolved_context_mode?: string | null;
-  resolved_permission_policy?: string | null;
   created_at: string;
   updated_at: string;
 }

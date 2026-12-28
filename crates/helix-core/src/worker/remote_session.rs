@@ -70,7 +70,7 @@ impl Default for RemoteFollowupTiming {
     }
 }
 
-use crate::acp::protocol::PlanEntry;
+use crate::acp::protocol::{PlanEntry, SessionConfigOption};
 use crate::db::Db;
 use crate::events::EventSink;
 use crate::models::{
@@ -1721,6 +1721,63 @@ pub async fn send_remote_bound_prompt_with_timing(
         .unwrap_or_default();
     if !recorded_compactions.is_empty() {
         service::persist_turn_compactions(db, &session.id, &recorded_compactions).await;
+    }
+
+    // Record completion state from the remote outcome/error so local status,
+    // session summaries, and live state classify remote failures consistently.
+    match &result {
+        Ok(outcome) => {
+            let fallback_stop = if outcome.cancelled {
+                "cancelled"
+            } else {
+                "end_turn"
+            };
+            let stop_reason = outcome
+                .stop_stats
+                .stop_reason
+                .as_deref()
+                .unwrap_or(fallback_stop);
+            let (state, error, category) = service::classify_turn_completion(
+                outcome.cancelled,
+                stop_reason,
+                &outcome.assistant_text,
+                &[],
+            );
+            service::record_session_completion(
+                acp_manager,
+                db,
+                &session.id,
+                &state,
+                error.as_deref(),
+                category.as_deref(),
+            )
+            .await;
+        }
+        Err(err) => {
+            let (state, category) = service::completion_state_for_failure_text(err);
+            service::record_session_completion(
+                acp_manager,
+                db,
+                &session.id,
+                state,
+                Some(err),
+                category,
+            )
+            .await;
+        }
+    }
+    if let Some(node_id) = session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let prefix = format!("remote-config:{}:", node_id);
+        acp_manager
+            .probed_options
+            .lock()
+            .await
+            .retain(|key, _| !key.starts_with(&prefix));
     }
 
     match result {
@@ -4585,6 +4642,33 @@ pub async fn commit_remote_session_changes(
         &endpoint,
         "commit_directory_changes",
         json!({ "dir": dir, "message": message }),
+    )
+    .await
+}
+
+pub async fn set_remote_session_config_option(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session: &Session,
+    config_id: String,
+    value: String,
+) -> Result<Vec<SessionConfigOption>, String> {
+    let remote_sid = session
+        .remote_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Session has not started on its remote worker yet".to_string())?;
+    let endpoint = resolve_endpoint_for_bound_session(db, acp_manager, session).await?;
+    peer_rpc_call_with_timeout(
+        &endpoint,
+        "set_session_config_option",
+        json!({
+            "sessionId": remote_sid,
+            "configId": config_id,
+            "value": value,
+        }),
+        Duration::from_secs(15),
     )
     .await
 }
