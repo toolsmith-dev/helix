@@ -5003,7 +5003,7 @@ pub async fn handle_start_teamwork(
         } else {
             None
         };
-        if let Some(ref parent_id) = effective_parent {
+        if let Some(parent_id) = &effective_parent {
             sqlx::query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
                 .bind(parent_id)
                 .bind(&created.id)
@@ -5011,6 +5011,22 @@ pub async fn handle_start_teamwork(
                 .await
                 .map_err(|e| AppControlError::internal(e.to_string()))?;
             created.parent_session_id = Some(parent_id.clone());
+            if crate::captain::is_captain_session(ctx.db, parent_id).await {
+                crate::captain::emit_captain_child_event(
+                    ctx.sink,
+                    crate::captain::CaptainChildEventPayload {
+                        captain_session_id: parent_id.clone(),
+                        child_session_id: created.id.clone(),
+                        child_title: created.title.clone(),
+                        project_id: created.project_id.clone(),
+                        project_name: resolved_project.as_ref().map(|p| p.name.clone()),
+                        worktree_branch: created.worktree_branch.clone(),
+                        event_kind: "created".to_string(),
+                        summary: None,
+                        timestamp: Utc::now().to_rfc3339(),
+                    },
+                );
+            }
         }
         emit_app_control_changed(ctx.sink, "sessions");
         created
