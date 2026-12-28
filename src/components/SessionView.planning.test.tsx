@@ -229,4 +229,129 @@ describe("SessionView planning structured questions", () => {
     expect(screen.queryByTestId("inline-question-card")).not.toBeInTheDocument();
     expect(screen.queryByText("ask_question")).not.toBeInTheDocument();
   });
+
+  it("submits multiple selections for a headerless planning multiSelect question", async () => {
+    const user = userEvent.setup();
+    const multiPayload = JSON.stringify({
+      toolCallId: "tc-plan-ms",
+      name: "ask_question",
+      title: "ask_question",
+      status: "in_progress",
+      kind: "other",
+      rawInput: {
+        questions: [
+          {
+            question: "Which platforms must ship?",
+            multiSelect: true,
+            options: ["iOS", "Android"],
+          },
+        ],
+      },
+    });
+    let visibleMessages: Message[] = [
+      {
+        id: "m-plan-u0",
+        session_id: "plan-1",
+        role: "user",
+        content: "Plan mobile launch",
+        visibility: "visible",
+        created_at: "2026-12-28T10:00:00Z",
+      },
+      makeQuestionMessage({
+        id: "m-plan-ms",
+        content: multiPayload,
+      }),
+    ];
+    vi.mocked(api.listMessagesForSession).mockImplementation(
+      async () => visibleMessages,
+    );
+    vi.mocked(api.createMessage).mockImplementation(
+      async (_sessionId, role, content) => {
+        const msg: Message = {
+          id: "m-plan-ms-answer",
+          session_id: "plan-1",
+          role,
+          content,
+          visibility: "visible",
+          created_at: "2026-12-28T10:00:04Z",
+        };
+        visibleMessages = [...visibleMessages, msg];
+        return msg;
+      },
+    );
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+    render(<SessionView session={planningSession} onBack={vi.fn()} />);
+
+    expect(
+      await screen.findByText("Which platforms must ship?"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Select multiple")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "iOS" }));
+    await user.click(screen.getByRole("button", { name: "Android" }));
+    await user.click(screen.getByRole("button", { name: "Submit answer" }));
+
+    await waitFor(() => {
+      expect(api.createMessage).toHaveBeenCalledWith(
+        "plan-1",
+        "user",
+        "iOS, Android",
+      );
+      expect(api.sendPrompt).toHaveBeenCalledWith(
+        "plan-1",
+        "iOS, Android",
+        undefined,
+      );
+    });
+  });
+
+  it("reloads a headerless custom-only planning question and its custom answer", async () => {
+    const customOnlyPayload = JSON.stringify({
+      toolCallId: "tc-plan-custom",
+      name: "ask_question",
+      title: "ask_question",
+      status: "completed",
+      kind: "other",
+      rawInput: {
+        questions: [
+          {
+            question: "Which database should we target?",
+            multiSelect: false,
+          },
+        ],
+      },
+    });
+    vi.mocked(api.listMessagesForSession).mockResolvedValue([
+      {
+        id: "m-plan-u0",
+        session_id: "plan-1",
+        role: "user",
+        content: "Plan persistence",
+        visibility: "visible",
+        created_at: "2026-12-28T10:00:00Z",
+      },
+      makeQuestionMessage({
+        id: "m-plan-custom",
+        content: customOnlyPayload,
+      }),
+      laterReadToolMessage,
+      assistantMessage,
+      {
+        id: "m-plan-u-ans",
+        session_id: "plan-1",
+        role: "user",
+        content: "Which database should we target?: Postgres",
+        visibility: "visible",
+        created_at: "2026-12-28T10:00:04Z",
+      },
+    ]);
+
+    render(<SessionView session={planningSession} onBack={vi.fn()} />);
+
+    const answered = await screen.findByTestId("answered-question-card");
+    expect(answered).toHaveTextContent("Which database should we target?");
+    expect(answered).toHaveTextContent("Postgres");
+    expect(answered).toHaveTextContent("Custom");
+    expect(answered).toHaveTextContent("Answered");
+  });
 });

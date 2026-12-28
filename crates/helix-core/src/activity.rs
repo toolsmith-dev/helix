@@ -593,10 +593,16 @@ pub async fn get_inbox_summary(
         rows.into_iter().collect()
     };
 
+    // Planning sessions are isolated from Captain workstreams and their
+    // structured questions are answered in the planning drawer, not Unified
+    // Inbox; omit them so inbox items and project needs_attention_count stay
+    // consistent with the sessions surface.
     let question_rows = query_as::<_, PendingQuestionRow>(
-        "SELECT message_id, session_id, content, created_at
-         FROM pending_session_questions
-         ORDER BY julianday(created_at) DESC, message_rowid DESC",
+        "SELECT p.message_id, p.session_id, p.content, p.created_at
+         FROM pending_session_questions p
+         INNER JOIN sessions s ON s.id = p.session_id
+         WHERE LOWER(COALESCE(s.session_kind, 'standard')) != 'planning'
+         ORDER BY julianday(p.created_at) DESC, p.message_rowid DESC",
     )
     .fetch_all(db)
     .await

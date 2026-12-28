@@ -303,12 +303,21 @@ export function extractAnsweredQuestionMatchForUserMessage(
   const prevTurn = messages.slice(prevUserIdx + 1, userIndex);
   const answerText = (options?.answerContent ?? messages[userIndex].content).trim();
 
+  let skippedUnrelatedTool = false;
   for (let i = prevTurn.length - 1; i >= 0; i--) {
     const msg = prevTurn[i];
     if (msg.role !== "tool") continue;
     const isCaptainQ = hasCaptainQuestionMetadata(msg);
     const info = parseAskQuestionToolMessage(msg.content, isCaptainQ);
-    if (!info || info.questions.length === 0) continue;
+    if (!info || info.questions.length === 0) {
+      skippedUnrelatedTool = true;
+      continue;
+    }
+    if (!isCaptainQ && skippedUnrelatedTool) {
+      // Standard sessions retain latest-tool-only semantics: a later tool
+      // call means the earlier question was superseded/answered.
+      break;
+    }
     const isCompletionOfPriorTurn = Boolean(
       info.toolCallId && priorToolCallIds.has(info.toolCallId),
     );
@@ -422,12 +431,19 @@ export function findPendingQuestionToolIndex(messages: Message[]): number | null
   }
 
   const tail = messages.slice(lastUserIdx + 1);
+  let skippedUnrelatedTool = false;
   for (let i = tail.length - 1; i >= 0; i--) {
     const msg = tail[i];
     if (msg.role !== "tool") continue;
     const isCaptainQ = hasCaptainQuestionMetadata(msg);
     const info = parseAskQuestionToolMessage(msg.content, isCaptainQ);
-    if (!info || info.questions.length === 0) continue;
+    if (!info || info.questions.length === 0) {
+      skippedUnrelatedTool = true;
+      continue;
+    }
+    if (!isCaptainQ && skippedUnrelatedTool) {
+      break;
+    }
     const statusLower = (info.status ?? "").toLowerCase();
     const isCompletionOfPriorTurn = Boolean(
       info.toolCallId && priorToolCallIds.has(info.toolCallId),
@@ -564,12 +580,19 @@ export function extractPendingQuestions(messages: Message[]): ParsedQuestion[] {
 
   const tail = messages.slice(lastUserIdx + 1);
 
+  let skippedUnrelatedTool = false;
   for (let i = tail.length - 1; i >= 0; i--) {
     const msg = tail[i];
     if (msg.role !== "tool") continue;
     const isCaptainQ = hasCaptainQuestionMetadata(msg);
     const info = parseAskQuestionToolMessage(msg.content, isCaptainQ);
-    if (!info || info.questions.length === 0) continue;
+    if (!info || info.questions.length === 0) {
+      skippedUnrelatedTool = true;
+      continue;
+    }
+    if (!isCaptainQ && skippedUnrelatedTool) {
+      break;
+    }
     const statusLower = (info.status ?? "").toLowerCase();
     const isCompletionOfPriorTurn = Boolean(
       info.toolCallId && priorToolCallIds.has(info.toolCallId),

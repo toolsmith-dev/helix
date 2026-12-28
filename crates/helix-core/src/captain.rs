@@ -46,36 +46,157 @@ pub fn is_captain_tool(name: &str) -> bool {
 /// Distinct from `captain_ask_user` so the Captain tool gate stays intact.
 pub const ASK_USER_TOOL_NAME: &str = "ask_user";
 
-/// Returns `true` when a tool name/title/metadata refers to Helix's structured
-/// planning question tool (`ask_user`), including MCP-prefixed names like
-/// `mcp__helix-app__ask_user` or `helix-app:ask_user`.
+/// Returns `true` when a tool name/title/metadata strictly identifies Helix's
+/// structured planning question tool (`ask_user`). Accepts exact `ask_user`,
+/// `helix-app` / `helix-mcp` MCP-prefixed names (`mcp__helix-app__ask_user`,
+/// `helix-app/ask_user`, `helix_app_ask_user`, etc.), and never matches an
+/// unrelated tool merely because its title mentions `ask_user`.
 pub fn is_planning_ask_user_tool_call(
     tool_call: Option<&Value>,
     tool_name: Option<&str>,
     title: &str,
 ) -> bool {
-    let matches_base = |raw: &str| {
-        let low = raw.trim().to_ascii_lowercase();
-        !low.is_empty() && extract_mcp_tool_base(&low) == ASK_USER_TOOL_NAME
+    if let Some(name) = tool_name.map(str::trim).filter(|s| !s.is_empty()) {
+        return is_planning_ask_user_name(name);
+    }
+    if is_planning_ask_user_title(title) {
+        return true;
+    }
+    collect_planning_ask_user_metadata_matches(tool_call)
+}
+
+fn is_planning_ask_user_name(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    if low == ASK_USER_TOOL_NAME {
+        return true;
+    }
+    let unwrapped = low
+        .strip_prefix("mcp(")
+        .and_then(|s| s.strip_suffix(')'))
+        .unwrap_or(low.as_str());
+    let core = unwrapped.strip_prefix("mcp__").unwrap_or(unwrapped);
+    // Delimiter forms: mcp__helix-app__ask_user, helix_app__ask_user,
+    // helix-app/ask_user, helix-app:ask_user, mcp(helix-app/ask_user).
+    // If an explicit delimiter is present, require the final segment to be
+    // exactly `ask_user`; do not fall through to suffix matching.
+    for sep in ["__", "/", ":", "."] {
+        if let Some((server, tool)) = core.rsplit_once(sep) {
+            return tool.trim() == ASK_USER_TOOL_NAME
+                && is_helix_app_mcp_server_name(server);
+        }
+    }
+    // Collapsed underscore/hyphen forms: helix_app_ask_user, mcp__helix_app_ask_user.
+    for sep in ["_", "-"] {
+        let suffix = format!("{}{}", sep, ASK_USER_TOOL_NAME);
+        if let Some(server) = core.strip_suffix(&suffix) {
+            return !server.is_empty() && is_helix_app_mcp_server_name(server);
+        }
+    }
+    false
+}
+
+fn is_helix_app_mcp_server_name(raw: &str) -> bool {
+    let norm = raw.trim().to_ascii_lowercase().replace('_', "-");
+    matches!(
+        norm.as_str(),
+        "helix-app" | "helix-mcp" | "helix-app-mcp" | "mcp-helix-app"
+    )
+}
+
+fn is_planning_ask_user_title(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.starts_with("$ ") {
+        return false;
+    }
+    if is_planning_ask_user_name(&low) {
+        return true;
+    }
+    let trimmed = low.trim_end_matches([')', ']', '"', '\'', '`']);
+    if is_planning_ask_user_name(trimmed) {
+        return true;
+    }
+    matches!(trimmed, "run ask_user" | "call ask_user")
+}
+
+fn collect_planning_ask_user_metadata_matches(tool_call: Option<&Value>) -> bool {
+    let Some(tc) = tool_call else {
+        return false;
     };
-    if let Some(name) = tool_name {
+    if let Some(meta) = tc.get("_meta") {
+        for key in ["toolName", "name"] {
+            if let Some(s) = meta.get(key).and_then(|v| v.as_str()) {
+                if is_planning_ask_user_name(s) {
+                    return true;
+                }
+            }
+        }
+        if let Some(tool_name) = meta
+            .get("claudeCode")
+            .and_then(|cc| cc.get("toolName"))
+            .and_then(|v| v.as_str())
+        {
+            if is_planning_ask_user_name(tool_name) {
+                return true;
+            }
+        }
+    }
+    if let Some(raw_input) = tc.get("rawInput").or_else(|| tc.get("args")) {
+        let server = ["server", "serverName", "mcpServer"]
+            .into_iter()
+            .find_map(|key| raw_input.get(key).and_then(|v| v.as_str()));
+        let tool = ["tool", "toolName"]
+            .into_iter()
+            .find_map(|key| raw_input.get(key).and_then(|v| v.as_str()));
+        if let Some(tool) = tool {
+            if is_planning_ask_user_name(tool) {
+                // A bare `ask_user` inside rawInput is only Helix's tool when
+                // the MCP server is explicitly helix-app/helix-mcp.
+                if !tool.trim().eq_ignore_ascii_case(ASK_USER_TOOL_NAME)
+                    || server.is_some_and(is_helix_app_mcp_server_name)
+                {
+                    return true;
+                }
+            }
+        }
+        if let (Some(server), Some(tool)) = (server, tool) {
+            if tool.trim().eq_ignore_ascii_case(ASK_USER_TOOL_NAME)
+                && is_helix_app_mcp_server_name(server)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` for ACP tool kinds that mutate files or execute commands.
+pub fn is_mutating_tool_kind(kind: Option<&str>) -> bool {
+    kind.map(|s| s.trim().to_ascii_lowercase())
+        .is_some_and(|k| matches!(k.as_str(), "edit" | "write" | "delete" | "move" | "execute"))
+}
+
+/// Permission auto-approval helper for planning sessions. Restricted to the
+/// exact planning `ask_user` tool on the helix-app MCP server, rejects mutating
+/// permission kinds, and must only run after project/connector policy checks.
+pub fn should_auto_approve_planning_ask_user_tool_call(
+    tool_call: Option<&Value>,
+    kind: Option<&str>,
+    tool_name: Option<&str>,
+    title: &str,
+) -> bool {
+    if is_mutating_tool_kind(kind) {
+        return false;
+    }
+    if let Some(name) = tool_name.map(str::trim).filter(|s| !s.is_empty()) {
         if is_mutating_or_exec_tool_name(name) {
             return false;
         }
-        if matches_base(name) {
-            return true;
-        }
+        return is_planning_ask_user_name(name);
     }
-    let trimmed_title = title.trim();
-    if trimmed_title.starts_with("$ ") {
-        return false;
-    }
-    if matches_base(trimmed_title) {
-        return true;
-    }
-    collect_mcp_metadata_candidates(tool_call)
-        .into_iter()
-        .any(matches_base)
+    is_planning_ask_user_tool_call(tool_call, None, title)
 }
 
 fn is_helix_mcp_server_name(low: &str) -> bool {
@@ -2076,6 +2197,20 @@ pub fn build_captain_execution_preference_block(pref: &PromptExecutionPreference
 /// Hidden system context prepended server-side to the first prompt of every
 /// planning session. Never persisted as a visible user message.
 pub fn build_planning_system_prompt(session: &Session, project_opt: Option<&Project>) -> String {
+    let title_low = session.title.trim().to_ascii_lowercase();
+    let mode_guidance = if title_low.starts_with("grill me") {
+        "### Mode: Grill Me\n\
+- This is a relentless, decision-by-decision Q&A interview. Keep asking focused structured questions until every material decision, edge case, trade-off, and acceptance criterion is resolved.\n\
+- Do NOT produce the final plan until every decision is locked down.\n"
+    } else if title_low == "spec draft" || title_low.starts_with("spec:") {
+        "### Mode: Draft Spec\n\
+- Produce a concrete, implementation-ready specification: establish scope and constraints through structured questions, then document architecture, affected files/APIs, edge cases, and verification.\n"
+    } else if title_low == "brainstorm draft" || title_low.starts_with("brainstorm:") {
+        "### Mode: Freeform Brainstorm\n\
+- Explore options and trade-offs openly, use structured questions whenever presenting choices, and converge into a concise implementation plan.\n"
+    } else {
+        ""
+    };
     let scope_line = if let Some(project) = project_opt {
         format!(
             "Project: **{}** (`projectId`: `{}`, working dir: `{}`).\n",
@@ -2091,6 +2226,7 @@ pub fn build_planning_system_prompt(session: &Session, project_opt: Option<&Proj
         "<planning_mode>\n\
 You are in **Helix Planning Mode** — a read-only, exploratory planning session used to turn the user's topic into a concrete, decision-complete implementation plan.\n\
 {scope_line}\n\
+{mode_guidance}\
 ### Planning rules\n\
 - **Read-only & exploratory**: inspect the codebase by reading files, searching, and gathering context, but do NOT edit or create files, commit, push, or run mutating/destructive commands.\n\
 - **One decision at a time**: ask a single focused, high-leverage question per turn; never bundle multiple unrelated questions.\n\

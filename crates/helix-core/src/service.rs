@@ -11683,7 +11683,10 @@ async fn send_prompt_inner(
     } else {
         String::new()
     };
-    let planning_system_context = if is_planning && needs_initial_context {
+    // Remote/cloud agents do not attach Helix's local helix-app MCP server,
+    // so they cannot call `ask_user`; omit the planning tool contract there
+    // instead of instructing them to call an unavailable tool.
+    let planning_system_context = if is_planning && needs_initial_context && !is_remote_agent {
         crate::captain::build_planning_system_prompt(&session, project_opt.as_ref())
     } else {
         String::new()
@@ -11782,6 +11785,12 @@ async fn send_prompt_inner(
             } else {
                 activated
             }
+        } else if is_planning && needs_initial_context && !planning_system_context.is_empty() {
+            // Topics like `/api refactor` or `/grill-me` start with `/` but do
+            // not resolve to a skill/native command. Still prepend the hidden
+            // planning context on the first turn, and keep the visible user
+            // message untouched.
+            format!("{}{}", planning_system_context, content.trim())
         } else {
             content.trim().to_string()
         }
@@ -11848,6 +11857,8 @@ async fn send_prompt_inner(
     let streaming_thought_cb = streaming_thought.clone();
     let turn_tool_calls = Arc::new(StdMutex::new(Vec::<PersistedToolCall>::new()));
     let turn_tool_calls_cb = turn_tool_calls.clone();
+    let suppressed_planning_ask_call_ids = Arc::new(StdMutex::new(HashSet::<String>::new()));
+    let suppressed_planning_ask_call_ids_cb = suppressed_planning_ask_call_ids.clone();
     let turn_mutation_tracker = Arc::new(StdMutex::new(TurnMutationTracker::default()));
     let turn_mutation_tracker_cb = turn_mutation_tracker.clone();
     let turn_mutation_tracker_perm = turn_mutation_tracker.clone();
@@ -12101,16 +12112,13 @@ async fn send_prompt_inner(
                 {
                     auto_reason = Some("Captain internal Helix MCP tool");
                 }
-                if headless_policy_active.is_none()
-                    && is_planning_perm
-                    && crate::captain::is_planning_ask_user_tool_call(
+                let planning_ask_user_auto = is_planning_perm
+                    && crate::captain::should_auto_approve_planning_ask_user_tool_call(
                         parsed.tool_call.as_ref(),
+                        kind.as_deref(),
                         tool_name.as_deref(),
                         &title,
-                    )
-                {
-                    auto_reason = Some("Planning structured question tool");
-                }
+                    );
                 if headless_policy_active.is_none() && auto_reason.is_none() {
                     if let Some(ref pid) = project_id_perm {
                         if let Ok(Some((policy,))) = query_as::<_, (String,)>(
@@ -12128,7 +12136,9 @@ async fn send_prompt_inner(
                                     deny_reason = Some("project policy (deny_all)");
                                 }
                                 "read_only" => {
-                                    if is_read_only_tool(kind.as_deref(), &tool_key) {
+                                    if is_read_only_tool(kind.as_deref(), &tool_key)
+                                        || planning_ask_user_auto
+                                    {
                                         auto_reason = Some("project policy (read_only)");
                                     } else {
                                         deny_reason = Some("project policy (read_only)");
@@ -12154,13 +12164,25 @@ async fn send_prompt_inner(
                                 deny_reason = Some("connector policy (deny-all)");
                             }
                             "safe" => {
-                                if is_read_only_tool(kind.as_deref(), &tool_key) {
+                                if is_read_only_tool(kind.as_deref(), &tool_key)
+                                    || planning_ask_user_auto
+                                {
                                     auto_reason = Some("connector policy (safe read-only)");
                                 }
                             }
                             _ => {}
                         }
                     }
+                }
+                // Planning structured-question auto-approval runs only after
+                // project/connector policies, so explicit deny_all policies
+                // keep precedence.
+                if headless_policy_active.is_none()
+                    && auto_reason.is_none()
+                    && deny_reason.is_none()
+                    && planning_ask_user_auto
+                {
+                    auto_reason = Some("Planning structured question tool");
                 }
                 if let Some(reason) = deny_reason {
                     emit_console(
@@ -13007,12 +13029,30 @@ async fn send_prompt_inner(
                     output,
                     locations,
                 } => {
-                    let skip_as_planning_ask_tool = is_planning_cb
-                        && crate::captain::is_planning_ask_user_tool_call(
-                            None,
-                            name.as_deref(),
-                            &title,
-                        );
+                    let skip_as_planning_ask_tool = if is_planning_cb {
+                        let already_suppressed = suppressed_planning_ask_call_ids_cb
+                            .lock()
+                            .map(|ids| ids.contains(&tool_call_id))
+                            .unwrap_or(false);
+                        if already_suppressed {
+                            true
+                        } else {
+                            let matched = !crate::captain::is_mutating_tool_kind(kind.as_deref())
+                                && crate::captain::is_planning_ask_user_tool_call(
+                                    None,
+                                    name.as_deref(),
+                                    &title,
+                                );
+                            if matched {
+                                if let Ok(mut ids) = suppressed_planning_ask_call_ids_cb.lock() {
+                                    ids.insert(tool_call_id.clone());
+                                }
+                            }
+                            matched
+                        }
+                    } else {
+                        false
+                    };
                     if let Ok(mut tracker) = turn_mutation_tracker_cb.lock() {
                         tracker.record_tool_call(
                             &tool_call_id,
@@ -13663,7 +13703,7 @@ async fn send_prompt_inner(
     }
 
     if let Some(entry) = acp_manager.sessions.lock().await.get_mut(&session_id) {
-        if !is_slash || skill_activated {
+        if !is_slash || skill_activated || is_planning {
             entry.context_sent = true;
             if let Some(ref target) = mem_target {
                 let ver = crate::memory::current_memory_version_for(&target.target_key);
@@ -13672,12 +13712,12 @@ async fn send_prompt_inner(
         }
         if compacted_this_turn {
             entry.needs_context_reinjection = true;
-        } else if !is_slash || skill_activated {
+        } else if !is_slash || skill_activated || is_planning {
             entry.needs_context_reinjection = false;
         }
     }
 
-    if (!is_slash || skill_activated)
+    if (!is_slash || skill_activated || is_planning)
         && (session.pending_context_mode.is_some() || session.pending_context_payload.is_some())
     {
         let _ = crate::db::clear_session_pending_context(db, &session_id).await;
