@@ -20,6 +20,7 @@ use helix_core::service::{
     resolve_session_config_options, send_prompt, set_session_config_option,
     set_session_config_override, switch_session_context, update_agent_connection,
     update_session_agent, update_session_project, AcpSessionManager,
+    SessionOpenPostInsertGate,
 };
 use helix_core::storage::{
     execute_cleanup_with_grace, StorageCleanupOperation, StorageCleanupRequest,
@@ -161,6 +162,8 @@ struct MockAgentState {
     resume_options: StdMutex<Vec<SessionConfigOption>>,
     available_commands: StdMutex<Vec<AvailableCommand>>,
     probe_gate: StdMutex<Option<Arc<ProbeGate>>>,
+    prompt_gate: StdMutex<Option<Arc<ProbeGate>>>,
+    new_session_id_prefix: StdMutex<Option<String>>,
     prompt_config_options: StdMutex<Option<Vec<SessionConfigOption>>>,
 }
 
@@ -181,6 +184,8 @@ impl MockAgentState {
             resume_options: StdMutex::new(resume_options),
             available_commands: StdMutex::new(Vec::new()),
             probe_gate: StdMutex::new(None),
+            prompt_gate: StdMutex::new(None),
+            new_session_id_prefix: StdMutex::new(None),
             prompt_config_options: StdMutex::new(None),
         })
     }
@@ -261,12 +266,18 @@ async fn start_mock_acp_agent(state: Arc<MockAgentState>) -> MockAcpAgent {
                             state.session_new_count.fetch_add(1, Ordering::SeqCst);
                             current_options = state.new_options.lock().unwrap().clone();
                             let commands = state.available_commands.lock().unwrap().clone();
+                            let prefix = state
+                                .new_session_id_prefix
+                                .lock()
+                                .unwrap()
+                                .clone()
+                                .unwrap_or_else(|| "acp-new-".to_string());
                             if let Some(id_val) = id {
                                 let resp = json!({
                                     "jsonrpc": "2.0",
                                     "id": id_val,
                                     "result": {
-                                        "sessionId": format!("acp-new-{}", Uuid::new_v4()),
+                                        "sessionId": format!("{}{}", prefix, Uuid::new_v4()),
                                         "configOptions": current_options,
                                         "availableCommands": commands
                                     }
@@ -363,6 +374,12 @@ async fn start_mock_acp_agent(state: Arc<MockAgentState>) -> MockAcpAgent {
                             }
                         }
                         "session/prompt" => {
+                            let gate = state.prompt_gate.lock().unwrap().clone();
+                            if let Some(gate) = gate {
+                                gate.entered.notify_one();
+                                gate.release.notified().await;
+                                *state.prompt_gate.lock().unwrap() = None;
+                            }
                             state.prompt_count.fetch_add(1, Ordering::SeqCst);
                             let sid = req
                                 .pointer("/params/sessionId")
@@ -446,6 +463,12 @@ impl EventSink for RecordingSink {
             .unwrap()
             .push((event.to_string(), payload));
     }
+}
+
+fn ui_events_contain(sink: &RecordingSink, needle: &str) -> bool {
+    sink.events().iter().any(|(name, payload)| {
+        name != "acp-log" && payload.to_string().contains(needle)
+    })
 }
 
 fn config_options_from_prompt_event(
@@ -1235,7 +1258,13 @@ async fn agent_connection_update_and_delete_invalidate_catalog() {
     );
 }
 
- async fn wait_for_active_connections(
+ async fn wait_gate_entered(gate: &SessionOpenPostInsertGate, timeout_ms: u64) {
+    tokio::time::timeout(Duration::from_millis(timeout_ms), gate.entered.notified())
+        .await
+        .expect("session open post-insert gate should be entered");
+}
+
+async fn wait_for_active_connections(
     state: &Arc<MockAgentState>,
     expected: usize,
     timeout_ms: u64,
@@ -2643,4 +2672,382 @@ async fn list_agent_acp_sessions_open_racing_agent_update_retries_without_stale_
     .unwrap();
     assert!(options_json.contains(B_MODEL));
     assert!(!options_json.contains(EXTRA_MODEL));
+}
+
+#[tokio::test]
+async fn fresh_open_post_insert_race_rolls_back_stale_state_and_defers_side_effects() {
+    let db = init_memory_db().await.unwrap();
+    let acp = ephemeral_manager();
+    let state_a = MockAgentState::new(
+        mock_catalog(&[DEFAULT_MODEL, CHOSEN_MODEL, OLD_PROMPT_MODEL], OLD_PROMPT_MODEL),
+        default_catalog(),
+    );
+    *state_a.available_commands.lock().unwrap() = vec![AvailableCommand {
+        name: "old-cmd".to_string(),
+        description: "Old command".to_string(),
+        input_hint: None,
+    }];
+    let mock_a = start_mock_acp_agent(Arc::clone(&state_a)).await;
+    let state_b = MockAgentState::new(
+        mock_catalog(&[DEFAULT_MODEL, CHOSEN_MODEL, B_MODEL], B_MODEL),
+        default_catalog(),
+    );
+    *state_b.available_commands.lock().unwrap() = vec![AvailableCommand {
+        name: "new-cmd".to_string(),
+        description: "New command".to_string(),
+        input_hint: None,
+    }];
+    let mock_b = start_mock_acp_agent(Arc::clone(&state_b)).await;
+    let agent = create_mock_agent(&db, &mock_a).await;
+    update_agent_connection(
+        &db,
+        &acp,
+        agent.id.clone(),
+        agent.name.clone(),
+        agent.transport.clone(),
+        json!({ "url": mock_a.url }).to_string(),
+        Some(json!({ "model": OLD_PROMPT_MODEL }).to_string()),
+    )
+    .await
+    .unwrap();
+    let session = create_session(
+        &db,
+        None,
+        "Post Insert Race".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    query("UPDATE sessions SET acp_session_id = NULL, resolved_model = ? WHERE id = ?")
+        .bind("provider-initial/model-initial")
+        .bind(&session.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let gate_a = Arc::new(SessionOpenPostInsertGate::new());
+    *acp.session_open_post_insert_gate.lock().await = Some(Arc::clone(&gate_a));
+    let gate_b = Arc::new(SessionOpenPostInsertGate::new());
+    let sink = Arc::new(RecordingSink::default());
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    let db_task = db.clone();
+    let acp_task = Arc::clone(&acp);
+    let sid = session.id.clone();
+    let prompt_handle = tokio::spawn(async move {
+        send_prompt(
+            Some(sink_dyn),
+            &db_task,
+            &acp_task,
+            sid,
+            "hello".to_string(),
+            None,
+        )
+        .await
+    });
+    wait_gate_entered(&gate_a, 5_000).await;
+    assert_eq!(state_a.initialize_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state_a.session_new_count.load(Ordering::SeqCst), 1);
+    assert_eq!(acp.sessions.lock().await.len(), 1);
+    wait_for_active_connections(&state_a, 1, 5_000).await;
+    let row = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert!(row.acp_session_id.is_none());
+    assert_eq!(
+        row.resolved_model.as_deref(),
+        Some("provider-initial/model-initial")
+    );
+
+    // Update the agent while the first fresh open is paused after inserting A
+    // into the session cache but before its post-insert DB/event side effects.
+    *acp.session_open_post_insert_gate.lock().await = Some(Arc::clone(&gate_b));
+    update_agent_connection(
+        &db,
+        &acp,
+        agent.id.clone(),
+        agent.name.clone(),
+        agent.transport.clone(),
+        json!({ "url": mock_b.url }).to_string(),
+        Some(json!({ "model": B_MODEL }).to_string()),
+    )
+    .await
+    .unwrap();
+    assert!(
+        acp.sessions.lock().await.is_empty(),
+        "agent update must evict the inserted stale client"
+    );
+    wait_for_active_connections(&state_a, 0, 5_000).await;
+    let row = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert!(
+        row.acp_session_id.is_none(),
+        "stale A acp_session_id must not be persisted after agent update, got {:?}",
+        row.acp_session_id
+    );
+    assert_eq!(
+        row.resolved_model.as_deref(),
+        Some("provider-initial/model-initial"),
+        "stale A resolved model must not be persisted after agent update"
+    );
+    assert!(
+        !ui_events_contain(&sink, OLD_PROMPT_MODEL),
+        "stale A model/console/options must not be emitted after invalidation: {:?}",
+        sink.events().iter().filter(|(n, _)| n != "acp-log").collect::<Vec<_>>()
+    );
+    assert!(!ui_events_contain(&sink, "old-cmd"));
+    assert!(
+        latest_config_options_event(&sink, &session.id).is_none(),
+        "stale ConfigOptions event must not be emitted before the current-generation commit"
+    );
+
+    gate_a.release.notify_one();
+    wait_gate_entered(&gate_b, 5_000).await;
+    assert_eq!(state_a.initialize_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state_a.session_new_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state_b.initialize_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state_b.session_new_count.load(Ordering::SeqCst), 1);
+    assert_eq!(acp.sessions.lock().await.len(), 1);
+    wait_for_active_connections(&state_a, 0, 5_000).await;
+    wait_for_active_connections(&state_b, 1, 5_000).await;
+    let row = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert!(
+        row.acp_session_id.is_none(),
+        "neither stale A nor gated B may persist acp_session_id before commit"
+    );
+    assert_eq!(
+        row.resolved_model.as_deref(),
+        Some("provider-initial/model-initial")
+    );
+    assert!(!ui_events_contain(&sink, OLD_PROMPT_MODEL));
+    assert!(!ui_events_contain(&sink, "old-cmd"));
+    assert!(latest_config_options_event(&sink, &session.id).is_none());
+
+    gate_b.release.notify_one();
+    prompt_handle
+        .await
+        .unwrap()
+        .expect("prompt should run after retrying onto agent B");
+
+    let row = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert!(
+        row.acp_session_id.is_some(),
+        "agent B should persist its ACP session id"
+    );
+    assert_eq!(
+        row.resolved_model.as_deref(),
+        Some(B_MODEL),
+        "agent B should persist its resolved model, not stale A's"
+    );
+    assert_eq!(state_a.prompt_count.load(Ordering::SeqCst), 0);
+    assert_eq!(state_b.prompt_count.load(Ordering::SeqCst), 1);
+    assert!(
+        !ui_events_contain(&sink, OLD_PROMPT_MODEL),
+        "stale A model/console/options must never reach UI events"
+    );
+    assert!(
+        !ui_events_contain(&sink, "old-cmd"),
+        "stale A available commands must never reach UI events"
+    );
+    assert!(
+        ui_events_contain(&sink, "new-cmd"),
+        "agent B available commands should be emitted"
+    );
+    assert!(
+        ui_events_contain(&sink, &format!("Applied default model = {}", B_MODEL)),
+        "agent B applied-default console entry should be emitted"
+    );
+    let emitted = latest_config_options_event(&sink, &session.id)
+        .expect("current-generation backend commit should emit ConfigOptions");
+    assert_eq!(option_value(&emitted, "model").as_deref(), Some(B_MODEL));
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 1);
+    let (options_json,): (String,) = sqlx::query_as(
+        "SELECT options_json FROM agent_config_catalogs WHERE agent_connection_id = ?",
+    )
+    .bind(&agent.id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(options_json.contains(B_MODEL));
+    assert!(!options_json.contains(OLD_PROMPT_MODEL));
+}
+
+#[tokio::test]
+async fn session_open_attempt_exhaustion_closes_clients_and_leaves_no_cache() {
+    let db = init_memory_db().await.unwrap();
+    let state = MockAgentState::new(default_catalog(), default_catalog());
+    let mock = start_mock_acp_agent(Arc::clone(&state)).await;
+    let agent = create_mock_agent(&db, &mock).await;
+    let session = create_session(
+        &db,
+        None,
+        "Open Attempt Exhaustion".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let acp = ephemeral_manager();
+
+    let first_gate = Arc::new(SessionOpenPostInsertGate::new());
+    *acp.session_open_post_insert_gate.lock().await = Some(Arc::clone(&first_gate));
+    let db_task = db.clone();
+    let acp_task = Arc::clone(&acp);
+    let sid = session.id.clone();
+    let list_handle = tokio::spawn(async move {
+        list_agent_acp_sessions(None, &db_task, &acp_task, sid).await
+    });
+
+    // MAX_SESSION_OPEN_GENERATION_RETRIES = 4 attempts; invalidate after each
+    // insertion so every attempt sees a generation mismatch.
+    let mut current_gate = first_gate;
+    for attempt in 0..4 {
+        wait_gate_entered(&current_gate, 5_000).await;
+        invalidate_agent_catalog(&db, &acp, &agent.id).await;
+        if attempt < 3 {
+            let next_gate = Arc::new(SessionOpenPostInsertGate::new());
+            *acp.session_open_post_insert_gate.lock().await = Some(Arc::clone(&next_gate));
+            current_gate.release.notify_one();
+            current_gate = next_gate;
+        } else {
+            current_gate.release.notify_one();
+        }
+    }
+
+    let result = list_handle.await.unwrap();
+    let err = result.expect_err("exhausted generation retries must return a retryable error");
+    assert!(
+        err.contains("Agent connection changed while opening the ACP session"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(state.initialize_count.load(Ordering::SeqCst), 4);
+    assert_eq!(state.session_new_count.load(Ordering::SeqCst), 4);
+    assert!(
+        acp.sessions.lock().await.is_empty(),
+        "no stale client may remain cached after exhaustion"
+    );
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 0);
+    assert!(!acp.probed_options.lock().await.contains_key(&agent.id));
+    wait_for_active_connections(&state, 0, 5_000).await;
+}
+
+#[tokio::test]
+async fn session_acp_id_persist_failure_rolls_back_cache_and_closes_client() {
+    let db = init_memory_db().await.unwrap();
+    let state = MockAgentState::new(default_catalog(), default_catalog());
+    let mock = start_mock_acp_agent(Arc::clone(&state)).await;
+    let agent = create_mock_agent(&db, &mock).await;
+    let session = create_session(
+        &db,
+        None,
+        "Persist Failure Rollback".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let acp = ephemeral_manager();
+
+    query(
+        "CREATE TRIGGER fail_acp_session_update \
+         BEFORE UPDATE OF acp_session_id ON sessions \
+         WHEN NEW.acp_session_id IS NOT NULL \
+         BEGIN SELECT RAISE(ABORT, 'injected acp_session_id failure'); END",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let err = list_agent_acp_sessions(None, &db, &acp, session.id.clone())
+        .await
+        .expect_err("acp_session_id persistence failure must propagate");
+    assert!(
+        err.contains("injected acp_session_id failure"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(state.initialize_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state.session_new_count.load(Ordering::SeqCst), 1);
+    assert!(
+        acp.sessions.lock().await.is_empty(),
+        "failed persistence must remove the just-inserted cache entry"
+    );
+    wait_for_active_connections(&state, 0, 5_000).await;
+    let row = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert!(row.acp_session_id.is_none());
+}
+
+#[tokio::test]
+async fn live_prompt_catalog_update_rejected_after_generation_bump_and_stale_client_evicted() {
+    let db = init_memory_db().await.unwrap();
+    let state = MockAgentState::new(default_catalog(), default_catalog());
+    let mock = start_mock_acp_agent(Arc::clone(&state)).await;
+    let agent = create_mock_agent(&db, &mock).await;
+    let session = create_session(
+        &db,
+        None,
+        "Prompt Guard Race".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let acp = ephemeral_manager();
+
+    send_prompt(None, &db, &acp, session.id.clone(), "open".to_string(), None)
+        .await
+        .expect("initial prompt opens and caches the session");
+    assert_eq!(state.prompt_count.load(Ordering::SeqCst), 1);
+    assert!(acp.sessions.lock().await.contains_key(&session.id));
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 1);
+
+    *state.prompt_config_options.lock().unwrap() = Some(mock_catalog(
+        &[DEFAULT_MODEL, CHOSEN_MODEL, OLD_PROMPT_MODEL],
+        OLD_PROMPT_MODEL,
+    ));
+    let gate = ProbeGate::new();
+    *state.prompt_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let sink = Arc::new(RecordingSink::default());
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    let db_task = db.clone();
+    let acp_task = Arc::clone(&acp);
+    let sid = session.id.clone();
+    let prompt_handle = tokio::spawn(async move {
+        send_prompt(
+            Some(sink_dyn),
+            &db_task,
+            &acp_task,
+            sid,
+            "race".to_string(),
+            None,
+        )
+        .await
+    });
+    gate.wait_entered(5_000).await;
+
+    // Simulate an agent config/catalog invalidation while the live prompt is
+    // in flight. update_agent_connection closes cached clients (which would
+    // abort the prompt via its error path), so bump the generation directly to
+    // exercise the prompt-end catalog guard on a live client.
+    invalidate_agent_catalog(&db, &acp, &agent.id).await;
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 0);
+    assert!(!acp.probed_options.lock().await.contains_key(&agent.id));
+    assert!(
+        acp.sessions.lock().await.contains_key(&session.id),
+        "invalidation alone must not tear down the live session before the prompt ends"
+    );
+
+    gate.release.notify_one();
+    prompt_handle
+        .await
+        .unwrap()
+        .expect("live prompt should complete on the existing client");
+
+    assert!(
+        !acp.probed_options.lock().await.contains_key(&agent.id),
+        "prompt-path catalog update must be rejected after a generation bump; got {:?}",
+        acp.probed_options.lock().await.get(&agent.id)
+    );
+    assert!(
+        !acp.probed_catalog_meta.lock().await.contains_key(&agent.id),
+        "prompt-path metadata must be rejected after a generation bump"
+    );
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 0);
+    assert!(
+        !acp.sessions.lock().await.contains_key(&session.id),
+        "generation-mismatch guard must evict the stale cached client"
+    );
+    wait_for_active_connections(&state, 0, 5_000).await;
 }

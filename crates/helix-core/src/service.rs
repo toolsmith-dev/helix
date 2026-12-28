@@ -233,6 +233,29 @@ impl Drop for ActiveTurnGuard {
     }
 }
 
+/// Test seam allowing integration tests to pause `ensure_acp_session` after
+/// inserting a freshly opened client and before its post-insert commit.
+#[derive(Clone)]
+pub struct SessionOpenPostInsertGate {
+    pub entered: Arc<tokio::sync::Notify>,
+    pub release: Arc<tokio::sync::Notify>,
+}
+
+impl SessionOpenPostInsertGate {
+    pub fn new() -> Self {
+        Self {
+            entered: Arc::new(tokio::sync::Notify::new()),
+            release: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+}
+
+impl Default for SessionOpenPostInsertGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct AcpSessionManager {
     pub sessions: Arc<TokioMutex<HashMap<String, CachedAcpSession>>>,
     pub session_connect_locks: TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>,
@@ -245,6 +268,8 @@ pub struct AcpSessionManager {
     pub probed_available_commands: Arc<TokioMutex<HashMap<String, Vec<AvailableCommand>>>>,
     pub probed_catalog_meta: Arc<TokioMutex<HashMap<String, AgentCatalogMeta>>>,
     pub(crate) catalog_generation: Arc<TokioMutex<HashMap<String, u64>>>,
+    #[doc(hidden)]
+    pub session_open_post_insert_gate: Arc<TokioMutex<Option<Arc<SessionOpenPostInsertGate>>>>,
     pub(crate) catalog_refresh_inflight: Arc<TokioMutex<HashMap<String, Vec<CatalogRefreshWaiter>>>>,
     pub session_agent_ids: TokioMutex<HashMap<String, String>>,
     pub session_config_overrides: Arc<TokioMutex<HashMap<String, HashMap<String, String>>>>,
@@ -330,6 +355,7 @@ impl Default for AcpSessionManager {
             probed_available_commands: Arc::new(TokioMutex::new(HashMap::new())),
             probed_catalog_meta: Arc::new(TokioMutex::new(HashMap::new())),
             catalog_generation: Arc::new(TokioMutex::new(HashMap::new())),
+            session_open_post_insert_gate: Arc::new(TokioMutex::new(None)),
             catalog_refresh_inflight: Arc::new(TokioMutex::new(HashMap::new())),
             session_agent_ids: TokioMutex::new(HashMap::new()),
             session_config_overrides: Arc::new(TokioMutex::new(HashMap::new())),
@@ -4648,36 +4674,33 @@ pub async fn get_agent_connection(db: &Db, id: String) -> Result<AgentConnection
         .map_err(|e| e.to_string())
 }
 
-async fn evict_agent_clients(db: &Db, acp_manager: &AcpSessionManager, agent_id: &str) {
-    // Hold the generation lock across catalog invalidation AND cached-session
-    // eviction so an ensure lookup cannot pair a not-yet-evicted old client
-    // with the newly bumped generation.
-    let mut generations = acp_manager.catalog_generation.lock().await;
-    invalidate_agent_catalog_locked(db, acp_manager, agent_id, &mut generations).await;
-    let stale_clients: Vec<Arc<AcpClient>> = {
-        let mut map = acp_manager.sessions.lock().await;
-        let keys: Vec<String> = map
-            .iter()
-            .filter_map(|(session_id, cached)| {
-                if cached.agent_id == agent_id {
-                    Some(session_id.clone())
-                } else {
-                    None
-                }
-            })
-            .collect();
-        keys.into_iter()
-            .filter_map(|k| {
-                acp_manager.clear_session_memory_versions(&k);
-                map.remove(&k).map(|cached| cached.client)
-            })
-            .collect()
-    };
-    drop(generations);
-
-    for client in stale_clients {
-        let _ = client.close().await;
-    }
+/// Invalidate an agent's catalog and evict its cached sessions under an
+/// already-held catalog generation guard. Returns the stale clients so the
+/// caller can close them after dropping the generation guard.
+async fn invalidate_agent_clients_locked(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    agent_id: &str,
+    generations: &mut HashMap<String, u64>,
+) -> Vec<Arc<AcpClient>> {
+    invalidate_agent_catalog_locked(db, acp_manager, agent_id, generations).await;
+    let mut map = acp_manager.sessions.lock().await;
+    let keys: Vec<String> = map
+        .iter()
+        .filter_map(|(session_id, cached)| {
+            if cached.agent_id == agent_id {
+                Some(session_id.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    keys.into_iter()
+        .filter_map(|k| {
+            acp_manager.clear_session_memory_versions(&k);
+            map.remove(&k).map(|cached| cached.client)
+        })
+        .collect()
 }
 
 /// Reset a session's underlying ACP context window in-place while preserving message history.
@@ -4760,6 +4783,10 @@ pub async fn update_agent_connection(
     config: String,
     default_config_options: Option<String>,
 ) -> Result<AgentConnection, String> {
+    // Serialize the agent-row mutation with catalog invalidation/eviction under
+    // the generation guard so a fresh-open commit cannot interleave its
+    // post-insert session persistence with this update.
+    let mut generations = acp_manager.catalog_generation.lock().await;
     let existing = fetch_agent_connection(db, &id).await?;
     let config_opts_json = default_config_options.unwrap_or(existing.default_config_options);
 
@@ -4773,9 +4800,12 @@ pub async fn update_agent_connection(
         .await
         .map_err(|e| e.to_string())?;
 
-    // Invalidate only after the DB reflects the new config so any probe that
-    // started before the update is rejected by the bumped catalog generation.
-    evict_agent_clients(db, acp_manager, &id).await;
+    let stale_clients =
+        invalidate_agent_clients_locked(db, acp_manager, &id, &mut generations).await;
+    drop(generations);
+    for client in stale_clients {
+        let _ = client.close().await;
+    }
 
     query_as::<_, AgentConnection>("SELECT * FROM agent_connections WHERE id = ?")
         .bind(&id)
@@ -4789,13 +4819,19 @@ pub async fn delete_agent_connection(
     acp_manager: &AcpSessionManager,
     id: String,
 ) -> Result<(), String> {
+    let mut generations = acp_manager.catalog_generation.lock().await;
     query("DELETE FROM agent_connections WHERE id = ?")
         .bind(&id)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
 
-    evict_agent_clients(db, acp_manager, &id).await;
+    let stale_clients =
+        invalidate_agent_clients_locked(db, acp_manager, &id, &mut generations).await;
+    drop(generations);
+    for client in stale_clients {
+        let _ = client.close().await;
+    }
 
     if fetch_default_agent_id(db).await.is_none() {
         query(
@@ -6670,6 +6706,55 @@ pub async fn run_ephemeral_acp_prompt(
     }
 }
 
+/// Restore the session row fields that a fresh-open commit wrote, used when an
+/// invalidation lands after the commit but before the attempt returns.
+async fn rollback_session_open_persist(db: &Db, session_id: &str, previous: &Session) {
+    if let Err(err) = query(
+        "UPDATE sessions SET acp_session_id = ?, resolved_model = ?, resolved_mode = ?, \
+         resolved_thought_level = ?, resolved_effort_level = ?, resolved_context_mode = ? \
+         WHERE id = ?",
+    )
+    .bind(&previous.acp_session_id)
+    .bind(&previous.resolved_model)
+    .bind(&previous.resolved_mode)
+    .bind(&previous.resolved_thought_level)
+    .bind(&previous.resolved_effort_level)
+    .bind(&previous.resolved_context_mode)
+    .bind(session_id)
+    .execute(db)
+    .await
+    {
+        eprintln!(
+            "[acp] failed to roll back stale session persist for {}: {}",
+            session_id, err
+        );
+    }
+}
+
+/// Remove a cached session entry only if it still holds the exact client that
+/// was inserted by this fresh-open attempt. Safe to call whether the entry was
+/// already evicted by an invalidation.
+async fn remove_cached_session_if_same_client(
+    acp_manager: &AcpSessionManager,
+    session_id: &str,
+    client: &Arc<AcpClient>,
+) {
+    let generations = acp_manager.catalog_generation.lock().await;
+    let removed = {
+        let mut map = acp_manager.sessions.lock().await;
+        let matches = map
+            .get(session_id)
+            .is_some_and(|entry| Arc::ptr_eq(&entry.client, client));
+        if matches {
+            map.remove(session_id)
+        } else {
+            None
+        }
+    };
+    drop(generations);
+    drop(removed);
+}
+
 const MAX_SESSION_OPEN_GENERATION_RETRIES: usize = 4;
 
 enum EnsureAcpSessionAttempt {
@@ -7211,11 +7296,18 @@ async fn ensure_acp_session_attempt(
         return Ok(EnsureAcpSessionAttempt::StaleCatalogGeneration);
     }
 
+    // Side effects from this open are deferred until the final generation
+    // guard accepts the client, so a stale attempt cannot leak console entries,
+    // commands, settings, or DB writes from the old agent config.
+    let mut deferred_console: Vec<(String, Option<String>, String)> = Vec::new();
+    let mut deferred_devin_org: Option<(String, String)> = None;
     let acp_session_id = new_res.session_id.clone();
     if agent.transport == "devin-cloud" {
         if let Some(discovered_org) = client.resolved_org_id() {
-            let key = format!("devin_discovered_org:{}", agent.id);
-            let _ = set_app_setting(db, &key, &discovered_org).await;
+            deferred_devin_org = Some((
+                format!("devin_discovered_org:{}", agent.id),
+                discovered_org,
+            ));
         }
     }
 
@@ -7223,14 +7315,11 @@ async fn ensure_acp_session_attempt(
     let catalog_options = config_options.clone();
 
     if !context_sent {
-        emit_console(
-            sink,
-            Some(&acp_manager.session_console_logs),
-            session_id,
-            "info",
+        deferred_console.push((
+            "info".to_string(),
             Some(agent.name.clone()),
             format!("Connected to {} (cwd: {})", agent.name, cwd),
-        );
+        ));
     }
 
     let session_overrides = get_session_config_overrides(db, acp_manager, &session.id).await;
@@ -7270,14 +7359,11 @@ async fn ensure_acp_session_attempt(
         {
             Ok(updated) if !updated.is_empty() => {
                 config_options = updated;
-                emit_console(
-                    sink,
-                    Some(&acp_manager.session_console_logs),
-                    session_id,
-                    "info",
+                deferred_console.push((
+                    "info".to_string(),
                     None,
                     format!("Applied default {} = {}", config_id, value),
-                );
+                ));
             }
             Ok(_) => {
                 for opt in &mut config_options {
@@ -7285,14 +7371,11 @@ async fn ensure_acp_session_attempt(
                         opt.current_value = value.clone();
                     }
                 }
-                emit_console(
-                    sink,
-                    Some(&acp_manager.session_console_logs),
-                    session_id,
-                    "info",
+                deferred_console.push((
+                    "info".to_string(),
                     None,
                     format!("Applied default {} = {}", config_id, value),
-                );
+                ));
             }
             Err(err) => {
                 if session_override_ids.contains(&config_id) {
@@ -7302,19 +7385,13 @@ async fn ensure_acp_session_attempt(
                     "[acp] failed to apply default config option {}={}: {}",
                     config_id, value, err
                 );
-                emit_console(
-                    sink,
-                    Some(&acp_manager.session_console_logs),
-                    session_id,
-                    "stderr",
+                deferred_console.push((
+                    "stderr".to_string(),
                     None,
                     format!("Failed default {} = {}: {}", config_id, value, err),
-                );
+                ));
             }
         }
-    }
-    if !failed_override_ids.is_empty() {
-        remove_session_config_overrides(db, acp_manager, session_id, &failed_override_ids).await;
     }
 
     if is_captain_session {
@@ -7368,38 +7445,23 @@ async fn ensure_acp_session_attempt(
                         }
                     }
                 }
-                emit_console(
-                    sink,
-                    Some(&acp_manager.session_console_logs),
-                    session_id,
-                    "info",
+                deferred_console.push((
+                    "info".to_string(),
                     None,
                     format!(
                         "Captain guardrail: stepped mode down from '{}' to '{}'",
                         step_down.from_mode, step_down.target_mode
                     ),
-                );
+                ));
             }
         }
     }
 
     client.drain_notifications(500).await;
     let available_cmds = client.available_commands();
-    if !available_cmds.is_empty() {
-        emit_event(
-            sink,
-            "prompt-update",
-            PromptUpdateEvent {
-                session_id: session_id.to_string(),
-                update: PromptUpdate::AvailableCommands {
-                    commands: available_cmds.clone(),
-                },
-            },
-        );
-    }
     let probed_catalog = ProbedAgentCatalog {
         options: catalog_options,
-        available_commands: available_cmds,
+        available_commands: available_cmds.clone(),
         supports_images,
         supports_mcp_http,
     };
@@ -7464,24 +7526,122 @@ async fn ensure_acp_session_attempt(
         let _ = prev.client.close().await;
     }
 
-    if let Err(e) = query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
-        .bind(&cached.acp_session_id)
-        .bind(session_id)
-        .execute(db)
+    // Test seam allowing tests to interleave an invalidation between insertion
+    // and post-insert persistence/events. Unset in production.
+    let maybe_gate = acp_manager
+        .session_open_post_insert_gate
+        .lock()
         .await
+        .take();
+    if let Some(gate) = maybe_gate {
+        gate.entered.notify_one();
+        gate.release.notified().await;
+    }
+
+    // Commit all post-insert side effects under the generation guard. Agent
+    // update/delete also serialize their DB mutation + invalidation under this
+    // guard, so an invalidation either completes before this check (and we roll
+    // back + retry) or starts after the commit is fully applied.
+    let mut stale_post_insert = false;
+    let mut session_persist_error: Option<String> = None;
     {
-        let removed = {
-            let mut map = acp_manager.sessions.lock().await;
-            let matches = map
-                .get(session_id)
-                .is_some_and(|entry| Arc::ptr_eq(&entry.client, &cached.client));
-            if matches {
-                map.remove(session_id)
-            } else {
-                None
+        let generations = acp_manager.catalog_generation.lock().await;
+        if generations.get(&agent_id).copied().unwrap_or(0) != catalog_generation {
+            stale_post_insert = true;
+        } else {
+            match query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
+                .bind(&cached.acp_session_id)
+                .bind(session_id)
+                .execute(db)
+                .await
+            {
+                Ok(_) => {
+                    if let Some((key, discovered_org)) = deferred_devin_org {
+                        let _ = set_app_setting(db, &key, &discovered_org).await;
+                    }
+                    // A fallback `session/new` after a failed resume must not
+                    // overwrite the persisted resolved config with defaults.
+                    if !resume_failed {
+                        persist_session_resolved_config(
+                            db,
+                            session_id,
+                            &resolved_config_from_options(&cached.config_options),
+                        )
+                        .await;
+                    }
+                    if !failed_override_ids.is_empty() {
+                        remove_session_config_overrides(
+                            db,
+                            acp_manager,
+                            session_id,
+                            &failed_override_ids,
+                        )
+                        .await;
+                    }
+                    for (level, title, message) in deferred_console.drain(..) {
+                        emit_console(
+                            sink,
+                            Some(&acp_manager.session_console_logs),
+                            session_id,
+                            &level,
+                            title,
+                            message,
+                        );
+                    }
+                    if !available_cmds.is_empty() {
+                        emit_event(
+                            sink,
+                            "prompt-update",
+                            PromptUpdateEvent {
+                                session_id: session_id.to_string(),
+                                update: PromptUpdate::AvailableCommands {
+                                    commands: available_cmds.clone(),
+                                },
+                            },
+                        );
+                    }
+                    if agent.transport == "devin-cloud" {
+                        if let Some(bg_rx) = cached.client.subscribe_background_frames() {
+                            spawn_devin_background_listener(
+                                db.clone(),
+                                sink.cloned(),
+                                acp_manager.active_turns.clone(),
+                                session_id.to_string(),
+                                Arc::downgrade(&cached.client),
+                                bg_rx,
+                            );
+                        }
+                    }
+                    if let Some(target) = &mem_target_for_session {
+                        let ver = crate::memory::current_memory_version_for(&target.target_key);
+                        acp_manager
+                            .record_session_memory_version(session_id, &target.target_key, ver);
+                    }
+                    emit_event(
+                        sink,
+                        "prompt-update",
+                        PromptUpdateEvent {
+                            session_id: session_id.to_string(),
+                            update: PromptUpdate::ConfigOptions {
+                                config_options: cached.config_options.clone(),
+                            },
+                        },
+                    );
+                }
+                Err(e) => {
+                    session_persist_error = Some(e.to_string());
+                }
             }
-        };
-        drop(removed);
+        }
+    }
+
+    if stale_post_insert {
+        remove_cached_session_if_same_client(acp_manager, session_id, &cached.client).await;
+        let _ = cached.client.close().await;
+        return Ok(EnsureAcpSessionAttempt::StaleCatalogGeneration);
+    }
+    if let Some(error) = session_persist_error {
+        remove_cached_session_if_same_client(acp_manager, session_id, &cached.client).await;
         let _ = cached.client.close().await;
         let formatted = record_acp_lifecycle_error(
             acp_manager,
@@ -7490,55 +7650,27 @@ async fn ensure_acp_session_attempt(
             "session persist",
             Some(&cached.agent_id),
             Some(&agent.name),
-            &e.to_string(),
+            &error,
             None,
             None,
         );
         return Err(formatted);
     }
 
-    // A fallback `session/new` after a failed resume must not overwrite the
-    // session's persisted resolved config with the fresh-session defaults.
-    if !resume_failed {
-        persist_session_resolved_config(
-            db,
-            session_id,
-            &resolved_config_from_options(&cached.config_options),
-        )
-        .await;
-    }
-
-    if agent.transport == "devin-cloud" {
-        if let Some(bg_rx) = cached.client.subscribe_background_frames() {
-            spawn_devin_background_listener(
-                db.clone(),
-                sink.cloned(),
-                acp_manager.active_turns.clone(),
-                session_id.to_string(),
-                Arc::downgrade(&cached.client),
-                bg_rx,
-            );
-        }
-    }
-
-    if let Some(target) = &mem_target_for_session {
-        let ver = crate::memory::current_memory_version_for(&target.target_key);
-        acp_manager.record_session_memory_version(session_id, &target.target_key, ver);
-    }
-
     // Enforce the idle LRU eviction cap immediately when a new ACP process is cached
     // (the newly inserted `session_id` is protected by `_connect_guard`).
     acp_manager.evict_idle_sessions().await;
-    emit_event(
-        sink,
-        "prompt-update",
-        PromptUpdateEvent {
-            session_id: session_id.to_string(),
-            update: PromptUpdate::ConfigOptions {
-                config_options: cached.config_options.clone(),
-            },
-        },
-    );
+    let still_current = {
+        let generations = acp_manager.catalog_generation.lock().await;
+        let current = generations.get(&agent_id).copied().unwrap_or(0);
+        current == catalog_generation
+    };
+    if !still_current {
+        rollback_session_open_persist(db, session_id, &session).await;
+        remove_cached_session_if_same_client(acp_manager, session_id, &cached.client).await;
+        let _ = cached.client.close().await;
+        return Ok(EnsureAcpSessionAttempt::StaleCatalogGeneration);
+    }
 
     Ok(EnsureAcpSessionAttempt::Ready(cached, catalog_generation))
 }
