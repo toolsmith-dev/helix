@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use chrono::Utc;
@@ -83,8 +83,15 @@ impl CachedAcpSession {
     }
 }
 
+static NEXT_ACTIVE_TURN_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_active_turn_id() -> u64 {
+    NEXT_ACTIVE_TURN_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Clone)]
 pub struct ActiveTurnEntry {
+    pub turn_id: u64,
     pub started_at_ms: i64,
     pub streaming_text: Arc<StdMutex<String>>,
     pub streaming_thought: Arc<StdMutex<String>>,
@@ -154,13 +161,9 @@ pub struct ActiveSessionsSummary {
 struct ActiveTurnGuard {
     active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
     session_id: String,
-    streaming_text_ptr: *const StdMutex<String>,
+    turn_id: u64,
     last_activity: Arc<StdMutex<std::time::Instant>>,
 }
-
-// SAFETY: `streaming_text_ptr` is only compared for pointer identity in `Drop`, never dereferenced.
-unsafe impl Send for ActiveTurnGuard {}
-unsafe impl Sync for ActiveTurnGuard {}
 
 impl Drop for ActiveTurnGuard {
     fn drop(&mut self) {
@@ -170,7 +173,7 @@ impl Drop for ActiveTurnGuard {
         if let Ok(mut map) = self.active_turns.lock() {
             let should_remove = map
                 .get(&self.session_id)
-                .map(|entry| std::ptr::eq(Arc::as_ptr(&entry.streaming_text), self.streaming_text_ptr))
+                .map(|entry| entry.turn_id == self.turn_id)
                 .unwrap_or(false);
             if should_remove {
                 map.remove(&self.session_id);
@@ -7479,14 +7482,11 @@ pub async fn cancel_prompt_for_session(
         return Ok(());
     }
 
-    let target_turn_ptr: Option<usize> = acp_manager
+    let target_turn_id: Option<u64> = acp_manager
         .active_turns
         .lock()
         .ok()
-        .and_then(|m| {
-            m.get(&session_id)
-                .map(|e| Arc::as_ptr(&e.streaming_text) as usize)
-        });
+        .and_then(|m| m.get(&session_id).map(|e| e.turn_id));
 
     let prompt_lock_held = {
         let lock = {
@@ -7509,7 +7509,7 @@ pub async fn cancel_prompt_for_session(
             None,
             "Cancelling current turn",
         );
-        if target_turn_ptr.is_none() && prompt_lock_held {
+        if target_turn_id.is_none() && prompt_lock_held {
             if let Ok(mut set) = acp_manager.pre_prompt_cancels.lock() {
                 set.insert(session_id.clone());
             }
@@ -7519,11 +7519,11 @@ pub async fn cancel_prompt_for_session(
             .cancel(entry.acp_session_id)
             .await
             .map_err(|e| e.to_string())?;
-        if let Some(turn_ptr) = target_turn_ptr {
+        if let Some(turn_id) = target_turn_id {
             spawn_cancel_grace_watchdog(
                 sink.clone(),
                 session_id.clone(),
-                turn_ptr,
+                turn_id,
                 acp_manager.cancel_grace_timeout,
                 Arc::clone(&acp_manager.active_turns),
                 Arc::clone(&acp_manager.force_cancelled_turns),
@@ -7536,7 +7536,7 @@ pub async fn cancel_prompt_for_session(
         return Ok(());
     }
 
-    if prompt_lock_held && target_turn_ptr.is_none() {
+    if prompt_lock_held && target_turn_id.is_none() {
         if let Ok(mut set) = acp_manager.pre_prompt_cancels.lock() {
             set.insert(session_id.clone());
         }
@@ -7601,14 +7601,14 @@ pub async fn cancel_prompt_for_session(
 
 /// Watchdog spawned by `cancel_prompt_for_session` when a local ACP turn is active.
 /// Waits up to `grace` (`cancel_grace_timeout`) for the agent to honor `session/cancel`;
-/// if the exact same turn (`target_turn_ptr`) is still running after `grace`, marks it
+/// if the exact same turn (`target_turn_id`) is still running after `grace`, marks it
 /// force-cancelled and closes the stuck transport so `send_prompt_inner` unwinds cleanly
 /// with `stop_reason: "cancelled"`.
 #[allow(clippy::too_many_arguments)]
 fn spawn_cancel_grace_watchdog(
     sink: Option<Arc<dyn EventSink>>,
     session_id: String,
-    target_turn_ptr: usize,
+    target_turn_id: u64,
     grace: std::time::Duration,
     active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
     force_cancelled_turns: Arc<StdMutex<HashSet<String>>>,
@@ -7626,10 +7626,7 @@ fn spawn_cancel_grace_watchdog(
             active_turns
                 .lock()
                 .ok()
-                .and_then(|m| {
-                    m.get(&session_id)
-                        .map(|e| (Arc::as_ptr(&e.streaming_text) as usize) == target_turn_ptr)
-                })
+                .and_then(|m| m.get(&session_id).map(|e| e.turn_id == target_turn_id))
                 .unwrap_or(false)
         };
 
@@ -10600,7 +10597,9 @@ async fn send_prompt_inner(
         });
     }
 
+    let turn_id = next_active_turn_id();
     let active_turn_entry = ActiveTurnEntry {
+        turn_id,
         started_at_ms: Utc::now().timestamp_millis(),
         streaming_text: assistant_content.clone(),
         streaming_thought: streaming_thought.clone(),
@@ -10615,7 +10614,7 @@ async fn send_prompt_inner(
     let active_turn_guard = ActiveTurnGuard {
         active_turns: acp_manager.active_turns.clone(),
         session_id: session_id.clone(),
-        streaming_text_ptr: Arc::as_ptr(&assistant_content),
+        turn_id,
         last_activity: cached.last_activity.clone(),
     };
     let sink_cb = sink.clone();

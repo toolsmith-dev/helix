@@ -21,6 +21,7 @@ fn mark_session_active(acp_manager: &AcpSessionManager, session_id: &str) {
     acp_manager.active_turns.lock().unwrap().insert(
         session_id.to_string(),
         ActiveTurnEntry {
+            turn_id: 0,
             started_at_ms: 0,
             streaming_text: Arc::new(StdMutex::new(String::new())),
             streaming_thought: Arc::new(StdMutex::new(String::new())),

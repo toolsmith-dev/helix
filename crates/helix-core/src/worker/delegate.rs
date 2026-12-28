@@ -522,21 +522,15 @@ impl From<&AcpSessionManager> for WorkerDelegationContext {
 struct RemoteActiveTurnGuard {
     active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
     session_id: String,
-    streaming_text_ptr: *const StdMutex<String>,
+    turn_id: u64,
 }
-
-// SAFETY: `streaming_text_ptr` is only compared for pointer identity in `Drop`, never dereferenced.
-unsafe impl Send for RemoteActiveTurnGuard {}
-unsafe impl Sync for RemoteActiveTurnGuard {}
 
 impl Drop for RemoteActiveTurnGuard {
     fn drop(&mut self) {
         if let Ok(mut map) = self.active_turns.lock() {
             let should_remove = map
                 .get(&self.session_id)
-                .map(|entry| {
-                    std::ptr::eq(Arc::as_ptr(&entry.streaming_text), self.streaming_text_ptr)
-                })
+                .map(|entry| entry.turn_id == self.turn_id)
                 .unwrap_or(false);
             if should_remove {
                 map.remove(&self.session_id);
@@ -1753,7 +1747,9 @@ async fn execute_remote_delegation(
     tracker.upsert(initial_snapshot.clone()).await;
     emit_remote_worker_update(&sink, &initial_snapshot);
 
+    let turn_id = service::next_active_turn_id();
     let active_turn_entry = ActiveTurnEntry {
+        turn_id,
         started_at_ms: Utc::now().timestamp_millis(),
         streaming_text: Arc::new(StdMutex::new(String::new())),
         streaming_thought: Arc::new(StdMutex::new(String::new())),
@@ -1765,7 +1761,7 @@ async fn execute_remote_delegation(
     let active_turn_guard = RemoteActiveTurnGuard {
         active_turns: Arc::clone(&active_turns),
         session_id: child_session.id.clone(),
-        streaming_text_ptr: Arc::as_ptr(&active_turn_entry.streaming_text),
+        turn_id,
     };
     if let Ok(mut active) = active_turns.lock() {
         active.insert(child_session.id.clone(), active_turn_entry.clone());
