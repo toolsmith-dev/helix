@@ -263,7 +263,10 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 lg:py-12">
       {/* Mobile Docs Sidebar Toggle */}
-      <div className="surface-card mb-6 flex items-center justify-between gap-3 rounded-xl px-4 py-3 lg:hidden">
+      <div
+        className="surface-card mb-6 flex items-center justify-between gap-3 rounded-xl px-4 py-3 lg:hidden"
+        data-pagefind-ignore="all"
+      >
         <div className="flex min-w-0 items-center gap-2.5 text-sm font-medium text-zinc-100">
           <BookOpen className="h-4 w-4 shrink-0 text-brand-400" aria-hidden="true" />
           <span className="truncate">{doc.title}</span>
@@ -289,6 +292,7 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
         <aside
           id="docs-sidebar-nav"
           className={`lg:col-span-3 ${mobileSidebarOpen ? 'block' : 'hidden'} lg:block`}
+          data-pagefind-ignore="all"
         >
           <div className="space-y-6 lg:sticky lg:top-20">
             <div>
@@ -343,12 +347,16 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
         </aside>
 
         {/* Main Article Content */}
-        <main className="min-w-0 lg:col-span-9 xl:col-span-7">
+        <main
+          className="min-w-0 lg:col-span-9 xl:col-span-7"
+          data-pagefind-body=""
+        >
           {/* Breadcrumb & Header */}
           <header className="mb-8 border-b border-white/[0.08] pb-6">
             <nav
               aria-label="Breadcrumb"
               className="mb-3 flex flex-wrap items-center gap-2 font-mono text-[11px] text-zinc-400"
+              data-pagefind-ignore="all"
             >
               <a
                 href={withBase('')}
@@ -363,7 +371,10 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
               <span className="text-brand-400">{doc.category}</span>
             </nav>
 
-            <h1 className="font-display text-3xl font-bold tracking-[-0.025em] text-white sm:text-4xl">
+            <h1
+              className="font-display text-3xl font-bold tracking-[-0.025em] text-white sm:text-4xl"
+              data-pagefind-meta="title"
+            >
               {doc.title}
             </h1>
             <p className="mt-3 text-base leading-[1.65] text-zinc-400">{doc.description}</p>
@@ -373,7 +384,11 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
                 <Clock className="h-3.5 w-3.5 text-brand-400" aria-hidden="true" />
                 {doc.readingTime}
               </span>
-              <span className="rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-zinc-300">
+              <span
+                className="rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-zinc-300"
+                data-pagefind-meta="category"
+                data-pagefind-filter="category"
+              >
                 {doc.category}
               </span>
             </div>
@@ -392,7 +407,10 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
 
           {/* Embedded Demo Video if present */}
           {doc.demoVideo && (
-            <section className="mt-12 border-t border-white/[0.08] pt-8">
+            <section
+              className="mt-12 border-t border-white/[0.08] pt-8"
+              data-pagefind-ignore="all"
+            >
               <p className="font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-brand-400">
                 Feature Demo
               </p>
@@ -412,6 +430,7 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
           <nav
             className="mt-14 grid grid-cols-1 gap-4 border-t border-white/[0.08] pt-8 sm:grid-cols-2"
             aria-label="Adjacent documentation guides"
+            data-pagefind-ignore="all"
           >
             {prev ? (
               <a
@@ -458,7 +477,7 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
         </main>
 
         {/* Right In-Page TOC */}
-        <aside className="hidden xl:col-span-2 xl:block">
+        <aside className="hidden xl:col-span-2 xl:block" data-pagefind-ignore="all">
           {doc.toc.length > 0 && (
             <div className="sticky top-20">
               <div className="mb-3 flex items-center gap-2 font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-zinc-400">

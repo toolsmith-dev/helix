@@ -16,7 +16,7 @@ export function Footer({ onNavigate }: FooterProps) {
   };
 
   return (
-    <footer className="border-t border-white/[0.07] bg-surface-950">
+    <footer className="border-t border-white/[0.07] bg-surface-950" data-pagefind-ignore="all">
       <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 gap-10 md:grid-cols-4">
           <div className="md:col-span-2 space-y-3.5">
