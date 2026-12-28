@@ -238,6 +238,7 @@
     "firedCount": "已触发 {{count}} 次",
     "preCheck": "预检 {{progress}}",
     "wakeOn": "唤醒条件：{{label}}",
+    "heartbeat": "子会话存活",
     "cancelling": "正在取消…"
   }
 }

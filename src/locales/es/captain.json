@@ -238,6 +238,7 @@
     "firedCount": "{{count}} ejecutadas",
     "preCheck": "Preverificación {{progress}}",
     "wakeOn": "Activar al {{label}}",
+    "heartbeat": "Liveness de sesiones hijas",
     "cancelling": "Cancelando…"
   }
 }

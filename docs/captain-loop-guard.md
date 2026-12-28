@@ -36,6 +36,19 @@ The setting is persisted in `ui_settings_v1`, loaded into `CaptainManager` on st
 (Tauri desktop and `helix-server`), and applied immediately to the live manager when
 saved through `update_ui_settings`. The backend manager setter also clamps to `0..=1000`.
 
+## Built-in child-liveness heartbeat
+
+`captain_schedule_wakeup` supports `wakeOn: "child_state_changed"` without a
+`checkCommand`. Helix fingerprints the Captain's child sessions locally on each
+`intervalSeconds` tick (0 LLM tokens when unchanged) and only claims a wake when the
+fingerprint delta, a stale running child past `staleAfterSeconds`, or an error/failed
+completion is detected. The last-seen snapshot and per-condition cooldown are persisted
+on the wakeup row, so unchanged or suppressed checks reschedule silently and never enter
+`spawn_wakeup_flush`, never increment `fire_count`, and never touch
+`consecutive_autonomous_wakeups`. Claimed heartbeat wakes while child work is active
+follow the work-aware exemption above; idle stale/error wakes still count against the cap
+and are deduplicated by the cooldown.
+
 ## Backend API
 
 - `CaptainManager::set_max_consecutive_autonomous_wakeups(cap)` — clamps `0..=1000`; `0` is unlimited.

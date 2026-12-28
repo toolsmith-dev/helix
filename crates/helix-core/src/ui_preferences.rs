@@ -175,6 +175,10 @@ fn default_max_consecutive_autonomous_wakeups() -> u32 {
     crate::captain::DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS as u32
 }
 
+fn default_captain_heartbeat_interval_seconds() -> u32 {
+    crate::captain_wakeups::DEFAULT_HEARTBEAT_INTERVAL_SECONDS as u32
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkspaceShortcuts {
@@ -307,6 +311,10 @@ pub struct UiSettings {
     /// pauses monitoring. `0` means unlimited. Clamped to `0..=1000` on save.
     #[serde(default = "default_max_consecutive_autonomous_wakeups")]
     pub max_consecutive_autonomous_wakeups: u32,
+    /// Default cadence for built-in Captain child-liveness heartbeat wakeups
+    /// (`wakeOn: "child_state_changed"`) when `intervalSeconds` is omitted.
+    #[serde(default = "default_captain_heartbeat_interval_seconds")]
+    pub captain_heartbeat_interval_seconds: u32,
     #[serde(default)]
     pub voice_live_streaming: bool,
 }
@@ -349,6 +357,8 @@ impl Default for UiSettings {
             low_disk_space_warning_gb: default_low_disk_space_warning_gb(),
             max_consecutive_autonomous_wakeups:
                 default_max_consecutive_autonomous_wakeups(),
+            captain_heartbeat_interval_seconds:
+                default_captain_heartbeat_interval_seconds(),
             voice_live_streaming: false,
         }
     }
@@ -386,6 +396,12 @@ impl UiSettings {
             .clamp(
                 crate::captain::MIN_CONSECUTIVE_AUTONOMOUS_WAKEUPS as u32,
                 crate::captain::MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS as u32,
+            );
+        self.captain_heartbeat_interval_seconds = self
+            .captain_heartbeat_interval_seconds
+            .clamp(
+                crate::captain_wakeups::MIN_WAKEUP_INTERVAL_SECONDS as u32,
+                crate::captain_wakeups::MAX_WAKEUP_INTERVAL_SECONDS as u32,
             );
         self
     }

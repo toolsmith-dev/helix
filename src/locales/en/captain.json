@@ -238,6 +238,7 @@
     "firedCount": "{{count}} fired",
     "preCheck": "Pre-check {{progress}}",
     "wakeOn": "Wake on {{label}}",
+    "heartbeat": "Child liveness",
     "cancelling": "Cancelling…"
   }
 }

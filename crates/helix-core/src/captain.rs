@@ -2021,7 +2021,8 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
 - When child workstreams finish, fail, or ask a question — or when a scheduled wakeup fires — the system wakes you with a `[Captain Event Batch]` message.\n\
 - **Never park or block a turn waiting on child workstreams or external events**: Do NOT use blocking ACP `schedule` timers, shell `sleep`, or polling loops. Always end your turn promptly so the user chat stays 100% idle and responsive:\n\
   - For child sessions or Teamwork runs, simply finish your turn after delegating — Helix automatically wakes you via `[Captain Event Batch]` when child workstreams produce events.\n\
-  - For external events (PR CI checks, auto-merge completion, deployments, or timed follow-up checks), **always use `captain_schedule_wakeup(delaySeconds, reason, dedupeKey?, intervalSeconds?, maxFires?, checkCommand?, checkCwd?, wakeOn?, maxChecks?, checkTimeoutSeconds?)`** (manage armed timers with `captain_list_wakeups` and `captain_cancel_wakeup`; active timers also appear under `Pending wakeups:` in `<workspace_state>`). When polling external state (e.g., PR CI/merge via `gh pr view`, deploy endpoints, or files), **prefer setting `checkCommand` + `wakeOn` (`exit_0` | `exit_nonzero` | `output_changed`) + `intervalSeconds` + `maxChecks`** so Helix evaluates the check locally at **0 LLM token cost** and only wakes you once the condition flips or `maxChecks` is exhausted. Immediately end your turn after calling `captain_schedule_wakeup` so the user chat stays 100% idle and responsive.\n\
+  - For external events (PR CI checks, auto-merge completion, deployments, or timed follow-up checks), **always use `captain_schedule_wakeup(delaySeconds, reason, dedupeKey?, intervalSeconds?, maxFires?, checkCommand?, checkCwd?, wakeOn?, maxChecks?, checkTimeoutSeconds?, staleAfterSeconds?, cooldownSeconds?)`** (manage armed timers with `captain_list_wakeups` and `captain_cancel_wakeup`; active timers also appear under `Pending wakeups:` in `<workspace_state>`). When polling external state (e.g., PR CI/merge via `gh pr view`, deploy endpoints, or files), **prefer setting `checkCommand` + `wakeOn` (`exit_0` | `exit_nonzero` | `output_changed`) + `intervalSeconds` + `maxChecks`** so Helix evaluates the check locally at **0 LLM token cost** and only wakes you once the condition flips or `maxChecks` is exhausted. Immediately end your turn after calling `captain_schedule_wakeup` so the user chat stays 100% idle and responsive.\n\
+  - For **child liveness without an external command**, use `captain_schedule_wakeup(delaySeconds, reason, intervalSeconds?, maxFires?, wakeOn: \"child_state_changed\", staleAfterSeconds?, cooldownSeconds?)` and omit `checkCommand`: Helix fingerprints this Captain's child sessions locally each interval at **0 LLM tokens when unchanged**, wakes you only on a child-state delta, a hung running child with no progress past `staleAfterSeconds` (default 30 min), or an error/failed `completionState`, and suppresses repeat wakes for the same unchanged stuck state within `cooldownSeconds`. Child completion/error events still arrive normally; use the heartbeat to cover blind spots (silent child death, hung turns, pending permission/question, idle error completion).\n\
     - **PR-watching pattern (CI failures, cancellations & merge conflicts)**: **Never** watch only `--json state` or `--json state,mergeable,mergeStateStatus` — a failed CI check leaves all three unchanged (`OPEN` / `MERGEABLE` / `BLOCKED`), so `wakeOn: \"output_changed\"` won't fire until `maxChecks` exhausts. Always include sorted failed/cancelled/timed-out check names from `statusCheckRollup` alongside `state`, `mergeable`, and `mergeStateStatus` with `wakeOn: \"output_changed\"` and `validate: true`:\n\
       - Windows (PowerShell — avoid `--jq` double-quote stripping): `$p = gh pr view <PR> --repo <OWNER/REPO> --json state,mergeable,mergeStateStatus,statusCheckRollup | ConvertFrom-Json; $f = @($p.statusCheckRollup | Where-Object {{ $_.conclusion -in 'FAILURE','CANCELLED','TIMED_OUT' }} | ForEach-Object {{ $_.name }} | Sort-Object) -join ','; \"$($p.state)|$($p.mergeable)|$($p.mergeStateStatus)|failed=$f\"`\n\
       - Unix (`sh`/`bash`): `gh pr view <PR> --repo <OWNER/REPO> --json state,mergeable,mergeStateStatus,statusCheckRollup --jq '{{state,mergeable,mergeStateStatus,failed:[.statusCheckRollup[]|select(.conclusion==\"FAILURE\" or .conclusion==\"CANCELLED\" or .conclusion==\"TIMED_OUT\")|.name]|sort}}'`\n\
@@ -5010,7 +5011,7 @@ pub async fn build_captain_live_workspace_state(
                     parts.push(format!("every={}s (fires={})", interval, w.fire_count));
                 }
             }
-            if let Some(ref check_cmd) = w.check_command {
+            if let Some(check_cmd) = &w.check_command {
                 let wake_on = w
                     .wake_on
                     .as_deref()
@@ -5030,7 +5031,7 @@ pub async fn build_captain_live_workspace_state(
                 if let Some(exit_code) = w.last_check_exit_code {
                     parts.push(format!("lastExit={}", exit_code));
                 }
-                if let Some(ref stderr) = w.last_check_stderr {
+                if let Some(stderr) = &w.last_check_stderr {
                     let trimmed = stderr.trim();
                     if !trimmed.is_empty() {
                         let escaped = trimmed.replace(['\r', '\n'], " ").replace('"', "'");
@@ -5038,6 +5039,19 @@ pub async fn build_captain_live_workspace_state(
                         parts.push(format!("lastStderr=\"{}\"", preview));
                     }
                 }
+            } else if w.wake_on.as_deref()
+                == Some(crate::models::CAPTAIN_WAKEUP_WAKE_ON_CHILD_STATE_CHANGED)
+            {
+                let stale_after = w
+                    .stale_after_seconds
+                    .unwrap_or(crate::captain_wakeups::DEFAULT_HEARTBEAT_STALE_AFTER_SECONDS);
+                let cooldown = w
+                    .cooldown_seconds
+                    .unwrap_or(crate::captain_wakeups::DEFAULT_HEARTBEAT_COOLDOWN_SECONDS);
+                parts.push(format!(
+                    "heartbeat(wakeOn=child_state_changed, staleAfter={}s, cooldown={}s, checks={})",
+                    stale_after, cooldown, w.check_count
+                ));
             }
             let reason_compact = w.reason.replace(['\r', '\n'], " ");
             out.push_str(&format!("- {} — {}\n", parts.join(", "), reason_compact));

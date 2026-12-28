@@ -238,6 +238,7 @@
     "firedCount": "{{count}} ausgelöst",
     "preCheck": "Vorprüfung {{progress}}",
     "wakeOn": "Wecken bei {{label}}",
+    "heartbeat": "Liveness untergeordneter Sitzungen",
     "cancelling": "Wird abgebrochen…"
   }
 }

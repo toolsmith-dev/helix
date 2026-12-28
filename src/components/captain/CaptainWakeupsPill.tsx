@@ -19,6 +19,13 @@ export function isConditionalWakeup(wakeup: CaptainWakeup): boolean {
   );
 }
 
+export function isHeartbeatWakeup(wakeup: CaptainWakeup): boolean {
+  return (
+    typeof wakeup.wakeOn === "string" &&
+    wakeup.wakeOn.trim().toLowerCase() === "child_state_changed"
+  );
+}
+
 export function formatWakeOnLabel(wakeOn?: string | null): string {
   switch ((wakeOn ?? "exit_0").trim().toLowerCase()) {
     case "exit_0":
@@ -27,6 +34,8 @@ export function formatWakeOnLabel(wakeOn?: string | null): string {
       return "exit ≠ 0";
     case "output_changed":
       return "output changed";
+    case "child_state_changed":
+      return "child state changed";
     default:
       return (wakeOn ?? "exit_0").trim();
   }
@@ -398,6 +407,14 @@ export default function CaptainWakeupsPill({
                       {wakeup.dedupeKey && (
                         <span className="font-mono text-[10px] px-1 py-0 rounded bg-muted/70 text-muted-foreground truncate max-w-[140px]">
                           {wakeup.dedupeKey}
+                        </span>
+                      )}
+                      {isHeartbeatWakeup(wakeup) && (
+                        <span
+                          data-testid={`captain-wakeup-heartbeat-${wakeup.id}`}
+                          className="inline-flex items-center px-1.5 py-0 rounded bg-sky-500/12 text-sky-800 dark:text-sky-300 border border-sky-500/25 text-[10.5px]"
+                        >
+                          {t("captain:wakeups.heartbeat")}
                         </span>
                       )}
                     </div>
