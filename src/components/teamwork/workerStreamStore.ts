@@ -1,6 +1,13 @@
 import type { AcpConsoleEntry, ToolCallState } from "../../types";
 import { backendListen } from "../../backend";
 import { appendConsoleEntry } from "../../utils/consoleEntries";
+import {
+  capLiveToolCall,
+  MAX_WORKER_STREAM_TEXT_CHARS,
+  truncateTextTail,
+} from "../../utils/payloadCaps";
+
+export { MAX_WORKER_STREAM_TEXT_CHARS };
 
 export interface WorkerPromptUpdate {
   session_id: string;
@@ -50,6 +57,18 @@ export function isFileToolCall(
 export const MAX_WORKER_STREAM_SESSIONS = 24;
 export const MAX_COMPLETED_CONSOLE_ENTRIES = 25;
 export const MAX_COMPLETED_CONSOLE_TEXT_CHARS = 4096;
+const WORKER_STREAM_TRUNCATED_PREFIX = "... [truncated]\n";
+
+function appendCappedStreamingText(prev: string, delta: string): string {
+  if (prev.length + delta.length <= MAX_WORKER_STREAM_TEXT_CHARS) {
+    return prev + delta;
+  }
+  return truncateTextTail(
+    prev + delta,
+    MAX_WORKER_STREAM_TEXT_CHARS,
+    WORKER_STREAM_TRUNCATED_PREFIX,
+  );
+}
 
 const EMPTY_SNAPSHOT: WorkerLiveSnapshot = {
   streamingText: "",
@@ -87,7 +106,11 @@ function compactCompletedConsoleEntries(
       changed = true;
       return {
         ...entry,
-        text: `${entry.text.slice(0, MAX_COMPLETED_CONSOLE_TEXT_CHARS)}…[truncated]`,
+        text: truncateTextTail(
+          entry.text,
+          MAX_COMPLETED_CONSOLE_TEXT_CHARS,
+          WORKER_STREAM_TRUNCATED_PREFIX,
+        ),
       };
     }
     return entry;
@@ -151,14 +174,20 @@ function ensureListeners() {
         completedSessions.delete(p.session_id);
         setSessionState(p.session_id, {
           ...prev,
-          streamingText: prev.streamingText + p.delta,
+          streamingText: appendCappedStreamingText(
+            prev.streamingText,
+            p.delta,
+          ),
         });
         notifySubscribers();
       } else if (p.type === "thoughtDelta" && p.delta) {
         completedSessions.delete(p.session_id);
         setSessionState(p.session_id, {
           ...prev,
-          streamingThought: prev.streamingThought + p.delta,
+          streamingThought: appendCappedStreamingText(
+            prev.streamingThought,
+            p.delta,
+          ),
         });
         notifySubscribers();
       } else if (p.type === "toolCall" && p.toolCallId) {
@@ -179,7 +208,7 @@ function ensureListeners() {
           resolvedTitle,
           resolvedKind,
         );
-        const merged: ToolCallState = {
+        const merged: ToolCallState = capLiveToolCall({
           toolCallId: callId,
           title: resolvedTitle,
           name: resolvedName,
@@ -195,7 +224,7 @@ function ensureListeners() {
             : p.output && p.output.trim()
               ? p.output
               : existing?.output,
-        };
+        });
         const nextCalls =
           idx >= 0
             ? prev.liveToolCalls.map((t, i) => (i === idx ? merged : t))

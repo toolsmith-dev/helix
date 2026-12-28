@@ -358,6 +358,15 @@ import {
   type PendingQueueState,
 } from "../utils/pendingMessages";
 import { appendConsoleEntry } from "../utils/consoleEntries";
+import {
+  appendAcpLogEntry,
+  capLiveToolCall,
+  MAX_SESSION_CONSOLE_ENTRIES,
+  normalizeAcpLogEntries,
+  normalizeConsoleEntries,
+} from "../utils/payloadCaps";
+import { hasScrollOverflow, isElementNearBottom } from "../utils/scrollFollow";
+import { AcpConsolePanel, AcpLogPanel } from "./SessionLogPanels";
 import { extractDroppedFiles, hasDraggedFiles } from "../utils/fileDrop";
 import {
   getSessionDraft,
@@ -918,7 +927,7 @@ function parsePersistedToolCall(raw: string): ToolCallState | null {
       typeof parsed.toolCallId === "string"
     ) {
       const obj = parsed as Record<string, unknown>;
-      return {
+      return capLiveToolCall({
         ...(parsed as ToolCallState),
         title:
           typeof obj.title === "string" && obj.title.length > 0
@@ -931,7 +940,7 @@ function parsePersistedToolCall(raw: string): ToolCallState | null {
             ? obj.status
             : "completed",
         ...(obj.pruned === true ? { pruned: true } : {}),
-      };
+      });
     }
   } catch {
     // ignore invalid JSON
@@ -3172,14 +3181,14 @@ export default function SessionView({
         if (live.consoleEntries && live.consoleEntries.length > 0) {
           setConsoleEntries((prev) =>
             prev.length === 0 || live.consoleEntries!.length > prev.length
-              ? live.consoleEntries!
+              ? normalizeConsoleEntries(live.consoleEntries!)
               : prev,
           );
         }
         if (live.acpLogs && live.acpLogs.length > 0) {
           setAcpLogs((prev) =>
             prev.length === 0 || live.acpLogs!.length > prev.length
-              ? live.acpLogs!
+              ? normalizeAcpLogEntries(live.acpLogs!)
               : prev,
           );
         }
@@ -3379,7 +3388,6 @@ export default function SessionView({
     Record<string, boolean>
   >({});
   const bottomRef = useRef<HTMLDivElement>(null);
-  const consoleBottomRef = useRef<HTMLDivElement>(null);
   const INITIAL_VISIBLE_MESSAGES = 80;
   const savedScrollOnInit = getSessionScrollState(session.id);
   const isNearBottomRef = useRef(savedScrollOnInit?.isNearBottom ?? true);
@@ -3446,10 +3454,9 @@ export default function SessionView({
     const el = messagesContainerRef.current;
     if (!el) return;
     pendingScrollRestoreRef.current = null;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const nearBottom = distanceFromBottom <= 96;
+    const nearBottom = isElementNearBottom(el);
     isNearBottomRef.current = nearBottom;
-    const hasOverflow = el.scrollHeight - el.clientHeight > 120;
+    const hasOverflow = hasScrollOverflow(el);
     setShowJumpToLatest(!nearBottom && hasOverflow);
     if (nearBottom) {
       setHasUnreadBelow(false);
@@ -3621,17 +3628,17 @@ export default function SessionView({
     ) => {
       if (!active) return;
       if (liveState?.consoleEntries && liveState.consoleEntries.length > 0) {
-        setConsoleEntries(liveState.consoleEntries);
+        setConsoleEntries(normalizeConsoleEntries(liveState.consoleEntries));
       }
       if (liveState?.acpLogs && liveState.acpLogs.length > 0) {
-        setAcpLogs(liveState.acpLogs);
+        setAcpLogs(normalizeAcpLogEntries(liveState.acpLogs));
       }
       if (liveState?.isRunning) {
         isLoadingRef.current = true;
         setIsLoading(true);
         setError(null);
         setStreamingThought(liveState.streamingThought ?? "");
-        const hydratedTools = liveState.toolCalls ?? [];
+        const hydratedTools = (liveState.toolCalls ?? []).map(capLiveToolCall);
         setToolCalls(hydratedTools);
         const hydratedRunningTool = hydratedTools.some((tc) =>
           ["pending", "in_progress", "running"].includes(tc.status.toLowerCase()),
@@ -4001,7 +4008,7 @@ export default function SessionView({
             existingIsTerminal && incomingIsNonTerminal
               ? existing!.status
               : incoming.status?.trim() || existing?.status || "pending";
-          const merged: ToolCallState = {
+          const merged: ToolCallState = capLiveToolCall({
             toolCallId: callId,
             title: nextTitle,
             name: incoming.name ?? existing?.name,
@@ -4015,7 +4022,7 @@ export default function SessionView({
               incoming.output && incoming.output.trim()
                 ? incoming.output
                 : existing?.output,
-          };
+          });
           if (idx >= 0) {
             const copy = [...prev];
             copy[idx] = merged;
@@ -4242,7 +4249,7 @@ export default function SessionView({
 
     listen<AcpLogEntry>("acp-log", (event) => {
       if (event.payload.sessionId !== session.id) return;
-      setAcpLogs((prev) => [...prev.slice(-199), event.payload]);
+      setAcpLogs((prev) => appendAcpLogEntry(prev, event.payload));
     }).then((fn) => {
       if (!active) {
         fn();
@@ -4254,7 +4261,7 @@ export default function SessionView({
     listen<AcpConsoleEntry>("acp-console", (event) => {
       if (event.payload.sessionId !== session.id) return;
       setConsoleEntries((prev) =>
-        appendConsoleEntry(prev, event.payload, 500),
+        appendConsoleEntry(prev, event.payload, MAX_SESSION_CONSOLE_ENTRIES),
       );
     }).then((fn) => {
       if (!active) {
@@ -4553,11 +4560,9 @@ export default function SessionView({
           const el = messagesContainerRef.current;
           if (!el) return;
           el.scrollTop = restoreTop;
-          const distanceFromBottom =
-            el.scrollHeight - el.scrollTop - el.clientHeight;
-          const nearBottom = distanceFromBottom <= 96;
+          const nearBottom = isElementNearBottom(el);
           isNearBottomRef.current = nearBottom;
-          const hasOverflow = el.scrollHeight - el.clientHeight > 120;
+          const hasOverflow = hasScrollOverflow(el);
           setShowJumpToLatest(!nearBottom && hasOverflow);
         };
         applyRestore();
@@ -4585,7 +4590,7 @@ export default function SessionView({
     } else if (!isNearBottomRef.current) {
       setHasUnreadBelow(true);
       const el = messagesContainerRef.current;
-      if (!el || el.scrollHeight - el.clientHeight > 120) {
+      if (!el || hasScrollOverflow(el)) {
         setShowJumpToLatest(true);
       }
     }
@@ -4644,12 +4649,6 @@ export default function SessionView({
     teamworkRunsLoaded,
     liveSubagents,
   ]);
-
-  useEffect(() => {
-    if (showSidePanel && sidePanelTab === "console") {
-      consoleBottomRef.current?.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [consoleEntries, showSidePanel, sidePanelTab]);
 
   useEffect(() => {
     setSelectedWorkerNodeId(session.worker_node_id ?? null);
@@ -6140,7 +6139,7 @@ export default function SessionView({
           if (live?.isRunning) {
             keepLoadingAfterDrop = true;
             setStreamingThought(live.streamingThought ?? "");
-            setToolCalls(live.toolCalls ?? []);
+            setToolCalls((live.toolCalls ?? []).map(capLiveToolCall));
             setPlanEntries(live.plan ?? []);
             setLiveSubagents(live.subagents ?? []);
             setLiveCompactions(live.compactions ?? []);
@@ -14359,61 +14358,11 @@ export default function SessionView({
             sidePanelTab === "terminal" ||
             sidePanelTab === "screen" ||
             sidePanelTab === "launcher" ? null : sidePanelTab === "console" ? (
-              <div className="flex-1 min-w-0 overflow-auto p-3 font-mono text-xs space-y-2">
-                {consoleEntries.length === 0 ? (
-                  <p className="text-muted-foreground">
-                    No console output yet. Tool commands, stdout, and agent
-                    stderr will appear here.
-                  </p>
-                ) : (
-                  consoleEntries.map((entry, idx) => (
-                    <div
-                      key={idx}
-                      className="border-b border-border/60 pb-1.5 last:border-b-0"
-                    >
-                      <div className="flex items-center gap-2 text-[10px] text-muted-foreground mb-0.5">
-                        <span>{entry.timestamp.slice(11, 19)}</span>
-                        <span
-                          className={
-                            entry.source === "stderr"
-                              ? "text-amber-400"
-                              : entry.source === "command"
-                                ? "text-cyan-400"
-                                : entry.source === "thought"
-                                  ? "text-purple-400"
-                                  : entry.source === "info"
-                                    ? "text-sky-400"
-                                    : "text-emerald-400"
-                          }
-                        >
-                          [{entry.source}]
-                        </span>
-                        {entry.title && (
-                          <span className="truncate text-muted-foreground">
-                            {entry.title}
-                          </span>
-                        )}
-                      </div>
-                      <pre
-                        className={`whitespace-pre-wrap break-words ${
-                          entry.source === "command"
-                            ? "text-cyan-300"
-                            : entry.source === "stderr"
-                              ? "text-amber-200"
-                              : entry.source === "thought"
-                                ? "text-purple-200 italic"
-                                : entry.source === "info"
-                                  ? "text-sky-200"
-                                  : "text-foreground/90"
-                        }`}
-                      >
-                        {entry.text}
-                      </pre>
-                    </div>
-                  ))
-                )}
-                <div ref={consoleBottomRef} />
-              </div>
+              <AcpConsolePanel
+                entries={consoleEntries}
+                sessionId={session.id}
+                autoScroll={activeSettings.autoScrollChat}
+              />
             ) : sidePanelTab === "changes" ? (
               <div className="flex-1 overflow-auto">
                 <DiffReviewPanel
@@ -14608,40 +14557,11 @@ export default function SessionView({
                 }
               />
             ) : (
-              <div className="flex-1 min-w-0 overflow-auto p-2.5 md:p-2 font-mono text-xs space-y-1">
-                {acpLogs.length === 0 ? (
-                  <p className="text-muted-foreground">No ACP traffic yet.</p>
-                ) : (
-                  acpLogs.map((entry, idx) => (
-                    <details
-                      key={idx}
-                      className="border-b border-border/60 pb-1"
-                    >
-                      <summary className="cursor-pointer select-none py-1.5 md:py-0.5 break-words">
-                        <span className="text-muted-foreground mr-2">
-                          {entry.timestamp.slice(11, 19)}
-                        </span>
-                        <span
-                          className={
-                            entry.direction === "error" ||
-                            entry.direction === "stderr"
-                              ? "text-red-400 mr-2"
-                              : entry.direction === "out"
-                                ? "text-primary mr-2"
-                                : "text-green-400 mr-2"
-                          }
-                        >
-                          [{entry.direction}]
-                        </span>
-                        <span>{entry.summary}</span>
-                      </summary>
-                      <pre className="mt-1 pl-4 text-muted-foreground whitespace-pre-wrap break-all">
-                        {entry.raw}
-                      </pre>
-                    </details>
-                  ))
-                )}
-              </div>
+              <AcpLogPanel
+                entries={acpLogs}
+                sessionId={session.id}
+                autoScroll={activeSettings.autoScrollChat}
+              />
             )}
           </aside>
           </>
@@ -14699,6 +14619,7 @@ export default function SessionView({
             stats={teamworkStats}
             agents={agentConnections}
             workerNodes={workerNodes}
+            autoScrollChat={activeSettings.autoScrollChat}
             onClose={() => setShowTeamworkDrawer(false)}
             onApprove={(runId) => {
               void approveTeamworkRun(runId).catch((e) => setError(String(e)));

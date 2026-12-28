@@ -12,9 +12,9 @@ use uuid::Uuid;
 
 use crate::acp::client::AcpClient;
 use crate::acp::protocol::{
-    normalize_subagent_status, AcpListedSession, AvailableCommand, PermissionOption,
-    PermissionRequestParams, PlanEntry, PromptContentBlock, SessionConfigOption, SessionUpdate,
-    SubagentStateSnapshot,
+    cap_live_tool_command, cap_live_tool_output, cap_live_tool_title, normalize_subagent_status,
+    AcpListedSession, AvailableCommand, PermissionOption, PermissionRequestParams, PlanEntry,
+    PromptContentBlock, SessionConfigOption, SessionUpdate, SubagentStateSnapshot,
 };
 use crate::acp::transports::{ServerRequestHandler, StderrCallback, TrafficLogger};
 use crate::db::Db;
@@ -45,9 +45,11 @@ pub const DEFAULT_SESSION_LOAD_TIMEOUT: std::time::Duration = std::time::Duratio
 pub const DEFAULT_CANCEL_GRACE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 pub const IDLE_REAPER_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 pub const MAX_SESSION_CONSOLE_ENTRIES: usize = 500;
+pub const MAX_SESSION_CONSOLE_ENTRY_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_SESSION_ACP_LOGS: usize = 200;
 pub const AGENT_CATALOG_TTL_MS: i64 = 15 * 60 * 1000;
 const DEFAULT_AGENT_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const CONSOLE_TRUNCATED_PREFIX: &str = "... [truncated]\n";
 
 #[derive(Debug, Clone)]
 pub struct AgentCatalogMeta {
@@ -2023,6 +2025,26 @@ pub async fn list_pending_permission_events(acp_manager: &AcpSessionManager) -> 
         .collect()
 }
 
+fn normalize_live_state_payload(mut live: SessionLiveState) -> SessionLiveState {
+    for entry in &mut live.console_entries {
+        if entry.text.len() > MAX_SESSION_CONSOLE_ENTRY_TEXT_BYTES {
+            entry.text = cap_session_console_entry_text(&entry.text);
+        }
+    }
+    for entry in &mut live.acp_logs {
+        if entry.raw.len() > MAX_ACP_LOG_RAW_BYTES {
+            entry.raw = truncate_acp_log_raw(&entry.raw, MAX_ACP_LOG_RAW_BYTES);
+        }
+    }
+    for tc in &mut live.tool_calls {
+        tc.title = cap_live_tool_title(std::mem::take(&mut tc.title));
+        tc.name = tc.name.take().map(cap_live_tool_title);
+        tc.command = tc.command.take().map(cap_live_tool_command);
+        tc.output = tc.output.take().map(cap_live_tool_output);
+    }
+    live
+}
+
 pub async fn get_session_live_state(
     acp_manager: &AcpSessionManager,
     session_id: String,
@@ -2079,7 +2101,7 @@ pub async fn get_session_live_state(
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default();
-        return Some(SessionLiveState {
+        return Some(normalize_live_state_payload(SessionLiveState {
             session_id,
             is_running: true,
             started_at_ms: entry.started_at_ms,
@@ -2095,7 +2117,7 @@ pub async fn get_session_live_state(
             completion_state: Some("running".to_string()),
             completion_error: None,
             failure_category: None,
-        });
+        }));
     }
 
     if !pending_permissions.is_empty()
@@ -2111,7 +2133,7 @@ pub async fn get_session_live_state(
             ),
             None => (None, None, None),
         };
-        return Some(SessionLiveState {
+        return Some(normalize_live_state_payload(SessionLiveState {
             session_id,
             is_running: false,
             started_at_ms: 0,
@@ -2127,7 +2149,7 @@ pub async fn get_session_live_state(
             completion_state,
             completion_error,
             failure_category,
-        });
+        }));
     }
 
     None
@@ -2190,12 +2212,13 @@ pub async fn get_session_live_state_for_session(
         return local;
     }
 
-    let Ok(Some(remote)) =
+    let Ok(Some(mut remote)) =
         crate::worker::remote_session::fetch_remote_session_live_state(db, acp_manager, &session)
             .await
     else {
         return local;
     };
+    remote = normalize_live_state_payload(remote);
 
     // Hydrate hub buffers when empty so subsequent calls / switches are instant.
     if local
@@ -5409,10 +5432,52 @@ pub struct AcpConsoleEvent {
     pub text: String,
 }
 
+fn tail_utf8_at_or_after(value: &str, start: usize) -> &str {
+    if start >= value.len() {
+        return "";
+    }
+    let mut cut = start;
+    while cut < value.len() && !value.is_char_boundary(cut) {
+        cut += 1;
+    }
+    &value[cut..]
+}
+
+fn cap_session_console_entry_text(value: &str) -> String {
+    if value.len() <= MAX_SESSION_CONSOLE_ENTRY_TEXT_BYTES {
+        return value.to_string();
+    }
+    let tail_budget =
+        MAX_SESSION_CONSOLE_ENTRY_TEXT_BYTES.saturating_sub(CONSOLE_TRUNCATED_PREFIX.len());
+    let tail_start = value.len().saturating_sub(tail_budget);
+    let tail = tail_utf8_at_or_after(value, tail_start);
+    let mut out = String::with_capacity(CONSOLE_TRUNCATED_PREFIX.len() + tail.len());
+    out.push_str(CONSOLE_TRUNCATED_PREFIX);
+    out.push_str(tail);
+    out
+}
+
+fn normalize_console_entry(mut entry: AcpConsoleEvent) -> AcpConsoleEvent {
+    if entry.text.len() > MAX_SESSION_CONSOLE_ENTRY_TEXT_BYTES {
+        entry.text = cap_session_console_entry_text(&entry.text);
+    }
+    entry
+}
+
+fn append_capped_console_text(existing: &mut String, addition: &str) {
+    if existing.len() + addition.len() <= MAX_SESSION_CONSOLE_ENTRY_TEXT_BYTES {
+        existing.push_str(addition);
+        return;
+    }
+    let combined = format!("{}{}", existing, addition);
+    *existing = cap_session_console_entry_text(&combined);
+}
+
 fn record_console_entry(
     store: &StdMutex<HashMap<String, VecDeque<AcpConsoleEvent>>>,
     entry: AcpConsoleEvent,
 ) {
+    let entry = normalize_console_entry(entry);
     let Ok(mut map) = store.lock() else {
         return;
     };
@@ -5422,7 +5487,7 @@ fn record_console_entry(
             && last.source == "thought"
             && last.title.as_deref().unwrap_or("") == entry.title.as_deref().unwrap_or("")
         {
-            last.text.push_str(&entry.text);
+            append_capped_console_text(&mut last.text, &entry.text);
             return;
         }
         if entry.source == "stdout"
@@ -5431,7 +5496,7 @@ fn record_console_entry(
             && last.title == entry.title
             && !last.text.ends_with('\n')
         {
-            last.text.push_str(&entry.text);
+            append_capped_console_text(&mut last.text, &entry.text);
             return;
         }
     }
@@ -5507,6 +5572,7 @@ pub(crate) fn emit_console_event(
     console_logs: Option<&StdMutex<HashMap<String, VecDeque<AcpConsoleEvent>>>>,
     entry: AcpConsoleEvent,
 ) {
+    let entry = normalize_console_entry(entry);
     if let Some(store) = console_logs {
         record_console_entry(store, entry.clone());
     }

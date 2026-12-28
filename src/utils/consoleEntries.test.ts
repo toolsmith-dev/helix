@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { appendConsoleEntry } from "./consoleEntries";
+import {
+  appendConsoleEntry,
+  MAX_CONSOLE_ENTRY_TEXT_CHARS,
+} from "./consoleEntries";
 import type { AcpConsoleEntry } from "../types";
 
 const makeEntry = (
@@ -91,5 +94,44 @@ describe("appendConsoleEntry", () => {
     }
     expect(entries).toHaveLength(3);
     expect(entries.map((e) => e.text)).toEqual(["line-2", "line-3", "line-4"]);
+  });
+
+  it("caps coalesced thought text at the tail without splitting surrogate pairs", () => {
+    let entries: AcpConsoleEntry[] = [];
+    entries = appendConsoleEntry(
+      entries,
+      makeEntry({
+        source: "thought",
+        text: `a${"🚀".repeat(MAX_CONSOLE_ENTRY_TEXT_CHARS / 2 + 100)}`,
+      }),
+    );
+    entries = appendConsoleEntry(
+      entries,
+      makeEntry({ source: "thought", text: "FINAL-THOUGHT" }),
+    );
+
+    expect(entries).toHaveLength(1);
+    const text = entries[0].text;
+    expect(text.length).toBeLessThanOrEqual(MAX_CONSOLE_ENTRY_TEXT_CHARS);
+    expect(text.startsWith("... [truncated]\n")).toBe(true);
+    expect(text.endsWith("FINAL-THOUGHT")).toBe(true);
+    // Tail slice must not begin with a dangling low surrogate.
+    const firstCode = text.charCodeAt("... [truncated]\n".length);
+    expect(firstCode >= 0xdc00 && firstCode <= 0xdfff).toBe(false);
+  });
+
+  it("caps oversized single entries from the tail", () => {
+    const entries = appendConsoleEntry(
+      [],
+      makeEntry({
+        source: "info",
+        text: `${"A".repeat(MAX_CONSOLE_ENTRY_TEXT_CHARS + 50)}LAST`,
+      }),
+    );
+    expect(entries[0].text.length).toBeLessThanOrEqual(
+      MAX_CONSOLE_ENTRY_TEXT_CHARS,
+    );
+    expect(entries[0].text.startsWith("... [truncated]\n")).toBe(true);
+    expect(entries[0].text.endsWith("LAST")).toBe(true);
   });
 });

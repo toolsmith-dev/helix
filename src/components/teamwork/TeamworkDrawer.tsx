@@ -100,6 +100,8 @@ interface TeamworkDrawerProps {
   onOpenWorkerSession?: (sessionId: string) => void;
   workspaceDir?: string | null;
   onOpenWorkspaceFile?: (path: string) => void;
+  /** Mirrors activeSettings.autoScrollChat for worker stream follow behavior. */
+  autoScrollChat?: boolean;
   onUpdateRunRoles?: (runId: string, roles: TeamRoleConfig[]) => Promise<void> | void;
   onSaveRunTeamAsPreset?: (
     name: string,
@@ -138,6 +140,7 @@ export default function TeamworkDrawer({
   onOpenWorkerSession,
   workspaceDir,
   onOpenWorkspaceFile,
+  autoScrollChat,
   onUpdateRunRoles,
   onSaveRunTeamAsPreset,
 }: TeamworkDrawerProps) {
@@ -447,6 +450,7 @@ export default function TeamworkDrawer({
                     task={activeWorkerTask}
                     taskStats={stats?.byTask?.[activeWorkerTask.id] ?? null}
                     workspaceDir={workspaceDir}
+                    autoScrollChat={autoScrollChat}
                     onRetryTask={(taskId) => onRetryTask(taskId)}
                     onOpenWorkerSession={onOpenWorkerSession}
                     onOpenWorkspaceFile={onOpenWorkspaceFile}

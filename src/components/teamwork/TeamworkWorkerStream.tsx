@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Brain,
   CheckCircle2,
@@ -18,6 +18,7 @@ import {
   XCircle,
 } from "lucide-react";
 import type {
+  AcpConsoleEntry,
   FileChangeEntry,
   Message,
   PlanEntry,
@@ -36,6 +37,17 @@ import { formatRoleLabel } from "../../utils/roleLabels";
 import MarkdownMessage from "../MarkdownMessage";
 import PlanChecklistCard from "../PlanChecklistCard";
 import { Button } from "../ui/button";
+import { JumpToLatestButton } from "../JumpToLatestButton";
+import {
+  CONSOLE_ENTRIES_CHUNK,
+  INITIAL_CONSOLE_ENTRIES,
+  useStableEntryKey,
+  useTailWindow,
+} from "../../utils/tailWindow";
+import {
+  useLoadEarlierScrollRestore,
+  useScrollFollow,
+} from "../../utils/scrollFollow";
 import { getRoleVisualMeta } from "./roleVisualMeta";
 import { isTaskRunning } from "./TeamworkTaskModal";
 import {
@@ -58,6 +70,8 @@ interface TeamworkWorkerStreamProps {
   onRetryTask?: (taskId: string) => void;
   onOpenWorkerSession?: (sessionId: string) => void;
   onOpenWorkspaceFile?: (path: string) => void;
+  /** Mirrors activeSettings.autoScrollChat; defaults to the app default (true). */
+  autoScrollChat?: boolean;
 }
 
 function parseToolMessage(content: string): ToolCallState | null {
@@ -464,6 +478,7 @@ export default function TeamworkWorkerStream({
   onRetryTask,
   onOpenWorkerSession,
   onOpenWorkspaceFile,
+  autoScrollChat = true,
 }: TeamworkWorkerStreamProps) {
   const workerSessionId = task.worker_session_id;
   const [messages, setMessages] = useState<Message[]>([]);
@@ -476,7 +491,44 @@ export default function TeamworkWorkerStream({
   const [showConsole, setShowConsole] = useState(false);
   const [expandedPinnedActive, setExpandedPinnedActive] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
+  const consoleContainerRef = useRef<HTMLDivElement | null>(null);
+  const getConsoleEntryKey = useStableEntryKey<AcpConsoleEntry>();
+  const consoleWindow = useTailWindow(consoleEntries, {
+    initialCount: INITIAL_CONSOLE_ENTRIES,
+    chunkSize: CONSOLE_ENTRIES_CHUNK,
+    resetKey: workerSessionId,
+  });
+  const captureConsoleScroll = useLoadEarlierScrollRestore(
+    consoleContainerRef,
+    consoleWindow.visibleItems.length,
+  );
+  const consoleScroll = useScrollFollow({
+    containerRef: consoleContainerRef,
+    enabled: autoScrollChat,
+    contentKey: consoleEntries,
+    resetKey: workerSessionId,
+    active: showConsole,
+    hasContent: consoleEntries.length > 0,
+    onScrollAway: consoleWindow.pinStart,
+    onReturnToBottom: consoleWindow.releaseStart,
+  });
+  const streamContentKey = useMemo(
+    () => ({ messages, streamingText, streamingThought, liveToolCalls }),
+    [messages, streamingText, streamingThought, liveToolCalls],
+  );
+  const hasStreamContent = Boolean(workerSessionId) &&
+    (messages.length > 0 ||
+      Boolean(streamingText) ||
+      Boolean(streamingThought) ||
+      liveToolCalls.length > 0);
+  const transcriptScroll = useScrollFollow({
+    containerRef: transcriptContainerRef,
+    enabled: autoScrollChat,
+    contentKey: streamContentKey,
+    resetKey: workerSessionId,
+    hasContent: hasStreamContent,
+  });
 
   useEffect(() => {
     if (!isTaskRunning(task.status)) {
@@ -533,10 +585,6 @@ export default function TeamworkWorkerStream({
       };
     }
   }, [workerSessionId, task.status]);
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
-  }, [messages.length, streamingText, liveToolCalls.length]);
 
   const roleMeta = getRoleVisualMeta(task.assigned_role);
   const isRunning = isTaskRunning(task.status);
@@ -748,7 +796,13 @@ export default function TeamworkWorkerStream({
       )}
 
       {/* Transcript + Live Stream */}
-      <div className="flex-1 overflow-y-auto pt-3.5 px-3 pb-3 space-y-2.5 text-xs">
+      <div className="relative flex-1 min-h-0">
+      <div
+        ref={transcriptContainerRef}
+        data-testid="worker-transcript-scroll"
+        onScroll={transcriptScroll.handleScroll}
+        className="h-full overflow-y-auto pt-3.5 px-3 pb-3 space-y-2.5 text-xs"
+      >
         {!workerSessionId ? (
           <div className="text-center text-muted-foreground py-8">
             Worker session has not started yet.
@@ -937,48 +991,87 @@ export default function TeamworkWorkerStream({
               )}
           </>
         )}
-        <div ref={bottomRef} />
+      </div>
+      <JumpToLatestButton
+        show={transcriptScroll.showJumpToLatest && hasStreamContent}
+        hasUnreadBelow={transcriptScroll.hasUnreadBelow}
+        onClick={transcriptScroll.jumpToLatest}
+      />
       </div>
 
       {/* Collapsible Console Log */}
       {showConsole && (
-        <div className="shrink-0 h-40 border-t border-border bg-[hsl(var(--code-bg))] text-foreground/90 overflow-auto p-2.5 font-mono text-[11px] space-y-1">
-          {consoleEntries.length === 0 ? (
-            <div className="text-muted-foreground">No console output yet.</div>
-          ) : (
-            consoleEntries.map((entry, idx) => (
-              <div
-                key={`${entry.timestamp}-${idx}`}
-                className="border-b border-border/60 pb-1 last:border-b-0"
-              >
-                <span className="text-muted-foreground mr-2">
-                  {entry.timestamp.slice(11, 19)}
-                </span>
-                <span
-                  className={cn(
-                    "mr-2",
-                    entry.source === "stderr"
-                      ? "text-amber-400"
-                      : entry.source === "command"
-                        ? "text-cyan-400"
-                        : entry.source === "thought"
-                          ? "text-purple-400"
-                          : entry.source === "info"
-                            ? "text-sky-400"
-                            : "text-emerald-400",
-                  )}
-                >
-                  [{entry.source}]
-                </span>
-                {entry.title && (
-                  <span className="text-sky-400 mr-2">[{entry.title}]</span>
+        <div className="relative shrink-0 border-t border-border bg-[hsl(var(--code-bg))]">
+          <div
+            ref={consoleContainerRef}
+            data-testid="worker-console-scroll"
+            onScroll={consoleScroll.handleScroll}
+            className="h-40 text-foreground/90 overflow-auto p-2.5 font-mono text-[11px] space-y-1"
+          >
+            {consoleEntries.length === 0 ? (
+              <div className="text-muted-foreground">No console output yet.</div>
+            ) : (
+              <>
+                {consoleWindow.hasEarlier && (
+                  <div className="flex justify-center pb-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        captureConsoleScroll();
+                        consoleWindow.loadEarlier();
+                      }}
+                      className="px-2 py-0.5 rounded border border-border bg-muted/40 text-[10px] text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
+                    >
+                      Load earlier ({consoleWindow.hiddenCount} hidden)
+                    </button>
+                  </div>
                 )}
-                <span className="whitespace-pre-wrap break-words">
-                  {entry.text}
-                </span>
-              </div>
-            ))
-          )}
+                {consoleWindow.visibleItems.map((entry) => {
+                  const key = getConsoleEntryKey(entry);
+                  return (
+                    <div
+                      key={key}
+                      data-testid="worker-console-entry"
+                      className="border-b border-border/60 pb-1 last:border-b-0"
+                    >
+                      <span className="text-muted-foreground mr-2">
+                        {entry.timestamp.slice(11, 19)}
+                      </span>
+                      <span
+                        className={cn(
+                          "mr-2",
+                          entry.source === "stderr"
+                            ? "text-amber-600 dark:text-amber-400"
+                            : entry.source === "command"
+                              ? "text-cyan-600 dark:text-cyan-400"
+                              : entry.source === "thought"
+                                ? "text-purple-600 dark:text-purple-400"
+                                : entry.source === "info"
+                                  ? "text-sky-600 dark:text-sky-400"
+                                  : "text-emerald-600 dark:text-emerald-400",
+                        )}
+                      >
+                        [{entry.source}]
+                      </span>
+                      {entry.title && (
+                        <span className="text-sky-600 dark:text-sky-400 mr-2">
+                          [{entry.title}]
+                        </span>
+                      )}
+                      <span className="whitespace-pre-wrap break-words">
+                        {entry.text}
+                      </span>
+                    </div>
+                  );
+                })}
+              </>
+            )}
+          </div>
+          <JumpToLatestButton
+            show={consoleScroll.showJumpToLatest && consoleEntries.length > 0}
+            hasUnreadBelow={consoleScroll.hasUnreadBelow}
+            onClick={consoleScroll.jumpToLatest}
+          />
         </div>
       )}
     </div>
