@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -55,6 +55,10 @@ function CaptainStopWorkstreamConfirmModal({
 }: CaptainStopWorkstreamConfirmModalProps) {
   const { t } = useTranslation("captain");
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const descriptionId = useId();
+  const hintId = useId();
 
   useEffect(() => {
     const previousFocus = target.trigger;
@@ -68,11 +72,45 @@ function CaptainStopWorkstreamConfirmModal({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        onCancel();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const modalRoot = dialogRef.current;
+      if (!modalRoot) return;
+      const focusables = Array.from(
+        modalRoot.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter(
+        (el) =>
+          el.tabIndex >= 0 &&
+          !el.hasAttribute("hidden") &&
+          el.getAttribute("aria-hidden") !== "true",
+      );
+      if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const activeElement = document.activeElement;
+      const activeIndex =
+        activeElement instanceof HTMLElement
+          ? focusables.indexOf(activeElement)
+          : -1;
+      const nextIndex = e.shiftKey
+        ? activeIndex <= 0
+          ? focusables.length - 1
+          : activeIndex - 1
+        : activeIndex === -1 || activeIndex === focusables.length - 1
+          ? 0
+          : activeIndex + 1;
       e.preventDefault();
       e.stopPropagation();
-      e.stopImmediatePropagation();
-      onCancel();
+      focusables[nextIndex]?.focus();
     };
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
@@ -84,9 +122,11 @@ function CaptainStopWorkstreamConfirmModal({
 
   return createPortal(
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
-      aria-labelledby="captain-stop-workstream-title"
+      aria-labelledby={titleId}
+      aria-describedby={`${descriptionId} ${hintId}`}
       data-testid="captain-stop-workstream-dialog"
       className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
       onClick={onCancel}
@@ -102,7 +142,7 @@ function CaptainStopWorkstreamConfirmModal({
             </div>
             <div className="min-w-0">
               <h2
-                id="captain-stop-workstream-title"
+                id={titleId}
                 className="text-sm font-semibold text-foreground"
               >
                 {t("workstreams.stopConfirm.title")}
@@ -126,12 +166,12 @@ function CaptainStopWorkstreamConfirmModal({
         </div>
 
         <div className="text-xs text-muted-foreground space-y-2 leading-relaxed">
-          <p>
+          <p id={descriptionId}>
             {t("workstreams.stopConfirm.description", {
               title: target.title,
             })}
           </p>
-          <p className="text-[11px] text-muted-foreground/80">
+          <p id={hintId} className="text-[11px] text-muted-foreground/80">
             {t("workstreams.stopConfirm.hint")}
           </p>
         </div>

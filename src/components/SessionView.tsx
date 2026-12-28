@@ -1035,6 +1035,7 @@ export default function SessionView({
   >([]);
   const captainWorkstreamsRequestSeqRef = useRef(0);
   const captainWorkstreamsRefreshTimerRef = useRef<number | null>(null);
+  const pendingWorkstreamCancelIdsRef = useRef<Set<string>>(new Set());
   const captainPlansRequestSeqRef = useRef(0);
   const captainWakeupsRequestSeqRef = useRef(0);
   const captainInternalLogRequestSeqRef = useRef(0);
@@ -1149,6 +1150,10 @@ export default function SessionView({
   }, [isCaptainSession, refreshCaptainWorkstreams]);
 
   const invalidateCaptainWorkstreamsRefresh = useCallback(() => {
+    if (captainWorkstreamsRefreshTimerRef.current !== null) {
+      window.clearTimeout(captainWorkstreamsRefreshTimerRef.current);
+      captainWorkstreamsRefreshTimerRef.current = null;
+    }
     captainWorkstreamsRequestSeqRef.current += 1;
     setCaptainWorkstreamsLoading(false);
   }, []);
@@ -1245,6 +1250,8 @@ export default function SessionView({
   }, [isCaptainSession, session.id]);
   const handleCancelCaptainWorkstream = useCallback(
     async (childSessionId: string) => {
+      if (pendingWorkstreamCancelIdsRef.current.has(childSessionId)) return;
+      pendingWorkstreamCancelIdsRef.current.add(childSessionId);
       try {
         const target = captainWorkstreams.find(
           (w) => w.sessionId === childSessionId,
@@ -1257,6 +1264,7 @@ export default function SessionView({
       } catch {
         // ignore cancel errors
       } finally {
+        pendingWorkstreamCancelIdsRef.current.delete(childSessionId);
         void refreshCaptainWorkstreams();
       }
     },

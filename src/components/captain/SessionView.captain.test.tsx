@@ -58,6 +58,7 @@ const dismissCaptainWorkstreamMock = vi.fn();
 const restoreCaptainWorkstreamMock = vi.fn();
 const clearCompletedCaptainWorkstreamsMock = vi.fn();
 const respondPermissionMock = vi.fn();
+const cancelPromptMock = vi.fn();
 const forgetMemoryMock = vi.fn();
 const getSessionStatsMock = vi.fn();
 const getSessionGitBranchMock = vi.fn();
@@ -89,6 +90,7 @@ vi.mock("../../api", async (importOriginal) => {
     clearCompletedCaptainWorkstreams: (...args: unknown[]) =>
       clearCompletedCaptainWorkstreamsMock(...args),
     respondPermission: (...args: unknown[]) => respondPermissionMock(...args),
+    cancelPrompt: (...args: unknown[]) => cancelPromptMock(...args),
     forgetMemory: (...args: unknown[]) => forgetMemoryMock(...args),
     getSessionLiveState: vi.fn().mockResolvedValue({
       sessionId: "cap-1",
@@ -208,6 +210,7 @@ describe("SessionView Captain Mode integration", () => {
     getSessionGitBranchMock.mockResolvedValue(null);
     listNotificationsMock.mockResolvedValue([]);
     listCaptainPlansMock.mockResolvedValue([]);
+    cancelPromptMock.mockResolvedValue(undefined);
     createMessageMock.mockResolvedValue({
       id: "m-created",
       session_id: "cap-1",
@@ -1203,6 +1206,158 @@ describe("SessionView Captain Mode integration", () => {
     expect(screen.getByTestId("captain-workstream-ws-b")).toBeTruthy();
     expect(screen.getByTestId("captain-workstreams-toggle-count")).toHaveTextContent("2");
     expect(screen.getByTestId("captain-workstreams-active-count")).toHaveTextContent("2");
+  });
+
+  it("cancels a pending coalesced refresh when an optimistic workstream dismiss starts", async () => {
+    const workstreamA = makeCaptainWorkstream("ws-a", "Workstream A", {
+      state: "running",
+      isRunning: true,
+    });
+    const workstreamB = makeCaptainWorkstream("ws-b", "Workstream B", {
+      state: "ready",
+      workstreamStatus: "ready",
+    });
+    const staleListRequest = deferred<CaptainWorkstreamSummary[]>();
+    const dismissRequest = deferred<Record<string, never>>();
+    let refreshMode: "stale" | "server" = "stale";
+    let serverList: CaptainWorkstreamSummary[] = [workstreamA, workstreamB];
+
+    listCaptainWorkstreamsMock.mockResolvedValue([workstreamA, workstreamB]);
+    dismissCaptainWorkstreamMock.mockReturnValueOnce(dismissRequest.promise);
+
+    render(
+      <SessionView
+        session={captainSession}
+        settings={DEFAULT_SETTINGS}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-workstreams-toggle-count")).toHaveTextContent("2");
+    });
+    fireEvent.click(screen.getByTestId("captain-workstreams-toggle"));
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-workstream-ws-b")).toBeTruthy();
+    });
+
+    listCaptainWorkstreamsMock.mockImplementation(() =>
+      refreshMode === "stale"
+        ? staleListRequest.promise
+        : Promise.resolve(serverList.map((w) => ({ ...w }))),
+    );
+    const callsBeforeEvent = listCaptainWorkstreamsMock.mock.calls.length;
+
+    await act(async () => {
+      emitEvent("captain-child-event", {
+        captainSessionId: "cap-1",
+        childSessionId: "ws-live",
+        childTitle: "Live Created Workstream",
+        projectId: "proj-1",
+        projectName: "Helix",
+        worktreeBranch: "feat/ws-live",
+        eventKind: "created",
+        timestamp: "2026-12-25T00:00:05Z",
+      });
+    });
+
+    fireEvent.click(screen.getByTestId("captain-workstream-dismiss-ws-b"));
+    expect(screen.getByTestId("captain-workstreams-toggle-count")).toHaveTextContent("1");
+    expect(screen.queryByTestId("captain-workstream-ws-b")).toBeNull();
+
+    // The pending 60 ms coalesced refresh is cleared by invalidate, so no stale
+    // pre-dismiss request starts while the dismissal RPC is in flight.
+    await act(async () => {
+      await wait(90);
+    });
+    expect(listCaptainWorkstreamsMock.mock.calls.length).toBe(callsBeforeEvent);
+
+    await act(async () => {
+      staleListRequest.resolve([{ ...workstreamA }, { ...workstreamB }]);
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("captain-workstreams-toggle-count")).toHaveTextContent("1");
+    expect(screen.queryByTestId("captain-workstream-ws-b")).toBeNull();
+
+    refreshMode = "server";
+    serverList = [
+      workstreamA,
+      { ...workstreamB, dismissedAt: "2026-12-25T01:00:00Z" },
+    ];
+    await act(async () => {
+      dismissRequest.resolve({});
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(dismissCaptainWorkstreamMock).toHaveBeenCalledWith("ws-b");
+      expect(screen.getByTestId("captain-workstreams-toggle-count")).toHaveTextContent("1");
+      expect(screen.queryByTestId("captain-workstream-ws-b")).toBeNull();
+    });
+  });
+
+  it("dedupes repeated Stop confirmations while cancellation is in flight", async () => {
+    const workstream = makeCaptainWorkstream("ws-1", "Auth Backend", {
+      state: "running",
+      isRunning: true,
+    });
+    const cancelRequest = deferred<void>();
+    listCaptainWorkstreamsMock.mockResolvedValue([workstream]);
+    cancelPromptMock.mockReturnValueOnce(cancelRequest.promise);
+
+    render(
+      <SessionView
+        session={captainSession}
+        settings={DEFAULT_SETTINGS}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-workstreams-toggle-count")).toHaveTextContent("1");
+    });
+    fireEvent.click(screen.getByTestId("captain-workstreams-toggle"));
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-workstream-ws-1")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId("captain-workstream-stop-ws-1"));
+    const firstDialog = screen.getByRole("dialog", { name: "Stop workstream?" });
+    fireEvent.click(
+      within(firstDialog).getByRole("button", { name: "Stop workstream" }),
+    );
+    await waitFor(() => {
+      expect(cancelPromptMock).toHaveBeenCalledTimes(1);
+    });
+    expect(cancelPromptMock).toHaveBeenCalledWith("ws-1");
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("captain-workstream-stop-ws-1"));
+    const secondDialog = screen.getByRole("dialog", { name: "Stop workstream?" });
+    fireEvent.click(
+      within(secondDialog).getByRole("button", { name: "Stop workstream" }),
+    );
+    expect(cancelPromptMock).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    const callsBeforeResolve = listCaptainWorkstreamsMock.mock.calls.length;
+    await act(async () => {
+      cancelRequest.resolve(undefined);
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(listCaptainWorkstreamsMock.mock.calls.length).toBeGreaterThan(
+        callsBeforeResolve,
+      );
+    });
+
+    fireEvent.click(screen.getByTestId("captain-workstream-stop-ws-1"));
+    const thirdDialog = screen.getByRole("dialog", { name: "Stop workstream?" });
+    fireEvent.click(
+      within(thirdDialog).getByRole("button", { name: "Stop workstream" }),
+    );
+    await waitFor(() => {
+      expect(cancelPromptMock).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("does not let a stale in-flight refresh roll back an optimistic workstream dismiss", async () => {
