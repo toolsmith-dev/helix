@@ -62,6 +62,7 @@ mod mission_control_inbox_edge_cases_tests;
 mod mission_control_workstreams_board_tests;
 mod new_chat_context_tests;
 mod notifications_inbox_snooze_tests;
+mod omp_todo_overlay_tests;
 mod pending_messages_preemption_tests;
 mod pending_messages_tests;
 mod pr_feedback_and_diff_revert_tests;
