@@ -1356,7 +1356,7 @@ pub fn captain_tool_definitions() -> Value {
         },
         {
             "name": "captain_schedule_wakeup",
-            "description": "Schedule a Helix-native non-blocking wakeup timer for this Captain session. Persists to SQLite and returns immediately so you can end your turn right away while the user chat remains idle and responsive. Optionally specify `checkCommand` + `wakeOn` so Helix polls an external condition locally at 0 LLM token cost and only wakes you via `[Captain Event Batch]` when the condition matches or `maxChecks` is exhausted. Always use this instead of blocking ACP `schedule` timers or shell sleep when waiting on external events (PR CI, auto-merge, deployments, follow-up checks). For PR watching, never poll only `--json state` or `--json state,mergeable,mergeStateStatus` (a failed CI check leaves them unchanged as `OPEN`/`MERGEABLE`/`BLOCKED`); always include sorted `FAILURE`/`CANCELLED`/`TIMED_OUT` check names from `statusCheckRollup` with `wakeOn: \"output_changed\"` and `validate: true` (see `checkCommand`).",
+            "description": "Schedule a Helix-native non-blocking wakeup timer for this Captain session. Persists to SQLite and returns immediately so you can end your turn right away while the user chat remains idle and responsive. Optionally specify `checkCommand` + `wakeOn` so Helix polls an external condition locally at 0 LLM token cost and only wakes you via `[Captain Event Batch]` when the condition matches or `maxChecks` is exhausted. Always use this instead of blocking ACP `schedule` timers or shell sleep when waiting on external events (PR CI, auto-merge, deployments, follow-up checks). For PR watching, never poll only `--json state` or `--json state,mergeable,mergeStateStatus` (a failed CI check leaves them unchanged as `OPEN`/`MERGEABLE`/`BLOCKED`); always include sorted `FAILURE`/`CANCELLED`/`TIMED_OUT` check names from `statusCheckRollup` with `wakeOn: \"output_changed\"` and `validate: true` (see `checkCommand`). For built-in child liveness monitoring without a shell command, use `wakeOn: \"child_state_changed\"` and omit `checkCommand`: Helix fingerprints this Captain's child sessions locally each `intervalSeconds` (0 LLM tokens when unchanged) and wakes you only on child-state delta, a hung running child past `staleAfterSeconds`, or an error/failed completion, with per-condition suppression (`cooldownSeconds`) so a stuck child does not re-wake every interval.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1378,7 +1378,7 @@ pub fn captain_tool_definitions() -> Value {
                         "type": "integer",
                         "minimum": 5,
                         "maximum": 86400,
-                        "description": "Optional recurring interval in seconds (5 to 86400). Used as the silent poll cadence when checkCommand is set, or to reschedule recurring unconditional wakeups."
+                        "description": "Optional recurring interval in seconds (5 to 86400). Used as the silent poll cadence when checkCommand is set, the heartbeat check cadence for wakeOn 'child_state_changed' (default 300s or the Settings heartbeat interval), or to reschedule recurring unconditional wakeups."
                     },
                     "maxFires": {
                         "type": "integer",
@@ -1400,8 +1400,8 @@ pub fn captain_tool_definitions() -> Value {
                     },
                     "wakeOn": {
                         "type": "string",
-                        "enum": ["exit_0", "exit_nonzero", "output_changed"],
-                        "description": "Condition that wakes you when checkCommand is set: 'exit_0' (default, exit code 0), 'exit_nonzero' (non-zero exit or timeout), or 'output_changed' (stdout/stderr hash differs from baseline check)."
+                        "enum": ["exit_0", "exit_nonzero", "output_changed", "child_state_changed"],
+                        "description": "Condition that wakes you: with checkCommand, 'exit_0' (default, exit code 0), 'exit_nonzero' (non-zero exit or timeout), or 'output_changed' (stdout/stderr hash differs from baseline check). Or 'child_state_changed' (no checkCommand allowed) for the built-in child-liveness heartbeat: wakes only when a child's fingerprint changes or a stale/error condition fires."
                     },
                     "maxChecks": {
                         "type": "integer",
@@ -1414,6 +1414,18 @@ pub fn captain_tool_definitions() -> Value {
                         "minimum": 1,
                         "maximum": 30,
                         "description": "Optional per-check command timeout in seconds (1 to 30, default 15)."
+                    },
+                    "staleAfterSeconds": {
+                        "type": "integer",
+                        "minimum": 60,
+                        "maximum": 86400,
+                        "description": "Heartbeat only (wakeOn 'child_state_changed'): a running child with no progress for longer than this many seconds triggers a stale wake (60 to 86400, default 1800 = 30 min)."
+                    },
+                    "cooldownSeconds": {
+                        "type": "integer",
+                        "minimum": 60,
+                        "maximum": 86400,
+                        "description": "Heartbeat only (wakeOn 'child_state_changed'): suppress repeat wakes for the same unchanged stale/error state for this many seconds (60 to 86400, default 1800 = 30 min)."
                     },
                     "validate": {
                         "type": "boolean",
@@ -3464,6 +3476,8 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "wakeOn",
                     "maxChecks",
                     "checkTimeoutSeconds",
+                    "staleAfterSeconds",
+                    "cooldownSeconds",
                     "validate",
                 ],
             )?;
@@ -3522,9 +3536,10 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     crate::models::CAPTAIN_WAKEUP_WAKE_ON_EXIT_0
                         | crate::models::CAPTAIN_WAKEUP_WAKE_ON_EXIT_NONZERO
                         | crate::models::CAPTAIN_WAKEUP_WAKE_ON_OUTPUT_CHANGED
+                        | crate::models::CAPTAIN_WAKEUP_WAKE_ON_CHILD_STATE_CHANGED
                 ) {
                     return Err(AppControlError::invalid_params(format!(
-                        "Invalid 'wakeOn' '{}'. Expected 'exit_0', 'exit_nonzero', or 'output_changed'.",
+                        "Invalid 'wakeOn' '{}'. Expected 'exit_0', 'exit_nonzero', 'output_changed', or 'child_state_changed'.",
                         mode
                     )));
                 }
@@ -3541,16 +3556,48 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                 crate::captain_wakeups::MIN_WAKEUP_CHECK_TIMEOUT_SECONDS,
                 crate::captain_wakeups::MAX_WAKEUP_CHECK_TIMEOUT_SECONDS,
             )?;
+            let stale_after_seconds = opt_int_in_range(
+                obj,
+                "staleAfterSeconds",
+                crate::captain_wakeups::MIN_HEARTBEAT_STALE_AFTER_SECONDS,
+                crate::captain_wakeups::MAX_HEARTBEAT_STALE_AFTER_SECONDS,
+            )?;
+            let cooldown_seconds = opt_int_in_range(
+                obj,
+                "cooldownSeconds",
+                crate::captain_wakeups::MIN_HEARTBEAT_COOLDOWN_SECONDS,
+                crate::captain_wakeups::MAX_HEARTBEAT_COOLDOWN_SECONDS,
+            )?;
             let _ = opt_bool(obj, "validate")?;
-            if check_command.is_none()
-                && (check_cwd.is_some()
-                    || wake_on.is_some()
-                    || max_checks.is_some()
-                    || check_timeout_seconds.is_some())
-            {
-                return Err(AppControlError::invalid_params(
-                    "'checkCwd', 'wakeOn', 'maxChecks', and 'checkTimeoutSeconds' require 'checkCommand'.",
-                ));
+            let is_heartbeat = wake_on.as_deref()
+                == Some(crate::models::CAPTAIN_WAKEUP_WAKE_ON_CHILD_STATE_CHANGED);
+            if is_heartbeat {
+                if check_command.is_some() {
+                    return Err(AppControlError::invalid_params(
+                        "'wakeOn' 'child_state_changed' is a built-in child liveness heartbeat and cannot be combined with 'checkCommand'.",
+                    ));
+                }
+                if check_cwd.is_some() || max_checks.is_some() || check_timeout_seconds.is_some() {
+                    return Err(AppControlError::invalid_params(
+                        "'checkCwd', 'maxChecks', and 'checkTimeoutSeconds' are not valid with 'wakeOn' 'child_state_changed'.",
+                    ));
+                }
+            } else {
+                if stale_after_seconds.is_some() || cooldown_seconds.is_some() {
+                    return Err(AppControlError::invalid_params(
+                        "'staleAfterSeconds' and 'cooldownSeconds' are only valid with 'wakeOn' 'child_state_changed'.",
+                    ));
+                }
+                if check_command.is_none()
+                    && (check_cwd.is_some()
+                        || wake_on.is_some()
+                        || max_checks.is_some()
+                        || check_timeout_seconds.is_some())
+                {
+                    return Err(AppControlError::invalid_params(
+                        "'checkCwd', 'wakeOn', 'maxChecks', and 'checkTimeoutSeconds' require 'checkCommand'.",
+                    ));
+                }
             }
             Ok(Value::Object(obj.clone()))
         }

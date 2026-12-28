@@ -239,6 +239,7 @@ fn extract_tail_summary_prefers_conclusion_and_preserves_pr_url_in_event_batch()
         event_kind: CaptainChildEventKind::TurnCompleted,
         summary: Some(summary.clone()),
         timestamp: "2026-12-28T00:00:00Z".to_string(),
+        requeue_on_loop_guard: false,
     }]);
     assert!(batch_prompt.contains("[Workspace Update] Captain Event Batch"));
     assert!(batch_prompt.contains("https://github.com/toolsmith-dev/helix/pull/512"));
@@ -416,6 +417,7 @@ async fn waiting_user_turn_or_pending_user_message_defers_background_event_batch
             event_kind: CaptainChildEventKind::TurnCompleted,
             summary: Some("Done".to_string()),
             timestamp: "2026-12-28T00:00:00Z".to_string(),
+            requeue_on_loop_guard: false,
         },
     );
 

@@ -840,6 +840,7 @@ async fn e2e_mid_turn_wakeup_deferral_and_forwarded_permission_allow_and_deny() 
                 event_kind: CaptainChildEventKind::TurnCompleted,
                 summary: Some("Mid-turn completion".into()),
                 timestamp: chrono::Utc::now().to_rfc3339(),
+                requeue_on_loop_guard: false,
             },
         );
     });

@@ -49,6 +49,9 @@ export const MAX_CONCURRENT_LOCAL_WORKSTREAMS = 12;
 export const DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS = 10;
 export const MIN_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS = 0;
 export const MAX_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS = 1000;
+export const DEFAULT_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS = 300;
+export const MIN_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS = 5;
+export const MAX_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS = 86400;
 export const DEFAULT_RESOURCE_GUARD_MAX_RAM_PERCENT = 85;
 export const DEFAULT_RESOURCE_GUARD_MAX_CPU_PERCENT = 90;
 export const DEFAULT_RESOURCE_GUARD_MIN_FREE_DISK_GB = 10;
@@ -74,6 +77,16 @@ function parseMaxConsecutiveAutonomousWakeups(value: unknown): number {
     );
   }
   return DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS;
+}
+
+function parseCaptainHeartbeatIntervalSeconds(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Math.min(
+      MAX_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS,
+      Math.max(MIN_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS, Math.round(value)),
+    );
+  }
+  return DEFAULT_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS;
 }
 
 function parseResourceGuardPercent(value: unknown, fallback: number): number {
@@ -414,6 +427,7 @@ export interface AppSettings {
   captainCustomInstructions: string;
   maxConcurrentLocalWorkstreams: number;
   maxConsecutiveAutonomousWakeups: number;
+  captainHeartbeatIntervalSeconds: number;
   resourceGuardMaxRamPercent: number;
   resourceGuardMaxCpuPercent: number;
   resourceGuardMinFreeDiskGb: number;
@@ -457,6 +471,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   captainCustomInstructions: "",
   maxConcurrentLocalWorkstreams: DEFAULT_MAX_CONCURRENT_LOCAL_WORKSTREAMS,
   maxConsecutiveAutonomousWakeups: DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
+  captainHeartbeatIntervalSeconds: DEFAULT_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS,
   resourceGuardMaxRamPercent: DEFAULT_RESOURCE_GUARD_MAX_RAM_PERCENT,
   resourceGuardMaxCpuPercent: DEFAULT_RESOURCE_GUARD_MAX_CPU_PERCENT,
   resourceGuardMinFreeDiskGb: DEFAULT_RESOURCE_GUARD_MIN_FREE_DISK_GB,
@@ -581,6 +596,9 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     ),
     maxConsecutiveAutonomousWakeups: parseMaxConsecutiveAutonomousWakeups(
       parsed.maxConsecutiveAutonomousWakeups,
+    ),
+    captainHeartbeatIntervalSeconds: parseCaptainHeartbeatIntervalSeconds(
+      parsed.captainHeartbeatIntervalSeconds,
     ),
     resourceGuardMaxRamPercent: parseResourceGuardPercent(
       parsed.resourceGuardMaxRamPercent,
