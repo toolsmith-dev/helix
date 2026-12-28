@@ -199,5 +199,9 @@
     },
     "noWorkersTitle": "No worker sessions yet",
     "noWorkersDescription": "Workers appear here once the Planner dispatches tasks to the team."
+  },
+  "readOnlyFooter": {
+    "agent": " · Agent: {{name}}",
+    "model": " · Model: {{name}}"
   }
 }

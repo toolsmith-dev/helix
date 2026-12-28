@@ -199,5 +199,9 @@
     },
     "noWorkersTitle": "Noch keine Worker-Sitzungen",
     "noWorkersDescription": "Worker erscheinen hier, sobald der Planer Aufgaben an das Team verteilt."
+  },
+  "readOnlyFooter": {
+    "agent": " · Agent: {{name}}",
+    "model": " · Modell: {{name}}"
   }
 }

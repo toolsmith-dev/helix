@@ -1361,9 +1361,10 @@ describe("SessionView (teamwork & captain)", () => {
         expect(footer).toHaveTextContent("Agent: Antigravity");
         expect(footer).toHaveTextContent("Model: Gemini 4 Neon");
       });
-      expect(screen.getByTestId("session-telemetry-bar")).toHaveTextContent(
-        "0 turns 3 steps",
-      );
+      const telemetryBar = screen.getByTestId("session-telemetry-bar");
+      expect(telemetryBar).toHaveTextContent("0 turns 3 steps");
+      // The footer row sits directly adjacent to the telemetry chip
+      expect(footer.nextElementSibling).toBe(telemetryBar);
       // Footer remains read-only: the only control is the parent-session link
       expect(
         Array.from(
@@ -1399,11 +1400,22 @@ describe("SessionView (teamwork & captain)", () => {
 
       await waitFor(() => {
         expect(api.listMessagesForSession).toHaveBeenCalledWith("s-worker-no-agent");
+        expect(api.listAgentConnections).toHaveBeenCalled();
         expect(api.connectAcpSession).toHaveBeenCalledWith("s-worker-no-agent");
       });
 
+      // Flush the resolved agent-list/config-options state commits before
+      // asserting: a fallback that renders the raw agent id or model value
+      // must not slip past while the lookups are still pending.
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
       const footer = screen.getByTestId("readonly-child-session-footer");
-      expect(footer).toHaveTextContent("Read-only subtask output");
+      expect(footer).toHaveTextContent(
+        "Read-only subtask output — control this run from the parent session.",
+      );
       expect(footer).not.toHaveTextContent("Agent:");
       expect(footer).not.toHaveTextContent("Model:");
     });

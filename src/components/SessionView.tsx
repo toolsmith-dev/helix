@@ -616,7 +616,7 @@ function resolveConfigLabel(
   const opt = options.find((o) => o.category === key || o.id === key);
   if (!opt || !opt.currentValue) return null;
   const choice = opt.options.find((c) => c.value === opt.currentValue);
-  return choice?.name ?? opt.currentValue ?? null;
+  return choice?.name || opt.currentValue;
 }
 
 type PendingContextTransferRequest =
@@ -2666,7 +2666,7 @@ export default function SessionView({
     [session.agent_connection_id, agentConnections],
   );
   const readOnlyChildModel = useMemo(
-    () => resolveConfigLabel(configOptions, "model") ?? null,
+    () => resolveConfigLabel(configOptions, "model"),
     [configOptions],
   );
   const isCenteredEmptyChat =
@@ -12151,18 +12151,17 @@ export default function SessionView({
                 ) : (
                   "parent session"
                 )}
-                {readOnlyChildAgentName ? (
-                  <>
-                    {" · Agent: "}
-                    {readOnlyChildAgentName}
-                  </>
-                ) : null}
-                {readOnlyChildModel ? (
-                  <>
-                    {" · Model: "}
-                    {readOnlyChildModel}
-                  </>
-                ) : null}
+                {readOnlyChildAgentName
+                  ? t("teamwork:readOnlyFooter.agent", {
+                      name: readOnlyChildAgentName,
+                    })
+                  : null}
+                {readOnlyChildModel
+                  ? t("teamwork:readOnlyFooter.model", {
+                      name: readOnlyChildModel,
+                    })
+                  : null}
+                {!readOnlyChildAgentName && !readOnlyChildModel ? "." : null}
               </span>
             </span>
           </div>
