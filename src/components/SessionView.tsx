@@ -609,6 +609,16 @@ function formatPendingContextNotice(mode: ContextTransferMode): string {
   }
 }
 
+function resolveConfigLabel(
+  options: SessionConfigOption[],
+  key: "mode" | "model",
+): string | null {
+  const opt = options.find((o) => o.category === key || o.id === key);
+  if (!opt || !opt.currentValue) return null;
+  const choice = opt.options.find((c) => c.value === opt.currentValue);
+  return choice?.name ?? opt.currentValue ?? null;
+}
+
 type PendingContextTransferRequest =
   | {
       kind: "agent";
@@ -2649,6 +2659,16 @@ export default function SessionView({
   const isReadOnlyChildSession =
     Boolean(readOnly) ||
     (Boolean(session.parent_session_id) && !isPlanningSession);
+  const readOnlyChildAgentName = useMemo(
+    () =>
+      session.agent_connection_id &&
+      agentConnections.find((c) => c.id === session.agent_connection_id)?.name,
+    [session.agent_connection_id, agentConnections],
+  );
+  const readOnlyChildModel = useMemo(
+    () => resolveConfigLabel(configOptions, "model") ?? null,
+    [configOptions],
+  );
   const isCenteredEmptyChat =
     messages.length === 0 &&
     !isLoading &&
@@ -4465,15 +4485,6 @@ export default function SessionView({
   ]);
 
   useEffect(() => {
-    const resolveConfigLabel = (key: "mode" | "model"): string | null => {
-      const opt = configOptions.find(
-        (o) => o.category === key || o.id === key,
-      );
-      if (!opt || !opt.currentValue) return null;
-      const choice = opt.options.find((c) => c.value === opt.currentValue);
-      return choice?.name || opt.currentValue;
-    };
-
     const hasRunningSubagent = liveSubagents.some((s) => s.status === "running");
     const isPromptLoading = isLoading || hasRunningSubagent;
     const isTeamworkRunning =
@@ -4486,8 +4497,8 @@ export default function SessionView({
       isPromptLoading,
       ...(isTeamworkRunning !== undefined ? { isTeamworkRunning } : {}),
       hasPendingPermission: pendingPermissions.length > 0,
-      mode: resolveConfigLabel("mode"),
-      model: resolveConfigLabel("model"),
+      mode: resolveConfigLabel(configOptions, "mode"),
+      model: resolveConfigLabel(configOptions, "model"),
     });
   }, [
     isLoading,
@@ -12140,7 +12151,18 @@ export default function SessionView({
                 ) : (
                   "parent session"
                 )}
-                .
+                {readOnlyChildAgentName ? (
+                  <>
+                    {" · Agent: "}
+                    {readOnlyChildAgentName}
+                  </>
+                ) : null}
+                {readOnlyChildModel ? (
+                  <>
+                    {" · Model: "}
+                    {readOnlyChildModel}
+                  </>
+                ) : null}
               </span>
             </span>
           </div>

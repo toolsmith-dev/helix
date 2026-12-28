@@ -6,7 +6,11 @@ import SessionView from "./SessionView";
 import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
 import type { Message, Session } from "../types";
-import { baseSession, resetSessionViewMocks } from "./sessionViewTestHelpers";
+import {
+  baseSession,
+  resetSessionViewMocks,
+  sampleOptions,
+} from "./sessionViewTestHelpers";
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(),
@@ -1310,6 +1314,98 @@ describe("SessionView (teamwork & captain)", () => {
         within(footer).getByRole("button", { name: "parent session" }),
       );
       expect(onOpenSession).toHaveBeenCalledWith("s-parent-tw");
+    });
+
+    it("renders resolved agent name and model next to the turns/steps chip in the read-only footer", async () => {
+      const childSession: Session = {
+        ...baseSession,
+        id: "s-worker-agent-model",
+        title: "[Worker] Resolve agent + model footer",
+        parent_session_id: "s-parent-am",
+        agent_connection_id: "a1",
+      };
+
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
+      vi.mocked(api.connectAcpSession).mockResolvedValue(sampleOptions);
+      vi.mocked(api.getSessionStats).mockResolvedValue({
+        turns: 0,
+        steps: 3,
+        llmMs: 0,
+        toolMs: 0,
+        ttftSumMs: 0,
+        ttftCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedReadTokens: 0,
+        totalTokens: 0,
+        contextUsed: null,
+        contextSize: null,
+      });
+
+      render(
+        <SessionView
+          session={childSession}
+          onBack={vi.fn()}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(api.listMessagesForSession).toHaveBeenCalledWith("s-worker-agent-model");
+        expect(api.connectAcpSession).toHaveBeenCalledWith("s-worker-agent-model");
+      });
+
+      const footer = screen.getByTestId("readonly-child-session-footer");
+      await waitFor(() => {
+        expect(footer).toHaveTextContent("Read-only subtask output");
+        expect(footer).toHaveTextContent("Agent: Antigravity");
+        expect(footer).toHaveTextContent("Model: Gemini 4 Neon");
+      });
+      expect(screen.getByTestId("session-telemetry-bar")).toHaveTextContent(
+        "0 turns 3 steps",
+      );
+      // Footer remains read-only: the only control is the parent-session link
+      expect(
+        Array.from(
+          footer.querySelectorAll(
+            "button, select, input, [role='combobox'], [role='listbox']",
+          ),
+        ),
+      ).toHaveLength(1);
+      expect(
+        within(footer).getByRole("button", { name: "parent session" }),
+      ).toBeInTheDocument();
+    });
+
+    it("hides agent and model parts when they cannot be resolved", async () => {
+      const childSession: Session = {
+        ...baseSession,
+        id: "s-worker-no-agent",
+        title: "[Worker] No agent/model",
+        parent_session_id: "s-parent-na",
+        agent_connection_id: "unknown-agent",
+      };
+
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([]);
+      vi.mocked(api.connectAcpSession).mockResolvedValue([]);
+
+      render(
+        <SessionView
+          session={childSession}
+          onBack={vi.fn()}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(api.listMessagesForSession).toHaveBeenCalledWith("s-worker-no-agent");
+        expect(api.connectAcpSession).toHaveBeenCalledWith("s-worker-no-agent");
+      });
+
+      const footer = screen.getByTestId("readonly-child-session-footer");
+      expect(footer).toHaveTextContent("Read-only subtask output");
+      expect(footer).not.toHaveTextContent("Agent:");
+      expect(footer).not.toHaveTextContent("Model:");
     });
 
     it("displays output messages on a read-only Teamwork child session without Quote action or composer", async () => {
