@@ -2144,5 +2144,76 @@ describe("SessionView (teamwork & captain)", () => {
       });
       expect(api.sendPrompt).not.toHaveBeenCalled();
     });
+
+    it("lets users type and queue a message immediately while Captain is reviewing workstream updates", async () => {
+      const user = userEvent.setup();
+      const captainSession = {
+        ...baseSession,
+        id: "captain-wakeup-queue-1",
+        title: "Workspace Captain",
+        session_kind: "captain" as const,
+      };
+      vi.mocked(api.getCaptainLiveState).mockResolvedValue({
+        sessionId: captainSession.id,
+        state: "thinking",
+        summary: "Reviewing workstream updates…",
+        activeChildCount: 1,
+        activeTurnKind: "wakeup",
+        consecutiveWakeups: 1,
+        loopGuardPaused: false,
+        recentTraces: [],
+        updatedAt: "2026-12-28T00:00:00Z",
+      });
+      vi.mocked(api.enqueuePendingMessage).mockResolvedValueOnce({
+        items: [
+          {
+            id: "pending-captain-1",
+            text: "Please prioritize PR #420 next",
+            attachments: [],
+            quotedSnippets: [],
+            browserComments: [],
+            diffComments: [],
+            createdAt: Date.now(),
+          },
+        ],
+        paused: false,
+        priorityId: null,
+      });
+
+      render(<SessionView session={captainSession} onBack={vi.fn()} />);
+
+      const textarea = (await screen.findByPlaceholderText(
+        "Reviewing updates… send anytime to queue next",
+      )) as HTMLTextAreaElement;
+      expect(textarea).not.toBeDisabled();
+
+      await user.type(textarea, "Please prioritize PR #420 next");
+      const queueBtn = screen.getByRole("button", { name: "Queue message" });
+      expect(queueBtn).toBeEnabled();
+      expect(queueBtn).toHaveAttribute(
+        "title",
+        "Queue message — sends right after review",
+      );
+
+      await user.click(queueBtn);
+
+      await waitFor(() => {
+        expect(api.enqueuePendingMessage).toHaveBeenCalledWith(
+          captainSession.id,
+          expect.objectContaining({
+            text: "Please prioritize PR #420 next",
+          }),
+        );
+      });
+      expect(textarea.value).toBe("");
+      expect(
+        await screen.findByText(
+          "Queued — sends right after Captain finishes reviewing",
+        ),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("Please prioritize PR #420 next"),
+      ).toBeInTheDocument();
+    });
   });
 });

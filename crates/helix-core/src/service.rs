@@ -8031,6 +8031,9 @@ async fn is_session_busy(acp_manager: &AcpSessionManager, session_id: &str) -> b
     if acp_manager.pending_messages.is_dispatching(session_id) {
         return true;
     }
+    if acp_manager.captain_manager.is_in_turn(session_id) {
+        return true;
+    }
     if acp_manager
         .active_turns
         .lock()
@@ -8666,6 +8669,9 @@ async fn finalize_captain_status(
     }
     if flush_deferred_wakeups
         && !acp_manager
+            .captain_manager
+            .has_waiting_user_turn(session_id)
+        && !acp_manager
             .pending_messages
             .has_pending_unpaused_or_priority(session_id)
     {
@@ -8675,6 +8681,28 @@ async fn finalize_captain_status(
             sink.cloned(),
             session_id,
         );
+    }
+}
+
+struct WaitingUserTurnGuard<'a> {
+    captain_manager: &'a crate::captain::CaptainManager,
+    session_id: String,
+}
+
+impl<'a> WaitingUserTurnGuard<'a> {
+    fn new(captain_manager: &'a crate::captain::CaptainManager, session_id: String) -> Self {
+        captain_manager.increment_waiting_user_turn(&session_id);
+        Self {
+            captain_manager,
+            session_id,
+        }
+    }
+}
+
+impl Drop for WaitingUserTurnGuard<'_> {
+    fn drop(&mut self) {
+        self.captain_manager
+            .decrement_waiting_user_turn(&self.session_id);
     }
 }
 
@@ -8693,15 +8721,22 @@ async fn send_prompt_with_captain_policy(
     let is_captain = crate::captain::is_captain_session(db, &session_id).await;
     let captain_kind_opt = if is_captain { Some(turn_kind) } else { None };
 
-    if is_captain && turn_kind == crate::captain::CaptainTurnKind::UserInitiated {
-        let _ = crate::notifications::dismiss_open_captain_milestone_notifications(
-            db,
-            Some(acp_manager.as_ref()),
-            sink.as_ref(),
-            &session_id,
-        )
-        .await;
-    }
+    let waiting_user_turn_guard =
+        if is_captain && turn_kind == crate::captain::CaptainTurnKind::UserInitiated {
+            let _ = crate::notifications::dismiss_open_captain_milestone_notifications(
+                db,
+                Some(acp_manager.as_ref()),
+                sink.as_ref(),
+                &session_id,
+            )
+            .await;
+            Some(WaitingUserTurnGuard::new(
+                &acp_manager.captain_manager,
+                session_id.clone(),
+            ))
+        } else {
+            None
+        };
 
     let outcome = send_prompt_inner(
         sink.clone(),
@@ -8723,6 +8758,7 @@ async fn send_prompt_with_captain_policy(
     let mut completion = match outcome {
         Ok(c) => c,
         Err(err) => {
+            drop(waiting_user_turn_guard);
             finalize_captain_status(sink.as_ref(), db, acp_manager, &session_id, false, false)
                 .await;
             return Err(err);
@@ -8807,6 +8843,7 @@ async fn send_prompt_with_captain_policy(
         }
     }
 
+    drop(waiting_user_turn_guard);
     let allow_followup = !completion.cancelled;
     finalize_captain_status(
         sink.as_ref(),

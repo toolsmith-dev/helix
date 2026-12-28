@@ -421,7 +421,7 @@ pub fn app_control_workspace_tool_definitions() -> Value {
         },
         {
             "name": "app_get_session_status",
-            "description": "Inspect a session's live running state, pending permissions, pending ask_question prompt, streaming preview, and recent messages.",
+            "description": "Inspect a session's live running state, pending permissions, pending ask_question prompt, streaming preview, lastAssistantMessage (up to 4,000 chars from the conclusion), and compact recentMessages (omits role='changes' diffs and truncates verbose tool outputs by default; set includeChanges or includeToolOutputs to opt in).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -429,7 +429,15 @@ pub fn app_control_workspace_tool_definitions() -> Value {
                     "query": { "type": "string" },
                     "title": { "type": "string" },
                     "projectName": { "type": "string" },
-                    "messageLimit": { "type": "integer", "minimum": 0, "maximum": 50 }
+                    "messageLimit": { "type": "integer", "minimum": 0, "maximum": 50 },
+                    "includeChanges": {
+                        "type": "boolean",
+                        "description": "Include role='changes' git diff messages in recentMessages (default false)."
+                    },
+                    "includeToolOutputs": {
+                        "type": "boolean",
+                        "description": "Include verbose tool output payloads in recentMessages instead of compact summaries (default false)."
+                    }
                 }
             }
         },
@@ -2298,13 +2306,23 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
         "app_get_session_status" => {
             reject_unknown_keys(
                 obj,
-                &["sessionId", "query", "title", "projectName", "messageLimit"],
+                &[
+                    "sessionId",
+                    "query",
+                    "title",
+                    "projectName",
+                    "messageLimit",
+                    "includeChanges",
+                    "includeToolOutputs",
+                ],
             )?;
             let _ = opt_non_empty_str(obj, "sessionId")?;
             let _ = opt_non_empty_str(obj, "query")?;
             let _ = opt_non_empty_str(obj, "title")?;
             let _ = opt_non_empty_str(obj, "projectName")?;
             let _ = opt_int_in_range(obj, "messageLimit", 0, 50)?;
+            let _ = opt_bool(obj, "includeChanges")?;
+            let _ = opt_bool(obj, "includeToolOutputs")?;
             Ok(Value::Object(obj.clone()))
         }
         "app_create_session" => {

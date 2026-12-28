@@ -956,6 +956,10 @@ export default function SessionView({
   }, [session.id, isSimpleMode]);
   const [captainLiveState, setCaptainLiveState] =
     useState<CaptainLiveState | null>(null);
+  const captainLiveStateRef = useRef<CaptainLiveState | null>(null);
+  captainLiveStateRef.current = captainLiveState;
+  const isCaptainReviewingWakeup =
+    isCaptainSession && captainLiveState?.activeTurnKind === "wakeup";
   const [captainWorkstreams, setCaptainWorkstreams] = useState<
     CaptainWorkstreamSummary[]
   >([]);
@@ -1486,7 +1490,12 @@ export default function SessionView({
       void Promise.resolve(getCaptainLiveState?.(session.id))
         .then((live) => {
           if (!active || !live) return;
+          captainLiveStateRef.current = live;
           setCaptainLiveState(live);
+          if (live.activeTurnKind && !isLoadingRef.current) {
+            isLoadingRef.current = true;
+            setIsLoading(true);
+          }
           if (Array.isArray(live.recentTraces)) {
             setCaptainLiveTraces(live.recentTraces);
           }
@@ -5529,7 +5538,9 @@ export default function SessionView({
     };
 
     if (
-      (isLoadingRef.current || isLocalSendInFlightRef.current) &&
+      (isLoadingRef.current ||
+        isLocalSendInFlightRef.current ||
+        (isCaptainSession && Boolean(captainLiveStateRef.current?.activeTurnKind))) &&
       !fromQueue &&
       !isTeamworkPlanningOrSynthesizing
     ) {
@@ -11893,6 +11904,11 @@ export default function SessionView({
           priorityId={pendingQueue.priorityId}
           compact={isInactiveTile}
           error={pendingCancelError}
+          statusHint={
+            isCaptainReviewingWakeup
+              ? t("composer.queuedAfterCaptainReview")
+              : undefined
+          }
           onDismissError={() => setPendingCancelError(null)}
           onSendNow={(id) => void handleSendNow(id)}
           onRemove={handleRemovePending}
@@ -12328,6 +12344,8 @@ export default function SessionView({
                         (activeTeamworkRun.status === "planning" ||
                           activeTeamworkRun.status === "synthesizing")
                       ? t("composer.placeholderTeamworkNote")
+                    : isCaptainReviewingWakeup
+                      ? t("composer.placeholderCaptainReviewing")
                     : isLoading && onBtwQuestion
                       ? agentHasBtw
                         ? t("composer.placeholderWorkingHelixBtw")
@@ -12406,33 +12424,65 @@ export default function SessionView({
             )}
             {isMobileCompactComposer &&
               (isLoading ? (
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="destructive"
-                  className="h-8 w-8 rounded-full shrink-0"
-                  aria-label={
-                    isStopping
-                      ? t("composer.stoppingGeneration")
-                      : t("composer.stopGeneration")
-                  }
-                  title={
-                    isStopping
-                      ? t("composer.stopping")
-                      : t("composer.stopGeneration")
-                  }
-                  disabled={isStopping}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleStop();
-                  }}
-                >
-                  {isStopping ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Square className="h-3.5 w-3.5 fill-current" />
+                <div className="flex items-center gap-1 shrink-0">
+                  {Boolean(
+                    input.trim() ||
+                      attachments.length > 0 ||
+                      quotedSnippets.length > 0 ||
+                      attachedMacros.length > 0 ||
+                      attachedSkill !== null ||
+                      attachedSlashCommand !== null ||
+                      browserComments.length > 0 ||
+                      diffComments.length > 0,
+                  ) && (
+                    <Button
+                      type="submit"
+                      size="icon"
+                      className="h-8 w-8 rounded-full shrink-0"
+                      aria-label={t("composer.queueMessage")}
+                      title={
+                        isConnectingAgent
+                          ? t("composer.connectingToAgent")
+                          : isCaptainReviewingWakeup
+                            ? t("composer.queueAfterReview")
+                            : t("composer.queueMessage")
+                      }
+                      disabled={isConnectingAgent}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                      }}
+                    >
+                      <ArrowUp className="h-4 w-4" />
+                    </Button>
                   )}
-                </Button>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="destructive"
+                    className="h-8 w-8 rounded-full shrink-0"
+                    aria-label={
+                      isStopping
+                        ? t("composer.stoppingGeneration")
+                        : t("composer.stopGeneration")
+                    }
+                    title={
+                      isStopping
+                        ? t("composer.stopping")
+                        : t("composer.stopGeneration")
+                    }
+                    disabled={isStopping}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleStop();
+                    }}
+                  >
+                    {isStopping ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                    )}
+                  </Button>
+                </div>
               ) : (
                 <Button
                   type="button"
@@ -12876,7 +12926,9 @@ export default function SessionView({
                       title={
                         isConnectingAgent
                           ? t("composer.connectingToAgent")
-                          : t("composer.queueMessage")
+                          : isCaptainReviewingWakeup
+                            ? t("composer.queueAfterReview")
+                            : t("composer.queueMessage")
                       }
                       disabled={isConnectingAgent}
                     >

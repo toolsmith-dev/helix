@@ -780,6 +780,7 @@ pub struct CaptainChildPermissionMeta {
 pub struct CaptainManager {
     sessions: StdMutex<HashMap<String, CaptainSessionRuntime>>,
     pending_wakeups: StdMutex<HashMap<String, PendingWakeupBatch>>,
+    waiting_user_turns: StdMutex<HashMap<String, usize>>,
     max_consecutive_autonomous_wakeups: StdMutex<usize>,
     wakeup_debounce_ms: StdMutex<u64>,
     watcher_handle: TokioMutex<Option<JoinHandle<()>>>,
@@ -790,6 +791,7 @@ impl Default for CaptainManager {
         Self {
             sessions: StdMutex::new(HashMap::new()),
             pending_wakeups: StdMutex::new(HashMap::new()),
+            waiting_user_turns: StdMutex::new(HashMap::new()),
             max_consecutive_autonomous_wakeups: StdMutex::new(
                 DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
             ),
@@ -1040,6 +1042,36 @@ impl CaptainManager {
         }
     }
 
+    pub fn increment_waiting_user_turn(&self, session_id: &str) {
+        let mut map = self
+            .waiting_user_turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *map.entry(session_id.to_string()).or_insert(0) += 1;
+    }
+
+    pub fn decrement_waiting_user_turn(&self, session_id: &str) {
+        let mut map = self
+            .waiting_user_turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = map.get_mut(session_id) {
+            if *count <= 1 {
+                map.remove(session_id);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+
+    pub fn has_waiting_user_turn(&self, session_id: &str) -> bool {
+        let map = self
+            .waiting_user_turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.get(session_id).copied().unwrap_or(0) > 0
+    }
+
     pub fn has_pending_wakeups(&self, captain_session_id: &str) -> bool {
         let map = self
             .pending_wakeups
@@ -1172,10 +1204,11 @@ impl CaptainManager {
                 return;
             };
 
-            // If Captain is currently executing a turn or has a queued/priority user message,
+            // If Captain is currently executing a turn or has a queued/waiting/priority user message,
             // defer flush until `finalize_captain_status` finishes and calls
             // `flush_deferred_wakeups_if_any`.
             if acp.captain_manager.is_in_turn(&captain_session_id)
+                || acp.captain_manager.has_waiting_user_turn(&captain_session_id)
                 || acp
                     .pending_messages
                     .has_pending_unpaused_or_priority(&captain_session_id)
@@ -1212,6 +1245,30 @@ impl CaptainManager {
             }
 
             if !is_captain_session(&db, &captain_session_id).await {
+                return;
+            }
+
+            // Re-check after async DB query: if an explicit user prompt arrived while we
+            // were checking the DB, put these events back so the user turn runs first.
+            if acp.captain_manager.is_in_turn(&captain_session_id)
+                || acp.captain_manager.has_waiting_user_turn(&captain_session_id)
+                || acp
+                    .pending_messages
+                    .has_pending_unpaused_or_priority(&captain_session_id)
+            {
+                let mut map = acp
+                    .captain_manager
+                    .pending_wakeups
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let batch = map.entry(captain_session_id.clone()).or_default();
+                for ev in drained {
+                    batch
+                        .events
+                        .entry((ev.child_session_id.clone(), ev.event_kind))
+                        .or_insert(ev);
+                }
+                batch.timer_scheduled = false;
                 return;
             }
 
@@ -1724,30 +1781,44 @@ pub async fn count_active_captain_children(
         })
         .count();
 
+    let mut idle_delegated_pcs: Vec<String> = Vec::new();
     for pc_id in delegated_project_captain_ids {
         let pc_running =
             active_turns.contains(&pc_id) || acp_manager.captain_manager.is_in_turn(&pc_id);
         if pc_running {
             count += 1;
-            continue;
+        } else {
+            idle_delegated_pcs.push(pc_id);
         }
-        // Check if this delegated Project Captain has any active direct child workstreams.
-        let nested_ids: Vec<String> = sqlx::query_scalar::<_, String>(
-            "SELECT id FROM sessions WHERE parent_session_id = ? AND LOWER(session_kind) != ?",
-        )
-        .bind(&pc_id)
-        .bind(SESSION_KIND_PLANNING)
-        .fetch_all(db)
-        .await
-        .unwrap_or_default();
-        if nested_ids.iter().any(|id| {
-            active_turns.contains(id)
-                || active_teamwork_sessions.contains(id)
-                || in_flight.contains(id)
-                || queued.contains_key(id)
-        }) {
-            count += 1;
+    }
+
+    if !idle_delegated_pcs.is_empty() {
+        // Batch-check whether any idle delegated Project Captain has active direct children
+        // in a single query instead of issuing one SQL query per Project Captain.
+        let placeholders = vec!["?"; idle_delegated_pcs.len()].join(", ");
+        let sql = format!(
+            "SELECT id, parent_session_id FROM sessions WHERE parent_session_id IN ({}) AND LOWER(session_kind) != ?",
+            placeholders
+        );
+        let mut q = sqlx::query_as::<_, (String, Option<String>)>(&sql);
+        for pc_id in &idle_delegated_pcs {
+            q = q.bind(pc_id);
         }
+        q = q.bind(SESSION_KIND_PLANNING);
+        let nested_rows = q.fetch_all(db).await.unwrap_or_default();
+        let mut active_pcs: HashSet<String> = HashSet::new();
+        for (child_id, parent_opt) in nested_rows {
+            if active_turns.contains(&child_id)
+                || active_teamwork_sessions.contains(&child_id)
+                || in_flight.contains(&child_id)
+                || queued.contains_key(&child_id)
+            {
+                if let Some(pid) = parent_opt {
+                    active_pcs.insert(pid);
+                }
+            }
+        }
+        count += active_pcs.len();
     }
 
     count
@@ -2039,6 +2110,90 @@ fn truncate_preview(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// Extract a tail-biased summary up to `max_chars` characters, preferring the final
+/// paragraph(s) / conclusion where outcomes and PR links typically appear. If a PR URL
+/// exists earlier in the message and would be cut off, prepends `PR: <url>` so callers
+/// never lose the link.
+pub fn extract_tail_summary(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || max_chars == 0 {
+        return String::new();
+    }
+    let total_chars = trimmed.chars().count();
+    if total_chars <= max_chars {
+        return trimmed.to_string();
+    }
+
+    let pr_url = extract_pr_url(trimmed);
+    let prefix_ellipsis = "…";
+    let budget = max_chars.saturating_sub(prefix_ellipsis.chars().count());
+
+    // Prefer keeping whole trailing paragraphs when they fit within the budget.
+    let paragraphs: Vec<&str> = trimmed
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+
+    let mut tail = String::new();
+    if !paragraphs.is_empty() {
+        let mut chosen: Vec<&str> = Vec::new();
+        let mut used = 0usize;
+        for para in paragraphs.iter().rev() {
+            let p_len = para.chars().count();
+            let sep_len = if chosen.is_empty() { 0 } else { 2 };
+            if used + sep_len + p_len <= budget {
+                chosen.push(para);
+                used += sep_len + p_len;
+            } else {
+                break;
+            }
+        }
+        if !chosen.is_empty() {
+            chosen.reverse();
+            tail = chosen.join("\n\n");
+        }
+    }
+
+    if tail.is_empty() {
+        // The final paragraph alone exceeds `budget`: take the last `budget` chars and
+        // snap forward to a clean word/line boundary if it does not discard too much.
+        let skip = total_chars.saturating_sub(budget);
+        let raw_tail: String = trimmed.chars().skip(skip).collect();
+        let max_snap = (budget / 6).min(80);
+        let snapped = raw_tail
+            .char_indices()
+            .take_while(|(byte_idx, _)| raw_tail[..*byte_idx].chars().count() <= max_snap)
+            .find(|(_, c)| c.is_whitespace())
+            .map(|(byte_idx, c)| raw_tail[byte_idx + c.len_utf8()..].trim_start())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(raw_tail.as_str());
+        tail = snapped.to_string();
+    }
+
+    let mut result = format!("{}{}", prefix_ellipsis, tail);
+    if let Some(url) = pr_url {
+        if !result.contains(&url) {
+            let pr_header = format!("PR: {}\n", url);
+            let pr_header_len = pr_header.chars().count();
+            if pr_header_len + 20 < max_chars {
+                let remaining = max_chars - pr_header_len;
+                let trimmed_tail: String = if result.chars().count() > remaining {
+                    let tail_budget = remaining.saturating_sub(1);
+                    let tail_chars = result.chars().count();
+                    let skip = tail_chars.saturating_sub(tail_budget);
+                    let slice: String = result.chars().skip(skip).collect();
+                    format!("…{}", slice.trim_start_matches('…'))
+                } else {
+                    result
+                };
+                result = format!("{}{}", pr_header, trimmed_tail);
+            }
+        }
+    }
+    result
+}
+
 /// Extract the first pull-request / merge-request URL from arbitrary text or markdown.
 /// Supports GitHub/GHE (`/pull/<n>`), GitLab (`/merge_requests/<n>`),
 /// Bitbucket (`/pull-requests/<n>`), and Azure DevOps (`/pullrequest/<n>`).
@@ -2114,6 +2269,8 @@ fn is_pr_url(url: &str) -> bool {
     false
 }
 
+const CAPTAIN_TURN_COMPLETED_SUMMARY_MAX_CHARS: usize = 800;
+
 async fn fetch_latest_visible_assistant_preview(db: &Db, session_id: &str) -> Option<String> {
     let content: Option<String> = sqlx::query_scalar(
         "SELECT content FROM messages \
@@ -2126,7 +2283,7 @@ async fn fetch_latest_visible_assistant_preview(db: &Db, session_id: &str) -> Op
     .ok()
     .flatten();
     content
-        .map(|c| truncate_preview(&c, 240))
+        .map(|c| extract_tail_summary(&c, CAPTAIN_TURN_COMPLETED_SUMMARY_MAX_CHARS))
         .filter(|s| !s.is_empty())
 }
 
@@ -4360,63 +4517,120 @@ pub async fn build_captain_live_workspace_state(
             .map(|mgr| mgr.workstream_governor.queued_by_session())
             .unwrap_or_default();
 
+    // Batch-load pending questions and pending permissions once instead of per-child N+1 queries.
+    let pending_q_sessions: HashSet<String> = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT session_id FROM pending_session_questions",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .collect();
+
+    let (pending_perm_sessions, pending_perm_by_parent): (HashSet<String>, HashMap<String, usize>) =
+        if let Some(mgr) = acp_manager {
+            let perms = mgr.pending_permissions.lock().await;
+            let mut by_session = HashSet::with_capacity(perms.len());
+            let mut by_parent: HashMap<String, usize> = HashMap::new();
+            for p in perms.values() {
+                by_session.insert(p.session_id.clone());
+                if let Some(parent_id) = p
+                    .event_payload
+                    .get("parentSessionId")
+                    .and_then(|v| v.as_str())
+                {
+                    *by_parent.entry(parent_id.to_string()).or_insert(0) += 1;
+                }
+            }
+            (by_session, by_parent)
+        } else {
+            (HashSet::new(), HashMap::new())
+        };
+
+    // Batch-load latest teamwork run + tasks for the up to 12 direct children in 2 queries.
+    let mut latest_tw_run_by_child: HashMap<String, (String, String)> = HashMap::new();
+    let mut tw_tasks_by_run: HashMap<String, Vec<(String, Option<String>)>> = HashMap::new();
+    if !children.is_empty() {
+        let placeholders = vec!["?"; children.len()].join(", ");
+        let runs_sql = format!(
+            "SELECT id, session_id, status FROM teamwork_runs WHERE session_id IN ({}) ORDER BY created_at DESC, rowid DESC",
+            placeholders
+        );
+        let mut q = sqlx::query_as::<_, (String, String, String)>(&runs_sql);
+        for (cid, _, _, _) in &children {
+            q = q.bind(cid);
+        }
+        let run_rows = q.fetch_all(db).await.unwrap_or_default();
+        for (run_id, sid, status) in run_rows {
+            latest_tw_run_by_child
+                .entry(sid)
+                .or_insert((run_id, status));
+        }
+
+        if !latest_tw_run_by_child.is_empty() {
+            let run_ids: Vec<&str> = latest_tw_run_by_child
+                .values()
+                .map(|(rid, _)| rid.as_str())
+                .collect();
+            let task_placeholders = vec!["?"; run_ids.len()].join(", ");
+            let tasks_sql = format!(
+                "SELECT run_id, status, worker_session_id FROM teamwork_tasks WHERE run_id IN ({})",
+                task_placeholders
+            );
+            let mut tq = sqlx::query_as::<_, (String, String, Option<String>)>(&tasks_sql);
+            for rid in &run_ids {
+                tq = tq.bind(*rid);
+            }
+            let task_rows = tq.fetch_all(db).await.unwrap_or_default();
+            for (run_id, status, worker_session_id) in task_rows {
+                tw_tasks_by_run
+                    .entry(run_id)
+                    .or_default()
+                    .push((status, worker_session_id));
+            }
+        }
+    }
+
     let mut pending_attention_lines: Vec<String> = Vec::new();
     let mut workstream_lines: Vec<String> = Vec::new();
 
     for (cid, title, pid, branch) in &children {
         let queued_info = queued_by_session.get(cid);
-        let latest_tw_info = if let Ok(runs) =
-            crate::teamwork::list_teamwork_runs_for_session(db, cid.clone()).await
-        {
-            if let Some(latest_run) = runs.into_iter().next() {
-                let tasks = crate::teamwork::list_teamwork_tasks(db, &latest_run.id)
-                    .await
-                    .unwrap_or_default();
-                Some((latest_run, tasks))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let latest_tw_info = latest_tw_run_by_child.get(cid).map(|(run_id, status)| {
+            let tasks = tw_tasks_by_run
+                .get(run_id)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
+            (run_id.as_str(), status.as_str(), tasks)
+        });
 
-        let mut has_perm = if let Some(mgr) = acp_manager {
-            has_pending_session_permission(mgr, cid).await
-        } else {
-            false
-        };
-        let mut has_q = has_pending_visible_question(db, cid).await;
+        let mut has_perm = pending_perm_sessions.contains(cid);
+        let mut has_q = pending_q_sessions.contains(cid);
 
         let mut tw_is_active = false;
         let mut tw_awaiting_approval = false;
         let mut tw_failed_or_blocked = false;
 
-        if let Some((ref latest_run, ref tasks)) = latest_tw_info {
-            let st = latest_run.status.as_str();
+        if let Some((_run_id, st, tasks)) = latest_tw_info {
             tw_is_active = matches!(st, "planning" | "running" | "synthesizing");
             tw_awaiting_approval = st == "awaiting_approval";
-            let has_blocked_task = tasks.iter().any(|t| t.status == "blocked");
-            let has_failed_task = tasks.iter().any(|t| t.status == "failed");
+            let has_blocked_task = tasks.iter().any(|(s, _)| s == "blocked");
+            let has_failed_task = tasks.iter().any(|(s, _)| s == "failed");
             tw_failed_or_blocked = matches!(st, "failed" | "blocked")
                 || (!matches!(st, "completed" | "cancelled")
                     && (has_blocked_task || (st == "paused" && has_failed_task)));
 
             if tw_is_active {
-                for task in tasks {
-                    if let Some(wsid) = task
-                        .worker_session_id
+                for (_, worker_sid) in tasks {
+                    if let Some(wsid) = worker_sid
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                     {
-                        if !has_perm {
-                            if let Some(mgr) = acp_manager {
-                                if has_pending_session_permission(mgr, wsid).await {
-                                    has_perm = true;
-                                }
-                            }
+                        if !has_perm && pending_perm_sessions.contains(wsid) {
+                            has_perm = true;
                         }
-                        if !has_q && has_pending_visible_question(db, wsid).await {
+                        if !has_q && pending_q_sessions.contains(wsid) {
                             has_q = true;
                         }
                     }
@@ -4449,14 +4663,14 @@ pub async fn build_captain_live_workspace_state(
         if let Some(br) = branch.as_deref().filter(|b| !b.trim().is_empty()) {
             parts.push(format!("branch={}", br));
         }
-        if let Some((ref latest_run, ref tasks)) = latest_tw_info {
-            let done = tasks.iter().filter(|t| t.status == "completed").count();
+        if let Some((run_id, run_status, tasks)) = latest_tw_info {
+            let done = tasks.iter().filter(|(s, _)| s == "completed").count();
             parts.push(format!(
                 "teamwork={} ({}/{} done, runId={})",
-                latest_run.status,
+                run_status,
                 done,
                 tasks.len(),
-                latest_run.id
+                run_id
             ));
         }
         workstream_lines.push(format!("- {} ({})", title, parts.join(", ")));
@@ -4475,7 +4689,7 @@ pub async fn build_captain_live_workspace_state(
 
     // For Workspace-Wide Captains (project_id IS NULL), collect existing Project Captains
     // (latest Captain session per project) with live state, active workstream count, and
-    // pending attention count.
+    // pending attention count using batched queries (zero per-project N+1 queries).
     let mut project_captain_lines: Vec<String> = Vec::new();
     if session.project_id.is_none() {
         let raw_project_captains: Vec<(String, String)> = sqlx::query_as(
@@ -4490,87 +4704,110 @@ pub async fn build_captain_live_workspace_state(
         .await
         .unwrap_or_default();
 
-        let active_delegated_pc_ids: HashSet<String> = sqlx::query_scalar::<_, String>(
-            "SELECT DISTINCT project_captain_session_id FROM captain_delegations
-             WHERE workspace_captain_session_id = ? AND status = ?",
-        )
-        .bind(&session.id)
-        .bind(CAPTAIN_DELEGATION_STATUS_ACTIVE)
-        .fetch_all(db)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
-
         let mut seen_projects: HashSet<String> = HashSet::new();
+        let mut unique_project_captains: Vec<(String, String)> = Vec::new();
         for (pc_id, pc_pid) in raw_project_captains {
-            if !seen_projects.insert(pc_pid.clone()) {
-                continue;
+            if seen_projects.insert(pc_pid.clone()) {
+                unique_project_captains.push((pc_id, pc_pid));
+                if unique_project_captains.len() >= 25 {
+                    break;
+                }
             }
-            let active_ws_count = if let Some(mgr) = acp_manager {
-                count_active_captain_children(db, mgr, &pc_id).await
-            } else {
-                0
-            };
-            let live_state_str = if let Some(mgr) = acp_manager {
-                mgr.captain_manager
-                    .get_live_state(&pc_id, active_ws_count)
-                    .state
-                    .as_str()
-                    .to_string()
-            } else {
-                "idle".to_string()
-            };
+        }
 
-            let mut pending_attention = 0usize;
-            if has_pending_visible_question(db, &pc_id).await {
-                pending_attention += 1;
-            }
-            let child_q_count: i64 = sqlx::query_scalar(
-                "SELECT COUNT(DISTINCT q.session_id)
-                 FROM pending_session_questions q
-                 INNER JOIN sessions s ON s.id = q.session_id
-                 WHERE s.parent_session_id = ?
-                   AND LOWER(s.session_kind) != ?",
+        if !unique_project_captains.is_empty() {
+            let active_delegated_pc_ids: HashSet<String> = sqlx::query_scalar::<_, String>(
+                "SELECT DISTINCT project_captain_session_id FROM captain_delegations
+                 WHERE workspace_captain_session_id = ? AND status = ?",
             )
-            .bind(&pc_id)
-            .bind(SESSION_KIND_PLANNING)
-            .fetch_one(db)
+            .bind(&session.id)
+            .bind(CAPTAIN_DELEGATION_STATUS_ACTIVE)
+            .fetch_all(db)
             .await
-            .unwrap_or(0);
-            pending_attention += child_q_count.max(0) as usize;
-            if let Some(mgr) = acp_manager {
-                let perms = mgr.pending_permissions.lock().await;
-                let perm_count = perms
-                    .values()
-                    .filter(|p| {
-                        p.session_id == pc_id
-                            || p.event_payload
-                                .get("parentSessionId")
-                                .and_then(|v| v.as_str())
-                                == Some(pc_id.as_str())
-                    })
-                    .count();
-                pending_attention += perm_count;
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+
+            let active_teamwork_sessions: HashSet<String> = sqlx::query_scalar::<_, String>(
+                "SELECT DISTINCT session_id FROM teamwork_runs
+                 WHERE status IN ('planning', 'running', 'synthesizing')",
+            )
+            .fetch_all(db)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+
+            let pc_placeholders = vec!["?"; unique_project_captains.len()].join(", ");
+            let pc_children_sql = format!(
+                "SELECT id, parent_session_id FROM sessions WHERE parent_session_id IN ({}) AND LOWER(session_kind) != ?",
+                pc_placeholders
+            );
+            let mut pc_q = sqlx::query_as::<_, (String, Option<String>)>(&pc_children_sql);
+            for (pc_id, _) in &unique_project_captains {
+                pc_q = pc_q.bind(pc_id);
+            }
+            pc_q = pc_q.bind(SESSION_KIND_PLANNING);
+            let pc_child_rows = pc_q.fetch_all(db).await.unwrap_or_default();
+
+            let mut active_ws_by_pc: HashMap<String, usize> = HashMap::new();
+            let mut child_q_by_pc: HashMap<String, usize> = HashMap::new();
+            for (child_id, parent_opt) in pc_child_rows {
+                let Some(parent_id) = parent_opt else {
+                    continue;
+                };
+                if active_turns.contains(&child_id)
+                    || active_teamwork_sessions.contains(&child_id)
+                    || queued_by_session.contains_key(&child_id)
+                {
+                    *active_ws_by_pc.entry(parent_id.clone()).or_insert(0) += 1;
+                }
+                if pending_q_sessions.contains(&child_id) {
+                    *child_q_by_pc.entry(parent_id).or_insert(0) += 1;
+                }
             }
 
-            let pname = project_names
-                .get(&pc_pid)
-                .cloned()
-                .unwrap_or_else(|| pc_pid.clone());
-            let mut parts = vec![
-                format!("projectId={}", pc_pid),
-                format!("sessionId={}", pc_id),
-                format!("state={}", live_state_str),
-                format!("activeWorkstreams={}", active_ws_count),
-                format!("pendingAttention={}", pending_attention),
-            ];
-            if active_delegated_pc_ids.contains(&pc_id) {
-                parts.push("delegated=active".to_string());
-            }
-            project_captain_lines.push(format!("- {} ({})", pname, parts.join(", ")));
-            if project_captain_lines.len() >= 25 {
-                break;
+            for (pc_id, pc_pid) in unique_project_captains {
+                let active_ws_count = if acp_manager.is_some() {
+                    active_ws_by_pc.get(&pc_id).copied().unwrap_or(0)
+                } else {
+                    0
+                };
+                let live_state_str = if let Some(mgr) = acp_manager {
+                    mgr.captain_manager
+                        .get_live_state(&pc_id, active_ws_count)
+                        .state
+                        .as_str()
+                        .to_string()
+                } else {
+                    "idle".to_string()
+                };
+
+                let mut pending_attention = 0usize;
+                if pending_q_sessions.contains(&pc_id) {
+                    pending_attention += 1;
+                }
+                pending_attention += child_q_by_pc.get(&pc_id).copied().unwrap_or(0);
+                if pending_perm_sessions.contains(&pc_id) {
+                    pending_attention += 1;
+                }
+                pending_attention += pending_perm_by_parent.get(&pc_id).copied().unwrap_or(0);
+
+                let pname = project_names
+                    .get(&pc_pid)
+                    .cloned()
+                    .unwrap_or_else(|| pc_pid.clone());
+                let mut parts = vec![
+                    format!("projectId={}", pc_pid),
+                    format!("sessionId={}", pc_id),
+                    format!("state={}", live_state_str),
+                    format!("activeWorkstreams={}", active_ws_count),
+                    format!("pendingAttention={}", pending_attention),
+                ];
+                if active_delegated_pc_ids.contains(&pc_id) {
+                    parts.push("delegated=active".to_string());
+                }
+                project_captain_lines.push(format!("- {} ({})", pname, parts.join(", ")));
             }
         }
     }
