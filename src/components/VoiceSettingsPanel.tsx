@@ -609,14 +609,10 @@ export default function VoiceSettingsPanel({
               htmlFor="setting-voice-prewarm-model"
               className="text-sm font-medium cursor-pointer"
             >
-              Preload NVIDIA Parakeet TDT 0.6B v3 (INT8) at startup
+              {t("voice.preloadModelLabel")}
             </label>
             <p className="text-xs text-muted-foreground">
-              Preloads the ~636 MB ONNX model into memory at app startup so
-              first dictation is instant. Off by default — when off, the model
-              loads lazily on first dictation and unloads after 5 minutes idle.
-              If the model isn't installed, preload is a no-op (the model still
-              lazy-loads or downloads through the existing flow).
+              {t("voice.preloadModelDescription")}
             </p>
           </div>
           <button

@@ -465,7 +465,9 @@
     "microphoneDescription": "Choose which microphone Helix listens to, or re-enable access if you previously dismissed or denied the prompt. You can also right-click the chat microphone button to switch devices quickly.",
     "inputDevice": "Input Device",
     "microphoneDeviceAria": "Microphone device",
-    "systemDefault": "System Default"
+    "systemDefault": "System Default",
+    "preloadModelLabel": "Preload NVIDIA Parakeet TDT 0.6B v3 (INT8) at startup",
+    "preloadModelDescription": "Preloads the ~636 MB ONNX model into memory at app startup so first dictation is instant. Off by default — when off, the model loads lazily on first dictation and unloads after 5 minutes idle. If the model isn't installed, the switch is a no-op until it is installed (the model still lazy-loads or downloads through the existing flow)."
   },
   "macros": {
     "title": "Global Chat Macros",

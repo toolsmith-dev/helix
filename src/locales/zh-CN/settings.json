@@ -465,7 +465,9 @@
     "microphoneDescription": "选择 Helix 监听的麦克风设备，或在之前拒绝授权后重新启用权限。你也可以右键点击对话麦克风按钮快速切换设备。",
     "inputDevice": "输入设备",
     "microphoneDeviceAria": "麦克风设备",
-    "systemDefault": "系统默认"
+    "systemDefault": "系统默认",
+    "preloadModelLabel": "启动时预加载 NVIDIA Parakeet TDT 0.6B v3 (INT8)",
+    "preloadModelDescription": "启动时将约 636 MB 的 ONNX 模型加载到内存，使首次听写即时响应。默认关闭——关闭时模型会在首次听写时按需加载，并在闲置 5 分钟后卸载。如果模型尚未安装，此开关将不执行任何操作，直到安装完成（模型仍会通过现有流程按需加载或下载）。"
   },
   "macros": {
     "title": "全局对话快捷宏",

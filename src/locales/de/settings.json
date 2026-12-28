@@ -465,7 +465,9 @@
     "microphoneDescription": "Wähle, welches Mikrofon Helix verwendet, oder erteile den Zugriff erneut, falls du die Abfrage zuvor abgelehnt hast. Mit einem Rechtsklick auf das Mikrofon-Symbol im Chat kannst du das Gerät schnell wechseln.",
     "inputDevice": "Eingabegerät",
     "microphoneDeviceAria": "Mikrofongerät",
-    "systemDefault": "Systemstandard"
+    "systemDefault": "Systemstandard",
+    "preloadModelLabel": "NVIDIA Parakeet TDT 0.6B v3 (INT8) beim Start vorladen",
+    "preloadModelDescription": "Lädt das ~636 MB große ONNX-Modell beim App-Start in den Arbeitsspeicher, damit das erste Diktat sofort reagiert. Standardmäßig aus — ist die Option aus, wird das Modell beim ersten Diktat verzögert geladen und nach 5 Minuten Inaktivität entladen. Ist das Modell nicht installiert, bewirkt der Schalter nichts, bis es installiert ist (das Modell wird weiterhin über den bestehenden Ablauf verzögert geladen oder heruntergeladen)."
   },
   "macros": {
     "title": "Globale Chat-Makros",

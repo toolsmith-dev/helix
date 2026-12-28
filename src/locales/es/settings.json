@@ -465,7 +465,9 @@
     "microphoneDescription": "Elige qué micrófono escucha Helix, o vuelve a habilitar el acceso si anteriormente rechazaste el aviso. También puedes hacer clic derecho en el botón del micrófono del chat para cambiar rápidamente de dispositivo.",
     "inputDevice": "Dispositivo de entrada",
     "microphoneDeviceAria": "Dispositivo de micrófono",
-    "systemDefault": "Predeterminado del sistema"
+    "systemDefault": "Predeterminado del sistema",
+    "preloadModelLabel": "Precargar NVIDIA Parakeet TDT 0.6B v3 (INT8) al iniciar",
+    "preloadModelDescription": "Precarga el modelo ONNX de ~636 MB en memoria al iniciar la aplicación para que el primer dictado sea instantáneo. Desactivado por defecto — cuando está desactivado, el modelo se carga de forma diferida en el primer dictado y se descarga tras 5 minutos de inactividad. Si el modelo no está instalado, el interruptor no hace nada hasta que se instale (el modelo se sigue cargando de forma diferida o descargando mediante el flujo existente)."
   },
   "macros": {
     "title": "Macros globales de chat",

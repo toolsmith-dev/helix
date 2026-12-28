@@ -186,6 +186,9 @@ describe("VoiceSettingsPanel", () => {
     expect(
       screen.getByText(/loads lazily on first dictation and unloads after 5 minutes idle/i),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(/the switch is a no-op until it is installed/i),
+    ).toBeInTheDocument();
 
     fireEvent.click(toggle);
     expect(onUpdateSettings).toHaveBeenCalledWith({ voicePrewarmModel: true });
@@ -204,5 +207,9 @@ describe("VoiceSettingsPanel", () => {
     fireEvent.click(toggle);
     expect(loadSettings().voicePrewarmModel).toBe(true);
     expect(toggle).toHaveAttribute("aria-checked", "true");
+
+    fireEvent.click(toggle);
+    expect(loadSettings().voicePrewarmModel).toBe(false);
+    expect(toggle).toHaveAttribute("aria-checked", "false");
   });
 });
