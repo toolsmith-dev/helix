@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use sqlx::query;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Notify};
 
 use helix_core::acp::client::AcpClient;
 use helix_core::acp::protocol::{ConfigOptionChoice, SessionConfigOption};
@@ -21,7 +21,9 @@ use helix_core::app_control::mcp::{
     app_control_workspace_tool_definitions, captain_tool_definitions, validate_tool_params,
     AppControlMcpServer, WORKSPACE_TOOL_NAMES,
 };
-use helix_core::captain::CAPTAIN_TOOL_NAMES;
+use helix_core::captain::{
+    list_captain_workstreams, CaptainWorkstreamState, CAPTAIN_TOOL_NAMES,
+};
 use helix_core::app_control::workspace::REDACTED_SECRET;
 use helix_core::app_control::{
     load_app_control_config, save_app_control_config, AppControlConfig, AppControlManager,
@@ -2757,10 +2759,17 @@ async fn seed_captain_and_child(
     (captain, child)
 }
 
+#[derive(Clone)]
+struct PromptGate {
+    started: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
 #[derive(Default)]
 struct MockCompletionTransport {
     reject_config: bool,
     prompts: Option<Arc<Mutex<Vec<String>>>>,
+    prompt_gate: Option<PromptGate>,
 }
 
 #[async_trait]
@@ -2859,6 +2868,10 @@ impl Transport for MockCompletionTransport {
                 if let Ok(mut guard) = prompts.lock() {
                     guard.push(prompt_text.clone());
                 }
+            }
+            if let Some(gate) = &self.prompt_gate {
+                gate.started.notify_one();
+                gate.release.notified().await;
             }
         }
 
@@ -4315,6 +4328,7 @@ async fn set_session_config_option_live_rejection_rolls_back_override() {
         MockCompletionTransport {
             reject_config: true,
             prompts: None,
+            prompt_gate: None,
         },
     )
     .await;
@@ -4434,6 +4448,7 @@ async fn manage_session_compact_succeeds_and_awaits_compact_turn() {
         MockCompletionTransport {
             reject_config: false,
             prompts: Some(Arc::clone(&prompts)),
+            prompt_gate: None,
         },
     )
     .await;
@@ -4472,6 +4487,178 @@ async fn manage_session_compact_succeeds_and_awaits_compact_turn() {
         .await;
     let status_data = parse_tool_text(&status)["data"].clone();
     assert_eq!(status_data["completionState"], "completed");
+}
+
+fn sessions_app_control_payloads(events: &Mutex<Vec<(String, Value)>>) -> Vec<Value> {
+    events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(event, _)| event == APP_CONTROL_CHANGED_EVENT)
+        .filter(|(_, payload)| payload["scope"] == "sessions")
+        .map(|(_, payload)| payload.clone())
+        .collect()
+}
+
+async fn wait_until<F: Fn() -> bool>(predicate: F, label: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if predicate() {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {}",
+            label
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn reused_child_workstream_marks_running_and_emits_sessions_events_while_turn_is_active() {
+    let h = WorkspaceHarness::start(true, true).await;
+    let agent = service::create_agent_connection(
+        &h.db,
+        "Reused Workstream Agent".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let (captain, child) =
+        seed_captain_and_child(&h, &agent.id, None, "Reused Workstream Child").await;
+
+    // Existing assistant output makes the completed child report Ready initially.
+    service::create_message(
+        &h.db,
+        child.id.clone(),
+        "assistant".to_string(),
+        "Initial review complete".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let gate = PromptGate {
+        started: Arc::new(Notify::new()),
+        release: Arc::new(Notify::new()),
+    };
+    insert_mock_cached_session_custom(
+        &h,
+        &agent.id,
+        &child.id,
+        Vec::new(),
+        MockCompletionTransport {
+            reject_config: false,
+            prompts: None,
+            prompt_gate: Some(gate.clone()),
+        },
+    )
+    .await;
+
+    let initial = list_captain_workstreams(&h.db, &h._acp, &captain.id)
+        .await
+        .unwrap();
+    let initial_ws = initial
+        .iter()
+        .find(|ws| ws.session_id == child.id)
+        .expect("seeded child workstream");
+    assert!(!initial_ws.is_running);
+    assert_eq!(initial_ws.state, CaptainWorkstreamState::Ready);
+
+    h.clear_events();
+    let sent = h
+        .call_tool(
+            Some(&captain.id),
+            "app_send_prompt",
+            json!({
+                "sessionId": child.id,
+                "prompt": "Address the review findings"
+            }),
+        )
+        .await;
+    assert!(
+        sent["result"].get("isError").is_none(),
+        "app_send_prompt should succeed: {}",
+        sent
+    );
+
+    // The mock transport blocks inside session/prompt; the turn must already be active.
+    tokio::time::timeout(Duration::from_secs(5), gate.started.notified())
+        .await
+        .expect("mock session/prompt should start");
+
+    let during = list_captain_workstreams(&h.db, &h._acp, &captain.id)
+        .await
+        .unwrap();
+    let during_ws = during
+        .iter()
+        .find(|ws| ws.session_id == child.id)
+        .expect("child workstream while running");
+    assert!(
+        during_ws.is_running,
+        "workstream should report is_running while the turn is active"
+    );
+    assert_eq!(during_ws.state, CaptainWorkstreamState::Running);
+
+    let start_payloads = sessions_app_control_payloads(&h.events);
+    // Regression: old code emitted only handle_send_prompt's early event before
+    // the turn inserted into active_turns, so there was no turn-start emission.
+    assert!(
+        start_payloads.len() >= 2,
+        "expected handle_send_prompt's early event plus the turn-start event, got scopes {:?}",
+        h.changed_scopes()
+    );
+    for payload in &start_payloads {
+        assert_eq!(payload, &json!({ "scope": "sessions" }));
+    }
+    let sessions_while_running = start_payloads.len();
+
+    gate.release.notify_one();
+    wait_until(
+        || {
+            !h._acp
+                .active_turns
+                .lock()
+                .unwrap()
+                .contains_key(&child.id)
+        },
+        "active turn removal",
+    )
+    .await;
+
+    let finish_payloads = sessions_app_control_payloads(&h.events);
+    assert!(
+        finish_payloads.len() > sessions_while_running,
+        "expected a finish sessions app-control-changed event on turn end, got scopes {:?}",
+        h.changed_scopes()
+    );
+    for payload in &finish_payloads {
+        assert_eq!(payload, &json!({ "scope": "sessions" }));
+    }
+
+    let after = list_captain_workstreams(&h.db, &h._acp, &captain.id)
+        .await
+        .unwrap();
+    let after_ws = after
+        .iter()
+        .find(|ws| ws.session_id == child.id)
+        .expect("child workstream after completion");
+    assert!(!after_ws.is_running);
+    assert_eq!(after_ws.state, CaptainWorkstreamState::Ready);
+
+    let messages = service::list_messages_for_session(&h.db, child.id.clone())
+        .await
+        .unwrap();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.role == "assistant" && m.content == "Normal completion"),
+        "expected the follow-up response to be persisted: {:?}",
+        messages
+    );
 }
 
 #[tokio::test]
