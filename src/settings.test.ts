@@ -272,11 +272,61 @@ describe("sidebar navigation visibility & workspace shortcuts", () => {
     expect(sanitized.showSidebarPullRequests).toBe(true);
     expect(sanitized.showSidebarIssues).toBe(false);
     expect(sanitized.workspaceShortcuts).toEqual({
+      ...DEFAULT_WORKSPACE_SHORTCUTS,
       missionControl: "Alt+M",
       inbox: "",
       pullRequests: DEFAULT_WORKSPACE_SHORTCUTS.pullRequests,
       issues: "Ctrl+Shift+9",
     });
+  });
+
+  it("normalizes and matches Phase 1 punctuation, Shift+Tab, and Escape shortcuts", () => {
+    expect(normalizeShortcut("Mod+B")).toBe("Ctrl+B");
+    expect(normalizeShortcut("Mod+Shift+[")).toBe("Ctrl+Shift+[");
+    expect(normalizeShortcut("Ctrl+Shift+{")).toBe("Ctrl+Shift+[");
+    expect(normalizeShortcut("Ctrl+Shift+<")).toBe("Ctrl+Shift+,");
+    expect(normalizeShortcut("Shift+Tab")).toBe("Shift+Tab");
+    expect(normalizeShortcut("Escape")).toBe("Escape");
+
+    // Shifted punctuation produced on US keyboards
+    expect(
+      matchesShortcut(
+        {
+          key: "{",
+          code: "BracketLeft",
+          ctrlKey: true,
+          metaKey: false,
+          altKey: false,
+          shiftKey: true,
+        },
+        "Ctrl+Shift+[",
+      ),
+    ).toBe(true);
+
+    expect(
+      matchesShortcut(
+        {
+          key: ">",
+          code: "Period",
+          ctrlKey: true,
+          metaKey: false,
+          altKey: false,
+          shiftKey: true,
+        },
+        "Ctrl+Shift+.",
+      ),
+    ).toBe(true);
+
+    expect(
+      formatKeyboardEventAsShortcut({
+        key: "}",
+        code: "BracketRight",
+        ctrlKey: true,
+        metaKey: false,
+        altKey: false,
+        shiftKey: true,
+      }),
+    ).toBe("Ctrl+Shift+]");
   });
 
   it("persists and restores open Mission Control and Inbox workspace tab state", () => {

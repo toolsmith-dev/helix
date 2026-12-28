@@ -233,7 +233,77 @@
     "clearShortcutTitle": "Effacer le raccourci",
     "resetToDefaultTitle": "Réinitialiser à {{value}}",
     "generalTitle": "Raccourcis généraux et de chat",
-    "generalDescription": "Raccourcis intégrés de navigation rapide et d'édition."
+    "generalDescription": "Raccourcis intégrés de navigation rapide et d'édition.",
+    "groups": {
+      "workspacePanels": "Espace de travail et panneaux",
+      "composer": "Zone de saisie"
+    },
+    "conflictWarning": "En conflit avec {{others}}",
+    "configureAria": "Configurer le raccourci {{label}}",
+    "clearAria": "Effacer le raccourci {{label}}",
+    "resetAria": "Réinitialiser le raccourci {{label}}",
+    "items": {
+      "missionControl": {
+        "label": "Contrôle de Mission",
+        "description": "Ouvrir le centre de commande multi-projets et la file de tâches"
+      },
+      "inbox": {
+        "label": "Boîte de réception",
+        "description": "Ouvrir la boîte Actions requises et notifications"
+      },
+      "pullRequests": {
+        "label": "Pull Requests",
+        "description": "Ouvrir la boîte multi-projets des Pull Requests"
+      },
+      "issues": {
+        "label": "Tickets et tâches",
+        "description": "Ouvrir la boîte multi-projets des tickets et tâches"
+      },
+      "toggleSidebar": {
+        "label": "Afficher / masquer la barre latérale",
+        "description": "Afficher ou masquer la barre des projets et sessions (laisse Ctrl+B au terminal sous Win/Linux pour tmux)"
+      },
+      "toggleTerminal": {
+        "label": "Basculer le panneau terminal",
+        "description": "Ouvrir ou fermer le panneau latéral du terminal interactif"
+      },
+      "toggleDiffReview": {
+        "label": "Basculer le panneau de revue diff",
+        "description": "Ouvrir ou fermer le panneau latéral des modifications et diffs"
+      },
+      "previousTab": {
+        "label": "Onglet précédent",
+        "description": "Passer à l'onglet d'espace de travail précédent"
+      },
+      "nextTab": {
+        "label": "Onglet suivant",
+        "description": "Passer à l'onglet d'espace de travail suivant"
+      },
+      "openShortcutsModal": {
+        "label": "Ouvrir l'aide-mémoire des raccourcis",
+        "description": "Afficher tous les raccourcis clavier (s'ouvre aussi avec ? hors saisie)"
+      },
+      "cycleMode": {
+        "label": "Changer de mode / permissions",
+        "description": "Faire défiler le mode d'agent ou le niveau de permission depuis la zone de saisie"
+      },
+      "decreaseEffort": {
+        "label": "Réduire la réflexion / l'effort",
+        "description": "Baisser le niveau actif de réflexion ou d'effort"
+      },
+      "increaseEffort": {
+        "label": "Augmenter la réflexion / l'effort",
+        "description": "Monter le niveau actif de réflexion ou d'effort"
+      },
+      "openModelPicker": {
+        "label": "Ouvrir le sélecteur de modèle",
+        "description": "Ouvrir le sélecteur d'agent et de modèle et activer la recherche"
+      },
+      "stopTurn": {
+        "label": "Arrêter la génération en cours",
+        "description": "Annuler la réponse en cours (double Échap en 600 ms si un brouillon est saisi)"
+      }
+    }
   },
   "memory": {
     "title": "Fournisseur de mémoire",

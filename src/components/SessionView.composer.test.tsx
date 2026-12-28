@@ -2317,4 +2317,196 @@ describe("SessionView (composer)", () => {
       }
     });
   });
+
+  describe("Phase 1 composer & panel keyboard shortcuts", () => {
+    it("cycles mode with Shift+Tab, steps thinking effort with Ctrl+Shift+,/., opens model picker with Mod+Alt+M, and toggles terminal/diff panels", async () => {
+      let currentMode = "code";
+      let currentThinking = "medium";
+      const makeOptions = () => [
+        {
+          id: "mode",
+          name: "Mode",
+          category: "mode",
+          type: "select" as const,
+          currentValue: currentMode,
+          options: [
+            { value: "code", name: "Code" },
+            { value: "plan", name: "Plan" },
+            { value: "ask", name: "Ask" },
+          ],
+        },
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select" as const,
+          currentValue: "claude-sonnet",
+          options: [
+            { value: "claude-sonnet", name: "Claude Sonnet" },
+            { value: "gpt-5", name: "GPT-5" },
+          ],
+        },
+        {
+          id: "thinking",
+          name: "Thinking",
+          category: "thought_level",
+          type: "select" as const,
+          currentValue: currentThinking,
+          options: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+          ],
+        },
+      ];
+
+      vi.mocked(api.connectAcpSession).mockImplementation(async () =>
+        makeOptions(),
+      );
+      vi.mocked(api.setSessionConfigOption).mockImplementation(
+        async (_sid, configId, value) => {
+          if (configId === "mode") currentMode = value;
+          if (configId === "thinking") currentThinking = value;
+          return makeOptions();
+        },
+      );
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const textarea = (await screen.findByPlaceholderText(
+        "Type a message...",
+      )) as HTMLTextAreaElement;
+
+      await waitFor(() => {
+        expect(api.connectAcpSession).toHaveBeenCalled();
+      });
+
+      // Shift+Tab cycles mode when composer focused with collapsed selection
+      textarea.focus();
+      textarea.setSelectionRange(0, 0);
+      fireEvent.keyDown(textarea, {
+        key: "Tab",
+        code: "Tab",
+        shiftKey: true,
+      });
+      await waitFor(() => {
+        expect(api.setSessionConfigOption).toHaveBeenCalledWith(
+          baseSession.id,
+          "mode",
+          "plan",
+        );
+      });
+
+      // Ctrl+Shift+. increases thinking effort (medium -> high)
+      fireEvent.keyDown(window, {
+        key: ">",
+        code: "Period",
+        ctrlKey: true,
+        shiftKey: true,
+      });
+      await waitFor(() => {
+        expect(api.setSessionConfigOption).toHaveBeenCalledWith(
+          baseSession.id,
+          "thinking",
+          "high",
+        );
+      });
+
+      // Ctrl+Shift+, decreases thinking effort (high -> medium)
+      fireEvent.keyDown(window, {
+        key: "<",
+        code: "Comma",
+        ctrlKey: true,
+        shiftKey: true,
+      });
+      await waitFor(() => {
+        expect(api.setSessionConfigOption).toHaveBeenCalledWith(
+          baseSession.id,
+          "thinking",
+          "medium",
+        );
+      });
+
+      // Mod+Alt+M opens UnifiedModelPicker and focuses search input; Esc closes and returns focus to composer
+      fireEvent.keyDown(window, {
+        key: "m",
+        code: "KeyM",
+        ctrlKey: true,
+        altKey: true,
+      });
+      const pickerDialog = await screen.findByRole("dialog", {
+        name: "Agent and model selector",
+      });
+      expect(pickerDialog).toBeInTheDocument();
+
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("dialog", { name: "Agent and model selector" }),
+        ).not.toBeInTheDocument();
+      });
+
+      // Mod+J toggles terminal panel, Mod+Alt+D toggles diff review panel
+      fireEvent.keyDown(window, { key: "j", code: "KeyJ", ctrlKey: true });
+      await waitFor(() => {
+        expect(
+          screen.getByRole("complementary", { name: "Side panel" }),
+        ).toBeInTheDocument();
+      });
+
+      fireEvent.keyDown(window, {
+        key: "d",
+        code: "KeyD",
+        ctrlKey: true,
+        altKey: true,
+      });
+      expect(
+        screen.getByRole("complementary", { name: "Side panel" }),
+      ).toBeInTheDocument();
+    });
+
+    it("stops a running turn with single Escape when composer is empty, and requires double-Escape within 600ms when composer has a draft", async () => {
+      const promptControl: { resolve: (() => void) | null } = { resolve: null };
+      vi.mocked(api.sendPrompt).mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            promptControl.resolve = resolve;
+          }),
+      );
+      vi.mocked(api.cancelPrompt).mockResolvedValue(undefined);
+
+      render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+      const textarea = (await screen.findByPlaceholderText(
+        "Type a message...",
+      )) as HTMLTextAreaElement;
+
+      // Start a running turn
+      fireEvent.change(textarea, { target: { value: "Run analysis" } });
+      fireEvent.keyDown(textarea, { key: "Enter" });
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: "Stop generation" }),
+        ).toBeInTheDocument();
+      });
+
+      // Type a draft while streaming -> first Esc warns instead of stopping
+      textarea.focus();
+      fireEvent.change(textarea, { target: { value: "Follow-up draft" } });
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(api.cancelPrompt).not.toHaveBeenCalled();
+      expect(
+        screen.getByText("Press Esc again to stop generation"),
+      ).toBeInTheDocument();
+
+      // Second Esc within 600ms stops the turn
+      fireEvent.keyDown(window, { key: "Escape" });
+      await waitFor(() => {
+        expect(api.cancelPrompt).toHaveBeenCalledWith(baseSession.id);
+      });
+
+      promptControl.resolve?.();
+    });
+  });
 });

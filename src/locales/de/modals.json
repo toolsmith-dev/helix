@@ -256,5 +256,38 @@
     "importing": "Wird importiert…",
     "importButton_one": "{{count}} Sitzung importieren",
     "importButton_other": "{{count}} Sitzungen importieren"
+  },
+  "shortcuts": {
+    "title": "Tastenkürzel",
+    "subtitle": "Kurzübersicht für Navigation, Eingabefeld und Triage in Helix.",
+    "closeAria": "Tastenkürzel schließen",
+    "close": "Schließen",
+    "editInSettings": "In Einstellungen bearbeiten",
+    "footerHint": "Drücke ? außerhalb von Textfeldern, um diese Übersicht zu öffnen.",
+    "sections": {
+      "globalWorkspace": "Global & Arbeitsbereich",
+      "navigationTabs": "Navigation & Tabs",
+      "composer": "Eingabefeld",
+      "triage": "Posteingang / Issues / PRs"
+    },
+    "items": {
+      "commandPalette": "Befehlspalette / Suche öffnen",
+      "openSettings": "Einstellungen öffnen",
+      "newQuickChat": "Neuer Schnell-Chat",
+      "newTeamwork": "Neue Agent-Teamwork-Sitzung",
+      "jumpAttention": "Zum nächsten offenen Hinweis springen",
+      "voiceDictation": "Sprachdiktat starten / stoppen",
+      "directTabJump": "Direkt zu Tab 1–9 springen",
+      "sendMessage": "Nachricht senden",
+      "insertNewline": "Neue Zeile in Nachricht einfügen",
+      "slashCommands": "Slash-Befehlsauswahl öffnen",
+      "mentionFiles": "Arbeitsbereich-Dateien erwähnen",
+      "triageNavigate": "Auswahl nach oben / unten bewegen",
+      "triageOpen": "Ausgewähltes Element öffnen oder voranzeigen",
+      "triageApprove": "Ausgewähltes Element schnell genehmigen",
+      "triageDismiss": "Ausgewähltes Element verwerfen oder ablehnen",
+      "triageReplyOrSearch": "Antworten oder Suchfeld fokussieren",
+      "triageOpenExternal": "Ausgewähltes Element im Browser öffnen"
+    }
   }
 }

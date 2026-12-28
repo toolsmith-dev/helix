@@ -23,6 +23,8 @@ import {
 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getActiveRemoteBackend, isTauriEnv } from "../backend";
+import { formatShortcutForDisplay } from "../utils/keyboard";
+import { ShortcutTooltip } from "./ShortcutKbd";
 import {
   FALLBACK_APP_VERSION,
   getAppVersion,
@@ -44,6 +46,7 @@ interface TitleBarProps {
   onChangeLayoutMode?: (mode: LayoutMode) => void;
   sidebarOpen?: boolean;
   onToggleSidebar?: () => void;
+  toggleSidebarShortcut?: string;
   onOpenCommandPalette?: () => void;
   onNewQuickChat?: () => void;
   onNewProject?: () => void;
@@ -102,6 +105,7 @@ export default function TitleBar({
   onChangeLayoutMode,
   sidebarOpen = false,
   onToggleSidebar,
+  toggleSidebarShortcut,
   onOpenCommandPalette,
   onNewQuickChat,
   onNewProject,
@@ -450,25 +454,37 @@ export default function TitleBar({
         </div>
 
         {showWorkspaceControls && onToggleSidebar && uiMode !== "simple" && (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={t("navigation:sidebar.toggleSidebar")}
-            aria-pressed={sidebarOpen}
-            title={
+          <ShortcutTooltip
+            label={
               sidebarOpen
                 ? t("navigation:sidebar.hideSidebar")
                 : t("navigation:sidebar.showSidebar")
             }
-            onClick={onToggleSidebar}
-            className={`h-10 w-10 md:h-7 md:w-7 text-muted-foreground hover:text-foreground ${
-              onOpenMobileTabSwitcher && mobileActiveTabLabel
-                ? "hidden md:inline-flex"
-                : ""
-            }`}
+            shortcut={toggleSidebarShortcut}
+            placement="bottom"
           >
-            <SidebarToggleIcon open={sidebarOpen} />
-          </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={t("navigation:sidebar.toggleSidebar")}
+              aria-pressed={sidebarOpen}
+              title={(() => {
+                const base = sidebarOpen
+                  ? t("navigation:sidebar.hideSidebar")
+                  : t("navigation:sidebar.showSidebar");
+                const hint = formatShortcutForDisplay(toggleSidebarShortcut);
+                return hint ? `${base} (${hint})` : base;
+              })()}
+              onClick={onToggleSidebar}
+              className={`h-10 w-10 md:h-7 md:w-7 text-muted-foreground hover:text-foreground ${
+                onOpenMobileTabSwitcher && mobileActiveTabLabel
+                  ? "hidden md:inline-flex"
+                  : ""
+              }`}
+            >
+              <SidebarToggleIcon open={sidebarOpen} />
+            </Button>
+          </ShortcutTooltip>
         )}
       </div>
 

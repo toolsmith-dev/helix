@@ -233,7 +233,77 @@
     "clearShortcutTitle": "清除快捷键",
     "resetToDefaultTitle": "重置为 {{value}}",
     "generalTitle": "通用与对话快捷键",
-    "generalDescription": "内置快速导航与编辑快捷键。"
+    "generalDescription": "内置快速导航与编辑快捷键。",
+    "groups": {
+      "workspacePanels": "工作区与面板",
+      "composer": "输入框与生成控制"
+    },
+    "conflictWarning": "与 {{others}} 冲突",
+    "configureAria": "配置 {{label}} 快捷键",
+    "clearAria": "清除 {{label}} 快捷键",
+    "resetAria": "重置 {{label}} 快捷键",
+    "items": {
+      "missionControl": {
+        "label": "任务控制台",
+        "description": "打开多项目指挥中心与任务队列"
+      },
+      "inbox": {
+        "label": "收件箱",
+        "description": "打开待处理事项与通知收件箱"
+      },
+      "pullRequests": {
+        "label": "拉取请求",
+        "description": "打开跨项目拉取请求收件箱"
+      },
+      "issues": {
+        "label": "议题与工作项",
+        "description": "打开跨项目议题与工作项收件箱"
+      },
+      "toggleSidebar": {
+        "label": "切换左侧边栏",
+        "description": "显示或隐藏项目与会话边栏（在 Win/Linux 终端聚焦时让出 Ctrl+B 给 tmux）"
+      },
+      "toggleTerminal": {
+        "label": "切换终端面板",
+        "description": "打开或关闭交互式终端侧边面板"
+      },
+      "toggleDiffReview": {
+        "label": "切换差异审阅面板",
+        "description": "打开或关闭文件变更与差异审阅侧边面板"
+      },
+      "previousTab": {
+        "label": "上一个标签页",
+        "description": "切换到上一个已打开的工作区标签页"
+      },
+      "nextTab": {
+        "label": "下一个标签页",
+        "description": "切换到下一个已打开的工作区标签页"
+      },
+      "openShortcutsModal": {
+        "label": "打开快捷键速查表",
+        "description": "查看全部键盘快捷键（在非输入区域按 ? 也可打开）"
+      },
+      "cycleMode": {
+        "label": "切换模式 / 权限",
+        "description": "在输入框聚焦时循环切换当前代理模式或权限级别"
+      },
+      "decreaseEffort": {
+        "label": "降低思考 / 推理深度",
+        "description": "向下调整当前推理或思考深度级别"
+      },
+      "increaseEffort": {
+        "label": "提高思考 / 推理深度",
+        "description": "向上调整当前推理或思考深度级别"
+      },
+      "openModelPicker": {
+        "label": "打开模型选择器",
+        "description": "打开代理与模型选择器并自动聚焦搜索框"
+      },
+      "stopTurn": {
+        "label": "停止当前生成",
+        "description": "取消正在进行的回复（输入框有草稿时 600ms 内连按两次 Esc）"
+      }
+    }
   },
   "memory": {
     "title": "记忆提供方",

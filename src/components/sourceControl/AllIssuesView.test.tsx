@@ -353,4 +353,20 @@ describe("AllIssuesView", () => {
     expect(payload.topic).toContain("#101: Fix Stripe webhook retry");
     expect(payload.topic).toContain("acme/payments");
   });
+
+  it("supports ArrowDown and ArrowUp navigation alongside j/k", async () => {
+    render(<AllIssuesView projects={PROJECTS} onOpenIssueTab={vi.fn()} />);
+
+    await screen.findByText("Fix Stripe webhook retry");
+
+    // ArrowDown selects first item, ArrowDown moves to second, ArrowUp returns to first
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    fireEvent.keyDown(window, { key: "ArrowUp" });
+    fireEvent.keyDown(window, { key: "Enter" });
+
+    expect(
+      await screen.findByText("Stripe retry details"),
+    ).toBeInTheDocument();
+  });
 });

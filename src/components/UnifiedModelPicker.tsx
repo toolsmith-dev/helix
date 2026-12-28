@@ -101,6 +101,10 @@ export interface UnifiedModelPickerProps {
   telemetryTooltip?: string | null;
   /** True when the picker is rendered for a Captain Mode session. */
   isCaptainSession?: boolean;
+  /** Optional formatted keyboard shortcut hint appended to the trigger tooltip. */
+  shortcutHint?: string | null;
+  /** Optional formatted effort cycling shortcut hint appended to the trigger tooltip. */
+  effortShortcutHint?: string | null;
 }
 
 export default function UnifiedModelPicker({
@@ -122,6 +126,8 @@ export default function UnifiedModelPicker({
   isLoadingRemoteAgents = false,
   telemetryTooltip = null,
   isCaptainSession = false,
+  shortcutHint = null,
+  effortShortcutHint = null,
 }: UnifiedModelPickerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -159,6 +165,8 @@ export default function UnifiedModelPicker({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         onOpenChange(false);
       }
     };
@@ -292,7 +300,16 @@ export default function UnifiedModelPicker({
           const withWarning = activeCaptainWarning
             ? `${base}\n⚠ ${activeCaptainWarning.title}`
             : base;
-          return telemetryTooltip ? `${withWarning}\n${telemetryTooltip}` : withWarning;
+          const withTelemetry = telemetryTooltip
+            ? `${withWarning}\n${telemetryTooltip}`
+            : withWarning;
+          const hints = [
+            shortcutHint ? `${shortcutHint}` : null,
+            reasoningLabel && effortShortcutHint ? `${effortShortcutHint}` : null,
+          ].filter(Boolean);
+          return hints.length > 0
+            ? `${withTelemetry} (${hints.join(" · ")})`
+            : withTelemetry;
         })()}
       >
         <span className="h-4 w-4 flex items-center justify-center shrink-0">

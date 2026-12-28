@@ -9,6 +9,7 @@ import {
   type LanguagePreference,
 } from "../i18n";
 import {
+  AlertTriangle,
   Bot,
   Brain,
   CalendarClock,
@@ -118,6 +119,11 @@ import type {
   TerminalConfig,
 } from "../types";
 import { cn } from "../lib/utils";
+import {
+  findShortcutConflicts,
+  formatShortcutForDisplay,
+  isComposingEvent,
+} from "../utils/keyboard";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import AgentConnectionPanel from "./AgentConnectionPanel";
@@ -273,45 +279,52 @@ function ToggleRow({
   );
 }
 
-const SHORTCUTS: Array<{ keys: string; description: string; desktopOnly?: boolean }> = [
-  { keys: "Ctrl+K", description: "Open command palette / search" },
-  { keys: "Ctrl+,", description: "Open Settings" },
-  { keys: "Ctrl+Shift+A", description: "Jump to next attention item" },
-  { keys: "Ctrl+N", description: "New quick chat" },
-  { keys: "Ctrl+Shift+N", description: "New Agent Teamwork session" },
-  { keys: "Enter", description: "Send message" },
-  { keys: "Shift+Enter", description: "Insert new line in message" },
-  { keys: "/", description: "Trigger slash command picker" },
-  { keys: "@", description: "Mention workspace files" },
-  { keys: "Ctrl+Shift+D", description: "Start / stop voice dictation", desktopOnly: true },
-];
+const SHORTCUTS = [
+  { keys: "Ctrl+K", labelKey: "modals:shortcuts.items.commandPalette" as const },
+  { keys: "Ctrl+,", labelKey: "modals:shortcuts.items.openSettings" as const },
+  { keys: "Ctrl+Shift+A", labelKey: "modals:shortcuts.items.jumpAttention" as const },
+  { keys: "Ctrl+N", labelKey: "modals:shortcuts.items.newQuickChat" as const },
+  { keys: "Ctrl+Shift+N", labelKey: "modals:shortcuts.items.newTeamwork" as const },
+  { keys: "Enter", labelKey: "modals:shortcuts.items.sendMessage" as const },
+  { keys: "Shift+Enter", labelKey: "modals:shortcuts.items.insertNewline" as const },
+  { keys: "/", labelKey: "modals:shortcuts.items.slashCommands" as const },
+  { keys: "@", labelKey: "modals:shortcuts.items.mentionFiles" as const },
+  {
+    keys: "Ctrl+Shift+D",
+    labelKey: "modals:shortcuts.items.voiceDictation" as const,
+    desktopOnly: true,
+  },
+] as const;
 
-const WORKSPACE_SHORTCUT_ITEMS: Array<{
-  id: WorkspaceShortcutId;
-  label: string;
-  description: string;
-}> = [
+const CONFIGURABLE_SHORTCUT_GROUPS = [
   {
-    id: "missionControl",
-    label: "Mission Control",
-    description: "Open the multi-project command center and task queue",
+    id: "workspacePanels" as const,
+    titleKey: "settings:shortcuts.groups.workspacePanels" as const,
+    items: [
+      "missionControl",
+      "inbox",
+      "pullRequests",
+      "issues",
+      "toggleSidebar",
+      "toggleTerminal",
+      "toggleDiffReview",
+      "previousTab",
+      "nextTab",
+      "openShortcutsModal",
+    ] as WorkspaceShortcutId[],
   },
   {
-    id: "inbox",
-    label: "Inbox",
-    description: "Open Action Needed & Notifications inbox",
+    id: "composer" as const,
+    titleKey: "settings:shortcuts.groups.composer" as const,
+    items: [
+      "cycleMode",
+      "decreaseEffort",
+      "increaseEffort",
+      "openModelPicker",
+      "stopTurn",
+    ] as WorkspaceShortcutId[],
   },
-  {
-    id: "pullRequests",
-    label: "Pull Requests",
-    description: "Open the cross-project Pull Requests inbox",
-  },
-  {
-    id: "issues",
-    label: "Issues & Work Items",
-    description: "Open the cross-project Issues & Work Items inbox",
-  },
-];
+] as const;
 
 export default function SettingsModal({
   settings,
@@ -339,7 +352,7 @@ export default function SettingsModal({
   onUpdateFound,
   onClose,
 }: SettingsModalProps) {
-  const { t } = useTranslation(["settings", "common"]);
+  const { t } = useTranslation(["settings", "common", "modals"]);
   const languagePreference = useLanguagePreference();
   const detectedSystemLocale = resolveSystemLocale();
   const isDesktopApp = isTauriEnv();
@@ -482,6 +495,7 @@ export default function SettingsModal({
   useEffect(() => {
     if (!recordingShortcutId) return;
     const handleRecordKeyDown = (e: KeyboardEvent) => {
+      if (isComposingEvent(e)) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.key === "Escape") {
@@ -3117,8 +3131,14 @@ export default function SettingsModal({
               </div>
             )}
 
-            {activeTab === "shortcuts" && (
-              <div className="space-y-4">
+            {activeTab === "shortcuts" && (() => {
+              const shortcutConflicts = findShortcutConflicts(
+                settings.workspaceShortcuts,
+              );
+              const shortcutLabel = (id: WorkspaceShortcutId) =>
+                t(`settings:shortcuts.items.${id}.label`);
+              return (
+              <div className="space-y-5">
                 <div
                   id="setting-shortcuts-workspace"
                   data-setting-id="setting-shortcuts-workspace"
@@ -3150,93 +3170,142 @@ export default function SettingsModal({
                   )}
                 </div>
 
-                <div className="border-t border-border/60 divide-y divide-border/60">
-                  {WORKSPACE_SHORTCUT_ITEMS.map((item) => {
-                    const current = settings.workspaceShortcuts[item.id];
-                    const defaultVal = DEFAULT_WORKSPACE_SHORTCUTS[item.id];
-                    const isRecording = recordingShortcutId === item.id;
-                    const isModified = current !== defaultVal;
-                    return (
-                      <div
-                        key={item.id}
-                        className="flex items-center justify-between gap-3 py-2.5 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-medium text-foreground">
-                            {item.label}
-                          </div>
-                          <div className="text-[11px] text-muted-foreground">
-                            {item.description}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            aria-label={`Configure ${item.label} shortcut`}
-                            data-shortcut-recorder-active={
-                              isRecording ? "true" : undefined
-                            }
-                            onClick={() =>
-                              setRecordingShortcutId(
-                                isRecording ? null : item.id,
-                              )
-                            }
-                            className={cn(
-                              "px-2.5 py-1 rounded border font-mono text-[11px] transition-colors cursor-pointer min-w-[108px] text-center",
-                              isRecording
-                                ? "border-primary bg-primary/15 text-primary animate-pulse"
-                                : current
-                                  ? "border-border bg-muted text-foreground hover:border-primary/60"
-                                  : "border-dashed border-border bg-transparent text-muted-foreground hover:border-primary/60",
-                            )}
+                {CONFIGURABLE_SHORTCUT_GROUPS.map((group) => (
+                  <div key={group.id} className="space-y-1.5">
+                    <h4 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      {t(group.titleKey)}
+                    </h4>
+                    <div className="border-t border-border/60 divide-y divide-border/60">
+                      {group.items.map((id) => {
+                        const label = shortcutLabel(id);
+                        const description = t(
+                          `settings:shortcuts.items.${id}.description`,
+                        );
+                        const current = settings.workspaceShortcuts[id];
+                        const defaultVal = DEFAULT_WORKSPACE_SHORTCUTS[id];
+                        const isRecording = recordingShortcutId === id;
+                        const isModified = current !== defaultVal;
+                        const conflictingIds = shortcutConflicts[id] ?? [];
+                        const hasConflict = conflictingIds.length > 0;
+                        const displayCurrent = current
+                          ? formatShortcutForDisplay(current)
+                          : "";
+                        const displayDefault = defaultVal
+                          ? formatShortcutForDisplay(defaultVal)
+                          : "";
+                        return (
+                          <div
+                            key={id}
+                            data-testid={`shortcut-row-${id}`}
+                            className="flex items-center justify-between gap-3 py-2.5 text-xs"
                           >
-                            {isRecording
-                              ? t("settings:shortcuts.pressKeys")
-                              : current || t("settings:shortcuts.notSet")}
-                          </button>
-                          {current && !isRecording && (
-                            <button
-                              type="button"
-                              aria-label={`Clear ${item.label} shortcut`}
-                              title={t("settings:shortcuts.clearShortcutTitle")}
-                              onClick={() =>
-                                onUpdateSettings({
-                                  workspaceShortcuts: {
-                                    ...settings.workspaceShortcuts,
-                                    [item.id]: "",
-                                  },
-                                })
-                              }
-                              className="h-6 w-6 rounded inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent cursor-pointer"
-                            >
-                              <X className="h-3 w-3" />
-                            </button>
-                          )}
-                          {isModified && !isRecording && (
-                            <button
-                              type="button"
-                              aria-label={`Reset ${item.label} shortcut`}
-                              title={t("settings:shortcuts.resetToDefaultTitle", {
-                                value: defaultVal,
-                              })}
-                              onClick={() =>
-                                onUpdateSettings({
-                                  workspaceShortcuts: {
-                                    ...settings.workspaceShortcuts,
-                                    [item.id]: defaultVal,
-                                  },
-                                })
-                              }
-                              className="h-6 w-6 rounded inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent cursor-pointer"
-                            >
-                              <RotateCcw className="h-3 w-3" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                            <div className="min-w-0">
+                              <div className="font-medium text-foreground">
+                                {label}
+                              </div>
+                              <div className="text-[11px] text-muted-foreground">
+                                {description}
+                              </div>
+                              {hasConflict && (
+                                <div
+                                  role="alert"
+                                  data-testid={`shortcut-conflict-${id}`}
+                                  className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400"
+                                >
+                                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                                  <span>
+                                    {t("settings:shortcuts.conflictWarning", {
+                                      others: conflictingIds
+                                        .map((otherId) => shortcutLabel(otherId))
+                                        .join(", "),
+                                    })}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                aria-label={t(
+                                  "settings:shortcuts.configureAria",
+                                  { label },
+                                )}
+                                data-shortcut-recorder-active={
+                                  isRecording ? "true" : undefined
+                                }
+                                onClick={() =>
+                                  setRecordingShortcutId(isRecording ? null : id)
+                                }
+                                className={cn(
+                                  "px-2.5 py-1 rounded border font-mono text-[11px] transition-colors cursor-pointer min-w-[108px] text-center",
+                                  isRecording
+                                    ? "border-primary bg-primary/15 text-primary animate-pulse"
+                                    : hasConflict
+                                      ? "border-amber-500/70 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:border-amber-500"
+                                      : current
+                                        ? "border-border bg-muted text-foreground hover:border-primary/60"
+                                        : "border-dashed border-border bg-transparent text-muted-foreground hover:border-primary/60",
+                                )}
+                              >
+                                {isRecording
+                                  ? t("settings:shortcuts.pressKeys")
+                                  : displayCurrent ||
+                                    t("settings:shortcuts.notSet")}
+                              </button>
+                              {current && !isRecording && (
+                                <button
+                                  type="button"
+                                  aria-label={t(
+                                    "settings:shortcuts.clearAria",
+                                    { label },
+                                  )}
+                                  title={t("settings:shortcuts.clearShortcutTitle")}
+                                  onClick={() =>
+                                    onUpdateSettings({
+                                      workspaceShortcuts: {
+                                        ...settings.workspaceShortcuts,
+                                        [id]: "",
+                                      },
+                                    })
+                                  }
+                                  className="h-6 w-6 rounded inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent cursor-pointer"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              )}
+                              {isModified && !isRecording && (
+                                <button
+                                  type="button"
+                                  aria-label={t(
+                                    "settings:shortcuts.resetAria",
+                                    { label },
+                                  )}
+                                  title={t(
+                                    "settings:shortcuts.resetToDefaultTitle",
+                                    {
+                                      value: displayDefault || defaultVal,
+                                    },
+                                  )}
+                                  onClick={() =>
+                                    onUpdateSettings({
+                                      workspaceShortcuts: {
+                                        ...settings.workspaceShortcuts,
+                                        [id]: defaultVal,
+                                      },
+                                    })
+                                  }
+                                  className="h-6 w-6 rounded inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent cursor-pointer"
+                                >
+                                  <RotateCcw className="h-3 w-3" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
 
                 <div
                   id="setting-shortcuts-general"
@@ -3252,21 +3321,22 @@ export default function SettingsModal({
                     </p>
                   </div>
                   <div className="border-t border-border/60 divide-y divide-border/60">
-                    {SHORTCUTS.filter((item) => !item.desktopOnly || isDesktopApp).map((item) => (
+                    {SHORTCUTS.filter((item) => !("desktopOnly" in item && item.desktopOnly) || isDesktopApp).map((item) => (
                       <div
                         key={item.keys}
                         className="flex items-center justify-between gap-3 py-2.5 text-xs"
                       >
-                        <span className="text-foreground">{item.description}</span>
+                        <span className="text-foreground">{t(item.labelKey)}</span>
                         <kbd className="px-2 py-0.5 rounded border border-border bg-muted font-mono text-[11px] text-muted-foreground shrink-0">
-                          {item.keys}
+                          {formatShortcutForDisplay(item.keys) || item.keys}
                         </kbd>
                       </div>
                     ))}
                   </div>
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {activeTab === "about" && (
               <div className="space-y-3">

@@ -146,6 +146,15 @@ import { getRoleVisualMeta } from "./teamwork/roleVisualMeta";
 import { formatWorktreeMergeError } from "./teamwork/useWorktreeMergeState";
 import AgentConnectionPanel from "./AgentConnectionPanel";
 import UnifiedModelPicker from "./UnifiedModelPicker";
+import { ShortcutTooltip } from "./ShortcutKbd";
+import { matchesShortcut, normalizeShortcut } from "../settings";
+import {
+  formatShortcutForDisplay,
+  hasOpenModalDialog,
+  isComposingEvent,
+  isShortcutRecorderActive,
+  isTerminalFocused,
+} from "../utils/keyboard";
 import BrowserPanel, {
   closeNativeBrowserForSession,
   consumePendingBrowserAutoOpen,
@@ -522,6 +531,54 @@ function parseMcpIdList(raw?: string | null): string[] | null {
     // ignore invalid JSON
   }
   return [];
+}
+
+function findModeConfigOption(
+  options: SessionConfigOption[],
+): SessionConfigOption | null {
+  return (
+    options.find((opt) => {
+      if (!opt.options || opt.options.length < 2) return false;
+      const cat = (opt.category ?? "").toLowerCase();
+      const id = opt.id.toLowerCase();
+      const name = opt.name.toLowerCase();
+      return (
+        cat === "mode" ||
+        id === "mode" ||
+        id === "permission_mode" ||
+        id === "approval_policy" ||
+        id === "permissions" ||
+        name.includes("mode") ||
+        name.includes("permission") ||
+        name.includes("approval")
+      );
+    }) ?? null
+  );
+}
+
+function findReasoningConfigOption(
+  options: SessionConfigOption[],
+): SessionConfigOption | null {
+  return (
+    options.find((opt) => {
+      if (!opt.options || opt.options.length < 2) return false;
+      const cat = (opt.category ?? "").toLowerCase();
+      const id = opt.id.toLowerCase();
+      const name = opt.name.toLowerCase();
+      return (
+        cat === "thought_level" ||
+        cat === "reasoning" ||
+        id === "thought_level" ||
+        id === "thinking" ||
+        id === "reasoning" ||
+        id === "reasoning_effort" ||
+        id === "effort" ||
+        name.includes("thinking") ||
+        name.includes("reasoning") ||
+        name.includes("effort")
+      );
+    }) ?? null
+  );
 }
 
 function parsePendingContextMode(
@@ -6702,6 +6759,176 @@ export default function SessionView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isInactiveTile, effectiveIsFocused, voiceSupported, voiceState.phase]);
 
+  const lastEscapeStopAtRef = useRef<number>(0);
+  const sessionShortcutsRef = useRef<{
+    toggleTerminal: () => void;
+    toggleDiffReview: () => void;
+    openModelPicker: () => void;
+    stepEffort: (delta: -1 | 1) => void;
+    handleStopShortcut: (e: KeyboardEvent) => void;
+    shortcuts: AppSettings["workspaceShortcuts"];
+  }>({
+    toggleTerminal: () => {},
+    toggleDiffReview: () => {},
+    openModelPicker: () => {},
+    stepEffort: () => {},
+    handleStopShortcut: () => {},
+    shortcuts: activeSettings.workspaceShortcuts,
+  });
+
+  const applySessionConfigChoice = (
+    opt: SessionConfigOption,
+    nextChoice: { value: string; name: string },
+    noticeMessage: string,
+  ) => {
+    if (activeWorkerNode) {
+      setRemoteConfigOptions((prev) =>
+        prev.map((item) =>
+          item.id === opt.id ? { ...item, currentValue: nextChoice.value } : item,
+        ),
+      );
+    } else {
+      void changeConfigOption(opt.id, nextChoice.value);
+    }
+    setComposerNotice({ message: noticeMessage });
+  };
+
+  sessionShortcutsRef.current = {
+    shortcuts: activeSettings.workspaceShortcuts,
+    toggleTerminal: () => {
+      if (showSidePanel && sidePanelTab === "terminal") {
+        setShowSidePanel(false);
+      } else {
+        openSidePanelTab("terminal");
+      }
+    },
+    toggleDiffReview: () => {
+      if (showSidePanel && sidePanelTab === "changes") {
+        setShowSidePanel(false);
+      } else {
+        openSidePanelTab("changes");
+      }
+    },
+    openModelPicker: () => {
+      if (isLoading || isSwitchingContext) return;
+      setOpenMenu((prev) => {
+        if (prev === "model-picker") {
+          window.requestAnimationFrame(() => composerInputRef.current?.focus());
+          return null;
+        }
+        return "model-picker";
+      });
+    },
+    stepEffort: (delta) => {
+      if (isLoading || isSwitchingContext) return;
+      const opts = activeWorkerNode ? remoteConfigOptions : configOptions;
+      const reasoningOpt = findReasoningConfigOption(opts);
+      if (!reasoningOpt || reasoningOpt.options.length < 2) return;
+      const curIdx = reasoningOpt.options.findIndex(
+        (c) => c.value === reasoningOpt.currentValue,
+      );
+      const safeCur = curIdx >= 0 ? curIdx : 0;
+      const nextIdx = Math.max(
+        0,
+        Math.min(reasoningOpt.options.length - 1, safeCur + delta),
+      );
+      if (nextIdx === safeCur) return;
+      const nextChoice = reasoningOpt.options[nextIdx];
+      applySessionConfigChoice(
+        reasoningOpt,
+        nextChoice,
+        t("composer.effortSwitched", { level: nextChoice.name }),
+      );
+    },
+    handleStopShortcut: (e) => {
+      if (!isLoading || isStopping) return;
+      if (e.defaultPrevented) return;
+      if (hasOpenModalDialog() || openMenu) return;
+      if (isSlashOpen || isMacroOpen || isSkillOpen || isMentionOpen) return;
+      if (voiceState.phase === "recording") return;
+
+      const normalized = normalizeShortcut(activeSettings.workspaceShortcuts.stopTurn);
+      if (normalized === "Escape") {
+        const composerFocused = document.activeElement === composerInputRef.current;
+        if (composerFocused && hasComposerDraft) {
+          const now = Date.now();
+          if (now - lastEscapeStopAtRef.current <= 600) {
+            lastEscapeStopAtRef.current = 0;
+            e.preventDefault();
+            void handleStop();
+          } else {
+            lastEscapeStopAtRef.current = now;
+            e.preventDefault();
+            setComposerNotice({
+              message: t("composer.pressEscAgainToStop"),
+            });
+          }
+          return;
+        }
+      }
+      e.preventDefault();
+      void handleStop();
+    },
+  };
+
+  useEffect(() => {
+    if (isInactiveTile || !effectiveIsFocused) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isComposingEvent(e)) return;
+      if (isShortcutRecorderActive()) return;
+      const sc = sessionShortcutsRef.current;
+
+      // Allow toggling the terminal panel even when focused inside the terminal
+      if (matchesShortcut(e, sc.shortcuts.toggleTerminal)) {
+        e.preventDefault();
+        if (e.repeat) return;
+        sc.toggleTerminal();
+        return;
+      }
+
+      if (isTerminalFocused(e.target)) return;
+
+      if (matchesShortcut(e, sc.shortcuts.toggleDiffReview)) {
+        if (hasOpenModalDialog()) return;
+        e.preventDefault();
+        if (e.repeat) return;
+        sc.toggleDiffReview();
+        return;
+      }
+
+      if (matchesShortcut(e, sc.shortcuts.openModelPicker)) {
+        if (hasOpenModalDialog()) return;
+        e.preventDefault();
+        if (e.repeat) return;
+        sc.openModelPicker();
+        return;
+      }
+
+      if (matchesShortcut(e, sc.shortcuts.decreaseEffort)) {
+        if (hasOpenModalDialog()) return;
+        e.preventDefault();
+        if (e.repeat) return;
+        sc.stepEffort(-1);
+        return;
+      }
+
+      if (matchesShortcut(e, sc.shortcuts.increaseEffort)) {
+        if (hasOpenModalDialog()) return;
+        e.preventDefault();
+        if (e.repeat) return;
+        sc.stepEffort(1);
+        return;
+      }
+
+      if (matchesShortcut(e, sc.shortcuts.stopTurn)) {
+        if (e.repeat) return;
+        sc.handleStopShortcut(e);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isInactiveTile, effectiveIsFocused]);
+
   useEffect(() => {
     linkableLoadedProjectRef.current = null;
     setLinkableItems([]);
@@ -7229,6 +7456,35 @@ export default function SessionView({
       }
     }
     if (handleMentionKeyDown(e)) return;
+    if (
+      !isComposingEvent(e) &&
+      matchesShortcut(e.nativeEvent, activeSettings.workspaceShortcuts.cycleMode) &&
+      !isLoading &&
+      !isSwitchingContext
+    ) {
+      const target = e.currentTarget as HTMLTextAreaElement;
+      const selectionStart = target.selectionStart ?? 0;
+      const selectionEnd = target.selectionEnd ?? 0;
+      if (selectionStart === selectionEnd) {
+        const opts = activeWorkerNode ? remoteConfigOptions : configOptions;
+        const modeOpt = findModeConfigOption(opts);
+        if (modeOpt && modeOpt.options.length >= 2) {
+          e.preventDefault();
+          e.stopPropagation();
+          const curIdx = modeOpt.options.findIndex(
+            (c) => c.value === modeOpt.currentValue,
+          );
+          const nextIdx = (curIdx + 1) % modeOpt.options.length;
+          const nextChoice = modeOpt.options[nextIdx];
+          applySessionConfigChoice(
+            modeOpt,
+            nextChoice,
+            t("composer.modeSwitched", { mode: nextChoice.name }),
+          );
+          return;
+        }
+      }
+    }
     if (
       e.key === "Tab" &&
       !e.shiftKey &&
@@ -8934,34 +9190,45 @@ export default function SessionView({
                   <GitFork className="h-3.5 w-3.5" />
                 </Button>
               )}
-              <Button
-                variant={
-                  showSidePanel && sidePanelTab === "terminal"
-                    ? "secondary"
-                    : "ghost"
-                }
-                size="icon"
-                aria-label="Open terminal"
-                title="Interactive terminal"
-                onClick={() => {
-                  if (showSidePanel && sidePanelTab === "terminal") {
-                    setShowSidePanel(false);
-                  } else {
-                    openSidePanelTab("terminal");
-                  }
-                }}
-                className={cn(
-                  "h-7 w-7 relative",
-                  showSidePanel && sidePanelTab === "terminal"
-                    ? "text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
+              <ShortcutTooltip
+                label={t("sidePanel.terminal")}
+                shortcut={activeSettings.workspaceShortcuts.toggleTerminal}
+                placement="bottom"
               >
-                <Terminal className="h-3.5 w-3.5" />
-                {activeTerminalCount > 0 && (
-                  <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                )}
-              </Button>
+                <Button
+                  variant={
+                    showSidePanel && sidePanelTab === "terminal"
+                      ? "secondary"
+                      : "ghost"
+                  }
+                  size="icon"
+                  aria-label="Open terminal"
+                  title={(() => {
+                    const hint = formatShortcutForDisplay(
+                      activeSettings.workspaceShortcuts.toggleTerminal,
+                    );
+                    return hint ? `Interactive terminal (${hint})` : "Interactive terminal";
+                  })()}
+                  onClick={() => {
+                    if (showSidePanel && sidePanelTab === "terminal") {
+                      setShowSidePanel(false);
+                    } else {
+                      openSidePanelTab("terminal");
+                    }
+                  }}
+                  className={cn(
+                    "h-7 w-7 relative",
+                    showSidePanel && sidePanelTab === "terminal"
+                      ? "text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <Terminal className="h-3.5 w-3.5" />
+                  {activeTerminalCount > 0 && (
+                    <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                  )}
+                </Button>
+              </ShortcutTooltip>
               {showScreenPanelOption && (
                 <Button
                   variant={
@@ -8996,24 +9263,35 @@ export default function SessionView({
                   )}
                 </Button>
               )}
-              <Button
-                variant={showSidePanel ? "secondary" : "ghost"}
-                size="icon"
-                aria-label="Toggle side panel"
-                title="Toggle side panel"
-                onClick={() => setShowSidePanel((v) => !v)}
-                className={cn(
-                  "h-7 w-7 relative",
-                  showSidePanel
-                    ? "text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
+              <ShortcutTooltip
+                label={t("sidePanel.toggleDiffReview")}
+                shortcut={activeSettings.workspaceShortcuts.toggleDiffReview}
+                placement="bottom"
               >
-                <PanelRight className="h-3.5 w-3.5" />
-                {browserState.isOpen && (
-                  <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                )}
-              </Button>
+                <Button
+                  variant={showSidePanel ? "secondary" : "ghost"}
+                  size="icon"
+                  aria-label="Toggle side panel"
+                  title={(() => {
+                    const hint = formatShortcutForDisplay(
+                      activeSettings.workspaceShortcuts.toggleDiffReview,
+                    );
+                    return hint ? `Toggle side panel (${hint})` : "Toggle side panel";
+                  })()}
+                  onClick={() => setShowSidePanel((v) => !v)}
+                  className={cn(
+                    "h-7 w-7 relative",
+                    showSidePanel
+                      ? "text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <PanelRight className="h-3.5 w-3.5" />
+                  {browserState.isOpen && (
+                    <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                  )}
+                </Button>
+              </ShortcutTooltip>
             </>
           ))}
           {!compact && (onExpandTile || onClose) && (
@@ -12789,15 +13067,36 @@ export default function SessionView({
                   (o) => o.id === openMenu,
                 )
               }
-              onOpenChange={(nextOpen) =>
-                setOpenMenu(nextOpen ? "model-picker" : null)
-              }
+              onOpenChange={(nextOpen) => {
+                setOpenMenu(nextOpen ? "model-picker" : null);
+                if (!nextOpen) {
+                  window.requestAnimationFrame(() =>
+                    composerInputRef.current?.focus(),
+                  );
+                }
+              }}
+              shortcutHint={formatShortcutForDisplay(
+                activeSettings.workspaceShortcuts.openModelPicker,
+              )}
+              effortShortcutHint={(() => {
+                const dec = formatShortcutForDisplay(
+                  activeSettings.workspaceShortcuts.decreaseEffort,
+                );
+                const inc = formatShortcutForDisplay(
+                  activeSettings.workspaceShortcuts.increaseEffort,
+                );
+                if (dec && inc) return `${dec} / ${inc}`;
+                return dec || inc || null;
+              })()}
               onSelectAgent={(id) => {
                 if (activeWorkerNode) {
                   setSelectedRemoteAgentId(id);
                 } else {
                   void pickAgent(id);
                 }
+                window.requestAnimationFrame(() =>
+                  composerInputRef.current?.focus(),
+                );
               }}
               onChangeConfigOption={(configId, value) => {
                 if (activeWorkerNode) {
@@ -12811,6 +13110,9 @@ export default function SessionView({
                 } else {
                   void changeConfigOption(configId, value);
                 }
+                window.requestAnimationFrame(() =>
+                  composerInputRef.current?.focus(),
+                );
               }}
               onSwitchModelWithHandoff={
                 !activeWorkerNode &&
@@ -12936,30 +13238,44 @@ export default function SessionView({
                     </Button>
                   )
                 )}
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="destructive"
-                  className="h-8 w-8 rounded-full shrink-0"
-                  aria-label={
-                    isStopping
-                      ? t("composer.stoppingGeneration")
-                      : t("composer.stopGeneration")
-                  }
-                  title={
+                <ShortcutTooltip
+                  label={
                     isStopping
                       ? t("composer.stopping")
                       : t("composer.stopGeneration")
                   }
-                  disabled={isStopping}
-                  onClick={handleStop}
+                  shortcut={activeSettings.workspaceShortcuts.stopTurn}
+                  placement="top"
                 >
-                  {isStopping ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Square className="h-3.5 w-3.5 fill-current" />
-                  )}
-                </Button>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="destructive"
+                    className="h-8 w-8 rounded-full shrink-0"
+                    aria-label={
+                      isStopping
+                        ? t("composer.stoppingGeneration")
+                        : t("composer.stopGeneration")
+                    }
+                    title={(() => {
+                      const base = isStopping
+                        ? t("composer.stopping")
+                        : t("composer.stopGeneration");
+                      const hint = formatShortcutForDisplay(
+                        activeSettings.workspaceShortcuts.stopTurn,
+                      );
+                      return hint && !isStopping ? `${base} (${hint})` : base;
+                    })()}
+                    disabled={isStopping}
+                    onClick={handleStop}
+                  >
+                    {isStopping ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                    )}
+                  </Button>
+                </ShortcutTooltip>
               </div>
             ) : (
               (() => {

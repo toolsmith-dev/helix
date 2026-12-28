@@ -103,6 +103,50 @@ fn default_shortcut_issues() -> String {
     "Ctrl+Shift+U".to_string()
 }
 
+fn default_shortcut_toggle_sidebar() -> String {
+    "Ctrl+B".to_string()
+}
+
+fn default_shortcut_toggle_terminal() -> String {
+    "Ctrl+J".to_string()
+}
+
+fn default_shortcut_toggle_diff_review() -> String {
+    "Ctrl+Alt+D".to_string()
+}
+
+fn default_shortcut_previous_tab() -> String {
+    "Ctrl+Shift+[".to_string()
+}
+
+fn default_shortcut_next_tab() -> String {
+    "Ctrl+Shift+]".to_string()
+}
+
+fn default_shortcut_open_shortcuts_modal() -> String {
+    "Ctrl+/".to_string()
+}
+
+fn default_shortcut_cycle_mode() -> String {
+    "Shift+Tab".to_string()
+}
+
+fn default_shortcut_decrease_effort() -> String {
+    "Ctrl+Shift+,".to_string()
+}
+
+fn default_shortcut_increase_effort() -> String {
+    "Ctrl+Shift+.".to_string()
+}
+
+fn default_shortcut_open_model_picker() -> String {
+    "Ctrl+Alt+M".to_string()
+}
+
+fn default_shortcut_stop_turn() -> String {
+    "Escape".to_string()
+}
+
 fn default_max_concurrent_local_workstreams() -> u32 {
     DEFAULT_MAX_CONCURRENT_LOCAL_WORKSTREAMS
 }
@@ -138,6 +182,28 @@ pub struct WorkspaceShortcuts {
     pub pull_requests: String,
     #[serde(default = "default_shortcut_issues")]
     pub issues: String,
+    #[serde(default = "default_shortcut_toggle_sidebar")]
+    pub toggle_sidebar: String,
+    #[serde(default = "default_shortcut_toggle_terminal")]
+    pub toggle_terminal: String,
+    #[serde(default = "default_shortcut_toggle_diff_review")]
+    pub toggle_diff_review: String,
+    #[serde(default = "default_shortcut_previous_tab")]
+    pub previous_tab: String,
+    #[serde(default = "default_shortcut_next_tab")]
+    pub next_tab: String,
+    #[serde(default = "default_shortcut_open_shortcuts_modal")]
+    pub open_shortcuts_modal: String,
+    #[serde(default = "default_shortcut_cycle_mode")]
+    pub cycle_mode: String,
+    #[serde(default = "default_shortcut_decrease_effort")]
+    pub decrease_effort: String,
+    #[serde(default = "default_shortcut_increase_effort")]
+    pub increase_effort: String,
+    #[serde(default = "default_shortcut_open_model_picker")]
+    pub open_model_picker: String,
+    #[serde(default = "default_shortcut_stop_turn")]
+    pub stop_turn: String,
 }
 
 impl Default for WorkspaceShortcuts {
@@ -147,6 +213,17 @@ impl Default for WorkspaceShortcuts {
             inbox: default_shortcut_inbox(),
             pull_requests: default_shortcut_pull_requests(),
             issues: default_shortcut_issues(),
+            toggle_sidebar: default_shortcut_toggle_sidebar(),
+            toggle_terminal: default_shortcut_toggle_terminal(),
+            toggle_diff_review: default_shortcut_toggle_diff_review(),
+            previous_tab: default_shortcut_previous_tab(),
+            next_tab: default_shortcut_next_tab(),
+            open_shortcuts_modal: default_shortcut_open_shortcuts_modal(),
+            cycle_mode: default_shortcut_cycle_mode(),
+            decrease_effort: default_shortcut_decrease_effort(),
+            increase_effort: default_shortcut_increase_effort(),
+            open_model_picker: default_shortcut_open_model_picker(),
+            stop_turn: default_shortcut_stop_turn(),
         }
     }
 }

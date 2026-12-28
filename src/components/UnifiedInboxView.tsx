@@ -49,6 +49,11 @@ import type {
 } from "../types";
 import { cn } from "../lib/utils";
 import { stripMarkdownToPlainText } from "../utils/stripMarkdown";
+import {
+  hasOpenModalDialog,
+  isComposingEvent,
+  isEditableElement,
+} from "../utils/keyboard";
 import MarkdownMessage from "./MarkdownMessage";
 import ActionNeededCard, {
   canQuickApproveActionNeededItem,
@@ -80,17 +85,6 @@ export interface UnifiedInboxViewProps {
   onInboxSummaryChange?: (summary: InboxSummary) => void;
 }
 
-function isEditableElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  return (
-    tag === "INPUT" ||
-    tag === "TEXTAREA" ||
-    tag === "SELECT" ||
-    target.isContentEditable
-  );
-}
-
 function isInteractiveControl(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   return Boolean(
@@ -98,11 +92,6 @@ function isInteractiveControl(target: EventTarget | null): boolean {
       'button, a, [role="button"], [role="tab"], [role="menuitem"], [role="option"]',
     ),
   );
-}
-
-function hasOpenModalDialog(): boolean {
-  if (typeof document === "undefined") return false;
-  return Boolean(document.querySelector('[role="dialog"]'));
 }
 
 export function formatSnoozeUntilLabel(iso: string): string {
@@ -496,16 +485,19 @@ export default function UnifiedInboxView({
         handleDismissActionItem: currentDismiss,
       } = keyboardStateRef.current;
       if (currentTab !== "action_needed") return;
+      if (isComposingEvent(e)) return;
       if (isEditableElement(e.target)) return;
       if (hasOpenModalDialog()) return;
       if (currentItems.length === 0) return;
 
-      if (e.key === "ArrowDown") {
+      const noMods = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+
+      if (e.key === "ArrowDown" || (noMods && e.key.toLowerCase() === "j")) {
         e.preventDefault();
         setSelectedIndex((prev) =>
           Math.min(currentItems.length - 1, prev + 1),
         );
-      } else if (e.key === "ArrowUp") {
+      } else if (e.key === "ArrowUp" || (noMods && e.key.toLowerCase() === "k")) {
         e.preventDefault();
         setSelectedIndex((prev) => Math.max(0, prev - 1));
       } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -1425,6 +1417,45 @@ export default function UnifiedInboxView({
           </div>
         )}
       </OverlayScrollArea>
+
+      {activeTab === "action_needed" && (
+        <div
+          data-testid="inbox-keyboard-legend"
+          className="hidden sm:flex items-center flex-wrap gap-x-3 gap-y-1 px-4 py-1.5 border-t border-border/60 bg-muted/20 text-[11px] text-muted-foreground shrink-0"
+        >
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1 py-0.5 rounded border border-border bg-muted font-mono text-[10px] text-foreground">j</kbd>
+            <span>/</span>
+            <kbd className="px-1 py-0.5 rounded border border-border bg-muted font-mono text-[10px] text-foreground">k</kbd>
+            <span className="text-muted-foreground/70">·</span>
+            <kbd className="px-1 py-0.5 rounded border border-border bg-muted font-mono text-[10px] text-foreground">↑</kbd>
+            <kbd className="px-1 py-0.5 rounded border border-border bg-muted font-mono text-[10px] text-foreground">↓</kbd>
+            <span className="ml-0.5">{t("keyboardLegend.navigate")}</span>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1 py-0.5 rounded border border-border bg-muted font-mono text-[10px] text-foreground">Enter</kbd>
+            <span>{t("keyboardLegend.open")}</span>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1 py-0.5 rounded border border-border bg-muted font-mono text-[10px] text-foreground">a</kbd>
+            <span>{t("keyboardLegend.approve")}</span>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1 py-0.5 rounded border border-border bg-muted font-mono text-[10px] text-foreground">d</kbd>
+            <span>{t("keyboardLegend.dismiss")}</span>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <kbd className="px-1 py-0.5 rounded border border-border bg-muted font-mono text-[10px] text-foreground">r</kbd>
+            <span>/</span>
+            <kbd className="px-1 py-0.5 rounded border border-border bg-muted font-mono text-[10px] text-foreground">/</kbd>
+            <span>{t("keyboardLegend.reply")}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 ml-auto">
+            <kbd className="px-1 py-0.5 rounded border border-border bg-muted font-mono text-[10px] text-foreground">?</kbd>
+            <span>{t("keyboardLegend.shortcuts")}</span>
+          </span>
+        </div>
+      )}
     </div>
   );
 }

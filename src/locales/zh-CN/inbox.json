@@ -125,5 +125,13 @@
       "ariaLabel": "回复 {{title}}",
       "submit": "回复"
     }
+  },
+  "keyboardLegend": {
+    "navigate": "导航",
+    "open": "打开",
+    "approve": "批准",
+    "dismiss": "忽略",
+    "reply": "回复",
+    "shortcuts": "快捷键"
   }
 }

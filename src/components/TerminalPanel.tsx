@@ -724,6 +724,7 @@ export default function TerminalPanel({
   return (
     <div
       data-testid="terminal-panel"
+      data-terminal-panel="true"
       className="flex-1 flex flex-col min-w-0 min-h-0 bg-background text-foreground"
     >
       {/* Terminal tab bar (full-width row with pinned "+" button) */}

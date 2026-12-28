@@ -32,7 +32,10 @@
     "askBtw": "Demander BTW",
     "askSideQuestion": "Poser une question parallèle",
     "captainTeamworkTooltip": "Demander à Captain d'orchestrer ce message avec Teamwork d'agents (préréglage d'équipe facultatif).",
-    "voiceDictation": "Dictée vocale"
+    "voiceDictation": "Dictée vocale",
+    "modeSwitched": "Mode : {{mode}}",
+    "effortSwitched": "Réflexion : {{level}}",
+    "pressEscAgainToStop": "Appuyez encore sur Échap pour arrêter la génération"
   },
   "emptyState": {
     "startConversation": "Démarrer une conversation",
@@ -43,7 +46,9 @@
     "backToChat": "Retour au chat",
     "backToChatAria": "Retour au chat",
     "toggleSidePanel": "Basculer le panneau latéral",
-    "collapseSidePanel": "Réduire le panneau latéral"
+    "collapseSidePanel": "Réduire le panneau latéral",
+    "terminal": "Terminal",
+    "toggleDiffReview": "Revue des diffs"
   },
   "messageActions": {
     "saveToMemory": "Enregistrer en mémoire",

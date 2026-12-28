@@ -88,13 +88,35 @@ export type WorkspaceShortcutId =
   | "missionControl"
   | "inbox"
   | "pullRequests"
-  | "issues";
+  | "issues"
+  | "toggleSidebar"
+  | "toggleTerminal"
+  | "toggleDiffReview"
+  | "previousTab"
+  | "nextTab"
+  | "openShortcutsModal"
+  | "cycleMode"
+  | "decreaseEffort"
+  | "increaseEffort"
+  | "openModelPicker"
+  | "stopTurn";
 
 export interface WorkspaceShortcuts {
   missionControl: string;
   inbox: string;
   pullRequests: string;
   issues: string;
+  toggleSidebar: string;
+  toggleTerminal: string;
+  toggleDiffReview: string;
+  previousTab: string;
+  nextTab: string;
+  openShortcutsModal: string;
+  cycleMode: string;
+  decreaseEffort: string;
+  increaseEffort: string;
+  openModelPicker: string;
+  stopTurn: string;
 }
 
 export const DEFAULT_WORKSPACE_SHORTCUTS: WorkspaceShortcuts = {
@@ -102,9 +124,48 @@ export const DEFAULT_WORKSPACE_SHORTCUTS: WorkspaceShortcuts = {
   inbox: "Ctrl+Shift+I",
   pullRequests: "Ctrl+Shift+P",
   issues: "Ctrl+Shift+U",
+  toggleSidebar: "Ctrl+B",
+  toggleTerminal: "Ctrl+J",
+  toggleDiffReview: "Ctrl+Alt+D",
+  previousTab: "Ctrl+Shift+[",
+  nextTab: "Ctrl+Shift+]",
+  openShortcutsModal: "Ctrl+/",
+  cycleMode: "Shift+Tab",
+  decreaseEffort: "Ctrl+Shift+,",
+  increaseEffort: "Ctrl+Shift+.",
+  openModelPicker: "Ctrl+Alt+M",
+  stopTurn: "Escape",
 };
 
 const MODIFIER_KEYS = new Set(["control", "ctrl", "shift", "alt", "meta", "os"]);
+
+const CODE_TO_PUNCTUATION: Record<string, string> = {
+  BracketLeft: "[",
+  BracketRight: "]",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  Minus: "-",
+  Equal: "=",
+  Backquote: "`",
+};
+
+const SHIFTED_PUNCTUATION_TO_BASE: Record<string, string> = {
+  "{": "[",
+  "}": "]",
+  "<": ",",
+  ">": ".",
+  "?": "/",
+  "|": "\\",
+  ":": ";",
+  '"': "'",
+  "_": "-",
+  "+": "=",
+  "~": "`",
+};
 
 function canonicalizeShortcutKey(rawKey: string): string {
   const trimmed = rawKey.trim();
@@ -154,9 +215,14 @@ export function normalizeShortcut(raw: unknown): string {
   }
 
   if (!mainKey || MODIFIER_KEYS.has(mainKey.toLowerCase())) return "";
-  // Require at least one modifier (or a function key F1-F12) so plain typing is never hijacked
+  // Normalize shifted punctuation back to its base key when Shift is present (e.g. Ctrl+Shift+{ -> Ctrl+Shift+[)
+  if (hasShift && mainKey in SHIFTED_PUNCTUATION_TO_BASE) {
+    mainKey = SHIFTED_PUNCTUATION_TO_BASE[mainKey];
+  }
+  // Require at least one modifier (or a function key F1-F12, or Escape) so plain typing is never hijacked
   const isFunctionKey = /^F([1-9]|1[0-2])$/.test(mainKey);
-  if (!hasCtrl && !hasAlt && !hasShift && !isFunctionKey) return "";
+  const isEscapeKey = mainKey === "Escape";
+  if (!hasCtrl && !hasAlt && !hasShift && !isFunctionKey && !isEscapeKey) return "";
 
   const out: string[] = [];
   if (hasCtrl) out.push("Ctrl");
@@ -179,12 +245,16 @@ export function formatKeyboardEventAsShortcut(
   const hasAlt = Boolean(e.altKey);
   const hasShift = Boolean(e.shiftKey);
 
-  // Prefer Digit/Key code when Shift produces shifted punctuation (e.g. Shift+1 -> "!")
+  // Prefer Digit/Key/punctuation code when Shift produces shifted symbols (e.g. Shift+1 -> "!", Shift+[ -> "{")
   let rawKey = e.key;
   if (e.code && /^Digit[0-9]$/.test(e.code)) {
     rawKey = e.code.slice(5);
   } else if (e.code && /^Key[A-Z]$/.test(e.code)) {
     rawKey = e.code.slice(3);
+  } else if (e.code && e.code in CODE_TO_PUNCTUATION) {
+    rawKey = CODE_TO_PUNCTUATION[e.code];
+  } else if (hasShift && rawKey in SHIFTED_PUNCTUATION_TO_BASE) {
+    rawKey = SHIFTED_PUNCTUATION_TO_BASE[rawKey];
   }
 
   const mainKey = canonicalizeShortcutKey(rawKey);
@@ -218,29 +288,50 @@ export function matchesShortcut(
   if (Boolean(e.altKey) !== wantAlt) return false;
   if (Boolean(e.shiftKey) !== wantShift) return false;
 
-  const actualFromKey = canonicalizeShortcutKey(e.key || "");
+  const rawKey = e.key || "";
+  const actualFromKey = canonicalizeShortcutKey(rawKey);
   if (actualFromKey.toLowerCase() === wantKey.toLowerCase()) return true;
+
+  if (wantShift && rawKey in SHIFTED_PUNCTUATION_TO_BASE) {
+    if (SHIFTED_PUNCTUATION_TO_BASE[rawKey] === wantKey) return true;
+  }
 
   if (e.code) {
     if (/^Digit[0-9]$/.test(e.code) && e.code.slice(5) === wantKey) return true;
     if (/^Key[A-Z]$/.test(e.code) && e.code.slice(3).toUpperCase() === wantKey.toUpperCase()) {
       return true;
     }
+    if (e.code in CODE_TO_PUNCTUATION && CODE_TO_PUNCTUATION[e.code] === wantKey) {
+      return true;
+    }
   }
   return false;
 }
+
+export const WORKSPACE_SHORTCUT_IDS: readonly WorkspaceShortcutId[] = [
+  "missionControl",
+  "inbox",
+  "pullRequests",
+  "issues",
+  "toggleSidebar",
+  "toggleTerminal",
+  "toggleDiffReview",
+  "previousTab",
+  "nextTab",
+  "openShortcutsModal",
+  "cycleMode",
+  "decreaseEffort",
+  "increaseEffort",
+  "openModelPicker",
+  "stopTurn",
+] as const;
 
 export function areWorkspaceShortcutsEqual(
   a: WorkspaceShortcuts | undefined,
   b: WorkspaceShortcuts | undefined,
 ): boolean {
   if (!a || !b) return a === b;
-  return (
-    a.missionControl === b.missionControl &&
-    a.inbox === b.inbox &&
-    a.pullRequests === b.pullRequests &&
-    a.issues === b.issues
-  );
+  return WORKSPACE_SHORTCUT_IDS.every((id) => a[id] === b[id]);
 }
 
 function parseWorkspaceShortcuts(raw: unknown): WorkspaceShortcuts {
@@ -261,6 +352,17 @@ function parseWorkspaceShortcuts(raw: unknown): WorkspaceShortcuts {
     inbox: parseEntry(obj.inbox, DEFAULT_WORKSPACE_SHORTCUTS.inbox),
     pullRequests: parseEntry(obj.pullRequests, DEFAULT_WORKSPACE_SHORTCUTS.pullRequests),
     issues: parseEntry(obj.issues, DEFAULT_WORKSPACE_SHORTCUTS.issues),
+    toggleSidebar: parseEntry(obj.toggleSidebar, DEFAULT_WORKSPACE_SHORTCUTS.toggleSidebar),
+    toggleTerminal: parseEntry(obj.toggleTerminal, DEFAULT_WORKSPACE_SHORTCUTS.toggleTerminal),
+    toggleDiffReview: parseEntry(obj.toggleDiffReview, DEFAULT_WORKSPACE_SHORTCUTS.toggleDiffReview),
+    previousTab: parseEntry(obj.previousTab, DEFAULT_WORKSPACE_SHORTCUTS.previousTab),
+    nextTab: parseEntry(obj.nextTab, DEFAULT_WORKSPACE_SHORTCUTS.nextTab),
+    openShortcutsModal: parseEntry(obj.openShortcutsModal, DEFAULT_WORKSPACE_SHORTCUTS.openShortcutsModal),
+    cycleMode: parseEntry(obj.cycleMode, DEFAULT_WORKSPACE_SHORTCUTS.cycleMode),
+    decreaseEffort: parseEntry(obj.decreaseEffort, DEFAULT_WORKSPACE_SHORTCUTS.decreaseEffort),
+    increaseEffort: parseEntry(obj.increaseEffort, DEFAULT_WORKSPACE_SHORTCUTS.increaseEffort),
+    openModelPicker: parseEntry(obj.openModelPicker, DEFAULT_WORKSPACE_SHORTCUTS.openModelPicker),
+    stopTurn: parseEntry(obj.stopTurn, DEFAULT_WORKSPACE_SHORTCUTS.stopTurn),
   };
 }
 

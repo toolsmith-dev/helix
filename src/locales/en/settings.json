@@ -233,7 +233,77 @@
     "clearShortcutTitle": "Clear shortcut",
     "resetToDefaultTitle": "Reset to {{value}}",
     "generalTitle": "General & Chat Shortcuts",
-    "generalDescription": "Built-in quick navigation and editing shortcuts."
+    "generalDescription": "Built-in quick navigation and editing shortcuts.",
+    "groups": {
+      "workspacePanels": "Workspace & Panels",
+      "composer": "Composer"
+    },
+    "conflictWarning": "Conflicts with {{others}}",
+    "configureAria": "Configure {{label}} shortcut",
+    "clearAria": "Clear {{label}} shortcut",
+    "resetAria": "Reset {{label}} shortcut",
+    "items": {
+      "missionControl": {
+        "label": "Mission Control",
+        "description": "Open the multi-project command center and task queue"
+      },
+      "inbox": {
+        "label": "Inbox",
+        "description": "Open Action Needed & Notifications inbox"
+      },
+      "pullRequests": {
+        "label": "Pull Requests",
+        "description": "Open the cross-project Pull Requests inbox"
+      },
+      "issues": {
+        "label": "Issues & Work Items",
+        "description": "Open the cross-project Issues & Work Items inbox"
+      },
+      "toggleSidebar": {
+        "label": "Toggle Left Sidebar",
+        "description": "Show or hide the project & session sidebar (yields Ctrl+B in terminal on Win/Linux for tmux)"
+      },
+      "toggleTerminal": {
+        "label": "Toggle Terminal Panel",
+        "description": "Open or close the interactive terminal side panel"
+      },
+      "toggleDiffReview": {
+        "label": "Toggle Diff Review Panel",
+        "description": "Open or close the file changes & diff review side panel"
+      },
+      "previousTab": {
+        "label": "Previous Tab",
+        "description": "Switch to the previous open workspace tab"
+      },
+      "nextTab": {
+        "label": "Next Tab",
+        "description": "Switch to the next open workspace tab"
+      },
+      "openShortcutsModal": {
+        "label": "Open Keyboard Cheat-Sheet",
+        "description": "Show all keyboard shortcuts (also opens with ? outside text inputs)"
+      },
+      "cycleMode": {
+        "label": "Cycle Mode / Permissions",
+        "description": "Cycle the active agent mode or permission level when focused in the composer"
+      },
+      "decreaseEffort": {
+        "label": "Decrease Thinking / Effort",
+        "description": "Step down the active reasoning or thinking effort level"
+      },
+      "increaseEffort": {
+        "label": "Increase Thinking / Effort",
+        "description": "Step up the active reasoning or thinking effort level"
+      },
+      "openModelPicker": {
+        "label": "Open Model Picker",
+        "description": "Open the agent & model selector and focus its search input"
+      },
+      "stopTurn": {
+        "label": "Stop Running Turn",
+        "description": "Cancel the running response (double-Esc within 600ms when composer has a draft)"
+      }
+    }
   },
   "memory": {
     "title": "Memory Provider",

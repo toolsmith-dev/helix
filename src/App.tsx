@@ -139,6 +139,15 @@ import { useAnimatedPresence } from "./utils/useAnimatedPresence";
 import BackendSwitcherPanel from "./components/BackendSwitcherPanel";
 import AppTooltipLayer from "./components/AppTooltipLayer";
 import CommandPalette from "./components/CommandPalette";
+import KeyboardShortcutsModal from "./components/KeyboardShortcutsModal";
+import {
+  hasOpenModalDialog,
+  isComposingEvent,
+  isEditableElement,
+  isMacPlatform,
+  isShortcutRecorderActive,
+  isTerminalFocused,
+} from "./utils/keyboard";
 import AppContextMenu from "./components/AppContextMenu";
 import FileDownloadsTray from "./components/FileDownloadsTray";
 import DeleteRunningSessionModal, {
@@ -430,6 +439,7 @@ function App() {
   const [showMemory, setShowMemory] = useState(false);
   const [showUsageReport, setShowUsageReport] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] =
     useState<SettingsTab>("chat");
   const openSettings = (tab: SettingsTab = "chat") => {
@@ -1294,23 +1304,51 @@ function App() {
     openInbox: () => void;
     openPullRequests: () => void;
     openIssues: () => void;
+    toggleSidebar: () => void;
+    stepTab: (delta: -1 | 1) => void;
+    jumpToTabIndex: (index: number) => void;
+    toggleShortcutsModal: () => void;
+    openShortcutsModal: () => void;
+    restoreActiveComposerFocus: () => void;
+    isDesktopApp: boolean;
   }>({
     shortcuts: settings.workspaceShortcuts,
     openMissionControl: () => {},
     openInbox: () => {},
     openPullRequests: () => {},
     openIssues: () => {},
+    toggleSidebar: () => {},
+    stepTab: () => {},
+    jumpToTabIndex: () => {},
+    toggleShortcutsModal: () => {},
+    openShortcutsModal: () => {},
+    restoreActiveComposerFocus: () => {},
+    isDesktopApp: isTauriEnv(),
   });
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (
-        typeof document !== "undefined" &&
-        document.querySelector('[data-shortcut-recorder-active="true"]')
-      ) {
+      if (isComposingEvent(e)) return;
+      if (isShortcutRecorderActive()) return;
+
+      const ws = workspaceShortcutsRef.current;
+
+      // Yield global shortcuts while the interactive terminal has focus (e.g. Ctrl+B for tmux on Win/Linux).
+      // On macOS, Cmd+B does not collide with terminal Ctrl+B so allow toggling sidebar via Meta.
+      if (isTerminalFocused(e.target)) {
+        if (
+          isMacPlatform() &&
+          e.metaKey &&
+          !e.ctrlKey &&
+          matchesShortcut(e, ws.shortcuts.toggleSidebar)
+        ) {
+          e.preventDefault();
+          if (e.repeat) return;
+          ws.toggleSidebar();
+        }
         return;
       }
-      const ws = workspaceShortcutsRef.current;
+
       if (matchesShortcut(e, ws.shortcuts.missionControl)) {
         e.preventDefault();
         if (e.repeat) return;
@@ -1335,10 +1373,72 @@ function App() {
         ws.openIssues();
         return;
       }
+      if (matchesShortcut(e, ws.shortcuts.toggleSidebar)) {
+        e.preventDefault();
+        if (e.repeat) return;
+        ws.toggleSidebar();
+        return;
+      }
+      if (matchesShortcut(e, ws.shortcuts.previousTab)) {
+        e.preventDefault();
+        if (e.repeat) return;
+        ws.stepTab(-1);
+        return;
+      }
+      if (matchesShortcut(e, ws.shortcuts.nextTab)) {
+        e.preventDefault();
+        if (e.repeat) return;
+        ws.stepTab(1);
+        return;
+      }
+      if (matchesShortcut(e, ws.shortcuts.openShortcutsModal)) {
+        e.preventDefault();
+        if (e.repeat) return;
+        ws.toggleShortcutsModal();
+        return;
+      }
+      if (
+        e.key === "?" &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !isEditableElement(e.target) &&
+        !hasOpenModalDialog()
+      ) {
+        e.preventDefault();
+        if (e.repeat) return;
+        ws.openShortcutsModal();
+        return;
+      }
+      // Desktop-only Mod+1..9 direct tab jump (avoid hijacking web browser tabs)
+      if (
+        ws.isDesktopApp &&
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
+        let digit: number | null = null;
+        if (/^[1-9]$/.test(e.key)) {
+          digit = Number(e.key);
+        } else if (e.code && /^Digit[1-9]$/.test(e.code)) {
+          digit = Number(e.code.slice(5));
+        }
+        if (digit !== null) {
+          e.preventDefault();
+          if (e.repeat) return;
+          ws.jumpToTabIndex(digit - 1);
+          return;
+        }
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setShowPalette((v) => !v);
-      } else if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+        setShowPalette((prev) => {
+          if (prev) {
+            ws.restoreActiveComposerFocus();
+          }
+          return !prev;
+        });
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === ",") {
         e.preventDefault();
         setShowSettings((v) => !v);
       } else if (
@@ -4419,12 +4519,111 @@ function App() {
     openIssueTabs,
   ]);
 
+  type OrderedWorkspaceTab =
+    | { kind: "mission-control" }
+    | { kind: "inbox" }
+    | { kind: "session"; session: Session }
+    | { kind: "project"; projectId: string }
+    | { kind: "pr"; tab: PullRequestWorkspaceTab }
+    | { kind: "issue"; tab: IssueWorkspaceTab };
+
+  const getOrderedWorkspaceTabs = (): OrderedWorkspaceTab[] => {
+    const tabs: OrderedWorkspaceTab[] = [];
+    if (openMissionControlTab) tabs.push({ kind: "mission-control" });
+    if (openInboxTab) tabs.push({ kind: "inbox" });
+    for (const s of openSessions) tabs.push({ kind: "session", session: s });
+    for (const pid of openProjectTabIds) tabs.push({ kind: "project", projectId: pid });
+    for (const pr of openPrTabs) tabs.push({ kind: "pr", tab: pr });
+    for (const issue of openIssueTabs) tabs.push({ kind: "issue", tab: issue });
+    return tabs;
+  };
+
+  const getActiveOrderedTabIndex = (tabs: OrderedWorkspaceTab[]): number => {
+    if (showInbox) return tabs.findIndex((t) => t.kind === "inbox");
+    if (showMissionControl) return tabs.findIndex((t) => t.kind === "mission-control");
+    if (focusedPrTabId) {
+      return tabs.findIndex((t) => t.kind === "pr" && t.tab.id === focusedPrTabId);
+    }
+    if (focusedIssueTabId) {
+      return tabs.findIndex((t) => t.kind === "issue" && t.tab.id === focusedIssueTabId);
+    }
+    if (focusedProjectTabId) {
+      return tabs.findIndex(
+        (t) => t.kind === "project" && t.projectId === focusedProjectTabId,
+      );
+    }
+    if (focusedSessionId) {
+      return tabs.findIndex(
+        (t) => t.kind === "session" && t.session.id === focusedSessionId,
+      );
+    }
+    return tabs.length > 0 ? 0 : -1;
+  };
+
+  const activateOrderedTab = (target: OrderedWorkspaceTab) => {
+    switch (target.kind) {
+      case "mission-control":
+        openMissionControl();
+        break;
+      case "inbox":
+        openInbox();
+        break;
+      case "session":
+        openSession(target.session, "focus");
+        break;
+      case "project":
+        openProjectTab(target.projectId);
+        break;
+      case "pr":
+        setShowMissionControl(false);
+        setShowInbox(false);
+        setFocusedProjectTabId(null);
+        setFocusedIssueTabId(null);
+        setFocusedPrTabId(target.tab.id);
+        break;
+      case "issue":
+        setShowMissionControl(false);
+        setShowInbox(false);
+        setFocusedProjectTabId(null);
+        setFocusedPrTabId(null);
+        setFocusedIssueTabId(target.tab.id);
+        break;
+    }
+  };
+
   workspaceShortcutsRef.current = {
     shortcuts: settings.workspaceShortcuts,
     openMissionControl,
     openInbox,
     openPullRequests: openPullRequestInboxTab,
     openIssues: () => openIssuesInboxTab(),
+    toggleSidebar: () => {
+      setMobileTabSwitcherOpen(false);
+      setMobileMoreSheetOpen(false);
+      setSidebarOpen((v) => !v);
+    },
+    stepTab: (delta) => {
+      const tabs = getOrderedWorkspaceTabs();
+      if (tabs.length <= 1) return;
+      const curIdx = getActiveOrderedTabIndex(tabs);
+      const baseIdx = curIdx >= 0 ? curIdx : 0;
+      const nextIdx = (baseIdx + delta + tabs.length) % tabs.length;
+      activateOrderedTab(tabs[nextIdx]);
+    },
+    jumpToTabIndex: (index) => {
+      const tabs = getOrderedWorkspaceTabs();
+      if (index < 0 || index >= tabs.length) return;
+      activateOrderedTab(tabs[index]);
+    },
+    toggleShortcutsModal: () => setShowShortcutsModal((v) => !v),
+    openShortcutsModal: () => setShowShortcutsModal(true),
+    restoreActiveComposerFocus: () => {
+      const sid = focusedSessionIdRef.current;
+      if (sid) {
+        requestComposerFocus(sid);
+      }
+    },
+    isDesktopApp: isTauriEnv(),
   };
 
   const handleSnoozeSession = useCallback(
@@ -5489,6 +5688,7 @@ function App() {
         layoutMode={layoutMode}
         onChangeLayoutMode={handleChangeLayoutMode}
         sidebarOpen={sidebarOpen}
+        toggleSidebarShortcut={settings.workspaceShortcuts.toggleSidebar}
         onToggleSidebar={() => {
           setMobileTabSwitcherOpen(false);
           setMobileMoreSheetOpen(false);
@@ -7513,7 +7713,24 @@ function App() {
           onJumpToNextAttentionTab={handleJumpToNextAttentionTab}
           attentionTabCount={attentionTabCount}
           attentionShortcutLabel={ATTENTION_JUMP_SHORTCUT_LABEL}
-          onClose={() => setShowPalette(false)}
+          onClose={() => {
+            setShowPalette(false);
+            if (focusedSessionIdRef.current) {
+              requestComposerFocus(focusedSessionIdRef.current);
+            }
+          }}
+        />
+      )}
+
+      {showShortcutsModal && (
+        <KeyboardShortcutsModal
+          shortcuts={settings.workspaceShortcuts}
+          isDesktopApp={isTauriEnv()}
+          onEditInSettings={() => {
+            setShowShortcutsModal(false);
+            openSettings("shortcuts");
+          }}
+          onClose={() => setShowShortcutsModal(false)}
         />
       )}
       <FileDownloadsTray />

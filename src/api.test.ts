@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { __resetWsStateForTest } from "./backend";
+import { DEFAULT_WORKSPACE_SHORTCUTS } from "./settings";
 import * as api from "./api";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -1123,6 +1124,7 @@ describe("api Tauri invoke wrappers", () => {
       showSidebarPullRequests: true,
       showSidebarIssues: true,
       workspaceShortcuts: {
+        ...DEFAULT_WORKSPACE_SHORTCUTS,
         missionControl: "Ctrl+Shift+M",
         inbox: "Ctrl+Shift+I",
         pullRequests: "Ctrl+Shift+P",

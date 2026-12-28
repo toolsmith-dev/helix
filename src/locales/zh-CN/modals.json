@@ -256,5 +256,38 @@
     "importing": "正在导入…",
     "importButton_one": "导入 {{count}} 个会话",
     "importButton_other": "导入 {{count}} 个会话"
+  },
+  "shortcuts": {
+    "title": "键盘快捷键",
+    "subtitle": "Helix 导航、输入框控制与待办分诊快捷参考。",
+    "closeAria": "关闭键盘快捷键",
+    "close": "关闭",
+    "editInSettings": "在设置中编辑",
+    "footerHint": "在非文本输入区域按 ? 可随时打开此速查表。",
+    "sections": {
+      "globalWorkspace": "全局与工作区",
+      "navigationTabs": "导航与标签页",
+      "composer": "输入框",
+      "triage": "收件箱 / 议题 / PR"
+    },
+    "items": {
+      "commandPalette": "打开命令面板 / 搜索",
+      "openSettings": "打开设置",
+      "newQuickChat": "新建快速对话",
+      "newTeamwork": "新建代理团队协作会话",
+      "jumpAttention": "跳转到下一条待关注项",
+      "voiceDictation": "开始 / 停止语音听写",
+      "directTabJump": "直接跳转到第 1–9 个标签页",
+      "sendMessage": "发送消息",
+      "insertNewline": "在消息中换行",
+      "slashCommands": "触发斜杠命令选择器",
+      "mentionFiles": "提及工作区文件",
+      "triageNavigate": "上下移动选中项",
+      "triageOpen": "打开或预览选中项",
+      "triageApprove": "快速批准选中项",
+      "triageDismiss": "忽略或拒绝选中项",
+      "triageReplyOrSearch": "回复选中项或聚焦搜索",
+      "triageOpenExternal": "在浏览器中打开选中项"
+    }
   }
 }
