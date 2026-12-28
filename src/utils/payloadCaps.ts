@@ -9,6 +9,7 @@ export const MAX_LIVE_TOOL_FIELD_CHARS = 64 * 1024;
 export const MAX_LIVE_SUBAGENT_FIELD_CHARS = 64 * 1024;
 export const MAX_CONSOLE_ENTRY_TEXT_CHARS = 64 * 1024;
 export const MAX_ACP_LOG_RAW_CHARS = 16 * 1024;
+export const MAX_ACP_LOG_SUMMARY_CHARS = 16 * 1024;
 export const MAX_SESSION_CONSOLE_ENTRIES = 500;
 export const MAX_SESSION_ACP_LOGS = 200;
 export const MAX_WORKER_STREAM_TEXT_CHARS = 64 * 1024;
@@ -154,7 +155,14 @@ export function capAcpLogEntry(entry: AcpLogEntry): AcpLogEntry {
     MAX_ACP_LOG_RAW_CHARS,
     ACP_LOG_TRUNCATED_SUFFIX,
   );
-  return raw === entry.raw ? entry : { ...entry, raw };
+  const summary = truncateTextHead(
+    entry.summary,
+    MAX_ACP_LOG_SUMMARY_CHARS,
+    ACP_LOG_TRUNCATED_SUFFIX,
+  );
+  return raw === entry.raw && summary === entry.summary
+    ? entry
+    : { ...entry, raw, summary };
 }
 
 export function normalizeConsoleEntries(

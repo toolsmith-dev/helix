@@ -18,6 +18,7 @@ import {
   LIVE_TOOL_TRUNCATED_PREFIX,
   LIVE_TOOL_TRUNCATED_SUFFIX,
   MAX_ACP_LOG_RAW_CHARS,
+  MAX_ACP_LOG_SUMMARY_CHARS,
   MAX_CONSOLE_ENTRY_TEXT_CHARS,
   MAX_LIVE_SUBAGENT_FIELD_CHARS,
   MAX_LIVE_TOOL_FIELD_CHARS,
@@ -121,6 +122,21 @@ describe("live payload caps", () => {
     expect(
       capAcpLogEntry(capAcpLogEntry(entry)).raw,
     ).toBe(backendCapped);
+  });
+
+  it("caps ACP log summary from the head and is idempotent", () => {
+    const entry: AcpLogEntry = {
+      ...makeLogEntry(2),
+      summary: `ERROR-START ${"e".repeat(MAX_ACP_LOG_SUMMARY_CHARS + 128)}`,
+    };
+    const capped = capAcpLogEntry(entry);
+    expect(capped).not.toBe(entry);
+    expect(capped.summary.length).toBeLessThanOrEqual(
+      MAX_ACP_LOG_SUMMARY_CHARS,
+    );
+    expect(capped.summary.startsWith("ERROR-START ")).toBe(true);
+    expect(capped.summary.endsWith(ACP_LOG_TRUNCATED_SUFFIX)).toBe(true);
+    expect(capAcpLogEntry(capped)).toBe(capped);
   });
 
   it("caps ACP log raw from the head and trims hydrated logs to the last 200", () => {

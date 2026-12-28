@@ -528,6 +528,7 @@ async fn secrets_get_ignores_allow_all_wildcards_emits_teamwork_metadata_and_nev
         .await
         .expect("start mcp");
 
+    let huge_reason = format!("authenticate deploy CLI {}", "r".repeat(20 * 1024));
     let resp = post_mcp(
         srv.port,
         Some(&proj.id),
@@ -538,7 +539,7 @@ async fn secrets_get_ignores_allow_all_wildcards_emits_teamwork_metadata_and_nev
             "method": "tools/call",
             "params": {
                 "name": "secrets_get",
-                "arguments": { "name": "deploy_token", "reason": "authenticate deploy CLI" }
+                "arguments": { "name": "deploy_token", "reason": huge_reason }
             }
         }),
     )
@@ -562,7 +563,14 @@ async fn secrets_get_ignores_allow_all_wildcards_emits_teamwork_metadata_and_nev
     assert_eq!(perm["toolName"], "secret:DEPLOY_TOKEN");
     assert_eq!(perm["rawInput"]["secretName"], "DEPLOY_TOKEN");
     assert_eq!(perm["rawInput"]["description"], "CI deploy token");
-    assert_eq!(perm["rawInput"]["reason"], "authenticate deploy CLI");
+    let reason = perm["rawInput"]["reason"].as_str().expect("reason string");
+    assert!(reason.len() <= 16 * 1024);
+    assert!(reason.starts_with("authenticate deploy CLI "));
+    assert!(reason.ends_with("\n... [truncated]"));
+    let title = perm["title"].as_str().expect("title string");
+    assert!(title.len() <= 16 * 1024);
+    assert!(title.starts_with("Access secret \"DEPLOY_TOKEN\" — "));
+    assert!(title.ends_with("\n... [truncated]"));
     assert_eq!(perm["parentSessionId"], "parent-sess-1");
     assert_eq!(perm["teamworkRunId"], "run-99");
     assert_eq!(perm["taskKey"], "T1");

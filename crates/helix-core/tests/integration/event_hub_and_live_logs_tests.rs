@@ -1,18 +1,29 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use serde_json::{json, Value};
 
+use helix_core::acp::client::AcpClient;
 use helix_core::acp::protocol::{
-    parse_session_update_notification, SessionUpdate, MAX_LIVE_TOOL_FIELD_BYTES,
+    parse_session_update_notification, PlanEntry, SessionUpdate, MAX_LIVE_TOOL_FIELD_BYTES,
+};
+use helix_core::acp::transports::{
+    Result as TransportResult, ServerRequestHandler, TrafficLogger, Transport,
 };
 use helix_core::db::init_memory_db;
 use helix_core::events::{EventHub, EventSink, FanoutEventSink};
 use helix_core::service::{
-    disconnect_session_acp, get_session_live_state, AcpConsoleEvent, AcpLogEvent,
-    AcpSessionManager, ActiveTurnEntry, PendingPermission, PersistedSubagent,
-    MAX_LIVE_SUBAGENT_FIELD_BYTES, MAX_SESSION_ACP_LOGS, MAX_SESSION_CONSOLE_ENTRIES,
+    create_agent_connection, create_project, create_session, disconnect_session_acp,
+    get_session_live_state, list_messages_for_session, list_pending_permission_events,
+    normalize_plan_entries, send_prompt, AcpConsoleEvent, AcpLogEvent, AcpSessionManager,
+    ActiveTurnEntry, CachedAcpSession, FileChangeEntry, PendingPermission, PersistedSubagent,
+    MAX_ACP_LOG_SUMMARY_BYTES, MAX_LIVE_SUBAGENT_FIELD_BYTES, MAX_PLAN_ENTRY_CONTENT_BYTES,
+    MAX_PLAN_ENTRIES, MAX_SESSION_ACP_LOGS, MAX_SESSION_CONSOLE_ENTRIES,
     MAX_SESSION_CONSOLE_ENTRY_TEXT_BYTES,
 };
+use helix_core::storage::{MAX_CHANGES_SNAPSHOT_BYTES, MAX_SINGLE_FILE_DIFF_BYTES};
 
 struct RecordingSink {
     events: Arc<Mutex<Vec<(String, Value)>>>,
@@ -494,4 +505,326 @@ async fn live_state_normalizes_oversized_subagent_fields_and_pending_permission_
     let nested = raw_input["nested"][0].as_str().expect("nested string");
     assert!(nested.len() <= 16 * 1024);
     assert!(nested.ends_with("\n... [truncated]"));
+}
+
+#[tokio::test]
+async fn acp_log_summary_is_capped_and_pending_permission_containers_are_truncated() {
+    let mgr = AcpSessionManager::default();
+    let sid = "session-log-summary-cap";
+    let huge_summary = format!(
+        "ERROR-START {}",
+        "e".repeat(MAX_ACP_LOG_SUMMARY_BYTES + 1024)
+    );
+    mgr.push_acp_log(AcpLogEvent {
+        session_id: sid.to_string(),
+        timestamp: "2026-01-01T00:00:00Z".to_string(),
+        direction: "in".to_string(),
+        summary: huge_summary,
+        raw: "{}".to_string(),
+    });
+    let logs = mgr.get_acp_logs(sid);
+    assert_eq!(logs.len(), 1);
+    let summary = &logs[0].summary;
+    assert!(summary.len() <= MAX_ACP_LOG_SUMMARY_BYTES);
+    assert!(summary.starts_with("ERROR-START "));
+    assert!(summary.ends_with("\n... [truncated]"));
+    assert_eq!(summary.matches("... [truncated]").count(), 1);
+
+    let arr: Vec<Value> = (0..300).map(|i| json!(i)).collect();
+    let mut obj = serde_json::Map::new();
+    for i in 0..300 {
+        obj.insert(format!("key_{}", i), json!({ "value": i }));
+    }
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    mgr.pending_permissions.lock().await.insert(
+        "perm-containers".to_string(),
+        PendingPermission {
+            session_id: sid.to_string(),
+            project_id: None,
+            tool_name: "write_file".to_string(),
+            event_payload: json!({
+                "requestId": "perm-containers",
+                "sessionId": sid,
+                "title": "Permission",
+                "toolName": "write_file",
+                "rawInput": {
+                    "arr": arr,
+                    "obj": obj,
+                    "deep": { "text": "q".repeat(20 * 1024) }
+                }
+            }),
+            created_at: chrono::Utc::now(),
+            tx,
+        },
+    );
+
+    let live = get_session_live_state(&mgr, sid.to_string())
+        .await
+        .expect("live state with pending permission");
+    let raw_input = &live.pending_permissions[0]["rawInput"];
+    assert_eq!(raw_input["arr"].as_array().expect("arr").len(), 256);
+    assert_eq!(raw_input["obj"].as_object().expect("obj").len(), 256);
+    let deep_text = raw_input["deep"]["text"].as_str().expect("deep text");
+    assert!(deep_text.len() <= 16 * 1024);
+    assert!(deep_text.ends_with("\n... [truncated]"));
+
+    let listed = list_pending_permission_events(&mgr).await;
+    assert_eq!(listed.len(), 1);
+    let listed_input = &listed[0]["rawInput"];
+    assert_eq!(listed_input["arr"].as_array().expect("arr").len(), 256);
+    assert_eq!(listed_input["obj"].as_object().expect("obj").len(), 256);
+    let listed_text = listed_input["deep"]["text"]
+        .as_str()
+        .expect("listed deep text");
+    assert!(listed_text.len() <= 16 * 1024);
+    assert!(listed_text.ends_with("\n... [truncated]"));
+}
+
+#[test]
+fn plan_entries_are_bounded_and_content_is_capped_from_head_utf8_safely() {
+    let mut entries: Vec<PlanEntry> = (0..300)
+        .map(|i| PlanEntry {
+            content: format!("step {}", i),
+            status: "pending".to_string(),
+            priority: None,
+        })
+        .collect();
+    let suffix = "\n... [truncated]";
+    let body_budget = MAX_PLAN_ENTRY_CONTENT_BYTES - suffix.len();
+    let mut expected = String::from("PLAN-START ");
+    while expected.len() + "🚀".len() <= body_budget {
+        expected.push_str("🚀");
+    }
+    expected.push_str(suffix);
+    entries[0].content = format!(
+        "PLAN-START {}IGNORED",
+        "🚀".repeat(MAX_PLAN_ENTRY_CONTENT_BYTES / 4 + 64)
+    );
+
+    normalize_plan_entries(&mut entries);
+    assert_eq!(entries.len(), MAX_PLAN_ENTRIES);
+    assert_eq!(entries[0].content, expected);
+    assert!(entries[0].content.len() <= MAX_PLAN_ENTRY_CONTENT_BYTES);
+}
+
+fn assert_capped_file_changes_value(changes: &Value) -> Vec<FileChangeEntry> {
+    let entries: Vec<FileChangeEntry> =
+        serde_json::from_value(changes.clone()).expect("file changes payload");
+    assert!(!entries.is_empty());
+    for entry in &entries {
+        assert!(
+            entry.diff.len() <= MAX_SINGLE_FILE_DIFF_BYTES,
+            "file {} diff len {} exceeds cap",
+            entry.path,
+            entry.diff.len()
+        );
+    }
+    assert!(
+        entries.iter().any(|e| e.diff_omitted_reason.as_deref() == Some("truncated")),
+        "expected at least one truncated diff in oversized fixture"
+    );
+    let serialized = serde_json::to_string(&entries).expect("serialize capped changes");
+    assert!(
+        serialized.len() <= MAX_CHANGES_SNAPSHOT_BYTES,
+        "snapshot len {} exceeds {}",
+        serialized.len(),
+        MAX_CHANGES_SNAPSHOT_BYTES
+    );
+    entries
+}
+
+struct FileChangesMockTransport {
+    dir: PathBuf,
+    wrote: AtomicBool,
+}
+
+impl FileChangesMockTransport {
+    fn new(dir: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            dir,
+            wrote: AtomicBool::new(false),
+        })
+    }
+
+    fn extract_id(request: &str) -> u64 {
+        serde_json::from_str::<Value>(request)
+            .ok()
+            .and_then(|v| v.get("id").and_then(|id| id.as_u64()))
+            .unwrap_or(1)
+    }
+}
+
+#[async_trait]
+impl Transport for FileChangesMockTransport {
+    async fn send(&self, _message: String) -> TransportResult<()> {
+        Ok(())
+    }
+
+    async fn recv(&self) -> TransportResult<Option<String>> {
+        Ok(None)
+    }
+
+    async fn request_response(&self, request: String) -> TransportResult<String> {
+        let id = Self::extract_id(&request);
+        Ok(json!({ "jsonrpc": "2.0", "id": id, "result": {} }).to_string())
+    }
+
+    async fn request_response_with_notifications(
+        &self,
+        request: String,
+        on_notification: Box<dyn Fn(String) + Send + Sync>,
+    ) -> TransportResult<String> {
+        self.request_response_with_handlers(request, on_notification, None, None)
+            .await
+    }
+
+    async fn request_response_with_handlers(
+        &self,
+        request: String,
+        on_notification: Box<dyn Fn(String) + Send + Sync>,
+        _on_server_request: Option<ServerRequestHandler>,
+        _on_traffic: Option<TrafficLogger>,
+    ) -> TransportResult<String> {
+        let id = Self::extract_id(&request);
+        let method = serde_json::from_str::<Value>(&request)
+            .ok()
+            .and_then(|v| v.get("method").and_then(|m| m.as_str()).map(str::to_string))
+            .unwrap_or_default();
+        if method == "session/prompt" {
+            if !self.wrote.swap(true, Ordering::SeqCst) {
+                for i in 0..20 {
+                    std::fs::write(
+                        self.dir.join(format!("big_{}.txt", i)),
+                        "x".repeat(100 * 1024),
+                    )?;
+                }
+            }
+            on_notification(
+                json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "acp-file-changes-cap",
+                        "update": {
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": "tc-mutate",
+                            "title": "bash",
+                            "name": "bash",
+                            "kind": "execute",
+                            "status": "completed"
+                        }
+                    }
+                })
+                .to_string(),
+            );
+        }
+        Ok(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "stopReason": "end_turn" }
+        })
+        .to_string())
+    }
+
+    async fn close(&self) -> TransportResult<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn live_turn_file_changes_are_capped_before_emit_and_persist() {
+    let db = init_memory_db().await.expect("init memory db");
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let dir = std::env::temp_dir().join(format!(
+        "helix-file-changes-cap-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp workspace");
+
+    let project = create_project(
+        &db,
+        "FileChangesCapProj".to_string(),
+        String::new(),
+        String::new(),
+        dir.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+    let agent = create_agent_connection(
+        &db,
+        "Mock".to_string(),
+        "stdio".to_string(),
+        json!({ "command": "mock" }).to_string(),
+        None,
+    )
+    .await
+    .expect("create agent");
+    let session = create_session(
+        &db,
+        Some(project.id.clone()),
+        "File changes cap".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .expect("create session");
+
+    let transport = FileChangesMockTransport::new(dir.clone());
+    let client = Arc::new(AcpClient::from_transport(transport));
+    acp_manager.sessions.lock().await.insert(
+        session.id.clone(),
+        CachedAcpSession {
+            agent_id: agent.id.clone(),
+            client,
+            acp_session_id: "acp-file-changes-cap".to_string(),
+            config_options: Vec::new(),
+            context_sent: true,
+            needs_context_reinjection: false,
+            supports_images: false,
+            supports_audio: false,
+            supports_embedded_context: false,
+            supports_session_list: false,
+            supports_session_load: false,
+            supports_session_resume: false,
+            supports_session_fork: false,
+            working_dir: dir.to_string_lossy().to_string(),
+            last_activity: Arc::new(std::sync::Mutex::new(std::time::Instant::now())),
+        },
+    );
+
+    let (sink, recorded) = RecordingSink::new();
+    send_prompt(
+        Some(Arc::new(sink) as Arc<dyn EventSink>),
+        &db,
+        &acp_manager,
+        session.id.clone(),
+        "modify many files".to_string(),
+        None,
+    )
+    .await
+    .expect("send prompt");
+
+    let events = recorded.lock().unwrap().clone();
+    let event_changes = events
+        .iter()
+        .find(|(e, p)| e == "prompt-update" && p["type"] == "fileChanges")
+        .map(|(_, p)| p["changes"].clone())
+        .expect("expected emitted fileChanges prompt-update");
+    let capped_entries = assert_capped_file_changes_value(&event_changes);
+    assert_eq!(capped_entries.len(), 20);
+
+    let msgs = list_messages_for_session(&db, session.id.clone())
+        .await
+        .expect("list messages");
+    let persisted = msgs
+        .iter()
+        .find(|m| m.role == "changes")
+        .expect("persisted changes message");
+    let persisted_value: Value =
+        serde_json::from_str(&persisted.content).expect("persisted changes json");
+    assert_eq!(event_changes, persisted_value);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

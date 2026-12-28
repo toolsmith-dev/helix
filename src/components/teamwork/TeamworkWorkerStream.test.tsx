@@ -735,6 +735,168 @@ describe("TeamworkWorkerStream", () => {
     expect(screen.getAllByText("Run manage_task")).toHaveLength(16);
   });
 
+  it("keeps the pinned transcript entry and rebuilds tool grouping when task completion appends persisted messages", async () => {
+    const assistantMessages: Message[] = Array.from({ length: 80 }, (_, i) => ({
+      id: `assistant-${i}`,
+      session_id: "ws1",
+      role: "assistant",
+      content: `Assistant reply ${i}`,
+      created_at: "",
+    }));
+    vi.mocked(listMessagesForSession).mockResolvedValue(assistantMessages);
+
+    const { rerender } = render(
+      <TeamworkWorkerStream task={task} onOpenWorkerSession={vi.fn()} />,
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Assistant reply 79")).toBeInTheDocument();
+    });
+
+    const transcript = screen.getByTestId("worker-transcript-scroll");
+    mockScrollMetrics(transcript, () => 10000, 500, 100);
+    fireEvent.scroll(transcript);
+    expect(screen.getByText("Assistant reply 50")).toBeInTheDocument();
+
+    const appendedTools: Message[] = Array.from({ length: 3 }, (_, i) => ({
+      id: `live-tool-${i}`,
+      session_id: "ws1",
+      role: "tool",
+      content: JSON.stringify({
+        toolCallId: `live-tc-${i}`,
+        title: "Run manage_task",
+        name: "manage_task",
+        status: "completed",
+        output: `live poll ${i}`,
+      }),
+      created_at: "",
+    }));
+    const appendedAssistant: Message = {
+      id: "assistant-80",
+      session_id: "ws1",
+      role: "assistant",
+      content: "Assistant reply 80",
+      created_at: "",
+    };
+    vi.mocked(listMessagesForSession).mockResolvedValue([
+      ...assistantMessages,
+      ...appendedTools,
+      appendedAssistant,
+    ]);
+
+    rerender(
+      <TeamworkWorkerStream
+        task={{ ...task, status: "completed" }}
+        onOpenWorkerSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Assistant reply 80")).toBeInTheDocument();
+    });
+    expect(transcript.scrollTop).toBe(100);
+    expect(screen.getByText("Assistant reply 50")).toBeInTheDocument();
+    expect(screen.queryByText("Assistant reply 49")).not.toBeInTheDocument();
+    expect(screen.getByText("×3")).toBeInTheDocument();
+    expect(screen.getAllByText("Run manage_task")).toHaveLength(1);
+    expect(
+      screen.getByRole("button", { name: /Load earlier \(50 hidden\)/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("auto-follows persisted transcript appends while at the bottom", async () => {
+    const assistantMessages: Message[] = Array.from({ length: 80 }, (_, i) => ({
+      id: `assistant-${i}`,
+      session_id: "ws1",
+      role: "assistant",
+      content: `Assistant reply ${i}`,
+      created_at: "",
+    }));
+    vi.mocked(listMessagesForSession).mockResolvedValue(assistantMessages);
+
+    const { rerender } = render(
+      <TeamworkWorkerStream task={task} onOpenWorkerSession={vi.fn()} />,
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Assistant reply 79")).toBeInTheDocument();
+    });
+
+    const transcript = screen.getByTestId("worker-transcript-scroll");
+    let scrollHeight = 10000;
+    mockScrollMetrics(transcript, () => scrollHeight, 500, 9500);
+    fireEvent.scroll(transcript);
+
+    const appended: Message[] = ["Assistant reply 80", "Assistant reply 81"].map(
+      (content, i) => ({
+        id: `assistant-${80 + i}`,
+        session_id: "ws1",
+        role: "assistant",
+        content,
+        created_at: "",
+      }),
+    );
+    vi.mocked(listMessagesForSession).mockResolvedValue([
+      ...assistantMessages,
+      ...appended,
+    ]);
+    scrollHeight = 10200;
+
+    rerender(
+      <TeamworkWorkerStream
+        task={{ ...task, status: "completed" }}
+        onOpenWorkerSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Assistant reply 81")).toBeInTheDocument();
+    });
+    expect(transcript.scrollTop).toBe(10200);
+  });
+
+  it("resets the transcript tail window on doneVersion reload", async () => {
+    const assistantMessages: Message[] = Array.from({ length: 80 }, (_, i) => ({
+      id: `assistant-${i}`,
+      session_id: "ws1",
+      role: "assistant",
+      content: `Assistant reply ${i}`,
+      created_at: "",
+    }));
+    vi.mocked(listMessagesForSession).mockResolvedValue(assistantMessages);
+
+    render(<TeamworkWorkerStream task={task} onOpenWorkerSession={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByText("Assistant reply 79")).toBeInTheDocument();
+    });
+
+    const transcript = screen.getByTestId("worker-transcript-scroll");
+    mockScrollMetrics(transcript, () => 10000, 500, 100);
+    fireEvent.scroll(transcript);
+    expect(screen.getByText("Assistant reply 50")).toBeInTheDocument();
+
+    const reloaded: Message[] = Array.from({ length: 90 }, (_, i) => ({
+      id: `assistant-${i}`,
+      session_id: "ws1",
+      role: "assistant",
+      content: `Assistant reply ${i}`,
+      created_at: "",
+    }));
+    vi.mocked(listMessagesForSession).mockResolvedValueOnce(reloaded);
+
+    act(() => {
+      listeners.get("prompt-update")?.({
+        payload: { session_id: "ws1", type: "done" },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Assistant reply 89")).toBeInTheDocument();
+    });
+    // doneVersion reload clears messages first, so the old pinned anchor is
+    // intentionally reset and the fresh list renders its initial tail.
+    expect(screen.queryByText("Assistant reply 50")).not.toBeInTheDocument();
+    expect(screen.getByText("Assistant reply 60")).toBeInTheDocument();
+  });
+
   it("preserves the transcript window while following at bottom and when scrolled up during live appends", async () => {
     const assistantMessages: Message[] = Array.from({ length: 80 }, (_, i) => ({
       id: `assistant-${i}`,

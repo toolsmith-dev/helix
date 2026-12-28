@@ -6,7 +6,10 @@ use helix_core::db::init_memory_db;
 use helix_core::events::EventSink;
 use helix_core::models::REMOTE_SYNC_MODE_EXISTING_PATH;
 use helix_core::secrets::SecretStore;
-use helix_core::service::{self, AcpConsoleEvent, AcpLogEvent, AcpSessionManager, SessionLiveState};
+use helix_core::service::{
+    self, AcpConsoleEvent, AcpLogEvent, AcpSessionManager, FileChangeEntry, SessionLiveState,
+};
+use helix_core::storage::{MAX_CHANGES_SNAPSHOT_BYTES, MAX_SINGLE_FILE_DIFF_BYTES};
 use helix_core::worker::peer::RemoteWorkerEventSink;
 use helix_core::worker::CreateSessionWorkerOptions;
 use helix_core::worker_nodes::{
@@ -43,6 +46,8 @@ struct MockActivityPeerHandle {
     base_url: String,
     clear_calls: Arc<Mutex<Vec<Value>>>,
     live_state_response: Arc<Mutex<Option<SessionLiveState>>>,
+    task_file_changes: Arc<Mutex<Option<Value>>>,
+    rpc_prompt_file_changes: Arc<Mutex<Option<Value>>>,
 }
 
 async fn start_mock_activity_peer(remote_sid: &'static str) -> MockActivityPeerHandle {
@@ -52,9 +57,13 @@ async fn start_mock_activity_peer(remote_sid: &'static str) -> MockActivityPeerH
     let (ws_tx, _) = broadcast::channel::<String>(256);
     let clear_calls = Arc::new(Mutex::new(Vec::<Value>::new()));
     let live_state_response = Arc::new(Mutex::new(None::<SessionLiveState>));
+    let task_file_changes = Arc::new(Mutex::new(None::<Value>));
+    let rpc_prompt_file_changes = Arc::new(Mutex::new(None::<Value>));
 
     let clear_calls_srv = clear_calls.clone();
     let live_state_srv = live_state_response.clone();
+    let task_file_changes_srv = task_file_changes.clone();
+    let rpc_prompt_file_changes_srv = rpc_prompt_file_changes.clone();
 
     tokio::spawn(async move {
         loop {
@@ -64,6 +73,8 @@ async fn start_mock_activity_peer(remote_sid: &'static str) -> MockActivityPeerH
             let ws_tx = ws_tx.clone();
             let clear_calls = clear_calls_srv.clone();
             let live_state = live_state_srv.clone();
+            let task_file_changes = task_file_changes_srv.clone();
+            let rpc_prompt_file_changes = rpc_prompt_file_changes_srv.clone();
 
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 16384];
@@ -140,6 +151,7 @@ async fn start_mock_activity_peer(remote_sid: &'static str) -> MockActivityPeerH
                         .to_string();
                     let remote_task_id_bg = remote_task_id.clone();
                     let ws_tx_bg = ws_tx.clone();
+                    let task_file_changes_bg = task_file_changes.clone();
                     tokio::spawn(async move {
                         let remote_task_id = remote_task_id_bg;
                         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -280,19 +292,22 @@ async fn start_mock_activity_peer(remote_sid: &'static str) -> MockActivityPeerH
                                 "usage": { "inputTokens": 120, "outputTokens": 45 },
                             }),
                         );
+                        let changes = task_file_changes_bg.lock().unwrap().clone().unwrap_or_else(|| {
+                            json!([
+                                {
+                                    "path": "src/main.rs",
+                                    "status": "modified",
+                                    "added": 1,
+                                    "removed": 0,
+                                    "diff": "+println!(\"hi\");"
+                                }
+                            ])
+                        });
                         emit(
                             "worker:file_changes",
                             json!({
                                 "remoteTaskId": remote_task_id,
-                                "changes": [
-                                    {
-                                        "path": "src/main.rs",
-                                        "status": "modified",
-                                        "added": 1,
-                                        "removed": 0,
-                                        "diff": "+println!(\"hi\");"
-                                    }
-                                ]
+                                "changes": changes
                             }),
                         );
                         emit(
@@ -339,6 +354,7 @@ async fn start_mock_activity_peer(remote_sid: &'static str) -> MockActivityPeerH
                     ("200 OK", json!({ "id": remote_sid }).to_string())
                 } else if req_line.starts_with("POST /api/rpc/send_prompt") {
                     let ws_tx_bg = ws_tx.clone();
+                    let rpc_file_changes_bg = rpc_prompt_file_changes.clone();
                     tokio::spawn(async move {
                         tokio::time::sleep(Duration::from_millis(20)).await;
                         let emit = |event: &str, payload: Value| {
@@ -441,6 +457,16 @@ async fn start_mock_activity_peer(remote_sid: &'static str) -> MockActivityPeerH
                                 "usage": { "inputTokens": 300, "outputTokens": 75 },
                             }),
                         );
+                        if let Some(changes) = rpc_file_changes_bg.lock().unwrap().clone() {
+                            emit(
+                                "prompt-update",
+                                json!({
+                                    "session_id": remote_sid,
+                                    "type": "fileChanges",
+                                    "changes": changes,
+                                }),
+                            );
+                        }
                         emit(
                             "prompt-update",
                             json!({
@@ -483,6 +509,8 @@ async fn start_mock_activity_peer(remote_sid: &'static str) -> MockActivityPeerH
         base_url,
         clear_calls,
         live_state_response,
+        task_file_changes,
+        rpc_prompt_file_changes,
     }
 }
 
@@ -923,4 +951,165 @@ async fn get_session_live_state_and_clear_logs_bridge_to_remote_worker() {
     assert_eq!(clear_calls.len(), 1);
     assert_eq!(clear_calls[0]["sessionId"], "remote-sid-hydrate");
     assert_eq!(clear_calls[0]["scope"], "acp");
+}
+
+fn huge_remote_file_changes() -> Value {
+    json!(
+        (0..20)
+            .map(|i| {
+                json!({
+                    "path": format!("src/big_{}.rs", i),
+                    "status": "added",
+                    "added": 1000,
+                    "removed": 0,
+                    "diff": format!("+{}", "x".repeat(100 * 1024))
+                })
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+fn assert_capped_remote_file_changes(changes: &Value) -> Vec<FileChangeEntry> {
+    let entries: Vec<FileChangeEntry> =
+        serde_json::from_value(changes.clone()).expect("file changes payload");
+    assert_eq!(entries.len(), 20);
+    for entry in &entries {
+        assert!(
+            entry.diff.len() <= MAX_SINGLE_FILE_DIFF_BYTES,
+            "file {} diff len {} exceeds cap",
+            entry.path,
+            entry.diff.len()
+        );
+    }
+    assert!(entries
+        .iter()
+        .any(|e| e.diff_omitted_reason.as_deref() == Some("truncated")));
+    let serialized = serde_json::to_string(&entries).expect("serialize capped changes");
+    assert!(
+        serialized.len() <= MAX_CHANGES_SNAPSHOT_BYTES,
+        "snapshot len {} exceeds {}",
+        serialized.len(),
+        MAX_CHANGES_SNAPSHOT_BYTES
+    );
+    entries
+}
+
+#[tokio::test]
+async fn remote_live_file_changes_are_capped_on_worker_and_prompt_update_paths() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+    let peer = start_mock_activity_peer("remote-sid-filecaps").await;
+    let huge = huge_remote_file_changes();
+    *peer.task_file_changes.lock().unwrap() = Some(huge.clone());
+    *peer.rpc_prompt_file_changes.lock().unwrap() = Some(huge);
+
+    let node = create_worker_node(
+        &db,
+        &acp.secret_store,
+        UpsertWorkerNodeInput {
+            name: "File Caps Worker".to_string(),
+            kind: WORKER_KIND_REMOTE_HELIX.to_string(),
+            url: peer.base_url.clone(),
+            auth_token: Some("tok-fc".to_string()),
+            device_id: Some("dev-fc".to_string()),
+            default_agent_connection_id: Some("remote-agent-1".to_string()),
+            max_permission_mode: Some("allow_all".to_string()),
+            propagate_skills: false,
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let session = service::create_session_with_worker(
+        &db,
+        None,
+        "Remote File Caps".to_string(),
+        None,
+        Some(CreateSessionWorkerOptions {
+            worker_node_id: Some(node.id.clone()),
+            remote_working_dir: Some("/remote/repo".to_string()),
+            remote_sync_mode: Some(REMOTE_SYNC_MODE_EXISTING_PATH.to_string()),
+            save_project_mapping: Some(false),
+        }),
+    )
+    .await
+    .unwrap();
+
+    // Path 1: worker:file_changes WS event during the initial worker task turn.
+    let sink1 = Arc::new(RecordingEventSink::default());
+    service::send_prompt(
+        Some(sink1.clone() as Arc<dyn EventSink>),
+        &db,
+        &acp,
+        session.id.clone(),
+        "first remote turn".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let ev1 = sink1.snapshot();
+    let changes1 = ev1
+        .iter()
+        .find(|(e, p)| {
+            e == "prompt-update"
+                && p["session_id"] == session.id
+                && p["type"] == "fileChanges"
+        })
+        .map(|(_, p)| p["changes"].clone())
+        .expect("expected worker:file_changes forward");
+    assert_capped_remote_file_changes(&changes1);
+    let msgs1 = service::list_messages_for_session(&db, session.id.clone())
+        .await
+        .unwrap();
+    let persisted1: Value = serde_json::from_str(
+        &msgs1
+            .iter()
+            .rev()
+            .find(|m| m.role == "changes")
+            .expect("persisted change snapshot")
+            .content,
+    )
+    .expect("persisted changes json");
+    assert_eq!(changes1, persisted1);
+
+    // Path 2: prompt-update fileChanges forwarded from the peer follow-up RPC turn.
+    let sink2 = Arc::new(RecordingEventSink::default());
+    service::send_prompt(
+        Some(sink2.clone() as Arc<dyn EventSink>),
+        &db,
+        &acp,
+        session.id.clone(),
+        "second remote turn".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let ev2 = sink2.snapshot();
+    let changes2 = ev2
+        .iter()
+        .find(|(e, p)| {
+            e == "prompt-update"
+                && p["session_id"] == session.id
+                && p["type"] == "fileChanges"
+        })
+        .map(|(_, p)| p["changes"].clone())
+        .expect("expected prompt-update fileChanges forward");
+    assert_capped_remote_file_changes(&changes2);
+    let msgs2 = service::list_messages_for_session(&db, session.id.clone())
+        .await
+        .unwrap();
+    let persisted2: Value = serde_json::from_str(
+        &msgs2
+            .iter()
+            .rev()
+            .find(|m| m.role == "changes")
+            .expect("persisted follow-up change snapshot")
+            .content,
+    )
+    .expect("persisted follow-up changes json");
+    assert_eq!(changes2, persisted2);
 }

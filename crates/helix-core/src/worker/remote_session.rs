@@ -1235,7 +1235,7 @@ fn upsert_live_compaction(
     payload: &Value,
 ) -> Option<PersistedCompaction> {
     let raw = payload.get("compaction")?;
-    let incoming: PersistedCompaction = serde_json::from_value(raw.clone()).ok()?;
+    let mut incoming: PersistedCompaction = serde_json::from_value(raw.clone()).ok()?;
     if incoming.compaction_id.trim().is_empty() {
         return None;
     }
@@ -1250,6 +1250,7 @@ fn upsert_live_compaction(
             incoming.after_tokens,
         ));
     }
+    service::normalize_live_compaction(&mut incoming);
     Some(incoming)
 }
 
@@ -2246,9 +2247,10 @@ async fn apply_remote_prompt_update_event(
         }
         "plan" => {
             if let Some(entries_val) = update.get("entries") {
-                if let Ok(parsed) =
+                if let Ok(mut parsed) =
                     serde_json::from_value::<Vec<PlanEntry>>(entries_val.clone())
                 {
+                    service::normalize_plan_entries(&mut parsed);
                     if let Ok(mut guard) = active_turn.plan.lock() {
                         *guard = parsed.clone();
                     }
@@ -2326,6 +2328,7 @@ async fn apply_remote_prompt_update_event(
                 if let Ok(parsed) =
                     serde_json::from_value::<Vec<FileChangeEntry>>(changes_val.clone())
                 {
+                    let parsed = crate::storage::cap_file_change_entries(parsed);
                     *file_changes = parsed.clone();
                     if let Some(s) = sink {
                         s.emit(
@@ -3843,9 +3846,10 @@ async fn dispatch_initial_remote_bound_turn(
                             }
                             "worker:plan" => {
                                 if let Some(entries_val) = payload.get("entries") {
-                                    if let Ok(parsed) =
+                                    if let Ok(mut parsed) =
                                         serde_json::from_value::<Vec<PlanEntry>>(entries_val.clone())
                                     {
+                                        service::normalize_plan_entries(&mut parsed);
                                         if let Ok(mut guard) = active_turn.plan.lock() {
                                             *guard = parsed.clone();
                                         }
@@ -3926,6 +3930,7 @@ async fn dispatch_initial_remote_bound_turn(
                                     if let Ok(parsed) =
                                         serde_json::from_value::<Vec<FileChangeEntry>>(changes_val.clone())
                                     {
+                                        let parsed = crate::storage::cap_file_change_entries(parsed);
                                         file_changes = parsed.clone();
                                         if let Some(ref s) = sink {
                                             s.emit(

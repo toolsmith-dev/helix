@@ -47,7 +47,8 @@ export interface TailWindowResult<T> {
   /**
    * Drop the pinned anchor when follow returns to the bottom. Earlier entries
    * the user already loaded stay visible (windowSize stays expanded) until
-   * `resetKey` changes / the panel unmounts.
+   * `resetKey` changes, the backing list becomes empty, or the panel unmounts.
+@@
    */
   releaseStart: () => void;
 }
@@ -67,7 +68,8 @@ interface TailWindowState {
  * identity/key so live appends at the tail never drop the entry being read.
  * If the anchor is evicted from the front of a capped ring buffer, the window
  * falls back to the oldest surviving entries (`startIndex = 0`) instead of
- * snapping back to the tail.
+ * snapping back to the tail. Clearing the backing list resets `windowSize` to
+ * `initialCount`.
  */
 export function useTailWindow<T>(
   items: T[],
@@ -86,10 +88,9 @@ export function useTailWindow<T>(
   }));
 
   let current = state;
-  if (
-    state.resetKey !== resetKey ||
-    (state.anchored && items.length === 0)
-  ) {
+  const listCleared = items.length === 0 &&
+    (state.anchored || state.windowSize !== initial || state.anchorKey !== null);
+  if (state.resetKey !== resetKey || listCleared) {
     current = {
       resetKey,
       windowSize: initial,

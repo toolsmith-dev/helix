@@ -75,6 +75,37 @@ describe("useTailWindow", () => {
     expect(result.current.hiddenCount).toBe(100);
   });
 
+  it("resets the expanded window when the backend list is cleared after load earlier and release", () => {
+    const initialItems = makeItems(0, 100);
+    const { result, rerender } = renderHook(
+      ({ items }) =>
+        useTailWindow(items, {
+          initialCount: 10,
+          chunkSize: 10,
+          resetKey: "s-clear",
+        }),
+      { initialProps: { items: initialItems } },
+    );
+
+    for (let i = 0; i < 5; i++) {
+      act(() => result.current.loadEarlier());
+    }
+    act(() => result.current.releaseStart());
+    expect(result.current.visibleItems).toHaveLength(60);
+    expect(result.current.hiddenCount).toBe(40);
+
+    // Clear the list (e.g. logs cleared while not anchored).
+    rerender({ items: [] });
+    expect(result.current.visibleItems).toEqual([]);
+    expect(result.current.hiddenCount).toBe(0);
+
+    // New entries start from the initial tail size, not the old expanded size.
+    const fresh = makeItems(200, 250);
+    rerender({ items: fresh });
+    expect(ids(result.current.visibleItems)).toEqual(ids(fresh).slice(-10));
+    expect(result.current.hiddenCount).toBe(40);
+  });
+
   it("resets a pinned anchor when the backing list is cleared", () => {
     const initialItems = makeItems(0, 50);
     const { result, rerender } = renderHook(

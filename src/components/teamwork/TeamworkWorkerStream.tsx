@@ -620,6 +620,8 @@ export default function TeamworkWorkerStream({
   }, [workerSessionId]);
 
   useEffect(() => {
+    // Reload on worker change / doneVersion. Clearing first intentionally resets
+    // the transcript window anchor; the fresh persisted list reloads in tail mode.
     setMessages([]);
     if (!workerSessionId) return;
     let active = true;

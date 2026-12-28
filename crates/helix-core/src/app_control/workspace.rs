@@ -631,6 +631,7 @@ pub async fn request_inline_approval(
         );
     }
 
+    service::cap_pending_permission_payload(&mut event_payload);
     ctx.acp_manager.pending_permissions.lock().await.insert(
         request_id.clone(),
         PendingPermission {

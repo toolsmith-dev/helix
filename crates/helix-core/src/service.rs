@@ -52,6 +52,9 @@ const DEFAULT_AGENT_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::fr
 const LIVE_TEXT_TRUNCATED_PREFIX: &str = "... [truncated]\n";
 const LIVE_TEXT_TRUNCATED_SUFFIX: &str = "\n... [truncated]";
 pub const MAX_LIVE_SUBAGENT_FIELD_BYTES: usize = 64 * 1024;
+pub const MAX_LIVE_COMPACTION_FIELD_BYTES: usize = 64 * 1024;
+pub const MAX_PLAN_ENTRIES: usize = 256;
+pub const MAX_PLAN_ENTRY_CONTENT_BYTES: usize = 64 * 1024;
 const MAX_PENDING_PERMISSION_STRING_BYTES: usize = 16 * 1024;
 const MAX_PENDING_PERMISSION_CONTAINER_ITEMS: usize = 256;
 
@@ -2025,7 +2028,11 @@ pub async fn list_pending_permission_events(acp_manager: &AcpSessionManager) -> 
         .lock()
         .await
         .values()
-        .map(|p| p.event_payload.clone())
+        .map(|p| {
+            let mut payload = p.event_payload.clone();
+            cap_pending_permission_payload(&mut payload);
+            payload
+        })
         .collect()
 }
 
@@ -2062,7 +2069,7 @@ fn cap_json_strings(value: &mut Value) {
     }
 }
 
-fn cap_pending_permission_payload(payload: &mut Value) {
+pub fn cap_pending_permission_payload(payload: &mut Value) {
     let Some(obj) = payload.as_object_mut() else {
         return;
     };
@@ -2089,6 +2096,30 @@ fn cap_live_subagent_field_tail(field: &mut Option<String>) {
     }
 }
 
+pub fn normalize_live_compaction(compaction: &mut PersistedCompaction) {
+    cap_live_subagent_field_head(&mut compaction.summary);
+    cap_live_subagent_field_head(&mut compaction.error);
+}
+
+pub fn normalize_plan_entries(entries: &mut Vec<PlanEntry>) {
+    if entries.len() > MAX_PLAN_ENTRIES {
+        entries.truncate(MAX_PLAN_ENTRIES);
+    }
+    for entry in entries.iter_mut() {
+        if entry.content.len() > MAX_PLAN_ENTRY_CONTENT_BYTES {
+            entry.content = cap_live_text_head(&entry.content, MAX_PLAN_ENTRY_CONTENT_BYTES);
+        }
+        if entry.status.len() > MAX_LIVE_SUBAGENT_FIELD_BYTES {
+            entry.status = cap_live_text_head(&entry.status, MAX_LIVE_SUBAGENT_FIELD_BYTES);
+        }
+        if let Some(priority) = entry.priority.as_mut() {
+            if priority.len() > MAX_LIVE_SUBAGENT_FIELD_BYTES {
+                *priority = cap_live_text_head(priority, MAX_LIVE_SUBAGENT_FIELD_BYTES);
+            }
+        }
+    }
+}
+
 fn normalize_live_subagent(subagent: &mut PersistedSubagent) {
     cap_live_subagent_field_head(&mut subagent.title);
     cap_live_subagent_field_head(&mut subagent.description);
@@ -2106,9 +2137,11 @@ fn normalize_live_state_payload(mut live: SessionLiveState) -> SessionLiveState 
         }
     }
     for entry in &mut live.acp_logs {
-        if entry.raw.len() > MAX_ACP_LOG_RAW_BYTES {
-            entry.raw = truncate_acp_log_raw(&entry.raw, MAX_ACP_LOG_RAW_BYTES);
-        }
+        cap_acp_log_entry(entry);
+    }
+    normalize_plan_entries(&mut live.plan);
+    for compaction in &mut live.compactions {
+        normalize_live_compaction(compaction);
     }
     for tc in &mut live.tool_calls {
         tc.title = cap_live_tool_title(std::mem::take(&mut tc.title));
@@ -5616,16 +5649,24 @@ fn record_console_entry(
 }
 
 pub const MAX_ACP_LOG_RAW_BYTES: usize = 16 * 1024;
+pub const MAX_ACP_LOG_SUMMARY_BYTES: usize = 16 * 1024;
 pub const ACP_LOG_TRUNCATED_SUFFIX: &str = LIVE_TEXT_TRUNCATED_SUFFIX;
 
 pub fn truncate_acp_log_raw(raw: &str, max_bytes: usize) -> String {
     cap_live_text_head(raw, max_bytes)
 }
 
-fn normalize_acp_log_entry(mut entry: AcpLogEvent) -> AcpLogEvent {
+fn cap_acp_log_entry(entry: &mut AcpLogEvent) {
     if entry.raw.len() > MAX_ACP_LOG_RAW_BYTES {
         entry.raw = truncate_acp_log_raw(&entry.raw, MAX_ACP_LOG_RAW_BYTES);
     }
+    if entry.summary.len() > MAX_ACP_LOG_SUMMARY_BYTES {
+        entry.summary = cap_live_text_head(&entry.summary, MAX_ACP_LOG_SUMMARY_BYTES);
+    }
+}
+
+fn normalize_acp_log_entry(mut entry: AcpLogEvent) -> AcpLogEvent {
+    cap_acp_log_entry(&mut entry);
     entry
 }
 
@@ -9807,9 +9848,10 @@ pub fn apply_compaction_update(
         if let Some(a) = after_tokens {
             existing.after_tokens = Some(a);
         }
+        normalize_live_compaction(existing);
         return existing.clone();
     }
-    let item = PersistedCompaction {
+    let mut item = PersistedCompaction {
         compaction_id,
         status,
         summary,
@@ -9817,6 +9859,7 @@ pub fn apply_compaction_update(
         before_tokens,
         after_tokens,
     };
+    normalize_live_compaction(&mut item);
     compactions.push(item.clone());
     item
 }
@@ -9831,17 +9874,27 @@ pub fn append_compaction_summary_chunk(
         .find(|c| c.compaction_id == compaction_id)
     {
         let buf = existing.summary.get_or_insert_with(String::new);
-        buf.push_str(delta);
+        if buf.len() + delta.len() <= MAX_LIVE_COMPACTION_FIELD_BYTES {
+            buf.push_str(delta);
+        } else {
+            let combined = format!("{}{}", buf, delta);
+            *buf = cap_live_text_head(&combined, MAX_LIVE_COMPACTION_FIELD_BYTES);
+        }
         return existing.clone();
     }
-    let item = PersistedCompaction {
+    let mut item = PersistedCompaction {
         compaction_id,
         status: "in_progress".to_string(),
-        summary: Some(delta.to_string()),
+        summary: Some(if delta.len() > MAX_LIVE_COMPACTION_FIELD_BYTES {
+            cap_live_text_head(delta, MAX_LIVE_COMPACTION_FIELD_BYTES)
+        } else {
+            delta.to_string()
+        }),
         error: None,
         before_tokens: None,
         after_tokens: None,
     };
+    normalize_live_compaction(&mut item);
     compactions.push(item.clone());
     item
 }
@@ -13651,7 +13704,8 @@ async fn send_prompt_inner(
                         );
                     }
                 }
-                SessionUpdate::Plan { entries } => {
+                SessionUpdate::Plan { mut entries } => {
+                    normalize_plan_entries(&mut entries);
                     let entries = if let Ok(mut guard) = turn_plan_cb.lock() {
                         let effective =
                             crate::acp::omp::apply_plan_frame(&guard, &entries, is_omp_agent);
@@ -14470,7 +14524,9 @@ async fn send_prompt_inner(
             .map(|t| t.file_change_scope())
             .unwrap_or(TurnFileChangeScope::FullWorkspace);
         if scope != TurnFileChangeScope::None {
-            let changes = compute_turn_file_changes_scoped(snapshot, &scope);
+            let changes = crate::storage::cap_file_change_entries(
+                compute_turn_file_changes_scoped(snapshot, &scope),
+            );
             if !changes.is_empty() {
                 emit_event(
                     sink.as_ref(),
