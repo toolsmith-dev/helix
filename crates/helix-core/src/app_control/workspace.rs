@@ -4717,6 +4717,8 @@ async fn handle_enqueue_task(
             source_issue_title: None,
             origin_connector_id,
             origin_platform,
+            // app_enqueue_task is an agent/MCP tool path.
+            render_markdown: true,
         },
     )
     .await
@@ -5099,6 +5101,8 @@ pub async fn handle_start_teamwork(
         } else {
             Some(inherited_config_options)
         },
+        // app_start_teamwork is an agent/MCP tool path.
+        render_markdown: true,
     };
 
     let is_remote_teamwork = session
@@ -5975,6 +5979,8 @@ pub async fn handle_manage_automation(
                 webhook_secret: None,
                 event_filter_json: "{}".to_string(),
                 rate_limit_per_minute: None,
+                // app_manage_automation is an agent/MCP tool path.
+                render_markdown: true,
             };
             let created = crate::automations::create_automation(ctx.db, input)
                 .await
@@ -6006,11 +6012,18 @@ pub async fn handle_manage_automation(
                 }
                 None => None,
             };
+            let prompt_patch = opt_str(args, "prompt").map(String::from);
+            let prompt_render_markdown = if prompt_patch.is_some() {
+                Some(true)
+            } else {
+                None
+            };
             let patch = crate::automations::UpdateAutomationInput {
                 name: opt_str(args, "name").map(String::from),
                 description: opt_str(args, "description").map(String::from),
                 execution_mode: opt_str(args, "executionMode").map(String::from),
-                prompt_template: opt_str(args, "prompt").map(String::from),
+                prompt_template: prompt_patch,
+                render_markdown: prompt_render_markdown,
                 cron_expression: opt_str(args, "cronExpression").map(String::from),
                 timezone: opt_str(args, "timezone").map(String::from),
                 enabled: opt_bool_val(args, "enabled"),

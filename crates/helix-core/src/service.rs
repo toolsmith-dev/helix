@@ -3238,6 +3238,16 @@ pub async fn create_message(
 /// so the UI renders their markdown body inside the user bubble.
 pub(crate) const AGENT_PROMPT_METADATA_JSON: &str = r#"{"renderMarkdown":true}"#;
 
+/// Optional metadata JSON for a persisted prompt: only agent-authored prompts
+/// get the markdown-rendering flag; human/default prompts stay plain.
+pub(crate) fn agent_prompt_metadata_json(render_markdown: bool) -> Option<&'static str> {
+    if render_markdown {
+        Some(AGENT_PROMPT_METADATA_JSON)
+    } else {
+        None
+    }
+}
+
 /// Persist an agent-authored prompt as a visible `user` message flagged for
 /// markdown rendering in the UI.
 pub(crate) async fn create_agent_prompt_message(

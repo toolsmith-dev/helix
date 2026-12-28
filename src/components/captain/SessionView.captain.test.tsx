@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import SessionView from "../SessionView";
+import { listTeamworkRunsForSession } from "../../api";
 import { DEFAULT_SETTINGS } from "../../settings";
 import { clearAllSessionSidePanelStates } from "../../utils/sessionSidePanelState";
 import { encodeChatBadgesForMessage } from "../../utils/chatMessageBadges";
@@ -333,6 +334,130 @@ describe("SessionView Captain Mode integration", () => {
     expect(screen.queryByText("verify")).not.toBeNull();
     // Read-only child session keeps message actions hidden.
     expect(screen.queryByLabelText("Remember message")).toBeNull();
+  });
+
+  it("renders AnsweredQuestionCard custom answers as markdown only when the user message is flagged", async () => {
+    const childSession: Session = {
+      id: "child-q-1",
+      project_id: "proj-1",
+      parent_session_id: "cap-1",
+      title: "Question Child",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-12-25T00:00:00Z",
+      updated_at: "2026-12-25T00:00:00Z",
+    };
+    const questionCmd = JSON.stringify({
+      questions: [
+        {
+          header: "Verification",
+          question: "Which verification command should I use?",
+          multiSelect: false,
+          options: ["cargo check"],
+        },
+      ],
+    });
+    const toolMessage: Message = {
+      id: "m-q-tool",
+      session_id: "child-q-1",
+      role: "tool",
+      content: JSON.stringify({
+        toolCallId: "tc-q-custom",
+        name: "ask_question",
+        title: "Run ask_question",
+        status: "in_progress",
+        command: questionCmd,
+      }),
+      visibility: "visible",
+      created_at: "2026-12-25T00:00:01Z",
+    };
+    const customAnswer = "**Use** `cargo test`";
+
+    listMessagesMock.mockResolvedValueOnce([
+      toolMessage,
+      {
+        id: "m-q-answer",
+        session_id: "child-q-1",
+        role: "user",
+        content: customAnswer,
+        visibility: "visible",
+        metadata_json: JSON.stringify({ renderMarkdown: true }),
+        created_at: "2026-12-25T00:00:02Z",
+      },
+    ]);
+
+    const flagged = render(
+      <SessionView session={childSession} settings={DEFAULT_SETTINGS} />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("answered-question-card")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Use").tagName).toBe("STRONG");
+    expect(screen.getByText("cargo test").tagName).toBe("CODE");
+    expect(screen.getByText("Use").closest('[data-markdown-root="true"]')).not.toBeNull();
+    flagged.unmount();
+
+    listMessagesMock.mockResolvedValueOnce([
+      toolMessage,
+      {
+        id: "m-q-answer-plain",
+        session_id: "child-q-1",
+        role: "user",
+        content: customAnswer,
+        visibility: "visible",
+        created_at: "2026-12-25T00:00:02Z",
+      },
+    ]);
+
+    render(<SessionView session={childSession} settings={DEFAULT_SETTINGS} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("answered-question-card")).toBeInTheDocument();
+    });
+    const literal = screen.getByText(customAnswer);
+    expect(literal.closest('[data-markdown-root="true"]')).toBeNull();
+    expect(screen.queryByText("Use")).not.toBeInTheDocument();
+    expect(screen.queryByText("cargo test")).not.toBeInTheDocument();
+  });
+
+  it("keeps human/historical Teamwork goal prompts plain text in the timeline", async () => {
+    const teamworkSession: Session = {
+      id: "tw-plain-1",
+      project_id: "proj-1",
+      title: "Plain Teamwork Goal",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-12-25T00:00:00Z",
+      updated_at: "2026-12-25T00:00:00Z",
+    };
+    const rawGoal = "**Build** the `timer` app";
+    listMessagesMock.mockResolvedValue([]);
+    vi.mocked(listTeamworkRunsForSession).mockResolvedValueOnce([
+      {
+        id: "run-plain-1",
+        session_id: "tw-plain-1",
+        preset_id: null,
+        goal_prompt: rawGoal,
+        status: "running",
+        config_json: "{}",
+        error: null,
+        created_at: "2026-12-25T00:00:00Z",
+        updated_at: "2026-12-25T00:00:01Z",
+      },
+    ]);
+
+    render(
+      <SessionView session={teamworkSession} settings={DEFAULT_SETTINGS} />,
+    );
+    const goalBubble = await waitFor(() => {
+      const el = screen
+        .getAllByTestId("collapsible-user-message-content")
+        .find((node) => node.textContent === rawGoal);
+      expect(el).toBeTruthy();
+      return el as HTMLElement;
+    });
+    expect(goalBubble.className).toContain("whitespace-pre-wrap");
+    expect(goalBubble.querySelector('[data-markdown-root="true"]')).toBeNull();
+    expect(goalBubble.querySelector("strong")).toBeNull();
   });
 
   it("renders clean Captain thread, workstreams drawer, internal log panel, live captain-message, and forwarded child permissions", async () => {

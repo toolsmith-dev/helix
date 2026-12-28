@@ -1514,6 +1514,40 @@ async fn agent_authored_prompts_persist_render_markdown_metadata() {
     )
     .unwrap();
     assert_eq!(sent_meta["renderMarkdown"], json!(true));
+
+    // app_answer_question persists its answer (including custom free-form text) with the flag.
+    let answered = h
+        .call_tool(
+            Some(&caller.id),
+            "app_answer_question",
+            json!({
+                "sessionId": target.id,
+                "answer": "**Use** `cargo test`"
+            }),
+        )
+        .await;
+    assert!(
+        answered["result"].get("isError").is_none(),
+        "app_answer_question should succeed: {}",
+        answered
+    );
+    let target_msgs = service::list_messages_for_session(&h.db, target.id.clone())
+        .await
+        .unwrap();
+    let answer_msg = target_msgs
+        .iter()
+        .rev()
+        .find(|m| m.role == "user" && m.content.contains("cargo test"))
+        .expect("app_answer_question must persist a user answer message");
+    assert_eq!(answer_msg.visibility, "visible");
+    let answer_meta: Value = serde_json::from_str(
+        answer_msg
+            .metadata_json
+            .as_deref()
+            .expect("answer metadata_json"),
+    )
+    .unwrap();
+    assert_eq!(answer_meta["renderMarkdown"], json!(true));
 }
 
 #[tokio::test]

@@ -603,6 +603,7 @@ async fn delegate_remote_task_dispatches_to_remote_helix_with_keep_alive_and_ret
             config_options: HashMap::new(),
             detach: false,
             propagate_skills: None,
+            render_markdown: true,
         },
     )
     .await
@@ -753,6 +754,7 @@ async fn delegate_remote_task_rejects_disabled_node_and_supports_ssh_remote() {
             config_options: HashMap::new(),
             detach: false,
             propagate_skills: None,
+            render_markdown: false,
         },
     )
     .await
@@ -818,6 +820,7 @@ async fn delegate_remote_task_rejects_disabled_node_and_supports_ssh_remote() {
             config_options: HashMap::new(),
             detach: false,
             propagate_skills: None,
+            render_markdown: false,
         },
         Some(ssh_mgr),
         Arc::new(CliContainerRuntime),
@@ -930,6 +933,7 @@ async fn delegate_remote_task_detach_returns_running_and_streams_live_in_backgro
             config_options: HashMap::new(),
             detach: true,
             propagate_skills: None,
+            render_markdown: false,
         },
     )
     .await
@@ -1261,6 +1265,7 @@ async fn delegate_remote_task_hydrates_live_state_mid_flight_and_persists_before
             config_options: HashMap::new(),
             detach: true,
             propagate_skills: None,
+            render_markdown: false,
         },
     )
     .await

@@ -1087,6 +1087,7 @@ impl ConnectorRouter {
                 source_issue_title: None,
                 origin_connector_id: Some(record.id.clone()),
                 origin_platform: Some(record.platform.clone()),
+                render_markdown: false,
             },
         )
         .await?;

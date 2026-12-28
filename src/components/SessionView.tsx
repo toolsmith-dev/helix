@@ -275,7 +275,7 @@ import {
   extractInlineAskQuestionsForToolMessage,
   extractPendingQuestions,
   extractQuestionsForAssistantMessage,
-  findLaterAnswerForQuestions,
+  findLaterAnswerMessageForQuestions,
   findPendingQuestionToolIndex,
   InlineQuestionCard,
   normalizePersistedAskQuestionToolCall,
@@ -10235,14 +10235,17 @@ export default function SessionView({
               )}
               {visibleEntries.map((entry) => {
                 if (entry.kind === "inlineQuestion") {
+                  const inlineAnswered = answeredInlineQuestions[entry.msg.id];
+                  const laterAnswerMessage = inlineAnswered
+                    ? null
+                    : findLaterAnswerMessageForQuestions(
+                        messages,
+                        entry.idx,
+                        entry.questions,
+                        answeredUserIndices,
+                      );
                   const laterAnswer =
-                    answeredInlineQuestions[entry.msg.id] ??
-                    findLaterAnswerForQuestions(
-                      messages,
-                      entry.idx,
-                      entry.questions,
-                      answeredUserIndices,
-                    );
+                    inlineAnswered ?? laterAnswerMessage?.content.trim() ?? null;
                   const cardNode = (
                     <div
                       key={`inline-question-${entry.msg.id}`}
@@ -10253,6 +10256,9 @@ export default function SessionView({
                         <AnsweredQuestionCard
                           questions={entry.questions}
                           answerContent={laterAnswer}
+                          renderMarkdown={isMarkdownUserMessage(
+                            laterAnswerMessage?.metadata_json,
+                          )}
                           sessionId={session.id}
                           onOpenFile={openWorkspaceFile}
                           knownFiles={teamworkArtifacts}
@@ -10570,6 +10576,7 @@ export default function SessionView({
                         <AnsweredQuestionCard
                           questions={answeredQuestions}
                           answerContent={cleanContent}
+                          renderMarkdown={renderUserMarkdown}
                           sessionId={session.id}
                           onOpenFile={openWorkspaceFile}
                           knownFiles={teamworkArtifacts}
