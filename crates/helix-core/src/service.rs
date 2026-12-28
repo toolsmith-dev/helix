@@ -20525,6 +20525,8 @@ pub struct SessionStatsSnapshot {
     pub total_tokens: i64,
     pub context_used: Option<i64>,
     pub context_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_compacted_at: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -20571,6 +20573,7 @@ pub async fn get_session_stats(
         total_tokens: 0,
         context_used: None,
         context_size: None,
+        last_compacted_at: None,
     };
 
     for row in rows {
@@ -20592,6 +20595,17 @@ pub async fn get_session_stats(
             snapshot.context_size = Some(size);
         }
     }
+
+    snapshot.last_compacted_at = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT MAX(created_at) FROM messages
+         WHERE session_id = ? AND role = 'compaction'
+           AND LOWER(json_extract(content, '$.status')) = 'completed'",
+    )
+    .bind(&session_id)
+    .fetch_one(db)
+    .await
+    .ok()
+    .flatten();
 
     Ok(snapshot)
 }
