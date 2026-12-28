@@ -941,16 +941,11 @@ fn effective_resolved_config(
 }
 
 async fn session_config_overrides(
+    db: &Db,
     acp_manager: &AcpSessionManager,
     session_id: &str,
 ) -> HashMap<String, String> {
-    acp_manager
-        .session_config_overrides
-        .lock()
-        .await
-        .get(session_id)
-        .cloned()
-        .unwrap_or_default()
+    service::get_session_config_overrides(db, acp_manager, session_id).await
 }
 
 async fn session_context_percent(db: &Db, session_id: &str) -> Option<i64> {
@@ -1266,14 +1261,15 @@ pub async fn handle_get_session_status(
         .map(|ls| truncate_chars(&ls.streaming_thought, STREAMING_PREVIEW_MAX_CHARS))
         .unwrap_or_default();
 
-    let config_options = service::resolve_session_config_options(
+    let config_options = service::resolve_session_config_options_with_sink(
         ctx.db,
         &ctx.acp_manager,
         &session,
         Some(std::time::Duration::from_secs(5)),
+        ctx.sink.cloned(),
     )
     .await;
-    let overrides = session_config_overrides(&ctx.acp_manager, &session.id).await;
+    let overrides = session_config_overrides(ctx.db, &ctx.acp_manager, &session.id).await;
     let resolved = effective_resolved_config(&session, &config_options, &overrides);
     let context_percent = session_context_percent(ctx.db, &session.id).await;
     let permission_policy = effective_permission_policy(ctx, &session).await;
@@ -1489,14 +1485,15 @@ pub async fn handle_get_session_config_options(
         .or(ctx.calling_session_id)
         .ok_or_else(|| AppControlError::invalid_params("Missing required 'sessionId'."))?;
     let session = resolve_session(ctx.db, session_query, opt_str(args, "projectName")).await?;
-    let config_options = service::resolve_session_config_options(
+    let config_options = service::resolve_session_config_options_with_sink(
         ctx.db,
         &ctx.acp_manager,
         &session,
         Some(std::time::Duration::from_secs(5)),
+        ctx.sink.cloned(),
     )
     .await;
-    let overrides = session_config_overrides(&ctx.acp_manager, &session.id).await;
+    let overrides = session_config_overrides(ctx.db, &ctx.acp_manager, &session.id).await;
     let resolved = effective_resolved_config(&session, &config_options, &overrides);
     let permission_policy = effective_permission_policy(ctx, &session).await;
     let local_agent_id = session
@@ -1617,7 +1614,7 @@ pub async fn handle_set_session_config_option(
     let updated_session = service::get_session(ctx.db, session.id.clone())
         .await
         .unwrap_or(session);
-    let overrides = session_config_overrides(&ctx.acp_manager, &updated_session.id).await;
+    let overrides = session_config_overrides(ctx.db, &ctx.acp_manager, &updated_session.id).await;
     let resolved = effective_resolved_config(&updated_session, &updated_options, &overrides);
     let context_percent = session_context_percent(ctx.db, &updated_session.id).await;
     emit_app_control_changed(ctx.sink, "sessions");
@@ -1916,11 +1913,13 @@ pub async fn handle_create_session(
     }
 
     if !create_overrides.is_empty() {
-        let mut overrides = ctx.acp_manager.session_config_overrides.lock().await;
-        let entry = overrides.entry(session.id.clone()).or_default();
-        for (config_id, value) in &create_overrides {
-            entry.insert(config_id.clone(), value.clone());
-        }
+        service::merge_session_config_overrides(
+            ctx.db,
+            &ctx.acp_manager,
+            &session.id,
+            &create_overrides,
+        )
+        .await;
     }
     if let Some(context_mode) = &validated_context_mode {
         sqlx::query(

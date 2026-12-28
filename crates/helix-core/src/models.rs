@@ -247,6 +247,8 @@ pub struct Session {
     pub resolved_effort_level: Option<String>,
     #[serde(default)]
     pub resolved_context_mode: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub config_overrides: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

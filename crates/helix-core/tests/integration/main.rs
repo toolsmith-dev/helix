@@ -88,6 +88,7 @@ mod remote_session_title_tests;
 mod remote_worker_telemetry_and_queuing_tests;
 mod screenshot_dir_candidates_tests;
 mod secrets_mcp_tests;
+mod session_config_and_catalog_tests;
 mod secrets_tests;
 mod session_and_project_lifecycle_cleanup_tests;
 mod session_title_tests;

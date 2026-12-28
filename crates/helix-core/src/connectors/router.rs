@@ -1204,13 +1204,9 @@ impl ConnectorRouter {
 
         let saved_opts = parse_connector_default_config_options(&record.config_json);
         let session_overrides: HashMap<String, String> = match (bound_session.as_ref(), self.acp_manager()) {
-            (Some(sess), Ok(acp)) => acp
-                .session_config_overrides
-                .lock()
-                .await
-                .get(&sess.id)
-                .cloned()
-                .unwrap_or_default(),
+            (Some(sess), Ok(acp)) => {
+                service::get_session_config_overrides(&self.db, &acp, &sess.id).await
+            }
             _ => HashMap::new(),
         };
         let cached_probed: Vec<SessionConfigOption> = match (active_agent.as_ref(), self.acp_manager()) {
@@ -1421,13 +1417,9 @@ impl ConnectorRouter {
 
         let saved_defaults = parse_connector_default_config_options(&record.config_json);
         let session_overrides: HashMap<String, String> = match bound_session.as_ref() {
-            Some(sess) => acp_manager
-                .session_config_overrides
-                .lock()
-                .await
-                .get(&sess.id)
-                .cloned()
-                .unwrap_or_default(),
+            Some(sess) => {
+                service::get_session_config_overrides(&self.db, &acp_manager, &sess.id).await
+            }
             None => HashMap::new(),
         };
 

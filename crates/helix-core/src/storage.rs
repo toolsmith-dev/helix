@@ -1248,11 +1248,7 @@ async fn execute_old_session_deletion(
         acp_manager.session_allow_all.lock().await.remove(sid);
         acp_manager.session_allowed_tools.lock().await.remove(sid);
         acp_manager.session_prompt_locks.lock().await.remove(sid);
-        acp_manager
-            .session_config_overrides
-            .lock()
-            .await
-            .remove(sid);
+        crate::service::clear_session_config_overrides(db, acp_manager, sid).await;
         acp_manager.session_agent_ids.lock().await.remove(sid);
         acp_manager.session_connect_locks.lock().await.remove(sid);
         acp_manager.clear_session_logs(sid);
