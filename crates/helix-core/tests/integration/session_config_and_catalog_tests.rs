@@ -2882,6 +2882,20 @@ async fn session_open_attempt_exhaustion_closes_clients_and_leaves_no_cache() {
     )
     .await
     .unwrap();
+    query(
+        "UPDATE sessions SET acp_session_id = NULL, resolved_model = ?, resolved_mode = ?, \
+         resolved_thought_level = ?, resolved_effort_level = ?, resolved_context_mode = ? \
+         WHERE id = ?",
+    )
+    .bind("provider-initial/model-initial")
+    .bind("initial-mode")
+    .bind("low")
+    .bind("initial-effort")
+    .bind("initial-context")
+    .bind(&session.id)
+    .execute(&db)
+    .await
+    .unwrap();
     let acp = ephemeral_manager();
 
     let first_gate = Arc::new(SessionOpenPostInsertGate::new());
@@ -2924,6 +2938,233 @@ async fn session_open_attempt_exhaustion_closes_clients_and_leaves_no_cache() {
     assert_eq!(catalog_row_count(&db, &agent.id).await, 0);
     assert!(!acp.probed_options.lock().await.contains_key(&agent.id));
     wait_for_active_connections(&state, 0, 5_000).await;
+    let row = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert!(
+        row.acp_session_id.is_none(),
+        "exhausted attempts must not persist acp_session_id"
+    );
+    assert_eq!(
+        row.resolved_model.as_deref(),
+        Some("provider-initial/model-initial")
+    );
+    assert_eq!(row.resolved_mode.as_deref(), Some("initial-mode"));
+    assert_eq!(row.resolved_thought_level.as_deref(), Some("low"));
+    assert_eq!(row.resolved_effort_level.as_deref(), Some("initial-effort"));
+    assert_eq!(row.resolved_context_mode.as_deref(), Some("initial-context"));
+}
+
+#[tokio::test]
+async fn fresh_open_idle_eviction_race_preserves_concurrent_state_overrides_and_no_duplicate_events() {
+    let db = init_memory_db().await.unwrap();
+    let acp = ephemeral_manager();
+    let state_a = MockAgentState::new(
+        mock_catalog(&[DEFAULT_MODEL, CHOSEN_MODEL, OLD_PROMPT_MODEL], OLD_PROMPT_MODEL),
+        default_catalog(),
+    );
+    state_a.reject_set_config.store(true, Ordering::SeqCst);
+    let mock_a = start_mock_acp_agent(Arc::clone(&state_a)).await;
+    let state_b = MockAgentState::new(
+        mock_catalog(&[DEFAULT_MODEL, CHOSEN_MODEL, B_MODEL], B_MODEL),
+        default_catalog(),
+    );
+    let mock_b = start_mock_acp_agent(Arc::clone(&state_b)).await;
+    let agent = create_mock_agent(&db, &mock_a).await;
+    update_agent_connection(
+        &db,
+        &acp,
+        agent.id.clone(),
+        agent.name.clone(),
+        agent.transport.clone(),
+        json!({ "url": mock_a.url }).to_string(),
+        Some(json!({ "model": DEFAULT_MODEL }).to_string()),
+    )
+    .await
+    .unwrap();
+    let session = create_session(
+        &db,
+        None,
+        "Idle Eviction Race".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    query(
+        "UPDATE sessions SET acp_session_id = NULL, resolved_model = ?, resolved_mode = ?, \
+         resolved_thought_level = ?, resolved_effort_level = ?, resolved_context_mode = ? \
+         WHERE id = ?",
+    )
+    .bind("provider-initial/model-initial")
+    .bind("initial-mode")
+    .bind("low")
+    .bind("initial-effort")
+    .bind("initial-context")
+    .bind(&session.id)
+    .execute(&db)
+    .await
+    .unwrap();
+    // A rejects set_config_option, so its attempt would normally treat the
+    // session override as failed and remove it during post-insert commit.
+    set_session_config_override(&db, &acp, &session.id, "model", CHOSEN_MODEL).await;
+
+    let gate_a = Arc::new(SessionOpenPostInsertGate::new());
+    *acp.idle_eviction_gate.lock().await = Some(Arc::clone(&gate_a));
+    let sink = Arc::new(RecordingSink::default());
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    let db_task = db.clone();
+    let acp_task = Arc::clone(&acp);
+    let sid = session.id.clone();
+    let prompt_handle = tokio::spawn(async move {
+        send_prompt(
+            Some(sink_dyn),
+            &db_task,
+            &acp_task,
+            sid,
+            "hello".to_string(),
+            None,
+        )
+        .await
+    });
+    wait_gate_entered(&gate_a, 5_000).await;
+
+    // A's client is inserted and idle eviction is paused BEFORE any post-insert
+    // commit: overrides/DB state are untouched and no events have been emitted.
+    assert_eq!(state_a.initialize_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state_a.session_new_count.load(Ordering::SeqCst), 1);
+    assert_eq!(acp.sessions.lock().await.len(), 1);
+    let row = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert!(row.acp_session_id.is_none());
+    assert_eq!(
+        row.resolved_model.as_deref(),
+        Some("provider-initial/model-initial")
+    );
+    assert_eq!(
+        parse_overrides(&row.config_overrides)
+            .get("model")
+            .map(String::as_str),
+        Some(CHOSEN_MODEL),
+        "failed override must not be removed before the generation-guarded commit"
+    );
+    assert!(
+        latest_config_options_event(&sink, &session.id).is_none(),
+        "no ConfigOptions may be emitted before idle eviction and generation check"
+    );
+    assert!(!ui_events_contain(&sink, "Failed default model"));
+    assert!(!ui_events_contain(&sink, OLD_PROMPT_MODEL));
+
+    // Invalidation lands during the paused eviction, and a concurrent writer
+    // stores newer resolved config + a new override.
+    update_agent_connection(
+        &db,
+        &acp,
+        agent.id.clone(),
+        agent.name.clone(),
+        agent.transport.clone(),
+        json!({ "url": mock_b.url }).to_string(),
+        Some(json!({ "model": DEFAULT_MODEL }).to_string()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(catalog_row_count(&db, &agent.id).await, 0);
+    assert!(acp.sessions.lock().await.is_empty());
+    query(
+        "UPDATE sessions SET resolved_model = ?, resolved_mode = ?, resolved_thought_level = ? \
+         WHERE id = ?",
+    )
+    .bind("provider-concurrent/model-concurrent")
+    .bind("concurrent-mode")
+    .bind("high")
+    .bind(&session.id)
+    .execute(&db)
+    .await
+    .unwrap();
+    set_session_config_override(&db, &acp, &session.id, "mode", "plan").await;
+
+    let gate_b = Arc::new(SessionOpenPostInsertGate::new());
+    *acp.idle_eviction_gate.lock().await = Some(Arc::clone(&gate_b));
+    gate_a.release.notify_one();
+    wait_gate_entered(&gate_b, 5_000).await;
+
+    assert_eq!(state_a.initialize_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state_a.session_new_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state_b.initialize_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state_b.session_new_count.load(Ordering::SeqCst), 1);
+    // Stale A must not have committed or rolled back anything over the newer
+    // concurrent state; B is paused before its commit as well.
+    let row = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert!(row.acp_session_id.is_none());
+    assert_eq!(
+        row.resolved_model.as_deref(),
+        Some("provider-concurrent/model-concurrent"),
+        "stale A rollback must not clobber concurrent newer resolved_model"
+    );
+    assert_eq!(row.resolved_mode.as_deref(), Some("concurrent-mode"));
+    assert_eq!(row.resolved_thought_level.as_deref(), Some("high"));
+    let overrides = parse_overrides(&row.config_overrides);
+    assert_eq!(
+        overrides.get("model").map(String::as_str),
+        Some(CHOSEN_MODEL),
+        "stale A must not remove the rejected session override"
+    );
+    assert_eq!(overrides.get("mode").map(String::as_str), Some("plan"));
+    assert!(
+        latest_config_options_event(&sink, &session.id).is_none(),
+        "only agent B's commit should emit ConfigOptions"
+    );
+    assert!(!ui_events_contain(&sink, "Failed default model"));
+    assert!(!ui_events_contain(&sink, OLD_PROMPT_MODEL));
+
+    gate_b.release.notify_one();
+    prompt_handle
+        .await
+        .unwrap()
+        .expect("prompt should succeed after retrying onto agent B");
+
+    let row = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert!(
+        row.acp_session_id.is_some(),
+        "agent B should persist its ACP session id"
+    );
+    assert_eq!(
+        row.resolved_model.as_deref(),
+        Some(CHOSEN_MODEL),
+        "agent B should apply the preserved model override"
+    );
+    assert_eq!(
+        row.resolved_mode.as_deref(),
+        Some("plan"),
+        "agent B should apply the concurrent mode override"
+    );
+    let b_calls = state_b.set_config_calls();
+    assert!(
+        b_calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "model" && val == CHOSEN_MODEL),
+        "agent B must apply the preserved model override; calls={:?}",
+        b_calls
+    );
+    assert!(
+        b_calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "mode" && val == "plan"),
+        "agent B must apply the concurrent mode override; calls={:?}",
+        b_calls
+    );
+    assert_eq!(state_a.prompt_count.load(Ordering::SeqCst), 0);
+    assert_eq!(state_b.prompt_count.load(Ordering::SeqCst), 1);
+    let config_option_events = sink
+        .events()
+        .into_iter()
+        .filter(|(name, payload)| {
+            name == "prompt-update"
+                && payload.get("type").and_then(Value::as_str) == Some("configOptions")
+        })
+        .count();
+    assert_eq!(
+        config_option_events, 1,
+        "exactly one ConfigOptions event (agent B's commit) should be emitted"
+    );
+    assert!(!ui_events_contain(&sink, OLD_PROMPT_MODEL));
+    assert!(!ui_events_contain(&sink, "Failed default model"));
 }
 
 #[tokio::test]

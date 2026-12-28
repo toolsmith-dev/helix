@@ -270,6 +270,8 @@ pub struct AcpSessionManager {
     pub(crate) catalog_generation: Arc<TokioMutex<HashMap<String, u64>>>,
     #[doc(hidden)]
     pub session_open_post_insert_gate: Arc<TokioMutex<Option<Arc<SessionOpenPostInsertGate>>>>,
+    #[doc(hidden)]
+    pub idle_eviction_gate: Arc<TokioMutex<Option<Arc<SessionOpenPostInsertGate>>>>,
     pub(crate) catalog_refresh_inflight: Arc<TokioMutex<HashMap<String, Vec<CatalogRefreshWaiter>>>>,
     pub session_agent_ids: TokioMutex<HashMap<String, String>>,
     pub session_config_overrides: Arc<TokioMutex<HashMap<String, HashMap<String, String>>>>,
@@ -356,6 +358,7 @@ impl Default for AcpSessionManager {
             probed_catalog_meta: Arc::new(TokioMutex::new(HashMap::new())),
             catalog_generation: Arc::new(TokioMutex::new(HashMap::new())),
             session_open_post_insert_gate: Arc::new(TokioMutex::new(None)),
+            idle_eviction_gate: Arc::new(TokioMutex::new(None)),
             catalog_refresh_inflight: Arc::new(TokioMutex::new(HashMap::new())),
             session_agent_ids: TokioMutex::new(HashMap::new()),
             session_config_overrides: Arc::new(TokioMutex::new(HashMap::new())),
@@ -741,6 +744,14 @@ impl AcpSessionManager {
     }
 
     pub async fn evict_idle_sessions_at(&self, now: std::time::Instant) -> usize {
+        // Test seam allowing tests to interleave invalidation during the idle
+        // eviction performed by `ensure_acp_session`. Unset in production.
+        let maybe_gate = self.idle_eviction_gate.lock().await.take();
+        if let Some(gate) = maybe_gate {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
+
         let mut protected_sessions = HashSet::<String>::new();
 
         if let Ok(active) = self.active_turns.lock() {
@@ -6740,31 +6751,6 @@ pub async fn run_ephemeral_acp_prompt(
     }
 }
 
-/// Restore the session row fields that a fresh-open commit wrote, used when an
-/// invalidation lands after the commit but before the attempt returns.
-async fn rollback_session_open_persist(db: &Db, session_id: &str, previous: &Session) {
-    if let Err(err) = query(
-        "UPDATE sessions SET acp_session_id = ?, resolved_model = ?, resolved_mode = ?, \
-         resolved_thought_level = ?, resolved_effort_level = ?, resolved_context_mode = ? \
-         WHERE id = ?",
-    )
-    .bind(&previous.acp_session_id)
-    .bind(&previous.resolved_model)
-    .bind(&previous.resolved_mode)
-    .bind(&previous.resolved_thought_level)
-    .bind(&previous.resolved_effort_level)
-    .bind(&previous.resolved_context_mode)
-    .bind(session_id)
-    .execute(db)
-    .await
-    {
-        eprintln!(
-            "[acp] failed to roll back stale session persist for {}: {}",
-            session_id, err
-        );
-    }
-}
-
 /// Remove a cached session entry only if it still holds the exact client that
 /// was inserted by this fresh-open attempt. Safe to call whether the entry was
 /// already evicted by an invalidation.
@@ -6794,6 +6780,12 @@ const MAX_SESSION_OPEN_GENERATION_RETRIES: usize = 4;
 enum EnsureAcpSessionAttempt {
     Ready(CachedAcpSession, u64),
     StaleCatalogGeneration,
+}
+
+enum EnsureCommitOutcome {
+    Committed,
+    Stale,
+    PersistError(String),
 }
 
 async fn ensure_acp_session(
@@ -7572,16 +7564,22 @@ async fn ensure_acp_session_attempt(
         gate.release.notified().await;
     }
 
-    // Commit all post-insert side effects under the generation guard. Agent
-    // update/delete also serialize their DB mutation + invalidation under this
-    // guard, so an invalidation either completes before this check (and we roll
-    // back + retry) or starts after the commit is fully applied.
-    let mut stale_post_insert = false;
-    let mut session_persist_error: Option<String> = None;
-    {
+    // Enforce the idle LRU eviction cap before any post-insert DB/event side
+    // effects. A late invalidation during idle eviction is then rejected by the
+    // generation check below before anything was persisted/emitted, so there is
+    // no rollback path that can clobber concurrent newer session state.
+    // (The newly inserted `session_id` is protected by `_connect_guard`.)
+    acp_manager.evict_idle_sessions().await;
+
+    // Commit all post-insert side effects atomically under the generation
+    // guard. Agent update/delete serialize their DB mutation + invalidation
+    // under this same guard, so the commit either sees a stale generation and
+    // skips every side effect, or completes before any invalidation evicts the
+    // client. No await that can trigger cleanup/rollback runs after this point.
+    let outcome = {
         let generations = acp_manager.catalog_generation.lock().await;
         if generations.get(&agent_id).copied().unwrap_or(0) != catalog_generation {
-            stale_post_insert = true;
+            EnsureCommitOutcome::Stale
         } else {
             match query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
                 .bind(&cached.acp_session_id)
@@ -7661,52 +7659,39 @@ async fn ensure_acp_session_attempt(
                             },
                         },
                     );
+                    EnsureCommitOutcome::Committed
                 }
-                Err(e) => {
-                    session_persist_error = Some(e.to_string());
-                }
+                Err(e) => EnsureCommitOutcome::PersistError(e.to_string()),
             }
         }
-    }
-
-    if stale_post_insert {
-        remove_cached_session_if_same_client(acp_manager, session_id, &cached.client).await;
-        let _ = cached.client.close().await;
-        return Ok(EnsureAcpSessionAttempt::StaleCatalogGeneration);
-    }
-    if let Some(error) = session_persist_error {
-        remove_cached_session_if_same_client(acp_manager, session_id, &cached.client).await;
-        let _ = cached.client.close().await;
-        let formatted = record_acp_lifecycle_error(
-            acp_manager,
-            sink,
-            session_id,
-            "session persist",
-            Some(&cached.agent_id),
-            Some(&agent.name),
-            &error,
-            None,
-            None,
-        );
-        return Err(formatted);
-    }
-
-    // Enforce the idle LRU eviction cap immediately when a new ACP process is cached
-    // (the newly inserted `session_id` is protected by `_connect_guard`).
-    acp_manager.evict_idle_sessions().await;
-    let still_current = {
-        let generations = acp_manager.catalog_generation.lock().await;
-        let current = generations.get(&agent_id).copied().unwrap_or(0);
-        current == catalog_generation
     };
-    if !still_current {
-        rollback_session_open_persist(db, session_id, &session).await;
-        remove_cached_session_if_same_client(acp_manager, session_id, &cached.client).await;
-        let _ = cached.client.close().await;
-        return Ok(EnsureAcpSessionAttempt::StaleCatalogGeneration);
-    }
 
-    Ok(EnsureAcpSessionAttempt::Ready(cached, catalog_generation))
+    match outcome {
+        EnsureCommitOutcome::Committed => {
+            Ok(EnsureAcpSessionAttempt::Ready(cached, catalog_generation))
+        }
+        EnsureCommitOutcome::Stale => {
+            remove_cached_session_if_same_client(acp_manager, session_id, &cached.client).await;
+            let _ = cached.client.close().await;
+            Ok(EnsureAcpSessionAttempt::StaleCatalogGeneration)
+        }
+        EnsureCommitOutcome::PersistError(error) => {
+            remove_cached_session_if_same_client(acp_manager, session_id, &cached.client).await;
+            let _ = cached.client.close().await;
+            let formatted = record_acp_lifecycle_error(
+                acp_manager,
+                sink,
+                session_id,
+                "session persist",
+                Some(&cached.agent_id),
+                Some(&agent.name),
+                &error,
+                None,
+                None,
+            );
+            Err(formatted)
+        }
+    }
 }
 
 async fn format_client_diagnostics_suffix(client: &AcpClient) -> String {
