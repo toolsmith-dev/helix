@@ -67,6 +67,14 @@
       "idle": "{{count}} 空闲",
       "queued": "{{count}} 排队中"
     },
+    "filters": {
+      "groupAria": "按状态筛选工作流",
+      "toggleAria": "切换筛选：{{label}}",
+      "allCaughtUp": "全部处理完成 — 点击上方的「{{mergedLabel}}」可查看近期已合并的工作流。",
+      "showMerged": "显示 {{count}} 个已合并",
+      "noMatching": "没有符合当前筛选条件的工作流。",
+      "resetFilters": "重置筛选"
+    },
     "teamwork": {
       "progress": "团队协作 {{progress}}",
       "planning": "团队规划中",

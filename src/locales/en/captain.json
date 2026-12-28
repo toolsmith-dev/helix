@@ -67,6 +67,14 @@
       "idle": "{{count}} idle",
       "queued": "{{count}} queued"
     },
+    "filters": {
+      "groupAria": "Filter workstreams by status",
+      "toggleAria": "Filter {{label}}",
+      "allCaughtUp": "All caught up — tap {{mergedLabel}} above to view recent merged workstreams.",
+      "showMerged": "Show {{count}} merged",
+      "noMatching": "No workstreams match the selected status filters.",
+      "resetFilters": "Reset filters"
+    },
     "teamwork": {
       "progress": "Teamwork {{progress}}",
       "planning": "Teamwork planning",

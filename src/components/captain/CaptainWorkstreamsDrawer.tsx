@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import {
@@ -87,6 +87,71 @@ export function resolveWorkstreamState(
   if (explicit === "merged") return "merged";
   if (explicit === "ready") return "ready";
   return "idle";
+}
+
+export type WorkstreamFilterKey =
+  | "needs_you"
+  | "failed"
+  | "running"
+  | "queued"
+  | "ready"
+  | "idle"
+  | "merged";
+
+const DEFAULT_WORKSTREAM_FILTERS: Record<WorkstreamFilterKey, boolean> = {
+  needs_you: true,
+  failed: true,
+  running: true,
+  queued: true,
+  ready: true,
+  idle: true,
+  merged: false,
+};
+
+const WORKSTREAM_FILTER_PRIORITY: Record<WorkstreamFilterKey, number> = {
+  needs_you: 0,
+  failed: 1,
+  running: 2,
+  queued: 3,
+  ready: 4,
+  idle: 5,
+  merged: 6,
+};
+
+export function resolveWorkstreamFilterKey(
+  ws: CaptainWorkstreamSummary,
+): WorkstreamFilterKey {
+  if (ws.isQueued && !ws.hasPendingPermission && !ws.hasPendingQuestion) {
+    return "queued";
+  }
+  return resolveWorkstreamState(ws);
+}
+
+export function isActiveNonMergedWorkstream(
+  ws: CaptainWorkstreamSummary,
+): boolean {
+  if (ws.dismissedAt) return false;
+  return resolveWorkstreamFilterKey(ws) !== "merged";
+}
+
+function parseTimestampMs(ts?: string | null): number {
+  if (!ts) return 0;
+  const ms = Date.parse(ts);
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+function compareWorkstreamsByPriority(
+  a: CaptainWorkstreamSummary,
+  b: CaptainWorkstreamSummary,
+): number {
+  const pa = WORKSTREAM_FILTER_PRIORITY[resolveWorkstreamFilterKey(a)];
+  const pb = WORKSTREAM_FILTER_PRIORITY[resolveWorkstreamFilterKey(b)];
+  if (pa !== pb) return pa - pb;
+  const timeDiff =
+    parseTimestampMs(b.updatedAt || b.createdAt) -
+    parseTimestampMs(a.updatedAt || a.createdAt);
+  if (timeDiff !== 0) return timeDiff;
+  return a.sessionId.localeCompare(b.sessionId);
 }
 
 function getTeamworkBadgeMeta(
@@ -315,6 +380,9 @@ export default function CaptainWorkstreamsDrawer({
 }: CaptainWorkstreamsDrawerProps) {
   const { t } = useTranslation("captain");
   const [showCompleted, setShowCompleted] = useState(false);
+  const [enabledFilters, setEnabledFilters] = useState<
+    Record<WorkstreamFilterKey, boolean>
+  >(DEFAULT_WORKSTREAM_FILTERS);
 
   useEffect(() => {
     if (!onClose) return;
@@ -328,86 +396,133 @@ export default function CaptainWorkstreamsDrawer({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [onClose]);
 
-  const activeWorkstreams = workstreams.filter((w) => !w.dismissedAt);
-  const dismissedWorkstreams = workstreams.filter((w) =>
-    Boolean(w.dismissedAt),
+  const activeWorkstreams = useMemo(
+    () => workstreams.filter((w) => !w.dismissedAt),
+    [workstreams],
   );
-  const queuedCount = activeWorkstreams.filter((w) => w.isQueued).length;
+  const dismissedWorkstreams = useMemo(
+    () => workstreams.filter((w) => Boolean(w.dismissedAt)),
+    [workstreams],
+  );
 
-  const stateCounts: Record<CaptainWorkstreamState, number> = {
-    needs_you: 0,
-    running: 0,
-    ready: 0,
-    failed: 0,
-    merged: 0,
-    idle: 0,
-  };
-  for (const ws of activeWorkstreams) {
-    if (ws.isQueued && !ws.hasPendingPermission && !ws.hasPendingQuestion) {
-      continue;
+  const filterCounts = useMemo(() => {
+    const counts: Record<WorkstreamFilterKey, number> = {
+      needs_you: 0,
+      failed: 0,
+      running: 0,
+      queued: 0,
+      ready: 0,
+      idle: 0,
+      merged: 0,
+    };
+    for (const ws of activeWorkstreams) {
+      counts[resolveWorkstreamFilterKey(ws)] += 1;
     }
-    stateCounts[resolveWorkstreamState(ws)] += 1;
-  }
+    return counts;
+  }, [activeWorkstreams]);
 
-  const clearableCompletedCount = stateCounts.ready + stateCounts.merged;
+  const inFlightActiveCount =
+    activeWorkstreams.length - filterCounts.merged;
 
-  const headerStateSegments: Array<{
-    key: CaptainWorkstreamState;
+  const clearableCompletedCount = filterCounts.ready + filterCounts.merged;
+
+  const toggleFilter = (key: WorkstreamFilterKey) => {
+    setEnabledFilters((prev) => ({
+      ...prev,
+      [key]: !prev[key],
+    }));
+  };
+
+  const visibleWorkstreams = useMemo(
+    () =>
+      activeWorkstreams
+        .filter((ws) => enabledFilters[resolveWorkstreamFilterKey(ws)])
+        .sort(compareWorkstreamsByPriority),
+    [activeWorkstreams, enabledFilters],
+  );
+
+  const filterPills: Array<{
+    key: WorkstreamFilterKey;
     text: string;
-    className: string;
+    activeClassName: string;
+    dotClassName: string;
+    testId?: string;
   }> = [];
-  if (stateCounts.needs_you > 0) {
-    headerStateSegments.push({
+  if (filterCounts.needs_you > 0) {
+    filterPills.push({
       key: "needs_you",
       text: t("workstreams.summaryCounts.needsYou", {
-        count: stateCounts.needs_you,
+        count: filterCounts.needs_you,
       }),
-      className: "text-amber-700 dark:text-amber-300 font-medium",
+      activeClassName:
+        "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20",
+      dotClassName: "bg-amber-500",
     });
   }
-  if (stateCounts.running > 0) {
-    headerStateSegments.push({
-      key: "running",
-      text: t("workstreams.summaryCounts.running", {
-        count: stateCounts.running,
-      }),
-      className: "text-cyan-700 dark:text-cyan-300 font-medium",
-    });
-  }
-  if (stateCounts.ready > 0) {
-    headerStateSegments.push({
-      key: "ready",
-      text: t("workstreams.summaryCounts.ready", {
-        count: stateCounts.ready,
-      }),
-      className: "text-emerald-700 dark:text-emerald-300 font-medium",
-    });
-  }
-  if (stateCounts.failed > 0) {
-    headerStateSegments.push({
+  if (filterCounts.failed > 0) {
+    filterPills.push({
       key: "failed",
       text: t("workstreams.summaryCounts.failed", {
-        count: stateCounts.failed,
+        count: filterCounts.failed,
       }),
-      className: "text-red-700 dark:text-red-300 font-medium",
+      activeClassName:
+        "border-red-500/40 bg-red-500/15 text-red-800 dark:text-red-300 hover:bg-red-500/20",
+      dotClassName: "bg-red-500",
     });
   }
-  if (stateCounts.merged > 0) {
-    headerStateSegments.push({
-      key: "merged",
-      text: t("workstreams.summaryCounts.merged", {
-        count: stateCounts.merged,
+  if (filterCounts.running > 0) {
+    filterPills.push({
+      key: "running",
+      text: t("workstreams.summaryCounts.running", {
+        count: filterCounts.running,
       }),
-      className: "text-emerald-700/80 dark:text-emerald-400/80 font-medium",
+      activeClassName:
+        "border-cyan-500/40 bg-cyan-500/15 text-cyan-800 dark:text-cyan-300 hover:bg-cyan-500/20",
+      dotClassName: "bg-cyan-500 animate-pulse",
     });
   }
-  if (stateCounts.idle > 0) {
-    headerStateSegments.push({
+  if (filterCounts.queued > 0) {
+    filterPills.push({
+      key: "queued",
+      text: t("workstreams.summaryCounts.queued", {
+        count: filterCounts.queued,
+      }),
+      activeClassName:
+        "border-amber-500/35 bg-amber-500/15 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20",
+      dotClassName: "bg-amber-500",
+    });
+  }
+  if (filterCounts.ready > 0) {
+    filterPills.push({
+      key: "ready",
+      text: t("workstreams.summaryCounts.ready", {
+        count: filterCounts.ready,
+      }),
+      activeClassName:
+        "border-emerald-500/40 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-500/20",
+      dotClassName: "bg-emerald-500",
+    });
+  }
+  if (filterCounts.idle > 0) {
+    filterPills.push({
       key: "idle",
       text: t("workstreams.summaryCounts.idle", {
-        count: stateCounts.idle,
+        count: filterCounts.idle,
       }),
-      className: "text-muted-foreground",
+      activeClassName:
+        "border-border bg-muted text-foreground/85 hover:bg-muted/80",
+      dotClassName: "bg-muted-foreground",
+    });
+  }
+  if (filterCounts.merged > 0) {
+    filterPills.push({
+      key: "merged",
+      text: t("workstreams.summaryCounts.merged", {
+        count: filterCounts.merged,
+      }),
+      activeClassName:
+        "border-emerald-500/35 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-500/20",
+      dotClassName: "bg-emerald-500/80",
     });
   }
 
@@ -725,8 +840,7 @@ export default function CaptainWorkstreamsDrawer({
   };
 
   const hasSummaryRow =
-    headerStateSegments.length > 0 ||
-    queuedCount > 0 ||
+    filterPills.length > 0 ||
     (clearableCompletedCount > 0 && Boolean(onClearCompleted));
 
   return (
@@ -760,7 +874,7 @@ export default function CaptainWorkstreamsDrawer({
                 data-testid="captain-workstreams-active-count"
                 className="text-[11px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground font-medium tabular-nums shrink-0"
               >
-                {activeWorkstreams.length}
+                {inFlightActiveCount}
               </span>
             </div>
 
@@ -795,38 +909,47 @@ export default function CaptainWorkstreamsDrawer({
 
           {hasSummaryRow && (
             <div className="flex items-start justify-between gap-2 px-3.5 pb-2.5 -mt-0.5">
-              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0 flex-1">
-                {headerStateSegments.length > 0 && (
-                  <span
-                    data-testid="captain-workstreams-header-counts"
-                    className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums"
-                  >
-                    {headerStateSegments.map((seg, idx) => (
-                      <Fragment key={seg.key}>
-                        {idx > 0 && (
-                          <span
-                            className="text-muted-foreground/60"
-                            aria-hidden="true"
-                          >
-                            ·
-                          </span>
+              {filterPills.length > 0 && (
+                <div
+                  role="group"
+                  aria-label={t("workstreams.filters.groupAria")}
+                  data-testid="captain-workstreams-header-counts"
+                  className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1"
+                >
+                  {filterPills.map((pill) => {
+                    const isEnabled = enabledFilters[pill.key];
+                    return (
+                      <button
+                        key={pill.key}
+                        type="button"
+                        aria-pressed={isEnabled}
+                        aria-label={t("workstreams.filters.toggleAria", {
+                          label: pill.text,
+                        })}
+                        data-testid={`captain-workstreams-filter-${pill.key}`}
+                        onClick={() => toggleFilter(pill.key)}
+                        className={cn(
+                          "inline-flex items-center gap-1.5 min-h-[28px] md:min-h-[24px] px-2.5 md:px-2 py-0.5 rounded-full border text-[11px] font-medium tabular-nums transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+                          isEnabled
+                            ? pill.activeClassName
+                            : "border-border/75 bg-transparent text-muted-foreground/80 hover:text-foreground hover:bg-muted/50 hover:border-border",
                         )}
-                        <span className={seg.className}>{seg.text}</span>
-                      </Fragment>
-                    ))}
-                  </span>
-                )}
-                {queuedCount > 0 && (
-                  <span
-                    data-testid="captain-workstreams-queued-count"
-                    className="text-[11px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium tabular-nums shrink-0"
-                  >
-                    {t("workstreams.summaryCounts.queued", {
-                      count: queuedCount,
-                    })}
-                  </span>
-                )}
-              </div>
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            "h-1.5 w-1.5 rounded-full shrink-0 transition-colors",
+                            isEnabled
+                              ? pill.dotClassName
+                              : "bg-muted-foreground/45",
+                          )}
+                        />
+                        <span className="whitespace-nowrap">{pill.text}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {clearableCompletedCount > 0 && onClearCompleted && (
                 <button
@@ -834,7 +957,7 @@ export default function CaptainWorkstreamsDrawer({
                   onClick={onClearCompleted}
                   disabled={loading}
                   data-testid="captain-workstreams-clear-completed"
-                  className="shrink-0 px-2 py-0.5 rounded-md border border-border/70 bg-muted/40 text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  className="shrink-0 min-h-[28px] md:min-h-[24px] px-2 py-0.5 rounded-md border border-border/70 bg-muted/40 text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                 >
                   {t("workstreams.clearCompleted")}
                 </button>
@@ -852,12 +975,66 @@ export default function CaptainWorkstreamsDrawer({
                   : t("workstreams.emptyNoneYet")}
               </p>
             </div>
+          ) : visibleWorkstreams.length === 0 ? (
+            <div
+              data-testid="captain-workstreams-filtered-empty"
+              className="rounded-lg border border-dashed border-border/80 bg-muted/20 px-3.5 py-5 text-center space-y-2.5"
+            >
+              {inFlightActiveCount === 0 &&
+              filterCounts.merged > 0 &&
+              !enabledFilters.merged ? (
+                <>
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    {t("workstreams.filters.allCaughtUp", {
+                      mergedLabel: t("workstreams.summaryCounts.merged", {
+                        count: filterCounts.merged,
+                      }),
+                    })}
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="captain-workstreams-show-merged"
+                    onClick={() =>
+                      setEnabledFilters((prev) => ({ ...prev, merged: true }))
+                    }
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[32px] md:min-h-[28px] px-3 py-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-medium transition-colors cursor-pointer"
+                  >
+                    <GitMerge className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {t("workstreams.filters.showMerged", {
+                        count: filterCounts.merged,
+                      })}
+                    </span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    {t("workstreams.filters.noMatching")}
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="captain-workstreams-reset-filters"
+                    onClick={() =>
+                      setEnabledFilters(
+                        inFlightActiveCount === 0 && filterCounts.merged > 0
+                          ? { ...DEFAULT_WORKSTREAM_FILTERS, merged: true }
+                          : DEFAULT_WORKSTREAM_FILTERS,
+                      )
+                    }
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[32px] md:min-h-[28px] px-3 py-1 rounded-full border border-border bg-muted/50 hover:bg-accent text-foreground text-xs font-medium transition-colors cursor-pointer"
+                  >
+                    <span>{t("workstreams.filters.resetFilters")}</span>
+                  </button>
+                </>
+              )}
+            </div>
           ) : (
             <div
               data-testid="captain-workstreams-active-list"
               className="flex flex-col gap-2.5"
             >
-              {activeWorkstreams.map((ws) => renderCard(ws, false))}
+              {visibleWorkstreams.map((ws) => renderCard(ws, false))}
             </div>
           )}
 

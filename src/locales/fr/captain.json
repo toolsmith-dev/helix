@@ -67,6 +67,14 @@
       "idle": "{{count}} inactifs",
       "queued": "{{count}} en file"
     },
+    "filters": {
+      "groupAria": "Filtrer les flux de travail par statut",
+      "toggleAria": "Filtrer {{label}}",
+      "allCaughtUp": "Tout est à jour — appuyez sur {{mergedLabel}} ci-dessus pour voir les flux fusionnés récents.",
+      "showMerged": "Afficher {{count}} fusionnés",
+      "noMatching": "Aucun flux de travail ne correspond aux filtres sélectionnés.",
+      "resetFilters": "Réinitialiser les filtres"
+    },
     "teamwork": {
       "progress": "Teamwork {{progress}}",
       "planning": "Teamwork en planification",
