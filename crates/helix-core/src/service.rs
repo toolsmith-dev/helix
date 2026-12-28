@@ -81,6 +81,24 @@ pub(crate) struct CatalogRefreshWaiter {
     session_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct AgentGeneration {
+    /// Incremented whenever the cached catalog for an agent is invalidated.
+    catalog: u64,
+    /// Incremented only when cached clients for an agent must be retired
+    /// (runtime transport/config changes, deletes, or explicit invalidations).
+    /// Name/default-config-only updates leave this unchanged so cached
+    /// sessions keep running.
+    client: u64,
+}
+
+fn current_agent_generation(
+    generations: &HashMap<String, AgentGeneration>,
+    agent_id: &str,
+) -> AgentGeneration {
+    generations.get(agent_id).copied().unwrap_or_default()
+}
+
 #[derive(Clone)]
 struct AgentCatalogRuntime {
     secret_store: Arc<crate::secrets::SecretStore>,
@@ -89,7 +107,7 @@ struct AgentCatalogRuntime {
     probed_supports_images: Arc<TokioMutex<HashMap<String, bool>>>,
     probed_available_commands: Arc<TokioMutex<HashMap<String, Vec<AvailableCommand>>>>,
     probed_catalog_meta: Arc<TokioMutex<HashMap<String, AgentCatalogMeta>>>,
-    catalog_generation: Arc<TokioMutex<HashMap<String, u64>>>,
+    agent_generations: Arc<TokioMutex<HashMap<String, AgentGeneration>>>,
     agent_probe_locks: Arc<TokioMutex<HashMap<String, Arc<TokioMutex<()>>>>>,
     catalog_refresh_inflight: Arc<TokioMutex<HashMap<String, Vec<CatalogRefreshWaiter>>>>,
     session_config_overrides: Arc<TokioMutex<HashMap<String, HashMap<String, String>>>>,
@@ -267,7 +285,7 @@ pub struct AcpSessionManager {
     pub probed_supports_images: Arc<TokioMutex<HashMap<String, bool>>>,
     pub probed_available_commands: Arc<TokioMutex<HashMap<String, Vec<AvailableCommand>>>>,
     pub probed_catalog_meta: Arc<TokioMutex<HashMap<String, AgentCatalogMeta>>>,
-    pub(crate) catalog_generation: Arc<TokioMutex<HashMap<String, u64>>>,
+    pub(crate) agent_generations: Arc<TokioMutex<HashMap<String, AgentGeneration>>>,
     #[doc(hidden)]
     pub session_open_post_insert_gate: Arc<TokioMutex<Option<Arc<SessionOpenPostInsertGate>>>>,
     #[doc(hidden)]
@@ -356,7 +374,7 @@ impl Default for AcpSessionManager {
             probed_supports_images: Arc::new(TokioMutex::new(HashMap::new())),
             probed_available_commands: Arc::new(TokioMutex::new(HashMap::new())),
             probed_catalog_meta: Arc::new(TokioMutex::new(HashMap::new())),
-            catalog_generation: Arc::new(TokioMutex::new(HashMap::new())),
+            agent_generations: Arc::new(TokioMutex::new(HashMap::new())),
             session_open_post_insert_gate: Arc::new(TokioMutex::new(None)),
             idle_eviction_gate: Arc::new(TokioMutex::new(None)),
             catalog_refresh_inflight: Arc::new(TokioMutex::new(HashMap::new())),
@@ -690,7 +708,7 @@ impl AcpSessionManager {
             probed_supports_images: Arc::clone(&self.probed_supports_images),
             probed_available_commands: Arc::clone(&self.probed_available_commands),
             probed_catalog_meta: Arc::clone(&self.probed_catalog_meta),
-            catalog_generation: Arc::clone(&self.catalog_generation),
+            agent_generations: Arc::clone(&self.agent_generations),
             agent_probe_locks: Arc::clone(&self.agent_probe_locks),
             catalog_refresh_inflight: Arc::clone(&self.catalog_refresh_inflight),
             session_config_overrides: Arc::clone(&self.session_config_overrides),
@@ -4726,9 +4744,10 @@ async fn invalidate_agent_clients_locked(
     db: &Db,
     acp_manager: &AcpSessionManager,
     agent_id: &str,
-    generations: &mut HashMap<String, u64>,
+    generations: &mut HashMap<String, AgentGeneration>,
 ) -> Vec<Arc<AcpClient>> {
     invalidate_agent_catalog_locked(db, acp_manager, agent_id, generations).await;
+    advance_agent_client_generation(generations, agent_id);
     let mut map = acp_manager.sessions.lock().await;
     let keys: Vec<String> = map
         .iter()
@@ -4831,8 +4850,9 @@ pub async fn update_agent_connection(
     // Serialize the agent-row mutation with catalog invalidation/eviction under
     // the generation guard so a fresh-open commit cannot interleave its
     // post-insert session persistence with this update.
-    let mut generations = acp_manager.catalog_generation.lock().await;
+    let mut generations = acp_manager.agent_generations.lock().await;
     let existing = fetch_agent_connection(db, &id).await?;
+    let runtime_changed = existing.transport != transport || existing.config != config;
     let config_opts_json = default_config_options.unwrap_or(existing.default_config_options);
 
     query("UPDATE agent_connections SET name = ?, transport = ?, config = ?, default_config_options = ? WHERE id = ?")
@@ -4845,11 +4865,21 @@ pub async fn update_agent_connection(
         .await
         .map_err(|e| e.to_string())?;
 
-    let stale_clients =
-        invalidate_agent_clients_locked(db, acp_manager, &id, &mut generations).await;
-    drop(generations);
-    for client in stale_clients {
-        let _ = client.close().await;
+    if runtime_changed {
+        // Transport/config changes still retire every cached client for this
+        // agent so live sessions do not keep an outdated process/config.
+        let stale_clients =
+            invalidate_agent_clients_locked(db, acp_manager, &id, &mut generations).await;
+        drop(generations);
+        for client in stale_clients {
+            let _ = client.close().await;
+        }
+    } else {
+        // Name/default-config-only updates must not kill live sessions:
+        // invalidate catalog caches so new sessions/probes pick up the new
+        // defaults while cached sessions keep their current config.
+        invalidate_agent_catalog_locked(db, acp_manager, &id, &mut generations).await;
+        drop(generations);
     }
 
     query_as::<_, AgentConnection>("SELECT * FROM agent_connections WHERE id = ?")
@@ -4864,7 +4894,7 @@ pub async fn delete_agent_connection(
     acp_manager: &AcpSessionManager,
     id: String,
 ) -> Result<(), String> {
-    let mut generations = acp_manager.catalog_generation.lock().await;
+    let mut generations = acp_manager.agent_generations.lock().await;
     query("DELETE FROM agent_connections WHERE id = ?")
         .bind(&id)
         .execute(db)
@@ -5791,26 +5821,17 @@ impl AgentCatalogRuntime {
     }
 
     async fn catalog_generation(&self, agent_connection_id: &str) -> u64 {
-        self.catalog_generation
-            .lock()
-            .await
-            .get(agent_connection_id)
-            .copied()
-            .unwrap_or(0)
+        let generations = self.agent_generations.lock().await;
+        current_agent_generation(&generations, agent_connection_id).catalog
     }
 }
 
-async fn catalog_generation_snapshot(
+async fn agent_generation_snapshot(
     acp_manager: &AcpSessionManager,
     agent_connection_id: &str,
-) -> u64 {
-    acp_manager
-        .catalog_generation
-        .lock()
-        .await
-        .get(agent_connection_id)
-        .copied()
-        .unwrap_or(0)
+) -> AgentGeneration {
+    let generations = acp_manager.agent_generations.lock().await;
+    current_agent_generation(&generations, agent_connection_id)
 }
 
 /// True while a background catalog refresh is running for the given agent.
@@ -5873,8 +5894,8 @@ async fn hydrate_agent_catalog_runtime_if_current(
     meta: AgentCatalogMeta,
     expected_generation: u64,
 ) -> bool {
-    let generations = runtime.catalog_generation.lock().await;
-    if generations.get(agent_id).copied().unwrap_or(0) != expected_generation {
+    let generations = runtime.agent_generations.lock().await;
+    if current_agent_generation(&generations, agent_id).catalog != expected_generation {
         return false;
     }
     hydrate_agent_catalog_runtime(
@@ -5901,14 +5922,17 @@ async fn update_prompt_agent_catalog_if_current(
     client: &Arc<AcpClient>,
     options: &[SessionConfigOption],
     meta: Option<AgentCatalogMeta>,
-    expected_generation: u64,
+    expected_generation: AgentGeneration,
 ) -> bool {
-    let generations = acp_manager.catalog_generation.lock().await;
-    if generations.get(agent_id).copied().unwrap_or(0) != expected_generation {
-        // Agent config changed while the prompt was running; drop the stale
-        // cached session (only if it is still the exact client this turn used)
-        // so the next open does not reuse old-agent options.
-        let stale_client = {
+    let generations = acp_manager.agent_generations.lock().await;
+    let current_generation = current_agent_generation(&generations, agent_id);
+    if current_generation != expected_generation {
+        // Agent config/defaults changed while the prompt was running; never
+        // cache this turn's options as the agent catalog. Only retire the
+        // cached session when the runtime config changed (only if it is still
+        // the exact client this turn used): defaults/name-only invalidations
+        // must leave live sessions running.
+        let stale_client = if current_generation.client != expected_generation.client {
             let mut sessions = acp_manager.sessions.lock().await;
             let matches = sessions.get(session_id).is_some_and(|entry| {
                 entry.agent_id == agent_id && Arc::ptr_eq(&entry.client, client)
@@ -5918,6 +5942,8 @@ async fn update_prompt_agent_catalog_if_current(
             } else {
                 None
             }
+        } else {
+            None
         };
         drop(generations);
         if let Some(stale_client) = stale_client {
@@ -5955,8 +5981,8 @@ async fn store_agent_catalog(
     fetched_at_ms: i64,
     expected_generation: u64,
 ) -> bool {
-    let generations = runtime.catalog_generation.lock().await;
-    if generations.get(agent_id).copied().unwrap_or(0) != expected_generation {
+    let generations = runtime.agent_generations.lock().await;
+    if current_agent_generation(&generations, agent_id).catalog != expected_generation {
         return false;
     }
     let options_json = serde_json::to_string(&probed.options).unwrap_or_else(|_| "[]".to_string());
@@ -6025,10 +6051,10 @@ async fn invalidate_agent_catalog_locked(
     db: &Db,
     acp_manager: &AcpSessionManager,
     agent_id: &str,
-    generations: &mut HashMap<String, u64>,
+    generations: &mut HashMap<String, AgentGeneration>,
 ) {
-    let entry = generations.entry(agent_id.to_string()).or_insert(0);
-    *entry = entry.wrapping_add(1);
+    let entry = generations.entry(agent_id.to_string()).or_default();
+    entry.catalog = entry.catalog.wrapping_add(1);
     acp_manager.probed_options.lock().await.remove(agent_id);
     acp_manager.probed_mcp_http.lock().await.remove(agent_id);
     acp_manager.probed_supports_images.lock().await.remove(agent_id);
@@ -6050,12 +6076,23 @@ async fn invalidate_agent_catalog_locked(
     }
 }
 
+fn advance_agent_client_generation(
+    generations: &mut HashMap<String, AgentGeneration>,
+    agent_id: &str,
+) {
+    let entry = generations.entry(agent_id.to_string()).or_default();
+    entry.client = entry.client.wrapping_add(1);
+}
+
 pub async fn invalidate_agent_catalog(db: &Db, acp_manager: &AcpSessionManager, agent_id: &str) {
     // Bump the generation first and hold the generation lock across the cache
     // clear + DB invalidation so an in-flight probe/store with the old token
     // cannot repopulate the catalog afterwards.
-    let mut generations = acp_manager.catalog_generation.lock().await;
+    let mut generations = acp_manager.agent_generations.lock().await;
     invalidate_agent_catalog_locked(db, acp_manager, agent_id, &mut generations).await;
+    // Explicit catalog invalidation (login/test-connection) also treats
+    // cached clients as stale at the end of any in-flight prompt.
+    advance_agent_client_generation(&mut generations, agent_id);
 }
 
 async fn run_agent_config_probe(
@@ -6759,7 +6796,7 @@ async fn remove_cached_session_if_same_client(
     session_id: &str,
     client: &Arc<AcpClient>,
 ) {
-    let generations = acp_manager.catalog_generation.lock().await;
+    let generations = acp_manager.agent_generations.lock().await;
     let removed = {
         let mut map = acp_manager.sessions.lock().await;
         let matches = map
@@ -6778,7 +6815,7 @@ async fn remove_cached_session_if_same_client(
 const MAX_SESSION_OPEN_GENERATION_RETRIES: usize = 4;
 
 enum EnsureAcpSessionAttempt {
-    Ready(CachedAcpSession, u64),
+    Ready(CachedAcpSession, AgentGeneration),
     StaleCatalogGeneration,
 }
 
@@ -6793,7 +6830,7 @@ async fn ensure_acp_session(
     db: &Db,
     acp_manager: &Arc<AcpSessionManager>,
     session_id: &str,
-) -> Result<(CachedAcpSession, u64), String> {
+) -> Result<(CachedAcpSession, AgentGeneration), String> {
     for attempt in 0..MAX_SESSION_OPEN_GENERATION_RETRIES {
         match ensure_acp_session_attempt(sink, db, acp_manager, session_id).await? {
             EnsureAcpSessionAttempt::Ready(cached, generation) => return Ok((cached, generation)),
@@ -6845,8 +6882,8 @@ async fn ensure_acp_session_attempt(
     // client with a newer generation token if an agent update lands between the
     // cache lookup and the prompt-path catalog update.
     let stale_client = {
-        let generations = acp_manager.catalog_generation.lock().await;
-        let current_generation = generations.get(&agent_id).copied().unwrap_or(0);
+        let generations = acp_manager.agent_generations.lock().await;
+        let current_generation = current_agent_generation(&generations, &agent_id);
         let mut map = acp_manager.sessions.lock().await;
         if let Some(cached) = map.get(session_id) {
             if cached.agent_id == agent_id && !worktree_missing {
@@ -6866,7 +6903,7 @@ async fn ensure_acp_session_attempt(
     // bump the generation after mutating the agent row, so any update that
     // lands after this sample forces a retry, and any update before it is
     // visible in the fetched agent config.
-    let catalog_generation = catalog_generation_snapshot(acp_manager, &agent_id).await;
+    let catalog_generation = agent_generation_snapshot(acp_manager, &agent_id).await;
     let agent = fetch_agent_connection(db, &agent_id).await?;
     let project = match session.project_id.as_deref() {
         Some(pid) => Some(fetch_project(db, pid).await?),
@@ -7317,7 +7354,7 @@ async fn ensure_acp_session_attempt(
     // If the agent connection was updated/deleted while the open was in flight,
     // drop the stale client immediately and retry instead of applying config or
     // emitting events from an outdated agent.
-    if catalog_generation_snapshot(acp_manager, &agent_id).await != catalog_generation {
+    if agent_generation_snapshot(acp_manager, &agent_id).await != catalog_generation {
         let _ = client.close().await;
         return Ok(EnsureAcpSessionAttempt::StaleCatalogGeneration);
     }
@@ -7502,7 +7539,7 @@ async fn ensure_acp_session_attempt(
         &cwd,
         &catalog_fingerprint,
         fetched_at_ms,
-        catalog_generation,
+        catalog_generation.catalog,
     )
     .await;
     if !catalog_stored {
@@ -7532,8 +7569,8 @@ async fn ensure_acp_session_attempt(
     // generation changed while the open was in flight, never cache the stale
     // client: close it and let the wrapper retry with the current agent config.
     let (accepted, previous) = {
-        let generations = acp_manager.catalog_generation.lock().await;
-        if generations.get(&agent_id).copied().unwrap_or(0) != catalog_generation {
+        let generations = acp_manager.agent_generations.lock().await;
+        if current_agent_generation(&generations, &agent_id) != catalog_generation {
             (false, None)
         } else {
             let previous = acp_manager
@@ -7577,8 +7614,8 @@ async fn ensure_acp_session_attempt(
     // skips every side effect, or completes before any invalidation evicts the
     // client. No await that can trigger cleanup/rollback runs after this point.
     let outcome = {
-        let generations = acp_manager.catalog_generation.lock().await;
-        if generations.get(&agent_id).copied().unwrap_or(0) != catalog_generation {
+        let generations = acp_manager.agent_generations.lock().await;
+        if current_agent_generation(&generations, &agent_id) != catalog_generation {
             EnsureCommitOutcome::Stale
         } else {
             match query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
@@ -11422,7 +11459,7 @@ async fn send_prompt_inner(
             srv.set_event_sink(Some(Arc::clone(s))).await;
         }
     }
-    let (cached, cached_catalog_generation) =
+    let (cached, cached_generation) =
         match ensure_acp_session(sink.as_ref(), db, acp_manager, &session_id).await {
             Ok(pair) => pair,
             Err(err) => {
@@ -13823,7 +13860,7 @@ async fn send_prompt_inner(
             &cached.client,
             &updated_opts,
             catalog_meta,
-            cached_catalog_generation,
+            cached_generation,
         )
         .await;
     }
