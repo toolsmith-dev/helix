@@ -199,5 +199,9 @@
     },
     "noWorkersTitle": "Aucune session worker pour le moment",
     "noWorkersDescription": "Les workers apparaissent ici une fois que le planificateur attribue des tâches à l'équipe."
+  },
+  "readOnlyFooter": {
+    "agent": " · Agent : {{name}}",
+    "model": " · Modèle : {{name}}"
   }
 }
