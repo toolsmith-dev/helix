@@ -321,6 +321,7 @@ import {
   saveSettings,
   type AppSettings,
 } from "../settings";
+import { buildCaptainExecutionPreferenceBlock } from "../utils/captainExecutionPreference";
 import {
   applyCompactionToStats,
   applyUsagePayload,
@@ -5809,17 +5810,24 @@ export default function SessionView({
       isCaptainSession && teamworkEnabled && teamworkConfig.presetId
         ? (teamPresets.find((p) => p.id === teamworkConfig.presetId) ?? null)
         : null;
-    let captainExecutionPreference: PromptExecutionPreference | undefined =
-      isCaptainSession && teamworkEnabled && !fromQueue
-        ? {
-            requestTeamwork: true,
-            teamPresetId:
-              activeCaptainTeamworkPreset?.id ??
-              teamworkConfig.presetId ??
-              null,
-            teamPresetName: activeCaptainTeamworkPreset?.name ?? null,
-          }
-        : undefined;
+    let captainExecutionPreference: PromptExecutionPreference | undefined;
+    if (isCaptainSession && !fromQueue) {
+      if (teamworkEnabled) {
+        captainExecutionPreference = {
+          requestTeamwork: true,
+          teamPresetId:
+            activeCaptainTeamworkPreset?.id ??
+            teamworkConfig.presetId ??
+            null,
+          teamPresetName: activeCaptainTeamworkPreset?.name ?? null,
+        };
+      } else if (activeSettings.captainDelegationPreference !== "auto") {
+        captainExecutionPreference = {
+          requestTeamwork: false,
+          delegationPreference: activeSettings.captainDelegationPreference,
+        };
+      }
+    }
 
     const resetCaptainTeamworkToggle = () => {
       if (!isCaptainSession) return;
@@ -5839,12 +5847,11 @@ export default function SessionView({
       !isTeamworkPlanningOrSynthesizing
     ) {
       const queueSessionId = session.id;
-      const queuedPromptText = captainExecutionPreference?.requestTeamwork
-        ? `${
-            captainExecutionPreference.teamPresetId
-              ? `<execution_preference>\nThe user explicitly enabled **Agent Teamwork** in the Captain composer for this turn.\n- Honor this preference by delegating execution via \`app_start_teamwork(...)\` rather than a single \`app_create_session\` (unless a brief clarifying question is strictly required first).\n- Use the selected Team Preset${captainExecutionPreference.teamPresetName ? `: **"${captainExecutionPreference.teamPresetName}"**` : ""} (\`presetId\`: \`${captainExecutionPreference.teamPresetId}\`). Pass \`presetId: "${captainExecutionPreference.teamPresetId}"\` and \`autoTeam: false\` to \`app_start_teamwork\`.\n</execution_preference>\n\n`
-              : `<execution_preference>\nThe user explicitly enabled **Agent Teamwork** in the Captain composer for this turn.\n- Honor this preference by delegating execution via \`app_start_teamwork(...)\` with \`autoTeam: true\` rather than a single \`app_create_session\` (unless a brief clarifying question is strictly required first).\n</execution_preference>\n\n`
-          }${promptTextForAgent}`
+      const queuedCaptainPreferenceBlock = captainExecutionPreference
+        ? buildCaptainExecutionPreferenceBlock(captainExecutionPreference)
+        : "";
+      const queuedPromptText = queuedCaptainPreferenceBlock
+        ? `${queuedCaptainPreferenceBlock}${promptTextForAgent}`
         : promptTextForAgent;
       const queueInput: PendingMessageInput = {
         text,
@@ -6183,7 +6190,7 @@ export default function SessionView({
       };
       try {
         setPendingContextMode(null);
-        if (captainExecutionPreference?.requestTeamwork) {
+        if (captainExecutionPreference) {
           await sendPrompt(
             turnSessionId,
             promptTextForAgent,

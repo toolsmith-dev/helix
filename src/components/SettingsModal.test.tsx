@@ -2016,6 +2016,51 @@ describe("SettingsModal", () => {
     });
   });
 
+  it("renders Captain delegation preference selector, selects modes, and persists updates", async () => {
+    const user = userEvent.setup();
+    const onUpdateSettings = vi.fn();
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="captain"
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const trigger = screen.getByTestId(
+      "setting-captain-delegation-preference",
+    );
+    expect(trigger).toHaveTextContent("Auto — Captain decides");
+    expect(
+      screen.getByText(
+        /Default mode Captain uses when delegating work/,
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(trigger);
+    await user.click(
+      screen.getByRole("option", { name: /Prefer standard sessions/ }),
+    );
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      captainDelegationPreference: "standard",
+    });
+
+    onUpdateSettings.mockClear();
+    await user.click(trigger);
+    await user.click(
+      screen.getByRole("option", { name: /Prefer Agent Teamwork/ }),
+    );
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      captainDelegationPreference: "teamwork",
+    });
+  });
+
   it("renders Resource Management & Concurrency controls in the Captain tab and updates clamped settings", () => {
     const onUpdateSettings = vi.fn();
     const { rerender } = render(

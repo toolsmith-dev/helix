@@ -1051,24 +1051,46 @@ async fn test_captain_system_prompt_teamwork_heuristic_and_project_delegation() 
     let ws_prompt = helix_core::captain::build_captain_system_prompt(&ws_captain, None);
     let proj_prompt = helix_core::captain::build_captain_system_prompt(&proj_captain, Some(&project));
 
-    // 1. Both Workspace & Project Captains get the sharper Single Session vs. Teamwork heuristic.
+    // 1. Both Workspace & Project Captains get the refined Standard vs. Agent Teamwork heuristic.
     for (label, prompt) in [
         ("Workspace Captain", &ws_prompt),
         ("Project Captain", &proj_prompt),
     ] {
         assert!(
-            prompt.contains("Use a single `app_create_session` for focused, single-scope tasks"),
-            "{label} prompt should specify single-session scope heuristic"
+            prompt.contains("**Standard child session** (`app_create_session`): simple questions, read-only investigations/research, quick one-line/small targeted fixes (1–3 files), chores, single-step tasks, or when the user asks for a quick single session"),
+            "{label} prompt should enumerate standard child session cases"
         );
         assert!(
-            prompt.contains("quick bug fixes, 1–3 file tweaks, chores, or targeted research"),
-            "{label} prompt should give focused single-session task examples"
+            prompt.contains("**Agent Teamwork** (`app_start_teamwork(")
+                && prompt.contains("larger multi-step work, cross-file features, full-stack changes")
+                && prompt.contains("UI work that benefits from dedicated planning + implementation + QA/visual verification + code review")
+                && prompt.contains("broad refactors, audits, and parallelizable/remote-worker-verified work"),
+            "{label} prompt should enumerate Agent Teamwork cases including UI/QA/review"
         );
         assert!(
-            prompt.contains("app_start_teamwork(goal, projectId/projectName?, autoTeam?: true, autoRunPlan?: true")
-                && prompt.contains("complex, multi-layer, or multi-stage work")
-                && prompt.contains("backend + frontend features, broad refactors, UX/perf audits"),
-            "{label} prompt should specify Teamwork scope heuristic and examples"
+            prompt.contains("Pass `autoTeam: true` when no preset is selected")
+                && prompt.contains("set `autoRunPlan` as appropriate"),
+            "{label} prompt should document Auto Team and autoRunPlan usage"
+        );
+        assert!(
+            prompt.contains("**Ask when in doubt**")
+                && prompt.contains("`captain_ask_user` with concise options")
+                && prompt.contains("\"Quick standard session\" vs. \"Agent Teamwork — plan + QA + review\"")
+                && prompt.contains("Do not ask when the choice is obvious or the user already specified (composer Teamwork toggle, `/team`, or an explicit request)"),
+            "{label} prompt should cover the captain_ask_user boundary and when not to ask"
+        );
+        assert!(
+            prompt.contains("**Default isolated worktrees**: Default `useWorktree: true`")
+                && prompt.contains("every coding/editing workstream in a git project")
+                && prompt.contains("`useWorktree: false` only for read-only/research tasks, non-git projects, or when the user explicitly wants the main checkout"),
+            "{label} prompt should default coding workstreams to isolated worktrees"
+        );
+        assert!(
+            prompt.contains("**Honor preferences**")
+                && prompt.contains("explicit request in the user's current message overrides everything")
+                && prompt.contains("<execution_preference>")
+                && prompt.contains("global delegation preference"),
+            "{label} prompt should honor explicit requests and <execution_preference>"
         );
     }
 

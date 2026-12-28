@@ -769,7 +769,7 @@ Instructions:
 2. Break the goal into a minimal, clear DAG of tasks (`T1`, `T2`, ...) with concrete `acceptanceCriteria` and explicit `dependsOn` arrays. You may also set `targetNodeId` on individual tasks to override the role's target node.
 3. Sequential phases (e.g., audit -> implement -> QA/verification) MUST declare `dependsOn` (e.g., `T2` depends on `["T1"]`, `T3` depends on `["T2"]`); only Stage 1 tasks that can truly run immediately in parallel should have `dependsOn: []`.
 4. Assign each task's `assignedRole` to one of the worker `role` keys you designed.
-5. Set `useWorktree: true` ONLY for parallel tasks that might edit overlapping files; leave `useWorktree: false` when tasks are sequential or read-only (like testing/reviewing).
+5. For file-editing implementation tasks, default to isolated worktrees (`useWorktree: true`) — even for sequential stages — because completed worktree branches auto-merge into the target workspace before dependent tasks start (auto-merge is on by default). Leave `useWorktree: false` for read-only, QA/testing, or review tasks, or when auto-merge is disabled and the task is sequential.
 6. Call the `teamwork_upsert_tasks` MCP tool passing BOTH `roles` (your designed worker roles) and `tasks` (and optionally `teamwork_post_note` to share context).
 7. If `teamwork_upsert_tasks` is unavailable, include a fenced ```json teamwork-plan``` object in your reply with keys `roles` (array of `{{"role", "label", "instructions", "targetNodeId"}}`) and `tasks` (array of `{{"taskKey", "title", "description", "acceptanceCriteria", "assignedRole", "dependsOn", "useWorktree", "targetNodeId"}}`).
 8. Stop after creating the roles and plan — do NOT implement the tasks yourself."#
@@ -811,7 +811,7 @@ Instructions:
 1. Break the goal into a minimal, clear DAG of tasks (`T1`, `T2`, ...) with concrete `acceptanceCriteria` and explicit `dependsOn` arrays. You may optionally set `targetNodeId` on individual tasks to route them to a specific remote worker node.
 2. Sequential phases (e.g., audit -> implement -> QA/verification) MUST declare `dependsOn` (e.g., `T2` depends on `["T1"]`, `T3` depends on `["T2"]`); only Stage 1 tasks that can truly run immediately in parallel should have `dependsOn: []`.
 3. Assign each task to the best-suited `assignedRole` (e.g., `implementer`, `tester`, `reviewer`).
-4. Set `useWorktree: true` ONLY for parallel tasks that might edit overlapping files; leave `useWorktree: false` when tasks are sequential or read-only (like testing/reviewing).
+4. For file-editing implementation tasks, default to isolated worktrees (`useWorktree: true`) — even for sequential stages — because completed worktree branches auto-merge into the target workspace before dependent tasks start (auto-merge is on by default). Leave `useWorktree: false` for read-only, QA/testing, or review tasks, or when auto-merge is disabled and the task is sequential.
 5. Call the `teamwork_upsert_tasks` MCP tool with your task list (and optionally `teamwork_post_note` to share context).
 6. If `teamwork_upsert_tasks` is unavailable, include a fenced ```json teamwork-plan``` array of task objects in your reply with keys `taskKey`, `title`, `description`, `acceptanceCriteria`, `assignedRole`, `dependsOn`, `useWorktree`, `targetNodeId`.
 7. Stop after creating the plan — do NOT implement the tasks yourself."#

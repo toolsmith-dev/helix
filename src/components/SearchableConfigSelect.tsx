@@ -17,6 +17,7 @@ export interface SelectChoice extends ConfigOptionChoice {
 
 export interface SearchableConfigSelectProps {
   id?: string;
+  dataTestId?: string;
   ariaLabel: string;
   optionName: string;
   optionId?: string;
@@ -52,6 +53,7 @@ const VARIANT_CLASSES: Record<
 
 export default function SearchableConfigSelect({
   id,
+  dataTestId,
   ariaLabel,
   optionName,
   optionId,
@@ -197,6 +199,7 @@ export default function SearchableConfigSelect({
       <button
         ref={triggerRef}
         id={id}
+        data-testid={dataTestId}
         type="button"
         aria-label={ariaLabel}
         aria-haspopup="listbox"

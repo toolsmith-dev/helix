@@ -488,4 +488,29 @@ describe("sidebar navigation visibility & workspace shortcuts", () => {
     });
     expect(loadSettings().resourceGuardMinFreeDiskGb).toBe(20);
   });
+
+  it("defaults, sanitizes, and persists captainDelegationPreference", () => {
+    expect(DEFAULT_SETTINGS.captainDelegationPreference).toBe("auto");
+
+    for (const mode of ["auto", "standard", "teamwork"] as const) {
+      saveSettings({
+        ...DEFAULT_SETTINGS,
+        captainDelegationPreference: mode,
+      });
+      expect(loadSettings().captainDelegationPreference).toBe(mode);
+    }
+
+    expect(
+      sanitizeSettings({ captainDelegationPreference: "bogus" })
+        .captainDelegationPreference,
+    ).toBe("auto");
+    expect(
+      sanitizeSettings({ captainDelegationPreference: 42 })
+        .captainDelegationPreference,
+    ).toBe("auto");
+    expect(
+      sanitizeSettings({ captainDelegationPreference: "teamwork" })
+        .captainDelegationPreference,
+    ).toBe("teamwork");
+  });
 });

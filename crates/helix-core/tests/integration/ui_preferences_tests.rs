@@ -70,6 +70,7 @@ fn ui_settings_defaults_partial_serde_and_sanitization() {
     assert_eq!(json["maxConcurrentLocalWorkstreams"], 3);
     assert_eq!(json["resourceGuardMaxRamPercent"], 85);
     assert_eq!(json["resourceGuardMaxCpuPercent"], 90);
+    assert_eq!(json["captainDelegationPreference"], "auto");
 
     // Partial JSON fills omitted fields from Default
     let partial: UiSettings =
@@ -88,6 +89,7 @@ fn ui_settings_defaults_partial_serde_and_sanitization() {
         sound_alert_preset: "airhorn".to_string(),
         sound_alert_volume: 4.2,
         ui_mode: "power_user".to_string(),
+        captain_delegation_preference: "always".to_string(),
         ..Default::default()
     };
     let clean = dirty.sanitized();
@@ -95,6 +97,17 @@ fn ui_settings_defaults_partial_serde_and_sanitization() {
     assert_eq!(clean.sound_alert_preset, "crisp-ping");
     assert_eq!(clean.sound_alert_volume, 1.0);
     assert_eq!(clean.ui_mode, "advanced");
+    assert_eq!(clean.captain_delegation_preference, "auto");
+
+    for valid in ["auto", "standard", "teamwork"] {
+        let parsed: UiSettings = serde_json::from_str(&format!(
+            r#"{{"captainDelegationPreference":"{}"}}"#,
+            valid
+        ))
+        .expect("deserialize captain delegation preference");
+        assert_eq!(parsed.captain_delegation_preference, valid);
+        assert_eq!(parsed.sanitized().captain_delegation_preference, valid);
+    }
 
     let nan_vol = UiSettings {
         sound_alert_volume: f64::NAN,
