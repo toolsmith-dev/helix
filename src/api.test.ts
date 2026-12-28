@@ -1176,6 +1176,8 @@ describe("api Tauri invoke wrappers", () => {
       maxConcurrentLocalWorkstreams: 3,
       maxConsecutiveAutonomousWakeups: 10,
       captainHeartbeatIntervalSeconds: 300,
+      captainDefaultChildAgentId: null,
+      captainDefaultChildConfigOptions: {},
       resourceGuardMaxRamPercent: 85,
       resourceGuardMaxCpuPercent: 90,
       resourceGuardMinFreeDiskGb: 10,

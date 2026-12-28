@@ -2551,4 +2551,124 @@ describe("SettingsModal", () => {
       await screen.findByText("Import External Sessions"),
     ).toBeInTheDocument();
   });
+
+  it("renders Child Session Defaults under Captain settings, probes options, and updates settings", async () => {
+    const user = userEvent.setup();
+    const onUpdateSettings = vi.fn();
+
+    vi.mocked(api.listAgentConnections).mockResolvedValueOnce([
+      {
+        id: "agent-1",
+        name: "Claude Code",
+        transport: "stdio",
+        config: "{}",
+        is_default: true,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "agent-2",
+        name: "Codex CLI",
+        transport: "stdio",
+        config: "{}",
+        is_default: false,
+        default_config_options: "{}",
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    vi.mocked(api.probeAgentConfigOptions).mockResolvedValue([
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "claude-sonnet-4",
+        options: [
+          { value: "claude-sonnet-4", name: "Claude Sonnet 4" },
+          { value: "claude-opus-4", name: "Claude Opus 4" },
+        ],
+      },
+      {
+        id: "thought_level",
+        name: "Thinking Level",
+        category: "thought_level",
+        type: "select",
+        currentValue: "medium",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ]);
+
+    const { rerender } = render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="captain"
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByTestId("settings-captain-child-defaults-section"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Child Session Defaults")).toBeInTheDocument();
+
+    // Default agent picker starts at "Inherit from Captain" and probes the default agent
+    const agentSelect = screen.getByLabelText("Default child agent");
+    expect(agentSelect).toHaveTextContent("Inherit from Captain");
+    await waitFor(() => {
+      expect(api.probeAgentConfigOptions).toHaveBeenCalledWith("agent-1");
+    });
+
+    // Probed Model & Thinking Level selects appear
+    const modelSelect = await screen.findByLabelText("Model");
+    await user.click(modelSelect);
+    await user.click(screen.getByRole("option", { name: "Claude Opus 4" }));
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      captainDefaultChildConfigOptions: { model: "claude-opus-4" },
+    });
+
+    // Selecting a specific child agent resets saved config options so stale options don't linger
+    await user.click(agentSelect);
+    await user.click(screen.getByRole("option", { name: "Codex CLI" }));
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      captainDefaultChildAgentId: "agent-2",
+      captainDefaultChildConfigOptions: {},
+    });
+
+    // Re-render with configured defaults and click "Reset to Inherit"
+    rerender(
+      <SettingsModal
+        settings={{
+          ...DEFAULT_SETTINGS,
+          captainDefaultChildAgentId: "agent-2",
+          captainDefaultChildConfigOptions: { model: "claude-opus-4" },
+        }}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="captain"
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const resetBtn = await screen.findByTestId(
+      "reset-captain-child-defaults-button",
+    );
+    await user.click(resetBtn);
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      captainDefaultChildAgentId: null,
+      captainDefaultChildConfigOptions: {},
+    });
+  });
 });

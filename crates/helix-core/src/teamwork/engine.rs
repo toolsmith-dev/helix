@@ -673,7 +673,7 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
             role: "planner".to_string(),
             label: "Planner".to_string(),
             agent_connection_id: session.agent_connection_id.clone(),
-            config_options: HashMap::new(),
+            config_options: inherited_config_options.clone(),
             instructions: "Design tailored worker roles for this goal and decompose the work into a minimal, clear DAG of tasks.".to_string(),
             enabled: true,
             target_node_id: None,
@@ -688,6 +688,21 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
 
     if roles.is_empty() {
         roles = default_team_roles(session.agent_connection_id.clone());
+    }
+
+    if !inherited_config_options.is_empty() {
+        for role in &mut roles {
+            if role.agent_connection_id.is_none() {
+                role.agent_connection_id = session.agent_connection_id.clone();
+            }
+            if role.agent_connection_id == session.agent_connection_id {
+                for (k, v) in &inherited_config_options {
+                    role.config_options
+                        .entry(k.clone())
+                        .or_insert_with(|| v.clone());
+                }
+            }
+        }
     }
 
     Ok(TeamworkRunConfig {

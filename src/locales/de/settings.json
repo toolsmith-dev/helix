@@ -236,7 +236,18 @@
     "resourceManagementDescription": "Begrenze gleichzeitige lokale Captain-Workstreams und Teamwork-Läufe und reihe zusätzliche Starts ein, wenn Arbeitsspeicher oder CPU ausgelastet sind.",
     "maxConcurrentWorkstreamsLabel": "Max. gleichzeitige lokale Workstreams",
     "maxConcurrentWorkstreamsDescription": "Maximale Anzahl gleichzeitig laufender lokaler Workstreams (1–12). Zusätzliche Läufe werden FIFO eingereiht, bis ein Platz frei wird.",
-    "resetToDefault": "Auf Standard zurücksetzen"
+    "resetToDefault": "Auf Standard zurücksetzen",
+    "childDefaultsTitle": "Standards für untergeordnete Sitzungen",
+    "childDefaultsDescription": "Wähle optional einen Standard-Agent, ein Modell, ein Denkniveau oder einen Modus für von Captain gestartete untergeordnete Sitzungen und Teamwork-Läufe.",
+    "defaultChildAgentLabel": "Standard-Agent für untergeordnete Sitzungen",
+    "defaultChildAgentDescription": "Agent, der verwendet wird, wenn Captain einen untergeordneten Workstream oder Teamwork-Lauf ohne explizite Angabe startet.",
+    "inheritFromCaptain": "Von Captain erben",
+    "agentDefaultChoice": "Agent-Standard",
+    "defaultAgentBadge": "Standard",
+    "unavailableAgent": "Nicht verfügbarer Agent ({{id}})",
+    "loadingAgentOptions": "Modell- und Konfigurationsoptionen des Agents werden geladen…",
+    "noAgentOptionsHint": "Dieser Agent meldet keine konfigurierbaren Modell- oder Modusoptionen.",
+    "resetChildDefaults": "Auf Erben zurücksetzen"
   },
   "shortcuts": {
     "workspaceTitle": "Tastenkürzel für die Arbeitsbereich-Navigation",

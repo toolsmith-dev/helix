@@ -236,7 +236,18 @@
     "resourceManagementDescription": "Limit simultaneous local Captain workstreams and Teamwork runs, and queue additional local launches when host memory or CPU is under pressure.",
     "maxConcurrentWorkstreamsLabel": "Max concurrent local workstreams",
     "maxConcurrentWorkstreamsDescription": "Maximum local workstreams allowed to run at once (1–12). Extra local runs queue FIFO until a slot frees up.",
-    "resetToDefault": "Reset to Default"
+    "resetToDefault": "Reset to Default",
+    "childDefaultsTitle": "Child Session Defaults",
+    "childDefaultsDescription": "Choose an optional default agent, model, thinking level, or mode for Captain-spawned child sessions and Teamwork runs.",
+    "defaultChildAgentLabel": "Default child agent",
+    "defaultChildAgentDescription": "Agent used when Captain spawns a child workstream or Teamwork run without an explicit override.",
+    "inheritFromCaptain": "Inherit from Captain",
+    "agentDefaultChoice": "Agent default",
+    "defaultAgentBadge": "Default",
+    "unavailableAgent": "Unavailable agent ({{id}})",
+    "loadingAgentOptions": "Loading agent model and config options…",
+    "noAgentOptionsHint": "No configurable model or mode options reported for this agent.",
+    "resetChildDefaults": "Reset to Inherit"
   },
   "shortcuts": {
     "workspaceTitle": "Workspace Navigation Shortcuts",

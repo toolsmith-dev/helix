@@ -110,6 +110,30 @@ function parseResourceGuardMinFreeDiskGb(value: unknown): number {
   return DEFAULT_RESOURCE_GUARD_MIN_FREE_DISK_GB;
 }
 
+function parseOptionalTrimmedString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function parseStringRecord(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return {};
+  }
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const [rawKey, rawVal] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof rawVal !== "string") continue;
+    const key = rawKey.trim();
+    const val = rawVal.trim();
+    if (!key || !val) continue;
+    out[key] = val;
+    count += 1;
+    if (count >= 64) break;
+  }
+  return out;
+}
+
 export type WorkspaceShortcutId =
   | "missionControl"
   | "inbox"
@@ -449,6 +473,8 @@ export interface AppSettings {
   captainAutoOpenWorkstreams: boolean;
   captainCustomInstructions: string;
   captainDelegationPreference: CaptainDelegationPreference;
+  captainDefaultChildAgentId: string | null;
+  captainDefaultChildConfigOptions: Record<string, string>;
   maxConcurrentLocalWorkstreams: number;
   maxConsecutiveAutonomousWakeups: number;
   captainHeartbeatIntervalSeconds: number;
@@ -495,6 +521,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   captainAutoOpenWorkstreams: false,
   captainCustomInstructions: "",
   captainDelegationPreference: "auto",
+  captainDefaultChildAgentId: null,
+  captainDefaultChildConfigOptions: {},
   maxConcurrentLocalWorkstreams: DEFAULT_MAX_CONCURRENT_LOCAL_WORKSTREAMS,
   maxConsecutiveAutonomousWakeups: DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
   captainHeartbeatIntervalSeconds: DEFAULT_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS,
@@ -620,6 +648,12 @@ export function sanitizeSettings(raw: unknown): AppSettings {
         : DEFAULT_SETTINGS.captainCustomInstructions,
     captainDelegationPreference: parseCaptainDelegationPreference(
       parsed.captainDelegationPreference,
+    ),
+    captainDefaultChildAgentId: parseOptionalTrimmedString(
+      parsed.captainDefaultChildAgentId,
+    ),
+    captainDefaultChildConfigOptions: parseStringRecord(
+      parsed.captainDefaultChildConfigOptions,
     ),
     maxConcurrentLocalWorkstreams: parseMaxConcurrentLocalWorkstreams(
       parsed.maxConcurrentLocalWorkstreams,

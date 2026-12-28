@@ -236,7 +236,18 @@
     "resourceManagementDescription": "Limita los flujos de trabajo locales de Captain y ejecuciones de Teamwork simultáneas, y encola nuevos lanzamientos cuando la memoria o CPU estén bajo presión.",
     "maxConcurrentWorkstreamsLabel": "Máximo de flujos de trabajo locales simultáneos",
     "maxConcurrentWorkstreamsDescription": "Máximo de flujos de trabajo locales permitidos a la vez (1–12). Las ejecuciones extra se encolan en orden FIFO hasta liberar un espacio.",
-    "resetToDefault": "Restablecer valor predeterminado"
+    "resetToDefault": "Restablecer valor predeterminado",
+    "childDefaultsTitle": "Valores predeterminados de sesiones hijas",
+    "childDefaultsDescription": "Elige un agente, modelo, nivel de razonamiento o modo predeterminado opcional para las sesiones hijas y ejecuciones de Teamwork lanzadas por Captain.",
+    "defaultChildAgentLabel": "Agente hijo predeterminado",
+    "defaultChildAgentDescription": "Agente usado cuando Captain crea un flujo de trabajo hijo o una ejecución de Teamwork sin una selección explícita.",
+    "inheritFromCaptain": "Heredar de Captain",
+    "agentDefaultChoice": "Predeterminado del agente",
+    "defaultAgentBadge": "Predeterminado",
+    "unavailableAgent": "Agente no disponible ({{id}})",
+    "loadingAgentOptions": "Cargando opciones de modelo y configuración del agente…",
+    "noAgentOptionsHint": "Este agente no expone opciones configurables de modelo o modo.",
+    "resetChildDefaults": "Restablecer a Heredar"
   },
   "shortcuts": {
     "workspaceTitle": "Atajos de navegación del espacio de trabajo",

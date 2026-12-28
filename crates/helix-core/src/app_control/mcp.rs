@@ -801,9 +801,11 @@ pub fn app_control_workspace_tool_definitions() -> Value {
 }
 
 pub fn app_control_task_queue_tool_definitions() -> Value {
-    json!([
-        {
-            "name": "app_enqueue_task",
+    let mut items: Vec<Value> = Vec::new();
+    items.extend(
+        json!([
+            {
+                "name": "app_enqueue_task",
             "description": "Enqueue a background task in a project's task queue.",
             "inputSchema": {
                 "type": "object",
@@ -848,9 +850,14 @@ pub fn app_control_task_queue_tool_definitions() -> Value {
                 },
                 "required": ["taskId"]
             }
-        },
-        {
-            "name": "app_start_teamwork",
+        }
+        ])
+        .as_array()
+        .cloned()
+        .unwrap_or_default(),
+    );
+    items.push(json!({
+        "name": "app_start_teamwork",
             "description": "Start a multi-agent Agent Teamwork run on a new or existing child session (automatically linked to the calling Captain session). Supports Auto Team mode (where the Planner designs tailored roles and DAG and can assign specific roles/tasks to remote worker nodes like a Linux worker) or explicit role definitions with per-role targetNodeId.",
             "inputSchema": {
                 "type": "object",
@@ -863,6 +870,9 @@ pub fn app_control_task_queue_tool_definitions() -> Value {
                     "agentId": { "type": "string", "description": "Optional agent connection ID for the planner/default roles." },
                     "agentName": { "type": "string", "description": "Optional agent connection name." },
                     "model": { "type": "string", "description": "Optional model override." },
+                    "mode": { "type": "string", "description": "Optional ACP permission/approval mode override." },
+                    "thoughtLevel": { "type": "string", "description": "Optional reasoning/thought level override." },
+                    "effortLevel": { "type": "string", "description": "Alias for thoughtLevel." },
                     "workerNodeId": { "type": "string", "description": "Optional remote worker node ID or name to run the entire Teamwork session remotely. Omit when only specific roles/tasks should run on a remote worker." },
                     "workerNodeName": { "type": "string", "description": "Optional remote worker node name (alias for workerNodeId)." },
                     "autoTeam": { "type": "boolean", "description": "When true (default), Auto Team designs tailored worker roles and DAG automatically (including assigning remote worker nodes when requested in the goal)." },
@@ -879,7 +889,10 @@ pub fn app_control_task_queue_tool_definitions() -> Value {
                                 "instructions": { "type": "string" },
                                 "targetNodeId": { "type": "string", "description": "Remote worker node ID or name for this role." },
                                 "agentId": { "type": "string" },
-                                "model": { "type": "string" }
+                                "model": { "type": "string" },
+                                "mode": { "type": "string" },
+                                "thoughtLevel": { "type": "string" },
+                                "effortLevel": { "type": "string" }
                             },
                             "required": ["role", "label"]
                         }
@@ -893,7 +906,9 @@ pub fn app_control_task_queue_tool_definitions() -> Value {
                 },
                 "required": ["goal"]
             }
-        },
+        }));
+    items.extend(
+        json!([
         {
             "name": "app_get_teamwork_status",
             "description": "Inspect a Teamwork run's orchestrator status, roles (including remote worker node assignments), topological DAG stages, per-task status/summaries, board notes, and optionally a specific worker's recent messages.",
@@ -936,7 +951,12 @@ pub fn app_control_task_queue_tool_definitions() -> Value {
                 "required": ["action"]
             }
         }
-    ])
+        ])
+        .as_array()
+        .cloned()
+        .unwrap_or_default(),
+    );
+    Value::Array(items)
 }
 
 pub fn app_control_extended_tool_definitions() -> Value {
@@ -1156,7 +1176,10 @@ pub fn app_control_extended_tool_definitions() -> Value {
                                 "instructions": { "type": "string" },
                                 "targetNodeId": { "type": "string" },
                                 "agentId": { "type": "string" },
-                                "model": { "type": "string" }
+                                "model": { "type": "string" },
+                                "mode": { "type": "string" },
+                                "thoughtLevel": { "type": "string" },
+                                "effortLevel": { "type": "string" }
                             },
                             "required": ["role", "label"]
                         }
@@ -2965,6 +2988,9 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "agentId",
                     "agentName",
                     "model",
+                    "mode",
+                    "thoughtLevel",
+                    "effortLevel",
                     "workerNodeId",
                     "workerNodeName",
                     "autoTeam",
@@ -2988,6 +3014,9 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             let _ = opt_non_empty_str(obj, "agentId")?;
             let _ = opt_non_empty_str(obj, "agentName")?;
             let _ = opt_non_empty_str(obj, "model")?;
+            let _ = opt_non_empty_str(obj, "mode")?;
+            let _ = opt_non_empty_str(obj, "thoughtLevel")?;
+            let _ = opt_non_empty_str(obj, "effortLevel")?;
             let _ = opt_non_empty_str(obj, "workerNodeId")?;
             let _ = opt_non_empty_str(obj, "workerNodeName")?;
             let _ = opt_bool(obj, "autoTeam")?;

@@ -633,7 +633,7 @@ pub fn merge_auto_generated_roles(
             role: "planner".to_string(),
             label: "Planner".to_string(),
             agent_connection_id: default_agent_id.clone(),
-            config_options: HashMap::new(),
+            config_options: inherited_opts.clone(),
             instructions: "Decompose the goal into tailored worker roles and a clear DAG of tasks."
                 .to_string(),
             enabled: true,

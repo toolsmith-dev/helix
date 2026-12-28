@@ -1695,6 +1695,298 @@ async fn resolve_agent_options_for_create(
     Ok(options)
 }
 
+struct ResolvedChildSpawnConfig {
+    agent_id: Option<String>,
+    config_overrides: Vec<(String, String)>,
+    resolved_options: Option<Vec<SessionConfigOption>>,
+}
+
+fn find_option_for_saved_key<'a>(
+    options: &'a [SessionConfigOption],
+    raw_key: &str,
+) -> Option<&'a SessionConfigOption> {
+    if let Some(opt) = service::find_session_config_option(options, raw_key) {
+        return Some(opt);
+    }
+    let lower = raw_key.trim().to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "thought" | "thoughtlevel" | "thought_level" | "effort" | "effortlevel" | "effort_level"
+    ) {
+        return service::find_session_config_option(options, "thought")
+            .or_else(|| service::find_session_config_option(options, "effort"));
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_child_spawn_agent_and_config(
+    ctx: &WorkspaceContext<'_>,
+    caller_is_captain: bool,
+    calling_session: Option<&Session>,
+    resolved_project: Option<&Project>,
+    resolved_worker_node_id: Option<&str>,
+    agent_id_arg: Option<&str>,
+    agent_name_arg: Option<&str>,
+    model_arg: Option<&str>,
+    mode_arg: Option<&str>,
+    reasoning_arg: Option<&str>,
+) -> Result<ResolvedChildSpawnConfig, AppControlError> {
+    // Remote worker sessions must NOT silently inject a local-only captainDefaultChildAgentId
+    // or fail create-time validation against a local catalog.
+    if let Some(node_id) = resolved_worker_node_id {
+        let resolved_agent_id = if let Some(aid) = agent_id_arg {
+            match resolve_agent_connection(ctx.db, aid).await {
+                Ok(agent) => Some(agent.id),
+                Err(_) => Some(aid.to_string()),
+            }
+        } else if let Some(aname) = agent_name_arg {
+            match resolve_agent_connection(ctx.db, aname).await {
+                Ok(agent) => Some(agent.id),
+                Err(_) => Some(aname.to_string()),
+            }
+        } else if let Some(proj) = resolved_project {
+            crate::worker_nodes::list_project_node_mappings(ctx.db, Some(&proj.id), Some(node_id))
+                .await
+                .ok()
+                .and_then(|mut mappings| mappings.pop())
+                .and_then(|m| m.remote_agent_connection_id)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+
+        let mut config_overrides = Vec::new();
+        if let Some(model) = model_arg {
+            config_overrides.push(("model".to_string(), model.to_string()));
+        }
+        if let Some(mode) = mode_arg {
+            config_overrides.push(("mode".to_string(), mode.to_string()));
+        }
+        if let Some(reasoning) = reasoning_arg {
+            config_overrides.push(("thought_level".to_string(), reasoning.to_string()));
+        }
+
+        return Ok(ResolvedChildSpawnConfig {
+            agent_id: resolved_agent_id,
+            config_overrides,
+            resolved_options: None,
+        });
+    }
+
+    let ui_settings = if caller_is_captain {
+        Some(crate::ui_preferences::get_ui_settings(ctx.db).await)
+    } else {
+        None
+    };
+    let saved_default_agent_id = ui_settings
+        .as_ref()
+        .and_then(|s| s.captain_default_child_agent_id.clone());
+
+    let inherit_from_captain = || -> Option<String> {
+        if caller_is_captain
+            && resolved_project
+                .and_then(|p| p.default_agent_connection_id.as_ref())
+                .is_none()
+        {
+            calling_session.and_then(|s| s.agent_connection_id.clone())
+        } else {
+            None
+        }
+    };
+
+    // Precedence: Explicit ad-hoc args > Settings -> Captain child default > Inherit from Captain.
+    let (resolved_agent_id, saved_defaults_eligible) = if let Some(aid) = agent_id_arg {
+        let resolved = resolve_agent_connection(ctx.db, aid).await?.id;
+        let eligible = if !caller_is_captain {
+            false
+        } else if let Some(ref saved_aid) = saved_default_agent_id {
+            resolved == *saved_aid
+        } else {
+            calling_session
+                .and_then(|s| s.agent_connection_id.as_deref())
+                .map(|cid| cid == resolved)
+                .unwrap_or(false)
+        };
+        (Some(resolved), eligible)
+    } else if let Some(aname) = agent_name_arg {
+        let resolved = resolve_agent_connection(ctx.db, aname).await?.id;
+        let eligible = if !caller_is_captain {
+            false
+        } else if let Some(ref saved_aid) = saved_default_agent_id {
+            resolved == *saved_aid
+        } else {
+            calling_session
+                .and_then(|s| s.agent_connection_id.as_deref())
+                .map(|cid| cid == resolved)
+                .unwrap_or(false)
+        };
+        (Some(resolved), eligible)
+    } else if caller_is_captain {
+        if let Some(ref saved_aid) = saved_default_agent_id {
+            match service::get_agent_connection(ctx.db, saved_aid.clone()).await {
+                Ok(agent) => (Some(agent.id), true),
+                Err(_) => {
+                    eprintln!(
+                        "[helix] Warning: saved captainDefaultChildAgentId '{}' no longer exists; falling back to Inherit from Captain.",
+                        saved_aid
+                    );
+                    (inherit_from_captain(), false)
+                }
+            }
+        } else {
+            (inherit_from_captain(), true)
+        }
+    } else {
+        (None, false)
+    };
+
+    let saved_opts: HashMap<String, String> = if saved_defaults_eligible {
+        ui_settings
+            .map(|s| s.captain_default_child_config_options)
+            .unwrap_or_default()
+    } else {
+        HashMap::new()
+    };
+
+    let has_explicit_config =
+        model_arg.is_some() || mode_arg.is_some() || reasoning_arg.is_some();
+
+    if !has_explicit_config && saved_opts.is_empty() {
+        return Ok(ResolvedChildSpawnConfig {
+            agent_id: resolved_agent_id,
+            config_overrides: Vec::new(),
+            resolved_options: None,
+        });
+    }
+
+    let config_agent_id = match &resolved_agent_id {
+        Some(id) => Some(id.clone()),
+        None => match resolved_project.and_then(|p| p.default_agent_connection_id.clone()) {
+            Some(id) => Some(id),
+            None => service::fetch_default_agent_id(ctx.db).await,
+        },
+    };
+
+    let Some(aid) = config_agent_id else {
+        if has_explicit_config {
+            return Err(AppControlError::invalid_params(
+                "Cannot apply model/mode/thoughtLevel without an agent connection.",
+            ));
+        }
+        eprintln!(
+            "[helix] Warning: skipping Captain child default config options because no agent connection could be resolved."
+        );
+        return Ok(ResolvedChildSpawnConfig {
+            agent_id: resolved_agent_id,
+            config_overrides: Vec::new(),
+            resolved_options: None,
+        });
+    };
+
+    let mut options = match resolve_agent_options_for_create(ctx, &aid, resolved_project).await {
+        Ok(opts) => opts,
+        Err(err) => {
+            if has_explicit_config {
+                return Err(err);
+            }
+            eprintln!(
+                "[helix] Warning: could not load config catalog for agent '{}' while applying Captain child defaults ({}); falling back to agent defaults.",
+                aid, err.message
+            );
+            return Ok(ResolvedChildSpawnConfig {
+                agent_id: resolved_agent_id,
+                config_overrides: Vec::new(),
+                resolved_options: None,
+            });
+        }
+    };
+
+    let mut override_map: BTreeMap<String, String> = BTreeMap::new();
+
+    // 1. Apply eligible saved Captain child defaults (best-effort; stale/unsupported entries warn & skip).
+    if !saved_opts.is_empty() {
+        let mut sorted_saved: Vec<(&String, &String)> = saved_opts.iter().collect();
+        sorted_saved.sort_by(|a, b| a.0.cmp(b.0));
+        for (raw_key, raw_val) in sorted_saved {
+            let Some(option) = find_option_for_saved_key(&options, raw_key) else {
+                eprintln!(
+                    "[helix] Warning: ignoring unsupported Captain child default config option '{}' for agent '{}'.",
+                    raw_key, aid
+                );
+                continue;
+            };
+            match service::validate_config_option_value(option, raw_val) {
+                Ok(valid_val) => {
+                    override_map.insert(option.id.clone(), valid_val);
+                }
+                Err(reason) => {
+                    eprintln!(
+                        "[helix] Warning: ignoring stale Captain child default '{}'='{}' for agent '{}': {}",
+                        raw_key, raw_val, aid, reason
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Apply explicit ad-hoc overrides strictly (always win over saved defaults).
+    if let Some(model) = model_arg {
+        let option = service::find_session_config_option(&options, "model").ok_or_else(|| {
+            AppControlError::invalid_params(
+                "Agent does not advertise a 'model' config option; cannot set 'model'.",
+            )
+        })?;
+        let value = service::validate_config_option_value(option, model)
+            .map_err(AppControlError::invalid_params)?;
+        override_map.insert(option.id.clone(), value);
+    }
+    if let Some(mode_value) = mode_arg {
+        let option = service::find_session_config_option(&options, "mode").ok_or_else(|| {
+            AppControlError::invalid_params(
+                "Agent does not advertise a 'mode' config option; cannot set 'mode'.",
+            )
+        })?;
+        let value = service::validate_config_option_value(option, mode_value)
+            .map_err(AppControlError::invalid_params)?;
+        override_map.insert(option.id.clone(), value);
+    }
+    if let Some(thought) = reasoning_arg {
+        let option = service::find_session_config_option(&options, "thought")
+            .or_else(|| service::find_session_config_option(&options, "effort"))
+            .ok_or_else(|| {
+                AppControlError::invalid_params(
+                    "Agent does not advertise a thought/effort config option.",
+                )
+            })?;
+        let value = service::validate_config_option_value(option, thought)
+            .map_err(AppControlError::invalid_params)?;
+        override_map.insert(option.id.clone(), value);
+    }
+
+    if override_map.is_empty() {
+        return Ok(ResolvedChildSpawnConfig {
+            agent_id: resolved_agent_id,
+            config_overrides: Vec::new(),
+            resolved_options: None,
+        });
+    }
+
+    let hash_overrides: HashMap<String, String> = override_map
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    service::apply_config_option_values(&mut options, &hash_overrides);
+    let config_overrides: Vec<(String, String)> = override_map.into_iter().collect();
+
+    Ok(ResolvedChildSpawnConfig {
+        agent_id: resolved_agent_id,
+        config_overrides,
+        resolved_options: Some(options),
+    })
+}
+
 pub async fn handle_create_session(
     ctx: &WorkspaceContext<'_>,
     args: &Map<String, Value>,
@@ -1762,25 +2054,6 @@ pub async fn handle_create_session(
         None
     };
 
-    let resolved_agent_id: Option<String> = if let Some(aid) = agent_id_arg {
-        Some(resolve_agent_connection(ctx.db, aid).await?.id)
-    } else if let Some(aname) = agent_name_arg {
-        Some(resolve_agent_connection(ctx.db, aname).await?.id)
-    } else if caller_is_captain
-        && resolved_project
-            .as_ref()
-            .and_then(|p| p.default_agent_connection_id.as_ref())
-            .is_none()
-    {
-        calling_session
-            .as_ref()
-            .and_then(|s| s.agent_connection_id.clone())
-    } else {
-        None
-    };
-
-    let mut create_overrides: Vec<(String, String)> = Vec::new();
-    let mut create_options: Option<Vec<SessionConfigOption>> = None;
     let mut validated_context_mode: Option<String> = None;
     if let Some(raw_context_mode) = context_mode_arg {
         let mode = ContextTransferMode::from_str_opt(raw_context_mode).ok_or_else(|| {
@@ -1791,78 +2064,6 @@ pub async fn handle_create_session(
         })?;
         validated_context_mode = Some(mode.as_str().to_string());
     }
-    if model_arg.is_some() || mode_arg.is_some() || reasoning_arg.is_some() {
-        let config_agent_id = match &resolved_agent_id {
-            Some(id) => Some(id.clone()),
-            None => match resolved_project
-                .as_ref()
-                .and_then(|p| p.default_agent_connection_id.clone())
-            {
-                Some(id) => Some(id),
-                None => service::fetch_default_agent_id(ctx.db).await,
-            },
-        };
-        let Some(aid) = config_agent_id else {
-            return Err(AppControlError::invalid_params(
-                "Cannot apply model/mode/thoughtLevel without an agent connection.",
-            ));
-        };
-        let mut options =
-            resolve_agent_options_for_create(ctx, &aid, resolved_project.as_ref()).await?;
-        if let Some(model) = model_arg {
-            let option = service::find_session_config_option(&options, "model").ok_or_else(|| {
-                AppControlError::invalid_params(
-                    "Agent does not advertise a 'model' config option; cannot set 'model'.",
-                )
-            })?;
-            let value = service::validate_config_option_value(option, model)
-                .map_err(AppControlError::invalid_params)?;
-            create_overrides.push((option.id.clone(), value));
-        }
-        if let Some(mode_value) = mode_arg {
-            let option = service::find_session_config_option(&options, "mode").ok_or_else(|| {
-                AppControlError::invalid_params(
-                    "Agent does not advertise a 'mode' config option; cannot set 'mode'.",
-                )
-            })?;
-            let value = service::validate_config_option_value(option, mode_value)
-                .map_err(AppControlError::invalid_params)?;
-            create_overrides.push((option.id.clone(), value));
-        }
-        if let Some(thought) = reasoning_arg {
-            let option = service::find_session_config_option(&options, "thought")
-                .or_else(|| service::find_session_config_option(&options, "effort"))
-                .ok_or_else(|| {
-                    AppControlError::invalid_params(
-                        "Agent does not advertise a thought/effort config option.",
-                    )
-                })?;
-            let value = service::validate_config_option_value(option, thought)
-                .map_err(AppControlError::invalid_params)?;
-            create_overrides.push((option.id.clone(), value));
-        }
-        let overrides_map: HashMap<String, String> = create_overrides.iter().cloned().collect();
-        service::apply_config_option_values(&mut options, &overrides_map);
-        create_options = Some(options);
-    }
-
-    let title = title_arg
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            if resolved_project.is_some() {
-                "New chat".to_string()
-            } else {
-                "Quick chat".to_string()
-            }
-        });
-
-    let effective_parent_session_id: Option<String> = if let Some(pid) = parent_session_id_arg {
-        Some(pid.to_string())
-    } else if caller_is_captain {
-        calling_session.as_ref().map(|s| s.id.clone())
-    } else {
-        None
-    };
 
     let worker_opts = if let Some(raw_node) = worker_node_ref {
         let resolved_node_id = crate::teamwork::resolve_worker_node_id_by_ref(ctx.db, raw_node)
@@ -1879,6 +2080,43 @@ pub async fn handle_create_session(
             remote_sync_mode: None,
             save_project_mapping: Some(false),
         })
+    } else {
+        None
+    };
+
+    let resolved_spawn = resolve_child_spawn_agent_and_config(
+        ctx,
+        caller_is_captain,
+        calling_session.as_ref(),
+        resolved_project.as_ref(),
+        worker_opts
+            .as_ref()
+            .and_then(|o| o.worker_node_id.as_deref()),
+        agent_id_arg,
+        agent_name_arg,
+        model_arg,
+        mode_arg,
+        reasoning_arg,
+    )
+    .await?;
+    let resolved_agent_id = resolved_spawn.agent_id;
+    let create_overrides = resolved_spawn.config_overrides;
+    let create_options = resolved_spawn.resolved_options;
+
+    let title = title_arg
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if resolved_project.is_some() {
+                "New chat".to_string()
+            } else {
+                "Quick chat".to_string()
+            }
+        });
+
+    let effective_parent_session_id: Option<String> = if let Some(pid) = parent_session_id_arg {
+        Some(pid.to_string())
+    } else if caller_is_captain {
+        calling_session.as_ref().map(|s| s.id.clone())
     } else {
         None
     };
@@ -4925,6 +5163,17 @@ pub async fn handle_start_teamwork(
     let agent_id_arg = opt_str(args, "agentId");
     let agent_name_arg = opt_str(args, "agentName");
     let model_arg = opt_str(args, "model");
+    let mode_arg = opt_str(args, "mode");
+    let thought_level_arg = opt_str(args, "thoughtLevel");
+    let effort_level_arg = opt_str(args, "effortLevel");
+    if let (Some(thought), Some(effort)) = (thought_level_arg, effort_level_arg) {
+        if !thought.eq_ignore_ascii_case(effort) {
+            return Err(AppControlError::invalid_params(
+                "'thoughtLevel' and 'effortLevel' cannot be set to different values.",
+            ));
+        }
+    }
+    let reasoning_arg = thought_level_arg.or(effort_level_arg);
     let worker_node_ref = opt_str(args, "workerNodeId").or_else(|| opt_str(args, "workerNodeName"));
     let parent_session_id_arg = opt_str(args, "parentSessionId");
     let preset_id = opt_str(args, "presetId").map(String::from);
@@ -4952,10 +5201,51 @@ pub async fn handle_start_teamwork(
         })
         .unwrap_or(false);
 
-    let session = if let Some(sid) = existing_session_id {
-        service::get_session(ctx.db, sid.to_string())
+    let (session, mut inherited_config_options) = if let Some(sid) = existing_session_id {
+        let existing = service::get_session(ctx.db, sid.to_string())
             .await
-            .map_err(|e| AppControlError::not_found(format!("Session not found: {}", e)))?
+            .map_err(|e| AppControlError::not_found(format!("Session not found: {}", e)))?;
+        let mut opts = HashMap::new();
+        if model_arg.is_some() || mode_arg.is_some() || reasoning_arg.is_some() {
+            if existing
+                .worker_node_id
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|w| !w.is_empty())
+            {
+                if let Some(m) = model_arg {
+                    opts.insert("model".to_string(), m.to_string());
+                }
+                if let Some(mode) = mode_arg {
+                    opts.insert("mode".to_string(), mode.to_string());
+                }
+                if let Some(reasoning) = reasoning_arg {
+                    opts.insert("thought_level".to_string(), reasoning.to_string());
+                }
+            } else {
+                let existing_project = match existing.project_id.as_deref() {
+                    Some(pid) => resolve_project(ctx.db, pid).await.ok(),
+                    None => None,
+                };
+                let resolved_cfg = resolve_child_spawn_agent_and_config(
+                    ctx,
+                    false,
+                    None,
+                    existing_project.as_ref(),
+                    None,
+                    existing.agent_connection_id.as_deref(),
+                    None,
+                    model_arg,
+                    mode_arg,
+                    reasoning_arg,
+                )
+                .await?;
+                for (k, v) in resolved_cfg.config_overrides {
+                    opts.insert(k, v);
+                }
+            }
+        }
+        (existing, opts)
     } else {
         let resolved_project: Option<Project> = if let Some(pid) = project_id_arg {
             Some(resolve_project(ctx.db, pid).await?)
@@ -4972,23 +5262,6 @@ pub async fn handle_start_teamwork(
             } else {
                 None
             }
-        } else {
-            None
-        };
-
-        let resolved_agent_id: Option<String> = if let Some(aid) = agent_id_arg {
-            Some(resolve_agent_connection(ctx.db, aid).await?.id)
-        } else if let Some(aname) = agent_name_arg {
-            Some(resolve_agent_connection(ctx.db, aname).await?.id)
-        } else if caller_is_captain
-            && resolved_project
-                .as_ref()
-                .and_then(|p| p.default_agent_connection_id.as_ref())
-                .is_none()
-        {
-            calling_session
-                .as_ref()
-                .and_then(|s| s.agent_connection_id.clone())
         } else {
             None
         };
@@ -5013,6 +5286,22 @@ pub async fn handle_start_teamwork(
             None
         };
 
+        let resolved_spawn = resolve_child_spawn_agent_and_config(
+            ctx,
+            caller_is_captain,
+            calling_session.as_ref(),
+            resolved_project.as_ref(),
+            worker_opts
+                .as_ref()
+                .and_then(|o| o.worker_node_id.as_deref()),
+            agent_id_arg,
+            agent_name_arg,
+            model_arg,
+            mode_arg,
+            reasoning_arg,
+        )
+        .await?;
+
         let title = title_arg
             .map(str::to_string)
             .unwrap_or_else(|| format!("Teamwork: {}", truncate_chars(&goal, 60)));
@@ -5021,11 +5310,29 @@ pub async fn handle_start_teamwork(
             ctx.db,
             resolved_project.as_ref().map(|p| p.id.clone()),
             title,
-            resolved_agent_id,
+            resolved_spawn.agent_id,
             worker_opts,
         )
         .await
         .map_err(AppControlError::action_failed)?;
+
+        if !resolved_spawn.config_overrides.is_empty() {
+            service::merge_session_config_overrides(
+                ctx.db,
+                &ctx.acp_manager,
+                &created.id,
+                &resolved_spawn.config_overrides,
+            )
+            .await;
+        }
+        if let Some(options) = &resolved_spawn.resolved_options {
+            let resolved = service::resolved_config_from_options(options);
+            service::persist_session_resolved_config(ctx.db, &created.id, &resolved).await;
+            created.resolved_model = resolved.model;
+            created.resolved_mode = resolved.mode;
+            created.resolved_thought_level = resolved.thought_level;
+            created.resolved_effort_level = resolved.effort_level;
+        }
 
         let effective_parent = if let Some(pid) = parent_session_id_arg {
             Some(pid.to_string())
@@ -5060,7 +5367,9 @@ pub async fn handle_start_teamwork(
             }
         }
         emit_app_control_changed(ctx.sink, "sessions");
-        created
+        let inherited: HashMap<String, String> =
+            resolved_spawn.config_overrides.into_iter().collect();
+        (created, inherited)
     };
 
     // Parse optional explicit roles (resolving targetNodeId by ID/name/OS)
@@ -5092,7 +5401,11 @@ pub async fn handle_start_teamwork(
                     Some(a) if !a.trim().is_empty() => Some(resolve_agent_connection(ctx.db, a).await?.id),
                     _ => session.agent_connection_id.clone(),
                 };
-                let mut config_options = HashMap::new();
+                let mut config_options = if role_agent_id == session.agent_connection_id {
+                    inherited_config_options.clone()
+                } else {
+                    HashMap::new()
+                };
                 if let Some(m) = item
                     .get("model")
                     .and_then(|v| v.as_str())
@@ -5100,6 +5413,23 @@ pub async fn handle_start_teamwork(
                     .filter(|s| !s.is_empty())
                 {
                     config_options.insert("model".to_string(), m.to_string());
+                }
+                if let Some(mode_val) = item
+                    .get("mode")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    config_options.insert("mode".to_string(), mode_val.to_string());
+                }
+                if let Some(thought_val) = item
+                    .get("thoughtLevel")
+                    .or_else(|| item.get("effortLevel"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    config_options.insert("thought_level".to_string(), thought_val.to_string());
                 }
                 let target_node_id = match item
                     .get("targetNodeId")
@@ -5131,9 +5461,11 @@ pub async fn handle_start_teamwork(
             None
         };
 
-    let mut inherited_config_options = HashMap::new();
+    // Keep inherited_config_options populated with any explicit model fallback if not already set.
     if let Some(m) = model_arg {
-        inherited_config_options.insert("model".to_string(), m.to_string());
+        inherited_config_options
+            .entry("model".to_string())
+            .or_insert_with(|| m.to_string());
     }
 
     let input = crate::teamwork::StartTeamworkRunInput {
