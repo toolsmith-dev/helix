@@ -239,6 +239,8 @@
       "configureAgentsSubtitle": "管理预设和默认智能体",
       "switchBackend": "切换服务器 / 后端",
       "switchBackendSubtitle": "本地或远程 Helix 服务器",
+      "importExternalSessions": "导入外部会话",
+      "importExternalSessionsSubtitle": "从本地 Claude Code、Codex 或 Gemini CLI 导入历史记录",
       "openMemory": "打开记忆浏览器",
       "openMemorySubtitle": "浏览、搜索、置顶或反思记忆",
       "configureMcp": "配置 MCP 服务器",

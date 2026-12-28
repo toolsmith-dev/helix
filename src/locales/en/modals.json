@@ -52,7 +52,10 @@
       "projectName": "Project name",
       "projectNamePlaceholder": "Auto-filled from folder name",
       "skipHint": "Not ready to pick a repo? You can skip this step and start chatting directly in Workspace Captain.",
-      "selectProjectFolderTitle": "Select Project Folder"
+      "selectProjectFolderTitle": "Select Project Folder",
+      "importSessionsTitle": "Import Existing Sessions",
+      "importSessionsDescription": "Already using Claude Code, Codex, or Gemini CLI? Import your local transcripts in read-only mode.",
+      "importSessionsButton": "Import Sessions…"
     },
     "footer": {
       "back": "Back",
@@ -207,5 +210,51 @@
       "configureAria": "Configure remote access",
       "configure": "Configure"
     }
+  },
+  "importSessions": {
+    "dialogAria": "Import Sessions",
+    "title": "Import Local Sessions",
+    "subtitle": "Read-only import from Claude Code, Codex, and Gemini CLI on-disk history stores.",
+    "refreshAria": "Refresh discovered sessions",
+    "closeAria": "Close import sessions",
+    "historySourceAria": "History source",
+    "sources": {
+      "all": "All Sources",
+      "claudeCode": "Claude Code",
+      "codex": "Codex",
+      "geminiCli": "Gemini CLI"
+    },
+    "filterSearchAria": "Filter discovered sessions",
+    "filterSearchPlaceholder": "Search title, snippet, or path…",
+    "filterProjectPathAria": "Filter by project path",
+    "projectPathOptionName": "Project Path",
+    "allProjectPaths": "All project paths",
+    "importedSummary_one": "Imported {{count}} session",
+    "importedSummary_other": "Imported {{count}} sessions",
+    "skippedSuffix": "({{count}} skipped)",
+    "errorsSuffix": "· {{count}} error(s)",
+    "foundCount_one": "{{count}} session found",
+    "foundCount_other": "{{count}} sessions found",
+    "selectAll": "Select all",
+    "deselectAll": "Deselect all",
+    "scanning": "Scanning local CLI history stores…",
+    "emptyTitle": "No local sessions found",
+    "emptyDescription": "Helix scans ~/.claude/projects, ~/.codex/sessions, and ~/.gemini/tmp read-only.",
+    "selectSessionAria": "Select {{title}}",
+    "messageCount": "{{count}} msgs",
+    "previewHeading": "Preview",
+    "selectToPreview": "Select a session to preview its messages.",
+    "loadingPreview": "Loading preview…",
+    "roleUser": "User",
+    "roleAssistant": "Assistant",
+    "importInto": "Import into:",
+    "targetProjectAria": "Target Helix project",
+    "targetProjectOptionName": "Target Project",
+    "targetAutoMatch": "Auto-match by path (or Quick Chat)",
+    "targetQuickChats": "Quick Chats (no project)",
+    "close": "Close",
+    "importing": "Importing…",
+    "importButton_one": "Import {{count}} Session",
+    "importButton_other": "Import {{count}} Sessions"
   }
 }

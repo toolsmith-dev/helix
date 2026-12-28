@@ -234,8 +234,8 @@ const RAW_SETTINGS_CATEGORIES: readonly SettingsTabMeta[] = [
     id: "storage",
     group: "infrastructure_security",
     label: "Storage",
-    description: "Monitor SQLite database and attachment usage, automatic retention, compaction, and manual cleanup.",
-    keywords: ["storage", "database", "sqlite", "disk", "space", "cleanup", "prune", "vacuum", "compact", "retention", "attachments"],
+    description: "Monitor SQLite database and attachment usage, automatic retention, compaction, manual cleanup, and external session imports.",
+    keywords: ["storage", "database", "sqlite", "disk", "space", "cleanup", "prune", "vacuum", "compact", "retention", "attachments", "import", "claude", "codex", "gemini", "history", "transcripts"],
   },
 
   // --- System ---
@@ -945,6 +945,15 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     description: "Manually prune heavy tool payloads, raw git diffs, orphaned attachments, or delete inactive old sessions.",
     keywords: ["storage", "manual", "cleanup", "prune", "tool outputs", "diff", "diffs", "attachments", "delete sessions"],
     anchorId: "setting-storage-manual-cleanup",
+  }),
+  makeSetting({
+    id: "storage:import-external-sessions",
+    tab: "storage",
+    section: "External Session History",
+    label: "Import External Sessions",
+    description: "Import local transcripts read-only from Claude Code (~/.claude), Codex (~/.codex), and Gemini CLI (~/.gemini).",
+    keywords: ["import", "external", "sessions", "claude", "claude code", "codex", "gemini", "gemini cli", "history", "transcripts", "storage"],
+    anchorId: "setting-storage-import-sessions",
   }),
 
   // --- Voice (desktop only) ---

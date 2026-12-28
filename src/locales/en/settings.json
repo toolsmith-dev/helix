@@ -345,7 +345,10 @@
     "estimatedSpaceFreed": "Estimated space freed",
     "affectedSessions": "Affected sessions",
     "affectedMessages": "Affected messages",
-    "attachmentFiles": "Attachment files"
+    "attachmentFiles": "Attachment files",
+    "importSessionsTitle": "Import External Sessions",
+    "importSessionsDescription": "Import local transcripts in read-only mode from Claude Code (~/.claude), Codex (~/.codex), and Gemini CLI (~/.gemini).",
+    "importSessionsButton": "Import Sessions…"
   },
   "secrets": {
     "title": "Encrypted Secrets Vault",

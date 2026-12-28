@@ -52,7 +52,10 @@
       "projectName": "项目名称",
       "projectNamePlaceholder": "自动从文件夹名称填充",
       "skipHint": "暂时不选仓库？你可以跳过此步骤，直接在工作区 Captain 中开始对话。",
-      "selectProjectFolderTitle": "选择项目文件夹"
+      "selectProjectFolderTitle": "选择项目文件夹",
+      "importSessionsTitle": "导入现有会话",
+      "importSessionsDescription": "已经在使用 Claude Code、Codex 或 Gemini CLI？以只读模式导入你的本地历史记录。",
+      "importSessionsButton": "导入会话…"
     },
     "footer": {
       "back": "上一步",
@@ -207,5 +210,51 @@
       "configureAria": "配置远程访问",
       "configure": "配置"
     }
+  },
+  "importSessions": {
+    "dialogAria": "导入会话",
+    "title": "导入本地会话",
+    "subtitle": "从 Claude Code、Codex 和 Gemini CLI 的本地历史记录中只读导入。",
+    "refreshAria": "刷新已发现的会话",
+    "closeAria": "关闭导入会话",
+    "historySourceAria": "历史记录来源",
+    "sources": {
+      "all": "全部来源",
+      "claudeCode": "Claude Code",
+      "codex": "Codex",
+      "geminiCli": "Gemini CLI"
+    },
+    "filterSearchAria": "筛选已发现的会话",
+    "filterSearchPlaceholder": "搜索标题、摘要或路径…",
+    "filterProjectPathAria": "按项目路径筛选",
+    "projectPathOptionName": "项目路径",
+    "allProjectPaths": "全部项目路径",
+    "importedSummary_one": "已导入 {{count}} 个会话",
+    "importedSummary_other": "已导入 {{count}} 个会话",
+    "skippedSuffix": "（跳过 {{count}} 个）",
+    "errorsSuffix": "· {{count}} 个错误",
+    "foundCount_one": "找到 {{count}} 个会话",
+    "foundCount_other": "找到 {{count}} 个会话",
+    "selectAll": "全选",
+    "deselectAll": "取消全选",
+    "scanning": "正在扫描本地 CLI 历史记录…",
+    "emptyTitle": "未找到本地会话",
+    "emptyDescription": "Helix 以只读方式扫描 ~/.claude/projects、~/.codex/sessions 和 ~/.gemini/tmp。",
+    "selectSessionAria": "选择 {{title}}",
+    "messageCount": "{{count}} 条消息",
+    "previewHeading": "预览",
+    "selectToPreview": "选择一个会话以预览其消息。",
+    "loadingPreview": "正在加载预览…",
+    "roleUser": "用户",
+    "roleAssistant": "助手",
+    "importInto": "导入到：",
+    "targetProjectAria": "目标 Helix 项目",
+    "targetProjectOptionName": "目标项目",
+    "targetAutoMatch": "按路径自动匹配（或快速对话）",
+    "targetQuickChats": "快速对话（无项目）",
+    "close": "关闭",
+    "importing": "正在导入…",
+    "importButton_one": "导入 {{count}} 个会话",
+    "importButton_other": "导入 {{count}} 个会话"
   }
 }

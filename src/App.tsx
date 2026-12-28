@@ -7384,6 +7384,10 @@ function App() {
             setShowSettings(false);
             setManualOnboardingOpen(true);
           }}
+          onOpenImportSessions={() => {
+            setShowSettings(false);
+            setShowImportSessions(true);
+          }}
           availableUpdate={availableUpdate}
           isInstallingUpdate={isInstallingUpdate}
           updateProgress={updateProgress}
@@ -7407,6 +7411,9 @@ function App() {
               .catch(() => {});
           }}
           onCreateProject={handleCreateProjectFromWizard}
+          onOpenImportSessions={() => {
+            setShowImportSessions(true);
+          }}
           onComplete={handleOnboardingComplete}
           onSkip={handleOnboardingSkip}
         />
@@ -7485,6 +7492,7 @@ function App() {
           onNewQuickChat={handleCreateStandaloneSession}
           onOpenAgents={() => openSettings("agents")}
           onOpenBackends={() => setShowBackends(true)}
+          onOpenImportSessions={() => setShowImportSessions(true)}
           onOpenMemory={() => setShowMemory(true)}
           onOpenMissionControl={openMissionControl}
           onOpenInbox={openInbox}

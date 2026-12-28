@@ -348,4 +348,32 @@ describe("FirstRunWizardModal", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onSkip).toHaveBeenCalledTimes(2);
   });
+
+  it("renders the optional Import Existing Sessions CTA on Step 3 and triggers onOpenImportSessions", async () => {
+    const user = userEvent.setup();
+    const onOpenImportSessions = vi.fn();
+
+    render(
+      <FirstRunWizardModal
+        initialUiMode="simple"
+        onOpenImportSessions={onOpenImportSessions}
+        onComplete={vi.fn()}
+        onSkip={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("wizard-connector-card-antigravity");
+    await user.click(screen.getByTestId("wizard-next-button"));
+    await screen.findByTestId("wizard-step-2");
+    await user.click(screen.getByTestId("wizard-next-button"));
+    await screen.findByTestId("wizard-step-3");
+
+    expect(screen.getByTestId("wizard-import-sessions-card")).toBeInTheDocument();
+    expect(screen.getByText("Import Existing Sessions")).toBeInTheDocument();
+    const importBtn = screen.getByTestId("wizard-import-sessions-button");
+    expect(importBtn).toHaveTextContent("Import Sessions…");
+
+    await user.click(importBtn);
+    expect(onOpenImportSessions).toHaveBeenCalledTimes(1);
+  });
 });

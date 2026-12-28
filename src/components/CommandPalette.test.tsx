@@ -598,4 +598,36 @@ describe("CommandPalette", () => {
     expect(onChangeUiMode).toHaveBeenCalledWith("advanced");
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it("matches Import External Sessions by import/claude/codex/gemini/transcripts keywords and triggers onOpenImportSessions", async () => {
+    const user = userEvent.setup();
+    const onOpenImportSessions = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <CommandPalette
+        projects={[project]}
+        sessionsByProject={{ p1: [] }}
+        standaloneSessions={[quickSession]}
+        onSelectProject={vi.fn()}
+        onSelectSession={vi.fn()}
+        onNewQuickChat={vi.fn()}
+        onOpenAgents={vi.fn()}
+        onOpenBackends={vi.fn()}
+        onOpenImportSessions={onOpenImportSessions}
+        onClose={onClose}
+      />,
+    );
+
+    const search = screen.getByLabelText("Search commands, projects, and chats");
+    for (const kw of ["import", "claude", "codex", "gemini", "transcripts", "history"]) {
+      await user.clear(search);
+      await user.type(search, kw);
+      expect(screen.getByText("Import External Sessions")).toBeInTheDocument();
+    }
+
+    await user.click(screen.getByText("Import External Sessions"));
+    expect(onOpenImportSessions).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

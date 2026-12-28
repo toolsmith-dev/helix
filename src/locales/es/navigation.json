@@ -239,6 +239,8 @@
       "configureAgentsSubtitle": "Gestionar ajustes preestablecidos y agente predeterminado",
       "switchBackend": "Cambiar servidor / backend",
       "switchBackendSubtitle": "Servidor Helix local o remoto",
+      "importExternalSessions": "Importar sesiones externas",
+      "importExternalSessionsSubtitle": "Importar transcripciones locales de Claude Code, Codex o Gemini CLI",
       "openMemory": "Abrir Explorador de memoria",
       "openMemorySubtitle": "Explorar, buscar, fijar o reflexionar sobre recuerdos",
       "configureMcp": "Configurar servidores MCP",
