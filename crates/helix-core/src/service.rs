@@ -5737,14 +5737,10 @@ async fn ensure_acp_session(
         )
     );
 
-    let extra_env = if is_teamwork_worker && crate::memory::is_omp_agent(&agent) {
-        let mut overrides = HashMap::new();
-        overrides.insert("HINDSIGHT_AUTO_RECALL".to_string(), "false".to_string());
-        overrides.insert("HINDSIGHT_AUTO_RETAIN".to_string(), "false".to_string());
-        Some(overrides)
-    } else {
-        None
-    };
+    let extra_env = crate::acp::omp::teamwork_worker_extra_env(
+        is_teamwork_worker,
+        crate::memory::is_omp_agent(&agent),
+    );
 
     let is_captain_session = session
         .session_kind
@@ -13098,7 +13094,6 @@ async fn build_acp_client(
     build_acp_client_with_project_devin(db, secret_store, agent, working_dir, on_stderr, None).await
 }
 
-pub const OMP_CAPTAIN_READ_ONLY_TOOLS: &str = "read,grep,glob";
 pub const JCODE_CAPTAIN_DISABLED_TOOLS: &str = "bash,write,edit,apply_patch";
 
 fn command_basename_lower(command: &str) -> String {
@@ -13214,7 +13209,6 @@ pub fn augment_stdio_args_for_session(
     let mut args = filtered;
 
     let pkg_ref = launched_pkg.as_deref().unwrap_or("");
-    let is_omp = matches!(file_name.as_str(), "omp" | "omp.cmd" | "omp.exe");
     let is_jcode = matches!(file_name.as_str(), "jcode" | "jcode.cmd" | "jcode.exe");
     let is_gemini = matches!(file_name.as_str(), "gemini" | "gemini.cmd" | "gemini.exe")
         || pkg_ref.contains("gemini-cli");
@@ -13224,14 +13218,7 @@ pub fn augment_stdio_args_for_session(
             && args.first().map(|a| a.eq_ignore_ascii_case("copilot")).unwrap_or(false));
 
     // 2. OMP: restrict built-in tools to read-only unless user configured --tools/--no-tools.
-    if is_omp {
-        let has_tools_override = args[agent_args_start..].iter().any(|a| {
-            a == "--tools" || a.starts_with("--tools=") || a == "--no-tools"
-        });
-        if !has_tools_override {
-            args.push(format!("--tools={}", OMP_CAPTAIN_READ_ONLY_TOOLS));
-        }
-    }
+    args = crate::acp::omp::augment_stdio_args_for_session(command, args, is_captain);
 
     // 3. Jcode: disable mutating/shell tools unless --tools or --disabled-tools is already configured.
     if is_jcode {
@@ -13395,6 +13382,12 @@ async fn build_acp_client_with_options(
                 }
             }
             let env = augment_stdio_env_for_session(&command, env, is_captain);
+            let (args, env) = crate::acp::omp::augment_stdio_for_omp_todo_overlay_in_app_dir(
+                &command,
+                args,
+                resolved_dir.as_deref().map(std::path::Path::new),
+                env,
+            );
             AcpClient::stdio_with_env(command, args, resolved_dir, env, on_stderr)
                 .await
                 .map_err(|e| e.to_string())
@@ -14311,23 +14304,85 @@ fn user_home_dir() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
-fn helix_screenshot_dir_candidates() -> Vec<std::path::PathBuf> {
+fn helix_app_data_dir_candidates() -> Vec<std::path::PathBuf> {
     const APP_DATA_DIRS: &[&str] = &["helix-server", "com.toolsmithdev.helix"];
-    const SCREENSHOT_SUBDIRS: &[&str] = &["desktop-screenshots", "browser-screenshots"];
 
     let mut base_dirs: Vec<std::path::PathBuf> = Vec::new();
-    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-        base_dirs.push(std::path::PathBuf::from(xdg));
+    #[cfg(windows)]
+    {
+        if let Some(local_app) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            base_dirs.push(std::path::PathBuf::from(local_app));
+        }
+        if let Some(roaming_app) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            base_dirs.push(std::path::PathBuf::from(roaming_app));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            base_dirs.push(std::path::PathBuf::from(xdg));
+        }
     }
     if let Some(home) = user_home_dir() {
         base_dirs.push(home.join(".local").join("share"));
         base_dirs.push(home.join("Library").join("Application Support"));
     }
-    if let Some(local_app) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-        base_dirs.push(std::path::PathBuf::from(local_app));
+    #[cfg(not(windows))]
+    {
+        if let Some(local_app) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            base_dirs.push(std::path::PathBuf::from(local_app));
+        }
+        if let Some(roaming_app) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            base_dirs.push(std::path::PathBuf::from(roaming_app));
+        }
     }
-    if let Some(roaming_app) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
-        base_dirs.push(std::path::PathBuf::from(roaming_app));
+
+    let mut candidates = Vec::new();
+    for base in base_dirs {
+        for app_dir in APP_DATA_DIRS {
+            candidates.push(base.join(app_dir));
+        }
+    }
+    candidates
+}
+
+pub(crate) fn helix_app_data_dir() -> Option<std::path::PathBuf> {
+    let mut candidates = helix_app_data_dir_candidates();
+    if let Some(existing) = candidates.iter().find(|dir| dir.is_dir()) {
+        return Some(existing.clone());
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    Some(candidates.remove(0))
+}
+
+/// Pure form of the screenshot allowlist candidate list. Order and contents must
+/// stay identical to the historical allowlist on every platform: XDG data home,
+/// `~/.local/share`, `~/Library/Application Support`, `%LOCALAPPDATA%`, `%APPDATA%`;
+/// then `helix-server` / `com.toolsmithdev.helix`; then desktop/browser subdirs.
+pub fn helix_screenshot_dir_candidates_from(
+    user_home: Option<&std::path::Path>,
+    xdg_data_home: Option<&std::path::Path>,
+    local_app_data: Option<&std::path::Path>,
+    app_data: Option<&std::path::Path>,
+) -> Vec<std::path::PathBuf> {
+    const APP_DATA_DIRS: &[&str] = &["helix-server", "com.toolsmithdev.helix"];
+    const SCREENSHOT_SUBDIRS: &[&str] = &["desktop-screenshots", "browser-screenshots"];
+
+    let mut base_dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(xdg) = xdg_data_home {
+        base_dirs.push(xdg.to_path_buf());
+    }
+    if let Some(home) = user_home {
+        base_dirs.push(home.join(".local").join("share"));
+        base_dirs.push(home.join("Library").join("Application Support"));
+    }
+    if let Some(local_app) = local_app_data {
+        base_dirs.push(local_app.to_path_buf());
+    }
+    if let Some(roaming_app) = app_data {
+        base_dirs.push(roaming_app.to_path_buf());
     }
 
     let mut candidates = Vec::new();
@@ -14340,6 +14395,25 @@ fn helix_screenshot_dir_candidates() -> Vec<std::path::PathBuf> {
         }
     }
     candidates
+}
+
+fn helix_screenshot_dir_candidates() -> Vec<std::path::PathBuf> {
+    let xdg_data_home = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    let home = user_home_dir();
+    let local_app_data = std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    let app_data = std::env::var_os("APPDATA")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    helix_screenshot_dir_candidates_from(
+        home.as_deref(),
+        xdg_data_home.as_deref(),
+        local_app_data.as_deref(),
+        app_data.as_deref(),
+    )
 }
 
 fn is_allowed_external_image_path(
