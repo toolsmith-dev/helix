@@ -1,8 +1,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::Utc;
+use helix_core::app_control::workspace::{handle_start_teamwork, WorkspaceContext};
+use helix_core::app_control::AppControlManager;
 use helix_core::db::init_memory_db;
+use helix_core::host_resources::HostResourceMetrics;
 use helix_core::service::{self, AcpSessionManager};
 use helix_core::teamwork::engine::{
     reconcile_interrupted_teamwork_runs, start_teamwork_run,
@@ -15,12 +19,13 @@ use helix_core::teamwork::{
     upsert_teamwork_tasks, StartTeamworkRunInput, TeamRoleConfig, TeamworkRunConfig,
     UpsertTeamworkTaskInput,
 };
+use helix_core::ui_preferences::UiSettings;
 use helix_core::worker::CreateSessionWorkerOptions;
 use helix_core::worker_nodes::{
     create_worker_node, UpsertWorkerNodeInput, WORKER_KIND_CONTAINER_PROFILE,
     WORKER_KIND_REMOTE_HELIX, WORKER_KIND_SSH_REMOTE,
 };
-use serde_json::json;
+use serde_json::{json, Map};
 use sqlx::query;
 
 #[test]
@@ -195,6 +200,126 @@ async fn container_profile_session_falls_back_to_local_teamwork_with_all_role_ta
         Some(node.id.as_str()),
         "auto-generated worker role should inherit container node target"
     );
+}
+
+#[tokio::test]
+async fn remote_worker_bound_teamwork_bypasses_local_governor_without_deadlock() {
+    let db = init_memory_db().await.expect("init memory db");
+    let acp = Arc::new(AcpSessionManager::default());
+    let gib: u64 = 1024 * 1024 * 1024;
+    acp.workstream_governor
+        .set_metrics_override(Some(HostResourceMetrics::from_raw(
+            99.0,
+            8,
+            32 * gib,
+            30 * gib,
+            2 * gib,
+        )));
+    acp.workstream_governor
+        .set_poll_interval(Duration::from_secs(60));
+
+    service::update_ui_settings(
+        &db,
+        UiSettings {
+            max_concurrent_local_workstreams: 1,
+            resource_guard_max_ram_percent: 85,
+            resource_guard_max_cpu_percent: 90,
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .expect("save settings");
+
+    let busy = service::create_session(&db, None, "Busy Local".to_string(), None)
+        .await
+        .expect("busy local");
+    {
+        let mut map = acp.active_turns.lock().unwrap();
+        map.insert(
+            busy.id.clone(),
+            service::ActiveTurnEntry {
+                turn_id: 0,
+                started_at_ms: 0,
+                streaming_text: Arc::new(std::sync::Mutex::new(String::new())),
+                streaming_thought: Arc::new(std::sync::Mutex::new(String::new())),
+                tool_calls: Arc::new(std::sync::Mutex::new(Vec::new())),
+                plan: Arc::new(std::sync::Mutex::new(Vec::new())),
+                subagents: Arc::new(std::sync::Mutex::new(Vec::new())),
+                compactions: Arc::new(std::sync::Mutex::new(Vec::new())),
+            },
+        );
+    }
+
+    let node = create_worker_node(
+        &db,
+        &acp.secret_store,
+        UpsertWorkerNodeInput {
+            name: "Ephemeral Build Container".to_string(),
+            kind: WORKER_KIND_CONTAINER_PROFILE.to_string(),
+            url: String::new(),
+            default_agent_connection_id: Some("remote-agent-1".to_string()),
+            enabled: true,
+            config_json: json!({
+                "runtime": "docker",
+                "image": "ghcr.io/toolsmith-dev/helix-worker:latest",
+                "port": 7070,
+                "workingDir": "/workspace"
+            })
+            .to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("create container node");
+
+    let session = service::create_session_with_worker(
+        &db,
+        None,
+        "Container Teamwork Session".to_string(),
+        None,
+        Some(CreateSessionWorkerOptions {
+            worker_node_id: Some(node.id.clone()),
+            remote_working_dir: Some("/workspace".to_string()),
+            remote_sync_mode: Some("git_bundle".to_string()),
+            save_project_mapping: Some(false),
+        }),
+    )
+    .await
+    .expect("create container-bound session");
+
+    let app_control = AppControlManager::default();
+    let ctx = WorkspaceContext {
+        db: &db,
+        acp_manager: Arc::clone(&acp),
+        app_control: &app_control,
+        sink: None,
+        calling_session_id: None,
+    };
+    let mut args = Map::new();
+    args.insert("sessionId".to_string(), json!(session.id));
+    args.insert("goal".to_string(), json!("Run container teamwork"));
+    args.insert("title".to_string(), json!("Container Teamwork"));
+    args.insert("autoRunPlan".to_string(), json!(false));
+
+    let res = handle_start_teamwork(&ctx, &args)
+        .await
+        .expect("handle_start_teamwork");
+    assert_eq!(res["ok"], json!(true));
+    assert_eq!(
+        res["queued"],
+        json!(false),
+        "remote-worker-bound teamwork must never queue: {res}"
+    );
+    assert!(res["runId"].is_string());
+    assert_eq!(res["status"], json!("planning"));
+    assert_eq!(acp.workstream_governor.queued_count(), 0);
+    assert!(acp.workstream_governor.in_flight_session_ids().is_empty());
+
+    let run_id = res["runId"].as_str().unwrap().to_string();
+    let run = get_teamwork_run(&db, &run_id).await.expect("reload run");
+    assert!(run.worker_node_id.is_none());
+    assert!(!is_remote_native_run(&run));
 }
 
 #[tokio::test]

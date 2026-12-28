@@ -26938,15 +26938,21 @@ async fn persist_deduped_devin_message(
         .is_ok()
 }
 
-pub fn is_remote_or_cloud_agent(agent: &AgentConnection) -> bool {
-    if matches!(
-        agent.transport.as_str(),
-        "devin-cloud" | "hermes-gateway" | "http" | "websocket"
-    ) {
+/// Classify an agent connection's transport/config as remote/cloud (its work runs off-host).
+///
+/// Remote/cloud transports are `devin-cloud`, `hermes-gateway`, `http`, and `websocket`, plus
+/// `stdio` agents whose command stem is `ssh`.
+pub fn is_remote_or_cloud_transport_config(transport: &str, config: &str) -> bool {
+    let transport = transport.trim();
+    if transport.eq_ignore_ascii_case("devin-cloud")
+        || transport.eq_ignore_ascii_case("hermes-gateway")
+        || transport.eq_ignore_ascii_case("http")
+        || transport.eq_ignore_ascii_case("websocket")
+    {
         return true;
     }
-    if agent.transport == "stdio" {
-        if let Ok(cfg) = serde_json::from_str::<Value>(&agent.config) {
+    if transport.eq_ignore_ascii_case("stdio") {
+        if let Ok(cfg) = serde_json::from_str::<Value>(config) {
             if let Some(cmd) = cfg.get("command").and_then(|v| v.as_str()) {
                 let base = std::path::Path::new(cmd.trim())
                     .file_stem()
@@ -26960,6 +26966,88 @@ pub fn is_remote_or_cloud_agent(agent: &AgentConnection) -> bool {
         }
     }
     false
+}
+
+pub fn is_remote_or_cloud_agent(agent: &AgentConnection) -> bool {
+    is_remote_or_cloud_transport_config(&agent.transport, &agent.config)
+}
+
+/// Canonical remote-workstream classification from persisted session/agent fields.
+///
+/// A workstream is remote (runs off-host) when its session targets a remote worker node
+/// (`worker_node_id` non-empty) or when either its local-bound or remote-bound agent connection
+/// classifies as remote/cloud via [`is_remote_or_cloud_agent`].
+pub fn is_remote_workstream_fields(
+    worker_node_id: Option<&str>,
+    agent_transport: Option<&str>,
+    agent_config: Option<&str>,
+    remote_agent_transport: Option<&str>,
+    remote_agent_config: Option<&str>,
+) -> bool {
+    if worker_node_id
+        .map(str::trim)
+        .is_some_and(|id| !id.is_empty())
+    {
+        return true;
+    }
+    agent_transport.is_some_and(|t| {
+        is_remote_or_cloud_transport_config(t, agent_config.unwrap_or_default())
+    }) || remote_agent_transport
+        .is_some_and(|t| is_remote_or_cloud_transport_config(t, remote_agent_config.unwrap_or_default()))
+}
+
+/// Canonical local/remote classification for a session plus its agent connections.
+/// Local workstreams have no `worker_node_id` and neither agent connection is remote/cloud.
+pub fn is_local_workstream(
+    worker_node_id: Option<&str>,
+    agent_connection: Option<&AgentConnection>,
+    remote_agent_connection: Option<&AgentConnection>,
+) -> bool {
+    !(is_remote_workstream_fields(
+        worker_node_id,
+        agent_connection.map(|a| a.transport.as_str()),
+        agent_connection.map(|a| a.config.as_str()),
+        remote_agent_connection.map(|a| a.transport.as_str()),
+        remote_agent_connection.map(|a| a.config.as_str()),
+    ))
+}
+
+/// Query the canonical remote/cloud classification for a persisted session.
+///
+/// Returns `true` when the session targets a remote worker node or uses a remote/cloud agent
+/// connection (`agent_connection_id` or `remote_agent_connection_id`). Unknown session IDs
+/// classify as local; callers always create/persist the session before admission.
+pub async fn session_is_remote_workstream(db: &Db, session_id: &str) -> bool {
+    let row: Option<(
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = query_as(
+        "SELECT s.worker_node_id, a.transport, a.config, ra.transport, ra.config \
+         FROM sessions s \
+         LEFT JOIN agent_connections a ON a.id = s.agent_connection_id \
+         LEFT JOIN agent_connections ra ON ra.id = s.remote_agent_connection_id \
+         WHERE s.id = ? LIMIT 1",
+    )
+    .bind(session_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    let Some((worker_node_id, agent_transport, agent_config, remote_transport, remote_config)) =
+        row
+    else {
+        return false;
+    };
+    is_remote_workstream_fields(
+        worker_node_id.as_deref(),
+        agent_transport.as_deref(),
+        agent_config.as_deref(),
+        remote_transport.as_deref(),
+        remote_config.as_deref(),
+    )
 }
 
 pub async fn sync_devin_session_messages(
@@ -27120,20 +27208,16 @@ pub async fn get_worker_nodes_telemetry(
     refresh: bool,
 ) -> Result<Vec<crate::worker_nodes::WorkerNodeTelemetryStatus>, String> {
     let nodes = crate::worker_nodes::list_worker_nodes(db).await?;
-    let global_settings = crate::ui_preferences::get_ui_settings(db).await;
     let active_by_node =
         crate::host_resources::count_active_workstreams_by_node(db, Some(acp_manager.as_ref()))
             .await;
-    let queued_by_node = acp_manager.workstream_governor.queued_counts_by_node();
 
     let mut handles = Vec::with_capacity(nodes.len());
     for node in nodes {
         let db_clone = db.clone();
         let secret_store = Arc::clone(&acp_manager.secret_store);
         let cache = Arc::clone(&acp_manager.worker_telemetry);
-        let guards = node.effective_resource_guards(&global_settings);
         let coord_active = active_by_node.get(&node.id).copied().unwrap_or(0);
-        let coord_queued = queued_by_node.get(&node.id).copied().unwrap_or(0);
         handles.push(tokio::spawn(async move {
             let mut error: Option<String> = None;
             let telemetry = if node.kind == crate::worker_nodes::WORKER_KIND_REMOTE_HELIX
@@ -27164,17 +27248,17 @@ pub async fn get_worker_nodes_telemetry(
             };
 
             let remote_active = telemetry.as_ref().map(|t| t.active_workstreams).unwrap_or(0);
+            let queued_workstreams = telemetry
+                .as_ref()
+                .map(|t| t.queued_workstreams)
+                .unwrap_or(0);
             let online = telemetry.is_some() && error.is_none();
             crate::worker_nodes::WorkerNodeTelemetryStatus {
                 node_id: node.id,
                 online,
                 telemetry,
                 active_workstreams: coord_active.max(remote_active),
-                queued_workstreams: coord_queued,
-                effective_max_concurrent: guards.max_concurrent_workstreams,
-                effective_max_ram_percent: guards.resource_guard_max_ram_percent,
-                effective_max_cpu_percent: guards.resource_guard_max_cpu_percent,
-                effective_min_free_disk_gb: guards.resource_guard_min_free_disk_gb,
+                queued_workstreams,
                 error,
             }
         }));

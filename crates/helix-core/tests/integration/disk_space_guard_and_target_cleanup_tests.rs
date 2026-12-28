@@ -275,7 +275,6 @@ async fn governor_holds_local_workstream_on_low_disk_and_drains_when_space_recov
                 parent_session_id: None,
                 is_remote: false,
                 worker_node_id: None,
-                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "cargo test".to_string(),

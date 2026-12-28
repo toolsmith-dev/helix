@@ -179,7 +179,6 @@ async fn concurrency_cap_queues_excess_and_drains_fifo_on_completion() {
                     parent_session_id: None,
                     is_remote: false,
                     worker_node_id: None,
-                    worker_node_name: None,
                     calling_session_id: None,
                     payload: QueuedWorkstreamPayload::SessionPrompt {
                         prompt: "run".to_string(),
@@ -212,7 +211,6 @@ async fn concurrency_cap_queues_excess_and_drains_fifo_on_completion() {
                     parent_session_id: None,
                     is_remote: false,
                     worker_node_id: None,
-                    worker_node_name: None,
                     calling_session_id: None,
                     payload: QueuedWorkstreamPayload::SessionPrompt {
                         prompt: "run".to_string(),
@@ -319,7 +317,6 @@ async fn ram_pressure_queues_second_workstream_and_periodic_monitor_drains_when_
                 parent_session_id: None,
                 is_remote: false,
                 worker_node_id: None,
-                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "first".to_string(),
@@ -345,7 +342,6 @@ async fn ram_pressure_queues_second_workstream_and_periodic_monitor_drains_when_
                 parent_session_id: None,
                 is_remote: false,
                 worker_node_id: None,
-                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "second".to_string(),
@@ -400,9 +396,23 @@ async fn teamwork_internal_workers_and_remote_sessions_bypass_local_cap_without_
     let active = service::create_session(&db, None, "Active Local".to_string(), None)
         .await
         .expect("active");
-    let remote = service::create_session(&db, None, "Remote Workstream".to_string(), None)
-        .await
-        .expect("remote");
+    let cloud_agent = service::create_agent_connection(
+        &db,
+        "Cloud Agent".to_string(),
+        "hermes-gateway".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .expect("cloud agent");
+    let remote = service::create_session(
+        &db,
+        None,
+        "Remote Workstream".to_string(),
+        Some(cloud_agent.id.clone()),
+    )
+    .await
+    .expect("remote");
     let planner = service::create_session(&db, None, "Teamwork Planner".to_string(), None)
         .await
         .expect("planner");
@@ -425,7 +435,6 @@ async fn teamwork_internal_workers_and_remote_sessions_bypass_local_cap_without_
                 parent_session_id: None,
                 is_remote: false,
                 worker_node_id: None,
-                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "busy".to_string(),
@@ -436,7 +445,8 @@ async fn teamwork_internal_workers_and_remote_sessions_bypass_local_cap_without_
         .expect("submit active");
     assert!(matches!(first, SubmitWorkstreamOutcome::Admitted { .. }));
 
-    // Remote worker bypasses local cap
+    // Cloud-agent session bypasses local cap even when the caller passes a local-looking target.
+    mark_session_active_turn(&acp, &remote.id);
     let remote_res = acp
         .workstream_governor
         .submit_or_enqueue(
@@ -449,9 +459,8 @@ async fn teamwork_internal_workers_and_remote_sessions_bypass_local_cap_without_
                 project_id: None,
                 project_name: None,
                 parent_session_id: None,
-                is_remote: true,
+                is_remote: false,
                 worker_node_id: None,
-                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "remote".to_string(),
@@ -466,6 +475,14 @@ async fn teamwork_internal_workers_and_remote_sessions_bypass_local_cap_without_
             bypassed_governor: true
         }
     ));
+    assert_eq!(
+        get_host_resource_snapshot(&db, Some(&acp))
+            .await
+            .active_local_workstreams,
+        1,
+        "cloud-agent session must not count as an active local workstream"
+    );
+    assert!(!acp.workstream_governor.in_flight_session_ids().contains(&remote.id));
 
     // Register planner in teamwork_session_bindings -> internal worker spawn bypasses local cap
     acp.teamwork_session_bindings.lock().await.insert(
@@ -488,7 +505,6 @@ async fn teamwork_internal_workers_and_remote_sessions_bypass_local_cap_without_
                 parent_session_id: Some(planner.id.clone()),
                 is_remote: false,
                 worker_node_id: None,
-                worker_node_name: None,
                 calling_session_id: Some(planner.id.clone()),
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "worker task".to_string(),
@@ -504,6 +520,371 @@ async fn teamwork_internal_workers_and_remote_sessions_bypass_local_cap_without_
         }
     ));
     assert_eq!(acp.workstream_governor.queued_count(), 0);
+}
+
+#[tokio::test]
+async fn cloud_agent_create_session_with_prompt_bypasses_full_cap_and_ram_guard() {
+    let db = init_memory_db().await.expect("init db");
+    let acp = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+    acp.workstream_governor
+        .set_metrics_override(Some(high_ram_metrics()));
+    acp.workstream_governor
+        .set_poll_interval(Duration::from_secs(60));
+
+    service::update_ui_settings(
+        &db,
+        UiSettings {
+            max_concurrent_local_workstreams: 1,
+            resource_guard_max_ram_percent: 85,
+            resource_guard_max_cpu_percent: 90,
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .expect("save settings");
+
+    let busy = service::create_session(&db, None, "Busy Local".to_string(), None)
+        .await
+        .expect("busy");
+    mark_session_active_turn(&acp, &busy.id);
+
+    let devin = service::create_agent_connection(
+        &db,
+        "Devin Cloud".to_string(),
+        "devin-cloud".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .expect("devin agent");
+    let hermes = service::create_agent_connection(
+        &db,
+        "Hermes Gateway".to_string(),
+        "hermes-gateway".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .expect("hermes agent");
+
+    let hub = Arc::new(EventHub::with_default_capacity());
+    let mut rx = hub.subscribe();
+    let sink: Arc<dyn EventSink> = hub.clone();
+    let app_control = AppControlManager::default();
+    let ctx = WorkspaceContext {
+        db: &db,
+        acp_manager: Arc::clone(&acp),
+        app_control: &app_control,
+        sink: Some(&sink),
+        calling_session_id: None,
+    };
+
+    let mut cloud_session_ids = Vec::new();
+    for (agent_id, title) in [
+        (devin.id.as_str(), "Devin Cloud Prompt"),
+        (hermes.id.as_str(), "Hermes Prompt"),
+    ] {
+        let mut args = Map::new();
+        args.insert("standalone".to_string(), json!(true));
+        args.insert("title".to_string(), json!(title));
+        args.insert("agentId".to_string(), json!(agent_id));
+        args.insert("prompt".to_string(), json!("Do remote work"));
+        let res = handle_create_session(&ctx, &args)
+            .await
+            .expect("handle_create_session");
+        assert_eq!(
+            res["queued"],
+            json!(false),
+            "cloud-agent prompt must not queue: {res}"
+        );
+        assert_eq!(res["promptDispatched"], json!(true));
+        assert!(res.get("queueItemId").is_none());
+        cloud_session_ids.push(res["session"]["id"].as_str().unwrap().to_string());
+    }
+
+    assert_eq!(service::list_queued_workstreams(&acp).len(), 0);
+    assert_eq!(acp.workstream_governor.queued_count(), 0);
+    assert!(acp.workstream_governor.in_flight_session_ids().is_empty());
+    while let Ok(raw) = rx.try_recv() {
+        assert!(
+            !raw.contains("workstream-queue-updated"),
+            "unexpected queue event: {raw}"
+        );
+        assert!(
+            !raw.contains("\"eventKind\":\"queued\""),
+            "unexpected queued child event: {raw}"
+        );
+    }
+
+    let snap = get_host_resource_snapshot(&db, Some(&acp)).await;
+    assert_eq!(snap.active_local_workstreams, 1);
+    assert_eq!(snap.queued_local_workstreams, 0);
+    assert!(
+        snap.format_workspace_state_line()
+            .contains("Local workstreams: 1/1 active, 0 queued"),
+        "unexpected host resources line: {}",
+        snap.format_workspace_state_line()
+    );
+    for sid in cloud_session_ids {
+        assert!(
+            !acp.workstream_governor.in_flight_session_ids().contains(&sid),
+            "cloud session must not be tracked in-flight"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cloud_agent_start_teamwork_bypasses_full_cap_and_never_queues() {
+    let db = init_memory_db().await.expect("init db");
+    let acp = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+    acp.workstream_governor
+        .set_metrics_override(Some(high_ram_metrics()));
+    acp.workstream_governor
+        .set_poll_interval(Duration::from_secs(60));
+
+    service::update_ui_settings(
+        &db,
+        UiSettings {
+            max_concurrent_local_workstreams: 1,
+            resource_guard_max_ram_percent: 85,
+            resource_guard_max_cpu_percent: 90,
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .expect("save settings");
+
+    let busy = service::create_session(&db, None, "Busy Local".to_string(), None)
+        .await
+        .expect("busy");
+    mark_session_active_turn(&acp, &busy.id);
+
+    let devin = service::create_agent_connection(
+        &db,
+        "Devin Cloud".to_string(),
+        "devin-cloud".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .expect("devin agent");
+    let session = service::create_session(
+        &db,
+        None,
+        "Cloud Teamwork Session".to_string(),
+        Some(devin.id.clone()),
+    )
+    .await
+    .expect("cloud session");
+
+    let hub = Arc::new(EventHub::with_default_capacity());
+    let mut rx = hub.subscribe();
+    let sink: Arc<dyn EventSink> = hub.clone();
+    let app_control = AppControlManager::default();
+    let ctx = WorkspaceContext {
+        db: &db,
+        acp_manager: Arc::clone(&acp),
+        app_control: &app_control,
+        sink: Some(&sink),
+        calling_session_id: None,
+    };
+
+    let mut args = Map::new();
+    args.insert("sessionId".to_string(), json!(session.id));
+    args.insert("goal".to_string(), json!("Run remote teamwork"));
+    args.insert("title".to_string(), json!("Cloud Teamwork"));
+    args.insert("autoRunPlan".to_string(), json!(false));
+    let res = handle_start_teamwork(&ctx, &args)
+        .await
+        .expect("handle_start_teamwork");
+    assert_eq!(res["ok"], json!(true));
+    assert_eq!(res["queued"], json!(false), "cloud teamwork must not queue: {res}");
+    assert!(res["runId"].is_string());
+    assert_eq!(res["status"], json!("planning"));
+    assert_eq!(service::list_queued_workstreams(&acp).len(), 0);
+    assert_eq!(acp.workstream_governor.queued_count(), 0);
+    while let Ok(raw) = rx.try_recv() {
+        assert!(
+            !raw.contains("workstream-queue-updated"),
+            "unexpected queue event: {raw}"
+        );
+    }
+    let snap = get_host_resource_snapshot(&db, Some(&acp)).await;
+    assert_eq!(snap.active_local_workstreams, 1);
+    assert_eq!(snap.queued_local_workstreams, 0);
+}
+
+#[tokio::test]
+async fn remote_and_cloud_sessions_bypass_before_non_empty_local_queue() {
+    let db = init_memory_db().await.expect("init db");
+    let acp = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+    acp.workstream_governor
+        .set_metrics_override(Some(calm_metrics()));
+    acp.workstream_governor
+        .set_poll_interval(Duration::from_secs(60));
+
+    service::update_ui_settings(
+        &db,
+        UiSettings {
+            max_concurrent_local_workstreams: 1,
+            resource_guard_max_ram_percent: 85,
+            resource_guard_max_cpu_percent: 90,
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .expect("save settings");
+
+    let busy = service::create_session(&db, None, "Busy Local".to_string(), None)
+        .await
+        .expect("busy");
+    mark_session_active_turn(&acp, &busy.id);
+    let queued_local = service::create_session(&db, None, "Queued Local".to_string(), None)
+        .await
+        .expect("queued local");
+
+    let queued_out = acp
+        .workstream_governor
+        .submit_or_enqueue(
+            None,
+            db.clone(),
+            Arc::clone(&acp),
+            WorkstreamLaunchRequest {
+                session_id: queued_local.id.clone(),
+                title: queued_local.title.clone(),
+                project_id: None,
+                project_name: None,
+                parent_session_id: None,
+                is_remote: false,
+                worker_node_id: None,
+                calling_session_id: None,
+                payload: QueuedWorkstreamPayload::SessionPrompt {
+                    prompt: "wait".to_string(),
+                },
+            },
+        )
+        .await
+        .expect("submit queued local");
+    assert!(matches!(queued_out, SubmitWorkstreamOutcome::Queued(_)));
+    assert_eq!(acp.workstream_governor.queued_count(), 1);
+
+    // Remote worker target bypasses even while a local queue is non-empty.
+    let node = helix_core::worker_nodes::create_worker_node(
+        &db,
+        &acp.secret_store,
+        helix_core::worker_nodes::UpsertWorkerNodeInput {
+            name: "Remote Box".to_string(),
+            kind: helix_core::worker_nodes::WORKER_KIND_REMOTE_HELIX.to_string(),
+            url: "http://127.0.0.1:9".to_string(),
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("worker node");
+    let remote_worker_session = service::create_session_with_worker(
+        &db,
+        None,
+        "Remote Worker Workstream".to_string(),
+        None,
+        Some(helix_core::worker::CreateSessionWorkerOptions {
+            worker_node_id: Some(node.id.clone()),
+            remote_working_dir: Some("/workspace".to_string()),
+            remote_sync_mode: Some("existing_path".to_string()),
+            save_project_mapping: Some(false),
+        }),
+    )
+    .await
+    .expect("remote worker session");
+    let remote_out = acp
+        .workstream_governor
+        .submit_or_enqueue(
+            None,
+            db.clone(),
+            Arc::clone(&acp),
+            WorkstreamLaunchRequest {
+                session_id: remote_worker_session.id.clone(),
+                title: remote_worker_session.title.clone(),
+                project_id: None,
+                project_name: None,
+                parent_session_id: None,
+                is_remote: false,
+                worker_node_id: Some(node.id.clone()),
+                calling_session_id: None,
+                payload: QueuedWorkstreamPayload::SessionPrompt {
+                    prompt: "remote".to_string(),
+                },
+            },
+        )
+        .await
+        .expect("submit remote worker");
+    assert!(matches!(
+        remote_out,
+        SubmitWorkstreamOutcome::Admitted {
+            bypassed_governor: true
+        }
+    ));
+
+    // Cloud-agent session also bypasses behind a non-empty local queue.
+    let cloud_agent = service::create_agent_connection(
+        &db,
+        "Cloud Agent".to_string(),
+        "devin-cloud".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .expect("cloud agent");
+    let cloud_session = service::create_session(
+        &db,
+        None,
+        "Cloud Workstream".to_string(),
+        Some(cloud_agent.id.clone()),
+    )
+    .await
+    .expect("cloud session");
+    let cloud_out = acp
+        .workstream_governor
+        .submit_or_enqueue(
+            None,
+            db.clone(),
+            Arc::clone(&acp),
+            WorkstreamLaunchRequest {
+                session_id: cloud_session.id.clone(),
+                title: cloud_session.title.clone(),
+                project_id: None,
+                project_name: None,
+                parent_session_id: None,
+                is_remote: false,
+                worker_node_id: None,
+                calling_session_id: None,
+                payload: QueuedWorkstreamPayload::SessionPrompt {
+                    prompt: "cloud".to_string(),
+                },
+            },
+        )
+        .await
+        .expect("submit cloud");
+    assert!(matches!(
+        cloud_out,
+        SubmitWorkstreamOutcome::Admitted {
+            bypassed_governor: true
+        }
+    ));
+    assert_eq!(acp.workstream_governor.queued_count(), 1);
+    assert_eq!(
+        service::list_queued_workstreams(&acp)[0].session_id,
+        queued_local.id
+    );
 }
 
 #[tokio::test]
@@ -601,7 +982,6 @@ async fn force_start_cancel_and_visibility_in_captain_and_mission_control() {
                 parent_session_id: Some(captain.id.clone()),
                 is_remote: false,
                 worker_node_id: None,
-                worker_node_name: None,
                 calling_session_id: Some(captain.id.clone()),
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "c1".to_string(),
@@ -629,7 +1009,6 @@ async fn force_start_cancel_and_visibility_in_captain_and_mission_control() {
                     parent_session_id: Some(captain.id.clone()),
                     is_remote: false,
                     worker_node_id: None,
-                    worker_node_name: None,
                     calling_session_id: Some(captain.id.clone()),
                     payload: QueuedWorkstreamPayload::SessionPrompt {
                         prompt: "queued".to_string(),
@@ -861,7 +1240,6 @@ async fn cpu_and_combined_pressure_queue_second_workstream_and_drain_after_full_
                 parent_session_id: None,
                 is_remote: false,
                 worker_node_id: None,
-                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "first".to_string(),
@@ -887,7 +1265,6 @@ async fn cpu_and_combined_pressure_queue_second_workstream_and_drain_after_full_
                 parent_session_id: None,
                 is_remote: false,
                 worker_node_id: None,
-                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "second".to_string(),
@@ -990,7 +1367,6 @@ async fn chained_auto_fifo_drain_on_completion_and_capacity_increase() {
                     parent_session_id: None,
                     is_remote: false,
                     worker_node_id: None,
-                    worker_node_name: None,
                     calling_session_id: None,
                     payload: QueuedWorkstreamPayload::SessionPrompt {
                         prompt: format!("task {}", idx),
@@ -1097,7 +1473,6 @@ async fn active_teamwork_run_fills_cap_for_new_workstreams_but_never_deadlocks_i
                 parent_session_id: None,
                 is_remote: false,
                 worker_node_id: None,
-                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "wait".to_string(),
@@ -1136,7 +1511,6 @@ async fn active_teamwork_run_fills_cap_for_new_workstreams_but_never_deadlocks_i
                 parent_session_id: Some(tw_parent.id.clone()),
                 is_remote: false,
                 worker_node_id: None,
-                worker_node_name: None,
                 calling_session_id: None,
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "execute T1".to_string(),
@@ -1167,7 +1541,6 @@ async fn active_teamwork_run_fills_cap_for_new_workstreams_but_never_deadlocks_i
                 parent_session_id: Some(worker_bound.id.clone()),
                 is_remote: false,
                 worker_node_id: None,
-                worker_node_name: None,
                 calling_session_id: Some(worker_bound.id.clone()),
                 payload: QueuedWorkstreamPayload::SessionPrompt {
                     prompt: "helper".to_string(),
@@ -1248,7 +1621,6 @@ async fn force_start_and_cancel_by_queue_id_error_cases_and_camel_case_payloads(
                     parent_session_id: None,
                     is_remote: false,
                     worker_node_id: None,
-                    worker_node_name: None,
                     calling_session_id: None,
                     payload: QueuedWorkstreamPayload::SessionPrompt {
                         prompt: "work".to_string(),

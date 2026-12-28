@@ -52,8 +52,6 @@ export interface ProjectActivitySessionRef {
   queuePosition?: number | null;
   queueReason?: WorkstreamQueueReason | string | null;
   queueReasonDetail?: string | null;
-  workerNodeId?: string | null;
-  workerNodeName?: string | null;
 }
 
 export interface ProjectActivityTaskRef {
@@ -469,8 +467,6 @@ export interface QueuedWorkstreamSummary {
   projectId?: string | null;
   projectName?: string | null;
   parentSessionId?: string | null;
-  workerNodeId?: string | null;
-  workerNodeName?: string | null;
   kind: QueuedWorkstreamKind;
   status: "queued" | string;
   reason: WorkstreamQueueReason | string;
@@ -520,7 +516,6 @@ export interface CaptainWorkstreamSummary {
   queueReasonDetail?: string | null;
   queuedAt?: string | null;
   workerNodeId?: string | null;
-  workerNodeName?: string | null;
   isTeamwork?: boolean;
   isHelper?: boolean;
   lastMessagePreview: string | null;
@@ -2729,10 +2724,6 @@ export interface WorkerNode {
   configJson: string;
   enabled: boolean;
   propagateSkills?: boolean;
-  maxConcurrentWorkstreams?: number | null;
-  resourceGuardMaxRamPercent?: number | null;
-  resourceGuardMaxCpuPercent?: number | null;
-  resourceGuardMinFreeDiskGb?: number | null;
   lastSeenAt?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -2752,10 +2743,6 @@ export interface UpsertWorkerNodeInput {
   configJson?: string;
   enabled?: boolean;
   propagateSkills?: boolean;
-  maxConcurrentWorkstreams?: number | null;
-  resourceGuardMaxRamPercent?: number | null;
-  resourceGuardMaxCpuPercent?: number | null;
-  resourceGuardMinFreeDiskGb?: number | null;
 }
 
 export interface ProjectNodeMapping {
@@ -2810,10 +2797,6 @@ export interface WorkerNodeTelemetryStatus {
   telemetry?: RemoteWorkerTelemetry | null;
   activeWorkstreams: number;
   queuedWorkstreams: number;
-  effectiveMaxConcurrent: number;
-  effectiveMaxRamPercent: number;
-  effectiveMaxCpuPercent: number;
-  effectiveMinFreeDiskGb: number;
   error?: string | null;
 }
 
