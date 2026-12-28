@@ -570,7 +570,11 @@ export interface CaptainRolloverResult {
 
 export type CaptainWakeupStatus = "pending" | "fired" | "cancelled";
 
-export type CaptainWakeupWakeOn = "exit_0" | "exit_nonzero" | "output_changed";
+export type CaptainWakeupWakeOn =
+  | "exit_0"
+  | "exit_nonzero"
+  | "output_changed"
+  | "child_state_changed";
 
 export interface CaptainWakeup {
   id: string;
@@ -594,6 +598,9 @@ export interface CaptainWakeup {
   checkTimeoutSeconds?: number | null;
   lastCheckExitCode?: number | null;
   lastCheckStderr?: string | null;
+  staleAfterSeconds?: number | null;
+  cooldownSeconds?: number | null;
+  heartbeatNotifiedAt?: string | null;
 }
 
 export interface CaptainWakeupsUpdatedEvent {

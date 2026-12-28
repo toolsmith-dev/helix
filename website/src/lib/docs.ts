@@ -91,6 +91,9 @@ function rewriteHref(href: string): string {
   return withBase(clean);
 }
 
+const HEADING_LINK_ICON = `<svg class="heading-anchor-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>`;
+const HEADING_CHECK_ICON = `<svg class="heading-anchor-check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 6 9 17l-5-5" /></svg>`;
+
 function extractDemoVideo(raw: string): {
   cleanedMarkdown: string;
   demoVideo?: ParsedDoc['demoVideo'];
@@ -151,7 +154,9 @@ export function getParsedDoc(slug: string): ParsedDoc | undefined {
       toc.push({ id, text: plainText, level: depth });
     }
 
-    return `<h${depth} id="${id}" class="group">${innerHtml}<a class="heading-anchor" href="#${id}" aria-label="Link to ${escapeHtml(plainText)}">#</a></h${depth}>\n`;
+    const linkLabel = `Copy link to ${plainText}`;
+
+    return `<h${depth} id="${id}">${innerHtml}<a class="heading-anchor" data-copy-heading-link="${id}" href="#${id}" aria-label="${escapeHtml(linkLabel)}" title="Copy link to section">${HEADING_LINK_ICON}${HEADING_CHECK_ICON}</a></h${depth}>\n`;
   };
 
   renderer.link = function ({ href, title, tokens }) {

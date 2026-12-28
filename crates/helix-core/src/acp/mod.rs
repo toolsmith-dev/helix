@@ -4,6 +4,7 @@ pub mod devin_api;
 pub mod devin_cloud;
 pub mod discovery;
 pub mod hermes_gateway;
+pub mod omp;
 pub mod protocol;
 pub mod transports;
 pub mod updater;

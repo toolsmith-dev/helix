@@ -6,6 +6,7 @@ import CaptainWakeupsPill, {
   formatRelativeCountdown,
   formatWakeOnLabel,
   isConditionalWakeup,
+  isHeartbeatWakeup,
   truncateStderrSnippet,
 } from "./CaptainWakeupsPill";
 import type { CaptainWakeup } from "../../types";
@@ -568,5 +569,26 @@ describe("CaptainWakeupsPill", () => {
         value: originalInnerHeight,
       });
     }
+  });
+
+  it("renders a child liveness heartbeat badge without pre-check command UI", () => {
+    const heartbeat = makeWakeup({
+      id: "wk-hb",
+      reason: "Watch child sessions for silent failures",
+      intervalSeconds: 300,
+      wakeOn: "child_state_changed",
+      staleAfterSeconds: 1800,
+      cooldownSeconds: 1800,
+    });
+    expect(isConditionalWakeup(heartbeat)).toBe(false);
+    expect(isHeartbeatWakeup(heartbeat)).toBe(true);
+    expect(formatWakeOnLabel("child_state_changed")).toBe("child state changed");
+
+    render(<CaptainWakeupsPill wakeups={[heartbeat]} onCancel={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("captain-wakeups-pill"));
+    expect(
+      screen.getByTestId("captain-wakeup-heartbeat-wk-hb").textContent,
+    ).toBe("Child liveness");
+    expect(screen.queryByTestId("captain-wakeup-condition-wk-hb")).toBeNull();
   });
 });

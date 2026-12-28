@@ -756,6 +756,10 @@ pub struct CaptainPendingChildEvent {
     pub event_kind: CaptainChildEventKind,
     pub summary: Option<String>,
     pub timestamp: String,
+    /// When the autonomous loop guard is paused or trips, requeue this event
+    /// instead of dropping it. Used by built-in heartbeat wakeups so a
+    /// delta-only child state change is not lost.
+    pub requeue_on_loop_guard: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -983,6 +987,13 @@ impl CaptainManager {
             .unwrap_or(false)
     }
 
+    pub fn is_loop_guard_paused(&self, session_id: &str) -> bool {
+        let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(session_id)
+            .map(|rt| rt.loop_guard_paused)
+            .unwrap_or(false)
+    }
+
     pub fn get_live_state(&self, session_id: &str, active_child_count: usize) -> CaptainLiveState {
         let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rt) = map.get(session_id) {
@@ -1158,6 +1169,38 @@ impl CaptainManager {
             batch.events.clear();
             batch.timer_scheduled = false;
         }
+    }
+
+    /// Re-buffer guard-protected events (built-in heartbeat wakeups) after the
+    /// loop guard paused or tripped so they are delivered once monitoring is
+    /// resumed. Other events remain dropped, preserving the idle-loop-guard
+    /// contract. Returns the number of events requeued.
+    fn requeue_guard_protected_events(
+        &self,
+        captain_session_id: &str,
+        drained: Vec<CaptainPendingChildEvent>,
+    ) -> usize {
+        let protected: Vec<CaptainPendingChildEvent> = drained
+            .into_iter()
+            .filter(|ev| ev.requeue_on_loop_guard)
+            .collect();
+        let count = protected.len();
+        if count == 0 {
+            return 0;
+        }
+        let mut map = self
+            .pending_wakeups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let batch = map.entry(captain_session_id.to_string()).or_default();
+        for ev in protected {
+            batch
+                .events
+                .entry((ev.child_session_id.clone(), ev.event_kind))
+                .or_insert(ev);
+        }
+        batch.timer_scheduled = false;
+        count
     }
 
     /// Buffer a child event into the per-Captain coalescer and schedule a debounced
@@ -1363,6 +1406,7 @@ impl CaptainManager {
                 return;
             }
 
+            let drained_count = drained.len();
             let active_children =
                 count_active_captain_children(&db, &acp, &captain_session_id).await;
             match acp
@@ -1383,6 +1427,10 @@ impl CaptainManager {
                     .await;
                 }
                 WakeupGateDecision::LoopGuardTripped { cap } => {
+                    let requeued = acp
+                        .captain_manager
+                        .requeue_guard_protected_events(&captain_session_id, drained);
+                    let dropped = drained_count.saturating_sub(requeued);
                     let alert_text = format!(
                         "Autonomous background updates paused after {} consecutive wakeups without user input. Send any message to resume Captain monitoring.",
                         cap
@@ -1434,7 +1482,11 @@ impl CaptainManager {
                                 "Autonomous wakeup loop-guard tripped after {} consecutive wakeups",
                                 cap
                             ),
-                            payload: json!({ "cap": cap, "droppedEvents": drained.len() }),
+                            payload: json!({
+                                "cap": cap,
+                                "droppedEvents": dropped,
+                                "requeuedEvents": requeued,
+                            }),
                             timestamp: Utc::now().to_rfc3339(),
                         },
                     );
@@ -1454,7 +1506,11 @@ impl CaptainManager {
                         Some(&captain_session_id),
                     );
                 }
-                WakeupGateDecision::AlreadyPaused => {}
+                WakeupGateDecision::AlreadyPaused => {
+                    let _ = acp
+                        .captain_manager
+                        .requeue_guard_protected_events(&captain_session_id, drained);
+                }
             }
         });
     }
@@ -1603,6 +1659,7 @@ impl CaptainManager {
                         event_kind,
                         summary,
                         timestamp: now,
+                        requeue_on_loop_guard: false,
                     },
                 );
             }
@@ -1655,6 +1712,7 @@ impl CaptainManager {
                         event_kind: CaptainChildEventKind::QuestionAsked,
                         summary: q_preview,
                         timestamp: now,
+                        requeue_on_loop_guard: false,
                     },
                 );
             }
@@ -2021,7 +2079,8 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
 - When child workstreams finish, fail, or ask a question — or when a scheduled wakeup fires — the system wakes you with a `[Captain Event Batch]` message.\n\
 - **Never park or block a turn waiting on child workstreams or external events**: Do NOT use blocking ACP `schedule` timers, shell `sleep`, or polling loops. Always end your turn promptly so the user chat stays 100% idle and responsive:\n\
   - For child sessions or Teamwork runs, simply finish your turn after delegating — Helix automatically wakes you via `[Captain Event Batch]` when child workstreams produce events.\n\
-  - For external events (PR CI checks, auto-merge completion, deployments, or timed follow-up checks), **always use `captain_schedule_wakeup(delaySeconds, reason, dedupeKey?, intervalSeconds?, maxFires?, checkCommand?, checkCwd?, wakeOn?, maxChecks?, checkTimeoutSeconds?)`** (manage armed timers with `captain_list_wakeups` and `captain_cancel_wakeup`; active timers also appear under `Pending wakeups:` in `<workspace_state>`). When polling external state (e.g., PR CI/merge via `gh pr view`, deploy endpoints, or files), **prefer setting `checkCommand` + `wakeOn` (`exit_0` | `exit_nonzero` | `output_changed`) + `intervalSeconds` + `maxChecks`** so Helix evaluates the check locally at **0 LLM token cost** and only wakes you once the condition flips or `maxChecks` is exhausted. Immediately end your turn after calling `captain_schedule_wakeup` so the user chat stays 100% idle and responsive.\n\
+  - For external events (PR CI checks, auto-merge completion, deployments, or timed follow-up checks), **always use `captain_schedule_wakeup(delaySeconds, reason, dedupeKey?, intervalSeconds?, maxFires?, checkCommand?, checkCwd?, wakeOn?, maxChecks?, checkTimeoutSeconds?, staleAfterSeconds?, cooldownSeconds?)`** (manage armed timers with `captain_list_wakeups` and `captain_cancel_wakeup`; active timers also appear under `Pending wakeups:` in `<workspace_state>`). When polling external state (e.g., PR CI/merge via `gh pr view`, deploy endpoints, or files), **prefer setting `checkCommand` + `wakeOn` (`exit_0` | `exit_nonzero` | `output_changed`) + `intervalSeconds` + `maxChecks`** so Helix evaluates the check locally at **0 LLM token cost** and only wakes you once the condition flips or `maxChecks` is exhausted. Immediately end your turn after calling `captain_schedule_wakeup` so the user chat stays 100% idle and responsive.\n\
+  - For **child liveness without an external command**, use `captain_schedule_wakeup(delaySeconds, reason, intervalSeconds?, maxFires?, wakeOn: \"child_state_changed\", staleAfterSeconds?, cooldownSeconds?)` and omit `checkCommand`: Helix fingerprints this Captain's child sessions locally each interval at **0 LLM tokens when unchanged**, wakes you only on a child-state delta, a hung running child with no progress past `staleAfterSeconds` (default 30 min), or an error/failed `completionState`, and suppresses repeat wakes for the same unchanged stuck state within `cooldownSeconds`. Child completion/error events still arrive normally; use the heartbeat to cover blind spots (silent child death, hung turns, pending permission/question, idle error completion).\n\
     - **PR-watching pattern (CI failures, cancellations & merge conflicts)**: **Never** watch only `--json state` or `--json state,mergeable,mergeStateStatus` — a failed CI check leaves all three unchanged (`OPEN` / `MERGEABLE` / `BLOCKED`), so `wakeOn: \"output_changed\"` won't fire until `maxChecks` exhausts. Always include sorted failed/cancelled/timed-out check names from `statusCheckRollup` alongside `state`, `mergeable`, and `mergeStateStatus` with `wakeOn: \"output_changed\"` and `validate: true`:\n\
       - Windows (PowerShell — avoid `--jq` double-quote stripping): `$p = gh pr view <PR> --repo <OWNER/REPO> --json state,mergeable,mergeStateStatus,statusCheckRollup | ConvertFrom-Json; $f = @($p.statusCheckRollup | Where-Object {{ $_.conclusion -in 'FAILURE','CANCELLED','TIMED_OUT' }} | ForEach-Object {{ $_.name }} | Sort-Object) -join ','; \"$($p.state)|$($p.mergeable)|$($p.mergeStateStatus)|failed=$f\"`\n\
       - Unix (`sh`/`bash`): `gh pr view <PR> --repo <OWNER/REPO> --json state,mergeable,mergeStateStatus,statusCheckRollup --jq '{{state,mergeable,mergeStateStatus,failed:[.statusCheckRollup[]|select(.conclusion==\"FAILURE\" or .conclusion==\"CANCELLED\" or .conclusion==\"TIMED_OUT\")|.name]|sort}}'`\n\
@@ -2114,6 +2173,7 @@ pub async fn notify_captain_teamwork_run_event(
             event_kind,
             summary: Some(text),
             timestamp: Utc::now().to_rfc3339(),
+            requeue_on_loop_guard: false,
         },
     );
 }
@@ -3541,6 +3601,7 @@ pub async fn rollup_project_captain_event(
                 event_kind,
                 summary: summary.clone(),
                 timestamp: now.clone(),
+                requeue_on_loop_guard: false,
             },
         );
     }
@@ -5072,7 +5133,7 @@ pub async fn build_captain_live_workspace_state(
                     parts.push(format!("every={}s (fires={})", interval, w.fire_count));
                 }
             }
-            if let Some(ref check_cmd) = w.check_command {
+            if let Some(check_cmd) = &w.check_command {
                 let wake_on = w
                     .wake_on
                     .as_deref()
@@ -5092,7 +5153,7 @@ pub async fn build_captain_live_workspace_state(
                 if let Some(exit_code) = w.last_check_exit_code {
                     parts.push(format!("lastExit={}", exit_code));
                 }
-                if let Some(ref stderr) = w.last_check_stderr {
+                if let Some(stderr) = &w.last_check_stderr {
                     let trimmed = stderr.trim();
                     if !trimmed.is_empty() {
                         let escaped = trimmed.replace(['\r', '\n'], " ").replace('"', "'");
@@ -5100,6 +5161,19 @@ pub async fn build_captain_live_workspace_state(
                         parts.push(format!("lastStderr=\"{}\"", preview));
                     }
                 }
+            } else if w.wake_on.as_deref()
+                == Some(crate::models::CAPTAIN_WAKEUP_WAKE_ON_CHILD_STATE_CHANGED)
+            {
+                let stale_after = w
+                    .stale_after_seconds
+                    .unwrap_or(crate::captain_wakeups::DEFAULT_HEARTBEAT_STALE_AFTER_SECONDS);
+                let cooldown = w
+                    .cooldown_seconds
+                    .unwrap_or(crate::captain_wakeups::DEFAULT_HEARTBEAT_COOLDOWN_SECONDS);
+                parts.push(format!(
+                    "heartbeat(wakeOn=child_state_changed, staleAfter={}s, cooldown={}s, checks={})",
+                    stale_after, cooldown, w.check_count
+                ));
             }
             let reason_compact = w.reason.replace(['\r', '\n'], " ");
             out.push_str(&format!("- {} — {}\n", parts.join(", "), reason_compact));

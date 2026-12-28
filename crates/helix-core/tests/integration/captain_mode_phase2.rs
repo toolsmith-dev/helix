@@ -752,6 +752,7 @@ async fn test_autonomous_wakeup_loop_guard_cap_and_user_reset() {
                 event_kind: CaptainChildEventKind::TurnCompleted,
                 summary: Some(format!("Wave {}", i)),
                 timestamp: chrono::Utc::now().to_rfc3339(),
+                requeue_on_loop_guard: false,
             },
         );
         tokio::time::sleep(Duration::from_millis(120)).await;

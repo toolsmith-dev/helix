@@ -1,8 +1,9 @@
+use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -15,9 +16,11 @@ use crate::captain::{
 use crate::db::Db;
 use crate::events::EventSink;
 use crate::models::{
-    CaptainWakeup, CAPTAIN_WAKEUP_STATUS_CANCELLED, CAPTAIN_WAKEUP_STATUS_FIRED,
-    CAPTAIN_WAKEUP_STATUS_PENDING, CAPTAIN_WAKEUP_WAKE_ON_EXIT_0,
+    CaptainWakeup, Session, CAPTAIN_DELEGATION_STATUS_SUPERSEDED,
+    CAPTAIN_WAKEUP_STATUS_CANCELLED, CAPTAIN_WAKEUP_STATUS_FIRED, CAPTAIN_WAKEUP_STATUS_PENDING,
+    CAPTAIN_WAKEUP_WAKE_ON_CHILD_STATE_CHANGED, CAPTAIN_WAKEUP_WAKE_ON_EXIT_0,
     CAPTAIN_WAKEUP_WAKE_ON_EXIT_NONZERO, CAPTAIN_WAKEUP_WAKE_ON_OUTPUT_CHANGED,
+    SESSION_KIND_CAPTAIN, SESSION_KIND_PLANNING,
 };
 use crate::service::AcpSessionManager;
 
@@ -38,11 +41,19 @@ pub const MIN_WAKEUP_CHECK_TIMEOUT_SECONDS: i64 = 1;
 pub const MAX_WAKEUP_CHECK_TIMEOUT_SECONDS: i64 = 30;
 pub const DEFAULT_WAKEUP_CHECK_TIMEOUT_SECONDS: i64 = 15;
 pub const DEFAULT_CONDITIONAL_FALLBACK_INTERVAL_SECONDS: i64 = 60;
+/// Built-in child-liveness heartbeat defaults and bounds.
+pub const DEFAULT_HEARTBEAT_INTERVAL_SECONDS: i64 = 300;
+pub const DEFAULT_HEARTBEAT_STALE_AFTER_SECONDS: i64 = 1800;
+pub const MIN_HEARTBEAT_STALE_AFTER_SECONDS: i64 = 60;
+pub const MAX_HEARTBEAT_STALE_AFTER_SECONDS: i64 = 86_400;
+pub const DEFAULT_HEARTBEAT_COOLDOWN_SECONDS: i64 = 1800;
+pub const MIN_HEARTBEAT_COOLDOWN_SECONDS: i64 = 60;
+pub const MAX_HEARTBEAT_COOLDOWN_SECONDS: i64 = 86_400;
 pub const MAX_CHECK_OUTPUT_BYTES: usize = 2048;
 pub const MAX_WAKEUP_LAST_STDERR_CHARS: usize = 200;
 pub const MAX_WAKEUP_PREVIEW_CHARS: usize = 400;
 
-const WAKEUP_SELECT_COLUMNS: &str = "id, session_id, dedupe_key, reason, fire_at, interval_seconds, max_fires, fire_count, status, created_at, updated_at, last_fired_at, check_command, check_cwd, wake_on, last_check_output_hash, check_count, max_checks, check_timeout_seconds, last_check_exit_code, last_check_stderr";
+const WAKEUP_SELECT_COLUMNS: &str = "id, session_id, dedupe_key, reason, fire_at, interval_seconds, max_fires, fire_count, status, created_at, updated_at, last_fired_at, check_command, check_cwd, wake_on, last_check_output_hash, check_count, max_checks, check_timeout_seconds, last_check_exit_code, last_check_stderr, stale_after_seconds, cooldown_seconds, heartbeat_snapshot, heartbeat_notified_key, heartbeat_notified_at";
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +68,10 @@ pub struct ConditionalWakeupOptions {
     pub max_checks: Option<i64>,
     #[serde(default)]
     pub check_timeout_seconds: Option<i64>,
+    #[serde(default)]
+    pub stale_after_seconds: Option<i64>,
+    #[serde(default)]
+    pub cooldown_seconds: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -80,6 +95,10 @@ pub struct ScheduleCaptainWakeupInput {
     pub max_checks: Option<i64>,
     #[serde(default)]
     pub check_timeout_seconds: Option<i64>,
+    #[serde(default)]
+    pub stale_after_seconds: Option<i64>,
+    #[serde(default)]
+    pub cooldown_seconds: Option<i64>,
     #[serde(default)]
     pub validate: Option<bool>,
 }
@@ -117,6 +136,67 @@ pub struct WakeupPreCheckResult {
     pub output_hash: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptainChildFingerprint {
+    pub session_id: String,
+    pub is_running: bool,
+    pub pending_permission_count: usize,
+    pub pending_question: bool,
+    pub last_updated_at: String,
+    pub last_event_seq: i64,
+    pub completion_state: Option<String>,
+    pub completion_error: Option<String>,
+    pub failure_category: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeartbeatChildChange {
+    pub session_id: String,
+    pub changes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeartbeatStaleChild {
+    pub session_id: String,
+    pub idle_seconds: i64,
+    pub threshold_seconds: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeartbeatErrorChild {
+    pub session_id: String,
+    pub completion_state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completion_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_category: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeartbeatWakeDetails {
+    pub snapshot_hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_snapshot_hash: Option<String>,
+    pub conditions: Vec<String>,
+    pub child_count: usize,
+    #[serde(default)]
+    pub added_children: Vec<String>,
+    #[serde(default)]
+    pub removed_children: Vec<String>,
+    #[serde(default)]
+    pub changed_children: Vec<HeartbeatChildChange>,
+    #[serde(default)]
+    pub stale_children: Vec<HeartbeatStaleChild>,
+    #[serde(default)]
+    pub error_children: Vec<HeartbeatErrorChild>,
+    pub summary: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClaimedCaptainWakeup {
@@ -125,6 +205,8 @@ pub struct ClaimedCaptainWakeup {
     pub rescheduled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pre_check: Option<WakeupPreCheckResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heartbeat: Option<HeartbeatWakeDetails>,
 }
 
 pub fn emit_captain_wakeups_updated(sink: Option<&Arc<dyn EventSink>>, session_id: &str) {
@@ -242,9 +324,12 @@ fn validate_and_normalize_conditional_options(
         Some(CAPTAIN_WAKEUP_WAKE_ON_OUTPUT_CHANGED) => {
             Some(CAPTAIN_WAKEUP_WAKE_ON_OUTPUT_CHANGED.to_string())
         }
+        Some(CAPTAIN_WAKEUP_WAKE_ON_CHILD_STATE_CHANGED) => {
+            Some(CAPTAIN_WAKEUP_WAKE_ON_CHILD_STATE_CHANGED.to_string())
+        }
         Some(other) => {
             return Err(format!(
-                "Invalid wakeOn '{}'. Expected 'exit_0', 'exit_nonzero', or 'output_changed'",
+                "Invalid wakeOn '{}'. Expected 'exit_0', 'exit_nonzero', 'output_changed', or 'child_state_changed'",
                 other
             ));
         }
@@ -271,6 +356,70 @@ fn validate_and_normalize_conditional_options(
         }
     }
 
+    if let Some(stale) = options.stale_after_seconds {
+        if !(MIN_HEARTBEAT_STALE_AFTER_SECONDS..=MAX_HEARTBEAT_STALE_AFTER_SECONDS)
+            .contains(&stale)
+        {
+            return Err(format!(
+                "staleAfterSeconds must be between {} and {} seconds",
+                MIN_HEARTBEAT_STALE_AFTER_SECONDS, MAX_HEARTBEAT_STALE_AFTER_SECONDS
+            ));
+        }
+    }
+
+    if let Some(cooldown) = options.cooldown_seconds {
+        if !(MIN_HEARTBEAT_COOLDOWN_SECONDS..=MAX_HEARTBEAT_COOLDOWN_SECONDS)
+            .contains(&cooldown)
+        {
+            return Err(format!(
+                "cooldownSeconds must be between {} and {} seconds",
+                MIN_HEARTBEAT_COOLDOWN_SECONDS, MAX_HEARTBEAT_COOLDOWN_SECONDS
+            ));
+        }
+    }
+
+    if wake_on.as_deref() == Some(CAPTAIN_WAKEUP_WAKE_ON_CHILD_STATE_CHANGED) {
+        if check_command.is_some() {
+            return Err(
+                "wakeOn 'child_state_changed' is a built-in child liveness heartbeat and cannot be combined with checkCommand"
+                    .to_string(),
+            );
+        }
+        if check_cwd.is_some()
+            || options.max_checks.is_some()
+            || options.check_timeout_seconds.is_some()
+        {
+            return Err(
+                "checkCwd, maxChecks, and checkTimeoutSeconds are not valid with wakeOn 'child_state_changed'"
+                    .to_string(),
+            );
+        }
+        return Ok(ConditionalWakeupOptions {
+            check_command: None,
+            check_cwd: None,
+            wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_CHILD_STATE_CHANGED.to_string()),
+            max_checks: None,
+            check_timeout_seconds: None,
+            stale_after_seconds: Some(
+                options
+                    .stale_after_seconds
+                    .unwrap_or(DEFAULT_HEARTBEAT_STALE_AFTER_SECONDS),
+            ),
+            cooldown_seconds: Some(
+                options
+                    .cooldown_seconds
+                    .unwrap_or(DEFAULT_HEARTBEAT_COOLDOWN_SECONDS),
+            ),
+        });
+    }
+
+    if options.stale_after_seconds.is_some() || options.cooldown_seconds.is_some() {
+        return Err(
+            "staleAfterSeconds and cooldownSeconds are only valid with wakeOn 'child_state_changed'"
+                .to_string(),
+        );
+    }
+
     if check_command.is_none() {
         if check_cwd.is_some()
             || wake_on.is_some()
@@ -295,6 +444,8 @@ fn validate_and_normalize_conditional_options(
                 .check_timeout_seconds
                 .unwrap_or(DEFAULT_WAKEUP_CHECK_TIMEOUT_SECONDS),
         ),
+        stale_after_seconds: None,
+        cooldown_seconds: None,
     })
 }
 
@@ -346,6 +497,8 @@ pub async fn schedule_captain_wakeup_with_validation(
             wake_on: input.wake_on,
             max_checks: input.max_checks,
             check_timeout_seconds: input.check_timeout_seconds,
+            stale_after_seconds: input.stale_after_seconds,
+            cooldown_seconds: input.cooldown_seconds,
         },
     )
     .await?;
@@ -463,6 +616,13 @@ pub async fn schedule_captain_wakeup_at_with_check(
     let reason = validate_and_normalize_reason(&reason)?;
     let dedupe_key = validate_and_normalize_dedupe_key(dedupe_key.as_deref())?;
     let conditional = validate_and_normalize_conditional_options(conditional)?;
+    let interval_seconds = match (interval_seconds, conditional.wake_on.as_deref()) {
+        (None, Some(CAPTAIN_WAKEUP_WAKE_ON_CHILD_STATE_CHANGED)) => {
+            let settings = crate::ui_preferences::get_ui_settings(db).await;
+            Some(settings.captain_heartbeat_interval_seconds as i64)
+        }
+        (other, _) => other,
+    };
     if let Some(interval) = interval_seconds {
         if !(MIN_WAKEUP_INTERVAL_SECONDS..=MAX_WAKEUP_INTERVAL_SECONDS).contains(&interval) {
             return Err(format!(
@@ -506,8 +666,10 @@ pub async fn schedule_captain_wakeup_at_with_check(
             created_at, updated_at, last_fired_at,
             check_command, check_cwd, wake_on, last_check_output_hash,
             check_count, max_checks, check_timeout_seconds,
-            last_check_exit_code, last_check_stderr
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, NULL, ?, ?, ?, NULL, 0, ?, ?, NULL, NULL)",
+            last_check_exit_code, last_check_stderr,
+            stale_after_seconds, cooldown_seconds,
+            heartbeat_snapshot, heartbeat_notified_key, heartbeat_notified_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, NULL, ?, ?, ?, NULL, 0, ?, ?, NULL, NULL, ?, ?, NULL, NULL, NULL)",
     )
     .bind(&id)
     .bind(session_id)
@@ -524,6 +686,8 @@ pub async fn schedule_captain_wakeup_at_with_check(
     .bind(&conditional.wake_on)
     .bind(conditional.max_checks)
     .bind(conditional.check_timeout_seconds)
+    .bind(conditional.stale_after_seconds)
+    .bind(conditional.cooldown_seconds)
     .execute(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
@@ -552,6 +716,11 @@ pub async fn schedule_captain_wakeup_at_with_check(
         check_timeout_seconds: conditional.check_timeout_seconds,
         last_check_exit_code: None,
         last_check_stderr: None,
+        stale_after_seconds: conditional.stale_after_seconds,
+        cooldown_seconds: conditional.cooldown_seconds,
+        heartbeat_snapshot: None,
+        heartbeat_notified_key: None,
+        heartbeat_notified_at: None,
     })
 }
 
@@ -983,6 +1152,648 @@ fn conditional_reschedule_interval_secs(row: &CaptainWakeup) -> i64 {
     }
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
+fn is_error_completion_state(state: &str) -> bool {
+    matches!(
+        state.trim().to_ascii_lowercase().as_str(),
+        "failed" | "error" | "credits_exceeded" | "quota_exceeded"
+    )
+}
+
+fn is_terminal_completion_state(state: &str) -> bool {
+    let trimmed = state.trim();
+    !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("running")
+}
+
+fn option_value(raw: Option<&str>) -> String {
+    raw.map(|s| format!("\"{}\"", s)).unwrap_or_else(|| "none".to_string())
+}
+
+fn diff_child_fingerprints(
+    prev: &CaptainChildFingerprint,
+    cur: &CaptainChildFingerprint,
+) -> Vec<String> {
+    let mut changes = Vec::new();
+    if prev.is_running != cur.is_running {
+        changes.push(format!(
+            "isRunning: {} -> {}",
+            prev.is_running, cur.is_running
+        ));
+    }
+    if prev.pending_permission_count != cur.pending_permission_count {
+        changes.push(format!(
+            "pendingPermissionCount: {} -> {}",
+            prev.pending_permission_count, cur.pending_permission_count
+        ));
+    }
+    if prev.pending_question != cur.pending_question {
+        changes.push(format!(
+            "pendingQuestion: {} -> {}",
+            prev.pending_question, cur.pending_question
+        ));
+    }
+    if prev.last_updated_at != cur.last_updated_at {
+        changes.push(format!(
+            "lastUpdatedAt: {} -> {}",
+            prev.last_updated_at, cur.last_updated_at
+        ));
+    }
+    if prev.last_event_seq != cur.last_event_seq {
+        changes.push(format!(
+            "lastEventSeq: {} -> {}",
+            prev.last_event_seq, cur.last_event_seq
+        ));
+    }
+    if prev.completion_state != cur.completion_state {
+        changes.push(format!(
+            "completionState: {} -> {}",
+            option_value(prev.completion_state.as_deref()),
+            option_value(cur.completion_state.as_deref())
+        ));
+    }
+    if prev.completion_error != cur.completion_error {
+        changes.push(format!(
+            "completionError: {} -> {}",
+            option_value(prev.completion_error.as_deref()),
+            option_value(cur.completion_error.as_deref())
+        ));
+    }
+    if prev.failure_category != cur.failure_category {
+        changes.push(format!(
+            "failureCategory: {} -> {}",
+            option_value(prev.failure_category.as_deref()),
+            option_value(cur.failure_category.as_deref())
+        ));
+    }
+    changes
+}
+
+fn truncate_chars(raw: &str, max_chars: usize) -> String {
+    if raw.chars().count() <= max_chars {
+        return raw.to_string();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let prefix: String = raw.chars().take(keep).collect();
+    format!("{}…", prefix)
+}
+
+/// Compute a stable, sorted fingerprint of a Captain's child sessions.
+///
+/// Includes direct child workstreams plus delegated Project Captain sessions.
+/// Runtime-only signals (`active_turns`, governor in-flight/queue state, pending
+/// permissions, `CaptainManager` turns) are incorporated when an `AcpSessionManager`
+/// is available; the persistence/scheduler path always supplies one.
+pub async fn compute_captain_child_fingerprints(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+    captain_session_id: &str,
+) -> Result<Vec<CaptainChildFingerprint>, String> {
+    let mut children: Vec<Session> = sqlx::query_as::<_, Session>(
+        "SELECT * FROM sessions
+         WHERE parent_session_id = ? AND LOWER(session_kind) != ?
+         ORDER BY id ASC",
+    )
+    .bind(captain_session_id)
+    .bind(SESSION_KIND_PLANNING)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let delegated_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT project_captain_session_id FROM captain_delegations
+         WHERE workspace_captain_session_id = ? AND status != ?",
+    )
+    .bind(captain_session_id)
+    .bind(CAPTAIN_DELEGATION_STATUS_SUPERSEDED)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    let mut seen: HashSet<String> = children.iter().map(|s| s.id.clone()).collect();
+    for pc_id in delegated_ids {
+        if !seen.insert(pc_id.clone()) {
+            continue;
+        }
+        if let Ok(session) = crate::service::get_session(db, pc_id).await {
+            children.push(session);
+        }
+    }
+    children.sort_by(|a, b| a.id.cmp(&b.id));
+    if children.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut active_ids: HashSet<String> = HashSet::new();
+    let mut active_turn_started_ms: HashMap<String, i64> = HashMap::new();
+    let mut queued_sessions: HashSet<String> = HashSet::new();
+    let mut pending_permission_counts: HashMap<String, usize> = HashMap::new();
+    let mut captain_manager: Option<&crate::captain::CaptainManager> = None;
+
+    if let Some(acp) = acp_manager {
+        if let Ok(map) = acp.active_turns.lock() {
+            for (sid, entry) in map.iter() {
+                active_ids.insert(sid.clone());
+                active_turn_started_ms.insert(sid.clone(), entry.started_at_ms);
+            }
+        }
+        active_ids.extend(acp.workstream_governor.in_flight_session_ids());
+        queued_sessions.extend(acp.workstream_governor.queued_by_session().into_keys());
+        {
+            let perms = acp.pending_permissions.lock().await;
+            for perm in perms.values() {
+                *pending_permission_counts
+                    .entry(perm.session_id.clone())
+                    .or_insert(0) += 1;
+                if let Some(parent_id) = perm
+                    .event_payload
+                    .get("parentSessionId")
+                    .and_then(Value::as_str)
+                {
+                    if !parent_id.is_empty() && parent_id != perm.session_id {
+                        *pending_permission_counts
+                            .entry(parent_id.to_string())
+                            .or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        captain_manager = Some(acp.captain_manager.as_ref());
+    }
+
+    let active_teamwork_sessions: HashSet<String> = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT session_id FROM teamwork_runs
+         WHERE status IN ('planning', 'running', 'synthesizing')",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .collect();
+    active_ids.extend(active_teamwork_sessions.iter().cloned());
+
+    let pending_question_sessions: HashSet<String> = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT session_id FROM pending_session_questions",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .collect();
+
+    let child_ids: Vec<String> = children.iter().map(|c| c.id.clone()).collect();
+    let placeholders = vec!["?"; child_ids.len()].join(", ");
+    let nested_sql = format!(
+        "SELECT id, parent_session_id FROM sessions
+         WHERE parent_session_id IN ({}) AND LOWER(session_kind) != ?",
+        placeholders
+    );
+    let mut nested_query = sqlx::query_as::<_, (String, Option<String>)>(&nested_sql);
+    for cid in &child_ids {
+        nested_query = nested_query.bind(cid);
+    }
+    nested_query = nested_query.bind(SESSION_KIND_PLANNING);
+    let mut nested_by_parent: HashMap<String, Vec<String>> = HashMap::new();
+    for (nested_id, parent_opt) in nested_query.fetch_all(db).await.unwrap_or_default() {
+        if let Some(parent_id) = parent_opt {
+            nested_by_parent
+                .entry(parent_id)
+                .or_default()
+                .push(nested_id);
+        }
+    }
+
+    let mut out = Vec::with_capacity(children.len());
+    for child in children {
+        let id = child.id.clone();
+        let is_project_captain = child.session_kind.eq_ignore_ascii_case(SESSION_KIND_CAPTAIN);
+        let nested = nested_by_parent.get(&id);
+        let nested_active = nested.is_some_and(|ids| {
+            ids.iter().any(|nid| {
+                active_ids.contains(nid)
+                    || active_teamwork_sessions.contains(nid)
+                    || captain_manager.is_some_and(|mgr| mgr.is_in_turn(nid))
+            })
+        });
+        let in_turn = captain_manager.is_some_and(|mgr| mgr.is_in_turn(&id));
+        let is_running = !queued_sessions.contains(&id)
+            && (active_ids.contains(&id)
+                || active_teamwork_sessions.contains(&id)
+                || in_turn
+                || (is_project_captain && nested_active));
+        let pending_permission_count = pending_permission_counts.get(&id).copied().unwrap_or(0);
+        let pending_question = pending_question_sessions.contains(&id)
+            || (is_project_captain
+                && nested.is_some_and(|ids| {
+                    ids.iter()
+                        .any(|nid| pending_question_sessions.contains(nid))
+                }));
+        let last_event_seq: i64 = sqlx::query_scalar::<_, i64>(
+            "SELECT COALESCE(MAX(rowid), 0) FROM messages WHERE session_id = ?",
+        )
+        .bind(&id)
+        .fetch_one(db)
+        .await
+        .unwrap_or(0);
+        let mut last_activity = child.updated_at;
+        if let Some(&started_ms) = active_turn_started_ms.get(&id) {
+            if started_ms > 0 {
+                if let Some(started) = Utc.timestamp_millis_opt(started_ms).single() {
+                    if started > last_activity {
+                        last_activity = started;
+                    }
+                }
+            }
+        }
+        let (completion_state, completion_error, failure_category) =
+            match acp_manager.and_then(|acp| acp.get_completion_state(&id)) {
+                Some(record) => (
+                    Some(record.state),
+                    record.error,
+                    record.failure_category,
+                ),
+                None => (
+                    child.completion_state.clone(),
+                    child.completion_error.clone(),
+                    child.failure_category.clone(),
+                ),
+            };
+        out.push(CaptainChildFingerprint {
+            session_id: id,
+            is_running,
+            pending_permission_count,
+            pending_question,
+            last_updated_at: last_activity.to_rfc3339_opts(SecondsFormat::Millis, true),
+            last_event_seq,
+            completion_state,
+            completion_error,
+            failure_category,
+        });
+    }
+    Ok(out)
+}
+
+fn build_heartbeat_summary(
+    added: &[String],
+    removed: &[String],
+    changed: &[HeartbeatChildChange],
+    stale: &[HeartbeatStaleChild],
+    errors: &[HeartbeatErrorChild],
+) -> String {
+    let mut parts = Vec::new();
+    for sid in added {
+        parts.push(format!("child {} added", sid));
+    }
+    for sid in removed {
+        parts.push(format!("child {} removed", sid));
+    }
+    for change in changed {
+        if change.changes.is_empty() {
+            parts.push(format!("child {} changed", change.session_id));
+        } else {
+            parts.push(format!(
+                "child {} changed ({})",
+                change.session_id,
+                change.changes.join(", ")
+            ));
+        }
+    }
+    for stale_child in stale {
+        parts.push(format!(
+            "child {} stale: running with no progress for {}s (threshold {}s)",
+            stale_child.session_id, stale_child.idle_seconds, stale_child.threshold_seconds
+        ));
+    }
+    for error_child in errors {
+        let mut detail = format!(
+            "child {} error: completionState={}",
+            error_child.session_id, error_child.completion_state
+        );
+        if let Some(category) = &error_child.failure_category {
+            detail.push_str(&format!(", failureCategory={}", category));
+        }
+        if let Some(err) = &error_child.completion_error {
+            let trimmed = err.trim();
+            if !trimmed.is_empty() {
+                detail.push_str(&format!(", error=\"{}\"", truncate_chars(trimmed, 200)));
+            }
+        }
+        parts.push(detail);
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        truncate_chars(&parts.join("; "), 2000)
+    }
+}
+
+async fn process_heartbeat_wakeup_row(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+    mut row: CaptainWakeup,
+    now: DateTime<Utc>,
+) -> Result<Option<ClaimedCaptainWakeup>, String> {
+    let interval_secs = row
+        .interval_seconds
+        .unwrap_or(DEFAULT_HEARTBEAT_INTERVAL_SECONDS)
+        .clamp(MIN_WAKEUP_INTERVAL_SECONDS, MAX_WAKEUP_INTERVAL_SECONDS);
+    let stale_after_seconds = row
+        .stale_after_seconds
+        .unwrap_or(DEFAULT_HEARTBEAT_STALE_AFTER_SECONDS)
+        .clamp(MIN_HEARTBEAT_STALE_AFTER_SECONDS, MAX_HEARTBEAT_STALE_AFTER_SECONDS);
+    let cooldown_seconds = row
+        .cooldown_seconds
+        .unwrap_or(DEFAULT_HEARTBEAT_COOLDOWN_SECONDS)
+        .clamp(MIN_HEARTBEAT_COOLDOWN_SECONDS, MAX_HEARTBEAT_COOLDOWN_SECONDS);
+
+    let current =
+        compute_captain_child_fingerprints(db, acp_manager, &row.session_id).await?;
+    let current_json = serde_json::to_string(&current).map_err(|e| e.to_string())?;
+    let current_hash = sha256_hex(current_json.as_bytes());
+
+    let previous: Option<Vec<CaptainChildFingerprint>> = row
+        .heartbeat_snapshot
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Vec<CaptainChildFingerprint>>(raw).ok());
+    let previous_hash = previous.as_ref().map(|prev| {
+        sha256_hex(serde_json::to_string(prev).unwrap_or_default().as_bytes())
+    });
+
+    let mut added_children = Vec::new();
+    let mut removed_children = Vec::new();
+    let mut changed_children = Vec::new();
+    let mut completion_children: Vec<String> = Vec::new();
+
+    if let Some(prev) = &previous {
+        let prev_by_id: HashMap<&str, &CaptainChildFingerprint> = prev
+            .iter()
+            .map(|c| (c.session_id.as_str(), c))
+            .collect();
+        let cur_by_id: HashMap<&str, &CaptainChildFingerprint> = current
+            .iter()
+            .map(|c| (c.session_id.as_str(), c))
+            .collect();
+        for child in &current {
+            match prev_by_id.get(child.session_id.as_str()) {
+                None => {
+                    added_children.push(child.session_id.clone());
+                    if !child.is_running
+                        && child
+                            .completion_state
+                            .as_deref()
+                            .is_some_and(is_terminal_completion_state)
+                    {
+                        completion_children.push(child.session_id.clone());
+                    }
+                }
+                Some(prev_child) => {
+                    let changes = diff_child_fingerprints(prev_child, child);
+                    if !changes.is_empty() {
+                        if !child.is_running
+                            && child
+                                .completion_state
+                                .as_deref()
+                                .is_some_and(is_terminal_completion_state)
+                            && prev_child.completion_state != child.completion_state
+                        {
+                            completion_children.push(child.session_id.clone());
+                        }
+                        changed_children.push(HeartbeatChildChange {
+                            session_id: child.session_id.clone(),
+                            changes,
+                        });
+                    }
+                }
+            }
+        }
+        for prev_child in prev {
+            if !cur_by_id.contains_key(prev_child.session_id.as_str()) {
+                removed_children.push(prev_child.session_id.clone());
+            }
+        }
+    }
+    let has_delta = previous.is_some()
+        && (!added_children.is_empty()
+            || !removed_children.is_empty()
+            || !changed_children.is_empty());
+
+    let stale_children: Vec<HeartbeatStaleChild> = current
+        .iter()
+        .filter(|child| child.is_running)
+        .filter_map(|child| {
+            let last = DateTime::parse_from_rfc3339(&child.last_updated_at)
+                .ok()?
+                .with_timezone(&Utc);
+            let idle_seconds = (now - last).num_seconds();
+            if idle_seconds > stale_after_seconds {
+                Some(HeartbeatStaleChild {
+                    session_id: child.session_id.clone(),
+                    idle_seconds,
+                    threshold_seconds: stale_after_seconds,
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let error_children: Vec<HeartbeatErrorChild> = current
+        .iter()
+        .filter(|child| !child.is_running)
+        .filter_map(|child| {
+            let state = child.completion_state.as_deref()?;
+            if is_error_completion_state(state) {
+                Some(HeartbeatErrorChild {
+                    session_id: child.session_id.clone(),
+                    completion_state: state.to_string(),
+                    completion_error: child.completion_error.clone(),
+                    failure_category: child.failure_category.clone(),
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let mut conditions = Vec::new();
+    if has_delta {
+        conditions.push("delta".to_string());
+    }
+    if !completion_children.is_empty() {
+        conditions.push("completion".to_string());
+    }
+    if !stale_children.is_empty() {
+        conditions.push("stale_running".to_string());
+    }
+    if !error_children.is_empty() {
+        conditions.push("error".to_string());
+    }
+    let mut persistent_conditions = Vec::new();
+    if !stale_children.is_empty() {
+        persistent_conditions.push("stale_running");
+    }
+    if !error_children.is_empty() {
+        persistent_conditions.push("error");
+    }
+    let trigger = has_delta
+        || !completion_children.is_empty()
+        || !stale_children.is_empty()
+        || !error_children.is_empty();
+    let notified_key = format!("{}|{}", current_hash, persistent_conditions.join(","));
+
+    let suppressed = trigger
+        && row.heartbeat_notified_key.as_deref() == Some(notified_key.as_str())
+        && row
+            .heartbeat_notified_at
+            .is_some_and(|last| (now - last).num_seconds() < cooldown_seconds);
+
+    let next_check_count = row.check_count + 1;
+    let next_fire_at = now + chrono::Duration::seconds(interval_secs);
+
+    if !trigger || suppressed {
+        let res = if suppressed {
+            sqlx::query(
+                "UPDATE captain_wakeups
+                 SET check_count = ?, fire_at = ?, updated_at = ?
+                 WHERE id = ? AND status = ? AND fire_at <= ?",
+            )
+            .bind(next_check_count)
+            .bind(next_fire_at)
+            .bind(now)
+            .bind(&row.id)
+            .bind(CAPTAIN_WAKEUP_STATUS_PENDING)
+            .bind(now)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?
+        } else {
+            sqlx::query(
+                "UPDATE captain_wakeups
+                 SET check_count = ?, heartbeat_snapshot = ?, fire_at = ?, updated_at = ?
+                 WHERE id = ? AND status = ? AND fire_at <= ?",
+            )
+            .bind(next_check_count)
+            .bind(&current_json)
+            .bind(next_fire_at)
+            .bind(now)
+            .bind(&row.id)
+            .bind(CAPTAIN_WAKEUP_STATUS_PENDING)
+            .bind(now)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?
+        };
+        let _ = res;
+        return Ok(None);
+    }
+
+    let summary = build_heartbeat_summary(
+        &added_children,
+        &removed_children,
+        &changed_children,
+        &stale_children,
+        &error_children,
+    );
+    let details = HeartbeatWakeDetails {
+        snapshot_hash: current_hash,
+        previous_snapshot_hash: previous_hash,
+        conditions: conditions.clone(),
+        child_count: current.len(),
+        added_children,
+        removed_children,
+        changed_children,
+        stale_children,
+        error_children,
+        summary,
+    };
+
+    let next_fire_count = row.fire_count + 1;
+    let should_reschedule = row
+        .max_fires
+        .map_or(true, |max| next_fire_count < max);
+
+    if should_reschedule {
+        let res = sqlx::query(
+            "UPDATE captain_wakeups
+             SET fire_count = ?, check_count = ?, heartbeat_snapshot = ?,
+                 heartbeat_notified_key = ?, heartbeat_notified_at = ?,
+                 fire_at = ?, last_fired_at = ?, updated_at = ?, status = ?
+             WHERE id = ? AND status = ? AND fire_at <= ?",
+        )
+        .bind(next_fire_count)
+        .bind(next_check_count)
+        .bind(&current_json)
+        .bind(&notified_key)
+        .bind(now)
+        .bind(next_fire_at)
+        .bind(now)
+        .bind(now)
+        .bind(CAPTAIN_WAKEUP_STATUS_PENDING)
+        .bind(&row.id)
+        .bind(CAPTAIN_WAKEUP_STATUS_PENDING)
+        .bind(now)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        if res.rows_affected() == 0 {
+            return Ok(None);
+        }
+        row.fire_count = next_fire_count;
+        row.check_count = next_check_count;
+        row.heartbeat_snapshot = Some(current_json);
+        row.heartbeat_notified_key = Some(notified_key);
+        row.heartbeat_notified_at = Some(now);
+        row.fire_at = next_fire_at;
+        row.last_fired_at = Some(now);
+        row.updated_at = now;
+        row.status = CAPTAIN_WAKEUP_STATUS_PENDING.to_string();
+    } else {
+        let res = sqlx::query(
+            "UPDATE captain_wakeups
+             SET fire_count = ?, check_count = ?, heartbeat_snapshot = ?,
+                 heartbeat_notified_key = ?, heartbeat_notified_at = ?,
+                 last_fired_at = ?, updated_at = ?, status = ?
+             WHERE id = ? AND status = ? AND fire_at <= ?",
+        )
+        .bind(next_fire_count)
+        .bind(next_check_count)
+        .bind(&current_json)
+        .bind(&notified_key)
+        .bind(now)
+        .bind(now)
+        .bind(now)
+        .bind(CAPTAIN_WAKEUP_STATUS_FIRED)
+        .bind(&row.id)
+        .bind(CAPTAIN_WAKEUP_STATUS_PENDING)
+        .bind(now)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        if res.rows_affected() == 0 {
+            return Ok(None);
+        }
+        row.fire_count = next_fire_count;
+        row.check_count = next_check_count;
+        row.heartbeat_snapshot = Some(current_json);
+        row.heartbeat_notified_key = Some(notified_key);
+        row.heartbeat_notified_at = Some(now);
+        row.last_fired_at = Some(now);
+        row.updated_at = now;
+        row.status = CAPTAIN_WAKEUP_STATUS_FIRED.to_string();
+    }
+
+    Ok(Some(ClaimedCaptainWakeup {
+        wakeup: row,
+        fired_at: now,
+        rescheduled: should_reschedule,
+        pre_check: None,
+        heartbeat: Some(details),
+    }))
+}
+
 struct EvaluatedDueWakeups {
     claimed: Vec<ClaimedCaptainWakeup>,
     silently_rescheduled_sessions: Vec<String>,
@@ -990,6 +1801,7 @@ struct EvaluatedDueWakeups {
 
 async fn evaluate_due_captain_wakeups(
     db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
     now: DateTime<Utc>,
 ) -> Result<EvaluatedDueWakeups, String> {
     let sql = format!(
@@ -1009,6 +1821,23 @@ async fn evaluate_due_captain_wakeups(
     let mut silently_rescheduled_sessions = Vec::new();
 
     for mut row in due_rows {
+        if row.wake_on.as_deref() == Some(CAPTAIN_WAKEUP_WAKE_ON_CHILD_STATE_CHANGED) {
+            // While the loop guard is paused, leave heartbeat rows due and
+            // untouched (no snapshot/fire_count/check_count advance) so the
+            // child-state delta is claimed and delivered after resume instead
+            // of being silently consumed.
+            if acp_manager.is_some_and(|acp| {
+                acp.captain_manager.is_loop_guard_paused(&row.session_id)
+            }) {
+                continue;
+            }
+            let session_id = row.session_id.clone();
+            match process_heartbeat_wakeup_row(db, acp_manager, row, now).await? {
+                Some(claimed_item) => claimed.push(claimed_item),
+                None => silently_rescheduled_sessions.push(session_id),
+            }
+            continue;
+        }
         if let Some(ref check_cmd) = row.check_command.clone() {
             let wake_on = row
                 .wake_on
@@ -1119,6 +1948,7 @@ async fn evaluate_due_captain_wakeups(
                         fired_at: now,
                         rescheduled: true,
                         pre_check: Some(pre_check_result),
+                        heartbeat: None,
                     });
                 }
             } else {
@@ -1158,6 +1988,7 @@ async fn evaluate_due_captain_wakeups(
                         fired_at: now,
                         rescheduled: false,
                         pre_check: Some(pre_check_result),
+                        heartbeat: None,
                     });
                 }
             }
@@ -1199,6 +2030,7 @@ async fn evaluate_due_captain_wakeups(
                     fired_at: now,
                     rescheduled: true,
                     pre_check: None,
+                    heartbeat: None,
                 });
             }
         } else {
@@ -1228,6 +2060,7 @@ async fn evaluate_due_captain_wakeups(
                     fired_at: now,
                     rescheduled: false,
                     pre_check: None,
+                    heartbeat: None,
                 });
             }
         }
@@ -1250,10 +2083,21 @@ pub async fn claim_due_captain_wakeups(
     db: &Db,
     now: DateTime<Utc>,
 ) -> Result<Vec<ClaimedCaptainWakeup>, String> {
-    Ok(evaluate_due_captain_wakeups(db, now).await?.claimed)
+    Ok(evaluate_due_captain_wakeups(db, None, now).await?.claimed)
 }
 
-fn format_claimed_wakeup_summary(claimed: &ClaimedCaptainWakeup) -> String {
+/// Same as [`claim_due_captain_wakeups`], but supplies the live `AcpSessionManager`
+/// so heartbeat wakeups can inspect active turns, queued/in-flight launches, and
+/// pending permissions. The background scheduler uses this path.
+pub async fn claim_due_captain_wakeups_with_acp(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+    now: DateTime<Utc>,
+) -> Result<Vec<ClaimedCaptainWakeup>, String> {
+    Ok(evaluate_due_captain_wakeups(db, acp_manager, now).await?.claimed)
+}
+
+pub fn format_claimed_wakeup_summary(claimed: &ClaimedCaptainWakeup) -> String {
     let mut meta = Vec::new();
     if let Some(ref key) = claimed.wakeup.dedupe_key {
         meta.push(format!("dedupeKey={}", key));
@@ -1278,6 +2122,12 @@ fn format_claimed_wakeup_summary(claimed: &ClaimedCaptainWakeup) -> String {
             meta.push("exit=spawn_error".to_string());
         }
     }
+    if let Some(ref heartbeat) = claimed.heartbeat {
+        meta.push(format!(
+            "heartbeat={}",
+            heartbeat.conditions.join("+")
+        ));
+    }
 
     let mut summary = if meta.is_empty() {
         claimed.wakeup.reason.clone()
@@ -1294,6 +2144,11 @@ fn format_claimed_wakeup_summary(claimed: &ClaimedCaptainWakeup) -> String {
         }
         if !check.stderr.is_empty() {
             summary.push_str(&format!("\nPre-check stderr:\n{}", check.stderr));
+        }
+    }
+    if let Some(ref heartbeat) = claimed.heartbeat {
+        if !heartbeat.summary.is_empty() {
+            summary.push_str(&format!("\nHeartbeat: {}", heartbeat.summary));
         }
     }
 
@@ -1313,7 +2168,7 @@ pub async fn process_due_captain_wakeups_tick(
     sink: Option<&Arc<dyn EventSink>>,
     now: DateTime<Utc>,
 ) -> Result<Vec<ClaimedCaptainWakeup>, String> {
-    let evaluated = evaluate_due_captain_wakeups(db, now).await?;
+    let evaluated = evaluate_due_captain_wakeups(db, Some(acp_manager.as_ref()), now).await?;
     for session_id in &evaluated.silently_rescheduled_sessions {
         emit_captain_wakeups_updated(sink, session_id);
     }
@@ -1341,6 +2196,7 @@ pub async fn process_due_captain_wakeups_tick(
             event_kind: CaptainChildEventKind::ScheduledWakeup,
             summary: Some(format_claimed_wakeup_summary(item)),
             timestamp: item.fired_at.to_rfc3339(),
+            requeue_on_loop_guard: item.heartbeat.is_some(),
         };
 
         acp_manager.captain_manager.enqueue_child_event(
@@ -1420,6 +2276,8 @@ pub async fn handle_captain_schedule_wakeup(
         .map(str::to_string);
     let max_checks = args.get("maxChecks").and_then(Value::as_i64);
     let check_timeout_seconds = args.get("checkTimeoutSeconds").and_then(Value::as_i64);
+    let stale_after_seconds = args.get("staleAfterSeconds").and_then(Value::as_i64);
+    let cooldown_seconds = args.get("cooldownSeconds").and_then(Value::as_i64);
     let validate = args.get("validate").and_then(Value::as_bool);
 
     let scheduled = schedule_captain_wakeup_with_validation(
@@ -1436,6 +2294,8 @@ pub async fn handle_captain_schedule_wakeup(
             wake_on,
             max_checks,
             check_timeout_seconds,
+            stale_after_seconds,
+            cooldown_seconds,
             validate,
         },
     )
@@ -1464,6 +2324,9 @@ pub async fn handle_captain_schedule_wakeup(
         "checkTimeoutSeconds": wakeup.check_timeout_seconds,
         "lastCheckExitCode": wakeup.last_check_exit_code,
         "lastCheckStderr": wakeup.last_check_stderr,
+        "staleAfterSeconds": wakeup.stale_after_seconds,
+        "cooldownSeconds": wakeup.cooldown_seconds,
+        "heartbeatNotifiedAt": wakeup.heartbeat_notified_at,
     });
     if let Some(initial_check) = scheduled.initial_check {
         if let Some(obj) = payload.as_object_mut() {
