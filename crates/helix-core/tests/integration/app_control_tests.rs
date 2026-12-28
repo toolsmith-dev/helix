@@ -2,11 +2,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use serde_json::{json, Value};
 use sqlx::query;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::oneshot;
+
+use helix_core::acp::client::AcpClient;
+use helix_core::acp::protocol::{ConfigOptionChoice, SessionConfigOption};
+use helix_core::acp::transports::{
+    Result as TransportResult, ServerRequestHandler, TrafficLogger, Transport,
+};
 
 use helix_core::app_control::mcp::{
     app_control_tool_definitions, app_control_tool_definitions_for_config,
@@ -24,7 +32,8 @@ use helix_core::db::{init_memory_db, Db};
 use helix_core::events::EventSink;
 use helix_core::memory::{load_memory_config, save_memory_config, MemoryConfig};
 use helix_core::service::{
-    self, resolve_app_control_mcp_descriptor, AcpSessionManager,
+    self, resolve_app_control_mcp_descriptor, AcpSessionManager, CachedAcpSession,
+    PendingPermission, TurnMetricInput,
 };
 use helix_core::terminal::{save_terminal_config, TerminalConfig};
 
@@ -2485,6 +2494,1508 @@ fn captain_tool_registry_and_delegate_to_project_validation() {
         validate_tool_params(
             "captain_delegate_to_project",
             &json!({ "projectId": "proj-1", "goal": "ok", "focus": long_focus })
+        )
+        .unwrap_err()
+        .code,
+        "INVALID_PARAMS"
+    );
+}
+
+// ===========================================================================
+// Captain Session Control (Issue #216) Backend Tests
+// ===========================================================================
+
+fn sample_captain_config_options() -> Vec<SessionConfigOption> {
+    vec![
+        SessionConfigOption {
+            id: "model".to_string(),
+            name: "Model".to_string(),
+            category: Some("model".to_string()),
+            kind: "select".to_string(),
+            current_value: "claude-sonnet-4".to_string(),
+            options: vec![
+                ConfigOptionChoice {
+                    value: "claude-sonnet-4".to_string(),
+                    name: "Sonnet 4".to_string(),
+                    description: None,
+                    group: None,
+                },
+                ConfigOptionChoice {
+                    value: "claude-opus-4".to_string(),
+                    name: "Opus 4".to_string(),
+                    description: None,
+                    group: None,
+                },
+            ],
+        },
+        SessionConfigOption {
+            id: "mode".to_string(),
+            name: "Mode".to_string(),
+            category: Some("mode".to_string()),
+            kind: "select".to_string(),
+            current_value: "default".to_string(),
+            options: vec![
+                ConfigOptionChoice {
+                    value: "default".to_string(),
+                    name: "Default".to_string(),
+                    description: None,
+                    group: None,
+                },
+                ConfigOptionChoice {
+                    value: "plan".to_string(),
+                    name: "Plan".to_string(),
+                    description: None,
+                    group: None,
+                },
+            ],
+        },
+        SessionConfigOption {
+            id: "thought_level".to_string(),
+            name: "Thought level".to_string(),
+            category: Some("thought_level".to_string()),
+            kind: "select".to_string(),
+            current_value: "medium".to_string(),
+            options: vec![
+                ConfigOptionChoice {
+                    value: "low".to_string(),
+                    name: "Low".to_string(),
+                    description: None,
+                    group: None,
+                },
+                ConfigOptionChoice {
+                    value: "medium".to_string(),
+                    name: "Medium".to_string(),
+                    description: None,
+                    group: None,
+                },
+                ConfigOptionChoice {
+                    value: "high".to_string(),
+                    name: "High".to_string(),
+                    description: None,
+                    group: None,
+                },
+            ],
+        },
+    ]
+}
+
+async fn seed_captain_and_child(
+    h: &WorkspaceHarness,
+    agent_id: &str,
+    project_id: Option<String>,
+    title: &str,
+) -> (
+    helix_core::models::Session,
+    helix_core::models::Session,
+) {
+    let captain = service::create_session_with_worker_and_kind(
+        &h.db,
+        project_id.clone(),
+        "Captain Under Test".to_string(),
+        Some(agent_id.to_string()),
+        None,
+        Some("captain".to_string()),
+    )
+    .await
+    .unwrap();
+    let child = service::create_session(
+        &h.db,
+        project_id,
+        title.to_string(),
+        Some(agent_id.to_string()),
+    )
+    .await
+    .unwrap();
+    query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
+        .bind(&captain.id)
+        .bind(&child.id)
+        .execute(&h.db)
+        .await
+        .unwrap();
+    let child = service::get_session(&h.db, child.id).await.unwrap();
+    (captain, child)
+}
+
+struct MockCompletionTransport;
+
+#[async_trait]
+impl Transport for MockCompletionTransport {
+    async fn send(&self, _message: String) -> TransportResult<()> {
+        Ok(())
+    }
+
+    async fn recv(&self) -> TransportResult<Option<String>> {
+        Ok(None)
+    }
+
+    async fn request_response(&self, request: String) -> TransportResult<String> {
+        self.request_response_with_handlers(request, Box::new(|_| {}), None, None)
+            .await
+    }
+
+    async fn request_response_with_notifications(
+        &self,
+        request: String,
+        on_notification: Box<dyn Fn(String) + Send + Sync>,
+    ) -> TransportResult<String> {
+        self.request_response_with_handlers(request, on_notification, None, None)
+            .await
+    }
+
+    async fn request_response_with_handlers(
+        &self,
+        request: String,
+        on_notification: Box<dyn Fn(String) + Send + Sync>,
+        _on_server_request: Option<ServerRequestHandler>,
+        _on_traffic: Option<TrafficLogger>,
+    ) -> TransportResult<String> {
+        let parsed: Value = serde_json::from_str(&request).unwrap_or(Value::Null);
+        let req_id = parsed
+            .get("id")
+            .and_then(|id| id.as_u64())
+            .unwrap_or(1);
+        let prompt_text = parsed
+            .get("params")
+            .and_then(|p| p.get("prompt"))
+            .and_then(|arr| arr.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|block| block.get("text"))
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        if prompt_text.contains("errcredits") {
+            return Ok(json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {
+                    "code": -32000,
+                    "message": "AI credits balance is too low to continue"
+                }
+            })
+            .to_string());
+        }
+
+        let (text, stop_reason) = if prompt_text.contains("credits") {
+            (
+                "AI credits balance is too low to continue",
+                "end_turn",
+            )
+        } else if prompt_text.contains("quota please") {
+            (
+                "You have exceeded your quota for this plan.",
+                "end_turn",
+            )
+        } else if prompt_text.contains("cancel") {
+            ("", "cancelled")
+        } else {
+            ("Normal completion", "end_turn")
+        };
+
+        if !text.is_empty() {
+            let notification = json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "acp-mock-session",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": text }
+                    }
+                }
+            })
+            .to_string();
+            on_notification(notification);
+        }
+
+        Ok(json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": { "stopReason": stop_reason }
+        })
+        .to_string())
+    }
+
+    async fn close(&self) -> TransportResult<()> {
+        Ok(())
+    }
+}
+
+async fn insert_mock_cached_session(h: &WorkspaceHarness, agent_id: &str, session_id: &str) {
+    let client = Arc::new(AcpClient::from_transport(Arc::new(MockCompletionTransport)));
+    h._acp.sessions.lock().await.insert(
+        session_id.to_string(),
+        CachedAcpSession {
+            agent_id: agent_id.to_string(),
+            client,
+            acp_session_id: "acp-mock-session".to_string(),
+            config_options: Vec::new(),
+            context_sent: true,
+            needs_context_reinjection: false,
+            supports_images: false,
+            supports_audio: false,
+            supports_embedded_context: false,
+            supports_session_list: false,
+            supports_session_load: false,
+            supports_session_resume: false,
+            supports_session_fork: false,
+            working_dir: std::env::temp_dir()
+                .join(format!("helix-app-control-test-{}", session_id))
+                .to_string_lossy()
+                .to_string(),
+            last_activity: Arc::new(Mutex::new(std::time::Instant::now())),
+        },
+    );
+}
+
+#[tokio::test]
+async fn session_status_exposes_resolved_config_completion_and_pending_actions() {
+    let h = WorkspaceHarness::start(true, true).await;
+    let agent = service::create_agent_connection(
+        &h.db,
+        "Config Agent".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    h._acp
+        .probed_options
+        .lock()
+        .await
+        .insert(agent.id.clone(), sample_captain_config_options());
+    let project = service::create_project(
+        &h.db,
+        "Config Project".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        Some(agent.id.clone()),
+        None,
+        Some("allow_all".to_string()),
+    )
+    .await
+    .unwrap();
+    let (captain, child) = seed_captain_and_child(
+        &h,
+        &agent.id,
+        Some(project.id.clone()),
+        "Config Child",
+    )
+    .await;
+    query("UPDATE sessions SET pending_context_mode = 'compacted' WHERE id = ?")
+        .bind(&child.id)
+        .execute(&h.db)
+        .await
+        .unwrap();
+    let child = service::get_session(&h.db, child.id.clone()).await.unwrap();
+
+    service::record_turn_metric(
+        &h.db,
+        TurnMetricInput {
+            session_id: child.id.clone(),
+            project_id: Some(project.id.clone()),
+            agent_connection_id: Some(agent.id.clone()),
+            agent_name: Some(agent.name.clone()),
+            model_id: Some("claude-sonnet-4".to_string()),
+            steps: 2,
+            llm_ms: 120,
+            tool_ms: 10,
+            ttft_ms: Some(40),
+            input_tokens: 100,
+            output_tokens: 25,
+            cached_read_tokens: 0,
+            total_tokens: 125,
+            context_used: Some(2500),
+            context_size: Some(10000),
+            created_at: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let status = h
+        .call_tool(
+            Some(&captain.id),
+            "app_get_session_status",
+            json!({ "sessionId": child.id }),
+        )
+        .await;
+    assert!(
+        status["result"].get("isError").is_none(),
+        "status failed: {}",
+        status
+    );
+    let data = parse_tool_text(&status)["data"].clone();
+    assert_eq!(data["resolvedModel"], "claude-sonnet-4");
+    assert_eq!(data["resolvedMode"], "default");
+    assert_eq!(data["thoughtLevel"], "medium");
+    assert_eq!(data["effortLevel"], "medium");
+    assert_eq!(data["contextMode"], "compacted");
+    assert_eq!(data["contextPercent"], 25);
+    assert_eq!(data["permissionPolicy"], "allow_all");
+    assert_eq!(data["session"]["resolvedModel"], "claude-sonnet-4");
+    assert_eq!(data["session"]["resolvedMode"], "default");
+    assert_eq!(data["session"]["contextMode"], "compacted");
+    let config_options = data["configOptions"].as_array().expect("configOptions array");
+    assert_eq!(config_options.len(), 3);
+    let model_option = config_options
+        .iter()
+        .find(|o| o["id"] == "model")
+        .expect("model option");
+    assert_eq!(model_option["currentValue"], "claude-sonnet-4");
+    assert_eq!(model_option["options"].as_array().unwrap().len(), 2);
+    assert_eq!(data["completionState"], "idle");
+    assert!(data["completionError"].is_null());
+    assert!(data["failureCategory"].is_null());
+    assert_eq!(data["pendingActionType"], "none");
+    assert!(data["pendingActionId"].is_null());
+
+    // Pending ask_question -> pendingActionType=question with message id.
+    let question_message = service::create_message(
+        &h.db,
+        child.id.clone(),
+        "tool".to_string(),
+        json!({
+            "name": "ask_question",
+            "questions": [{ "question": "Proceed with deployment?" }]
+        })
+        .to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let question_status = h
+        .call_tool(
+            Some(&captain.id),
+            "app_get_session_status",
+            json!({ "sessionId": child.id }),
+        )
+        .await;
+    let question_data = parse_tool_text(&question_status)["data"].clone();
+    assert_eq!(question_data["pendingActionType"], "question");
+    assert_eq!(question_data["pendingActionId"], question_message.id);
+    assert!(question_data["pendingQuestions"].is_object());
+
+    // Pending permission takes precedence with its requestId.
+    let (tx, _rx) = oneshot::channel::<Option<String>>();
+    h._acp.pending_permissions.lock().await.insert(
+        "perm-123".to_string(),
+        PendingPermission {
+            session_id: child.id.clone(),
+            project_id: Some(project.id.clone()),
+            tool_name: "bash".to_string(),
+            event_payload: json!({
+                "requestId": "perm-123",
+                "sessionId": child.id,
+                "title": "Run shell command"
+            }),
+            created_at: Utc::now(),
+            tx,
+        },
+    );
+    let permission_status = h
+        .call_tool(
+            Some(&captain.id),
+            "app_get_session_status",
+            json!({ "sessionId": child.id }),
+        )
+        .await;
+    let permission_data = parse_tool_text(&permission_status)["data"].clone();
+    assert_eq!(permission_data["pendingActionType"], "permission");
+    assert_eq!(permission_data["pendingActionId"], "perm-123");
+    assert_eq!(permission_data["pendingPermissionCount"], 1);
+
+    // Completed state persists and is reflected in status + session row.
+    service::record_session_completion(&h._acp, &h.db, &child.id, "completed", None, None).await;
+    let completed_status = h
+        .call_tool(
+            Some(&captain.id),
+            "app_get_session_status",
+            json!({ "sessionId": child.id }),
+        )
+        .await;
+    let completed_data = parse_tool_text(&completed_status)["data"].clone();
+    assert_eq!(completed_data["completionState"], "completed");
+    assert!(completed_data["completionError"].is_null());
+    assert!(completed_data["failureCategory"].is_null());
+    let persisted = service::get_session(&h.db, child.id.clone()).await.unwrap();
+    assert_eq!(persisted.completion_state.as_deref(), Some("completed"));
+}
+
+#[tokio::test]
+async fn set_session_config_option_validates_and_updates_status_and_lists() {
+    let h = WorkspaceHarness::start(true, true).await;
+    let agent = service::create_agent_connection(
+        &h.db,
+        "Configurable Agent".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    h._acp
+        .probed_options
+        .lock()
+        .await
+        .insert(agent.id.clone(), sample_captain_config_options());
+    let project = service::create_project(
+        &h.db,
+        "Configurable Project".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        Some(agent.id.clone()),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let (captain, child) = seed_captain_and_child(
+        &h,
+        &agent.id,
+        Some(project.id.clone()),
+        "Configurable Child",
+    )
+    .await;
+    let unrelated = service::create_session(
+        &h.db,
+        Some(project.id.clone()),
+        "Unrelated Session".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+
+    // Set by display name -> canonical model id.
+    let set_model = h
+        .call_tool(
+            Some(&captain.id),
+            "app_set_session_config_option",
+            json!({ "sessionId": child.id, "configId": "model", "value": "Opus 4" }),
+        )
+        .await;
+    assert!(
+        set_model["result"].get("isError").is_none(),
+        "set model failed: {}",
+        set_model
+    );
+    let model_data = parse_tool_text(&set_model)["data"].clone();
+    assert_eq!(model_data["configId"], "model");
+    assert_eq!(model_data["value"], "claude-opus-4");
+    assert_eq!(model_data["resolvedModel"], "claude-opus-4");
+    let model_opt = model_data["configOptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == "model")
+        .expect("model option in response");
+    assert_eq!(model_opt["currentValue"], "claude-opus-4");
+
+    // Idle session: override stored in memory without a live ACP process.
+    assert!(!h._acp.sessions.lock().await.contains_key(&child.id));
+    {
+        let overrides = h._acp.session_config_overrides.lock().await;
+        assert_eq!(
+            overrides
+                .get(&child.id)
+                .and_then(|m| m.get("model"))
+                .map(String::as_str),
+            Some("claude-opus-4")
+        );
+    }
+
+    let status = h
+        .call_tool(
+            Some(&captain.id),
+            "app_get_session_status",
+            json!({ "sessionId": child.id }),
+        )
+        .await;
+    let status_data = parse_tool_text(&status)["data"].clone();
+    assert_eq!(status_data["resolvedModel"], "claude-opus-4");
+    assert_eq!(status_data["session"]["resolvedModel"], "claude-opus-4");
+
+    // Mode + thought (via 'effort' alias) + contextMode.
+    let set_mode = h
+        .call_tool(
+            Some(&captain.id),
+            "app_set_session_config_option",
+            json!({ "sessionId": child.id, "configId": "mode", "value": "plan" }),
+        )
+        .await;
+    assert!(set_mode["result"].get("isError").is_none());
+    let mode_data = parse_tool_text(&set_mode)["data"].clone();
+    assert_eq!(mode_data["resolvedMode"], "plan");
+
+    let set_thought = h
+        .call_tool(
+            Some(&captain.id),
+            "app_set_session_config_option",
+            json!({ "sessionId": child.id, "configId": "effort", "value": "high" }),
+        )
+        .await;
+    assert!(
+        set_thought["result"].get("isError").is_none(),
+        "set effort failed: {}",
+        set_thought
+    );
+    let thought_data = parse_tool_text(&set_thought)["data"].clone();
+    assert_eq!(thought_data["configId"], "thought_level");
+    assert_eq!(thought_data["value"], "high");
+    assert_eq!(thought_data["thoughtLevel"], "high");
+    assert_eq!(thought_data["effortLevel"], "high");
+
+    let set_context = h
+        .call_tool(
+            Some(&captain.id),
+            "app_set_session_config_option",
+            json!({ "sessionId": child.id, "configId": "contextMode", "value": "compacted" }),
+        )
+        .await;
+    assert!(
+        set_context["result"].get("isError").is_none(),
+        "set contextMode failed: {}",
+        set_context
+    );
+    let context_data = parse_tool_text(&set_context)["data"].clone();
+    assert_eq!(context_data["configId"], "contextMode");
+    assert_eq!(context_data["value"], "compacted");
+    assert_eq!(context_data["contextMode"], "compacted");
+
+    let status = h
+        .call_tool(
+            Some(&captain.id),
+            "app_get_session_status",
+            json!({ "sessionId": child.id }),
+        )
+        .await;
+    let status_data = parse_tool_text(&status)["data"].clone();
+    assert_eq!(status_data["resolvedModel"], "claude-opus-4");
+    assert_eq!(status_data["resolvedMode"], "plan");
+    assert_eq!(status_data["thoughtLevel"], "high");
+    assert_eq!(status_data["effortLevel"], "high");
+    assert_eq!(status_data["contextMode"], "compacted");
+    let child_row = service::get_session(&h.db, child.id.clone()).await.unwrap();
+    assert_eq!(child_row.pending_context_mode.as_deref(), Some("compacted"));
+
+    // R1: app_list_sessions child summaries include resolved model/mode.
+    let listed = h
+        .call_tool(
+            Some(&captain.id),
+            "app_list_sessions",
+            json!({ "childrenOnly": true }),
+        )
+        .await;
+    let listed_data = parse_tool_text(&listed)["data"].clone();
+    let listed_child = listed_data["sessions"]
+        .as_array()
+        .expect("sessions array")
+        .iter()
+        .find(|s| s["id"] == child.id)
+        .expect("child should be listed");
+    assert_eq!(listed_child["resolvedModel"], "claude-opus-4");
+    assert_eq!(listed_child["resolvedMode"], "plan");
+
+    // Edge cases: unknown configId, invalid enum value, non-child, non-Captain caller, no caller.
+    let unknown = h
+        .call_tool(
+            Some(&captain.id),
+            "app_set_session_config_option",
+            json!({ "sessionId": child.id, "configId": "bogus", "value": "x" }),
+        )
+        .await;
+    assert_eq!(unknown["result"]["isError"], true);
+    let unknown_payload = parse_tool_text(&unknown);
+    assert_eq!(unknown_payload["error"]["code"], "INVALID_PARAMS");
+    assert!(unknown_payload["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Unknown config option"));
+
+    let bad_mode = h
+        .call_tool(
+            Some(&captain.id),
+            "app_set_session_config_option",
+            json!({ "sessionId": child.id, "configId": "mode", "value": "yolo" }),
+        )
+        .await;
+    assert_eq!(bad_mode["result"]["isError"], true);
+    let bad_mode_payload = parse_tool_text(&bad_mode);
+    assert_eq!(bad_mode_payload["error"]["code"], "INVALID_PARAMS");
+    assert!(bad_mode_payload["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Valid values"));
+
+    let bad_context = h
+        .call_tool(
+            Some(&captain.id),
+            "app_set_session_config_option",
+            json!({ "sessionId": child.id, "configId": "contextMode", "value": "weird" }),
+        )
+        .await;
+    assert_eq!(bad_context["result"]["isError"], true);
+    assert_eq!(
+        parse_tool_text(&bad_context)["error"]["code"],
+        "INVALID_PARAMS"
+    );
+
+    let non_child = h
+        .call_tool(
+            Some(&captain.id),
+            "app_set_session_config_option",
+            json!({ "sessionId": unrelated.id, "configId": "model", "value": "Opus 4" }),
+        )
+        .await;
+    assert_eq!(non_child["result"]["isError"], true);
+    let non_child_payload = parse_tool_text(&non_child);
+    assert_eq!(non_child_payload["error"]["code"], "PERMISSION_DENIED");
+    assert!(non_child_payload["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("not a child"));
+
+    let standard_caller = service::create_session(
+        &h.db,
+        Some(project.id.clone()),
+        "Standard Caller".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let standard_target = service::create_session(
+        &h.db,
+        Some(project.id.clone()),
+        "Standard Target".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
+        .bind(&standard_caller.id)
+        .bind(&standard_target.id)
+        .execute(&h.db)
+        .await
+        .unwrap();
+    let non_captain = h
+        .call_tool(
+            Some(&standard_caller.id),
+            "app_set_session_config_option",
+            json!({ "sessionId": standard_target.id, "configId": "model", "value": "Opus 4" }),
+        )
+        .await;
+    assert_eq!(non_captain["result"]["isError"], true);
+    assert_eq!(
+        parse_tool_text(&non_captain)["error"]["code"],
+        "PERMISSION_DENIED"
+    );
+
+    let no_context = h
+        .call_tool(
+            None,
+            "app_set_session_config_option",
+            json!({ "sessionId": child.id, "configId": "model", "value": "Opus 4" }),
+        )
+        .await;
+    assert_eq!(no_context["result"]["isError"], true);
+    assert_eq!(
+        parse_tool_text(&no_context)["error"]["code"],
+        "PERMISSION_DENIED"
+    );
+}
+
+#[tokio::test]
+async fn get_session_config_options_returns_agent_catalog_and_empty_fallback() {
+    let h = WorkspaceHarness::start(true, true).await;
+    let agent = service::create_agent_connection(
+        &h.db,
+        "Catalog Agent".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    h._acp
+        .probed_options
+        .lock()
+        .await
+        .insert(agent.id.clone(), sample_captain_config_options());
+    let project = service::create_project(
+        &h.db,
+        "Catalog Project".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        Some(agent.id.clone()),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let (captain, child) = seed_captain_and_child(
+        &h,
+        &agent.id,
+        Some(project.id.clone()),
+        "Catalog Child",
+    )
+    .await;
+
+    let catalog = h
+        .call_tool(
+            Some(&captain.id),
+            "app_get_session_config_options",
+            json!({ "sessionId": child.id }),
+        )
+        .await;
+    assert!(
+        catalog["result"].get("isError").is_none(),
+        "catalog failed: {}",
+        catalog
+    );
+    let data = parse_tool_text(&catalog)["data"].clone();
+    assert_eq!(data["sessionId"], child.id);
+    assert_eq!(data["agentConnectionId"], agent.id);
+    assert_eq!(data["agentName"], "Catalog Agent");
+    assert_eq!(
+        data["availableModels"],
+        json!(["claude-sonnet-4", "claude-opus-4"])
+    );
+    assert_eq!(data["availableModes"], json!(["default", "plan"]));
+    assert_eq!(data["configOptions"].as_array().unwrap().len(), 3);
+    assert_eq!(data["resolvedModel"], "claude-sonnet-4");
+    assert_eq!(data["resolvedMode"], "default");
+    assert_eq!(data["thoughtLevel"], "medium");
+    assert_eq!(data["effortLevel"], "medium");
+    assert_eq!(data["permissionPolicy"], "ask");
+    let context_modes = data["contextModeOptions"].as_array().unwrap();
+    assert!(context_modes.iter().any(|m| m == "compacted"));
+    assert!(context_modes.iter().any(|m| m == "fresh"));
+
+    // Agent without probed options -> graceful empty catalog.
+    let unprobed_agent = service::create_agent_connection(
+        &h.db,
+        "Unprobed Agent".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let unprobed_session = service::create_session(
+        &h.db,
+        Some(project.id.clone()),
+        "Unprobed Child".to_string(),
+        Some(unprobed_agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let unprobed_catalog = h
+        .call_tool(
+            Some(&captain.id),
+            "app_get_session_config_options",
+            json!({ "sessionId": unprobed_session.id }),
+        )
+        .await;
+    assert!(unprobed_catalog["result"].get("isError").is_none());
+    let unprobed_data = parse_tool_text(&unprobed_catalog)["data"].clone();
+    assert_eq!(unprobed_data["configOptions"], json!([]));
+    assert_eq!(unprobed_data["availableModels"], json!([]));
+    assert_eq!(unprobed_data["availableModes"], json!([]));
+    assert!(unprobed_data["resolvedModel"].is_null());
+}
+
+#[tokio::test]
+async fn list_agents_includes_available_models_modes_and_config_options() {
+    let h = WorkspaceHarness::start(true, true).await;
+    let probed_agent = service::create_agent_connection(
+        &h.db,
+        "Probed Agent".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let unprobed_agent = service::create_agent_connection(
+        &h.db,
+        "Unprobed Agent".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    h._acp
+        .probed_options
+        .lock()
+        .await
+        .insert(probed_agent.id.clone(), sample_captain_config_options());
+
+    let resp = h.call_tool(None, "app_list_agents", json!({})).await;
+    assert!(resp["result"].get("isError").is_none());
+    let agents_data = parse_tool_text(&resp)["data"]["agents"]
+        .as_array()
+        .expect("agents array")
+        .clone();
+    let probed_item = agents_data
+        .iter()
+        .find(|a| a["id"] == probed_agent.id)
+        .expect("probed agent");
+    assert_eq!(
+        probed_item["availableModels"],
+        json!(["claude-sonnet-4", "claude-opus-4"])
+    );
+    assert_eq!(probed_item["availableModes"], json!(["default", "plan"]));
+    assert_eq!(probed_item["configOptions"].as_array().unwrap().len(), 3);
+    let unprobed_item = agents_data
+        .iter()
+        .find(|a| a["id"] == unprobed_agent.id)
+        .expect("unprobed agent");
+    assert_eq!(unprobed_item["availableModels"], json!([]));
+    assert_eq!(unprobed_item["availableModes"], json!([]));
+    assert_eq!(unprobed_item["configOptions"], json!([]));
+}
+
+#[tokio::test]
+async fn create_session_validates_config_and_persists_resolved_values() {
+    let h = WorkspaceHarness::start(true, true).await;
+    let agent = service::create_agent_connection(
+        &h.db,
+        "Create Config Agent".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    h._acp
+        .probed_options
+        .lock()
+        .await
+        .insert(agent.id.clone(), sample_captain_config_options());
+    let project = service::create_project(
+        &h.db,
+        "Create Config Project".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        Some(agent.id.clone()),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let captain = service::create_session_with_worker_and_kind(
+        &h.db,
+        Some(project.id.clone()),
+        "Create Config Captain".to_string(),
+        Some(agent.id.clone()),
+        None,
+        Some("captain".to_string()),
+    )
+    .await
+    .unwrap();
+    let before_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+        .fetch_one(&h.db)
+        .await
+        .unwrap();
+
+    // Invalid model is rejected up-front via MCP isError and creates no session.
+    let bad_model = h
+        .call_tool(
+            Some(&captain.id),
+            "app_create_session",
+            json!({
+                "projectId": project.id,
+                "agentId": agent.id,
+                "title": "Bad Model Child",
+                "model": "does-not-exist"
+            }),
+        )
+        .await;
+    assert_eq!(bad_model["result"]["isError"], true, "bad model: {}", bad_model);
+    let bad_model_payload = parse_tool_text(&bad_model);
+    assert_eq!(bad_model_payload["error"]["code"], "INVALID_PARAMS");
+    assert!(bad_model_payload["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Invalid value"));
+    let after_bad_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+        .fetch_one(&h.db)
+        .await
+        .unwrap();
+    assert_eq!(before_count, after_bad_count);
+
+    let bad_mode = h
+        .call_tool(
+            Some(&captain.id),
+            "app_create_session",
+            json!({
+                "projectId": project.id,
+                "agentId": agent.id,
+                "title": "Bad Mode Child",
+                "mode": "yolo"
+            }),
+        )
+        .await;
+    assert_eq!(bad_mode["result"]["isError"], true);
+    assert_eq!(parse_tool_text(&bad_mode)["error"]["code"], "INVALID_PARAMS");
+
+    let bad_thought = h
+        .call_tool(
+            Some(&captain.id),
+            "app_create_session",
+            json!({
+                "projectId": project.id,
+                "agentId": agent.id,
+                "title": "Bad Thought Child",
+                "thoughtLevel": "extreme"
+            }),
+        )
+        .await;
+    assert_eq!(bad_thought["result"]["isError"], true);
+    assert_eq!(
+        parse_tool_text(&bad_thought)["error"]["code"],
+        "INVALID_PARAMS"
+    );
+
+    let bad_context = h
+        .call_tool(
+            Some(&captain.id),
+            "app_create_session",
+            json!({
+                "projectId": project.id,
+                "agentId": agent.id,
+                "title": "Bad Context Child",
+                "contextMode": "sideways"
+            }),
+        )
+        .await;
+    assert_eq!(bad_context["result"]["isError"], true);
+    assert_eq!(
+        parse_tool_text(&bad_context)["error"]["code"],
+        "INVALID_PARAMS"
+    );
+
+    let valid = h
+        .call_tool(
+            Some(&captain.id),
+            "app_create_session",
+            json!({
+                "projectId": project.id,
+                "agentId": agent.id,
+                "title": "Configured Child",
+                "model": "Opus 4",
+                "mode": "plan",
+                "thoughtLevel": "high",
+                "effortLevel": "high",
+                "contextMode": "recent"
+            }),
+        )
+        .await;
+    assert!(
+        valid["result"].get("isError").is_none(),
+        "valid create failed: {}",
+        valid
+    );
+    let data = parse_tool_text(&valid)["data"].clone();
+    assert_eq!(data["session"]["parentSessionId"], captain.id);
+    assert_eq!(data["session"]["resolvedModel"], "claude-opus-4");
+    assert_eq!(data["session"]["resolvedMode"], "plan");
+    assert_eq!(data["session"]["thoughtLevel"], "high");
+    assert_eq!(data["session"]["effortLevel"], "high");
+    assert_eq!(data["session"]["contextMode"], "recent");
+    assert_eq!(data["resolvedModel"], "claude-opus-4");
+    assert_eq!(data["resolvedMode"], "plan");
+    assert_eq!(data["thoughtLevel"], "high");
+    assert_eq!(data["effortLevel"], "high");
+    assert_eq!(data["contextMode"], "recent");
+    let response_options = data["configOptions"].as_array().expect("configOptions");
+    let response_model = response_options
+        .iter()
+        .find(|o| o["id"] == "model")
+        .expect("model option");
+    assert_eq!(response_model["currentValue"], "claude-opus-4");
+    let response_mode = response_options
+        .iter()
+        .find(|o| o["id"] == "mode")
+        .expect("mode option");
+    assert_eq!(response_mode["currentValue"], "plan");
+    let response_thought = response_options
+        .iter()
+        .find(|o| o["id"] == "thought_level")
+        .expect("thought option");
+    assert_eq!(response_thought["currentValue"], "high");
+
+    let created_id = data["session"]["id"].as_str().unwrap().to_string();
+    let child_row = service::get_session(&h.db, created_id.clone()).await.unwrap();
+    assert_eq!(child_row.resolved_model.as_deref(), Some("claude-opus-4"));
+    assert_eq!(child_row.resolved_mode.as_deref(), Some("plan"));
+    assert_eq!(child_row.resolved_thought_level.as_deref(), Some("high"));
+    assert_eq!(child_row.resolved_effort_level.as_deref(), Some("high"));
+    assert_eq!(child_row.pending_context_mode.as_deref(), Some("recent"));
+    {
+        let overrides = h._acp.session_config_overrides.lock().await;
+        let child_overrides = overrides
+            .get(&created_id)
+            .expect("create-time overrides stored");
+        assert_eq!(
+            child_overrides.get("model").map(String::as_str),
+            Some("claude-opus-4")
+        );
+        assert_eq!(
+            child_overrides.get("mode").map(String::as_str),
+            Some("plan")
+        );
+        assert_eq!(
+            child_overrides.get("thought_level").map(String::as_str),
+            Some("high")
+        );
+    }
+
+    let status = h
+        .call_tool(
+            Some(&captain.id),
+            "app_get_session_status",
+            json!({ "sessionId": created_id }),
+        )
+        .await;
+    let status_data = parse_tool_text(&status)["data"].clone();
+    assert_eq!(status_data["resolvedModel"], "claude-opus-4");
+    assert_eq!(status_data["resolvedMode"], "plan");
+    assert_eq!(status_data["thoughtLevel"], "high");
+    assert_eq!(status_data["effortLevel"], "high");
+    assert_eq!(status_data["contextMode"], "recent");
+
+    // effortLevel alias alone works.
+    let alias_create = h
+        .call_tool(
+            Some(&captain.id),
+            "app_create_session",
+            json!({
+                "projectId": project.id,
+                "agentId": agent.id,
+                "title": "Alias Child",
+                "effortLevel": "low"
+            }),
+        )
+        .await;
+    assert!(
+        alias_create["result"].get("isError").is_none(),
+        "alias create failed: {}",
+        alias_create
+    );
+    let alias_data = parse_tool_text(&alias_create)["data"].clone();
+    assert_eq!(alias_data["session"]["effortLevel"], "low");
+    assert_eq!(alias_data["session"]["thoughtLevel"], "low");
+}
+
+#[tokio::test]
+async fn credits_and_quota_failures_are_classified_on_status_and_live_state() {
+    let h = WorkspaceHarness::start(true, true).await;
+    let agent = service::create_agent_connection(
+        &h.db,
+        "Completion Agent".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    h._acp
+        .probed_options
+        .lock()
+        .await
+        .insert(agent.id.clone(), sample_captain_config_options());
+    let session = service::create_session(
+        &h.db,
+        None,
+        "Completion Test".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    insert_mock_cached_session(&h, &agent.id, &session.id).await;
+
+    // Normal turn -> completed.
+    service::send_prompt(
+        None,
+        &h.db,
+        &h._acp,
+        session.id.clone(),
+        "normal please".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let status = h
+        .call_tool(None, "app_get_session_status", json!({ "sessionId": session.id }))
+        .await;
+    let data = parse_tool_text(&status)["data"].clone();
+    assert_eq!(data["completionState"], "completed");
+    assert!(data["completionError"].is_null());
+    assert!(data["failureCategory"].is_null());
+
+    // A normal answer that merely discusses quota policy stays completed.
+    service::send_prompt(
+        None,
+        &h.db,
+        &h._acp,
+        session.id.clone(),
+        "discuss quota policy".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let status = h
+        .call_tool(None, "app_get_session_status", json!({ "sessionId": session.id }))
+        .await;
+    let data = parse_tool_text(&status)["data"].clone();
+    assert_eq!(data["completionState"], "completed");
+    assert_eq!(data["failureCategory"], Value::Null);
+
+    // Credits message in assistant text -> credits_exceeded / credits.
+    service::send_prompt(
+        None,
+        &h.db,
+        &h._acp,
+        session.id.clone(),
+        "credits please".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let status = h
+        .call_tool(None, "app_get_session_status", json!({ "sessionId": session.id }))
+        .await;
+    let data = parse_tool_text(&status)["data"].clone();
+    assert_eq!(data["completionState"], "credits_exceeded");
+    assert_eq!(data["failureCategory"], "credits");
+    assert!(data["completionError"]
+        .as_str()
+        .unwrap_or("")
+        .contains("AI credits balance is too low to continue"));
+    let live = service::get_session_live_state(&h._acp, session.id.clone())
+        .await
+        .expect("live state after completion");
+    assert_eq!(live.completion_state.as_deref(), Some("credits_exceeded"));
+    assert_eq!(live.failure_category.as_deref(), Some("credits"));
+    assert!(live
+        .completion_error
+        .unwrap_or_default()
+        .contains("AI credits balance is too low"));
+    let persisted = service::get_session(&h.db, session.id.clone()).await.unwrap();
+    assert_eq!(persisted.completion_state.as_deref(), Some("credits_exceeded"));
+    assert_eq!(persisted.failure_category.as_deref(), Some("credits"));
+
+    // Quota message -> quota_exceeded / quota.
+    service::send_prompt(
+        None,
+        &h.db,
+        &h._acp,
+        session.id.clone(),
+        "quota please".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let status = h
+        .call_tool(None, "app_get_session_status", json!({ "sessionId": session.id }))
+        .await;
+    let data = parse_tool_text(&status)["data"].clone();
+    assert_eq!(data["completionState"], "quota_exceeded");
+    assert_eq!(data["failureCategory"], "quota");
+    assert!(data["completionError"]
+        .as_str()
+        .unwrap_or("")
+        .to_lowercase()
+        .contains("quota"));
+
+    // Cancelled turn -> cancelled / user_cancel.
+    service::send_prompt(
+        None,
+        &h.db,
+        &h._acp,
+        session.id.clone(),
+        "cancel please".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let status = h
+        .call_tool(None, "app_get_session_status", json!({ "sessionId": session.id }))
+        .await;
+    let data = parse_tool_text(&status)["data"].clone();
+    assert_eq!(data["completionState"], "cancelled");
+    assert_eq!(data["failureCategory"], "user_cancel");
+    assert!(data["completionError"].is_null());
+
+    // Prompt error branch -> credits_exceeded / credits/error populated.
+    let err = service::send_prompt(
+        None,
+        &h.db,
+        &h._acp,
+        session.id.clone(),
+        "errcredits please".to_string(),
+        None,
+    )
+    .await;
+    assert!(err.is_err(), "error branch should return Err");
+    let status = h
+        .call_tool(None, "app_get_session_status", json!({ "sessionId": session.id }))
+        .await;
+    let data = parse_tool_text(&status)["data"].clone();
+    assert_eq!(data["completionState"], "credits_exceeded");
+    assert_eq!(data["failureCategory"], "credits");
+    assert!(data["completionError"]
+        .as_str()
+        .unwrap_or("")
+        .contains("AI credits balance is too low to continue"));
+    let persisted = service::get_session(&h.db, session.id.clone()).await.unwrap();
+    assert_eq!(persisted.completion_state.as_deref(), Some("credits_exceeded"));
+    assert_eq!(persisted.failure_category.as_deref(), Some("credits"));
+    assert!(persisted
+        .completion_error
+        .unwrap_or_default()
+        .contains("AI credits balance is too low"));
+}
+
+#[tokio::test]
+async fn manage_session_supports_compact_and_switch_agent_in_same_worktree() {
+    let h = WorkspaceHarness::start(true, true).await;
+    let agent_a = service::create_agent_connection(
+        &h.db,
+        "Agent Alpha".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let agent_b = service::create_agent_connection(
+        &h.db,
+        "Agent Beta".to_string(),
+        "stdio".to_string(),
+        "{}".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    h._acp
+        .probed_options
+        .lock()
+        .await
+        .insert(agent_b.id.clone(), sample_captain_config_options());
+    let project = service::create_project(
+        &h.db,
+        "Switch Project".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        Some(agent_a.id.clone()),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let (captain, child) = seed_captain_and_child(
+        &h,
+        &agent_a.id,
+        Some(project.id.clone()),
+        "Switch Child",
+    )
+    .await;
+    let worktree_branch = "feat/keep-worktree-branch".to_string();
+    let worktree_path = std::env::temp_dir()
+        .join("helix-switch-agent-worktree")
+        .to_string_lossy()
+        .to_string();
+    query("UPDATE sessions SET worktree_branch = ?, worktree_path = ? WHERE id = ?")
+        .bind(&worktree_branch)
+        .bind(&worktree_path)
+        .bind(&child.id)
+        .execute(&h.db)
+        .await
+        .unwrap();
+
+    // Compact unsupported by agent -> ACTION_FAILED.
+    h._acp.probed_available_commands.lock().await.insert(
+        agent_a.id.clone(),
+        vec![helix_core::acp::protocol::AvailableCommand {
+            name: "plan".to_string(),
+            description: String::new(),
+            input_hint: None,
+        }],
+    );
+    let compact = h
+        .call_tool(
+            Some(&captain.id),
+            "app_manage_session",
+            json!({ "action": "compact", "sessionId": child.id }),
+        )
+        .await;
+    assert_eq!(compact["result"]["isError"], true);
+    let compact_payload = parse_tool_text(&compact);
+    assert_eq!(compact_payload["error"]["code"], "ACTION_FAILED");
+    assert!(compact_payload["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("compact"));
+
+    // Compact cannot target the calling session itself.
+    let self_compact = h
+        .call_tool(
+            Some(&captain.id),
+            "app_manage_session",
+            json!({ "action": "compact", "sessionId": captain.id }),
+        )
+        .await;
+    assert_eq!(self_compact["result"]["isError"], true);
+    assert_eq!(
+        parse_tool_text(&self_compact)["error"]["code"],
+        "SELF_TARGET_FORBIDDEN"
+    );
+
+    // switch_agent to the same agent is rejected.
+    let same_agent = h
+        .call_tool(
+            Some(&captain.id),
+            "app_manage_session",
+            json!({
+                "action": "switch_agent",
+                "sessionId": child.id,
+                "agentConnectionId": agent_a.id
+            }),
+        )
+        .await;
+    assert_eq!(same_agent["result"]["isError"], true);
+    assert_eq!(
+        parse_tool_text(&same_agent)["error"]["code"],
+        "INVALID_PARAMS"
+    );
+
+    // switch_agent keeps the worktree and takes over with handoff context.
+    let switched = h
+        .call_tool(
+            Some(&captain.id),
+            "app_manage_session",
+            json!({
+                "action": "switch_agent",
+                "sessionId": child.id,
+                "agentConnectionId": agent_b.id,
+                "contextMode": "recent"
+            }),
+        )
+        .await;
+    assert!(
+        switched["result"].get("isError").is_none(),
+        "switch_agent failed: {}",
+        switched
+    );
+    let data = parse_tool_text(&switched)["data"].clone();
+    assert_eq!(data["ok"], true);
+    assert_eq!(data["action"], "switch_agent");
+    assert_eq!(data["agentConnectionId"], agent_b.id);
+    assert_eq!(data["agentName"], "Agent Beta");
+    assert_eq!(data["session"]["agentConnectionId"], agent_b.id);
+    assert_eq!(data["resolvedModel"], "claude-sonnet-4");
+    assert_eq!(data["session"]["resolvedModel"], "claude-sonnet-4");
+    assert_eq!(data["worktreeBranch"], worktree_branch);
+    assert_eq!(data["worktreePath"], worktree_path);
+    assert_eq!(data["session"]["worktreeBranch"], worktree_branch);
+    assert_eq!(data["session"]["worktreePath"], worktree_path);
+    assert_eq!(data["contextMode"], "recent");
+    let handoff_message_id = data["handoffMessageId"]
+        .as_str()
+        .expect("handoff message id")
+        .to_string();
+
+    let updated = service::get_session(&h.db, child.id.clone()).await.unwrap();
+    assert_eq!(updated.agent_connection_id.as_deref(), Some(agent_b.id.as_str()));
+    assert_eq!(updated.worktree_branch.as_deref(), Some(worktree_branch.as_str()));
+    assert_eq!(updated.worktree_path.as_deref(), Some(worktree_path.as_str()));
+    assert_eq!(updated.pending_context_mode.as_deref(), Some("recent"));
+    let messages = service::list_messages_for_session(&h.db, child.id.clone())
+        .await
+        .unwrap();
+    assert!(messages.iter().any(|m| m.role == "handoff" && m.id == handoff_message_id));
+}
+
+#[test]
+fn session_control_tool_param_validation() {
+    assert!(validate_tool_params(
+        "app_set_session_config_option",
+        &json!({ "sessionId": "s1", "configId": "model", "value": "m1" })
+    )
+    .is_ok());
+    assert_eq!(
+        validate_tool_params(
+            "app_set_session_config_option",
+            &json!({ "sessionId": "s1", "configId": "model" })
+        )
+        .unwrap_err()
+        .code,
+        "INVALID_PARAMS"
+    );
+    assert_eq!(
+        validate_tool_params(
+            "app_set_session_config_option",
+            &json!({ "sessionId": "s1", "configId": "model", "value": "m1", "extra": true })
+        )
+        .unwrap_err()
+        .code,
+        "INVALID_PARAMS"
+    );
+    assert!(validate_tool_params(
+        "app_get_session_config_options",
+        &json!({ "sessionId": "s1" })
+    )
+    .is_ok());
+
+    assert!(validate_tool_params(
+        "app_create_session",
+        &json!({ "model": "m1", "mode": "plan", "thoughtLevel": "high", "contextMode": "recent" })
+    )
+    .is_ok());
+    assert_eq!(
+        validate_tool_params("app_create_session", &json!({ "contextMode": "sideways" }))
+            .unwrap_err()
+            .code,
+        "INVALID_PARAMS"
+    );
+
+    assert!(validate_tool_params(
+        "app_manage_session",
+        &json!({ "action": "compact", "sessionId": "s1" })
+    )
+    .is_ok());
+    assert!(validate_tool_params(
+        "app_manage_session",
+        &json!({
+            "action": "switch_agent",
+            "sessionId": "s1",
+            "agentConnectionId": "a1",
+            "contextMode": "fresh"
+        })
+    )
+    .is_ok());
+    assert_eq!(
+        validate_tool_params(
+            "app_manage_session",
+            &json!({ "action": "switch_agent", "sessionId": "s1" })
+        )
+        .unwrap_err()
+        .code,
+        "INVALID_PARAMS"
+    );
+    assert_eq!(
+        validate_tool_params(
+            "app_manage_session",
+            &json!({ "action": "switch_agent", "sessionId": "s1", "agentName": "a", "contextMode": "bogus" })
         )
         .unwrap_err()
         .code,

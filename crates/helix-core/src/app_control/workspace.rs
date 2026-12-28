@@ -7,13 +7,15 @@ use sqlx::query_as;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::acp::protocol::PermissionOption;
+use crate::acp::protocol::{PermissionOption, SessionConfigOption};
 use crate::db::Db;
 use crate::events::EventSink;
 use crate::memory::{
     HindsightRecallBudget, HindsightScoping, HindsightTimeouts, ProviderKind, RetrievalMode,
 };
-use crate::models::{AgentConnection, ChatMacro, McpServer, Message, Project, Session, Skill};
+use crate::models::{
+    AgentConnection, ChatMacro, ContextTransferMode, McpServer, Message, Project, Session, Skill,
+};
 use crate::service::{self, emit_console, AcpSessionManager, PendingPermission};
 use crate::skills::{SaveAgentSkillInput, SkillScope};
 use crate::teamwork::TeamworkSessionBinding;
@@ -834,6 +836,10 @@ fn serialize_session_summary(
         .as_deref()
         .and_then(|pid| project_names.get(pid))
         .cloned();
+    let context_mode = session
+        .pending_context_mode
+        .clone()
+        .or_else(|| session.resolved_context_mode.clone());
     json!({
         "id": session.id,
         "title": session.title,
@@ -842,6 +848,14 @@ fn serialize_session_summary(
         "projectId": session.project_id,
         "projectName": project_name,
         "agentConnectionId": session.agent_connection_id,
+        "resolvedModel": session.resolved_model,
+        "resolvedMode": session.resolved_mode,
+        "thoughtLevel": session.resolved_thought_level,
+        "effortLevel": session.resolved_effort_level,
+        "contextMode": context_mode,
+        "completionState": session.completion_state,
+        "completionError": session.completion_error,
+        "failureCategory": session.failure_category,
         "worktreeBranch": session.worktree_branch,
         "worktreePath": session.worktree_path,
         "isRunning": is_running,
@@ -879,16 +893,121 @@ fn serialize_project_summary(project: &Project, session_count: Option<usize>) ->
     obj
 }
 
-fn extract_pending_ask_questions(messages: &[Message]) -> Option<Value> {
+fn extract_pending_ask_questions_with_id(messages: &[Message]) -> (Option<Value>, Option<String>) {
     for msg in messages.iter().rev() {
         if msg.role == "user" {
-            return None;
+            return (None, None);
         }
         if msg.role == "tool" {
-            return crate::activity::parse_ask_question_payload(&msg.content);
+            if let Some(payload) = crate::activity::parse_ask_question_payload(&msg.content) {
+                return (Some(payload), Some(msg.id.clone()));
+            }
+            return (None, None);
         }
     }
-    None
+    (None, None)
+}
+
+fn config_option_choices(options: &[SessionConfigOption], selector: &str) -> Vec<String> {
+    service::find_session_config_option(options, selector)
+        .map(|opt| opt.options.iter().map(|c| c.value.clone()).collect())
+        .unwrap_or_default()
+}
+
+fn effective_resolved_config(
+    session: &Session,
+    options: &[SessionConfigOption],
+    overrides: &HashMap<String, String>,
+) -> service::ResolvedSessionConfig {
+    let mut resolved = service::resolved_config_with_overrides(options, overrides);
+    if session.pending_context_mode.is_some() {
+        resolved.context_mode = session.pending_context_mode.clone();
+    } else if resolved.context_mode.is_none() {
+        resolved.context_mode = session.resolved_context_mode.clone();
+    }
+    if resolved.model.is_none() {
+        resolved.model = session.resolved_model.clone();
+    }
+    if resolved.mode.is_none() {
+        resolved.mode = session.resolved_mode.clone();
+    }
+    if resolved.thought_level.is_none() {
+        resolved.thought_level = session.resolved_thought_level.clone();
+    }
+    if resolved.effort_level.is_none() {
+        resolved.effort_level = session.resolved_effort_level.clone();
+    }
+    resolved
+}
+
+async fn session_config_overrides(
+    acp_manager: &AcpSessionManager,
+    session_id: &str,
+) -> HashMap<String, String> {
+    acp_manager
+        .session_config_overrides
+        .lock()
+        .await
+        .get(session_id)
+        .cloned()
+        .unwrap_or_default()
+}
+
+async fn session_context_percent(db: &Db, session_id: &str) -> Option<i64> {
+    let stats = service::get_session_stats(db, session_id.to_string())
+        .await
+        .ok()?;
+    let used = stats.context_used?;
+    let size = stats.context_size.filter(|s| *s > 0)?;
+    Some(((used as f64 / size as f64) * 100.0).round().clamp(0.0, 100.0) as i64)
+}
+
+async fn effective_permission_policy(
+    ctx: &WorkspaceContext<'_>,
+    session: &Session,
+) -> Option<String> {
+    if let Some(pid) = session.project_id.as_deref() {
+        if let Ok(project) = resolve_project(ctx.db, pid).await {
+            return Some(project.permission_policy);
+        }
+    }
+    Some(service::get_quick_chat_permission_policy(ctx.db).await)
+}
+
+fn attach_create_config_fields(
+    payload: &mut Value,
+    options: Option<&[SessionConfigOption]>,
+    session: &Session,
+) {
+    let Some(obj) = payload.as_object_mut() else {
+        return;
+    };
+    if let Some(opts) = options {
+        obj.insert(
+            "configOptions".to_string(),
+            serde_json::to_value(opts).unwrap_or(Value::Array(Vec::new())),
+        );
+    }
+    obj.insert(
+        "resolvedModel".to_string(),
+        json!(session.resolved_model),
+    );
+    obj.insert("resolvedMode".to_string(), json!(session.resolved_mode));
+    obj.insert(
+        "thoughtLevel".to_string(),
+        json!(session.resolved_thought_level),
+    );
+    obj.insert(
+        "effortLevel".to_string(),
+        json!(session.resolved_effort_level),
+    );
+    obj.insert(
+        "contextMode".to_string(),
+        json!(session
+            .pending_context_mode
+            .clone()
+            .or_else(|| session.resolved_context_mode.clone())),
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1077,7 +1196,8 @@ pub async fn handle_get_session_status(
     let all_messages = service::list_messages_for_session(ctx.db, session.id.clone())
         .await
         .map_err(AppControlError::internal)?;
-    let pending_questions = extract_pending_ask_questions(&all_messages);
+    let (pending_questions, pending_question_id) =
+        extract_pending_ask_questions_with_id(&all_messages);
 
     let last_assistant_message: Option<String> = all_messages
         .iter()
@@ -1133,6 +1253,46 @@ pub async fn handle_get_session_status(
         .map(|ls| truncate_chars(&ls.streaming_thought, STREAMING_PREVIEW_MAX_CHARS))
         .unwrap_or_default();
 
+    let config_options = service::resolve_session_config_options(
+        ctx.db,
+        &ctx.acp_manager,
+        &session,
+        Some(std::time::Duration::from_secs(5)),
+    )
+    .await;
+    let overrides = session_config_overrides(&ctx.acp_manager, &session.id).await;
+    let resolved = effective_resolved_config(&session, &config_options, &overrides);
+    let context_percent = session_context_percent(ctx.db, &session.id).await;
+    let permission_policy = effective_permission_policy(ctx, &session).await;
+
+    let pending_permission_id = pending_permissions
+        .first()
+        .and_then(|p| p.get("requestId"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let (pending_action_type, pending_action_id) = if !pending_permissions.is_empty() {
+        ("permission", pending_permission_id)
+    } else if pending_questions.is_some() {
+        ("question", pending_question_id)
+    } else {
+        ("none", None)
+    };
+
+    let live_completion = ctx.acp_manager.get_completion_state(&session.id);
+    let (completion_state, completion_error, failure_category) = if is_running {
+        ("running".to_string(), None, None)
+    } else if let Some(record) = live_completion {
+        (record.state, record.error, record.failure_category)
+    } else if let Some(state) = session.completion_state.clone() {
+        (
+            state,
+            session.completion_error.clone(),
+            session.failure_category.clone(),
+        )
+    } else {
+        ("idle".to_string(), None, None)
+    };
+
     let teamwork_summary: Option<Value> = match crate::teamwork::list_teamwork_runs_for_session(
         ctx.db,
         session.id.clone(),
@@ -1162,24 +1322,288 @@ pub async fn handle_get_session_status(
         _ => None,
     };
 
+    let mut session_summary = serialize_session_summary(
+        &session,
+        &project_names,
+        is_running,
+        pending_permissions.len(),
+    );
+    if let Some(obj) = session_summary.as_object_mut() {
+        obj.insert("resolvedModel".to_string(), json!(resolved.model));
+        obj.insert("resolvedMode".to_string(), json!(resolved.mode));
+        obj.insert("thoughtLevel".to_string(), json!(resolved.thought_level));
+        obj.insert("effortLevel".to_string(), json!(resolved.effort_level));
+        obj.insert("contextMode".to_string(), json!(resolved.context_mode));
+        obj.insert(
+            "completionState".to_string(),
+            json!(completion_state),
+        );
+        obj.insert("completionError".to_string(), json!(completion_error));
+        obj.insert("failureCategory".to_string(), json!(failure_category));
+    }
+
     Ok(json!({
-        "session": serialize_session_summary(
-            &session,
-            &project_names,
-            is_running,
-            pending_permissions.len(),
-        ),
+        "session": session_summary,
         "isRunning": is_running,
         "pendingPermissionCount": pending_permissions.len(),
         "pendingPermissions": pending_permissions,
         "pendingQuestions": pending_questions,
+        "pendingActionType": pending_action_type,
+        "pendingActionId": pending_action_id,
         "streamingTextPreview": streaming_text_preview,
         "streamingThoughtPreview": streaming_thought_preview,
         "lastAssistantMessage": last_assistant_message,
         "totalMessageCount": all_messages.len(),
         "recentMessages": recent_messages,
         "teamwork": teamwork_summary,
+        "configOptions": config_options,
+        "resolvedModel": resolved.model,
+        "resolvedMode": resolved.mode,
+        "thoughtLevel": resolved.thought_level,
+        "effortLevel": resolved.effort_level,
+        "contextMode": resolved.context_mode,
+        "contextPercent": context_percent,
+        "permissionPolicy": permission_policy,
+        "completionState": completion_state,
+        "completionError": completion_error,
+        "failureCategory": failure_category,
     }))
+}
+
+async fn ensure_captain_child_target(
+    ctx: &WorkspaceContext<'_>,
+    target: &Session,
+    action: &str,
+) -> Result<(), AppControlError> {
+    let Some(caller_id) = ctx
+        .calling_session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(AppControlError::permission_denied(format!(
+            "'{}' requires an active Captain session context.",
+            action
+        )));
+    };
+    if target.id == caller_id {
+        return Err(AppControlError::self_target_forbidden(action));
+    }
+    if !crate::captain::is_captain_session(ctx.db, caller_id).await {
+        return Err(AppControlError::permission_denied(format!(
+            "'{}' is only available to Captain sessions controlling child sessions.",
+            action
+        )));
+    }
+    let mut current = target.parent_session_id.clone();
+    let mut depth = 0;
+    while let Some(parent_id) = current {
+        if parent_id == caller_id {
+            return Ok(());
+        }
+        if depth >= 8 {
+            break;
+        }
+        depth += 1;
+        current = service::get_session(ctx.db, parent_id)
+            .await
+            .ok()
+            .and_then(|s| s.parent_session_id);
+    }
+    Err(AppControlError::permission_denied(format!(
+        "Session '{}' ({}) is not a child of the calling Captain session.",
+        target.title, target.id
+    )))
+}
+
+pub async fn handle_get_session_config_options(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let session_query = opt_str(args, "sessionId")
+        .or_else(|| opt_str(args, "query"))
+        .or_else(|| opt_str(args, "title"))
+        .or(ctx.calling_session_id)
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'sessionId'."))?;
+    let session = resolve_session(ctx.db, session_query, opt_str(args, "projectName")).await?;
+    let config_options = service::resolve_session_config_options(
+        ctx.db,
+        &ctx.acp_manager,
+        &session,
+        Some(std::time::Duration::from_secs(5)),
+    )
+    .await;
+    let overrides = session_config_overrides(&ctx.acp_manager, &session.id).await;
+    let resolved = effective_resolved_config(&session, &config_options, &overrides);
+    let permission_policy = effective_permission_policy(ctx, &session).await;
+    let agent_name = match session.agent_connection_id.as_deref() {
+        Some(agent_id) => service::get_agent_connection(ctx.db, agent_id.to_string())
+            .await
+            .ok()
+            .map(|a| a.name),
+        None => None,
+    };
+    Ok(json!({
+        "sessionId": session.id,
+        "agentConnectionId": session.agent_connection_id,
+        "agentName": agent_name,
+        "configOptions": config_options,
+        "availableModels": config_option_choices(&config_options, "model"),
+        "availableModes": config_option_choices(&config_options, "mode"),
+        "resolvedModel": resolved.model,
+        "resolvedMode": resolved.mode,
+        "thoughtLevel": resolved.thought_level,
+        "effortLevel": resolved.effort_level,
+        "contextMode": resolved.context_mode,
+        "permissionPolicy": permission_policy,
+        "contextModeOptions": ["recent", "full", "compacted", "fresh"],
+    }))
+}
+
+pub async fn handle_set_session_config_option(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let session_query = opt_str(args, "sessionId")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'sessionId'."))?;
+    let config_id = opt_str(args, "configId")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'configId'."))?;
+    let value = args
+        .get("value")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppControlError::invalid_params("Missing required non-empty 'value'."))?;
+
+    let session = resolve_session(ctx.db, session_query, None).await?;
+    ensure_captain_child_target(ctx, &session, "app_set_session_config_option").await?;
+
+    let config_options = service::resolve_session_config_options(
+        ctx.db,
+        &ctx.acp_manager,
+        &session,
+        Some(std::time::Duration::from_secs(5)),
+    )
+    .await;
+
+    let (effective_config_id, applied_value, updated_options) =
+        if let Some(option) = service::find_session_config_option(&config_options, config_id) {
+            let canonical = service::validate_config_option_value(option, value)
+                .map_err(AppControlError::invalid_params)?;
+            let option_id = option.id.clone();
+            let updated = service::set_session_config_option(
+                ctx.sink.cloned(),
+                ctx.db,
+                &ctx.acp_manager,
+                session.id.clone(),
+                option_id.clone(),
+                canonical.clone(),
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            (option_id, canonical, updated)
+        } else {
+            let normalized = service::normalized_config_key(config_id);
+            if matches!(
+                normalized.as_str(),
+                "contextmode" | "context" | "compact" | "compaction" | "compactionmode"
+            ) {
+                let mode = ContextTransferMode::from_str_opt(value).ok_or_else(|| {
+                    AppControlError::invalid_params(format!(
+                        "Invalid value '{}' for '{}'. Valid values: recent, full, compacted, fresh",
+                        value, config_id
+                    ))
+                })?;
+                let mode_str = mode.as_str().to_string();
+                sqlx::query(
+                    "UPDATE sessions SET pending_context_mode = ?, resolved_context_mode = ? WHERE id = ?",
+                )
+                .bind(&mode_str)
+                .bind(&mode_str)
+                .bind(&session.id)
+                .execute(ctx.db)
+                .await
+                .map_err(|e| AppControlError::internal(e.to_string()))?;
+                ("contextMode".to_string(), mode_str, config_options)
+            } else {
+                let available: Vec<String> =
+                    config_options.iter().map(|o| o.id.clone()).collect();
+                let available_label = if available.is_empty() {
+                    "(none advertised by agent)".to_string()
+                } else {
+                    available.join(", ")
+                };
+                return Err(AppControlError::invalid_params(format!(
+                    "Unknown config option '{}' for session '{}'. Available options: {}",
+                    config_id, session.id, available_label
+                )));
+            }
+        };
+
+    let updated_session = service::get_session(ctx.db, session.id.clone())
+        .await
+        .unwrap_or(session);
+    let overrides = session_config_overrides(&ctx.acp_manager, &updated_session.id).await;
+    let resolved = effective_resolved_config(&updated_session, &updated_options, &overrides);
+    let context_percent = session_context_percent(ctx.db, &updated_session.id).await;
+    emit_app_control_changed(ctx.sink, "sessions");
+
+    Ok(json!({
+        "ok": true,
+        "sessionId": updated_session.id,
+        "configId": effective_config_id,
+        "value": applied_value,
+        "configOptions": updated_options,
+        "resolvedModel": resolved.model,
+        "resolvedMode": resolved.mode,
+        "thoughtLevel": resolved.thought_level,
+        "effortLevel": resolved.effort_level,
+        "contextMode": resolved.context_mode,
+        "contextPercent": context_percent,
+    }))
+}
+
+async fn resolve_agent_options_for_create(
+    ctx: &WorkspaceContext<'_>,
+    agent_id: &str,
+    project: Option<&Project>,
+) -> Result<Vec<SessionConfigOption>, AppControlError> {
+    let cached = ctx
+        .acp_manager
+        .probed_options
+        .lock()
+        .await
+        .get(agent_id)
+        .cloned()
+        .unwrap_or_default();
+    let mut options = if cached.is_empty() {
+        let cwd = project
+            .map(|p| p.working_dir.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        service::probe_agent_config_options_with_timeout(
+            ctx.db,
+            &ctx.acp_manager,
+            agent_id.to_string(),
+            cwd,
+            std::time::Duration::from_secs(10),
+        )
+        .await
+        .map_err(|e| {
+            AppControlError::action_failed(format!("Could not load config options for agent: {}", e))
+        })?
+    } else {
+        cached
+    };
+    if let Ok(agent) = service::get_agent_connection(ctx.db, agent_id.to_string()).await {
+        let defaults: HashMap<String, String> = service::merge_default_config_options(
+            &agent.default_config_options,
+            project.map(|p| p.default_config_options.as_str()),
+        )
+        .into_iter()
+        .collect();
+        service::apply_config_option_values(&mut options, &defaults);
+    }
+    Ok(options)
 }
 
 pub async fn handle_create_session(
@@ -1193,6 +1617,18 @@ pub async fn handle_create_session(
     let agent_id_arg = opt_str(args, "agentId");
     let agent_name_arg = opt_str(args, "agentName");
     let model_arg = opt_str(args, "model");
+    let mode_arg = opt_str(args, "mode");
+    let thought_level_arg = opt_str(args, "thoughtLevel");
+    let effort_level_arg = opt_str(args, "effortLevel");
+    let context_mode_arg = opt_str(args, "contextMode");
+    if let (Some(thought), Some(effort)) = (thought_level_arg, effort_level_arg) {
+        if !thought.eq_ignore_ascii_case(effort) {
+            return Err(AppControlError::invalid_params(
+                "'thoughtLevel' and 'effortLevel' cannot be set to different values.",
+            ));
+        }
+    }
+    let reasoning_arg = thought_level_arg.or(effort_level_arg);
     let use_worktree_arg = opt_bool_val(args, "useWorktree");
     let branch_name_arg = opt_str(args, "branchName");
     let worker_node_ref = opt_str(args, "workerNodeId").or_else(|| opt_str(args, "workerNodeName"));
@@ -1252,6 +1688,73 @@ pub async fn handle_create_session(
     } else {
         None
     };
+
+    let mut create_overrides: Vec<(String, String)> = Vec::new();
+    let mut create_options: Option<Vec<SessionConfigOption>> = None;
+    let mut validated_context_mode: Option<String> = None;
+    if let Some(raw_context_mode) = context_mode_arg {
+        let mode = ContextTransferMode::from_str_opt(raw_context_mode).ok_or_else(|| {
+            AppControlError::invalid_params(format!(
+                "Invalid 'contextMode' '{}'. Expected recent, full, compacted, or fresh.",
+                raw_context_mode
+            ))
+        })?;
+        validated_context_mode = Some(mode.as_str().to_string());
+    }
+    if model_arg.is_some() || mode_arg.is_some() || reasoning_arg.is_some() {
+        let config_agent_id = match &resolved_agent_id {
+            Some(id) => Some(id.clone()),
+            None => match resolved_project
+                .as_ref()
+                .and_then(|p| p.default_agent_connection_id.clone())
+            {
+                Some(id) => Some(id),
+                None => service::fetch_default_agent_id(ctx.db).await,
+            },
+        };
+        let Some(aid) = config_agent_id else {
+            return Err(AppControlError::invalid_params(
+                "Cannot apply model/mode/thoughtLevel without an agent connection.",
+            ));
+        };
+        let mut options =
+            resolve_agent_options_for_create(ctx, &aid, resolved_project.as_ref()).await?;
+        if let Some(model) = model_arg {
+            let option = service::find_session_config_option(&options, "model").ok_or_else(|| {
+                AppControlError::invalid_params(
+                    "Agent does not advertise a 'model' config option; cannot set 'model'.",
+                )
+            })?;
+            let value = service::validate_config_option_value(option, model)
+                .map_err(AppControlError::invalid_params)?;
+            create_overrides.push((option.id.clone(), value));
+        }
+        if let Some(mode_value) = mode_arg {
+            let option = service::find_session_config_option(&options, "mode").ok_or_else(|| {
+                AppControlError::invalid_params(
+                    "Agent does not advertise a 'mode' config option; cannot set 'mode'.",
+                )
+            })?;
+            let value = service::validate_config_option_value(option, mode_value)
+                .map_err(AppControlError::invalid_params)?;
+            create_overrides.push((option.id.clone(), value));
+        }
+        if let Some(thought) = reasoning_arg {
+            let option = service::find_session_config_option(&options, "thought")
+                .or_else(|| service::find_session_config_option(&options, "effort"))
+                .ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "Agent does not advertise a thought/effort config option.",
+                    )
+                })?;
+            let value = service::validate_config_option_value(option, thought)
+                .map_err(AppControlError::invalid_params)?;
+            create_overrides.push((option.id.clone(), value));
+        }
+        let overrides_map: HashMap<String, String> = create_overrides.iter().cloned().collect();
+        service::apply_config_option_values(&mut options, &overrides_map);
+        create_options = Some(options);
+    }
 
     let title = title_arg
         .map(str::to_string)
@@ -1337,14 +1840,37 @@ pub async fn handle_create_session(
         .map_err(AppControlError::action_failed)?;
     }
 
-    if let Some(model) = model_arg {
-        ctx.acp_manager
-            .session_config_overrides
-            .lock()
-            .await
-            .entry(session.id.clone())
-            .or_default()
-            .insert("model".to_string(), model.to_string());
+    if !create_overrides.is_empty() {
+        let mut overrides = ctx.acp_manager.session_config_overrides.lock().await;
+        let entry = overrides.entry(session.id.clone()).or_default();
+        for (config_id, value) in &create_overrides {
+            entry.insert(config_id.clone(), value.clone());
+        }
+    }
+    if let Some(context_mode) = &validated_context_mode {
+        sqlx::query(
+            "UPDATE sessions SET pending_context_mode = ?, resolved_context_mode = ? WHERE id = ?",
+        )
+        .bind(context_mode)
+        .bind(context_mode)
+        .bind(&session.id)
+        .execute(ctx.db)
+        .await
+        .map_err(|e| AppControlError::internal(e.to_string()))?;
+        session.pending_context_mode = Some(context_mode.clone());
+        session.resolved_context_mode = Some(context_mode.clone());
+    }
+    if let Some(options) = &create_options {
+        let mut resolved = service::resolved_config_from_options(options);
+        if validated_context_mode.is_some() {
+            resolved.context_mode = validated_context_mode.clone();
+        }
+        service::persist_session_resolved_config(ctx.db, &session.id, &resolved).await;
+        session.resolved_model = resolved.model;
+        session.resolved_mode = resolved.mode;
+        session.resolved_thought_level = resolved.thought_level;
+        session.resolved_effort_level = resolved.effort_level;
+        session.resolved_context_mode = resolved.context_mode;
     }
 
     if let Some(ref parent_id) = session.parent_session_id {
@@ -1463,7 +1989,7 @@ pub async fn handle_create_session(
             "Queued waiting for local resources ({}). It will start automatically when capacity is available.",
             q.reason_detail
         );
-        return Ok(json!({
+        let mut payload = json!({
             "session": serialize_session_summary(&session, &project_names, false, 0),
             "promptDispatched": false,
             "queued": true,
@@ -1474,7 +2000,9 @@ pub async fn handle_create_session(
             "queueReasonDetail": q.reason_detail,
             "focused": focused,
             "message": message,
-        }));
+        });
+        attach_create_config_fields(&mut payload, create_options.as_deref(), &session);
+        return Ok(payload);
     }
 
     let mut payload = json!({
@@ -1483,6 +2011,7 @@ pub async fn handle_create_session(
         "queued": false,
         "focused": focused,
     });
+    attach_create_config_fields(&mut payload, create_options.as_deref(), &session);
     if caller_is_captain && prompt_dispatched {
         if let Some(obj) = payload.as_object_mut() {
             obj.insert(
@@ -3809,7 +4338,36 @@ pub async fn handle_list_agents(
         });
     }
 
-    let items: Vec<Value> = agents.iter().map(serialize_agent_redacted).collect();
+    let probed = ctx.acp_manager.probed_options.lock().await.clone();
+    let items: Vec<Value> = agents
+        .iter()
+        .map(|agent| {
+            let mut item = serialize_agent_redacted(agent);
+            let mut options = probed.get(&agent.id).cloned().unwrap_or_default();
+            if !options.is_empty() {
+                let defaults: HashMap<String, String> =
+                    service::merge_default_config_options(&agent.default_config_options, None)
+                        .into_iter()
+                        .collect();
+                service::apply_config_option_values(&mut options, &defaults);
+            }
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert(
+                    "availableModels".to_string(),
+                    json!(config_option_choices(&options, "model")),
+                );
+                obj.insert(
+                    "availableModes".to_string(),
+                    json!(config_option_choices(&options, "mode")),
+                );
+                obj.insert(
+                    "configOptions".to_string(),
+                    serde_json::to_value(&options).unwrap_or(Value::Array(Vec::new())),
+                );
+            }
+            item
+        })
+        .collect();
     Ok(json!({
         "agents": items,
         "total": items.len(),
@@ -5766,6 +6324,159 @@ pub async fn handle_manage_session(
                 "workerNodeId": updated.worker_node_id,
             }))
         }
+        "compact" => {
+            let session = resolve_session(ctx.db, sid, opt_str(args, "projectName")).await?;
+            if is_self_session(ctx, &session.id) {
+                return Err(AppControlError::self_target_forbidden("app_manage_session"));
+            }
+            if session
+                .agent_connection_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+            {
+                return Err(AppControlError::action_failed(
+                    "Session has no agent connection to compact through.",
+                ));
+            }
+            let mut commands = service::list_session_available_commands(
+                &ctx.acp_manager,
+                session.id.clone(),
+            )
+            .await
+            .unwrap_or_default();
+            if commands.is_empty() {
+                service::connect_acp_session(
+                    ctx.sink.cloned(),
+                    ctx.db,
+                    &ctx.acp_manager,
+                    session.id.clone(),
+                )
+                .await
+                .map_err(|e| {
+                    AppControlError::action_failed(format!(
+                        "Failed to inspect agent /compact support: {}",
+                        e
+                    ))
+                })?;
+                commands = service::list_session_available_commands(
+                    &ctx.acp_manager,
+                    session.id.clone(),
+                )
+                .await
+                .unwrap_or_default();
+            }
+            let supports_compact = commands
+                .iter()
+                .any(|c| c.name.trim_start_matches('/').eq_ignore_ascii_case("compact"));
+            if !supports_compact {
+                return Err(AppControlError::action_failed(
+                    "Agent connection does not advertise /compact support.",
+                ));
+            }
+            service::send_prompt(
+                ctx.sink.cloned(),
+                ctx.db,
+                &ctx.acp_manager,
+                session.id.clone(),
+                "/compact".to_string(),
+                None,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "sessions");
+            let updated_session = service::get_session(ctx.db, session.id.clone())
+                .await
+                .unwrap_or(session);
+            let project_names = project_name_map(ctx.db).await?;
+            let context_percent = session_context_percent(ctx.db, &updated_session.id).await;
+            Ok(json!({
+                "ok": true,
+                "action": "compact",
+                "sessionId": updated_session.id,
+                "compacted": true,
+                "session": serialize_session_summary(&updated_session, &project_names, false, 0),
+                "contextPercent": context_percent,
+            }))
+        }
+        "switch_agent" => {
+            let raw_agent = opt_str(args, "agentConnectionId")
+                .or_else(|| opt_str(args, "agentName"))
+                .ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "Action 'switch_agent' requires 'agentConnectionId' or 'agentName'.",
+                    )
+                })?;
+            let session = resolve_session(ctx.db, sid, opt_str(args, "projectName")).await?;
+            if is_self_session(ctx, &session.id) {
+                return Err(AppControlError::self_target_forbidden("app_manage_session"));
+            }
+            if session
+                .worker_node_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some()
+            {
+                return Err(AppControlError::invalid_params(
+                    "Action 'switch_agent' is only supported for local sessions.",
+                ));
+            }
+            let target_agent = resolve_agent_connection(ctx.db, raw_agent).await?;
+            if session.agent_connection_id.as_deref() == Some(target_agent.id.as_str()) {
+                return Err(AppControlError::invalid_params(format!(
+                    "Session '{}' is already using agent '{}'.",
+                    session.id, target_agent.name
+                )));
+            }
+            let transfer_mode = match opt_str(args, "contextMode") {
+                Some(raw) => ContextTransferMode::from_str_opt(raw).ok_or_else(|| {
+                    AppControlError::invalid_params(format!(
+                        "Invalid 'contextMode' '{}'. Expected recent, full, compacted, or fresh.",
+                        raw
+                    ))
+                })?,
+                None => ContextTransferMode::Recent,
+            };
+            let res = service::switch_session_context(
+                ctx.sink.cloned(),
+                ctx.db,
+                &ctx.acp_manager,
+                session.id.clone(),
+                Some(target_agent.id.clone()),
+                None,
+                None,
+                transfer_mode,
+                None,
+            )
+            .await
+            .map_err(AppControlError::action_failed)?;
+            let project_names = project_name_map(ctx.db).await?;
+            let is_running = ctx
+                .acp_manager
+                .active_turns
+                .lock()
+                .ok()
+                .map(|m| m.contains_key(&res.session.id))
+                .unwrap_or(false);
+            emit_app_control_changed(ctx.sink, "sessions");
+            Ok(json!({
+                "ok": true,
+                "action": "switch_agent",
+                "session": serialize_session_summary(&res.session, &project_names, is_running, 0),
+                "agentConnectionId": target_agent.id,
+                "agentName": target_agent.name,
+                "configOptions": res.config_options,
+                "resolvedModel": res.session.resolved_model,
+                "resolvedMode": res.session.resolved_mode,
+                "contextMode": res.session.pending_context_mode,
+                "worktreeBranch": res.session.worktree_branch,
+                "worktreePath": res.session.worktree_path,
+                "handoffMessageId": res.handoff_message.id,
+                "usedNativeCompact": res.used_native_compact,
+            }))
+        }
         other => Err(AppControlError::invalid_params(format!(
             "Unsupported session action '{}'.",
             other
@@ -6059,6 +6770,10 @@ pub fn call_workspace_tool<'a>(
         match name {
             "app_list_sessions" => handle_list_sessions(ctx, args).await,
             "app_get_session_status" => handle_get_session_status(ctx, args).await,
+            "app_get_session_config_options" => {
+                handle_get_session_config_options(ctx, args).await
+            }
+            "app_set_session_config_option" => handle_set_session_config_option(ctx, args).await,
             "app_create_session" => handle_create_session(ctx, args).await,
             "app_send_prompt" => handle_send_prompt(ctx, args).await,
             "app_answer_question" => handle_answer_question(ctx, args).await,

@@ -220,6 +220,24 @@ pub struct Session {
     pub workstream_status: Option<String>,
     #[serde(default)]
     pub workstream_dismissed_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub completion_state: Option<String>,
+    #[serde(default)]
+    pub completion_error: Option<String>,
+    #[serde(default)]
+    pub failure_category: Option<String>,
+    #[serde(default)]
+    pub resolved_model: Option<String>,
+    #[serde(default)]
+    pub resolved_mode: Option<String>,
+    #[serde(default)]
+    pub resolved_thought_level: Option<String>,
+    #[serde(default)]
+    pub resolved_effort_level: Option<String>,
+    #[serde(default)]
+    pub resolved_context_mode: Option<String>,
+    #[serde(default)]
+    pub resolved_permission_policy: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

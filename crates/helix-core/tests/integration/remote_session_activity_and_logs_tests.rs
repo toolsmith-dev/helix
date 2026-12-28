@@ -845,6 +845,9 @@ async fn get_session_live_state_and_clear_logs_bridge_to_remote_worker() {
             summary: "session/update (agent_message_chunk)".to_string(),
             raw: "{\"jsonrpc\":\"2.0\"}".to_string(),
         }],
+        completion_state: None,
+        completion_error: None,
+        failure_category: None,
     });
 
     let node = create_worker_node(
