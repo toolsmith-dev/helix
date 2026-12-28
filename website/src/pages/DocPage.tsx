@@ -19,23 +19,49 @@ interface DocPageProps {
 }
 
 async function copyTextToClipboard(text: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return;
-  } catch {
-    // Clipboard API can be unavailable in non-secure contexts or denied by permissions.
+  const clipboard = navigator.clipboard;
+  if (clipboard && typeof clipboard.writeText === 'function') {
+    try {
+      await clipboard.writeText(text);
+      return;
+    } catch {
+      // Clipboard API can be unavailable in non-secure contexts or denied by permissions.
+    }
   }
 
+  const previouslyFocused = document.activeElement;
   const textarea = document.createElement('textarea');
   textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.setAttribute('aria-hidden', 'true');
+  textarea.tabIndex = -1;
   textarea.style.position = 'fixed';
+  textarea.style.top = '0';
+  textarea.style.left = '0';
+  textarea.style.width = '1px';
+  textarea.style.height = '1px';
+  textarea.style.padding = '0';
+  textarea.style.border = '0';
   textarea.style.opacity = '0';
+  textarea.style.pointerEvents = 'none';
   document.body.appendChild(textarea);
-  textarea.select();
+
+  let copied = false;
   try {
-    document.execCommand('copy');
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    copied = document.execCommand('copy');
+  } catch {
+    copied = false;
   } finally {
     document.body.removeChild(textarea);
+    if (previouslyFocused instanceof HTMLElement) {
+      previouslyFocused.focus({ preventScroll: true });
+    }
+  }
+
+  if (!copied) {
+    throw new Error('Failed to copy text to clipboard');
   }
 }
 
@@ -119,7 +145,11 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
       if (copyBtn) {
         const encoded = copyBtn.getAttribute('data-copy-code') || '';
         const text = decodeURIComponent(encoded);
-        await copyTextToClipboard(text);
+        try {
+          await copyTextToClipboard(text);
+        } catch {
+          return;
+        }
         copyBtn.textContent = 'Copied';
         copyBtn.classList.add('text-emerald-300', 'border-emerald-400/25', 'bg-emerald-500/10');
         setTimeout(() => {
@@ -153,13 +183,13 @@ export function DocPage({ slug, onNavigate }: DocPageProps) {
         if (!id) return;
         e.preventDefault();
         const sectionUrl = `${window.location.origin}${window.location.pathname}${window.location.search}#${id}`;
-        window.history.replaceState(window.history.state, '', `#${id}`);
         try {
           await copyTextToClipboard(sectionUrl);
         } catch {
           return;
         }
         if (!active) return;
+        window.history.replaceState(window.history.state, '', `#${id}`);
 
         clearCopyFeedback();
         headingAnchor.classList.add('is-copied');
