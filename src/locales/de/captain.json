@@ -235,5 +235,25 @@
     "preCheck": "Vorprüfung {{progress}}",
     "wakeOn": "Wecken bei {{label}}",
     "cancelling": "Wird abgebrochen…"
+  },
+  "contextHealth": {
+    "title": "Kontextzustand",
+    "close": "Kontextzustand-Details schließen",
+    "ariaLabel": "{{turns}} Runden · {{health}} ({{pct}}%)",
+    "ariaLabelNoPct": "{{turns}} Runden · {{health}}",
+    "health": {
+      "ok": "Kontext OK",
+      "amber": "Kontextdruck",
+      "red": "Kontext kritisch"
+    },
+    "tooltip": {
+      "title": "Kontextzustand",
+      "turns": "Runden",
+      "messages": "Nachrichten",
+      "estimatedInputTokens": "Geschätzte Eingabe-Tokens",
+      "estimateLabel": "(geschätzt)",
+      "windowPercent": "Des Kontextfensters",
+      "lastCompacted": "Zuletzt kompaktiert"
+    }
   }
 }

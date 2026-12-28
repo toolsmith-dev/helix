@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import SessionView from "../SessionView";
 import { DEFAULT_SETTINGS } from "../../settings";
 import { clearAllSessionSidePanelStates } from "../../utils/sessionSidePanelState";
@@ -2088,5 +2095,134 @@ describe("SessionView Captain Mode integration", () => {
         screen.queryByRole("button", { name: "Approve & merge" }),
       ).not.toBeInTheDocument();
     });
+  });
+
+  it("renders context-health chip in the Captain composer from session stats and shows last compacted in the tooltip", async () => {
+    getSessionStatsMock.mockResolvedValue({
+      turns: 320,
+      steps: 900,
+      llmMs: 0,
+      toolMs: 0,
+      ttftSumMs: 0,
+      ttftCount: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedReadTokens: 0,
+      totalTokens: 0,
+      contextUsed: 67500,
+      contextSize: 100000,
+      lastCompactedAt: "2026-12-27T10:00:00Z",
+    });
+
+    render(
+      <SessionView
+        session={captainSession}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const chip = await screen.findByTestId("context-health-chip");
+    expect(chip).toHaveAttribute("data-health", "amber");
+    expect(chip).toHaveTextContent("320 turns");
+    expect(chip).toHaveTextContent(/context pressure/i);
+    expect(chip).toHaveTextContent(/68%/);
+
+    fireEvent.pointerEnter(chip, { pointerType: "mouse" });
+    const tooltip = screen.getByTestId("context-health-tooltip");
+    expect(within(tooltip).getByText("Last compacted")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("context-health-last-compacted").textContent,
+    ).toBeTruthy();
+  });
+
+  it("dispatches /compact when the compact nudge suggested action is clicked", async () => {
+    const threadMessages: Message[] = [
+      {
+        id: "m-cap-compact-nudge",
+        session_id: "cap-1",
+        role: "assistant",
+        content:
+          "This thread is at 68% of its context window. Compact it to keep things fast, or start a fresh thread.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "Context is getting full",
+          suggestedActions: [
+            { label: "Compact this thread", prompt: "/compact" },
+            { label: "Start new thread", prompt: "/new" },
+          ],
+        }),
+        created_at: "2026-12-26T00:00:00Z",
+      },
+    ];
+    listMessagesMock.mockResolvedValue(threadMessages);
+
+    render(
+      <SessionView
+        session={{ ...captainSession, agent_connection_id: "agent-1" }}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const compactBtn = await screen.findByRole("button", {
+      name: "Compact this thread",
+    });
+    expect(compactBtn).toHaveAttribute("title", "/compact");
+    fireEvent.click(compactBtn);
+    await waitFor(() => {
+      expect(sendPromptMock).toHaveBeenCalledWith(
+        "cap-1",
+        "/compact",
+        undefined,
+      );
+    });
+  });
+
+  it("triggers onNewSession when the compact nudge Start new thread action is clicked", async () => {
+    const onNewSession = vi.fn().mockResolvedValue(undefined);
+    const threadMessages: Message[] = [
+      {
+        id: "m-cap-new-thread-nudge",
+        session_id: "cap-1",
+        role: "assistant",
+        content:
+          "This thread is at 68% of its context window. Compact it to keep things fast, or start a fresh thread.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "Context is getting full",
+          suggestedActions: [
+            { label: "Compact this thread", prompt: "/compact" },
+            { label: "Start new thread", prompt: "/new" },
+          ],
+        }),
+        created_at: "2026-12-26T00:00:00Z",
+      },
+    ];
+    listMessagesMock.mockResolvedValue(threadMessages);
+
+    render(
+      <SessionView
+        session={{ ...captainSession, agent_connection_id: "agent-1" }}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+        onOpenSession={vi.fn()}
+        onNewSession={onNewSession}
+      />,
+    );
+
+    const newBtn = await screen.findByRole("button", {
+      name: "Start new thread",
+    });
+    expect(newBtn).toHaveAttribute("title", "/new");
+    fireEvent.click(newBtn);
+    await waitFor(() => {
+      expect(onNewSession).toHaveBeenCalledTimes(1);
+    });
+    expect(sendPromptMock).not.toHaveBeenCalled();
   });
 });

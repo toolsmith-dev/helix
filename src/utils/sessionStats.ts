@@ -11,6 +11,7 @@ export interface SessionStats {
   totalTokens: number;
   contextUsed: number | null;
   contextSize: number | null;
+  lastCompactedAt?: string | null;
 }
 
 export interface DerivedSessionStats {
@@ -34,6 +35,7 @@ export function createEmptySessionStats(): SessionStats {
     totalTokens: 0,
     contextUsed: null,
     contextSize: null,
+    lastCompactedAt: null,
   };
 }
 
@@ -93,17 +95,20 @@ export function applyCompactionToStats(
   compaction: {
     status: string;
     afterTokens?: number | null;
+    completedAt?: string | null;
   },
 ): SessionStats {
-  if (
-    compaction.status.toLowerCase() === "completed" &&
-    typeof compaction.afterTokens === "number" &&
-    Number.isFinite(compaction.afterTokens) &&
-    compaction.afterTokens >= 0
-  ) {
+  if (compaction.status.toLowerCase() === "completed") {
+    const hasAfterTokens =
+      typeof compaction.afterTokens === "number" &&
+      Number.isFinite(compaction.afterTokens) &&
+      compaction.afterTokens >= 0;
     return {
       ...stats,
-      contextUsed: compaction.afterTokens,
+      contextUsed: hasAfterTokens
+        ? (compaction.afterTokens as number)
+        : stats.contextUsed,
+      lastCompactedAt: compaction.completedAt ?? new Date().toISOString(),
     };
   }
   return stats;
@@ -150,6 +155,25 @@ export function formatCompactTokens(n: number): string {
     return `${val >= 10 ? Math.round(val) : val.toFixed(1).replace(/\.0$/, "")}K`;
   }
   return String(Math.round(n));
+}
+
+export function computeContextPercent(
+  contextUsed: number | null,
+  contextSize: number | null,
+): number | null {
+  if (
+    contextUsed === null ||
+    contextSize === null ||
+    !Number.isFinite(contextUsed) ||
+    !Number.isFinite(contextSize) ||
+    contextSize <= 0
+  ) {
+    return null;
+  }
+  return Math.max(
+    0,
+    Math.min(100, Math.round((contextUsed / contextSize) * 100)),
+  );
 }
 
 export function formatStatDuration(ms: number): string {

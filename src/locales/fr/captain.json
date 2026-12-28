@@ -235,5 +235,25 @@
     "preCheck": "Pré-vérification {{progress}}",
     "wakeOn": "Réveil sur {{label}}",
     "cancelling": "Annulation…"
+  },
+  "contextHealth": {
+    "title": "Santé du contexte",
+    "close": "Fermer les détails de santé du contexte",
+    "ariaLabel": "{{turns}} tours · {{health}} ({{pct}}%)",
+    "ariaLabelNoPct": "{{turns}} tours · {{health}}",
+    "health": {
+      "ok": "contexte OK",
+      "amber": "pression contexte",
+      "red": "contexte critique"
+    },
+    "tooltip": {
+      "title": "Santé du contexte",
+      "turns": "Tours",
+      "messages": "Messages",
+      "estimatedInputTokens": "Tokens d'entrée estimés",
+      "estimateLabel": "(estimé)",
+      "windowPercent": "De la fenêtre de contexte",
+      "lastCompacted": "Dernière compactation"
+    }
   }
 }

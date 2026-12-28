@@ -235,5 +235,25 @@
     "preCheck": "预检 {{progress}}",
     "wakeOn": "唤醒条件：{{label}}",
     "cancelling": "正在取消…"
+  },
+  "contextHealth": {
+    "title": "上下文健康",
+    "close": "关闭上下文健康详情",
+    "ariaLabel": "{{turns}} 轮 · {{health}} ({{pct}}%)",
+    "ariaLabelNoPct": "{{turns}} 轮 · {{health}}",
+    "health": {
+      "ok": "上下文正常",
+      "amber": "上下文压力",
+      "red": "上下文危急"
+    },
+    "tooltip": {
+      "title": "上下文健康",
+      "turns": "轮次",
+      "messages": "消息",
+      "estimatedInputTokens": "预估输入 Token",
+      "estimateLabel": "(估算)",
+      "windowPercent": "占上下文窗口",
+      "lastCompacted": "上次压缩"
+    }
   }
 }
