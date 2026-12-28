@@ -293,7 +293,7 @@ async fn omp_partial_todo_reminder_plan_frame_keeps_completed_entries() {
     );
     assert_eq!(
         updates[1], expected_merged,
-        "partial todo_reminder frame must keep completed entries, update present statuses, and not duplicate"
+        "partial todo_reminder frame must keep completed entries and order without duplicating or corrupting entries"
     );
 
     let persisted = persisted_plan_messages(&db, &session_id).await;
@@ -304,7 +304,7 @@ async fn omp_partial_todo_reminder_plan_frame_keeps_completed_entries() {
     );
     assert_eq!(
         persisted[0], expected_merged,
-        "persisted role=plan message must use the merged plan"
+        "persisted role=plan message must use the preserved plan"
     );
 }
 
@@ -594,6 +594,105 @@ async fn omp_status_changed_unfinished_plan_frame_replaces_known_plan() {
     assert_eq!(
         updates[1], expected,
         "an unfinished frame with a changed status is not an exact reminder and must replace"
+    );
+    let persisted = persisted_plan_messages(&db, &session_id).await;
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0], expected);
+}
+
+#[tokio::test]
+async fn omp_exact_reminder_with_duplicate_contents_preserves_completed_entry() {
+    let db = init_memory_db().await.unwrap();
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let sink = RecordingEventSink::new();
+    let transport = PlanFramesMockTransport::new(vec![
+        json!([
+            plan_json("Run tests", "completed"),
+            plan_json("Run tests", "pending"),
+        ]),
+        // Exact unfinished sequence with duplicate content: must keep known as-is.
+        json!([plan_json("Run tests", "pending")]),
+    ]);
+    let session_id = setup_session(
+        &db,
+        &acp_manager,
+        transport,
+        "OMP Mock Agent",
+        r#"{"command":"omp"}"#,
+    )
+    .await;
+
+    send_prompt(
+        Some(sink.clone()),
+        &db,
+        &acp_manager,
+        session_id.clone(),
+        "keep the duplicate plan".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let expected = vec![
+        entry("Run tests", "completed"),
+        entry("Run tests", "pending"),
+    ];
+    let updates = sink.plan_updates();
+    assert_eq!(updates.len(), 2);
+    assert_eq!(
+        updates[1], expected,
+        "exact reminder with duplicate contents must not corrupt the completed entry"
+    );
+    let persisted = persisted_plan_messages(&db, &session_id).await;
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0], expected);
+}
+
+#[tokio::test]
+async fn omp_exact_reminder_with_duplicate_contents_preserves_statuses_in_order() {
+    let db = init_memory_db().await.unwrap();
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let sink = RecordingEventSink::new();
+    let transport = PlanFramesMockTransport::new(vec![
+        json!([
+            plan_json("Run tests", "pending"),
+            plan_json("Run tests", "in_progress"),
+        ]),
+        // Identical duplicate-content unfinished sequence: both statuses survive.
+        json!([
+            plan_json("Run tests", "pending"),
+            plan_json("Run tests", "in_progress"),
+        ]),
+    ]);
+    let session_id = setup_session(
+        &db,
+        &acp_manager,
+        transport,
+        "OMP Mock Agent",
+        r#"{"command":"omp"}"#,
+    )
+    .await;
+
+    send_prompt(
+        Some(sink.clone()),
+        &db,
+        &acp_manager,
+        session_id.clone(),
+        "keep the duplicate statuses".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let expected = vec![
+        entry("Run tests", "pending"),
+        entry("Run tests", "in_progress"),
+    ];
+    let updates = sink.plan_updates();
+    assert_eq!(updates.len(), 2);
+    assert_eq!(
+        updates[1], expected,
+        "exact reminder with duplicate contents must preserve both statuses in order"
     );
     let persisted = persisted_plan_messages(&db, &session_id).await;
     assert_eq!(persisted.len(), 1);

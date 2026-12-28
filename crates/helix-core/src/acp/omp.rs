@@ -510,37 +510,17 @@ fn is_partial_plan_reminder(known: &[PlanEntry], incoming: &[PlanEntry]) -> bool
     unfinished.next().is_none()
 }
 
-/// Merge a partial reminder frame into the known plan: keep known entries
-/// absent from the frame, update statuses for entries present, and never
-/// append or duplicate entries. Known plan order is preserved.
-fn merge_partial_plan_reminder(known: &[PlanEntry], incoming: &[PlanEntry]) -> Vec<PlanEntry> {
-    known
-        .iter()
-        .map(|known_entry| {
-            if let Some(incoming_entry) = incoming
-                .iter()
-                .find(|incoming_entry| incoming_entry.content == known_entry.content)
-            {
-                let mut merged = known_entry.clone();
-                merged.status = incoming_entry.status.clone();
-                merged
-            } else {
-                known_entry.clone()
-            }
-        })
-        .collect()
-}
-
-/// Resolve the effective plan after a `SessionUpdate::Plan` frame. OMP agent
-/// connections merge partial `todo_reminder` frames; every other frame (full
-/// update, addition/rename/removal, empty auto-clear) replaces the plan.
+/// Resolve the effective plan after a `SessionUpdate::Plan` frame. For OMP
+/// agent connections, an exact `todo_reminder` frame keeps the known plan
+/// unchanged (preserving completed entries); every other frame (full update,
+/// addition/rename/removal, empty auto-clear) replaces the plan.
 pub fn apply_plan_frame(
     known: &[PlanEntry],
     incoming: &[PlanEntry],
     is_omp_agent: bool,
 ) -> Vec<PlanEntry> {
     if is_omp_agent && is_partial_plan_reminder(known, incoming) {
-        merge_partial_plan_reminder(known, incoming)
+        known.to_vec()
     } else {
         incoming.to_vec()
     }
