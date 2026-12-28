@@ -1796,10 +1796,11 @@ describe("SessionView (composer)", () => {
         expect(
           await screen.findByRole("button", { name: "Voice input" }),
         ).toBeInTheDocument();
-        await waitFor(() => {
-          expect(api.voicePrewarm).toHaveBeenCalledTimes(1);
+        await act(async () => {
+          await Promise.resolve();
         });
-        // Prewarm must never touch the microphone or trigger downloads
+        // Unlocking voice must never prewarm, touch the microphone, or trigger downloads
+        expect(api.voicePrewarm).not.toHaveBeenCalled();
         expect(getUserMediaMock).not.toHaveBeenCalled();
         expect(api.downloadVoiceModel).not.toHaveBeenCalled();
         unmount();
@@ -1825,18 +1826,20 @@ describe("SessionView (composer)", () => {
       }
     });
 
-    it("prewarms voice once on composer mount without touching microphone or downloading", async () => {
+    it("does not prewarm voice on composer mount without user action", async () => {
       vi.mocked(backend.isTauriEnv).mockReturnValue(true);
       vi.mocked(api.voicePrewarm).mockClear();
       vi.mocked(api.downloadVoiceModel).mockClear();
 
       render(<SessionView session={baseSession} onBack={vi.fn()} />);
       await screen.findByRole("button", { name: "Voice input" });
-
-      await waitFor(() => {
-        expect(api.voicePrewarm).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await Promise.resolve();
       });
+
+      expect(api.voicePrewarm).not.toHaveBeenCalled();
       expect(api.downloadVoiceModel).not.toHaveBeenCalled();
+      expect(api.voiceStreamStart).not.toHaveBeenCalled();
     });
 
     it("renders non-destructive live transcript preview, cancels cleanly on Esc, and inserts final transcript at saved cursor on stop", async () => {
@@ -1914,6 +1917,8 @@ describe("SessionView (composer)", () => {
           "textbox",
         )) as HTMLTextAreaElement;
 
+        expect(api.voicePrewarm).not.toHaveBeenCalled();
+
         // Seed existing draft and place cursor after "Hello" (index 5)
         fireEvent.change(textarea, { target: { value: "Hello world" } });
         textarea.setSelectionRange(5, 5);
@@ -1922,6 +1927,14 @@ describe("SessionView (composer)", () => {
         // Start recording (first session — test Esc cancel)
         fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
         await screen.findByRole("button", { name: "Stop recording" });
+        await waitFor(() => {
+          expect(api.getVoiceStatus).toHaveBeenCalled();
+          expect(api.voiceStreamStart).toHaveBeenCalledWith(
+            baseSession.id,
+            16_000,
+          );
+        });
+        expect(api.voicePrewarm).not.toHaveBeenCalled();
 
         // Emit live partial transcript
         await act(async () => {
