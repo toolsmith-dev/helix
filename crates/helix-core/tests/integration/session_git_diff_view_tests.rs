@@ -526,6 +526,7 @@ fn diff_scope_parsing_and_serialization_roundtrip() {
         merge_base: Some("abc123".to_string()),
         has_worktree: true,
         is_git: true,
+        file_meta: std::collections::BTreeMap::new(),
         files: Vec::new(),
     };
     let json = serde_json::to_value(&view).unwrap();
@@ -536,4 +537,360 @@ fn diff_scope_parsing_and_serialization_roundtrip() {
     assert_eq!(json["hasWorktree"], true);
     assert_eq!(json["isGit"], true);
     assert_eq!(json["files"], serde_json::json!([]));
+    assert!(json.get("fileMeta").is_none());
+
+    let mut meta_view = view.clone();
+    meta_view.file_meta.insert(
+        "new name.txt".to_string(),
+        service::SessionGitFileMeta {
+            old_path: Some("old name.txt".to_string()),
+            committed: true,
+            uncommitted: false,
+        },
+    );
+    let meta_json = serde_json::to_value(&meta_view).unwrap();
+    assert_eq!(
+        meta_json["fileMeta"]["new name.txt"]["oldPath"],
+        "old name.txt"
+    );
+    assert_eq!(meta_json["fileMeta"]["new name.txt"]["committed"], true);
+    assert_eq!(meta_json["fileMeta"]["new name.txt"]["uncommitted"], false);
+}
+
+#[tokio::test]
+async fn content_identical_rename_empty_files_and_mode_only_changes_are_reported() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+    let tmp = TempDirGuard::new("helix-rename-empty-mode-diff");
+    init_repo(tmp.path(), "main");
+
+    write_file(tmp.path(), "old name.txt", "alpha\nbeta\ngamma\ndelta\n");
+    write_file(tmp.path(), "mode.sh", "#!/bin/sh\necho mode\n");
+    write_file(tmp.path(), "mode-uncommitted.sh", "#!/bin/sh\necho uncommitted\n");
+    commit_all(tmp.path(), "base");
+
+    run_git(tmp.path(), &["checkout", "-q", "-b", "feat/meta-changes"]);
+    run_git(tmp.path(), &["mv", "old name.txt", "new name.txt"]);
+    write_file(tmp.path(), "empty-added.txt", "");
+    run_git(tmp.path(), &["update-index", "--chmod=+x", "mode.sh"]);
+    commit_all(tmp.path(), "rename, empty files and mode change");
+
+    write_file(tmp.path(), "empty-untracked.txt", "");
+    run_git(
+        tmp.path(),
+        &["update-index", "--chmod=+x", "mode-uncommitted.sh"],
+    );
+
+    let (project, session) = create_project_and_session(&db, tmp.path(), "Meta diff").await;
+    let view = service::get_session_git_diff_view(&db, &acp, session.id.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(view.scope, SessionGitDiffScope::Branch);
+    assert_eq!(view.base_branch.as_deref(), Some("main"));
+
+    let renamed = file_in(&view, "new name.txt").expect("content-identical rename");
+    assert_eq!(renamed.status, "renamed");
+    assert_eq!(renamed.added, 0);
+    assert_eq!(renamed.removed, 0);
+    assert_eq!(renamed.diff, "");
+    assert!(renamed.diff_omitted_reason.is_none());
+    let renamed_meta = view
+        .file_meta
+        .get("new name.txt")
+        .expect("rename metadata");
+    assert_eq!(renamed_meta.old_path.as_deref(), Some("old name.txt"));
+    assert!(renamed_meta.committed);
+    assert!(!renamed_meta.uncommitted);
+
+    let empty_added = file_in(&view, "empty-added.txt").expect("empty committed add");
+    assert_eq!(empty_added.status, "added");
+    assert_eq!(empty_added.added, 0);
+    assert_eq!(empty_added.removed, 0);
+    assert_eq!(empty_added.diff, "");
+    let empty_added_meta = view.file_meta.get("empty-added.txt").unwrap();
+    assert!(empty_added_meta.committed);
+    assert!(!empty_added_meta.uncommitted);
+
+    let mode_only = file_in(&view, "mode.sh").expect("committed mode-only change");
+    assert_eq!(mode_only.status, "modified");
+    assert_eq!(mode_only.added, 0);
+    assert_eq!(mode_only.removed, 0);
+    assert_eq!(mode_only.diff, "");
+    let mode_meta = view.file_meta.get("mode.sh").unwrap();
+    assert!(mode_meta.committed);
+    assert!(!mode_meta.uncommitted);
+
+    let empty_untracked =
+        file_in(&view, "empty-untracked.txt").expect("empty untracked add");
+    assert_eq!(empty_untracked.status, "added");
+    assert_eq!(empty_untracked.diff, "");
+    let empty_untracked_meta = view.file_meta.get("empty-untracked.txt").unwrap();
+    assert!(!empty_untracked_meta.committed);
+    assert!(empty_untracked_meta.uncommitted);
+
+    let mode_uncommitted =
+        file_in(&view, "mode-uncommitted.sh").expect("uncommitted mode-only change");
+    assert_eq!(mode_uncommitted.status, "modified");
+    assert_eq!(mode_uncommitted.diff, "");
+    let mode_uncommitted_meta = view.file_meta.get("mode-uncommitted.sh").unwrap();
+    assert!(!mode_uncommitted_meta.committed);
+    assert!(mode_uncommitted_meta.uncommitted);
+
+    // Working-tree scope keeps base metadata but excludes committed-only entries.
+    let working_view = service::get_session_git_diff_view(
+        &db,
+        &acp,
+        session.id.clone(),
+        Some("workingTree".to_string()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(working_view.scope, SessionGitDiffScope::WorkingTree);
+    assert!(file_in(&working_view, "new name.txt").is_none());
+    assert!(file_in(&working_view, "empty-added.txt").is_none());
+    assert!(file_in(&working_view, "mode.sh").is_none());
+    assert!(file_in(&working_view, "empty-untracked.txt").is_some());
+    let wt_mode = file_in(&working_view, "mode-uncommitted.sh").expect("uncommitted mode change");
+    assert!(!working_view.file_meta.get("mode-uncommitted.sh").unwrap().committed);
+    assert!(working_view.file_meta.get("mode-uncommitted.sh").unwrap().uncommitted);
+    assert_eq!(wt_mode.status, "modified");
+    assert_eq!(project.id, session.project_id.unwrap());
+}
+
+#[tokio::test]
+async fn empty_deleted_files_are_reported_committed_and_uncommitted() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+    let tmp = TempDirGuard::new("helix-empty-deleted-diff");
+    init_repo(tmp.path(), "main");
+    write_file(tmp.path(), "empty-committed-delete.txt", "");
+    write_file(tmp.path(), "empty-working-delete.txt", "");
+    write_file(tmp.path(), "base.txt", "base\n");
+    commit_all(tmp.path(), "base");
+
+    run_git(tmp.path(), &["checkout", "-q", "-b", "feat/empty-deletes"]);
+    run_git(tmp.path(), &["rm", "-q", "empty-committed-delete.txt"]);
+    commit_all(tmp.path(), "delete empty file");
+    fs::remove_file(tmp.path().join("empty-working-delete.txt")).unwrap();
+
+    let (project, session) = create_project_and_session(&db, tmp.path(), "Empty delete diff").await;
+    let view = service::get_session_git_diff_view(&db, &acp, session.id, None)
+        .await
+        .unwrap();
+    assert_eq!(view.scope, SessionGitDiffScope::Branch);
+    assert_eq!(view.base_branch.as_deref(), Some("main"));
+
+    let committed = file_in(&view, "empty-committed-delete.txt")
+        .expect("committed empty deletion");
+    assert_eq!(committed.status, "deleted");
+    assert_eq!(committed.added, 0);
+    assert_eq!(committed.removed, 0);
+    assert_eq!(committed.diff, "");
+    let committed_meta = view.file_meta.get("empty-committed-delete.txt").unwrap();
+    assert!(committed_meta.committed);
+    assert!(!committed_meta.uncommitted);
+
+    let uncommitted = file_in(&view, "empty-working-delete.txt")
+        .expect("uncommitted empty deletion");
+    assert_eq!(uncommitted.status, "deleted");
+    assert_eq!(uncommitted.diff, "");
+    let uncommitted_meta = view.file_meta.get("empty-working-delete.txt").unwrap();
+    assert!(!uncommitted_meta.committed);
+    assert!(uncommitted_meta.uncommitted);
+    assert_eq!(project.id, session.project_id.unwrap());
+}
+
+#[tokio::test]
+async fn git_rm_cached_with_untracked_file_at_same_path_is_not_reported_deleted() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+    let tmp = TempDirGuard::new("helix-rm-cached-untracked-diff");
+    init_repo(tmp.path(), "main");
+    write_file(tmp.path(), "f.txt", "hello\n");
+    write_file(tmp.path(), "base.txt", "base\n");
+    commit_all(tmp.path(), "base");
+
+    run_git(tmp.path(), &["checkout", "-q", "-b", "feat/rm-cached"]);
+    run_git(tmp.path(), &["rm", "-q", "--cached", "f.txt"]);
+    // f.txt is still on disk as an untracked file.
+
+    let (_project, session) = create_project_and_session(&db, tmp.path(), "rm cached diff").await;
+    let view = service::get_session_git_diff_view(&db, &acp, session.id, None)
+        .await
+        .unwrap();
+    let entry = file_in(&view, "f.txt").expect("f.txt should remain visible");
+    assert_eq!(entry.status, "modified");
+    assert_ne!(entry.status, "deleted");
+    assert_eq!(entry.diff, "");
+    assert!(entry.diff_omitted_reason.is_none());
+    let meta = view.file_meta.get("f.txt").unwrap();
+    assert!(!meta.committed);
+    assert!(meta.uncommitted);
+}
+
+#[tokio::test]
+async fn stale_local_main_does_not_leak_upstream_commits_into_branch_diff() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+    let tmp = TempDirGuard::new("helix-stale-local-main-diff");
+    init_repo(tmp.path(), "main");
+    write_file(tmp.path(), "base.txt", "base\n");
+    let base_sha = commit_all(tmp.path(), "base");
+
+    // Advance a temporary branch, then expose that commit as origin/main while local main
+    // remains stale at base_sha (common unpulled clone scenario).
+    run_git(tmp.path(), &["checkout", "-q", "-b", "temp-upstream"]);
+    write_file(tmp.path(), "upstream.txt", "upstream commit\n");
+    let upstream_sha = commit_all(tmp.path(), "upstream work");
+    run_git(tmp.path(), &["checkout", "-q", "main"]);
+    run_git(tmp.path(), &["reset", "--hard", &base_sha]);
+    run_git(
+        tmp.path(),
+        &["update-ref", "refs/remotes/origin/main", &upstream_sha],
+    );
+    run_git(
+        tmp.path(),
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+
+    run_git(tmp.path(), &["checkout", "-q", "-b", "feat/from-origin", &upstream_sha]);
+    write_file(tmp.path(), "feature.txt", "feature work\n");
+    let feature_sha = commit_all(tmp.path(), "feature work");
+    assert_ne!(feature_sha, upstream_sha);
+
+    let (_project, session) = create_project_and_session(&db, tmp.path(), "Stale main diff").await;
+    let view = service::get_session_git_diff_view(&db, &acp, session.id, None)
+        .await
+        .unwrap();
+    assert_eq!(view.scope, SessionGitDiffScope::Branch);
+    assert_eq!(view.branch.as_deref(), Some("feat/from-origin"));
+    assert_eq!(view.base_branch.as_deref(), Some("main"));
+    assert_eq!(view.merge_base.as_deref(), Some(upstream_sha.as_str()));
+    assert!(file_in(&view, "feature.txt").is_some());
+    assert!(file_in(&view, "upstream.txt").is_none());
+    assert!(file_in(&view, "base.txt").is_none());
+}
+
+#[tokio::test]
+async fn source_control_binding_lagging_remote_ref_uses_newer_origin_merge_base() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+    let tmp = TempDirGuard::new("helix-binding-lag-diff");
+    init_repo(tmp.path(), "main");
+    write_file(tmp.path(), "base.txt", "base\n");
+    let base_sha = commit_all(tmp.path(), "base");
+    run_git(tmp.path(), &["branch", "release", &base_sha]);
+
+    // A temporary branch holds the newer origin/release commit; local release stays stale.
+    run_git(tmp.path(), &["checkout", "-q", "-b", "temp-release"]);
+    write_file(tmp.path(), "release-only.txt", "release commit\n");
+    let release_tip = commit_all(tmp.path(), "release work");
+    run_git(
+        tmp.path(),
+        &["update-ref", "refs/remotes/origin/release", &release_tip],
+    );
+
+    run_git(tmp.path(), &["checkout", "-q", "-b", "feat/from-release", &release_tip]);
+    write_file(tmp.path(), "feature.txt", "feature work\n");
+    commit_all(tmp.path(), "feature work");
+
+    let (project, session) = create_project_and_session(&db, tmp.path(), "Binding lag diff").await;
+    upsert_project_source_control(
+        &db,
+        &project.id,
+        SourceControlProviderKind::Github,
+        "github.com",
+        "owner/repo",
+        "all",
+        "release",
+        false,
+        true,
+    )
+    .await
+    .unwrap();
+
+    let view = service::get_session_git_diff_view(&db, &acp, session.id, None)
+        .await
+        .unwrap();
+    assert_eq!(view.scope, SessionGitDiffScope::Branch);
+    assert_eq!(view.base_branch.as_deref(), Some("release"));
+    assert_eq!(view.merge_base.as_deref(), Some(release_tip.as_str()));
+    assert!(file_in(&view, "feature.txt").is_some());
+    assert!(file_in(&view, "release-only.txt").is_none());
+}
+
+#[test]
+fn working_tree_symlinks_render_link_target_instead_of_target_contents() {
+    let tmp = TempDirGuard::new("helix-symlink-diff");
+    init_repo(tmp.path(), "main");
+    write_file(tmp.path(), "target.txt", "SECRET TARGET CONTENT\n");
+    commit_all(tmp.path(), "base");
+
+    let link_path = tmp.path().join("link.txt");
+    #[cfg(unix)]
+    let created = std::os::unix::fs::symlink("target.txt", &link_path).is_ok();
+    #[cfg(windows)]
+    let created = std::os::windows::fs::symlink_file("target.txt", &link_path).is_ok();
+    #[cfg(not(any(unix, windows)))]
+    let created = false;
+    if !created {
+        // Symlink creation can require elevated privileges / Developer Mode on Windows.
+        return;
+    }
+
+    let view = service::get_directory_git_diff_view(
+        &tmp.path_str(),
+        SessionGitDiffScope::Auto,
+        None,
+        false,
+    );
+    let entry = file_in(&view, "link.txt").expect("untracked symlink entry");
+    assert_eq!(entry.status, "added");
+    assert!(entry.diff.contains("+target.txt"), "diff was {}", entry.diff);
+    assert!(
+        !entry.diff.contains("SECRET TARGET CONTENT"),
+        "symlink target contents must not be read: {}",
+        entry.diff
+    );
+}
+
+#[test]
+fn legacy_remote_diff_view_is_git_only_when_there_is_positive_evidence() {
+    let unknown = service::legacy_remote_session_git_diff_view(
+        SessionGitDiffScope::WorkingTree,
+        None,
+        Vec::new(),
+        false,
+    );
+    assert!(!unknown.is_git);
+    assert!(unknown.files.is_empty());
+
+    let branch_only = service::legacy_remote_session_git_diff_view(
+        SessionGitDiffScope::WorkingTree,
+        Some("main".to_string()),
+        Vec::new(),
+        false,
+    );
+    assert!(branch_only.is_git);
+
+    let files_only = service::legacy_remote_session_git_diff_view(
+        SessionGitDiffScope::WorkingTree,
+        None,
+        vec![service::FileChangeEntry {
+            path: "src/lib.rs".to_string(),
+            status: "modified".to_string(),
+            added: 1,
+            removed: 0,
+            diff: "@@ -0,0 +1 @@\n+fn x() {}".to_string(),
+            pruned: None,
+            diff_omitted_reason: None,
+        }],
+        false,
+    );
+    assert!(files_only.is_git);
+    assert_eq!(files_only.files.len(), 1);
 }

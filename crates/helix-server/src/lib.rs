@@ -3047,9 +3047,18 @@ async fn dispatch_command_core(
                 .get("scope")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
-            let res =
-                service::get_session_git_diff_view(db, acp, str_arg(args, "sessionId")?, scope)
-                    .await?;
+            let base_branch = args
+                .get("baseBranch")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let res = service::get_session_git_diff_view_with_base(
+                db,
+                acp,
+                str_arg(args, "sessionId")?,
+                scope,
+                base_branch,
+            )
+            .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "get_directory_git_diff_view" => {

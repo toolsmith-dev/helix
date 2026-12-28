@@ -1395,6 +1395,13 @@ function handleRpc(cmd, args) {
           removed: 3,
           diff: "@@ -1,3 +1,0 @@\n-# Diff viewer\n-\n-Outdated notes.",
         },
+        {
+          path: "src/utils/new diff helper.ts",
+          status: "renamed",
+          added: 0,
+          removed: 0,
+          diff: "",
+        },
       ];
       const workingTreeFiles = [
         {
@@ -1418,6 +1425,37 @@ function handleRpc(cmd, args) {
           : null,
         hasWorktree: isBranchSession,
         isGit: true,
+        fileMeta:
+          resolvedScope === "branch"
+            ? {
+                "src/components/DiffReviewPanel.tsx": {
+                  committed: true,
+                  uncommitted: false,
+                },
+                "src/components/SessionView.tsx": {
+                  committed: true,
+                  uncommitted: true,
+                },
+                "src/utils/branchDiff.ts": {
+                  committed: false,
+                  uncommitted: true,
+                },
+                "docs/diff-viewer.md": {
+                  committed: true,
+                  uncommitted: false,
+                },
+                "src/utils/new diff helper.ts": {
+                  oldPath: "src/utils/old diff helper.ts",
+                  committed: true,
+                  uncommitted: false,
+                },
+              }
+            : {
+                "src/components/SessionView.tsx": {
+                  committed: false,
+                  uncommitted: true,
+                },
+              },
         files:
           resolvedScope === "branch" ? branchFiles : workingTreeFiles,
       };

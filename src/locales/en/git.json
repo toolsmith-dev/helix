@@ -284,6 +284,14 @@
   "diffReview": {
     "emptyDefault": "No file changes captured yet. Click Review on a Files Changed card in chat.",
     "loading": "Loading changed files…",
+    "refreshing": "Refreshing diff…",
+    "emptyDiff": {
+      "noContent": "No content changes.",
+      "renamedFrom": "Renamed from {{oldPath}} — no content changes.",
+      "renamed": "Renamed — no content changes.",
+      "emptyAdded": "Empty file added.",
+      "emptyDeleted": "Empty file deleted."
+    },
     "emptyBranch": "No changes compared to {{base}} yet.",
     "emptyWorkingTree": "No working-tree changes.",
     "branchContext": {
@@ -353,6 +361,7 @@
       }
     },
     "commit": {
+      "noUncommitted": "All changes on this branch are already committed.",
       "messagePlaceholder": "Commit message...",
       "generateAriaLabel": "Generate Commit Message",
       "generateTitle": "Generate commit message from current diff with AI",
@@ -380,6 +389,10 @@
       "reviewCommentsTitle_other": "{{count}} review comments",
       "openComments": "{{count}} open",
       "renamed": "Renamed",
+      "renamedFrom": "from {{oldPath}}",
+      "committed": "Committed",
+      "uncommitted": "Uncommitted",
+      "mixed": "Committed + uncommitted",
       "revertedFile": "Reverted {{path}}",
       "confirm": "Confirm",
       "cancel": "Cancel",

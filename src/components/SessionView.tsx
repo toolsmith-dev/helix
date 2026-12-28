@@ -2269,13 +2269,18 @@ export default function SessionView({
   const [reviewDiffError, setReviewDiffError] = useState<string | null>(null);
   const [isRefreshingDiff, setIsRefreshingDiff] = useState(false);
   const diffFetchSeqRef = useRef(0);
+  const reviewPanelActiveRef = useRef(false);
+  const reviewDiffScopeRef = useRef<SessionGitDiffScope>("auto");
+  reviewDiffScopeRef.current = reviewDiffScope;
+  const turnScopedChangesRef = useRef<FileChangeEntry[]>([]);
 
   const refreshSessionDiff = useCallback(
     async (
       targetSessionId: string = session.id,
       requestedScope?: SessionGitDiffScope,
+      options?: { preserveTurnChanges?: boolean },
     ): Promise<SessionGitDiffView | null> => {
-      const scope = requestedScope ?? reviewDiffScope;
+      const scope = requestedScope ?? reviewDiffScopeRef.current;
       const seq = ++diffFetchSeqRef.current;
       setIsRefreshingDiff(true);
       try {
@@ -2295,7 +2300,14 @@ export default function SessionView({
         }
         setReviewDiffView(view);
         if (view.isGit !== false) {
-          setReviewChanges(view.files);
+          const preserveTurnChanges = options?.preserveTurnChanges !== false;
+          const turnChanges = preserveTurnChanges
+            ? turnScopedChangesRef.current
+            : [];
+          setReviewChanges(view.files.length > 0 ? view.files : turnChanges);
+          if (!preserveTurnChanges) {
+            turnScopedChangesRef.current = [];
+          }
         }
         setReviewDiffError(null);
         return view;
@@ -2314,18 +2326,27 @@ export default function SessionView({
         }
       }
     },
-    [session.id, reviewDiffScope],
+    [session.id],
   );
   const refreshSessionDiffRef = useRef(refreshSessionDiff);
   refreshSessionDiffRef.current = refreshSessionDiff;
+  const refreshSessionDiffIfActive = useCallback(
+    (targetSessionId: string = session.id, requestedScope?: SessionGitDiffScope) => {
+      if (!reviewPanelActiveRef.current) return;
+      void refreshSessionDiffRef.current(targetSessionId, requestedScope);
+    },
+    [session.id],
+  );
 
   useEffect(() => {
     diffFetchSeqRef.current += 1;
     setReviewChanges([]);
     setReviewDiffView(null);
+    reviewDiffScopeRef.current = "auto";
     setReviewDiffScope("auto");
     setReviewDiffError(null);
     setIsRefreshingDiff(false);
+    turnScopedChangesRef.current = [];
   }, [session.id]);
   const [configOptions, setConfigOptions] = useState<SessionConfigOption[]>([]);
   const [supportsImages, setSupportsImages] = useState(true);
@@ -2493,7 +2514,7 @@ export default function SessionView({
         if (!res?.checkpoint || res.checkpoint.sessionId !== session.id) return;
         void refreshWorktreeState();
         void refreshSessionGitBranchRef.current(session.id);
-        void refreshSessionDiffRef.current(session.id);
+        refreshSessionDiffIfActive(session.id);
       },
     );
     cpRestoredPromise?.then((fn) => {
@@ -3196,6 +3217,7 @@ export default function SessionView({
   const [sidePanelTab, setSidePanelTab] = useState<
     SidePanelTabId | "launcher"
   >(() => initialSidePanelState?.sidePanelTab ?? "launcher");
+  reviewPanelActiveRef.current = showSidePanel && sidePanelTab === "changes";
   useEffect(() => {
     if (isCaptainSession && showSidePanel && sidePanelTab === "captain-log") {
       void refreshCaptainInternalLog();
@@ -4112,7 +4134,8 @@ export default function SessionView({
         Array.isArray(event.payload.changes)
       ) {
         setReviewChanges(event.payload.changes);
-        void refreshSessionDiffRef.current(session.id);
+        turnScopedChangesRef.current = event.payload.changes;
+        refreshSessionDiffIfActive(session.id);
       } else if (event.payload.type === "plan" && event.payload.entries) {
         syncRemoteTurnStart();
         setIsLoading(true);
@@ -4148,7 +4171,7 @@ export default function SessionView({
         isLoadingRef.current = false;
         setIsLoading(false);
         void refreshSessionGitBranchRef.current(session.id);
-        void refreshSessionDiffRef.current(session.id);
+        refreshSessionDiffIfActive(session.id);
         if (!isLocalSendInFlightRef.current) {
           void loadMessages();
           setToolCalls([]);
@@ -4232,7 +4255,7 @@ export default function SessionView({
         isLoadingRef.current = false;
         setIsLoading(false);
         void refreshSessionGitBranchRef.current(session.id);
-        void refreshSessionDiffRef.current(session.id);
+        refreshSessionDiffIfActive(session.id);
         if (!isLocalSendInFlightRef.current) {
           setToolCalls([]);
           setLiveSubagents([]);
@@ -4802,7 +4825,6 @@ export default function SessionView({
     session.remote_working_dir,
     session.worktree_path,
     session.worktree_branch,
-    reviewDiffScope,
   ]);
 
   useEffect(() => {
@@ -10585,10 +10607,16 @@ export default function SessionView({
               expandedChangeCards[msg.id] ?? activeSettings.expandFileDiffsByDefault;
             const openReview = (focusPath?: string) => {
               setReviewChanges(parsedChanges);
+              turnScopedChangesRef.current = parsedChanges;
               setReviewDiffScope("auto");
               setFocusedDiffPath(focusPath ?? parsedChanges[0]?.path ?? null);
               setFocusedDiffRequestId((n) => n + 1);
               openSidePanelTab("changes");
+              if (showSidePanel && sidePanelTab === "changes") {
+                void refreshSessionDiffRef.current(session.id, "auto", {
+                  preserveTurnChanges: true,
+                });
+              }
             };
             const fileIconColor = (fileName: string) => {
               const ext = fileName.split(".").pop()?.toLowerCase() ?? "";
@@ -14485,10 +14513,21 @@ export default function SessionView({
                   baseBranch={reviewDiffView?.baseBranch ?? null}
                   mergeBase={reviewDiffView?.mergeBase ?? null}
                   diffScope={reviewDiffView?.scope}
-                  onChangeDiffScope={(nextScope) =>
-                    setReviewDiffScope(nextScope)
-                  }
+                  onChangeDiffScope={(nextScope) => {
+                    setReviewDiffScope(nextScope);
+                    turnScopedChangesRef.current = [];
+                    void refreshSessionDiffRef.current(session.id, nextScope, {
+                      preserveTurnChanges: false,
+                    });
+                  }}
                   diffError={reviewDiffError}
+                  fileMeta={reviewDiffView?.fileMeta ?? null}
+                  gitActionsDisabled={
+                    reviewDiffView?.isGit === false ||
+                    (reviewDiffView != null &&
+                      reviewDiffView.files.length === 0 &&
+                      reviewChanges.length > 0)
+                  }
                   remoteWorkerName={
                     effectiveWorkerNodeId
                       ? activeWorkerNode?.name ?? "Remote worker"
@@ -14503,7 +14542,10 @@ export default function SessionView({
                   isRefreshing={isRefreshingDiff}
                   onRefresh={async () => {
                     void refreshSessionGitBranch(session.id);
-                    await refreshSessionDiff(session.id);
+                    turnScopedChangesRef.current = [];
+                    await refreshSessionDiff(session.id, undefined, {
+                      preserveTurnChanges: false,
+                    });
                   }}
                   diffComments={isReadOnlyChildSession ? undefined : diffComments}
                   onDiffCommentsChange={
@@ -14536,8 +14578,11 @@ export default function SessionView({
                             projectId: session.project_id,
                             filePath,
                           });
-                          setReviewChanges((prev) =>
-                            prev.filter((item) => item.path !== filePath),
+                          turnScopedChangesRef.current = [];
+                          await refreshSessionDiffRef.current(
+                            session.id,
+                            undefined,
+                            { preserveTurnChanges: false },
                           );
                         }
                   }
@@ -14551,17 +14596,11 @@ export default function SessionView({
                             filePath,
                             hunkPatch,
                           });
-                          setReviewChanges((prev) =>
-                            prev.map((item) =>
-                              item.path === filePath
-                                ? {
-                                    ...item,
-                                    diff: item.diff
-                                      .replace(hunkPatch.trimEnd(), "")
-                                      .trim(),
-                                  }
-                                : item,
-                            ),
+                          turnScopedChangesRef.current = [];
+                          await refreshSessionDiffRef.current(
+                            session.id,
+                            undefined,
+                            { preserveTurnChanges: false },
                           );
                         }
                   }
@@ -14592,7 +14631,9 @@ export default function SessionView({
                       : async (msg) => {
                           const sha = await commitSessionChanges(session.id, msg);
                           setReviewDiffScope("auto");
-                          void refreshSessionDiffRef.current(session.id, "auto");
+                          await refreshSessionDiffRef.current(session.id, "auto", {
+                            preserveTurnChanges: true,
+                          });
                           return sha;
                         }
                   }

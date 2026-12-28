@@ -33,7 +33,11 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import type { FileChangeEntry, WorktreeCheckpoint } from "../types";
+import type {
+  FileChangeEntry,
+  SessionGitFileMeta,
+  WorktreeCheckpoint,
+} from "../types";
 import { getWorkerKindStyle } from "./SessionWorkerPill";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -325,6 +329,8 @@ interface DiffReviewPanelProps {
   diffScope?: "branch" | "workingTree" | string;
   onChangeDiffScope?: (scope: "branch" | "workingTree") => void;
   diffError?: string | null;
+  fileMeta?: Record<string, SessionGitFileMeta> | null;
+  gitActionsDisabled?: boolean;
   onRefresh?: () => Promise<void> | void;
   isRefreshing?: boolean;
 }
@@ -393,6 +399,8 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   diffScope,
   onChangeDiffScope,
   diffError = null,
+  fileMeta = null,
+  gitActionsDisabled = false,
   onRefresh,
   isRefreshing = false,
 }) => {
@@ -519,6 +527,15 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   };
 
   const resolvedScope = diffScope === "branch" ? "branch" : "workingTree";
+  const fileMetaMap = fileMeta ?? null;
+  const allEntriesCommittedOnly =
+    changes.length > 0 &&
+    changes.every((entry) => {
+      const meta = fileMetaMap?.[entry.path];
+      return Boolean(meta && meta.committed && !meta.uncommitted);
+    });
+  const commitFormVisible =
+    !gitActionsDisabled && !allEntriesCommittedOnly;
   const canToggleScope = Boolean(
     branch && baseBranch && mergeBase && onChangeDiffScope,
   );
@@ -576,9 +593,10 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                   type="button"
                   data-testid="diff-scope-branch"
                   aria-pressed={resolvedScope === "branch"}
+                  disabled={isRefreshing}
                   onClick={() => onChangeDiffScope?.("branch")}
                   className={cn(
-                    "rounded px-1.5 py-0.5 transition-colors",
+                    "rounded px-1.5 py-0.5 transition-colors disabled:opacity-50",
                     resolvedScope === "branch"
                       ? "bg-primary/15 text-primary font-medium"
                       : "text-muted-foreground hover:text-foreground",
@@ -592,9 +610,10 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                   type="button"
                   data-testid="diff-scope-working-tree"
                   aria-pressed={resolvedScope === "workingTree"}
+                  disabled={isRefreshing}
                   onClick={() => onChangeDiffScope?.("workingTree")}
                   className={cn(
-                    "rounded px-1.5 py-0.5 transition-colors",
+                    "rounded px-1.5 py-0.5 transition-colors disabled:opacity-50",
                     resolvedScope === "workingTree"
                       ? "bg-primary/15 text-primary font-medium"
                       : "text-muted-foreground hover:text-foreground",
@@ -798,6 +817,35 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   const allDiffsOmitted =
     prunedCount > 0 && changes.every((c) => !c.diff || !c.diff.trim());
 
+  const renderCreatePrButton = () =>
+    onCreatePr ? (
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        disabled={isCreatingPr}
+        onClick={async () => {
+          setIsCreatingPr(true);
+          setCommitStatus(null);
+          try {
+            const msg = await onCreatePr();
+            if (msg) setCommitStatus({ ok: true, text: msg });
+          } catch (err) {
+            setCommitStatus({ ok: false, text: String(err) });
+          } finally {
+            setIsCreatingPr(false);
+          }
+        }}
+        className="h-9 md:h-7 px-2.5 shrink-0"
+        title={t("diffReview.commit.createPrTitle")}
+      >
+        <GitPullRequest className="h-3.5 w-3.5" />
+        {isCreatingPr
+          ? t("diffReview.commit.creatingPr")
+          : t("diffReview.commit.pushAndPr")}
+      </Button>
+    ) : null;
+
   const handleCommit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!onCommit || !commitMessage.trim() || isCommitting) return;
@@ -855,6 +903,16 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
         </div>
       )}
       {branchContext}
+      {isRefreshing && (
+        <div
+          data-testid="diff-refreshing"
+          role="status"
+          className="flex items-center gap-1.5 rounded-md border border-border/70 bg-muted/30 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+        >
+          <Loader2 className="h-3 w-3 animate-spin" />
+          <span>{t("diffReview.refreshing")}</span>
+        </div>
+      )}
       {/* Header summary + Viewed progress + Controls */}
       <div className="rounded-md border border-border/70 bg-muted/40 px-2.5 py-2 md:py-1.5 space-y-1.5">
         <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -869,6 +927,23 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {onRefresh && !remoteWorkerName && (
+              <button
+                type="button"
+                aria-label={t("diffReview.refreshGitDiffAriaLabel")}
+                title={t("diffReview.refreshDiff")}
+                disabled={isRefreshing}
+                onClick={() => void onRefresh()}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:bg-background/60 disabled:opacity-50 transition-colors"
+              >
+                <RefreshCw
+                  className={cn("h-3 w-3", isRefreshing && "animate-spin")}
+                />
+                <span className="hidden sm:inline">
+                  {t("diffReview.refreshDiff")}
+                </span>
+              </button>
+            )}
             {reviewScopeKey && (
               <span
                 className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums"
@@ -1129,7 +1204,33 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
         </div>
       )}
 
-      {onCommit && (
+      {onCommit && !gitActionsDisabled && allEntriesCommittedOnly && (
+        <div className="space-y-1.5">
+          <div
+            data-testid="diff-commit-unavailable"
+            className="rounded-md border border-border/70 bg-muted/30 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+          >
+            {t("diffReview.commit.noUncommitted")}
+          </div>
+          {onCreatePr && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {renderCreatePrButton()}
+            </div>
+          )}
+          {commitStatus && (
+            <p
+              className={`text-[11px] ${
+                commitStatus.ok
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : "text-rose-600 dark:text-rose-400"
+              }`}
+            >
+              {commitStatus.text}
+            </p>
+          )}
+        </div>
+      )}
+      {onCommit && commitFormVisible && (
         <form onSubmit={handleCommit} className="space-y-1.5">
           <div className="flex items-center gap-1.5">
             <Input
@@ -1186,33 +1287,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 ? t("diffReview.commit.committing")
                 : t("diffReview.commit.commit")}
             </Button>
-            {onCreatePr && (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={isCreatingPr}
-                onClick={async () => {
-                  setIsCreatingPr(true);
-                  setCommitStatus(null);
-                  try {
-                    const msg = await onCreatePr();
-                    if (msg) setCommitStatus({ ok: true, text: msg });
-                  } catch (err) {
-                    setCommitStatus({ ok: false, text: String(err) });
-                  } finally {
-                    setIsCreatingPr(false);
-                  }
-                }}
-                className="h-9 md:h-7 px-2.5 shrink-0"
-                title={t("diffReview.commit.createPrTitle")}
-              >
-                <GitPullRequest className="h-3.5 w-3.5" />
-                {isCreatingPr
-                  ? t("diffReview.commit.creatingPr")
-                  : t("diffReview.commit.pushAndPr")}
-              </Button>
-            )}
+            {renderCreatePrButton()}
           </div>
           {commitStatus && (
             <p
@@ -1323,9 +1398,31 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           const isFocused = focusedPath === entry.path;
           const isViewed = Boolean(reviewScopeKey && viewedFiles[entry.path]);
           const { name, dir } = splitPath(entry.path);
+          const meta = fileMetaMap?.[entry.path] ?? null;
+          const oldPath = meta?.oldPath ?? null;
+          const canRevertEntry =
+            !gitActionsDisabled && meta?.committed !== true;
+          const entryStateLabel =
+            resolvedScope === "branch" && meta
+              ? meta.committed && meta.uncommitted
+                ? t("diffReview.fileRow.mixed")
+                : meta.committed
+                  ? t("diffReview.fileRow.committed")
+                  : t("diffReview.fileRow.uncommitted")
+              : null;
           const omissionReason = getDiffOmissionReason(entry);
           const { lines, hadMarker } = stripDiffTruncationMarker(entry.diff);
           const isTruncated = omissionReason === "truncated" || hadMarker;
+          const emptyDiffMessage =
+            entry.status === "renamed"
+              ? oldPath
+                ? t("diffReview.emptyDiff.renamedFrom", { oldPath })
+                : t("diffReview.emptyDiff.renamed")
+              : entry.status === "added"
+                ? t("diffReview.emptyDiff.emptyAdded")
+                : entry.status === "deleted"
+                  ? t("diffReview.emptyDiff.emptyDeleted")
+                  : t("diffReview.emptyDiff.noContent");
           const fileComments =
             normalizedCommentsMap?.[normalizeDiffFilePath(entry.path)];
           const fileDraftNotes = draftComments.filter(
@@ -1469,6 +1566,17 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                           {dir}
                         </span>
                       )}
+                      {oldPath && (
+                        <span
+                          data-testid="diff-renamed-from"
+                          title={t("diffReview.emptyDiff.renamedFrom", {
+                            oldPath,
+                          })}
+                          className="truncate font-mono text-[10px] text-muted-foreground"
+                        >
+                          {t("diffReview.fileRow.renamedFrom", { oldPath })}
+                        </span>
+                      )}
                     </span>
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px]">
@@ -1515,6 +1623,21 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                         {t("diffReview.fileRow.renamed")}
                       </span>
                     )}
+                    {entryStateLabel && (
+                      <span
+                        data-testid={`diff-file-state-${entry.path}`}
+                        className={cn(
+                          "inline-flex items-center rounded border px-1.5 py-0 font-sans text-[10px] font-medium leading-4",
+                          meta?.committed && meta?.uncommitted
+                            ? "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                            : meta?.committed
+                              ? "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400"
+                              : "border-border bg-muted/50 text-muted-foreground",
+                        )}
+                      >
+                        {entryStateLabel}
+                      </span>
+                    )}
                     {omissionReason && (
                       <DiffReasonBadge
                         reason={omissionReason}
@@ -1530,7 +1653,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                   </span>
                 </button>
 
-                {onRevertFile && (
+                {onRevertFile && canRevertEntry && (
                   <div className="mr-1.5 flex items-center gap-1 shrink-0">
                     {confirmRevertFile === entry.path ? (
                       <>
@@ -1659,8 +1782,11 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                           t("diffReview.omission.messages.skipped")}
                       </div>
                     ) : (
-                      <div className="px-3 py-2 text-muted-foreground">
-                        {t("diffReview.omission.messages.noPreview")}
+                      <div
+                        data-testid="diff-empty-content"
+                        className="px-3 py-2.5 font-sans text-[11px] text-muted-foreground"
+                      >
+                        {emptyDiffMessage}
                       </div>
                     )
                   ) : (
@@ -1767,7 +1893,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                                 >
                                   {pl.raw || " "}
                                 </span>
-                                {isHunk && hunk && hunkKey && onRevertHunk && (
+                                {isHunk && hunk && hunkKey && onRevertHunk && canRevertEntry && (
                                   <span className="inline-flex items-center gap-1 font-sans shrink-0 ml-2">
                                     {confirmRevertHunkKey === hunkKey ? (
                                       <>

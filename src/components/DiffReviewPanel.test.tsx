@@ -723,4 +723,188 @@ describe("DiffReviewPanel", () => {
     );
     expect(screen.getByText("No working-tree changes.")).toBeInTheDocument();
   });
+
+  it("renders content-identical renames, empty files, and mode-only entries with per-file state", () => {
+    const onCommit = vi.fn().mockResolvedValue("abc1234");
+    const onCreatePr = vi.fn().mockResolvedValue("PR opened");
+    const onRevertFile = vi.fn().mockResolvedValue(undefined);
+    render(
+      <DiffReviewPanel
+        changes={[
+          {
+            path: "new name.txt",
+            status: "renamed",
+            added: 0,
+            removed: 0,
+            diff: "",
+          },
+          {
+            path: "empty-untracked.txt",
+            status: "added",
+            added: 0,
+            removed: 0,
+            diff: "",
+          },
+          {
+            path: "empty-deleted.txt",
+            status: "deleted",
+            added: 0,
+            removed: 0,
+            diff: "",
+          },
+          {
+            path: "mode.sh",
+            status: "modified",
+            added: 0,
+            removed: 0,
+            diff: "",
+          },
+        ]}
+        fileMeta={{
+          "new name.txt": {
+            oldPath: "old name.txt",
+            committed: true,
+            uncommitted: false,
+          },
+          "empty-untracked.txt": {
+            committed: false,
+            uncommitted: true,
+          },
+          "empty-deleted.txt": {
+            committed: true,
+            uncommitted: false,
+          },
+          "mode.sh": {
+            committed: true,
+            uncommitted: true,
+          },
+        }}
+        branch="feat/meta"
+        baseBranch="main"
+        mergeBase="abcdef1234567890"
+        diffScope="branch"
+        onCommit={onCommit}
+        onCreatePr={onCreatePr}
+        onRevertFile={onRevertFile}
+      />,
+    );
+
+    expect(screen.getByTestId("diff-renamed-from")).toHaveTextContent(
+      "from old name.txt",
+    );
+    expect(
+      screen.getByText("Renamed from old name.txt — no content changes."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Empty file added.")).toBeInTheDocument();
+    expect(screen.getByText("Empty file deleted.")).toBeInTheDocument();
+    expect(screen.getByText("No content changes.")).toBeInTheDocument();
+
+    expect(
+      screen.getByTestId("diff-file-state-new name.txt"),
+    ).toHaveTextContent("Committed");
+    expect(
+      screen.getByTestId("diff-file-state-empty-untracked.txt"),
+    ).toHaveTextContent("Uncommitted");
+    expect(screen.getByTestId("diff-file-state-mode.sh")).toHaveTextContent(
+      "Committed + uncommitted",
+    );
+
+    // Commit form stays available because at least one entry has uncommitted changes.
+    expect(
+      screen.getByPlaceholderText("Commit message..."),
+    ).toBeInTheDocument();
+    // Revert is only exposed for purely uncommitted entries; committed and mixed
+    // entries would otherwise silently discard work or no-op against HEAD.
+    expect(
+      screen.queryByRole("button", { name: "Revert file new name.txt" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Revert file mode.sh" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Revert file empty-untracked.txt" }),
+    ).toBeInTheDocument();
+  });
+
+  it("hides the commit form and revert controls for committed-only branch diffs but keeps Push & PR", () => {
+    render(
+      <DiffReviewPanel
+        changes={[
+          {
+            path: "feature.txt",
+            status: "added",
+            added: 1,
+            removed: 0,
+            diff: "@@ -0,0 +1 @@\n+feature",
+          },
+        ]}
+        fileMeta={{
+          "feature.txt": { committed: true, uncommitted: false },
+        }}
+        branch="feat/committed"
+        baseBranch="main"
+        mergeBase="abcdef1234567890"
+        diffScope="branch"
+        onCommit={vi.fn().mockResolvedValue("abc1234")}
+        onCreatePr={vi.fn().mockResolvedValue("PR opened")}
+        onRevertFile={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    expect(screen.getByTestId("diff-commit-unavailable")).toHaveTextContent(
+      "All changes on this branch are already committed.",
+    );
+    expect(
+      screen.queryByPlaceholderText("Commit message..."),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Revert file feature.txt" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Push & PR/i })).toBeInTheDocument();
+  });
+
+  it("shows a refresh indicator and manual refresh affordance when changes already exist", async () => {
+    const user = userEvent.setup();
+    const onRefresh = vi.fn().mockResolvedValue(undefined);
+    const changes = [
+      {
+        path: "src/app.ts",
+        status: "modified",
+        added: 1,
+        removed: 0,
+        diff: "@@ -0,0 +1 @@\n+const app = 1;",
+      },
+    ];
+    const { rerender } = render(
+      <DiffReviewPanel
+        changes={changes}
+        branch="feat/refresh"
+        baseBranch="main"
+        mergeBase="abcdef1234567890"
+        diffScope="branch"
+        onRefresh={onRefresh}
+        isRefreshing={true}
+      />,
+    );
+
+    expect(screen.getByTestId("diff-refreshing")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Refresh git diff" }),
+    ).toBeDisabled();
+
+    rerender(
+      <DiffReviewPanel
+        changes={changes}
+        branch="feat/refresh"
+        baseBranch="main"
+        mergeBase="abcdef1234567890"
+        diffScope="branch"
+        onRefresh={onRefresh}
+        isRefreshing={false}
+      />,
+    );
+    expect(screen.queryByTestId("diff-refreshing")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Refresh git diff" }));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
 });

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -19097,6 +19097,15 @@ impl SessionGitDiffScope {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionGitFileMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    pub committed: bool,
+    pub uncommitted: bool,
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionGitDiffView {
@@ -19106,7 +19115,33 @@ pub struct SessionGitDiffView {
     pub merge_base: Option<String>,
     pub has_worktree: bool,
     pub is_git: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub file_meta: BTreeMap<String, SessionGitFileMeta>,
     pub files: Vec<FileChangeEntry>,
+}
+
+/// Builds a legacy working-tree view from an older peer's `get_session_git_diff` /
+/// `get_directory_git_diff` response. The legacy response cannot distinguish a clean git
+/// repository from a non-git workspace, so `is_git` is only set when there is positive
+/// evidence (a branch name or returned files); otherwise it stays false so the UI preserves
+/// turn-scoped changes.
+pub fn legacy_remote_session_git_diff_view(
+    scope: SessionGitDiffScope,
+    branch: Option<String>,
+    files: Vec<FileChangeEntry>,
+    has_worktree: bool,
+) -> SessionGitDiffView {
+    let is_git = branch.is_some() || !files.is_empty();
+    SessionGitDiffView {
+        scope,
+        branch,
+        base_branch: None,
+        merge_base: None,
+        has_worktree,
+        is_git,
+        file_meta: BTreeMap::new(),
+        files,
+    }
 }
 
 fn run_git_stdout(dir: &str, args: &[&str]) -> Option<Vec<u8>> {
@@ -19134,13 +19169,57 @@ fn read_git_current_branch(repo_root: &str) -> Option<String> {
     }
 }
 
+fn sanitize_git_branch_candidate(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.contains("..")
+        || trimmed.contains('~')
+        || trimmed.contains('^')
+        || trimmed.contains(':')
+        || trimmed.contains('?')
+        || trimmed.contains('*')
+        || trimmed.contains('[')
+        || trimmed.contains('\\')
+        || trimmed.contains("@{")
+        || trimmed.ends_with('/')
+        || trimmed.ends_with(".lock")
+        || trimmed.contains('\0')
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn normalize_git_branch_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix("refs/heads/")
+        .or_else(|| trimmed.strip_prefix("origin/"))
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
 fn resolve_git_commit(repo_root: &str, rev: &str) -> Option<String> {
     let trimmed = rev.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let spec = format!("{}^{{commit}}", trimmed);
-    let stdout = run_git_stdout(repo_root, &["rev-parse", "--verify", "--quiet", &spec])?;
+    // Resolve the ref first with --end-of-options so arbitrary branch/default-branch
+    // strings cannot be interpreted as extra git options.
+    let object_stdout = run_git_stdout(
+        repo_root,
+        &["rev-parse", "--verify", "--quiet", "--end-of-options", trimmed],
+    )?;
+    let object_sha = String::from_utf8_lossy(&object_stdout).trim().to_string();
+    if object_sha.is_empty() {
+        return None;
+    }
+    let commit_spec = format!("{}^{{commit}}", object_sha);
+    let stdout = run_git_stdout(
+        repo_root,
+        &["rev-parse", "--verify", "--quiet", "--end-of-options", &commit_spec],
+    )?;
     let sha = String::from_utf8_lossy(&stdout).trim().to_string();
     if sha.is_empty() {
         None
@@ -19149,14 +19228,30 @@ fn resolve_git_commit(repo_root: &str, rev: &str) -> Option<String> {
     }
 }
 
-fn resolve_git_branch_commit(repo_root: &str, branch: &str) -> Option<String> {
-    let name = branch.trim();
-    if name.is_empty() {
-        return None;
+fn resolve_git_branch_commits(repo_root: &str, branch: &str) -> Vec<String> {
+    let Some(name) = sanitize_git_branch_candidate(branch) else {
+        return Vec::new();
+    };
+    let mut refs = Vec::new();
+    if name.starts_with("refs/") {
+        refs.push(name.clone());
+    } else if let Some(short) = name.strip_prefix("origin/") {
+        refs.push(format!("refs/remotes/origin/{}", short));
+        refs.push(format!("refs/heads/{}", short));
+    } else {
+        refs.push(format!("refs/heads/{}", name));
+        refs.push(format!("refs/remotes/origin/{}", name));
     }
-    resolve_git_commit(repo_root, &format!("refs/heads/{}", name))
-        .or_else(|| resolve_git_commit(repo_root, name))
-        .or_else(|| resolve_git_commit(repo_root, &format!("refs/remotes/origin/{}", name)))
+
+    let mut commits = Vec::new();
+    for ref_spec in refs {
+        if let Some(commit) = resolve_git_commit(repo_root, &ref_spec) {
+            if !commits.contains(&commit) {
+                commits.push(commit);
+            }
+        }
+    }
+    commits
 }
 
 fn read_git_merge_base(repo_root: &str, base_commit: &str, head_commit: &str) -> Option<String> {
@@ -19169,14 +19264,22 @@ fn read_git_merge_base(repo_root: &str, base_commit: &str, head_commit: &str) ->
     }
 }
 
-/// Resolves the branch the session branch should be compared against. Returns `None` when
-/// the repo is already on its default branch (or no known default branch exists), which
-/// makes the caller fall back to a working-tree diff.
+fn is_git_ancestor(repo_root: &str, ancestor: &str, descendant: &str) -> bool {
+    run_git_stdout(repo_root, &["merge-base", "--is-ancestor", ancestor, descendant]).is_some()
+}
+
+/// Resolves the branch the session branch should be compared against, returning the branch
+/// display name and merge-base with HEAD. Local and remote-tracking (`origin/*`) refs are both
+/// considered; when one resolves to a newer descendant commit (e.g. local `main` lags behind
+/// `origin/main`), that merge-base is chosen so upstream commits are excluded from the diff.
+/// Returns `None` on the default branch, unborn HEAD, or when no known base branch exists.
 fn resolve_git_base_branch(
     repo_root: &str,
     project_default_branch: Option<&str>,
     current_branch: Option<&str>,
+    head_commit: Option<&str>,
 ) -> Option<(String, String)> {
+    let head = head_commit?;
     let mut candidates: Vec<String> = Vec::new();
     if let Some(branch) = project_default_branch
         .map(str::trim)
@@ -19190,16 +19293,35 @@ fn resolve_git_base_branch(
     candidates.push("main".to_string());
     candidates.push("master".to_string());
 
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     for candidate in candidates {
+        let Some(candidate) = sanitize_git_branch_candidate(&candidate) else {
+            continue;
+        };
         if !seen.insert(candidate.clone()) {
             continue;
         }
-        if current_branch == Some(candidate.as_str()) {
+        let display = normalize_git_branch_display(&candidate);
+        if current_branch == Some(display.as_str()) || current_branch == Some(candidate.as_str()) {
             return None;
         }
-        if let Some(commit) = resolve_git_branch_commit(repo_root, &candidate) {
-            return Some((candidate, commit));
+        let mut best_merge_base: Option<String> = None;
+        for base_commit in resolve_git_branch_commits(repo_root, &candidate) {
+            let Some(merge_base) = read_git_merge_base(repo_root, &base_commit, head) else {
+                continue;
+            };
+            match best_merge_base.as_deref() {
+                None => best_merge_base = Some(merge_base),
+                Some(current) if current == merge_base => {}
+                Some(current) => {
+                    if is_git_ancestor(repo_root, current, &merge_base) {
+                        best_merge_base = Some(merge_base);
+                    }
+                }
+            }
+        }
+        if let Some(merge_base) = best_merge_base {
+            return Some((display, merge_base));
         }
     }
     None
@@ -19301,10 +19423,25 @@ enum GitFileContent {
 
 fn read_working_tree_git_content(repo_root: &str, rel_path: &str) -> GitFileContent {
     let full = std::path::Path::new(repo_root).join(rel_path);
-    let metadata = match std::fs::metadata(&full) {
-        Ok(meta) if meta.is_file() => meta,
-        _ => return GitFileContent::Missing,
+    // Use symlink_metadata / read_link so tracked or untracked symlinks render their link
+    // target text instead of following the link and reading an arbitrary target file.
+    let metadata = match std::fs::symlink_metadata(&full) {
+        Ok(meta) => meta,
+        Err(_) => return GitFileContent::Missing,
     };
+    if metadata.file_type().is_symlink() {
+        let target = match std::fs::read_link(&full) {
+            Ok(target) => target.to_string_lossy().into_owned(),
+            Err(_) => return GitFileContent::Missing,
+        };
+        if target.len() > GIT_DIFF_MAX_TEXT_BYTES {
+            return GitFileContent::TooLarge;
+        }
+        return GitFileContent::Text(target);
+    }
+    if !metadata.is_file() {
+        return GitFileContent::Missing;
+    }
     if metadata.len() > GIT_DIFF_MAX_TEXT_BYTES as u64 {
         return GitFileContent::TooLarge;
     }
@@ -19405,13 +19542,14 @@ fn build_git_diff_entry(
         GitFileContent::Text(text) => text.as_str(),
         _ => "",
     };
-    if old_text == new_text {
-        return None;
-    }
-    let (added, removed, diff) = compute_simple_unified_diff(old_text, new_text);
-    if added == 0 && removed == 0 {
-        return None;
-    }
+    // Never drop an entry solely because its text diff is empty: content-identical renames,
+    // empty added/deleted files, and mode-only changes are real changes that belong in the
+    // file list. The UI renders these as an explicit "no content changes" row.
+    let (added, removed, diff) = if old_text == new_text {
+        (0, 0, String::new())
+    } else {
+        compute_simple_unified_diff(old_text, new_text)
+    };
 
     Some(FileChangeEntry {
         path: change.new_path.clone(),
@@ -19424,9 +19562,15 @@ fn build_git_diff_entry(
     })
 }
 
-fn collect_git_diff_files(repo_root: &str, base_rev: Option<&str>) -> Vec<FileChangeEntry> {
+fn collect_git_diff_files(
+    repo_root: &str,
+    base_rev: Option<&str>,
+    head_commit: Option<&str>,
+    branch_scope: bool,
+) -> (Vec<FileChangeEntry>, BTreeMap<String, SessionGitFileMeta>) {
     let mut changes: Vec<GitChangedPath> = Vec::new();
-    let mut seen_paths = std::collections::HashSet::new();
+    let mut seen_paths = HashSet::new();
+    let mut untracked_paths = HashSet::new();
 
     if let Some(rev) = base_rev {
         if let Some(output) = run_git_stdout(repo_root, &["diff", "--name-status", "-z", "-M", rev])
@@ -19451,21 +19595,101 @@ fn collect_git_diff_files(repo_root: &str, base_rev: Option<&str>) -> Vec<FileCh
     }
 
     for path in list_git_untracked_files(repo_root) {
+        untracked_paths.insert(path.clone());
         if seen_paths.insert(path.clone()) {
             changes.push(GitChangedPath {
                 status: "added".to_string(),
                 old_path: None,
                 new_path: path,
             });
+        } else if let Some(existing) = changes
+            .iter_mut()
+            .find(|change| change.new_path == path && change.status == "deleted")
+        {
+            // `git rm --cached <path>` leaves the file on disk as untracked; git reports the
+            // index removal as a deletion. Compare the base blob against the working-tree file
+            // instead of showing a stale deletion while suppressing the untracked copy.
+            existing.status = "modified".to_string();
+            existing.old_path = Some(path);
         }
     }
 
-    let mut files: Vec<FileChangeEntry> = changes
-        .iter()
-        .filter_map(|change| build_git_diff_entry(repo_root, base_rev, change))
-        .collect();
+    let mut committed_paths = HashSet::new();
+    if branch_scope {
+        if let (Some(base), Some(head)) = (base_rev, head_commit) {
+            if let Some(output) =
+                run_git_stdout(repo_root, &["diff", "--name-status", "-z", "-M", base, head])
+            {
+                for change in parse_git_name_status_z(&output) {
+                    committed_paths.insert(change.new_path);
+                    if let Some(old_path) = change.old_path {
+                        committed_paths.insert(old_path);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut uncommitted_paths = untracked_paths.clone();
+    if let Some(head) = head_commit {
+        if let Some(output) =
+            run_git_stdout(repo_root, &["diff", "--name-status", "-z", "-M", head])
+        {
+            for change in parse_git_name_status_z(&output) {
+                uncommitted_paths.insert(change.new_path);
+                if let Some(old_path) = change.old_path {
+                    uncommitted_paths.insert(old_path);
+                }
+            }
+        }
+    } else {
+        for path in list_git_index_files(repo_root) {
+            uncommitted_paths.insert(path);
+        }
+    }
+
+    let mut files = Vec::new();
+    let mut file_meta = BTreeMap::new();
+    for change in &changes {
+        let Some(entry) = build_git_diff_entry(repo_root, base_rev, change) else {
+            continue;
+        };
+        let path_in_committed = committed_paths.contains(&change.new_path)
+            || change
+                .old_path
+                .as_deref()
+                .map(|old| committed_paths.contains(old))
+                .unwrap_or(false);
+        let path_in_uncommitted = uncommitted_paths.contains(&change.new_path)
+            || change
+                .old_path
+                .as_deref()
+                .map(|old| uncommitted_paths.contains(old))
+                .unwrap_or(false);
+        let committed = branch_scope && path_in_committed;
+        let mut uncommitted = path_in_uncommitted;
+        if !branch_scope {
+            uncommitted = true;
+        } else if !committed && !uncommitted {
+            uncommitted = true;
+        }
+        let old_path = if entry.status == "renamed" {
+            change.old_path.clone()
+        } else {
+            None
+        };
+        file_meta.insert(
+            entry.path.clone(),
+            SessionGitFileMeta {
+                old_path,
+                committed,
+                uncommitted,
+            },
+        );
+        files.push(entry);
+    }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    files
+    (files, file_meta)
 }
 
 /// Computes the diff view for a working directory. `requested_scope` may be a branch diff
@@ -19485,6 +19709,7 @@ pub fn get_directory_git_diff_view(
         merge_base,
         has_worktree,
         is_git,
+        file_meta: BTreeMap::new(),
         files: Vec::new(),
     };
     let trimmed = dir.trim();
@@ -19500,17 +19725,13 @@ pub fn get_directory_git_diff_view(
     let head_commit = read_git_head_commit(&repo_root);
 
     let (base_branch, merge_base) = if branch.is_some() {
-        match resolve_git_base_branch(&repo_root, project_default_branch, branch.as_deref()) {
-            Some((base_name, base_commit)) => {
-                let merge_base = head_commit
-                    .as_deref()
-                    .and_then(|head| read_git_merge_base(&repo_root, &base_commit, head));
-                if merge_base.is_some() {
-                    (Some(base_name), merge_base)
-                } else {
-                    (None, None)
-                }
-            }
+        match resolve_git_base_branch(
+            &repo_root,
+            project_default_branch,
+            branch.as_deref(),
+            head_commit.as_deref(),
+        ) {
+            Some((base_name, merge_base)) => (Some(base_name), Some(merge_base)),
             None => (None, None),
         }
     } else {
@@ -19532,7 +19753,8 @@ pub fn get_directory_git_diff_view(
     } else {
         head_commit.as_deref()
     };
-    let files = collect_git_diff_files(&repo_root, base_rev);
+    let (files, file_meta) =
+        collect_git_diff_files(&repo_root, base_rev, head_commit.as_deref(), use_branch_scope);
 
     SessionGitDiffView {
         scope,
@@ -19541,6 +19763,7 @@ pub fn get_directory_git_diff_view(
         merge_base,
         has_worktree,
         is_git: true,
+        file_meta,
         files,
     }
 }
@@ -19551,8 +19774,31 @@ pub async fn get_session_git_diff_view(
     session_id: String,
     scope: Option<String>,
 ) -> Result<SessionGitDiffView, String> {
+    get_session_git_diff_view_with_base(db, acp_manager, session_id, scope, None).await
+}
+
+pub async fn get_session_git_diff_view_with_base(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    scope: Option<String>,
+    base_branch_override: Option<String>,
+) -> Result<SessionGitDiffView, String> {
     let requested_scope = SessionGitDiffScope::parse(scope.as_deref())?;
     let session = fetch_session(db, &session_id).await?;
+    let binding_default_branch = match session.project_id.as_deref() {
+        Some(pid) => crate::source_control::get_project_source_control(db, pid)
+            .await
+            .ok()
+            .flatten()
+            .map(|binding| binding.default_branch)
+            .filter(|branch| !branch.trim().is_empty()),
+        None => None,
+    };
+    let project_default_branch = base_branch_override
+        .map(|branch| branch.trim().to_string())
+        .filter(|branch| !branch.is_empty())
+        .or(binding_default_branch);
     if session
         .worker_node_id
         .as_deref()
@@ -19565,20 +19811,12 @@ pub async fn get_session_git_diff_view(
             acp_manager,
             &session,
             requested_scope,
+            project_default_branch.as_deref(),
         )
         .await;
     }
     let project = match session.project_id.as_deref() {
         Some(pid) => Some(fetch_project(db, pid).await?),
-        None => None,
-    };
-    let project_default_branch = match session.project_id.as_deref() {
-        Some(pid) => crate::source_control::get_project_source_control(db, pid)
-            .await
-            .ok()
-            .flatten()
-            .map(|binding| binding.default_branch)
-            .filter(|branch| !branch.trim().is_empty()),
         None => None,
     };
     let agent_config = match session.agent_connection_id.as_deref() {

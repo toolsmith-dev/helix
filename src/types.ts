@@ -1178,6 +1178,12 @@ export interface FileChangeEntry {
 
 export type SessionGitDiffScope = "auto" | "branch" | "workingTree";
 
+export interface SessionGitFileMeta {
+  oldPath?: string | null;
+  committed: boolean;
+  uncommitted: boolean;
+}
+
 export interface SessionGitDiffView {
   scope: "branch" | "workingTree" | string;
   branch: string | null;
@@ -1185,6 +1191,7 @@ export interface SessionGitDiffView {
   mergeBase: string | null;
   hasWorktree: boolean;
   isGit: boolean;
+  fileMeta?: Record<string, SessionGitFileMeta>;
   files: FileChangeEntry[];
 }
 
