@@ -262,7 +262,7 @@ async fn browser_pool_closes_sessions_on_disconnect_evict_and_delete() {
     // 1. disconnect_session_acp closes browser_pool session
     let _ = mgr.browser_pool.for_session(Some("sess-disconnect")).await;
     assert!(mgr.browser_pool.has_session("sess-disconnect").await);
-    disconnect_session_acp(&mgr, "sess-disconnect".to_string())
+    disconnect_session_acp(&db, &mgr, "sess-disconnect".to_string())
         .await
         .expect("disconnect_session_acp");
     assert!(!mgr.browser_pool.has_session("sess-disconnect").await);

@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
+use helix_core::db::init_memory_db;
 use helix_core::events::{EventHub, EventSink, FanoutEventSink};
 use helix_core::service::{
     disconnect_session_acp, get_session_live_state, AcpConsoleEvent, AcpLogEvent,
@@ -72,6 +73,7 @@ async fn fanout_event_sink_forwards_events_to_all_downstream_sinks() {
 
 #[tokio::test]
 async fn acp_session_manager_buffers_console_and_acp_logs_with_coalescing_and_cap() {
+    let db = init_memory_db().await.expect("init memory db");
     let mgr = AcpSessionManager::default();
     let sid = "session-late-join";
 
@@ -180,7 +182,7 @@ async fn acp_session_manager_buffers_console_and_acp_logs_with_coalescing_and_ca
     );
 
     // Disconnect clears buffered logs when no active turn is running
-    disconnect_session_acp(&mgr, sid.to_string())
+    disconnect_session_acp(&db, &mgr, sid.to_string())
         .await
         .expect("disconnect");
     assert!(mgr.get_console_entries(sid).is_empty());

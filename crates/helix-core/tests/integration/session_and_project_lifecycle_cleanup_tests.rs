@@ -93,6 +93,7 @@ fn make_task_input(project_id: &str, title: &str) -> CreateQueuedTaskInput {
 
 fn insert_active_turn(acp: &AcpSessionManager, session_id: &str) {
     let entry = ActiveTurnEntry {
+        turn_id: 0,
         started_at_ms: Utc::now().timestamp_millis(),
         streaming_text: Arc::new(Mutex::new("streaming...".to_string())),
         streaming_thought: Arc::new(Mutex::new(String::new())),

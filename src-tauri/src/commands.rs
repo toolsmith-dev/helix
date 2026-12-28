@@ -4499,10 +4499,11 @@ pub async fn unarchive_devin_session(
 
 #[tauri::command]
 pub async fn disconnect_session_acp(
+    db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,
     session_id: String,
 ) -> Result<(), String> {
-    service::disconnect_session_acp(&acp_manager, session_id).await
+    service::disconnect_session_acp(&db, &acp_manager, session_id).await
 }
 
 #[tauri::command]

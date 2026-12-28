@@ -498,6 +498,14 @@ async fn stop_button_watchdog_does_not_kill_subsequent_new_turn() {
         .await
         .expect("turn 1 should start");
 
+    let turn_1_id = acp_manager
+        .active_turns
+        .lock()
+        .unwrap()
+        .get(&session.id)
+        .map(|e| e.turn_id)
+        .expect("turn 1 should have an active turn entry");
+
     cancel_prompt_for_session(Some(sink.clone()), Some(&db), &acp_manager, session.id.clone())
         .await
         .unwrap();
@@ -520,12 +528,43 @@ async fn stop_button_watchdog_does_not_kill_subsequent_new_turn() {
         .await
         .expect("turn 2 should start");
 
-    // Sleep past turn 1's 120ms cancel_grace_timeout — turn 2 must NOT be closed!
+    let turn_2_id = acp_manager
+        .active_turns
+        .lock()
+        .unwrap()
+        .get(&session.id)
+        .map(|e| e.turn_id)
+        .expect("turn 2 should have an active turn entry");
+    assert_ne!(
+        turn_1_id, turn_2_id,
+        "consecutive turns must have distinct turn identities"
+    );
+
+    // Sleep past turn 1's 120ms cancel_grace_timeout — turn 1's watchdog must NOT
+    // mistake turn 2 for turn 1 and close the transport or cancel the new turn.
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(
         transport.close_count.load(Ordering::SeqCst),
         0,
         "turn 1 watchdog must not close transport during turn 2"
+    );
+    assert!(
+        !acp_manager
+            .force_cancelled_turns
+            .lock()
+            .unwrap()
+            .contains(&session.id),
+        "turn 1 watchdog must not mark turn 2 as force-cancelled"
+    );
+    assert_eq!(
+        acp_manager
+            .active_turns
+            .lock()
+            .unwrap()
+            .get(&session.id)
+            .map(|e| e.turn_id),
+        Some(turn_2_id),
+        "turn 2 must remain the active turn after turn 1's grace window"
     );
 
     transport.release_second_turn.notify_waiters();
@@ -535,4 +574,12 @@ async fn stop_button_watchdog_does_not_kill_subsequent_new_turn() {
         .unwrap();
     assert!(t2_res.is_ok(), "turn 2 should succeed, got: {:?}", t2_res);
     assert_eq!(transport.close_count.load(Ordering::SeqCst), 0);
+    assert!(
+        !acp_manager
+            .active_turns
+            .lock()
+            .unwrap()
+            .contains_key(&session.id),
+        "turn 2 guard should remove its own active turn entry on completion"
+    );
 }

@@ -431,6 +431,7 @@ async fn live_state_and_active_sessions_rpcs_report_running_turns_and_teamwork()
             },
         ]));
         let entry = helix_core::service::ActiveTurnEntry {
+            turn_id: 0,
             started_at_ms: 1700000000000,
             streaming_text,
             streaming_thought,

@@ -450,6 +450,7 @@ async fn activity_rollup_health_states_cross_project_queue_and_events() {
     acp.active_turns.lock().unwrap().insert(
         s_busy.id.clone(),
         ActiveTurnEntry {
+            turn_id: 0,
             started_at_ms: Utc::now().timestamp_millis(),
             streaming_text: Arc::new(StdMutex::new(String::new())),
             streaming_thought: Arc::new(StdMutex::new(String::new())),

@@ -525,6 +525,7 @@ async fn list_active_sessions_reports_prompt_turns_and_running_teamwork() {
     // Insert active prompt turn
     {
         let entry = helix_core::service::ActiveTurnEntry {
+            turn_id: 0,
             started_at_ms: 1700000000000,
             streaming_text: std::sync::Arc::new(std::sync::Mutex::new("hi".into())),
             streaming_thought: std::sync::Arc::new(std::sync::Mutex::new(String::new())),

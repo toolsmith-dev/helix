@@ -93,6 +93,7 @@ async fn cancel_prompt_returns_error_when_active_turn_has_no_cancel_handle() {
     acp.active_turns.lock().unwrap().insert(
         session_id.clone(),
         ActiveTurnEntry {
+            turn_id: 0,
             started_at_ms: Utc::now().timestamp_millis(),
             streaming_text: Arc::new(StdMutex::new(String::new())),
             streaming_thought: Arc::new(StdMutex::new(String::new())),

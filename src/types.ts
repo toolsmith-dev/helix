@@ -626,6 +626,14 @@ export interface Session {
   originPlatform?: string | null;
   workstream_status?: string | null;
   workstream_dismissed_at?: string | null;
+  completion_state?: string | null;
+  completion_error?: string | null;
+  failure_category?: string | null;
+  resolved_model?: string | null;
+  resolved_mode?: string | null;
+  resolved_thought_level?: string | null;
+  resolved_effort_level?: string | null;
+  resolved_context_mode?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1738,6 +1746,9 @@ export interface SessionLiveState {
   pendingPermissions?: PermissionRequestEvent[];
   consoleEntries?: AcpConsoleEntry[];
   acpLogs?: AcpLogEntry[];
+  completionState?: string | null;
+  completionError?: string | null;
+  failureCategory?: string | null;
 }
 
 export interface ActiveSessionsSummary {
