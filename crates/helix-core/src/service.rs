@@ -236,26 +236,69 @@ pub struct ActiveSessionsSummary {
     pub pending_permission_session_ids: Vec<String>,
 }
 
-struct ActiveTurnGuard {
+pub(crate) struct ActiveTurnGuard {
     active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
     session_id: String,
     turn_id: u64,
-    last_activity: Arc<StdMutex<std::time::Instant>>,
+    last_activity: Option<Arc<StdMutex<std::time::Instant>>>,
+    sink: Option<Arc<dyn EventSink>>,
+}
+
+impl ActiveTurnGuard {
+    /// Inserts `entry` as the active turn for `session_id` and emits an
+    /// `app-control-changed` (`sessions`) event after releasing the map lock.
+    /// Dropping the guard removes the entry (only if this guard still owns
+    /// `turn_id`) and emits the matching finish event.
+    pub(crate) fn register(
+        active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
+        session_id: String,
+        turn_id: u64,
+        entry: ActiveTurnEntry,
+        last_activity: Option<Arc<StdMutex<std::time::Instant>>>,
+        sink: Option<Arc<dyn EventSink>>,
+    ) -> Self {
+        let inserted = if let Ok(mut active) = active_turns.lock() {
+            active.insert(session_id.clone(), entry);
+            true
+        } else {
+            false
+        };
+        if inserted {
+            crate::app_control::workspace::emit_app_control_changed(sink.as_ref(), "sessions");
+        }
+        Self {
+            active_turns,
+            session_id,
+            turn_id,
+            last_activity,
+            sink,
+        }
+    }
 }
 
 impl Drop for ActiveTurnGuard {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.last_activity.lock() {
-            *guard = std::time::Instant::now();
+        if let Some(last_activity) = &self.last_activity {
+            if let Ok(mut guard) = last_activity.lock() {
+                *guard = std::time::Instant::now();
+            }
         }
-        if let Ok(mut map) = self.active_turns.lock() {
+        let removed = if let Ok(mut map) = self.active_turns.lock() {
             let should_remove = map
                 .get(&self.session_id)
                 .map(|entry| entry.turn_id == self.turn_id)
                 .unwrap_or(false);
             if should_remove {
                 map.remove(&self.session_id);
+                true
+            } else {
+                false
             }
+        } else {
+            false
+        };
+        if removed {
+            crate::app_control::workspace::emit_app_control_changed(self.sink.as_ref(), "sessions");
         }
     }
 }
@@ -12313,15 +12356,14 @@ async fn send_prompt_inner(
         subagents: turn_subagents.clone(),
         compactions: turn_compactions.clone(),
     };
-    if let Ok(mut active) = acp_manager.active_turns.lock() {
-        active.insert(session_id.clone(), active_turn_entry);
-    }
-    let active_turn_guard = ActiveTurnGuard {
-        active_turns: acp_manager.active_turns.clone(),
-        session_id: session_id.clone(),
+    let active_turn_guard = ActiveTurnGuard::register(
+        acp_manager.active_turns.clone(),
+        session_id.clone(),
         turn_id,
-        last_activity: cached.last_activity.clone(),
-    };
+        active_turn_entry,
+        Some(cached.last_activity.clone()),
+        sink.clone(),
+    );
     let sink_cb = sink.clone();
     let session_id_cb = session_id.clone();
     let console_logs_cb = acp_manager.session_console_logs.clone();

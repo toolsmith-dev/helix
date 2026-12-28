@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::db::Db;
 use crate::events::EventSink;
-use crate::service::{self, AcpSessionManager, ActiveTurnEntry, PersistedToolCall};
+use crate::service::{self, AcpSessionManager, ActiveTurnEntry, ActiveTurnGuard, PersistedToolCall};
 use crate::teamwork::executor::{build_peer_events_ws_url, build_peer_events_ws_url_with_ticket};
 use crate::worker_nodes::{
     self, clamp_permission_mode, pin_worker_node_environment_id, verify_environment_id,
@@ -519,26 +519,6 @@ impl From<&AcpSessionManager> for WorkerDelegationContext {
             remote_session_cancels: Arc::clone(&mgr.remote_session_cancels),
             worker_telemetry: Arc::clone(&mgr.worker_telemetry),
             workstream_governor: Arc::clone(&mgr.workstream_governor),
-        }
-    }
-}
-
-struct RemoteActiveTurnGuard {
-    active_turns: Arc<StdMutex<HashMap<String, ActiveTurnEntry>>>,
-    session_id: String,
-    turn_id: u64,
-}
-
-impl Drop for RemoteActiveTurnGuard {
-    fn drop(&mut self) {
-        if let Ok(mut map) = self.active_turns.lock() {
-            let should_remove = map
-                .get(&self.session_id)
-                .map(|entry| entry.turn_id == self.turn_id)
-                .unwrap_or(false);
-            if should_remove {
-                map.remove(&self.session_id);
-            }
         }
     }
 }
@@ -1074,7 +1054,7 @@ async fn stream_remote_delegation_events(
     db: Db,
     tracker: Arc<RemoteDelegationTracker>,
     active_turn: ActiveTurnEntry,
-    active_turn_guard: RemoteActiveTurnGuard,
+    active_turn_guard: ActiveTurnGuard,
     remote_session_cancels: Arc<
         tokio::sync::Mutex<HashMap<String, super::remote_session::RemoteCancelTx>>,
     >,
@@ -1766,14 +1746,14 @@ async fn execute_remote_delegation(
         subagents: Arc::new(StdMutex::new(Vec::new())),
         compactions: Arc::new(StdMutex::new(Vec::new())),
     };
-    let active_turn_guard = RemoteActiveTurnGuard {
-        active_turns: Arc::clone(&active_turns),
-        session_id: child_session.id.clone(),
+    let active_turn_guard = ActiveTurnGuard::register(
+        Arc::clone(&active_turns),
+        child_session.id.clone(),
         turn_id,
-    };
-    if let Ok(mut active) = active_turns.lock() {
-        active.insert(child_session.id.clone(), active_turn_entry.clone());
-    }
+        active_turn_entry.clone(),
+        None,
+        sink.clone(),
+    );
 
     let (cancel_tx, cancel_rx) = tokio::sync::mpsc::unbounded_channel();
     remote_session_cancels

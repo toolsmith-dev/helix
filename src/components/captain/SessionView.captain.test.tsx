@@ -1357,6 +1357,56 @@ describe("SessionView Captain Mode integration", () => {
     expect(listCaptainWorkstreamsMock.mock.calls.length).toBe(callsBeforeEvent + 1);
   });
 
+  it("switches an initially Ready workstream to Running when a sessions app-control-changed event fires", async () => {
+    const readyWorkstream = makeCaptainWorkstream("ws-reused", "Reused Workstream", {
+      state: "ready",
+      workstreamStatus: "ready",
+      isRunning: false,
+      lastMessagePreview: "Review complete",
+    });
+    const runningWorkstream = makeCaptainWorkstream("ws-reused", "Reused Workstream", {
+      state: "running",
+      workstreamStatus: "ready",
+      isRunning: true,
+      lastMessagePreview: "Review complete",
+    });
+    listCaptainWorkstreamsMock.mockResolvedValue([readyWorkstream]);
+
+    render(
+      <SessionView
+        session={captainSession}
+        settings={DEFAULT_SETTINGS}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("captain-workstreams-toggle-count")).toHaveTextContent("1");
+    });
+    fireEvent.click(screen.getByTestId("captain-workstreams-toggle"));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("captain-workstream-ws-reused"),
+      ).toHaveAttribute("data-workstream-state", "ready");
+    });
+
+    listCaptainWorkstreamsMock.mockResolvedValue([runningWorkstream]);
+    const callsBeforeEvent = listCaptainWorkstreamsMock.mock.calls.length;
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent("helix-app-control-changed", {
+          detail: { scope: "sessions" },
+        }),
+      );
+      await wait(90);
+    });
+
+    expect(listCaptainWorkstreamsMock.mock.calls.length).toBe(callsBeforeEvent + 1);
+    expect(
+      screen.getByTestId("captain-workstream-ws-reused"),
+    ).toHaveAttribute("data-workstream-state", "running");
+  });
+
   it("ignores stale out-of-order Captain workstream refresh responses", async () => {
     const workstreamA = makeCaptainWorkstream("ws-a", "Workstream A", {
       state: "running",
