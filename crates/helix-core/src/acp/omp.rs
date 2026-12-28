@@ -480,40 +480,34 @@ pub fn augment_stdio_for_omp_todo_overlay_in_app_dir(
 }
 
 /// Whether a `plan` frame looks like OMP's stop-time `todo_reminder` shape:
-/// non-empty, every incoming entry's content exists in the known plan, every
-/// incoming status is still pending/in_progress, and the incoming content set
-/// is a strict subset of the known plan. OMP's ACP mapper emits `plan` from
-/// `todo_reminder` with only unfinished todos; treating that as a full snapshot
-/// would drop completed entries.
+/// non-empty, and exactly the unfinished entries of the known plan (anything
+/// whose status is not `completed`) in the same order with the same statuses.
+/// OMP's ACP mapper emits `plan` from `todo_reminder` with only unfinished
+/// todos; treating that as a full snapshot would drop completed entries.
+///
+/// Known ambiguity: a full frame that deletes exactly the completed entries
+/// (leaving only the previous unfinished entries in the same order and
+/// statuses) is indistinguishable from a reminder and will keep those completed
+/// entries. An empty `[]` frame still clears the plan.
 fn is_partial_plan_reminder(known: &[PlanEntry], incoming: &[PlanEntry]) -> bool {
     // Empty incoming (`[]`) is the agent's auto-clear frame and must replace.
     if known.is_empty() || incoming.is_empty() {
         return false;
     }
-    let all_unfinished = incoming.iter().all(|entry| {
-        matches!(
-            entry.status.trim().to_ascii_lowercase().as_str(),
-            "pending" | "in_progress"
-        )
-    });
-    if !all_unfinished {
-        return false;
+    let mut unfinished = known
+        .iter()
+        .filter(|entry| !entry.status.trim().eq_ignore_ascii_case("completed"));
+    for incoming_entry in incoming {
+        let Some(known_entry) = unfinished.next() else {
+            return false;
+        };
+        if incoming_entry.content != known_entry.content
+            || incoming_entry.status != known_entry.status
+        {
+            return false;
+        }
     }
-    let all_known = incoming.iter().all(|incoming_entry| {
-        known
-            .iter()
-            .any(|known_entry| known_entry.content == incoming_entry.content)
-    });
-    if !all_known {
-        return false;
-    }
-    // Strict subset: at least one known entry (e.g. completed) is absent from
-    // the incoming frame.
-    known.iter().any(|known_entry| {
-        !incoming
-            .iter()
-            .any(|incoming_entry| incoming_entry.content == known_entry.content)
-    })
+    unfinished.next().is_none()
 }
 
 /// Merge a partial reminder frame into the known plan: keep known entries

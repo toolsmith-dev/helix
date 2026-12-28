@@ -6,13 +6,13 @@ use helix_core::acp::protocol::PlanEntry;
 use helix_core::acp::transports::{
     Result as TransportResult, ServerRequestHandler, TrafficLogger, Transport,
 };
-use helix_core::db::{init_memory_db, Db};
+use helix_core::db::{Db, init_memory_db};
 use helix_core::events::EventSink;
 use helix_core::service::{
-    create_agent_connection, create_session, list_messages_for_session, send_prompt,
-    AcpSessionManager, CachedAcpSession,
+    AcpSessionManager, CachedAcpSession, create_agent_connection, create_session,
+    list_messages_for_session, send_prompt,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const ROOT_ACP_SESSION_ID: &str = "acp-plan-partial-frame-session";
 
@@ -244,10 +244,11 @@ async fn omp_partial_todo_reminder_plan_frame_keeps_completed_entries() {
             plan_json("Fix parser", "in_progress"),
             plan_json("Add tests", "pending"),
         ]),
-        // OMP stop-time todo_reminder frame: only unfinished todos survive.
+        // OMP stop-time todo_reminder frame: exactly the unfinished todos in
+        // the same order and statuses.
         json!([
             plan_json("Fix parser", "in_progress"),
-            plan_json("Add tests", "in_progress"),
+            plan_json("Add tests", "pending"),
         ]),
     ]);
     let session_id = setup_session(
@@ -273,7 +274,7 @@ async fn omp_partial_todo_reminder_plan_frame_keeps_completed_entries() {
     let expected_merged = vec![
         entry("Inspect logs", "completed"),
         entry("Fix parser", "in_progress"),
-        entry("Add tests", "in_progress"),
+        entry("Add tests", "pending"),
     ];
     let updates = sink.plan_updates();
     assert_eq!(
@@ -429,14 +430,7 @@ async fn non_omp_partial_subset_plan_frame_replaces_known_plan() {
             plan_json("Add tests", "pending"),
         ]),
     ]);
-    let session_id = setup_session(
-        &db,
-        &acp_manager,
-        transport,
-        "Generic Mock Agent",
-        "{}",
-    )
-    .await;
+    let session_id = setup_session(&db, &acp_manager, transport, "Generic Mock Agent", "{}").await;
 
     send_prompt(
         Some(sink.clone()),
@@ -458,6 +452,148 @@ async fn non_omp_partial_subset_plan_frame_replaces_known_plan() {
     assert_eq!(
         updates[1], expected,
         "non-OMP plan frames are full snapshots and must replace even when subset-shaped"
+    );
+    let persisted = persisted_plan_messages(&db, &session_id).await;
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0], expected);
+}
+
+#[tokio::test]
+async fn omp_full_plan_frame_removing_pending_entry_replaces_known_plan() {
+    let db = init_memory_db().await.unwrap();
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let sink = RecordingEventSink::new();
+    let transport = PlanFramesMockTransport::new(vec![
+        json!([
+            plan_json("Inspect logs", "pending"),
+            plan_json("Fix parser", "pending"),
+        ]),
+        // Full snapshot after removing "Fix parser" with no completed entries.
+        json!([plan_json("Inspect logs", "pending")]),
+    ]);
+    let session_id = setup_session(
+        &db,
+        &acp_manager,
+        transport,
+        "OMP Mock Agent",
+        r#"{"command":"omp"}"#,
+    )
+    .await;
+
+    send_prompt(
+        Some(sink.clone()),
+        &db,
+        &acp_manager,
+        session_id.clone(),
+        "remove the pending task".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let expected = vec![entry("Inspect logs", "pending")];
+    let updates = sink.plan_updates();
+    assert_eq!(updates.len(), 2);
+    assert_eq!(
+        updates[1], expected,
+        "a full plan frame removing unfinished entries must replace and drop them"
+    );
+    let persisted = persisted_plan_messages(&db, &session_id).await;
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0], expected);
+}
+
+#[tokio::test]
+async fn omp_reordered_unfinished_plan_frame_replaces_known_plan() {
+    let db = init_memory_db().await.unwrap();
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let sink = RecordingEventSink::new();
+    let transport = PlanFramesMockTransport::new(vec![
+        json!([
+            plan_json("Inspect logs", "completed"),
+            plan_json("Fix parser", "pending"),
+            plan_json("Add tests", "pending"),
+        ]),
+        // Same unfinished entries as known, but reordered: a full snapshot.
+        json!([
+            plan_json("Add tests", "pending"),
+            plan_json("Fix parser", "pending"),
+        ]),
+    ]);
+    let session_id = setup_session(
+        &db,
+        &acp_manager,
+        transport,
+        "OMP Mock Agent",
+        r#"{"command":"omp"}"#,
+    )
+    .await;
+
+    send_prompt(
+        Some(sink.clone()),
+        &db,
+        &acp_manager,
+        session_id.clone(),
+        "reorder the plan".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let expected = vec![
+        entry("Add tests", "pending"),
+        entry("Fix parser", "pending"),
+    ];
+    let updates = sink.plan_updates();
+    assert_eq!(updates.len(), 2);
+    assert_eq!(
+        updates[1], expected,
+        "a reordered unfinished frame is not an exact reminder and must replace"
+    );
+    let persisted = persisted_plan_messages(&db, &session_id).await;
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0], expected);
+}
+
+#[tokio::test]
+async fn omp_status_changed_unfinished_plan_frame_replaces_known_plan() {
+    let db = init_memory_db().await.unwrap();
+    let acp_manager = Arc::new(AcpSessionManager::default());
+    let sink = RecordingEventSink::new();
+    let transport = PlanFramesMockTransport::new(vec![
+        json!([
+            plan_json("Inspect logs", "completed"),
+            plan_json("Fix parser", "pending"),
+        ]),
+        // Same unfinished entry as known, but its status changed: a full snapshot.
+        json!([plan_json("Fix parser", "in_progress")]),
+    ]);
+    let session_id = setup_session(
+        &db,
+        &acp_manager,
+        transport,
+        "OMP Mock Agent",
+        r#"{"command":"omp"}"#,
+    )
+    .await;
+
+    send_prompt(
+        Some(sink.clone()),
+        &db,
+        &acp_manager,
+        session_id.clone(),
+        "start the task".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let expected = vec![entry("Fix parser", "in_progress")];
+    let updates = sink.plan_updates();
+    assert_eq!(updates.len(), 2);
+    assert_eq!(
+        updates[1], expected,
+        "an unfinished frame with a changed status is not an exact reminder and must replace"
     );
     let persisted = persisted_plan_messages(&db, &session_id).await;
     assert_eq!(persisted.len(), 1);
