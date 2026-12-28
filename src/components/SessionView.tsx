@@ -1035,6 +1035,7 @@ export default function SessionView({
   >([]);
   const captainWorkstreamsRequestSeqRef = useRef(0);
   const captainWorkstreamsRefreshTimerRef = useRef<number | null>(null);
+  const pendingCaptainWorkstreamMutationCountRef = useRef(0);
   const pendingWorkstreamCancelIdsRef = useRef<Set<string>>(new Set());
   const captainPlansRequestSeqRef = useRef(0);
   const captainWakeupsRequestSeqRef = useRef(0);
@@ -1110,6 +1111,7 @@ export default function SessionView({
 
   const refreshCaptainWorkstreams = useCallback(async () => {
     if (!isCaptainSession) return;
+    if (pendingCaptainWorkstreamMutationCountRef.current > 0) return;
     if (captainWorkstreamsRefreshTimerRef.current !== null) {
       window.clearTimeout(captainWorkstreamsRefreshTimerRef.current);
       captainWorkstreamsRefreshTimerRef.current = null;
@@ -1122,7 +1124,8 @@ export default function SessionView({
       if (
         !mountedRef.current ||
         sessionIdRef.current !== targetSessionId ||
-        requestSeq !== captainWorkstreamsRequestSeqRef.current
+        requestSeq !== captainWorkstreamsRequestSeqRef.current ||
+        pendingCaptainWorkstreamMutationCountRef.current > 0
       ) {
         return;
       }
@@ -1133,7 +1136,8 @@ export default function SessionView({
       if (
         mountedRef.current &&
         sessionIdRef.current === targetSessionId &&
-        requestSeq === captainWorkstreamsRequestSeqRef.current
+        requestSeq === captainWorkstreamsRequestSeqRef.current &&
+        pendingCaptainWorkstreamMutationCountRef.current === 0
       ) {
         setCaptainWorkstreamsLoading(false);
       }
@@ -1142,10 +1146,13 @@ export default function SessionView({
 
   const scheduleCaptainWorkstreamsRefresh = useCallback(() => {
     if (!isCaptainSession) return;
+    if (pendingCaptainWorkstreamMutationCountRef.current > 0) return;
     if (captainWorkstreamsRefreshTimerRef.current !== null) return;
     captainWorkstreamsRefreshTimerRef.current = window.setTimeout(() => {
       captainWorkstreamsRefreshTimerRef.current = null;
-      void refreshCaptainWorkstreams();
+      if (pendingCaptainWorkstreamMutationCountRef.current === 0) {
+        void refreshCaptainWorkstreams();
+      }
     }, 60);
   }, [isCaptainSession, refreshCaptainWorkstreams]);
 
@@ -1157,6 +1164,20 @@ export default function SessionView({
     captainWorkstreamsRequestSeqRef.current += 1;
     setCaptainWorkstreamsLoading(false);
   }, []);
+
+  const beginCaptainWorkstreamMutation = useCallback(() => {
+    pendingCaptainWorkstreamMutationCountRef.current += 1;
+    invalidateCaptainWorkstreamsRefresh();
+  }, [invalidateCaptainWorkstreamsRefresh]);
+
+  const finishCaptainWorkstreamMutation = useCallback(() => {
+    if (pendingCaptainWorkstreamMutationCountRef.current > 0) {
+      pendingCaptainWorkstreamMutationCountRef.current -= 1;
+    }
+    if (pendingCaptainWorkstreamMutationCountRef.current === 0) {
+      void refreshCaptainWorkstreams();
+    }
+  }, [refreshCaptainWorkstreams]);
 
   const refreshCaptainPlans = useCallback(async () => {
     if (!isCaptainSession || isPlanningDrawer) return;
@@ -1284,7 +1305,7 @@ export default function SessionView({
   );
   const handleDismissCaptainWorkstream = useCallback(
     async (childSessionId: string) => {
-      invalidateCaptainWorkstreamsRefresh();
+      beginCaptainWorkstreamMutation();
       const nowIso = new Date().toISOString();
       setCaptainWorkstreams((prev) =>
         prev.map((w) =>
@@ -1296,14 +1317,14 @@ export default function SessionView({
       } catch {
         // refresh will reconcile
       } finally {
-        void refreshCaptainWorkstreams();
+        finishCaptainWorkstreamMutation();
       }
     },
-    [invalidateCaptainWorkstreamsRefresh, refreshCaptainWorkstreams],
+    [beginCaptainWorkstreamMutation, finishCaptainWorkstreamMutation],
   );
   const handleRestoreCaptainWorkstream = useCallback(
     async (childSessionId: string) => {
-      invalidateCaptainWorkstreamsRefresh();
+      beginCaptainWorkstreamMutation();
       setCaptainWorkstreams((prev) =>
         prev.map((w) =>
           w.sessionId === childSessionId ? { ...w, dismissedAt: null } : w,
@@ -1314,13 +1335,13 @@ export default function SessionView({
       } catch {
         // refresh will reconcile
       } finally {
-        void refreshCaptainWorkstreams();
+        finishCaptainWorkstreamMutation();
       }
     },
-    [invalidateCaptainWorkstreamsRefresh, refreshCaptainWorkstreams],
+    [beginCaptainWorkstreamMutation, finishCaptainWorkstreamMutation],
   );
   const handleClearCompletedCaptainWorkstreams = useCallback(async () => {
-    invalidateCaptainWorkstreamsRefresh();
+    beginCaptainWorkstreamMutation();
     const nowIso = new Date().toISOString();
     setCaptainWorkstreams((prev) =>
       prev.map((w) => {
@@ -1336,12 +1357,12 @@ export default function SessionView({
     } catch {
       // refresh will reconcile
     } finally {
-      void refreshCaptainWorkstreams();
+      finishCaptainWorkstreamMutation();
     }
   }, [
-    invalidateCaptainWorkstreamsRefresh,
+    beginCaptainWorkstreamMutation,
+    finishCaptainWorkstreamMutation,
     session.id,
-    refreshCaptainWorkstreams,
   ]);
 
   const [captainMemoryGroups, setCaptainMemoryGroups] = useState<
