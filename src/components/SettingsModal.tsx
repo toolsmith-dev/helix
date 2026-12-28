@@ -86,8 +86,10 @@ import {
   DEFAULT_SETTINGS,
   DEFAULT_WORKSPACE_SHORTCUTS,
   formatKeyboardEventAsShortcut,
+  MAX_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS,
   MAX_CONCURRENT_LOCAL_WORKSTREAMS,
   MAX_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
+  MIN_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS,
   MIN_CONCURRENT_LOCAL_WORKSTREAMS,
   MIN_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
   type AppSettings,
@@ -1394,6 +1396,50 @@ export default function SettingsModal({
                           {settings.maxConsecutiveAutonomousWakeups === 0
                             ? t("settings:captain.unlimited")
                             : null}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div
+                      data-setting-id="setting-captain-heartbeat-interval"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <label
+                          htmlFor="setting-captain-heartbeat-interval"
+                          className="block text-sm font-medium text-foreground"
+                        >
+                          {t("settings:captain.heartbeatIntervalLabel")}
+                        </label>
+                        <p className="text-xs text-muted-foreground">
+                          {t("settings:captain.heartbeatIntervalDescription")}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <input
+                          id="setting-captain-heartbeat-interval"
+                          type="number"
+                          min={MIN_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS}
+                          max={MAX_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS}
+                          step={1}
+                          value={settings.captainHeartbeatIntervalSeconds}
+                          onChange={(e) => {
+                            const parsed = Number(e.target.value);
+                            if (!Number.isFinite(parsed)) return;
+                            onUpdateSettings({
+                              captainHeartbeatIntervalSeconds: Math.min(
+                                MAX_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS,
+                                Math.max(
+                                  MIN_CAPTAIN_HEARTBEAT_INTERVAL_SECONDS,
+                                  Math.round(parsed),
+                                ),
+                              ),
+                            });
+                          }}
+                          className="w-24 h-8 px-2 rounded-md border border-border bg-background text-xs text-foreground text-right tabular-nums focus:outline-none focus:ring-1 focus:ring-primary"
+                        />
+                        <span className="text-xs text-muted-foreground tabular-nums">
+                          {t("settings:captain.secondsUnit")}
                         </span>
                       </div>
                     </div>

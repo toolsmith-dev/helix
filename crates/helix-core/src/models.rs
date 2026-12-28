@@ -108,6 +108,7 @@ pub const CAPTAIN_WAKEUP_STATUS_CANCELLED: &str = "cancelled";
 pub const CAPTAIN_WAKEUP_WAKE_ON_EXIT_0: &str = "exit_0";
 pub const CAPTAIN_WAKEUP_WAKE_ON_EXIT_NONZERO: &str = "exit_nonzero";
 pub const CAPTAIN_WAKEUP_WAKE_ON_OUTPUT_CHANGED: &str = "output_changed";
+pub const CAPTAIN_WAKEUP_WAKE_ON_CHILD_STATE_CHANGED: &str = "child_state_changed";
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -147,6 +148,16 @@ pub struct CaptainWakeup {
     pub check_timeout_seconds: Option<i64>,
     pub last_check_exit_code: Option<i32>,
     pub last_check_stderr: Option<String>,
+    #[serde(default)]
+    pub stale_after_seconds: Option<i64>,
+    #[serde(default)]
+    pub cooldown_seconds: Option<i64>,
+    #[serde(default, skip)]
+    pub heartbeat_snapshot: Option<String>,
+    #[serde(default, skip)]
+    pub heartbeat_notified_key: Option<String>,
+    #[serde(default)]
+    pub heartbeat_notified_at: Option<DateTime<Utc>>,
 }
 
 pub fn normalize_workstream_status(value: Option<&str>) -> Result<Option<String>, String> {

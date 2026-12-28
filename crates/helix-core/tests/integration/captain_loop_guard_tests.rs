@@ -46,6 +46,7 @@ fn make_cached_session(
 
 fn make_active_turn_entry() -> ActiveTurnEntry {
     ActiveTurnEntry {
+        turn_id: 0,
         started_at_ms: 0,
         streaming_text: Arc::new(StdMutex::new(String::new())),
         streaming_thought: Arc::new(StdMutex::new(String::new())),
@@ -260,6 +261,7 @@ async fn enqueue_wave(
             event_kind: CaptainChildEventKind::TurnCompleted,
             summary: Some(format!("Wave {wave}")),
             timestamp: Utc::now().to_rfc3339(),
+            requeue_on_loop_guard: false,
         },
     );
 }
@@ -505,6 +507,7 @@ async fn loop_guard_does_not_trip_with_pending_child_wakeup_events() {
             event_kind: CaptainChildEventKind::TurnCompleted,
             summary: Some("Pending event".to_string()),
             timestamp: Utc::now().to_rfc3339(),
+            requeue_on_loop_guard: false,
         },
     );
     assert!(acp.captain_manager.has_pending_wakeups("cap-pending"));
