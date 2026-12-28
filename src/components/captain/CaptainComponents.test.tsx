@@ -388,18 +388,21 @@ describe("CaptainMessageCard", () => {
     expect(screen.getByTestId("captain-suggested-action-0")).toBeDisabled();
     expect(screen.getByTestId("captain-suggested-action-1")).toBeDisabled();
 
-    // Hidden once the user has already replied after this card
+    // Hidden once this specific card has been acted on
     rerender(
       <CaptainMessageCard
         message={milestoneMsg}
         sessionId="cap-1"
         notificationStatus="active"
         isCaptainRunning={false}
-        hasSubsequentUserReply={true}
+        isActed={true}
         onTriggerSuggestedAction={onTriggerSuggestedAction}
       />,
     );
     expect(screen.queryByTestId("captain-suggested-actions")).toBeNull();
+    expect(
+      screen.getByTestId("captain-message-acknowledged-badge"),
+    ).toBeInTheDocument();
 
     // Hidden once the linked notification is acknowledged
     rerender(
@@ -408,11 +411,59 @@ describe("CaptainMessageCard", () => {
         sessionId="cap-1"
         notificationStatus="acknowledged"
         isCaptainRunning={false}
-        hasSubsequentUserReply={false}
+        isActed={false}
         onTriggerSuggestedAction={onTriggerSuggestedAction}
       />,
     );
     expect(screen.queryByTestId("captain-suggested-actions")).toBeNull();
+  });
+
+  it("renders local Acknowledge button on milestone cards with suggestedActions but no notificationId", () => {
+    const onAcknowledgeCard = vi.fn();
+    const localMilestoneMsg: Message = {
+      id: "msg-local-sa",
+      session_id: "cap-1",
+      role: "assistant",
+      content: "Context is getting full.",
+      visibility: "visible",
+      metadata_json: JSON.stringify({
+        captainMessageKind: "milestone",
+        title: "Context Full",
+        suggestedActions: [
+          { label: "Compact", prompt: "/compact" },
+        ],
+      }),
+      created_at: "2026-12-25T00:11:00Z",
+    };
+
+    const { rerender } = render(
+      <CaptainMessageCard
+        message={localMilestoneMsg}
+        sessionId="cap-1"
+        notificationStatus={null}
+        onAcknowledgeCard={onAcknowledgeCard}
+        onTriggerSuggestedAction={vi.fn()}
+      />,
+    );
+
+    const ackBtn = screen.getByTestId("captain-message-acknowledge-btn");
+    fireEvent.click(ackBtn);
+    expect(onAcknowledgeCard).toHaveBeenCalledWith("msg-local-sa");
+
+    rerender(
+      <CaptainMessageCard
+        message={localMilestoneMsg}
+        sessionId="cap-1"
+        notificationStatus={null}
+        isActed={true}
+        onAcknowledgeCard={onAcknowledgeCard}
+        onTriggerSuggestedAction={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("captain-suggested-actions")).toBeNull();
+    expect(
+      screen.getByTestId("captain-message-acknowledged-badge"),
+    ).toBeInTheDocument();
   });
 });
 

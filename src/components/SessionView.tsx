@@ -242,6 +242,41 @@ import PermissionRequestCard from "./PermissionRequestCard";
 import CaptainMessageCard, {
   parseCaptainMessageMetadata,
 } from "./captain/CaptainMessageCard";
+
+const CAPTAIN_ACTED_CARDS_STORAGE_PREFIX = "helix_captain_acted_cards_v1:";
+const MAX_PERSISTED_ACTED_CAPTAIN_CARDS = 500;
+
+function loadActedCaptainCardIds(sessionId: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(
+      `${CAPTAIN_ACTED_CARDS_STORAGE_PREFIX}${sessionId}`,
+    );
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(
+      parsed.filter((id): id is string => typeof id === "string" && id.length > 0),
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+function saveActedCaptainCardIds(sessionId: string, ids: Set<string>): void {
+  try {
+    const arr = Array.from(ids);
+    const trimmed =
+      arr.length > MAX_PERSISTED_ACTED_CAPTAIN_CARDS
+        ? arr.slice(arr.length - MAX_PERSISTED_ACTED_CAPTAIN_CARDS)
+        : arr;
+    localStorage.setItem(
+      `${CAPTAIN_ACTED_CARDS_STORAGE_PREFIX}${sessionId}`,
+      JSON.stringify(trimmed),
+    );
+  } catch {
+    // Ignore storage quota or restricted-environment errors
+  }
+}
 import CaptainStatusBar from "./captain/CaptainStatusBar";
 import CaptainWakeupsPill from "./captain/CaptainWakeupsPill";
 import CaptainWorkstreamsDrawer, {
@@ -1635,6 +1670,24 @@ export default function SessionView({
     ],
   );
 
+  const [actedCaptainCardIds, setActedCaptainCardIds] = useState<Set<string>>(
+    () => loadActedCaptainCardIds(session.id),
+  );
+
+  const markCaptainCardActed = useCallback(
+    (messageId: string) => {
+      if (!messageId) return;
+      setActedCaptainCardIds((prev) => {
+        if (prev.has(messageId)) return prev;
+        const next = new Set(prev);
+        next.add(messageId);
+        saveActedCaptainCardIds(session.id, next);
+        return next;
+      });
+    },
+    [session.id],
+  );
+
   const handleAcknowledgeCaptainNotification = useCallback(
     async (notificationId: string) => {
       if (!notificationId) return;
@@ -1667,6 +1720,7 @@ export default function SessionView({
     setCaptainNotificationsLoaded(false);
     setDismissedActionItemIds(new Set());
     setCheckedCaptainNotificationIds(new Set());
+    setActedCaptainCardIds(loadActedCaptainCardIds(session.id));
     knownMessageNotifIdsRef.current = new Set();
     requestedCaptainNotifIdsRef.current = new Set();
     setCaptainMemoryGroups(
@@ -8236,12 +8290,24 @@ export default function SessionView({
   }, [isCaptainSession, session.id, refreshCaptainWakeups]);
 
   const handleTriggerCaptainSuggestedAction = useCallback(
-    async (prompt: string) => {
+    async (
+      prompt: string,
+      messageId?: string,
+      notificationId?: string | null,
+    ) => {
       const trimmed = prompt.trim();
       if (!trimmed || isLoadingRef.current) return;
+      if (messageId) {
+        markCaptainCardActed(messageId);
+      }
+      if (notificationId) {
+        void handleAcknowledgeCaptainNotification(notificationId).catch(
+          () => {},
+        );
+      }
       await sendRef.current(trimmed);
     },
-    [],
+    [markCaptainCardActed, handleAcknowledgeCaptainNotification],
   );
 
   const sendRef = useRef(send);
@@ -11351,8 +11417,16 @@ export default function SessionView({
                           knownFiles={teamworkArtifacts}
                           notificationId={notifState.notificationId}
                           notificationStatus={notifState.status}
+                          isActed={actedCaptainCardIds.has(msg.id)}
                           onAcknowledgeNotification={handleAcknowledgeCaptainNotification}
-                          onTriggerSuggestedAction={handleTriggerCaptainSuggestedAction}
+                          onAcknowledgeCard={markCaptainCardActed}
+                          onTriggerSuggestedAction={(prompt) =>
+                            handleTriggerCaptainSuggestedAction(
+                              prompt,
+                              msg.id,
+                              notifState.notificationId,
+                            )
+                          }
                           onResumeMonitoring={handleResumeCaptainMonitoring}
                           loopGuardPaused={Boolean(
                             captainLiveState?.loopGuardPaused,
@@ -11360,7 +11434,6 @@ export default function SessionView({
                           isCaptainRunning={
                             isLoading || Boolean(captainLiveState?.activeTurnKind)
                           }
-                          hasSubsequentUserReply={lastUserMessageIndex > idx}
                         />
                       );
                     })()

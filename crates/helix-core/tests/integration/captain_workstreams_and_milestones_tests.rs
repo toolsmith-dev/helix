@@ -809,7 +809,9 @@ async fn captain_post_message_routing_heuristics_and_auto_dismiss_on_reply() {
         assert!(emitted.iter().any(|(name, _)| name == "inbox:updated"));
     }
 
-    // Verify send_prompt on Captain also triggers auto-dismiss
+    // Verify send_prompt on Captain does NOT bulk-dismiss open action_needed milestones
+    // (each milestone card is acknowledged independently so unrelated messages or acting on
+    // Card A does not falsely acknowledge Card B).
     let res4 = handle_captain_post_message(
         &db,
         &acp,
@@ -820,21 +822,61 @@ async fn captain_post_message_routing_heuristics_and_auto_dismiss_on_reply() {
     .await
     .unwrap();
     let notif4_id = res4["notificationId"].as_str().unwrap().to_string();
+    let res5 = handle_captain_post_message(
+        &db,
+        &acp,
+        Some(&sink_dyn),
+        &captain.id,
+        milestone_action_args.as_object().unwrap(),
+    )
+    .await
+    .unwrap();
+    let notif5_id = res5["notificationId"].as_str().unwrap().to_string();
+
     let _ = service::send_prompt(
         Some(Arc::clone(&sink_dyn)),
         &db,
         &acp,
         captain.id.clone(),
-        "Looks good, please merge!".to_string(),
+        "Looks good, please merge PR #1!".to_string(),
         None,
     )
     .await;
-    let n4_after = helix_core::notifications::get_notification(&db, &notif4_id)
+    let n4_after_prompt = helix_core::notifications::get_notification(&db, &notif4_id)
+        .await
+        .unwrap();
+    let n5_after_prompt = helix_core::notifications::get_notification(&db, &notif5_id)
         .await
         .unwrap();
     assert!(
-        n4_after.dismissed_at.is_some(),
-        "send_prompt user reply in Captain session must auto-dismiss open action_needed milestones"
+        n4_after_prompt.dismissed_at.is_none(),
+        "send_prompt user message in Captain session must NOT bulk-dismiss open milestone notifications"
+    );
+    assert!(
+        n5_after_prompt.dismissed_at.is_none(),
+        "send_prompt user message in Captain session must NOT bulk-dismiss other open milestone notifications"
+    );
+
+    // Dismissing a single milestone notification (e.g. clicking a suggested action or Acknowledge on Card A)
+    // must ONLY dismiss that notification and leave Card B's notification open.
+    helix_core::notifications::dismiss_notification(
+        &db,
+        Some(&acp),
+        Some(&sink_dyn),
+        &notif4_id,
+    )
+    .await
+    .unwrap();
+    let n4_after_dismiss = helix_core::notifications::get_notification(&db, &notif4_id)
+        .await
+        .unwrap();
+    let n5_after_dismiss = helix_core::notifications::get_notification(&db, &notif5_id)
+        .await
+        .unwrap();
+    assert!(n4_after_dismiss.dismissed_at.is_some());
+    assert!(
+        n5_after_dismiss.dismissed_at.is_none(),
+        "dismissing Card A notification must leave Card B notification active"
     );
 }
 
