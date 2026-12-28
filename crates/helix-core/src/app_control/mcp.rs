@@ -1463,15 +1463,63 @@ pub fn captain_tool_definitions() -> Value {
     ])
 }
 
+pub fn planning_tool_definitions() -> Value {
+    json!([
+        {
+            "name": crate::captain::ASK_USER_TOOL_NAME,
+            "description": "Ask the user a structured question with clickable options and a custom-answer fallback. MUST be used for planning decisions instead of markdown tables or plain-text question lists.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question": {
+                        "type": "string",
+                        "description": "Clear, concise question for the user (max 4000 chars)."
+                    },
+                    "header": {
+                        "type": "string",
+                        "description": "Optional short topic label (e.g. 'Auth Strategy', max 80 chars)."
+                    },
+                    "options": {
+                        "type": "array",
+                        "maxItems": 8,
+                        "description": "2-5 concrete quick-reply choices. A Custom answer option is always provided automatically.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "label": { "type": "string" },
+                                "description": { "type": "string" }
+                            },
+                            "required": ["label"]
+                        }
+                    },
+                    "multiSelect": {
+                        "type": "boolean",
+                        "description": "Whether the user may choose multiple options. Default: false."
+                    }
+                },
+                "required": ["question"]
+            }
+        }
+    ])
+}
+
 pub fn app_control_tool_definitions_for_config(workspace_actions_enabled: bool) -> Value {
-    app_control_tool_definitions_for_session(true, workspace_actions_enabled, false)
+    app_control_tool_definitions_for_session(true, workspace_actions_enabled, false, false)
 }
 
 pub fn app_control_tool_definitions_for_session(
     app_control_enabled: bool,
     workspace_actions_enabled: bool,
     is_captain: bool,
+    is_planning: bool,
 ) -> Value {
+    if is_planning {
+        let mut tools = Vec::new();
+        if let Some(plan) = planning_tool_definitions().as_array() {
+            tools.extend(plan.iter().cloned());
+        }
+        return Value::Array(tools);
+    }
     let mut tools = Vec::new();
     // Preserve UI tool listing for standard sessions (call_tool enforces cfg.enabled),
     // while Captain sessions with global App Control off only expose
@@ -1532,9 +1580,12 @@ async fn handle_jsonrpc(
         }
         "tools/list" => {
             let cfg = load_app_control_config(db).await;
-            let is_captain = match session_id.as_deref() {
-                Some(sid) => crate::captain::is_captain_session(db, sid).await,
-                None => false,
+            let (is_captain, is_planning) = match session_id.as_deref() {
+                Some(sid) => (
+                    crate::captain::is_captain_session(db, sid).await,
+                    crate::captain::is_planning_session(db, sid).await,
+                ),
+                None => (false, false),
             };
             json!({
                 "jsonrpc": "2.0",
@@ -1544,6 +1595,7 @@ async fn handle_jsonrpc(
                         cfg.enabled,
                         cfg.workspace_actions_enabled,
                         is_captain,
+                        is_planning,
                     )
                 }
             })
@@ -1652,6 +1704,26 @@ async fn call_tool(
         Some(sid) => crate::captain::is_captain_session(db, sid).await,
         None => false,
     };
+    let is_planning = match session_id.as_deref() {
+        Some(sid) => crate::captain::is_planning_session(db, sid).await,
+        None => false,
+    };
+
+    if name == crate::captain::ASK_USER_TOOL_NAME {
+        if !is_planning {
+            return Err(AppControlError::permission_denied(
+                "Structured questions are only available in planning sessions.",
+            ));
+        }
+        let sid = session_id.as_deref().ok_or_else(|| {
+            AppControlError::permission_denied(
+                "Structured questions require an active planning session context.",
+            )
+        })?;
+        let validated = validate_tool_params(name, args)?;
+        let obj = as_object(&validated)?;
+        return crate::captain::handle_planning_ask_user(db, sid, obj).await;
+    }
 
     if crate::captain::is_captain_tool(name) {
         if !is_captain {
@@ -1903,6 +1975,66 @@ fn validate_safe_path(path: &str) -> Result<String, AppControlError> {
         ));
     }
     Ok(trimmed.to_string())
+}
+
+fn validate_ask_user_args(
+    obj: &Map<String, Value>,
+    allow_related_session: bool,
+) -> Result<Value, AppControlError> {
+    let mut allowed = vec!["question", "header", "options", "multiSelect"];
+    if allow_related_session {
+        allowed.push("relatedSessionId");
+    }
+    reject_unknown_keys(obj, &allowed)?;
+    let question = opt_non_empty_str(obj, "question")?
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'question'."))?;
+    if question.chars().count() > 4_000 {
+        return Err(AppControlError::invalid_params(
+            "'question' exceeds maximum length of 4000 characters.",
+        ));
+    }
+    if let Some(header) = opt_non_empty_str(obj, "header")? {
+        if header.chars().count() > 80 {
+            return Err(AppControlError::invalid_params(
+                "'header' exceeds maximum length of 80 characters.",
+            ));
+        }
+    }
+    let _ = opt_bool(obj, "multiSelect")?;
+    if allow_related_session {
+        let _ = opt_non_empty_str(obj, "relatedSessionId")?;
+    }
+    if let Some(opts_val) = obj.get("options") {
+        if !opts_val.is_null() {
+            let arr = opts_val.as_array().ok_or_else(|| {
+                AppControlError::invalid_params("'options' must be an array.")
+            })?;
+            if arr.len() > 8 {
+                return Err(AppControlError::invalid_params(
+                    "'options' may contain at most 8 items.",
+                ));
+            }
+            for item in arr {
+                let item_obj = item.as_object().ok_or_else(|| {
+                    AppControlError::invalid_params("Each option must be an object.")
+                })?;
+                reject_unknown_keys(item_obj, &["label", "description"])?;
+                let _ = opt_non_empty_str(item_obj, "label")?.ok_or_else(|| {
+                    AppControlError::invalid_params(
+                        "Each option requires a non-empty 'label'.",
+                    )
+                })?;
+                if let Some(desc) = item_obj.get("description") {
+                    if !desc.is_null() && !desc.is_string() {
+                        return Err(AppControlError::invalid_params(
+                            "Option 'description' must be a string.",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(Value::Object(obj.clone()))
 }
 
 pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppControlError> {
@@ -3316,57 +3448,8 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             }
             Ok(Value::Object(obj.clone()))
         }
-        "captain_ask_user" => {
-            reject_unknown_keys(
-                obj,
-                &["question", "header", "options", "multiSelect", "relatedSessionId"],
-            )?;
-            let question = opt_non_empty_str(obj, "question")?
-                .ok_or_else(|| AppControlError::invalid_params("Missing required 'question'."))?;
-            if question.chars().count() > 4_000 {
-                return Err(AppControlError::invalid_params(
-                    "'question' exceeds maximum length of 4000 characters.",
-                ));
-            }
-            if let Some(header) = opt_non_empty_str(obj, "header")? {
-                if header.chars().count() > 80 {
-                    return Err(AppControlError::invalid_params(
-                        "'header' exceeds maximum length of 80 characters.",
-                    ));
-                }
-            }
-            let _ = opt_bool(obj, "multiSelect")?;
-            let _ = opt_non_empty_str(obj, "relatedSessionId")?;
-            if let Some(opts_val) = obj.get("options") {
-                if !opts_val.is_null() {
-                    let arr = opts_val.as_array().ok_or_else(|| {
-                        AppControlError::invalid_params("'options' must be an array.")
-                    })?;
-                    if arr.len() > 8 {
-                        return Err(AppControlError::invalid_params(
-                            "'options' may contain at most 8 items.",
-                        ));
-                    }
-                    for item in arr {
-                        let item_obj = item.as_object().ok_or_else(|| {
-                            AppControlError::invalid_params("Each option must be an object.")
-                        })?;
-                        reject_unknown_keys(item_obj, &["label", "description"])?;
-                        let _ = opt_non_empty_str(item_obj, "label")?.ok_or_else(|| {
-                            AppControlError::invalid_params("Each option requires a non-empty 'label'.")
-                        })?;
-                        if let Some(desc) = item_obj.get("description") {
-                            if !desc.is_null() && !desc.is_string() {
-                                return Err(AppControlError::invalid_params(
-                                    "Option 'description' must be a string.",
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(Value::Object(obj.clone()))
-        }
+        "captain_ask_user" => validate_ask_user_args(obj, true),
+        "ask_user" => validate_ask_user_args(obj, false),
         "captain_manage_workstream" => {
             reject_unknown_keys(obj, &["action", "sessionId", "sessionIds", "status"])?;
             let action = opt_non_empty_str(obj, "action")?

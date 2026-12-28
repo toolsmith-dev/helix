@@ -100,47 +100,13 @@ export function derivePlanTitle(
 }
 
 export function buildPlanningStarterPrompt(opts: {
-  mode: PlanningStarterMode;
+  mode?: PlanningStarterMode;
   topic: string;
   projectName?: string | null;
 }): string {
-  const trimmedTopic = opts.topic.trim();
-  const projectLine = opts.projectName
-    ? `Target project: **${opts.projectName}**.\n\n`
-    : "";
-
-  switch (opts.mode) {
-    case "grill_me":
-      return [
-        "/grill-me",
-        "",
-        `${projectLine}Let's run a relentless Q&A interview to stress-test this idea and resolve every decision before implementation.`,
-        "",
-        "Guidelines:",
-        "- Stay strictly read-only — explore the codebase to ground your questions, but do NOT edit files or run destructive commands.",
-        "- Ask focused, high-leverage questions one decision at a time (use structured questions/options where helpful) until every edge case, trade-off, and acceptance criterion is locked down.",
-        "- Once all decisions are resolved, summarize the finalized implementation plan cleanly so I can hand it off to Captain.",
-        "",
-        `Topic:\n${trimmedTopic}`,
-      ].join("\n");
-    case "draft_spec":
-      return [
-        `${projectLine}Let's explore the codebase (read-only — do NOT edit files) and collaborate on a concrete implementation plan.`,
-        "",
-        "Please inspect the relevant files first, then propose a structured plan covering:",
-        "1. Goals & scope",
-        "2. Architecture & key files to change",
-        "3. Edge cases & trade-offs",
-        "4. Verification & test strategy",
-        "",
-        `Topic:\n${trimmedTopic}`,
-      ].join("\n");
-    case "freeform":
-    default:
-      return projectLine
-        ? `${projectLine}(Read-only planning scratchpad — do not edit files.)\n\n${trimmedTopic}`
-        : trimmedTopic;
-  }
+  // Planning instructions are injected server-side as hidden system context on
+  // the first turn, so the visible user message is exactly the topic.
+  return opts.topic.trim();
 }
 
 const PLACEHOLDER_ASSISTANT_PREFIX =
@@ -376,11 +342,6 @@ export default function CaptainPlanDrawer({
       const targetProject = targetProjectId
         ? projectById.get(targetProjectId)
         : null;
-      const targetProjectName =
-        targetProject?.name ??
-        (targetProjectId && targetProjectId === captainSession.project_id
-          ? currentProjectName ?? null
-          : null);
       const resolvedAgentId =
         defaultAgentId ??
         captainSession.agent_connection_id ??
@@ -396,9 +357,7 @@ export default function CaptainPlanDrawer({
         captainSession.id,
       );
       const starterPrompt = buildPlanningStarterPrompt({
-        mode: selectedMode,
         topic: trimmedTopic,
-        projectName: targetProjectName,
       });
       const nextPlans = [
         created,

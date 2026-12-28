@@ -789,3 +789,107 @@ describe("stripRenderedQuestionsFromContent", () => {
     expect(matched?.questions[0].header).toBe("Deploy Target");
   });
 });
+
+describe("planning structured question extraction", () => {
+  it("finds a pending planning ask_question across later persisted ACP tool calls in the same turn", () => {
+    const askMsg: Message = {
+      ...mkMsg(
+        "m-ask",
+        "tool",
+        JSON.stringify({
+          toolCallId: "tc-plan-1",
+          name: "ask_question",
+          title: "ask_question",
+          status: "in_progress",
+          command: JSON.stringify({
+            questions: [
+              {
+                header: "Auth Strategy",
+                question: "Which auth approach should we use?",
+                multiSelect: false,
+                options: ["Session cookies", "JWT bearer"],
+              },
+            ],
+          }),
+        }),
+      ),
+      metadata_json: JSON.stringify({ captainMessageKind: "question" }),
+    };
+    const laterReadTool = mkMsg(
+      "m-read",
+      "tool",
+      JSON.stringify({
+        toolCallId: "tc-read",
+        name: "read_file",
+        title: "Read src/auth.ts",
+        status: "completed",
+      }),
+    );
+    const msgs: Message[] = [
+      mkMsg("m-u0", "user", "Refactor auth"),
+      askMsg,
+      laterReadTool,
+      mkMsg("m-a", "assistant", "I inspected src/auth.ts."),
+    ];
+    expect(extractPendingQuestions(msgs)).toEqual([
+      {
+        header: "Auth Strategy",
+        question: "Which auth approach should we use?",
+        options: ["Session cookies", "JWT bearer"],
+        isMultiSelect: false,
+      },
+    ]);
+  });
+
+  it("matches a prefixed custom answer to a completed planning question even with an assistant reply and later tool call", () => {
+    const askMsg: Message = {
+      ...mkMsg(
+        "m-ask",
+        "tool",
+        JSON.stringify({
+          toolCallId: "tc-plan-1",
+          name: "ask_question",
+          title: "ask_question",
+          status: "completed",
+          command: JSON.stringify({
+            questions: [
+              {
+                header: "Auth Strategy",
+                question: "Which auth approach should we use?",
+                multiSelect: false,
+                options: ["Session cookies", "JWT bearer"],
+              },
+            ],
+          }),
+        }),
+      ),
+      metadata_json: JSON.stringify({ captainMessageKind: "question" }),
+    };
+    const laterReadTool = mkMsg(
+      "m-read",
+      "tool",
+      JSON.stringify({
+        toolCallId: "tc-read",
+        name: "read_file",
+        title: "Read src/auth.ts",
+        status: "completed",
+      }),
+    );
+    const msgs: Message[] = [
+      mkMsg("m-u0", "user", "Refactor auth"),
+      askMsg,
+      laterReadTool,
+      mkMsg("m-a", "assistant", "I inspected src/auth.ts."),
+      mkMsg("m-u1", "user", "Auth Strategy: Passkeys"),
+    ];
+    const matched = extractAnsweredQuestionMatchForUserMessage(msgs, 4, {
+      requireExplicitMatch: true,
+    });
+    expect(matched?.toolIndex).toBe(1);
+    expect(matched?.questions[0].question).toBe(
+      "Which auth approach should we use?",
+    );
+    const parsed = matchAnsweredQuestions(matched!.questions, "Auth Strategy: Passkeys");
+    expect(parsed[0].customAnswer).toBe("Passkeys");
+  });
+});

@@ -10223,7 +10223,7 @@ export default function SessionView({
               messages,
               idx,
               {
-                requireExplicitMatch: isCaptainSession,
+                requireExplicitMatch: isCaptainSession || isPlanningSession,
                 answerContent: cleanContent,
               },
             );
@@ -11548,7 +11548,7 @@ export default function SessionView({
           <QuestionChoiceCard
             questions={pendingQuestions}
             disabled={isLoading}
-            prefixCustomAnswer={isCaptainSession}
+            prefixCustomAnswer={isCaptainSession || isPlanningSession}
             onSubmit={(answer) => void send(answer)}
             sessionId={session.id}
             onOpenFile={openWorkspaceFile}

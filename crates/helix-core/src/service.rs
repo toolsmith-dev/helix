@@ -11359,6 +11359,9 @@ async fn send_prompt_inner(
     let is_captain = session
         .session_kind
         .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN);
+    let is_planning = session
+        .session_kind
+        .eq_ignore_ascii_case(crate::models::SESSION_KIND_PLANNING);
     let effective_captain_turn_kind = if is_captain {
         Some(captain_turn_kind.unwrap_or(crate::captain::CaptainTurnKind::UserInitiated))
     } else {
@@ -11680,6 +11683,16 @@ async fn send_prompt_inner(
     } else {
         String::new()
     };
+    let planning_system_context = if is_planning && needs_initial_context {
+        crate::captain::build_planning_system_prompt(&session, project_opt.as_ref())
+    } else {
+        String::new()
+    };
+    let session_system_context = if planning_system_context.is_empty() {
+        captain_system_context
+    } else {
+        format!("{}{}", captain_system_context, planning_system_context)
+    };
 
     // Auto-flush durable Captain memories before /compact so decisions survive compaction.
     if is_captain && is_compact_command(&original_content) {
@@ -11745,7 +11758,7 @@ async fn send_prompt_inner(
                 };
                 format!(
                     "{}{}{}{}{}{}{}{}{}",
-                    captain_system_context,
+                    session_system_context,
                     captain_live_workspace_state,
                     captain_execution_preference,
                     terminal_context,
@@ -11807,7 +11820,7 @@ async fn send_prompt_inner(
         };
         format!(
             "{}{}{}{}{}{}{}{}{}",
-            captain_system_context,
+            session_system_context,
             captain_live_workspace_state,
             captain_execution_preference,
             terminal_context,
@@ -11908,6 +11921,7 @@ async fn send_prompt_inner(
     let captain_manager_cb = acp_manager.captain_manager.clone();
     let captain_turn_id_cb = captain_turn_id.clone();
     let captain_turn_kind_cb = effective_captain_turn_kind;
+    let is_planning_cb = is_planning;
 
     let traffic_logger = make_session_traffic_logger(
         sink.clone(),
@@ -11929,6 +11943,7 @@ async fn send_prompt_inner(
     let console_logs_perm = acp_manager.session_console_logs.clone();
     let acp_logs_perm = acp_manager.session_acp_logs.clone();
     let is_captain_perm = is_captain;
+    let is_planning_perm = is_planning;
     let captain_manager_perm = acp_manager.captain_manager.clone();
     let captain_turn_id_perm = captain_turn_id.clone();
     let captain_turn_kind_perm = effective_captain_turn_kind;
@@ -12085,6 +12100,16 @@ async fn send_prompt_inner(
                     )
                 {
                     auto_reason = Some("Captain internal Helix MCP tool");
+                }
+                if headless_policy_active.is_none()
+                    && is_planning_perm
+                    && crate::captain::is_planning_ask_user_tool_call(
+                        parsed.tool_call.as_ref(),
+                        tool_name.as_deref(),
+                        &title,
+                    )
+                {
+                    auto_reason = Some("Planning structured question tool");
                 }
                 if headless_policy_active.is_none() && auto_reason.is_none() {
                     if let Some(ref pid) = project_id_perm {
@@ -12982,6 +13007,12 @@ async fn send_prompt_inner(
                     output,
                     locations,
                 } => {
+                    let skip_as_planning_ask_tool = is_planning_cb
+                        && crate::captain::is_planning_ask_user_tool_call(
+                            None,
+                            name.as_deref(),
+                            &title,
+                        );
                     if let Ok(mut tracker) = turn_mutation_tracker_cb.lock() {
                         tracker.record_tool_call(
                             &tool_call_id,
@@ -12997,7 +13028,9 @@ async fn send_prompt_inner(
                         status.clone()
                     };
                     if let Ok(mut calls) = turn_tool_calls_cb.lock() {
-                        if let Some(existing) =
+                        if skip_as_planning_ask_tool {
+                            // The synthetic ask_question message is persisted by handle_planning_ask_user.
+                        } else if let Some(existing) =
                             calls.iter_mut().find(|c| c.tool_call_id == tool_call_id)
                         {
                             if title != "Tool call" || existing.title.is_empty() {
@@ -13120,7 +13153,7 @@ async fn send_prompt_inner(
                                 timestamp: Utc::now().to_rfc3339(),
                             },
                         );
-                    } else {
+                    } else if !skip_as_planning_ask_tool {
                         emit_event(
                             sink_cb.as_ref(),
                             "prompt-update",
@@ -22121,7 +22154,8 @@ pub async fn resolve_app_control_mcp_descriptor(
 ) -> Option<Value> {
     let app_ctrl_cfg = crate::app_control::load_app_control_config(db).await;
     let is_captain = crate::captain::is_captain_session(db, session_id).await;
-    if !app_ctrl_cfg.enabled && !is_captain {
+    let is_planning = crate::captain::is_planning_session(db, session_id).await;
+    if !app_ctrl_cfg.enabled && !is_captain && !is_planning {
         return None;
     }
 

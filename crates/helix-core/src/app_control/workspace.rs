@@ -902,7 +902,9 @@ fn extract_pending_ask_questions_with_id(messages: &[Message]) -> (Option<Value>
             if let Some(payload) = crate::activity::parse_ask_question_payload(&msg.content) {
                 return (Some(payload), Some(msg.id.clone()));
             }
-            return (None, None);
+            // Ignore unrelated tool calls (e.g. ACP-persisted tool calls recorded
+            // after a synthetic planning question) and keep scanning backwards.
+            continue;
         }
     }
     (None, None)

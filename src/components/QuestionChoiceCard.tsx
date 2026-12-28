@@ -308,34 +308,34 @@ export function extractAnsweredQuestionMatchForUserMessage(
     if (msg.role !== "tool") continue;
     const isCaptainQ = hasCaptainQuestionMetadata(msg);
     const info = parseAskQuestionToolMessage(msg.content, isCaptainQ);
-    if (info && info.questions.length > 0) {
-      const isCompletionOfPriorTurn = Boolean(
-        info.toolCallId && priorToolCallIds.has(info.toolCallId),
-      );
-      const statusLower = (info.status ?? "").toLowerCase();
-      const hasFollowUpAssistantReply =
-        statusLower === "completed" &&
-        prevTurn.slice(i + 1).some((later) => {
-          if (later.role !== "assistant" || !later.content.trim()) return false;
-          const stripped = stripRenderedQuestionsFromContent(
-            later.content,
-            info.questions,
-          );
-          return stripped.trim().length > 0;
-        });
+    if (!info || info.questions.length === 0) continue;
+    const isCompletionOfPriorTurn = Boolean(
+      info.toolCallId && priorToolCallIds.has(info.toolCallId),
+    );
+    const statusLower = (info.status ?? "").toLowerCase();
+    const hasFollowUpAssistantReply =
+      !isCaptainQ &&
+      statusLower === "completed" &&
+      prevTurn.slice(i + 1).some((later) => {
+        if (later.role !== "assistant" || !later.content.trim()) return false;
+        const stripped = stripRenderedQuestionsFromContent(
+          later.content,
+          info.questions,
+        );
+        return stripped.trim().length > 0;
+      });
 
-      if (!isCompletionOfPriorTurn && !hasFollowUpAssistantReply) {
-        if (
-          options?.requireExplicitMatch &&
-          !doesUserReplyAnswerQuestions(info.questions, answerText)
-        ) {
-          return null;
-        }
-        return {
-          toolIndex: prevUserIdx + 1 + i,
-          questions: info.questions,
-        };
+    if (!isCompletionOfPriorTurn && !hasFollowUpAssistantReply) {
+      if (
+        options?.requireExplicitMatch &&
+        !doesUserReplyAnswerQuestions(info.questions, answerText)
+      ) {
+        return null;
       }
+      return {
+        toolIndex: prevUserIdx + 1 + i,
+        questions: info.questions,
+      };
     }
     break;
   }
@@ -427,37 +427,34 @@ export function findPendingQuestionToolIndex(messages: Message[]): number | null
     if (msg.role !== "tool") continue;
     const isCaptainQ = hasCaptainQuestionMetadata(msg);
     const info = parseAskQuestionToolMessage(msg.content, isCaptainQ);
-    if (info) {
-      const statusLower = (info.status ?? "").toLowerCase();
-      const isCompletionOfPriorTurn = Boolean(
-        info.toolCallId && priorToolCallIds.has(info.toolCallId),
-      );
-      const hasCompletedOutput =
-        statusLower === "completed" && Boolean(info.output?.trim());
-      const hasFollowUpAssistantReply =
-        statusLower === "completed" &&
-        tail.slice(i + 1).some((later) => {
-          if (later.role !== "assistant" || !later.content.trim()) return false;
-          const stripped = stripRenderedQuestionsFromContent(
-            later.content,
-            info.questions,
-          );
-          return stripped.trim().length > 0;
-        });
+    if (!info || info.questions.length === 0) continue;
+    const statusLower = (info.status ?? "").toLowerCase();
+    const isCompletionOfPriorTurn = Boolean(
+      info.toolCallId && priorToolCallIds.has(info.toolCallId),
+    );
+    const hasCompletedOutput =
+      statusLower === "completed" && Boolean(info.output?.trim());
+    const hasFollowUpAssistantReply =
+      !isCaptainQ &&
+      statusLower === "completed" &&
+      tail.slice(i + 1).some((later) => {
+        if (later.role !== "assistant" || !later.content.trim()) return false;
+        const stripped = stripRenderedQuestionsFromContent(
+          later.content,
+          info.questions,
+        );
+        return stripped.trim().length > 0;
+      });
 
-      if (
-        hasRecordedQuestionAnswer(info.output) ||
-        isCompletionOfPriorTurn ||
-        hasCompletedOutput ||
-        hasFollowUpAssistantReply
-      ) {
-        break;
-      }
-      if (info.questions.length > 0) {
-        return lastUserIdx + 1 + i;
-      }
+    if (
+      hasRecordedQuestionAnswer(info.output) ||
+      isCompletionOfPriorTurn ||
+      hasCompletedOutput ||
+      hasFollowUpAssistantReply
+    ) {
+      break;
     }
-    break;
+    return lastUserIdx + 1 + i;
   }
 
   return null;
@@ -570,41 +567,36 @@ export function extractPendingQuestions(messages: Message[]): ParsedQuestion[] {
   for (let i = tail.length - 1; i >= 0; i--) {
     const msg = tail[i];
     if (msg.role !== "tool") continue;
-    // Only the latest tool call in the turn can still be awaiting a user answer;
-    // if subsequent tool calls ran after ask_question, the question was already answered.
-    const info = parseAskQuestionToolMessage(
-      msg.content,
-      hasCaptainQuestionMetadata(msg),
+    const isCaptainQ = hasCaptainQuestionMetadata(msg);
+    const info = parseAskQuestionToolMessage(msg.content, isCaptainQ);
+    if (!info || info.questions.length === 0) continue;
+    const statusLower = (info.status ?? "").toLowerCase();
+    const isCompletionOfPriorTurn = Boolean(
+      info.toolCallId && priorToolCallIds.has(info.toolCallId),
     );
-    if (info) {
-      const statusLower = (info.status ?? "").toLowerCase();
-      const isCompletionOfPriorTurn = Boolean(
-        info.toolCallId && priorToolCallIds.has(info.toolCallId),
-      );
-      const hasCompletedOutput =
-        statusLower === "completed" && Boolean(info.output?.trim());
-      const hasFollowUpAssistantReply =
-        statusLower === "completed" &&
-        tail.slice(i + 1).some((later) => {
-          if (later.role !== "assistant" || !later.content.trim()) return false;
-          const stripped = stripRenderedQuestionsFromContent(
-            later.content,
-            info.questions,
-          );
-          return stripped.trim().length > 0;
-        });
+    const hasCompletedOutput =
+      statusLower === "completed" && Boolean(info.output?.trim());
+    const hasFollowUpAssistantReply =
+      !isCaptainQ &&
+      statusLower === "completed" &&
+      tail.slice(i + 1).some((later) => {
+        if (later.role !== "assistant" || !later.content.trim()) return false;
+        const stripped = stripRenderedQuestionsFromContent(
+          later.content,
+          info.questions,
+        );
+        return stripped.trim().length > 0;
+      });
 
-      if (
-        hasRecordedQuestionAnswer(info.output) ||
-        isCompletionOfPriorTurn ||
-        hasCompletedOutput ||
-        hasFollowUpAssistantReply
-      ) {
-        break;
-      }
-      if (info.questions.length > 0) return info.questions;
+    if (
+      hasRecordedQuestionAnswer(info.output) ||
+      isCompletionOfPriorTurn ||
+      hasCompletedOutput ||
+      hasFollowUpAssistantReply
+    ) {
+      break;
     }
-    break;
+    return info.questions;
   }
 
   for (let i = tail.length - 1; i >= 0; i--) {
