@@ -877,6 +877,145 @@ async fn full_ref_binding_and_override_also_select_newer_origin_merge_base() {
 }
 
 #[tokio::test]
+async fn explicit_full_refs_preserve_branch_names_starting_with_origin() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+    let tmp = TempDirGuard::new("helix-origin-prefixed-branch-diff");
+    init_repo(tmp.path(), "main");
+    write_file(tmp.path(), "base.txt", "base\n");
+    commit_all(tmp.path(), "base");
+
+    // C1: local `foo` and remote-tracking `origin/foo` (plus stale remote-tracking
+    // `origin/origin/foo` for the local branch literally named `origin/foo`).
+    run_git(tmp.path(), &["checkout", "-q", "-b", "temp-c1"]);
+    write_file(tmp.path(), "c1-only.txt", "c1\n");
+    let c1_sha = commit_all(tmp.path(), "c1");
+    run_git(tmp.path(), &["branch", "foo", &c1_sha]);
+    run_git(
+        tmp.path(),
+        &["update-ref", "refs/remotes/origin/foo", &c1_sha],
+    );
+    run_git(
+        tmp.path(),
+        &["update-ref", "refs/remotes/origin/origin/foo", &c1_sha],
+    );
+    run_git(
+        tmp.path(),
+        &["update-ref", "refs/remotes/upstream/main", &c1_sha],
+    );
+    run_git(tmp.path(), &["tag", "v1", &c1_sha]);
+
+    // C2: local branch literally named `origin/foo`, which must not be collapsed to `foo`.
+    run_git(tmp.path(), &["checkout", "-q", "-b", "temp-c2", &c1_sha]);
+    write_file(tmp.path(), "c2-only.txt", "c2\n");
+    let c2_sha = commit_all(tmp.path(), "c2");
+    run_git(tmp.path(), &["branch", "origin/foo", &c2_sha]);
+
+    run_git(tmp.path(), &["checkout", "-q", "-b", "feat/from-origin", &c2_sha]);
+    write_file(tmp.path(), "feature.txt", "feature work\n");
+    commit_all(tmp.path(), "feature work");
+
+    let binding_cases = [
+        // Explicit local branch `origin/foo` (at C2) and its matching remote-tracking
+        // counterpart; must resolve C2 and exclude C2-only commits from the diff.
+        ("refs/heads/origin/foo", "origin/foo", c2_sha.as_str(), false),
+        (
+            "refs/remotes/origin/origin/foo",
+            "origin/foo",
+            c2_sha.as_str(),
+            false,
+        ),
+        // Explicit shorthand `origin/foo` still means remote `origin/foo` + local `foo`.
+        ("origin/foo", "foo", c1_sha.as_str(), true),
+        // Non-heads/non-origin full refs pass through untouched.
+        (
+            "refs/remotes/upstream/main",
+            "refs/remotes/upstream/main",
+            c1_sha.as_str(),
+            true,
+        ),
+        ("refs/tags/v1", "refs/tags/v1", c1_sha.as_str(), true),
+    ];
+
+    for (binding, expected_base, expected_merge_base, expect_c2_changes) in binding_cases {
+        let (project, session) =
+            create_project_and_session(&db, tmp.path(), "Origin-prefixed binding diff").await;
+        upsert_project_source_control(
+            &db,
+            &project.id,
+            SourceControlProviderKind::Github,
+            "github.com",
+            "owner/repo",
+            "all",
+            binding,
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+
+        let view = service::get_session_git_diff_view(&db, &acp, session.id, None)
+            .await
+            .unwrap();
+        assert_eq!(view.scope, SessionGitDiffScope::Branch, "binding {binding}");
+        assert_eq!(
+            view.base_branch.as_deref(),
+            Some(expected_base),
+            "binding {binding}"
+        );
+        assert_eq!(
+            view.merge_base.as_deref(),
+            Some(expected_merge_base),
+            "binding {binding}"
+        );
+        assert!(
+            file_in(&view, "feature.txt").is_some(),
+            "binding {binding} must include feature work"
+        );
+        assert_eq!(
+            file_in(&view, "c2-only.txt").is_some(),
+            expect_c2_changes,
+            "binding {binding} c2-only membership"
+        );
+        assert!(
+            file_in(&view, "base.txt").is_none(),
+            "binding {binding} must not include base file"
+        );
+    }
+
+    // The baseBranch override path must preserve the same semantics.
+    for override_ref in [
+        "refs/heads/origin/foo",
+        "refs/remotes/origin/origin/foo",
+    ] {
+        let (_project, session) =
+            create_project_and_session(&db, tmp.path(), "Origin-prefixed override diff").await;
+        let view = service::get_session_git_diff_view_with_base(
+            &db,
+            &acp,
+            session.id,
+            None,
+            Some(override_ref.to_string()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(view.scope, SessionGitDiffScope::Branch, "override {override_ref}");
+        assert_eq!(
+            view.base_branch.as_deref(),
+            Some("origin/foo"),
+            "override {override_ref}"
+        );
+        assert_eq!(
+            view.merge_base.as_deref(),
+            Some(c2_sha.as_str()),
+            "override {override_ref}"
+        );
+        assert!(file_in(&view, "feature.txt").is_some(), "override {override_ref}");
+        assert!(file_in(&view, "c2-only.txt").is_none(), "override {override_ref}");
+    }
+}
+
+#[tokio::test]
 async fn source_control_binding_lagging_remote_ref_uses_newer_origin_merge_base() {
     let db = init_memory_db().await.unwrap();
     let acp = AcpSessionManager::default();

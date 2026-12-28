@@ -19475,6 +19475,10 @@ fn sanitize_git_branch_candidate(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
+/// Idempotent normalization of full ref spellings to a branch name for display.
+/// Only strips one explicit `refs/heads/` or `refs/remotes/origin/` prefix, so a local
+/// branch literally named `origin/foo` stays `origin/foo` instead of being collapsed to
+/// `foo` by a second normalization pass.
 fn normalize_git_branch_display(raw: &str) -> String {
     let trimmed = raw.trim();
     if let Some(short) = trimmed.strip_prefix("refs/heads/") {
@@ -19483,10 +19487,20 @@ fn normalize_git_branch_display(raw: &str) -> String {
     if let Some(short) = trimmed.strip_prefix("refs/remotes/origin/") {
         return short.to_string();
     }
-    if let Some(short) = trimmed.strip_prefix("origin/") {
-        return short.to_string();
-    }
     trimmed.to_string()
+}
+
+/// Display name for a configured base branch. Shorthand `origin/<branch>` (without a
+/// `refs/` prefix) is treated as the remote-tracking branch for local `<branch>`.
+fn base_branch_display_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("refs/") {
+        normalize_git_branch_display(trimmed)
+    } else if let Some(short) = trimmed.strip_prefix("origin/") {
+        short.to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn resolve_git_commit(repo_root: &str, rev: &str) -> Option<String> {
@@ -19521,18 +19535,26 @@ fn resolve_git_branch_commits(repo_root: &str, branch: &str) -> Vec<String> {
     let Some(name) = sanitize_git_branch_candidate(branch) else {
         return Vec::new();
     };
-    // Normalize the full-ref representations produced by some source-control bindings and
-    // base-branch overrides so both local and `origin/*` candidates are still evaluated.
-    let normalized = normalize_git_branch_display(&name);
+    // Branch on the raw spelling before shorthand normalization. A full ref such as
+    // `refs/heads/origin/foo` is the local branch literally named `origin/foo` and must
+    // never be re-interpreted as the `origin/foo` shorthand for local `foo`.
     let mut refs = Vec::new();
-    if normalized.starts_with("refs/") {
-        refs.push(normalized.clone());
-    } else if let Some(short) = normalized.strip_prefix("origin/") {
+    if let Some(short) = name.strip_prefix("refs/heads/") {
+        refs.push(format!("refs/heads/{}", short));
+        refs.push(format!("refs/remotes/origin/{}", short));
+    } else if let Some(short) = name.strip_prefix("refs/remotes/origin/") {
+        refs.push(format!("refs/remotes/origin/{}", short));
+        refs.push(format!("refs/heads/{}", short));
+    } else if name.starts_with("refs/") {
+        // Other full refs (e.g. `refs/remotes/upstream/main`, `refs/tags/v1`) are explicit
+        // and stay untouched.
+        refs.push(name.clone());
+    } else if let Some(short) = name.strip_prefix("origin/") {
         refs.push(format!("refs/remotes/origin/{}", short));
         refs.push(format!("refs/heads/{}", short));
     } else {
-        refs.push(format!("refs/heads/{}", normalized));
-        refs.push(format!("refs/remotes/origin/{}", normalized));
+        refs.push(format!("refs/heads/{}", name));
+        refs.push(format!("refs/remotes/origin/{}", name));
     }
 
     let mut commits = Vec::new();
@@ -19593,7 +19615,7 @@ fn resolve_git_base_branch(
         if !seen.insert(candidate.clone()) {
             continue;
         }
-        let display = normalize_git_branch_display(&candidate);
+        let display = base_branch_display_name(&candidate);
         if current_branch == Some(display.as_str()) || current_branch == Some(candidate.as_str()) {
             return None;
         }
