@@ -14,7 +14,7 @@ use helix_core::models::ContextTransferMode;
 use helix_core::secrets::SecretStore;
 use helix_core::service::{
     self, clear_session_config_overrides, connect_acp_session, create_agent_connection,
-    create_session, find_session_config_option, get_session_config_overrides,
+    create_project, create_session, find_session_config_option, get_session_config_overrides,
     invalidate_agent_catalog, is_agent_catalog_refresh_inflight, list_agent_acp_sessions,
     merge_session_config_overrides, probe_agent_config_options, remove_session_config_overrides,
     resolve_session_config_options, send_prompt, set_session_config_option,
@@ -119,6 +119,100 @@ fn default_catalog() -> Vec<SessionConfigOption> {
     mock_catalog(&[DEFAULT_MODEL, CHOSEN_MODEL], DEFAULT_MODEL)
 }
 
+const OMP_AGENT_MODEL: &str = "homelab/auto";
+const OMP_DEFAULT_MODEL: &str = "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b";
+const PROJECT_GEMINI_MODEL: &str = "gemini-4-neon";
+
+fn select_option(
+    id: &str,
+    category: &str,
+    name: &str,
+    current: &str,
+    choices: &[(&str, &str)],
+) -> SessionConfigOption {
+    SessionConfigOption {
+        id: id.to_string(),
+        name: name.to_string(),
+        category: Some(category.to_string()),
+        kind: "select".to_string(),
+        current_value: current.to_string(),
+        options: choices
+            .iter()
+            .map(|(value, label)| ConfigOptionChoice {
+                value: value.to_string(),
+                name: label.to_string(),
+                description: None,
+                group: None,
+            })
+            .collect(),
+    }
+}
+
+fn omp_like_catalog() -> Vec<SessionConfigOption> {
+    vec![
+        select_option(
+            "model",
+            "model",
+            "Model",
+            OMP_DEFAULT_MODEL,
+            &[
+                (OMP_AGENT_MODEL, "Homelab Auto"),
+                (OMP_DEFAULT_MODEL, "Nemotron"),
+                (CHOSEN_MODEL, "Model Y"),
+            ],
+        ),
+        select_option(
+            "mode",
+            "mode",
+            "Mode",
+            "default",
+            &[("default", "Default"), ("plan", "Plan")],
+        ),
+        select_option(
+            "thinking",
+            "thinking",
+            "Thinking",
+            "auto",
+            &[
+                ("auto", "Auto"),
+                ("minimal", "Minimal"),
+                ("low", "Low"),
+                ("medium", "Medium"),
+                ("high", "High"),
+            ],
+        ),
+    ]
+}
+
+fn antigravity_like_catalog() -> Vec<SessionConfigOption> {
+    vec![
+        select_option(
+            "model",
+            "model",
+            "Model",
+            DEFAULT_MODEL,
+            &[
+                (DEFAULT_MODEL, "Model X"),
+                (PROJECT_GEMINI_MODEL, "Gemini 4 Neon"),
+            ],
+        ),
+        select_option(
+            "mode",
+            "mode",
+            "Mode",
+            "default",
+            &[("default", "Default"), ("plan", "Plan")],
+        ),
+        select_option(
+            "thought_level",
+            "thought_level",
+            "Thought level",
+            "low",
+            &[("low", "Low"), ("medium", "Medium"), ("high", "High")],
+        ),
+    ]
+}
+
 fn option_value(options: &[SessionConfigOption], selector: &str) -> Option<String> {
     find_session_config_option(options, selector).map(|o| o.current_value.clone())
 }
@@ -160,6 +254,8 @@ struct MockAgentState {
     resume_error: StdMutex<Option<String>>,
     new_options: StdMutex<Vec<SessionConfigOption>>,
     resume_options: StdMutex<Vec<SessionConfigOption>>,
+    resume_models: StdMutex<Option<Value>>,
+    resume_modes: StdMutex<Option<Value>>,
     available_commands: StdMutex<Vec<AvailableCommand>>,
     probe_gate: StdMutex<Option<Arc<ProbeGate>>>,
     prompt_gate: StdMutex<Option<Arc<ProbeGate>>>,
@@ -182,6 +278,8 @@ impl MockAgentState {
             resume_error: StdMutex::new(None),
             new_options: StdMutex::new(new_options),
             resume_options: StdMutex::new(resume_options),
+            resume_models: StdMutex::new(None),
+            resume_modes: StdMutex::new(None),
             available_commands: StdMutex::new(Vec::new()),
             probe_gate: StdMutex::new(None),
             prompt_gate: StdMutex::new(None),
@@ -299,20 +397,33 @@ async fn start_mock_acp_agent(state: Arc<MockAgentState>) -> MockAcpAgent {
                             }
                             current_options = state.resume_options.lock().unwrap().clone();
                             let commands = state.available_commands.lock().unwrap().clone();
+                            let legacy_models = state.resume_models.lock().unwrap().clone();
+                            let legacy_modes = state.resume_modes.lock().unwrap().clone();
                             let sid = req
                                 .pointer("/params/sessionId")
                                 .and_then(Value::as_str)
                                 .unwrap_or("acp-resumed")
                                 .to_string();
                             if let Some(id_val) = id {
+                                let mut result = json!({
+                                    "sessionId": sid,
+                                    "configOptions": current_options,
+                                    "availableCommands": commands
+                                });
+                                if let Some(models) = legacy_models {
+                                    if let Some(obj) = result.as_object_mut() {
+                                        obj.insert("models".to_string(), models);
+                                    }
+                                }
+                                if let Some(modes) = legacy_modes {
+                                    if let Some(obj) = result.as_object_mut() {
+                                        obj.insert("modes".to_string(), modes);
+                                    }
+                                }
                                 let resp = json!({
                                     "jsonrpc": "2.0",
                                     "id": id_val,
-                                    "result": {
-                                        "sessionId": sid,
-                                        "configOptions": current_options,
-                                        "availableCommands": commands
-                                    }
+                                    "result": result
                                 });
                                 let _ = ws.send(WsMessage::Text(resp.to_string().into())).await;
                             }
@@ -537,16 +648,27 @@ fn ephemeral_manager_with_secrets(secrets: Arc<SecretStore>) -> Arc<AcpSessionMa
     Arc::new(AcpSessionManager::with_secret_store(secrets))
 }
 
-async fn create_mock_agent(db: &sqlx::SqlitePool, mock: &MockAcpAgent) -> helix_core::models::AgentConnection {
+async fn create_mock_agent_with_defaults(
+    db: &sqlx::SqlitePool,
+    mock: &MockAcpAgent,
+    defaults: &str,
+) -> helix_core::models::AgentConnection {
     create_agent_connection(
         db,
         "Mock OMP".to_string(),
         "websocket".to_string(),
         json!({ "url": mock.url }).to_string(),
-        Some(json!({ "model": DEFAULT_MODEL }).to_string()),
+        Some(defaults.to_string()),
     )
     .await
     .unwrap()
+}
+
+async fn create_mock_agent(
+    db: &sqlx::SqlitePool,
+    mock: &MockAcpAgent,
+) -> helix_core::models::AgentConnection {
+    create_mock_agent_with_defaults(db, mock, &json!({ "model": DEFAULT_MODEL }).to_string()).await
 }
 
 async fn catalog_row_count(db: &sqlx::SqlitePool, agent_id: &str) -> i64 {
@@ -3579,4 +3701,710 @@ async fn live_prompt_catalog_update_rejected_after_generation_bump_and_stale_cli
         "generation-mismatch guard must evict the stale cached client"
     );
     wait_for_active_connections(&state, 0, 5_000).await;
+}
+
+async fn create_project_with_defaults(
+    db: &sqlx::SqlitePool,
+    name: &str,
+    agent_id: &str,
+    defaults: &str,
+) -> helix_core::models::Project {
+    create_project(
+        db,
+        name.to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        Some(agent_id.to_string()),
+        Some(defaults.to_string()),
+        None,
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn omp_like_catalog_invalid_project_model_falls_back_to_valid_agent_default() {
+    let db = init_memory_db().await.unwrap();
+    let mock_state = MockAgentState::new(omp_like_catalog(), omp_like_catalog());
+    let mock = start_mock_acp_agent(Arc::clone(&mock_state)).await;
+    let agent = create_mock_agent_with_defaults(
+        &db,
+        &mock,
+        r#"{"model":"homelab/auto","thinking":"medium"}"#,
+    )
+    .await;
+    let project = create_project_with_defaults(
+        &db,
+        "Helix",
+        &agent.id,
+        r#"{"model":"gemini-4-neon","thought_level":"medium"}"#,
+    )
+    .await;
+    let session = create_session(
+        &db,
+        Some(project.id.clone()),
+        "OMP Defaults".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+
+    let acp = ephemeral_manager();
+    let stored_session = service::get_session(&db, session.id.clone()).await.unwrap();
+    let resolved = service::resolve_session_config_options(
+        &db,
+        &acp,
+        &stored_session,
+        Some(Duration::from_secs(2)),
+    )
+    .await;
+    assert_eq!(
+        option_value(&resolved, "model").as_deref(),
+        Some(OMP_AGENT_MODEL),
+        "invalid project model must fall back to the valid agent model default: {:?}",
+        resolved
+    );
+    assert_eq!(
+        option_value(&resolved, "thinking").as_deref(),
+        Some("medium"),
+        "unknown project thought_level id must leave the valid agent thinking default: {:?}",
+        resolved
+    );
+    assert!(
+        !resolved.iter().any(|o| o.id == "thought_level"),
+        "unknown project option id must not appear in the OMP catalog: {:?}",
+        resolved
+    );
+
+    send_prompt(
+        None,
+        &db,
+        &acp,
+        session.id.clone(),
+        "hello".to_string(),
+        None,
+    )
+    .await
+    .expect("send_prompt with OMP-like catalog");
+
+    let calls = mock_state.set_config_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "model" && val == OMP_AGENT_MODEL),
+        "valid agent model default must be applied: {:?}",
+        calls
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "thinking" && val == "medium"),
+        "valid agent thinking default must be applied: {:?}",
+        calls
+    );
+    assert!(
+        !calls.iter().any(|(_, cfg, _)| cfg == "thought_level"),
+        "unknown project option id must never be sent to the agent: {:?}",
+        calls
+    );
+    assert!(
+        !calls.iter().any(|(_, _, val)| val == PROJECT_GEMINI_MODEL),
+        "invalid project model must never be sent to the agent: {:?}",
+        calls
+    );
+
+    let cached_opts = acp
+        .sessions
+        .lock()
+        .await
+        .get(&session.id)
+        .expect("session should be cached")
+        .config_options
+        .clone();
+    assert_eq!(
+        option_value(&cached_opts, "model").as_deref(),
+        Some(OMP_AGENT_MODEL)
+    );
+    assert_eq!(
+        option_value(&cached_opts, "thinking").as_deref(),
+        Some("medium")
+    );
+
+    let stored = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert_eq!(stored.resolved_model.as_deref(), Some(OMP_AGENT_MODEL));
+    assert_eq!(stored.resolved_thought_level.as_deref(), Some("medium"));
+}
+
+#[tokio::test]
+async fn unknown_project_option_id_is_ignored_for_omp_like_catalog() {
+    let db = init_memory_db().await.unwrap();
+    let mock_state = MockAgentState::new(omp_like_catalog(), omp_like_catalog());
+    let mock = start_mock_acp_agent(Arc::clone(&mock_state)).await;
+    let agent = create_mock_agent_with_defaults(&db, &mock, r#"{"model":"homelab/auto"}"#).await;
+    let project = create_project_with_defaults(
+        &db,
+        "Helix",
+        &agent.id,
+        r#"{"thought_level":"medium","thinking":"high"}"#,
+    )
+    .await;
+    let session = create_session(
+        &db,
+        Some(project.id.clone()),
+        "Unknown Option".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+
+    let acp = ephemeral_manager();
+    send_prompt(
+        None,
+        &db,
+        &acp,
+        session.id.clone(),
+        "hello".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let calls = mock_state.set_config_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "model" && val == OMP_AGENT_MODEL),
+        "valid agent default must still be applied: {:?}",
+        calls
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "thinking" && val == "high"),
+        "valid sibling project option must still apply: {:?}",
+        calls
+    );
+    assert!(
+        !calls.iter().any(|(_, cfg, _)| cfg == "thought_level"),
+        "unknown project option id must be ignored: {:?}",
+        calls
+    );
+
+    let stored = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert_eq!(stored.resolved_model.as_deref(), Some(OMP_AGENT_MODEL));
+    assert_eq!(stored.resolved_thought_level.as_deref(), Some("high"));
+}
+
+#[tokio::test]
+async fn valid_project_defaults_override_agent_defaults_when_supported_by_catalog() {
+    let db = init_memory_db().await.unwrap();
+    let mock_state = MockAgentState::new(omp_like_catalog(), omp_like_catalog());
+    let mock = start_mock_acp_agent(Arc::clone(&mock_state)).await;
+    let agent = create_mock_agent_with_defaults(
+        &db,
+        &mock,
+        r#"{"model":"homelab/auto","thinking":"medium"}"#,
+    )
+    .await;
+    let project = create_project_with_defaults(
+        &db,
+        "Helix",
+        &agent.id,
+        r#"{"model":"provider-y/model-y","thinking":"high"}"#,
+    )
+    .await;
+    let session = create_session(
+        &db,
+        Some(project.id.clone()),
+        "Valid Project Override".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+
+    let acp = ephemeral_manager();
+    send_prompt(
+        None,
+        &db,
+        &acp,
+        session.id.clone(),
+        "hello".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let calls = mock_state.set_config_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "model" && val == CHOSEN_MODEL),
+        "valid project model must override the agent default: {:?}",
+        calls
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "thinking" && val == "high"),
+        "valid project thinking value must override the agent default: {:?}",
+        calls
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "model" && val == OMP_AGENT_MODEL),
+        "overridden agent model default must not be sent: {:?}",
+        calls
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "thinking" && val == "medium"),
+        "overridden agent thinking default must not be sent: {:?}",
+        calls
+    );
+
+    let cached_opts = acp
+        .sessions
+        .lock()
+        .await
+        .get(&session.id)
+        .expect("session should be cached")
+        .config_options
+        .clone();
+    assert_eq!(
+        option_value(&cached_opts, "model").as_deref(),
+        Some(CHOSEN_MODEL)
+    );
+    assert_eq!(
+        option_value(&cached_opts, "thinking").as_deref(),
+        Some("high")
+    );
+
+    let stored = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert_eq!(stored.resolved_model.as_deref(), Some(CHOSEN_MODEL));
+    assert_eq!(stored.resolved_thought_level.as_deref(), Some("high"));
+}
+
+#[tokio::test]
+async fn antigravity_like_catalog_receives_project_model_and_thought_level_defaults() {
+    let db = init_memory_db().await.unwrap();
+    let mock_state = MockAgentState::new(antigravity_like_catalog(), antigravity_like_catalog());
+    let mock = start_mock_acp_agent(Arc::clone(&mock_state)).await;
+    let agent = create_mock_agent_with_defaults(
+        &db,
+        &mock,
+        r#"{"model":"provider-x/model-x","thought_level":"low"}"#,
+    )
+    .await;
+    let project = create_project_with_defaults(
+        &db,
+        "Antigravity Project",
+        &agent.id,
+        r#"{"model":"gemini-4-neon","thought_level":"medium"}"#,
+    )
+    .await;
+    let session = create_session(
+        &db,
+        Some(project.id.clone()),
+        "Antigravity Defaults".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+
+    let acp = ephemeral_manager();
+    send_prompt(
+        None,
+        &db,
+        &acp,
+        session.id.clone(),
+        "hello".to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let calls = mock_state.set_config_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "model" && val == PROJECT_GEMINI_MODEL),
+        "project model must apply when present in the catalog: {:?}",
+        calls
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "thought_level" && val == "medium"),
+        "project thought_level must apply when present in the catalog: {:?}",
+        calls
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "model" && val == DEFAULT_MODEL),
+        "overridden agent model default must not be sent: {:?}",
+        calls
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "thought_level" && val == "low"),
+        "overridden agent thought_level default must not be sent: {:?}",
+        calls
+    );
+
+    let cached_opts = acp
+        .sessions
+        .lock()
+        .await
+        .get(&session.id)
+        .expect("session should be cached")
+        .config_options
+        .clone();
+    assert_eq!(
+        option_value(&cached_opts, "model").as_deref(),
+        Some(PROJECT_GEMINI_MODEL)
+    );
+    assert_eq!(
+        option_value(&cached_opts, "thought_level").as_deref(),
+        Some("medium")
+    );
+
+    let stored = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert_eq!(stored.resolved_model.as_deref(), Some(PROJECT_GEMINI_MODEL));
+    assert_eq!(stored.resolved_thought_level.as_deref(), Some("medium"));
+}
+
+#[tokio::test]
+async fn resolve_agent_options_for_create_scopes_defaults_to_agent_catalog() {
+    let db = init_memory_db().await.unwrap();
+    let mock_state = MockAgentState::new(omp_like_catalog(), omp_like_catalog());
+    let mock = start_mock_acp_agent(Arc::clone(&mock_state)).await;
+    let agent = create_mock_agent_with_defaults(
+        &db,
+        &mock,
+        r#"{"model":"homelab/auto","thinking":"medium"}"#,
+    )
+    .await;
+    let project = create_project_with_defaults(
+        &db,
+        "Helix",
+        &agent.id,
+        r#"{"model":"gemini-4-neon","thought_level":"medium"}"#,
+    )
+    .await;
+    let acp = ephemeral_manager();
+    let ctx = WorkspaceContext {
+        db: &db,
+        acp_manager: Arc::clone(&acp),
+        app_control: &acp.app_control,
+        sink: None,
+        calling_session_id: None,
+    };
+    let args = json!({
+        "projectId": project.id,
+        "agentId": agent.id,
+        "title": "Created OMP",
+        "model": OMP_AGENT_MODEL
+    });
+    let created = handle_create_session(&ctx, args.as_object().unwrap())
+        .await
+        .expect("handle_create_session");
+    let created_opts: Vec<SessionConfigOption> =
+        serde_json::from_value(created["configOptions"].clone()).unwrap();
+    assert_eq!(
+        option_value(&created_opts, "model").as_deref(),
+        Some(OMP_AGENT_MODEL)
+    );
+    assert_eq!(
+        option_value(&created_opts, "thinking").as_deref(),
+        Some("medium"),
+        "create-time options must keep the valid agent thinking default"
+    );
+    assert!(
+        !created_opts.iter().any(|o| o.id == "thought_level"),
+        "unknown project option id must not appear in create-time options: {:?}",
+        created_opts
+    );
+    assert_eq!(created["resolvedModel"].as_str(), Some(OMP_AGENT_MODEL));
+    assert_eq!(created["thoughtLevel"].as_str(), Some("medium"));
+
+    let session_id = created["session"]["id"].as_str().unwrap().to_string();
+    let stored = service::get_session(&db, session_id).await.unwrap();
+    assert_eq!(stored.resolved_model.as_deref(), Some(OMP_AGENT_MODEL));
+    assert_eq!(stored.resolved_thought_level.as_deref(), Some("medium"));
+}
+
+#[tokio::test]
+async fn switch_session_context_scopes_project_defaults_to_target_agent_catalog() {
+    let db = init_memory_db().await.unwrap();
+    let mock_state = MockAgentState::new(omp_like_catalog(), omp_like_catalog());
+    let mock = start_mock_acp_agent(Arc::clone(&mock_state)).await;
+    let agent = create_mock_agent_with_defaults(
+        &db,
+        &mock,
+        r#"{"model":"homelab/auto","thinking":"medium"}"#,
+    )
+    .await;
+    let project = create_project_with_defaults(
+        &db,
+        "Helix",
+        &agent.id,
+        r#"{"model":"gemini-4-neon","thought_level":"medium"}"#,
+    )
+    .await;
+    let session = create_session(
+        &db,
+        Some(project.id.clone()),
+        "Switch Context".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+
+    let acp = ephemeral_manager();
+    let switched = switch_session_context(
+        None,
+        &db,
+        &acp,
+        session.id.clone(),
+        Some(agent.id.clone()),
+        None,
+        None,
+        ContextTransferMode::Fresh,
+        None,
+    )
+    .await
+    .expect("switch_session_context");
+
+    assert_eq!(
+        option_value(&switched.config_options, "model").as_deref(),
+        Some(OMP_AGENT_MODEL),
+        "switched options must use valid agent default instead of invalid project model: {:?}",
+        switched.config_options
+    );
+    assert_eq!(
+        option_value(&switched.config_options, "thinking").as_deref(),
+        Some("medium"),
+        "switched options must keep valid agent thinking default: {:?}",
+        switched.config_options
+    );
+    assert!(
+        !switched
+            .config_options
+            .iter()
+            .any(|o| o.id == "thought_level"),
+        "unknown project option id must not appear after switch: {:?}",
+        switched.config_options
+    );
+    assert!(
+        mock_state.set_config_calls().is_empty(),
+        "switch_session_context must not send invalid defaults to the agent: {:?}",
+        mock_state.set_config_calls()
+    );
+
+    let stored = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert_eq!(stored.resolved_model.as_deref(), Some(OMP_AGENT_MODEL));
+    assert_eq!(stored.resolved_thought_level.as_deref(), Some("medium"));
+}
+
+#[tokio::test]
+async fn resume_with_empty_config_options_still_applies_persisted_override() {
+    let db = init_memory_db().await.unwrap();
+    let mock_state = MockAgentState::new(default_catalog(), Vec::new());
+    let mock = start_mock_acp_agent(Arc::clone(&mock_state)).await;
+    let agent = create_mock_agent(&db, &mock).await;
+    let session = create_session(
+        &db,
+        None,
+        "Empty Resume Override".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let acp_first = ephemeral_manager();
+    acp_first
+        .probed_options
+        .lock()
+        .await
+        .insert(agent.id.clone(), default_catalog());
+    set_session_config_option(
+        None,
+        &db,
+        &acp_first,
+        session.id.clone(),
+        "model".to_string(),
+        CHOSEN_MODEL.to_string(),
+    )
+    .await
+    .unwrap();
+    query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
+        .bind("omp-empty-resume")
+        .bind(&session.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let acp_restarted = ephemeral_manager();
+    let sink = Arc::new(RecordingSink::default());
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    send_prompt(
+        Some(sink_dyn),
+        &db,
+        &acp_restarted,
+        session.id.clone(),
+        "continue".to_string(),
+        None,
+    )
+    .await
+    .expect("resume with empty configOptions should still run prompt");
+
+    assert_eq!(mock_state.session_resume_count.load(Ordering::SeqCst), 1);
+    assert_eq!(mock_state.session_new_count.load(Ordering::SeqCst), 0);
+    let calls = mock_state.set_config_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "model" && val == CHOSEN_MODEL),
+        "persisted explicit override must still be sent on empty-catalog resume: {:?}",
+        calls
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "model" && val == DEFAULT_MODEL),
+        "agent default must not be applied on resume: {:?}",
+        calls
+    );
+    assert!(
+        ui_events_contain(&sink, &format!("Applied default model = {}", CHOSEN_MODEL)),
+        "override application should be reported"
+    );
+
+    let after = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert_eq!(
+        after.resolved_model.as_deref(),
+        Some(CHOSEN_MODEL),
+        "persisted resolved model must survive an empty resume catalog"
+    );
+    assert_eq!(
+        parse_overrides(&after.config_overrides)
+            .get("model")
+            .map(String::as_str),
+        Some(CHOSEN_MODEL),
+        "persisted explicit override must survive an empty resume catalog"
+    );
+}
+
+#[tokio::test]
+async fn resume_with_legacy_models_modes_keeps_override_for_other_option() {
+    let db = init_memory_db().await.unwrap();
+    let mock_state = MockAgentState::new(default_catalog(), Vec::new());
+    *mock_state.resume_models.lock().unwrap() = Some(json!({
+        "currentModelId": DEFAULT_MODEL,
+        "availableModels": [
+            { "modelId": DEFAULT_MODEL, "name": "Model X" },
+            { "modelId": CHOSEN_MODEL, "name": "Model Y" }
+        ]
+    }));
+    *mock_state.resume_modes.lock().unwrap() = Some(json!({
+        "currentModeId": "default",
+        "availableModes": [
+            { "id": "default", "name": "Default" },
+            { "id": "plan", "name": "Plan" }
+        ]
+    }));
+    let mock = start_mock_acp_agent(Arc::clone(&mock_state)).await;
+    let agent = create_mock_agent(&db, &mock).await;
+    let session = create_session(
+        &db,
+        None,
+        "Legacy Resume Override".to_string(),
+        Some(agent.id.clone()),
+    )
+    .await
+    .unwrap();
+    let acp_first = ephemeral_manager();
+    acp_first
+        .probed_options
+        .lock()
+        .await
+        .insert(agent.id.clone(), default_catalog());
+    set_session_config_option(
+        None,
+        &db,
+        &acp_first,
+        session.id.clone(),
+        "thought_level".to_string(),
+        "high".to_string(),
+    )
+    .await
+    .unwrap();
+    query("UPDATE sessions SET acp_session_id = ? WHERE id = ?")
+        .bind("omp-legacy-resume")
+        .bind(&session.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let acp_restarted = ephemeral_manager();
+    send_prompt(
+        None,
+        &db,
+        &acp_restarted,
+        session.id.clone(),
+        "continue".to_string(),
+        None,
+    )
+    .await
+    .expect("legacy models/modes resume should still run prompt");
+
+    assert_eq!(mock_state.session_resume_count.load(Ordering::SeqCst), 1);
+    assert_eq!(mock_state.session_new_count.load(Ordering::SeqCst), 0);
+    let calls = mock_state.set_config_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|(_, cfg, val)| cfg == "thought_level" && val == "high"),
+        "explicit override for an option outside the legacy models/modes catalog must still be sent: {:?}",
+        calls
+    );
+    assert!(
+        !calls.iter().any(|(_, cfg, _)| cfg == "model"),
+        "resume must not re-apply synthesized legacy model values as defaults: {:?}",
+        calls
+    );
+
+    let after = service::get_session(&db, session.id.clone()).await.unwrap();
+    assert_eq!(
+        parse_overrides(&after.config_overrides)
+            .get("thought_level")
+            .map(String::as_str),
+        Some("high"),
+        "persisted explicit override must survive legacy resume response"
+    );
+    assert_eq!(
+        after.resolved_thought_level.as_deref(),
+        Some("high"),
+        "persisted resolved thought level must survive partial legacy resume catalog"
+    );
+    let cached_opts = acp_restarted
+        .sessions
+        .lock()
+        .await
+        .get(&session.id)
+        .expect("resumed session should be cached")
+        .config_options
+        .clone();
+    assert_eq!(
+        option_value(&cached_opts, "model").as_deref(),
+        Some(DEFAULT_MODEL)
+    );
+    assert_eq!(
+        option_value(&cached_opts, "mode").as_deref(),
+        Some("default")
+    );
 }
