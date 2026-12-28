@@ -1219,6 +1219,8 @@ async fn conditional_exit_0_and_exit_nonzero_silent_reschedule_and_match_deliver
             wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_0.to_string()),
             max_checks: Some(5),
             check_timeout_seconds: Some(10),
+            stale_after_seconds: None,
+            cooldown_seconds: None,
         },
     )
     .await
@@ -1268,6 +1270,8 @@ async fn conditional_exit_0_and_exit_nonzero_silent_reschedule_and_match_deliver
             wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_0.to_string()),
             max_checks: Some(10),
             check_timeout_seconds: Some(10),
+            stale_after_seconds: None,
+            cooldown_seconds: None,
         },
     )
     .await
@@ -1326,6 +1330,8 @@ async fn conditional_exit_0_and_exit_nonzero_silent_reschedule_and_match_deliver
             wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_NONZERO.to_string()),
             max_checks: Some(5),
             check_timeout_seconds: Some(10),
+            stale_after_seconds: None,
+            cooldown_seconds: None,
         },
     )
     .await
@@ -1364,6 +1370,8 @@ async fn conditional_exit_0_and_exit_nonzero_silent_reschedule_and_match_deliver
             wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_NONZERO.to_string()),
             max_checks: Some(5),
             check_timeout_seconds: Some(10),
+            stale_after_seconds: None,
+            cooldown_seconds: None,
         },
     )
     .await
@@ -1435,6 +1443,8 @@ async fn conditional_output_changed_records_baseline_then_fires_on_change() {
             wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_OUTPUT_CHANGED.to_string()),
             max_checks: Some(10),
             check_timeout_seconds: Some(10),
+            stale_after_seconds: None,
+            cooldown_seconds: None,
         },
     )
     .await
@@ -1525,6 +1535,8 @@ async fn conditional_max_checks_exhausted_wakes_captain_cleanly() {
             wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_0.to_string()),
             max_checks: Some(2),
             check_timeout_seconds: Some(10),
+            stale_after_seconds: None,
+            cooldown_seconds: None,
         },
     )
     .await
@@ -1598,6 +1610,8 @@ async fn conditional_timeout_enforced_and_does_not_hang_scheduler() {
             wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_0.to_string()),
             max_checks: Some(1),
             check_timeout_seconds: Some(1),
+            stale_after_seconds: None,
+            cooldown_seconds: None,
         },
     )
     .await
@@ -1840,6 +1854,8 @@ async fn conditional_captures_stderr_truncates_large_output_and_respects_check_c
             wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_0.to_string()),
             max_checks: Some(5),
             check_timeout_seconds: Some(10),
+            stale_after_seconds: None,
+            cooldown_seconds: None,
         },
     )
     .await
@@ -1952,6 +1968,8 @@ async fn conditional_output_changed_end_to_end_zero_acp_until_flip() {
             wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_OUTPUT_CHANGED.to_string()),
             max_checks: Some(10),
             check_timeout_seconds: Some(10),
+            stale_after_seconds: None,
+            cooldown_seconds: None,
         },
     )
     .await
@@ -2072,6 +2090,8 @@ async fn conditional_timeout_reschedules_for_exit_0_and_matches_for_exit_nonzero
             wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_0.to_string()),
             max_checks: Some(3),
             check_timeout_seconds: Some(1),
+            stale_after_seconds: None,
+            cooldown_seconds: None,
         },
     )
     .await
@@ -2109,6 +2129,8 @@ async fn conditional_timeout_reschedules_for_exit_0_and_matches_for_exit_nonzero
             wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_NONZERO.to_string()),
             max_checks: Some(3),
             check_timeout_seconds: Some(1),
+            stale_after_seconds: None,
+            cooldown_seconds: None,
         },
     )
     .await
@@ -2174,6 +2196,8 @@ async fn conditional_recurring_wakeup_reschedules_until_max_fires_reached() {
             wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_0.to_string()),
             max_checks: Some(10),
             check_timeout_seconds: Some(10),
+            stale_after_seconds: None,
+            cooldown_seconds: None,
         },
     )
     .await
@@ -2677,6 +2701,8 @@ async fn conditional_mcp_dry_run_validation_persists_diagnostics_and_surfaces_in
             wake_on: Some(CAPTAIN_WAKEUP_WAKE_ON_EXIT_0.to_string()),
             max_checks: Some(3),
             check_timeout_seconds: Some(10),
+            stale_after_seconds: None,
+            cooldown_seconds: None,
         },
     )
     .await

@@ -238,6 +238,7 @@
     "firedCount": "{{count}} déclenchés",
     "preCheck": "Pré-vérification {{progress}}",
     "wakeOn": "Réveil sur {{label}}",
+    "heartbeat": "Liveness des sessions enfants",
     "cancelling": "Annulation…"
   },
   "contextHealth": {

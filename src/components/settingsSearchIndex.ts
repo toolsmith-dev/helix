@@ -623,6 +623,15 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     anchorId: "setting-captain-max-consecutive-autonomous-wakeups",
   }),
   makeSetting({
+    id: "captain:heartbeat-interval",
+    tab: "captain",
+    section: "Captain Mode",
+    label: "Child liveness heartbeat interval",
+    description: "Default interval in seconds for built-in Captain child-state heartbeat wakeups (default 300s = 5 min).",
+    keywords: ["captain", "heartbeat", "liveness", "interval", "wakeup", "child", "stale", "monitoring"],
+    anchorId: "setting-captain-heartbeat-interval",
+  }),
+  makeSetting({
     id: "captain:prompt",
     tab: "captain",
     section: "Captain Mode",

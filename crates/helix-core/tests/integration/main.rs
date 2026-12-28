@@ -15,6 +15,7 @@ mod automations_live_session_and_policy_tests;
 mod azure_devops_regression_tests;
 mod browser_tests;
 mod cancelled_empty_turn_tests;
+mod captain_heartbeat_tests;
 mod captain_hierarchy_tests;
 mod captain_loop_guard_tests;
 mod captain_memory_continuity_tests;

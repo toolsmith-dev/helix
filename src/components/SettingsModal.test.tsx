@@ -1977,6 +1977,45 @@ describe("SettingsModal", () => {
     expect(screen.getByText("Unlimited")).toBeInTheDocument();
   });
 
+  it("renders child liveness heartbeat interval in the Captain tab and clamps values", () => {
+    const onUpdateSettings = vi.fn();
+    render(
+      <SettingsModal
+        settings={DEFAULT_SETTINGS}
+        appearance={TEST_APPEARANCE}
+        systemPrefersDark={true}
+        initialTab="captain"
+        onUpdateSettings={onUpdateSettings}
+        onResetSettings={vi.fn()}
+        onUpdateAppearance={vi.fn()}
+        onResetAppearance={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByLabelText(
+      "Child liveness heartbeat interval",
+    ) as HTMLInputElement;
+    expect(input.value).toBe("300");
+
+    fireEvent.change(input, { target: { value: "600" } });
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      captainHeartbeatIntervalSeconds: 600,
+    });
+    onUpdateSettings.mockClear();
+
+    fireEvent.change(input, { target: { value: "1" } });
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      captainHeartbeatIntervalSeconds: 5,
+    });
+    onUpdateSettings.mockClear();
+
+    fireEvent.change(input, { target: { value: "999999" } });
+    expect(onUpdateSettings).toHaveBeenCalledWith({
+      captainHeartbeatIntervalSeconds: 86400,
+    });
+  });
+
   it("renders Resource Management & Concurrency controls in the Captain tab and updates clamped settings", () => {
     const onUpdateSettings = vi.fn();
     const { rerender } = render(
