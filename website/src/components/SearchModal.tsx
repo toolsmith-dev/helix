@@ -17,6 +17,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import { getFocusTrapDestination } from '../lib/focusTrap';
 import { getBaseUrl } from '../lib/media';
 import {
   buildSearchHits,
@@ -24,6 +25,7 @@ import {
   MAX_PAGE_RESULTS_TO_LOAD,
   MAX_SEARCH_RESULTS,
   parseExcerptSegments,
+  resetPagefind,
   SEARCH_DEBOUNCE_MS,
   type SearchHit,
 } from '../lib/search';
@@ -52,28 +54,6 @@ function renderExcerpt(excerpt: string) {
     ) : (
       <span key={index}>{segment.text}</span>
     )
-  );
-}
-
-function getFocusableElements(container: HTMLElement): HTMLElement[] {
-  const selector = [
-    'a[href]',
-    'button:not([disabled])',
-    'input:not([disabled])',
-    'textarea:not([disabled])',
-    'select:not([disabled])',
-    '[tabindex]:not([tabindex="-1"])',
-  ].join(',');
-  return Array.from(container.querySelectorAll<HTMLElement>(selector)).filter(
-    (element) => {
-      if (element.tabIndex < 0) return false;
-      if (element.getAttribute('aria-hidden') === 'true') return false;
-      return (
-        element.getClientRects().length > 0 ||
-        element.offsetWidth > 0 ||
-        element.offsetHeight > 0
-      );
-    }
   );
 }
 
@@ -112,8 +92,19 @@ export function SearchModal({ onClose, returnFocusRef }: SearchModalProps) {
         event.preventDefault();
         event.stopPropagation();
         onClose();
+        return;
       }
+      if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
+      const container = dialogRef.current;
+      if (!container) return;
+      const move = getFocusTrapDestination(container, document.activeElement, event.shiftKey);
+      if (!move.preventDefault) return;
+      event.preventDefault();
+      const target = move.target ?? container;
+      target.focus({ preventScroll: true });
     };
+    // Capture on document so the trap still fires when focus is on <body> or
+    // on a non-tab-order element inside the dialog (e.g. a result anchor).
     document.addEventListener('keydown', onKeyDown, true);
     return () => document.removeEventListener('keydown', onKeyDown, true);
   }, [onClose]);
@@ -153,6 +144,10 @@ export function SearchModal({ onClose, returnFocusRef }: SearchModalProps) {
         setHits([]);
         setSelectedIndex(-1);
         setStatus('error');
+        // Pagefind caches its wrapper inside the imported module; tear it down
+        // so the next load/retry re-fetches the metadata and index instead of
+        // hitting the cached init error.
+        void resetPagefind();
       }
     }, SEARCH_DEBOUNCE_MS);
 
@@ -194,29 +189,6 @@ export function SearchModal({ onClose, returnFocusRef }: SearchModalProps) {
     }
   };
 
-  const handleDialogKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'Tab') return;
-    const container = dialogRef.current;
-    if (!container) return;
-    const focusable = getFocusableElements(container);
-    if (focusable.length === 0) {
-      event.preventDefault();
-      return;
-    }
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    const active = document.activeElement as HTMLElement | null;
-    if (event.shiftKey) {
-      if (!active || active === first || !container.contains(active)) {
-        event.preventDefault();
-        last.focus();
-      }
-    } else if (!active || active === last || !container.contains(active)) {
-      event.preventDefault();
-      first.focus();
-    }
-  };
-
   const handleResultClick = (event: ReactMouseEvent<HTMLAnchorElement>) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
       return;
@@ -236,8 +208,11 @@ export function SearchModal({ onClose, returnFocusRef }: SearchModalProps) {
   };
 
   const handleRetry = () => {
-    setRetryToken((token) => token + 1);
+    setStatus('loading');
     inputRef.current?.focus();
+    void resetPagefind().finally(() => {
+      setRetryToken((token) => token + 1);
+    });
   };
 
   const trimmedQuery = query.trim();
@@ -257,7 +232,9 @@ export function SearchModal({ onClose, returnFocusRef }: SearchModalProps) {
           Search unavailable
         </p>
         <p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-[var(--search-muted)]">
-          The docs index could not be loaded. Check your connection and try again.
+          {import.meta.env.DEV
+            ? 'Search uses the built Pagefind index. Run pnpm run build, then pnpm run preview to test search locally.'
+            : 'The docs index could not be loaded. Check your connection and try again.'}
         </p>
         <button
           type="button"
@@ -374,8 +351,8 @@ export function SearchModal({ onClose, returnFocusRef }: SearchModalProps) {
         aria-modal="true"
         aria-labelledby="docs-search-title"
         data-search-dialog="true"
-        onKeyDown={handleDialogKeyDown}
-        className="relative z-10 flex max-h-[calc(100vh-2rem)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--search-panel-border)] bg-[var(--search-panel-bg)] text-[var(--search-panel-fg)] shadow-[0_24px_90px_rgba(0,0,0,0.55)] sm:max-h-[calc(100vh-5rem)]"
+        tabIndex={-1}
+        className="relative z-10 flex max-h-[calc(100vh-2rem)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--search-panel-border)] bg-[var(--search-panel-bg)] text-[var(--search-panel-fg)] shadow-[0_24px_90px_rgba(0,0,0,0.55)] sm:max-h-[calc(100vh-5rem)] focus:outline-none"
       >
         <h2 id="docs-search-title" className="sr-only">
           Search documentation

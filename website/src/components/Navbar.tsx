@@ -11,7 +11,7 @@ import {
 } from '../lib/downloads';
 import { getBaseUrl, withBase } from '../lib/media';
 import { REPO_URL } from '../lib/landing';
-import { getSearchShortcutHint, preloadPagefind } from '../lib/search';
+import { getSearchShortcutHint, isSearchShortcut, preloadPagefind } from '../lib/search';
 import { SearchModal } from './SearchModal';
 
 interface NavbarProps {
@@ -71,7 +71,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+      if (isSearchShortcut(e)) {
         e.preventDefault();
         setMobileOpen(false);
         setSearchOpen(true);
@@ -192,7 +192,7 @@ export function Navbar({ currentPath, onNavigate }: NavbarProps) {
           >
             <Search className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Search</span>
-            <kbd className="inline-flex items-center rounded border border-white/[0.1] bg-white/[0.04] px-1 py-0.5 font-mono text-[10px] text-zinc-400 md:hidden lg:inline-flex">
+            <kbd className="hidden items-center rounded border border-white/[0.1] bg-white/[0.04] px-1 py-0.5 font-mono text-[10px] text-zinc-400 lg:inline-flex">
               {shortcutHint}
             </kbd>
           </button>

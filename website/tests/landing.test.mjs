@@ -26,11 +26,14 @@ import {
   lerp,
   segmentProgress,
 } from '../src/lib/landingMotion.ts';
+import { resolveFocusTrapMove } from '../src/lib/focusTrap.ts';
 import {
   buildSearchHits,
+  createPagefindLoader,
   decodeExcerptEntities,
   getPagefindBundleUrl,
   getSearchShortcutHint,
+  isSearchShortcut,
   normalizeBaseUrl,
   parseExcerptSegments,
 } from '../src/lib/search.ts';
@@ -61,8 +64,13 @@ function assertSearchTrigger(html, pageLabel) {
   assert.ok(match[1].includes('Search'), `${pageLabel}: search trigger missing Search label`);
   assert.match(
     match[1],
-    /<kbd\b[^>]*>(?:Ctrl K|⌘K)<\/kbd>/,
-    `${pageLabel}: search trigger missing shortcut hint`
+    /<kbd\b[^>]*class="[^"]*\bhidden\b[^"]*\blg:inline-flex\b[^"]*"[^>]*>(?:Ctrl K|⌘K)<\/kbd>/,
+    `${pageLabel}: search trigger missing desktop-gated shortcut hint`
+  );
+  assert.equal(
+    /<kbd\b[^>]*class="[^"]*\bmd:hidden\b/.test(match[1]),
+    false,
+    `${pageLabel}: search shortcut hint should not show on touch/tablet widths`
   );
 }
 
@@ -231,6 +239,131 @@ test('search helpers normalize base paths, Pagefind bundle URLs, and shortcut hi
     }),
     'Ctrl K'
   );
+});
+
+test('isSearchShortcut accepts physical KeyK on non-Latin layouts and rejects modifierless keys', () => {
+  assert.equal(
+    isSearchShortcut({ key: 'k', code: 'KeyK', ctrlKey: true }),
+    true
+  );
+  assert.equal(
+    isSearchShortcut({ key: 'k', code: 'KeyK', metaKey: true }),
+    true
+  );
+  assert.equal(
+    isSearchShortcut({ key: 'л', code: 'KeyK', ctrlKey: true }),
+    true,
+    'physical KeyK must match when the layout produces a non-Latin character'
+  );
+  assert.equal(
+    isSearchShortcut({ key: 'k', code: 'Unidentified', metaKey: true }),
+    true,
+    'key fallback should still work when code is unavailable'
+  );
+  assert.equal(isSearchShortcut({ key: 'k', code: 'KeyK' }), false);
+  assert.equal(isSearchShortcut({ key: 'л', code: 'KeyK', ctrlKey: true, altKey: true }), false);
+  assert.equal(isSearchShortcut({ key: 'j', code: 'KeyJ', ctrlKey: true }), false);
+});
+
+test('resolveFocusTrapMove redirects Tab and Shift+Tab from body or non-tab-order elements', () => {
+  // activeIndex=-1 covers <body>, elements outside the dialog, and elements
+  // inside the dialog that are not in the tab order (e.g. result anchors).
+  assert.deepEqual(resolveFocusTrapMove(3, -1, false), {
+    preventDefault: true,
+    targetIndex: 0,
+  });
+  assert.deepEqual(resolveFocusTrapMove(3, -1, true), {
+    preventDefault: true,
+    targetIndex: 2,
+  });
+  assert.deepEqual(resolveFocusTrapMove(3, 0, true), {
+    preventDefault: true,
+    targetIndex: 2,
+  });
+  assert.deepEqual(resolveFocusTrapMove(3, 2, false), {
+    preventDefault: true,
+    targetIndex: 0,
+  });
+  // Interior movement stays native.
+  assert.deepEqual(resolveFocusTrapMove(3, 1, false), {
+    preventDefault: false,
+    targetIndex: null,
+  });
+  assert.deepEqual(resolveFocusTrapMove(3, 1, true), {
+    preventDefault: false,
+    targetIndex: null,
+  });
+  assert.deepEqual(resolveFocusTrapMove(0, -1, false), {
+    preventDefault: true,
+    targetIndex: null,
+  });
+});
+
+test('createPagefindLoader resets failed instances so retry re-initializes Pagefind', async () => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'window', { value: {}, configurable: true });
+  Object.defineProperty(globalThis, 'document', { value: {}, configurable: true });
+
+  try {
+    let importCalls = 0;
+    let initCalls = 0;
+    let destroyCalls = 0;
+    let failInit = true;
+    const pagefindModule = {
+      options: async () => {},
+      init: async () => {
+        initCalls += 1;
+        if (failInit) throw new Error('503 fetching pagefind-entry.json');
+      },
+      search: async () => ({ results: [] }),
+      destroy: async () => {
+        destroyCalls += 1;
+      },
+    };
+    const loader = createPagefindLoader(async () => {
+      importCalls += 1;
+      return pagefindModule;
+    });
+
+    await assert.rejects(
+      loader.load('/helix/'),
+      /503 fetching pagefind-entry\.json/
+    );
+    assert.equal(importCalls, 1);
+    assert.equal(initCalls, 1);
+    assert.equal(destroyCalls, 0);
+
+    failInit = false;
+    await loader.reset();
+    assert.equal(destroyCalls, 1, 'reset must destroy the failed Pagefind instance');
+
+    const loaded = await loader.load('/helix/');
+    assert.equal(loaded, pagefindModule);
+    assert.equal(importCalls, 2, 'retry must re-import and re-initialize');
+    assert.equal(initCalls, 2, 'retry must re-run Pagefind init after reset');
+
+    await loader.load('/helix/');
+    assert.equal(importCalls, 2, 'successful loads remain cached');
+    assert.equal(initCalls, 2);
+
+    await loader.reset();
+    assert.equal(destroyCalls, 2);
+    await loader.load('/helix/');
+    assert.equal(importCalls, 3);
+    assert.equal(initCalls, 3);
+  } finally {
+    if (previousWindow) {
+      Object.defineProperty(globalThis, 'window', previousWindow);
+    } else {
+      delete globalThis.window;
+    }
+    if (previousDocument) {
+      Object.defineProperty(globalThis, 'document', previousDocument);
+    } else {
+      delete globalThis.document;
+    }
+  }
 });
 
 test('parseExcerptSegments highlights marks, decodes entities, and keeps non-mark HTML inert', () => {

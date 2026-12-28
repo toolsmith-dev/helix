@@ -57,6 +57,7 @@ export interface PagefindModule {
   init?: () => Promise<void>;
   preload?: (term: string, options?: PagefindSearchOptions) => Promise<void>;
   search: (term: string, options?: PagefindSearchOptions) => Promise<PagefindSearchResponse>;
+  destroy?: () => Promise<void> | void;
 }
 
 export interface ExcerptSegment {
@@ -111,6 +112,21 @@ export function getSearchShortcutHint(signals: {
 }): string {
   const identity = `${signals.platform ?? ''} ${signals.userAgent ?? ''}`;
   return /mac/i.test(identity) ? '⌘K' : 'Ctrl K';
+}
+
+export interface SearchShortcutEvent {
+  key?: string;
+  code?: string;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+}
+
+export function isSearchShortcut(event: SearchShortcutEvent): boolean {
+  if (!(event.metaKey || event.ctrlKey) || event.altKey) return false;
+  // Use the physical key so shortcuts work on non-Latin keyboard layouts.
+  if (event.code === 'KeyK') return true;
+  return typeof event.key === 'string' && event.key.toLowerCase() === 'k';
 }
 
 export function decodeExcerptEntities(text: string): string {
@@ -248,47 +264,99 @@ export function buildSearchHits(
   return hits;
 }
 
-let pagefindModulePromise: Promise<PagefindModule> | null = null;
+export type PagefindModuleImporter = (
+  bundleUrl: string
+) => Promise<Partial<PagefindModule> & { default?: Partial<PagefindModule> }>;
+
+export interface PagefindLoader {
+  load: (baseUrl: string) => Promise<PagefindModule>;
+  reset: () => Promise<void>;
+}
+
+export function createPagefindLoader(
+  importModule: PagefindModuleImporter = (bundleUrl) =>
+    import(/* @vite-ignore */ bundleUrl) as Promise<
+      Partial<PagefindModule> & { default?: Partial<PagefindModule> }
+    >
+): PagefindLoader {
+  let modulePromise: Promise<PagefindModule> | null = null;
+  let moduleInstance: PagefindModule | null = null;
+  let resetPromise: Promise<void> | null = null;
+
+  const reset = (): Promise<void> => {
+    modulePromise = null;
+    if (resetPromise) return resetPromise;
+    const instance = moduleInstance;
+    moduleInstance = null;
+    if (!instance || typeof instance.destroy !== 'function') {
+      return Promise.resolve();
+    }
+    resetPromise = (async () => {
+      try {
+        await instance.destroy?.();
+      } catch {
+        // Teardown is best-effort; the next load creates a fresh instance.
+      } finally {
+        resetPromise = null;
+      }
+    })();
+    return resetPromise;
+  };
+
+  const load = (baseUrl: string): Promise<PagefindModule> => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') {
+      return Promise.reject(new Error('Pagefind is only available in the browser'));
+    }
+
+    if (modulePromise) {
+      return modulePromise;
+    }
+
+    const bundleUrl = getPagefindBundleUrl(baseUrl);
+    const normalizedBaseUrl = normalizeBaseUrl(baseUrl);
+    const pendingReset = resetPromise;
+    let promise: Promise<PagefindModule>;
+    promise = (async () => {
+      if (pendingReset) await pendingReset;
+      // Pagefind emits pagefind.js after Vite builds and its URL depends on the
+      // runtime base path, so a static import cannot resolve it at build time.
+      const imported = await importModule(bundleUrl);
+      const candidate = imported.default ?? imported;
+      if (typeof candidate.search !== 'function') {
+        throw new Error('Pagefind module did not expose search()');
+      }
+      const pagefind = candidate as PagefindModule;
+      moduleInstance = pagefind;
+      if (typeof pagefind.options === 'function') {
+        await pagefind.options({
+          baseUrl: normalizedBaseUrl,
+          excerptLength: 32,
+          excerptEllipsis: '…',
+        });
+      }
+      if (typeof pagefind.init === 'function') {
+        await pagefind.init();
+      }
+      return pagefind;
+    })().catch((error) => {
+      if (modulePromise === promise) modulePromise = null;
+      throw error;
+    });
+    modulePromise = promise;
+    return promise;
+  };
+
+  return { load, reset };
+}
+
+const defaultPagefindLoader = createPagefindLoader();
 
 export function loadPagefind(baseUrl: string): Promise<PagefindModule> {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return Promise.reject(new Error('Pagefind is only available in the browser'));
-  }
+  return defaultPagefindLoader.load(baseUrl);
+}
 
-  if (pagefindModulePromise) {
-    return pagefindModulePromise;
-  }
-
-  const bundleUrl = getPagefindBundleUrl(baseUrl);
-  const normalizedBaseUrl = normalizeBaseUrl(baseUrl);
-  const promise = (async () => {
-    // Pagefind emits pagefind.js after Vite builds and its URL depends on the
-    // runtime base path, so a static import cannot resolve it at build time.
-    const imported = (await import(/* @vite-ignore */ bundleUrl)) as Partial<PagefindModule> & {
-      default?: Partial<PagefindModule>;
-    };
-    const candidate = imported.default ?? imported;
-    if (typeof candidate.search !== 'function') {
-      throw new Error('Pagefind module did not expose search()');
-    }
-    const pagefind = candidate as PagefindModule;
-    if (typeof pagefind.options === 'function') {
-      await pagefind.options({
-        baseUrl: normalizedBaseUrl,
-        excerptLength: 32,
-        excerptEllipsis: '…',
-      });
-    }
-    if (typeof pagefind.init === 'function') {
-      await pagefind.init();
-    }
-    return pagefind;
-  })().catch((error) => {
-    pagefindModulePromise = null;
-    throw error;
-  });
-  pagefindModulePromise = promise;
-  return promise;
+export function resetPagefind(): Promise<void> {
+  return defaultPagefindLoader.reset();
 }
 
 export function preloadPagefind(baseUrl: string): void {
