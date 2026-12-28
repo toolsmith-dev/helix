@@ -30,7 +30,11 @@ pub const CAPTAIN_TOOL_NAMES: &[&str] = &[
     "captain_cancel_wakeup",
 ];
 pub const DEFAULT_WAKEUP_DEBOUNCE_MS: u64 = 3000;
+/// Default cap on consecutive autonomous wakeups without user input.
+/// `0` is treated as unlimited by [`CaptainManager`].
 pub const DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS: usize = 10;
+pub const MIN_CONSECUTIVE_AUTONOMOUS_WAKEUPS: usize = 0;
+pub const MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS: usize = 1000;
 pub const MAX_RECENT_TRACES_PER_SESSION: usize = 500;
 pub const CAPTAIN_TOOL_GUARDRAIL_MESSAGE: &str = "Captain sessions are orchestrators — delegate coding, file edits, and shell commands to a child workstream via `app_create_session` or `app_start_teamwork`.";
 
@@ -811,7 +815,10 @@ impl CaptainManager {
 
     pub fn set_max_consecutive_autonomous_wakeups(&self, cap: usize) {
         if let Ok(mut g) = self.max_consecutive_autonomous_wakeups.lock() {
-            *g = cap.max(1);
+            *g = cap.clamp(
+                MIN_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
+                MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
+            );
         }
     }
 
@@ -1017,15 +1024,33 @@ impl CaptainManager {
         }
     }
 
-    pub fn try_begin_autonomous_wakeup(&self, session_id: &str) -> WakeupGateDecision {
+    /// Gate an autonomous wakeup turn.
+    ///
+    /// The loop guard only tracks truly-idle runaway wakeups. When the Captain still
+    /// has active child workstreams (`active_child_work`) or buffered child wakeup
+    /// events, the wakeup is allowed and the consecutive counter resets to `0` so
+    /// active pipelines never trip the guard. A configured cap of `0` means unlimited.
+    pub fn try_begin_autonomous_wakeup(
+        &self,
+        session_id: &str,
+        active_child_work: bool,
+    ) -> WakeupGateDecision {
+        let work_active = active_child_work || self.has_pending_wakeups(session_id);
         let cap = self.max_consecutive_autonomous_wakeups();
         let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let rt = map.entry(session_id.to_string()).or_default();
         if rt.loop_guard_paused {
             return WakeupGateDecision::AlreadyPaused;
         }
-        let next = rt.consecutive_autonomous_wakeups + 1;
-        if next > cap {
+        if work_active {
+            rt.consecutive_autonomous_wakeups = 0;
+            rt.updated_at = Utc::now().to_rfc3339();
+            return WakeupGateDecision::Allowed {
+                consecutive_wakeups: 0,
+            };
+        }
+        let next = rt.consecutive_autonomous_wakeups.saturating_add(1);
+        if cap > 0 && next > cap {
             rt.loop_guard_paused = true;
             rt.state = CaptainState::AwaitingUser;
             rt.summary = format!(
@@ -1040,6 +1065,35 @@ impl CaptainManager {
         WakeupGateDecision::Allowed {
             consecutive_wakeups: next,
         }
+    }
+
+    /// Clear the loop guard for a Captain session and return its state to
+    /// `Idle` / `WaitingOnChildren` based on current active child count.
+    pub fn resume_monitoring(
+        &self,
+        session_id: &str,
+        active_child_count: usize,
+    ) -> CaptainStatusEvent {
+        let now = Utc::now().to_rfc3339();
+        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = map.entry(session_id.to_string()).or_default();
+        rt.loop_guard_paused = false;
+        rt.consecutive_autonomous_wakeups = 0;
+        rt.active_child_count = active_child_count;
+        if rt.active_turn_id.is_none() {
+            if active_child_count == 1 {
+                rt.state = CaptainState::WaitingOnChildren;
+                rt.summary = "Monitoring 1 active workstream".to_string();
+            } else if active_child_count > 1 {
+                rt.state = CaptainState::WaitingOnChildren;
+                rt.summary = format!("Monitoring {} active workstreams", active_child_count);
+            } else {
+                rt.state = CaptainState::Idle;
+                rt.summary = String::new();
+            }
+        }
+        rt.updated_at = now;
+        Self::snapshot_status(session_id, rt)
     }
 
     pub fn increment_waiting_user_turn(&self, session_id: &str) {
@@ -1150,6 +1204,43 @@ impl CaptainManager {
                 let debounce_ms = self.wakeup_debounce_ms();
                 Self::spawn_wakeup_flush(db, weak, sink, captain_id, debounce_ms);
             }
+        }
+    }
+
+    /// Trigger an immediate flush of buffered wakeups regardless of any pending
+    /// debounce timer. Used after manually resuming monitoring so buffered child
+    /// events wake Captain right away.
+    pub fn flush_wakeups_immediately(
+        &self,
+        db: Db,
+        acp_manager: Weak<AcpSessionManager>,
+        sink: Option<Arc<dyn EventSink>>,
+        captain_session_id: &str,
+    ) {
+        let should_spawn = {
+            let mut map = self
+                .pending_wakeups
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(batch) = map.get_mut(captain_session_id) {
+                if !batch.events.is_empty() {
+                    batch.timer_scheduled = true;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if should_spawn {
+            Self::spawn_wakeup_flush(
+                db,
+                acp_manager,
+                sink,
+                captain_session_id.to_string(),
+                0,
+            );
         }
     }
 
@@ -1272,9 +1363,11 @@ impl CaptainManager {
                 return;
             }
 
+            let active_children =
+                count_active_captain_children(&db, &acp, &captain_session_id).await;
             match acp
                 .captain_manager
-                .try_begin_autonomous_wakeup(&captain_session_id)
+                .try_begin_autonomous_wakeup(&captain_session_id, active_children > 0)
             {
                 WakeupGateDecision::Allowed { .. } => {
                     let wakeup_prompt = build_captain_wakeup_prompt(&drained);
@@ -1313,8 +1406,6 @@ impl CaptainManager {
                     {
                         emit_captain_message(sink.as_ref(), &captain_session_id, msg);
                     }
-                    let active_children =
-                        count_active_captain_children(&db, &acp, &captain_session_id).await;
                     let live = acp
                         .captain_manager
                         .get_live_state(&captain_session_id, active_children);

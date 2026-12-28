@@ -319,6 +319,7 @@ async fn main() {
         Arc::new(secret_store),
         data_dir.clone(),
     ));
+    helix_core::service::load_captain_loop_guard_settings(&db, &acp_manager).await;
     acp_manager.start_idle_reaper();
     helix_core::storage::spawn_auto_retention_task(db.clone(), acp_manager.clone());
     tokio::task::spawn_blocking(|| {

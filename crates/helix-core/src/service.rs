@@ -2646,6 +2646,35 @@ pub async fn get_captain_live_state(
     Ok(state)
 }
 
+/// Clear the Captain loop guard and return the Captain to `Idle` / `WaitingOnChildren`.
+/// Emits a `captain-status` event and immediately flushes any buffered child wakeups so
+/// monitoring resumes without requiring a user chat message.
+pub async fn resume_captain_monitoring(
+    sink: Option<Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &Arc<AcpSessionManager>,
+    session_id: String,
+) -> Result<crate::captain::CaptainLiveState, String> {
+    if !crate::captain::is_captain_session(db, &session_id).await {
+        return Err("Session is not a Captain session".to_string());
+    }
+    let active_children =
+        crate::captain::count_active_captain_children(db, acp_manager, &session_id).await;
+    let status = acp_manager
+        .captain_manager
+        .resume_monitoring(&session_id, active_children);
+    crate::captain::emit_captain_status(sink.as_ref(), status);
+    acp_manager.captain_manager.flush_wakeups_immediately(
+        db.clone(),
+        Arc::downgrade(acp_manager),
+        sink,
+        &session_id,
+    );
+    Ok(acp_manager
+        .captain_manager
+        .get_live_state(&session_id, active_children))
+}
+
 pub async fn list_captain_workstreams(
     db: &Db,
     acp_manager: &AcpSessionManager,
@@ -19512,6 +19541,35 @@ pub async fn update_ui_settings(
     event_sink: Option<&Arc<dyn EventSink>>,
 ) -> Result<crate::ui_preferences::UiSettings, String> {
     crate::ui_preferences::save_ui_settings(db, settings, event_sink).await
+}
+
+/// Apply persisted UI settings that affect live backend state (currently the Captain
+/// loop-guard cap) to an [`AcpSessionManager`].
+pub fn apply_captain_loop_guard_settings(
+    acp_manager: &AcpSessionManager,
+    settings: &crate::ui_preferences::UiSettings,
+) {
+    acp_manager
+        .captain_manager
+        .set_max_consecutive_autonomous_wakeups(settings.max_consecutive_autonomous_wakeups as usize);
+}
+
+/// Load persisted UI settings and apply them to the Captain loop guard on startup.
+pub async fn load_captain_loop_guard_settings(db: &Db, acp_manager: &AcpSessionManager) {
+    let settings = crate::ui_preferences::get_ui_settings(db).await;
+    apply_captain_loop_guard_settings(acp_manager, &settings);
+}
+
+/// Persist UI settings and apply the Captain loop-guard cap immediately.
+pub async fn update_ui_settings_with_captain(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    settings: crate::ui_preferences::UiSettings,
+    event_sink: Option<&Arc<dyn EventSink>>,
+) -> Result<crate::ui_preferences::UiSettings, String> {
+    let updated = crate::ui_preferences::save_ui_settings(db, settings, event_sink).await?;
+    apply_captain_loop_guard_settings(acp_manager, &updated);
+    Ok(updated)
 }
 
 pub async fn get_ui_appearance(db: &Db) -> crate::ui_preferences::UiAppearanceSettings {

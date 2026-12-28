@@ -87,7 +87,9 @@ import {
   DEFAULT_WORKSPACE_SHORTCUTS,
   formatKeyboardEventAsShortcut,
   MAX_CONCURRENT_LOCAL_WORKSTREAMS,
+  MAX_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
   MIN_CONCURRENT_LOCAL_WORKSTREAMS,
+  MIN_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
   type AppSettings,
   type ContextTransferDefault,
   type SoundAlertPreset,
@@ -1346,6 +1348,54 @@ export default function SettingsModal({
                         }
                         triggerClassName="w-full sm:w-64"
                       />
+                    </div>
+
+                    <div
+                      data-setting-id="setting-captain-max-consecutive-autonomous-wakeups"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 py-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <label
+                          htmlFor="setting-captain-max-consecutive-autonomous-wakeups"
+                          className="block text-sm font-medium text-foreground"
+                        >
+                          {t("settings:captain.maxConsecutiveWakeupsLabel")}
+                        </label>
+                        <p className="text-xs text-muted-foreground">
+                          {t(
+                            "settings:captain.maxConsecutiveWakeupsDescription",
+                          )}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <input
+                          id="setting-captain-max-consecutive-autonomous-wakeups"
+                          type="number"
+                          min={MIN_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS}
+                          max={MAX_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS}
+                          step={1}
+                          value={settings.maxConsecutiveAutonomousWakeups}
+                          onChange={(e) => {
+                            const parsed = Number(e.target.value);
+                            if (!Number.isFinite(parsed)) return;
+                            onUpdateSettings({
+                              maxConsecutiveAutonomousWakeups: Math.min(
+                                MAX_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
+                                Math.max(
+                                  MIN_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
+                                  Math.round(parsed),
+                                ),
+                              ),
+                            });
+                          }}
+                          className="w-20 h-8 px-2 rounded-md border border-border bg-background text-xs text-foreground text-right tabular-nums focus:outline-none focus:ring-1 focus:ring-primary"
+                        />
+                        <span className="text-xs text-muted-foreground w-16 tabular-nums">
+                          {settings.maxConsecutiveAutonomousWakeups === 0
+                            ? t("settings:captain.unlimited")
+                            : null}
+                        </span>
+                      </div>
                     </div>
 
                     <div

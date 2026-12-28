@@ -512,6 +512,11 @@ export const getCaptainLiveState = (
 ): Promise<CaptainLiveState> =>
   invoke("get_captain_live_state", { sessionId });
 
+export const resumeCaptainMonitoring = (
+  sessionId: string,
+): Promise<CaptainLiveState> =>
+  invoke("resume_captain_monitoring", { sessionId });
+
 export const listCaptainWorkstreams = (
   sessionId: string,
 ): Promise<CaptainWorkstreamSummary[]> =>

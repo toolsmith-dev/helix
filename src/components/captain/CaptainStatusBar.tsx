@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import {
@@ -6,6 +7,7 @@ import {
   GitFork,
   Loader2,
   PauseCircle,
+  Play,
   Terminal,
   AlertCircle,
 } from "lucide-react";
@@ -23,6 +25,7 @@ interface CaptainStatusBarProps {
   onToggleWorkstreams: () => void;
   onToggleInternalLog: () => void;
   internalLogOpen?: boolean;
+  onResumeMonitoring?: () => void | Promise<void>;
 }
 
 function defaultSummaryForState(
@@ -58,8 +61,10 @@ export default function CaptainStatusBar({
   onToggleWorkstreams,
   onToggleInternalLog,
   internalLogOpen = false,
+  onResumeMonitoring,
 }: CaptainStatusBarProps) {
   const { t } = useTranslation("captain");
+  const [isResumingMonitoring, setIsResumingMonitoring] = useState(false);
   const effectiveState: CaptainState =
     liveState?.state ??
     (isBusy
@@ -81,6 +86,16 @@ export default function CaptainStatusBar({
     defaultSummaryForState(effectiveState, runningWorkstreamCount, t);
 
   const loopGuardPaused = Boolean(liveState?.loopGuardPaused);
+
+  const handleResumeMonitoring = async () => {
+    if (!onResumeMonitoring || isResumingMonitoring) return;
+    setIsResumingMonitoring(true);
+    try {
+      await onResumeMonitoring();
+    } finally {
+      setIsResumingMonitoring(false);
+    }
+  };
 
   // Only render when there is something informative to show (active work, loop guard, attention, or existing workstreams)
   if (
@@ -108,6 +123,27 @@ export default function CaptainStatusBar({
               count: liveState?.consecutiveWakeups ?? 10,
             })}
           </span>
+          {onResumeMonitoring && (
+            <button
+              type="button"
+              data-testid="captain-loop-guard-resume-btn"
+              disabled={isResumingMonitoring}
+              aria-busy={isResumingMonitoring || undefined}
+              onClick={() => void handleResumeMonitoring()}
+              className="inline-flex items-center gap-1.5 shrink-0 rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-900 dark:text-amber-100 hover:bg-amber-500/25 transition-colors cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-amber-500/50 disabled:opacity-60 disabled:cursor-wait"
+            >
+              {isResumingMonitoring ? (
+                <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+              ) : (
+                <Play className="h-3 w-3 shrink-0" />
+              )}
+              <span>
+                {isResumingMonitoring
+                  ? t("loopGuard.resuming")
+                  : t("loopGuard.resumeMonitoring")}
+              </span>
+            </button>
+          )}
         </div>
       )}
 

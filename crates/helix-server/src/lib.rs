@@ -2497,6 +2497,16 @@ async fn dispatch_command_core(
             let res = service::get_captain_live_state(db, acp, str_arg(args, "sessionId")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "resume_captain_monitoring" => {
+            let res = service::resume_captain_monitoring(
+                Some(state.event_sink.clone()),
+                db,
+                acp,
+                str_arg(args, "sessionId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "list_captain_workstreams" => {
             let res =
                 service::list_captain_workstreams(db, acp, str_arg(args, "sessionId")?).await?;
@@ -3994,8 +4004,9 @@ async fn dispatch_command_extended(
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "update_ui_settings" => {
-            let res = service::update_ui_settings(
+            let res = service::update_ui_settings_with_captain(
                 db,
+                acp,
                 json_arg(args, "settings")?,
                 Some(&state.event_sink),
             )

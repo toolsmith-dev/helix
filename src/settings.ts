@@ -46,6 +46,9 @@ function parseSoundAlertVolume(value: unknown): number {
 export const DEFAULT_MAX_CONCURRENT_LOCAL_WORKSTREAMS = 3;
 export const MIN_CONCURRENT_LOCAL_WORKSTREAMS = 1;
 export const MAX_CONCURRENT_LOCAL_WORKSTREAMS = 12;
+export const DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS = 10;
+export const MIN_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS = 0;
+export const MAX_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS = 1000;
 export const DEFAULT_RESOURCE_GUARD_MAX_RAM_PERCENT = 85;
 export const DEFAULT_RESOURCE_GUARD_MAX_CPU_PERCENT = 90;
 export const DEFAULT_RESOURCE_GUARD_MIN_FREE_DISK_GB = 10;
@@ -61,6 +64,16 @@ function parseMaxConcurrentLocalWorkstreams(value: unknown): number {
     );
   }
   return DEFAULT_MAX_CONCURRENT_LOCAL_WORKSTREAMS;
+}
+
+function parseMaxConsecutiveAutonomousWakeups(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Math.min(
+      MAX_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
+      Math.max(MIN_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS, Math.round(value)),
+    );
+  }
+  return DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS;
 }
 
 function parseResourceGuardPercent(value: unknown, fallback: number): number {
@@ -400,6 +413,7 @@ export interface AppSettings {
   captainAutoOpenWorkstreams: boolean;
   captainCustomInstructions: string;
   maxConcurrentLocalWorkstreams: number;
+  maxConsecutiveAutonomousWakeups: number;
   resourceGuardMaxRamPercent: number;
   resourceGuardMaxCpuPercent: number;
   resourceGuardMinFreeDiskGb: number;
@@ -442,6 +456,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   captainAutoOpenWorkstreams: false,
   captainCustomInstructions: "",
   maxConcurrentLocalWorkstreams: DEFAULT_MAX_CONCURRENT_LOCAL_WORKSTREAMS,
+  maxConsecutiveAutonomousWakeups: DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS,
   resourceGuardMaxRamPercent: DEFAULT_RESOURCE_GUARD_MAX_RAM_PERCENT,
   resourceGuardMaxCpuPercent: DEFAULT_RESOURCE_GUARD_MAX_CPU_PERCENT,
   resourceGuardMinFreeDiskGb: DEFAULT_RESOURCE_GUARD_MIN_FREE_DISK_GB,
@@ -563,6 +578,9 @@ export function sanitizeSettings(raw: unknown): AppSettings {
         : DEFAULT_SETTINGS.captainCustomInstructions,
     maxConcurrentLocalWorkstreams: parseMaxConcurrentLocalWorkstreams(
       parsed.maxConcurrentLocalWorkstreams,
+    ),
+    maxConsecutiveAutonomousWakeups: parseMaxConsecutiveAutonomousWakeups(
+      parsed.maxConsecutiveAutonomousWakeups,
     ),
     resourceGuardMaxRamPercent: parseResourceGuardPercent(
       parsed.resourceGuardMaxRamPercent,

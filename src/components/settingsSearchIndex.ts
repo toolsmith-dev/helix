@@ -614,6 +614,15 @@ const INDIVIDUAL_SETTINGS_ITEMS: readonly SettingsSearchItem[] = [
     anchorId: "setting-captain-default-scope",
   }),
   makeSetting({
+    id: "captain:max-consecutive-autonomous-wakeups",
+    tab: "captain",
+    section: "Captain Mode",
+    label: "Max consecutive autonomous wakeups",
+    description: "Maximum consecutive autonomous wakeups without user input before Captain pauses (0 = unlimited). Active child workstreams and pending events never trip the guard.",
+    keywords: ["captain", "wakeup", "wakeups", "autonomous", "loop guard", "limit", "unlimited", "runaway", "monitoring"],
+    anchorId: "setting-captain-max-consecutive-autonomous-wakeups",
+  }),
+  makeSetting({
     id: "captain:prompt",
     tab: "captain",
     section: "Captain Mode",

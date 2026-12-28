@@ -171,6 +171,10 @@ fn default_low_disk_space_warning_gb() -> u32 {
     DEFAULT_LOW_DISK_SPACE_WARNING_GB
 }
 
+fn default_max_consecutive_autonomous_wakeups() -> u32 {
+    crate::captain::DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS as u32
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkspaceShortcuts {
@@ -299,6 +303,10 @@ pub struct UiSettings {
     pub auto_cleanup_merged_worktrees: bool,
     #[serde(default = "default_low_disk_space_warning_gb")]
     pub low_disk_space_warning_gb: u32,
+    /// Max consecutive autonomous Captain wakeups without user input before the loop guard
+    /// pauses monitoring. `0` means unlimited. Clamped to `0..=1000` on save.
+    #[serde(default = "default_max_consecutive_autonomous_wakeups")]
+    pub max_consecutive_autonomous_wakeups: u32,
     #[serde(default)]
     pub voice_live_streaming: bool,
 }
@@ -339,6 +347,8 @@ impl Default for UiSettings {
             resource_guard_min_free_disk_gb: default_resource_guard_min_free_disk_gb(),
             auto_cleanup_merged_worktrees: default_auto_cleanup_merged_worktrees(),
             low_disk_space_warning_gb: default_low_disk_space_warning_gb(),
+            max_consecutive_autonomous_wakeups:
+                default_max_consecutive_autonomous_wakeups(),
             voice_live_streaming: false,
         }
     }
@@ -371,6 +381,12 @@ impl UiSettings {
         self.low_disk_space_warning_gb = self
             .low_disk_space_warning_gb
             .min(MAX_LOW_DISK_SPACE_WARNING_GB);
+        self.max_consecutive_autonomous_wakeups = self
+            .max_consecutive_autonomous_wakeups
+            .clamp(
+                crate::captain::MIN_CONSECUTIVE_AUTONOMOUS_WAKEUPS as u32,
+                crate::captain::MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS as u32,
+            );
         self
     }
 }

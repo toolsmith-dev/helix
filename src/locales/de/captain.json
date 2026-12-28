@@ -39,6 +39,10 @@
     "workstreamCount_other": "{{count}} Workstreams",
     "log": "Protokoll"
   },
+  "loopGuard": {
+    "resumeMonitoring": "Überwachung fortsetzen",
+    "resuming": "Wird fortgesetzt…"
+  },
   "workstreams": {
     "title": "Aktive Workstreams",
     "refresh": "Workstreams aktualisieren",
