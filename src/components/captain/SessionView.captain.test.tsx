@@ -215,6 +215,7 @@ describe("SessionView Captain Mode integration", () => {
   beforeEach(() => {
     listeners.clear();
     clearAllSessionSidePanelStates();
+    localStorage.clear();
     vi.clearAllMocks();
     getSessionStatsMock.mockResolvedValue(null);
     getSessionGitBranchMock.mockResolvedValue(null);
@@ -3015,17 +3016,18 @@ describe("SessionView Captain Mode integration", () => {
     expect(onConsumePlanPrefill).toHaveBeenCalledTimes(1);
   });
 
-  it("renders suggestedActions quick-reply buttons only on unreplied Captain cards, disables while running, and sends action.prompt on click", async () => {
+  it("renders suggestedActions quick-reply buttons on unacted Captain cards, hides acknowledged cards, disables while running, and sends action.prompt on click", async () => {
     const threadMessages: Message[] = [
       {
         id: "m-cap-old",
         session_id: "cap-1",
         role: "assistant",
-        content: "Older milestone already answered.",
+        content: "Older milestone already acknowledged.",
         visibility: "visible",
         metadata_json: JSON.stringify({
           captainMessageKind: "milestone",
           title: "Old Milestone",
+          notificationId: "notif-old",
           suggestedActions: [
             { label: "Old Option", prompt: "Should stay hidden" },
           ],
@@ -3049,6 +3051,7 @@ describe("SessionView Captain Mode integration", () => {
         metadata_json: JSON.stringify({
           captainMessageKind: "milestone",
           title: "PR #163 Ready",
+          notificationId: "notif-latest",
           suggestedActions: [
             {
               label: "Approve & merge",
@@ -3063,6 +3066,40 @@ describe("SessionView Captain Mode integration", () => {
         created_at: "2026-12-25T00:00:03Z",
       },
     ];
+    listNotificationsMock.mockResolvedValue([
+      {
+        id: "notif-old",
+        projectId: "proj-1",
+        sessionId: "cap-1",
+        kind: "captain_milestone",
+        urgency: "action_needed",
+        title: "Old Milestone",
+        body: "Older milestone already acknowledged.",
+        actionPayloadJson: JSON.stringify({
+          captainSessionId: "cap-1",
+          messageId: "m-cap-old",
+        }),
+        readAt: "2026-12-25T00:00:02Z",
+        dismissedAt: "2026-12-25T00:00:02Z",
+        createdAt: "2026-12-25T00:00:01Z",
+      },
+      {
+        id: "notif-latest",
+        projectId: "proj-1",
+        sessionId: "cap-1",
+        kind: "captain_milestone",
+        urgency: "action_needed",
+        title: "PR #163 Ready",
+        body: "PR #163 is ready. Should I merge?",
+        actionPayloadJson: JSON.stringify({
+          captainSessionId: "cap-1",
+          messageId: "m-cap-latest",
+        }),
+        readAt: null,
+        dismissedAt: null,
+        createdAt: "2026-12-25T00:00:03Z",
+      },
+    ]);
     listMessagesMock.mockImplementation(async () => [...threadMessages]);
     createMessageMock.mockImplementation(
       async (_sid: string, role: string, content: string) => {
@@ -3134,7 +3171,7 @@ describe("SessionView Captain Mode integration", () => {
     });
     expect(approveBtn).not.toBeDisabled();
 
-    // Clicking sends action.prompt to Captain and hides the buttons once the user reply appears
+    // Clicking sends action.prompt to Captain and hides the buttons on that card
     fireEvent.click(approveBtn);
     await waitFor(() => {
       expect(sendPromptMock).toHaveBeenCalledWith(
@@ -3148,6 +3185,306 @@ describe("SessionView Captain Mode integration", () => {
         screen.queryByRole("button", { name: "Approve & merge" }),
       ).not.toBeInTheDocument();
     });
+    expect(dismissNotificationMock).toHaveBeenCalledWith("notif-latest");
+  });
+
+  it("clicking a suggestedAction on Milestone Card A only acknowledges Card A while Card B keeps its buttons and remains clickable", async () => {
+    const threadMessages: Message[] = [
+      {
+        id: "m-pr-258",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "PR #258 is ready for review.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "PR #258 Ready",
+          notificationId: "notif-258",
+          suggestedActions: [
+            { label: "Merge PR #258", prompt: "Please merge PR #258." },
+            { label: "Hold PR #258", prompt: "Hold off on PR #258." },
+          ],
+        }),
+        created_at: "2026-12-28T00:00:01Z",
+      },
+      {
+        id: "m-pr-261",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "PR #261 is ready for review.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "PR #261 Ready",
+          notificationId: "notif-261",
+          suggestedActions: [
+            { label: "Merge PR #261", prompt: "Please merge PR #261." },
+            { label: "Hold PR #261", prompt: "Hold off on PR #261." },
+          ],
+        }),
+        created_at: "2026-12-28T00:00:02Z",
+      },
+    ];
+    const notifs = [
+      {
+        id: "notif-258",
+        projectId: "proj-1",
+        sessionId: "cap-1",
+        kind: "captain_milestone",
+        urgency: "action_needed",
+        title: "PR #258 Ready",
+        body: "PR #258 is ready for review.",
+        actionPayloadJson: JSON.stringify({
+          captainSessionId: "cap-1",
+          messageId: "m-pr-258",
+        }),
+        readAt: null as string | null,
+        dismissedAt: null as string | null,
+        createdAt: "2026-12-28T00:00:01Z",
+      },
+      {
+        id: "notif-261",
+        projectId: "proj-1",
+        sessionId: "cap-1",
+        kind: "captain_milestone",
+        urgency: "action_needed",
+        title: "PR #261 Ready",
+        body: "PR #261 is ready for review.",
+        actionPayloadJson: JSON.stringify({
+          captainSessionId: "cap-1",
+          messageId: "m-pr-261",
+        }),
+        readAt: null as string | null,
+        dismissedAt: null as string | null,
+        createdAt: "2026-12-28T00:00:02Z",
+      },
+    ];
+    listMessagesMock.mockImplementation(async () => [...threadMessages]);
+    listNotificationsMock.mockImplementation(async () => notifs.map((n) => ({ ...n })));
+    dismissNotificationMock.mockImplementation(async (id: string) => {
+      const target = notifs.find((n) => n.id === id);
+      if (target) {
+        target.readAt = "2026-12-28T00:00:05Z";
+        target.dismissedAt = "2026-12-28T00:00:05Z";
+      }
+      return target;
+    });
+    let msgCounter = 0;
+    createMessageMock.mockImplementation(
+      async (_sid: string, role: string, content: string) => {
+        const created: Message = {
+          id: `m-user-${++msgCounter}`,
+          session_id: "cap-1",
+          role: role as Message["role"],
+          content,
+          visibility: "visible",
+          created_at: `2026-12-28T00:00:0${msgCounter + 2}Z`,
+        };
+        threadMessages.push(created);
+        return created;
+      },
+    );
+
+    const { unmount } = render(
+      <SessionView
+        session={{ ...captainSession, agent_connection_id: "agent-1" }}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const merge258Btn = await screen.findByRole("button", { name: "Merge PR #258" });
+    const merge261Btn = await screen.findByRole("button", { name: "Merge PR #261" });
+    expect(merge258Btn).toBeInTheDocument();
+    expect(merge261Btn).toBeInTheDocument();
+
+    // Click suggested action on Card A (PR #258)
+    fireEvent.click(merge258Btn);
+    await waitFor(() => {
+      expect(sendPromptMock).toHaveBeenCalledWith(
+        "cap-1",
+        "Please merge PR #258.",
+        undefined,
+      );
+    });
+    expect(dismissNotificationMock).toHaveBeenCalledTimes(1);
+    expect(dismissNotificationMock).toHaveBeenCalledWith("notif-258");
+
+    // Card A is now acknowledged and loses its suggestedActions buttons
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Merge PR #258" }),
+      ).not.toBeInTheDocument();
+    });
+    const cards = screen.getAllByTestId("captain-message-card");
+    expect(
+      within(cards[0]).getByTestId("captain-message-acknowledged-badge"),
+    ).toHaveTextContent("Acknowledged");
+
+    // Card B MUST still be active with its suggestedActions buttons visible and clickable
+    expect(
+      within(cards[1]).queryByTestId("captain-message-acknowledged-badge"),
+    ).toBeNull();
+    expect(
+      within(cards[1]).getByTestId("captain-message-acknowledge-btn"),
+    ).toBeInTheDocument();
+    expect(
+      within(cards[1]).getByRole("button", { name: "Merge PR #261" }),
+    ).toBeEnabled();
+    expect(
+      within(cards[1]).getByRole("button", { name: "Hold PR #261" }),
+    ).toBeEnabled();
+
+    // Reload persistence: remounting SessionView preserves Card A acknowledged and Card B active
+    unmount();
+    render(
+      <SessionView
+        session={{ ...captainSession, agent_connection_id: "agent-1" }}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const merge261AfterReload = await screen.findByRole("button", {
+      name: "Merge PR #261",
+    });
+    expect(merge261AfterReload).toBeEnabled();
+    expect(
+      screen.queryByRole("button", { name: "Merge PR #258" }),
+    ).not.toBeInTheDocument();
+
+    // Now clicking Card B's suggested action acts on Card B
+    fireEvent.click(merge261AfterReload);
+    await waitFor(() => {
+      expect(sendPromptMock).toHaveBeenCalledWith(
+        "cap-1",
+        "Please merge PR #261.",
+        undefined,
+      );
+    });
+    expect(dismissNotificationMock).toHaveBeenCalledWith("notif-261");
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Merge PR #261" }),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("sending an unrelated chat message or receiving a new Captain message leaves unacted milestone card buttons intact and persists local card actions across reloads", async () => {
+    const threadMessages: Message[] = [
+      {
+        id: "m-local-card-a",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "Milestone A without linked notification.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "Milestone A",
+          suggestedActions: [
+            { label: "Run Check A", prompt: "Run check A." },
+          ],
+        }),
+        created_at: "2026-12-28T01:00:01Z",
+      },
+      {
+        id: "m-local-card-b",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "Milestone B without linked notification.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "Milestone B",
+          suggestedActions: [
+            { label: "Run Check B", prompt: "Run check B." },
+          ],
+        }),
+        created_at: "2026-12-28T01:00:02Z",
+      },
+      {
+        id: "m-unrelated-user",
+        session_id: "cap-1",
+        role: "user",
+        content: "Hey Captain, what is the weather today?",
+        visibility: "visible",
+        created_at: "2026-12-28T01:00:03Z",
+      },
+    ];
+    listMessagesMock.mockImplementation(async () => [...threadMessages]);
+
+    const { unmount } = render(
+      <SessionView
+        session={{ ...captainSession, agent_connection_id: "agent-1" }}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    // Even though an unrelated user message exists AFTER both cards, both cards keep their buttons
+    const btnA = await screen.findByRole("button", { name: "Run Check A" });
+    const btnB = await screen.findByRole("button", { name: "Run Check B" });
+    expect(btnA).toBeInTheDocument();
+    expect(btnB).toBeInTheDocument();
+
+    // Receiving a new Captain message also leaves both cards' buttons intact
+    act(() => {
+      const ev: CaptainMessageEvent = {
+        sessionId: "cap-1",
+        message: {
+          id: "m-new-update",
+          session_id: "cap-1",
+          role: "assistant",
+          content: "Just checking in with a status update.",
+          visibility: "visible",
+          metadata_json: JSON.stringify({
+            captainMessageKind: "update",
+            title: "Status Update",
+          }),
+          created_at: "2026-12-28T01:00:04Z",
+        },
+      };
+      emitEvent("captain-message", ev);
+    });
+    expect(await screen.findByText("Status Update")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Run Check A" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Run Check B" })).toBeInTheDocument();
+
+    // Dismissing Card A via its inline Acknowledge button only acknowledges Card A
+    const cards = screen.getAllByTestId("captain-message-card");
+    fireEvent.click(
+      within(cards[0]).getByTestId("captain-message-acknowledge-btn"),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Run Check A" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      within(cards[0]).getByTestId("captain-message-acknowledged-badge"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Run Check B" })).toBeInTheDocument();
+
+    // Reloading preserves Card A's locally persisted acknowledged state while Card B stays active
+    unmount();
+    render(
+      <SessionView
+        session={{ ...captainSession, agent_connection_id: "agent-1" }}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Run Check B" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Run Check A" }),
+    ).not.toBeInTheDocument();
   });
 
   it("renders context-health chip in the Captain composer from session stats and shows last compacted in the tooltip", async () => {

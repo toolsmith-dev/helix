@@ -100,12 +100,13 @@ interface CaptainMessageCardProps {
   knownFiles?: Array<{ name: string; path: string }>;
   notificationId?: string | null;
   notificationStatus?: "active" | "acknowledged" | null;
+  isActed?: boolean;
   onAcknowledgeNotification?: (notificationId: string) => void | Promise<void>;
+  onAcknowledgeCard?: (messageId: string) => void | Promise<void>;
   onTriggerSuggestedAction?: (prompt: string) => void | Promise<void>;
   onResumeMonitoring?: () => void | Promise<void>;
   loopGuardPaused?: boolean;
   isCaptainRunning?: boolean;
-  hasSubsequentUserReply?: boolean;
 }
 
 const KIND_STYLES: Record<
@@ -205,12 +206,13 @@ export default function CaptainMessageCard({
   knownFiles,
   notificationId,
   notificationStatus,
+  isActed = false,
   onAcknowledgeNotification,
+  onAcknowledgeCard,
   onTriggerSuggestedAction,
   onResumeMonitoring,
   loopGuardPaused = false,
   isCaptainRunning = false,
-  hasSubsequentUserReply = false,
 }: CaptainMessageCardProps) {
   const { t } = useTranslation("captain");
   const metadata = useMemo(
@@ -236,14 +238,23 @@ export default function CaptainMessageCard({
   const KindIcon = style.Icon;
   const resolvedNotificationId = notificationId ?? metadata?.notificationId ?? null;
   const isAcknowledgeableKind = kind === "milestone" || kind === "alert";
+  const suggestedActions = metadata?.suggestedActions ?? [];
+  const isCardAcknowledged = notificationStatus === "acknowledged" || isActed;
+  const canAcknowledgeViaNotification =
+    notificationStatus === "active" && Boolean(resolvedNotificationId);
+  const canAcknowledgeLocally =
+    !resolvedNotificationId &&
+    notificationStatus == null &&
+    !isActed &&
+    suggestedActions.length > 0 &&
+    Boolean(onAcknowledgeCard);
   const showAckControl =
     isAcknowledgeableKind &&
-    (notificationStatus === "active" || notificationStatus === "acknowledged");
-  const suggestedActions = metadata?.suggestedActions ?? [];
+    (canAcknowledgeViaNotification ||
+      isCardAcknowledged ||
+      canAcknowledgeLocally);
   const showSuggestedActions =
-    suggestedActions.length > 0 &&
-    !hasSubsequentUserReply &&
-    notificationStatus !== "acknowledged";
+    suggestedActions.length > 0 && !isCardAcknowledged;
 
   const handleSuggestedActionClick = async (
     e: React.MouseEvent<HTMLButtonElement>,
@@ -284,15 +295,28 @@ export default function CaptainMessageCard({
 
   const handleAcknowledge = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
-    if (!resolvedNotificationId || !onAcknowledgeNotification || isAcknowledging) {
+    if (isAcknowledging) {
       return;
     }
-    setIsAcknowledging(true);
-    try {
-      await onAcknowledgeNotification(resolvedNotificationId);
-    } finally {
-      if (mountedRef.current) {
-        setIsAcknowledging(false);
+    if (resolvedNotificationId && onAcknowledgeNotification) {
+      setIsAcknowledging(true);
+      try {
+        await onAcknowledgeNotification(resolvedNotificationId);
+      } finally {
+        if (mountedRef.current) {
+          setIsAcknowledging(false);
+        }
+      }
+      return;
+    }
+    if (!resolvedNotificationId && onAcknowledgeCard) {
+      setIsAcknowledging(true);
+      try {
+        await onAcknowledgeCard(message.id);
+      } finally {
+        if (mountedRef.current) {
+          setIsAcknowledging(false);
+        }
       }
     }
   };
@@ -354,11 +378,17 @@ export default function CaptainMessageCard({
           </div>
           {showAckControl && (
             <div className="shrink-0">
-              {notificationStatus === "active" && resolvedNotificationId ? (
+              {!isCardAcknowledged &&
+              (canAcknowledgeViaNotification || canAcknowledgeLocally) ? (
                 <button
                   type="button"
                   data-testid="captain-message-acknowledge-btn"
-                  disabled={isAcknowledging || !onAcknowledgeNotification}
+                  disabled={
+                    isAcknowledging ||
+                    (canAcknowledgeViaNotification
+                      ? !onAcknowledgeNotification
+                      : !onAcknowledgeCard)
+                  }
                   onClick={handleAcknowledge}
                   title={t("messageCard.acknowledgeTooltip")}
                   className={cn(

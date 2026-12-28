@@ -2360,15 +2360,6 @@ async fn dispatch_command_core(
                 attachments,
             )
             .await?;
-            if role == "user" && helix_core::captain::is_captain_session(db, &session_id).await {
-                let _ = helix_core::notifications::dismiss_open_captain_milestone_notifications(
-                    db,
-                    Some(acp.as_ref()),
-                    Some(&state.event_sink),
-                    &session_id,
-                )
-                .await;
-            }
             if had_pending_question {
                 let project_id = service::get_session(db, session_id.clone())
                     .await

@@ -1310,19 +1310,6 @@ pub async fn answer_session_question(
     )
     .await?;
 
-    if session
-        .session_kind
-        .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN)
-    {
-        let _ = crate::notifications::dismiss_open_captain_milestone_notifications(
-            db,
-            Some(acp_manager.as_ref()),
-            sink.as_ref(),
-            session_id,
-        )
-        .await;
-    }
-
     emit_inbox_updated(
         sink.as_ref(),
         "question_answered",
@@ -1386,16 +1373,6 @@ pub async fn reply_to_notification(
 
     let updated_notif =
         dismiss_notification(db, Some(acp_manager.as_ref()), sink.as_ref(), notification_id).await?;
-
-    if crate::captain::is_captain_session(db, &session_id).await {
-        let _ = crate::notifications::dismiss_open_captain_milestone_notifications(
-            db,
-            Some(acp_manager.as_ref()),
-            sink.as_ref(),
-            &session_id,
-        )
-        .await;
-    }
 
     let db_clone = db.clone();
     let acp_clone = Arc::clone(acp_manager);

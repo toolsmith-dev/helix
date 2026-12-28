@@ -11428,13 +11428,6 @@ async fn send_prompt_with_captain_policy(
 
     let waiting_user_turn_guard =
         if is_captain && turn_kind == crate::captain::CaptainTurnKind::UserInitiated {
-            let _ = crate::notifications::dismiss_open_captain_milestone_notifications(
-                db,
-                Some(acp_manager.as_ref()),
-                sink.as_ref(),
-                &session_id,
-            )
-            .await;
             Some(WaitingUserTurnGuard::new(
                 &acp_manager.captain_manager,
                 session_id.clone(),
