@@ -14357,16 +14357,63 @@ pub(crate) fn helix_app_data_dir() -> Option<std::path::PathBuf> {
     Some(candidates.remove(0))
 }
 
-fn helix_screenshot_dir_candidates() -> Vec<std::path::PathBuf> {
+/// Pure form of the screenshot allowlist candidate list. Order and contents must
+/// stay identical to the historical allowlist on every platform: XDG data home,
+/// `~/.local/share`, `~/Library/Application Support`, `%LOCALAPPDATA%`, `%APPDATA%`;
+/// then `helix-server` / `com.toolsmithdev.helix`; then desktop/browser subdirs.
+pub fn helix_screenshot_dir_candidates_from(
+    user_home: Option<&std::path::Path>,
+    xdg_data_home: Option<&std::path::Path>,
+    local_app_data: Option<&std::path::Path>,
+    app_data: Option<&std::path::Path>,
+) -> Vec<std::path::PathBuf> {
+    const APP_DATA_DIRS: &[&str] = &["helix-server", "com.toolsmithdev.helix"];
     const SCREENSHOT_SUBDIRS: &[&str] = &["desktop-screenshots", "browser-screenshots"];
 
+    let mut base_dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(xdg) = xdg_data_home {
+        base_dirs.push(xdg.to_path_buf());
+    }
+    if let Some(home) = user_home {
+        base_dirs.push(home.join(".local").join("share"));
+        base_dirs.push(home.join("Library").join("Application Support"));
+    }
+    if let Some(local_app) = local_app_data {
+        base_dirs.push(local_app.to_path_buf());
+    }
+    if let Some(roaming_app) = app_data {
+        base_dirs.push(roaming_app.to_path_buf());
+    }
+
     let mut candidates = Vec::new();
-    for root in helix_app_data_dir_candidates() {
-        for sub in SCREENSHOT_SUBDIRS {
-            candidates.push(root.join(sub));
+    for base in base_dirs {
+        for app_dir in APP_DATA_DIRS {
+            let root = base.join(app_dir);
+            for sub in SCREENSHOT_SUBDIRS {
+                candidates.push(root.join(sub));
+            }
         }
     }
     candidates
+}
+
+fn helix_screenshot_dir_candidates() -> Vec<std::path::PathBuf> {
+    let xdg_data_home = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    let home = user_home_dir();
+    let local_app_data = std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    let app_data = std::env::var_os("APPDATA")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    helix_screenshot_dir_candidates_from(
+        home.as_deref(),
+        xdg_data_home.as_deref(),
+        local_app_data.as_deref(),
+        app_data.as_deref(),
+    )
 }
 
 fn is_allowed_external_image_path(

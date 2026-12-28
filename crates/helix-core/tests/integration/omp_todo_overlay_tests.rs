@@ -37,19 +37,18 @@ impl Drop for TempDir {
 }
 
 /// Env overrides that isolate OMP global/project config lookups from the host
-/// environment. Empty overrides for the other OMP dir env vars block fallbacks
-/// to the real process environment.
-fn isolated_env(home: &Path, omp_home: &Path) -> HashMap<String, String> {
+/// environment. Empty overrides for the other OMP dir/profile env vars block
+/// fallbacks to the real process environment.
+fn isolated_env(home: &Path) -> HashMap<String, String> {
     let mut env = HashMap::new();
     env.insert(
         "USERPROFILE".to_string(),
         home.to_string_lossy().to_string(),
     );
     env.insert("HOME".to_string(), home.to_string_lossy().to_string());
-    env.insert(
-        "OMP_HOME".to_string(),
-        omp_home.to_string_lossy().to_string(),
-    );
+    env.insert("OMP_HOME".to_string(), String::new());
+    env.insert("OMP_PROFILE".to_string(), String::new());
+    env.insert("PI_PROFILE".to_string(), String::new());
     env.insert("PI_CODING_AGENT_DIR".to_string(), String::new());
     env.insert("PI_CONFIG_DIR".to_string(), String::new());
     env.insert("PI_CONFIG_FILES".to_string(), String::new());
@@ -60,8 +59,15 @@ fn omp_test_dirs() -> (TempDir, TempDir, TempDir, HashMap<String, String>) {
     let home = TempDir::new("home");
     let omp_home = TempDir::new("omp-home");
     let overlay_dir = TempDir::new("overlay");
-    let env = isolated_env(home.path(), omp_home.path());
+    let env = isolated_env(home.path());
     (home, omp_home, overlay_dir, env)
+}
+
+fn set_omp_home(env: &mut HashMap<String, String>, omp_home: &Path) {
+    env.insert(
+        "OMP_HOME".to_string(),
+        omp_home.to_string_lossy().to_string(),
+    );
 }
 
 fn write_omp_config(dir: &Path, filename: &str, content: &str) -> PathBuf {
@@ -242,7 +248,8 @@ fn omp_child_session_gets_config_overlay_for_all_command_forms() {
 fn skips_overlay_when_global_config_explicitly_sets_todo_midrun_nudges() {
     for value in ["off", "capped", "backoff"] {
         // $OMP_HOME/agent/config.yml
-        let (_home, omp_home, overlay_dir, env) = omp_test_dirs();
+        let (_home, omp_home, overlay_dir, mut env) = omp_test_dirs();
+        set_omp_home(&mut env, omp_home.path());
         let cwd = TempDir::new("cwd-global-omp-home");
         write_omp_config(
             &omp_home.path().join("agent"),
@@ -328,7 +335,8 @@ fn skips_overlay_when_project_config_explicitly_sets_todo_midrun_nudges() {
 
 #[test]
 fn injects_overlay_when_config_exists_but_does_not_set_todo_midrun_nudges() {
-    let (_home, omp_home, overlay_dir, env) = omp_test_dirs();
+    let (_home, omp_home, overlay_dir, mut env) = omp_test_dirs();
+    set_omp_home(&mut env, omp_home.path());
     let cwd = TempDir::new("cwd-unset");
     write_omp_config(
         &omp_home.path().join("agent"),
@@ -369,7 +377,8 @@ fn injects_overlay_when_config_exists_but_does_not_set_todo_midrun_nudges() {
 #[test]
 fn respects_global_legacy_settings_only_when_no_main_yaml_exists() {
     // Legacy global settings.json is migrated only when no config.yml/config.yaml exists.
-    let (_home, omp_home, overlay_dir, env) = omp_test_dirs();
+    let (_home, omp_home, overlay_dir, mut env) = omp_test_dirs();
+    set_omp_home(&mut env, omp_home.path());
     let cwd = TempDir::new("cwd-legacy-global");
     write_omp_config(
         &omp_home.path().join("agent"),
@@ -392,7 +401,8 @@ fn respects_global_legacy_settings_only_when_no_main_yaml_exists() {
     );
 
     // Once config.yml exists, OMP ignores legacy settings.json; our overlay can apply.
-    let (_home, omp_home, overlay_dir, env) = omp_test_dirs();
+    let (_home, omp_home, overlay_dir, mut env) = omp_test_dirs();
+    set_omp_home(&mut env, omp_home.path());
     let cwd = TempDir::new("cwd-stale-legacy-global");
     let global_dir = omp_home.path().join("agent");
     write_omp_config(
@@ -430,7 +440,8 @@ fn respects_global_legacy_settings_only_when_no_main_yaml_exists() {
 fn skips_overlay_when_omp_config_fails_to_parse() {
     // Global parse failure
     {
-        let (_home, omp_home, overlay_dir, env) = omp_test_dirs();
+        let (_home, omp_home, overlay_dir, mut env) = omp_test_dirs();
+        set_omp_home(&mut env, omp_home.path());
         let cwd = TempDir::new("cwd-bad-global");
         write_omp_config(
             &omp_home.path().join("agent"),
@@ -597,5 +608,426 @@ fn prepends_overlay_to_existing_pi_config_files_to_keep_user_overlays_authoritat
     assert_eq!(
         fs::read_to_string(&overlay).unwrap(),
         OMP_TODO_MIDRUN_NUDGES_OVERLAY_YAML
+    );
+}
+
+fn run_overlay_with_args(
+    args: Vec<String>,
+    working_dir: &Path,
+    env: HashMap<String, String>,
+    overlay_dir: &Path,
+) -> bool {
+    let (out_args, _) = augment_stdio_for_omp_todo_overlay(
+        "omp",
+        args.clone(),
+        Some(working_dir),
+        env,
+        overlay_dir,
+    );
+    let overlay = overlay_dir.join(OMP_TODO_MIDRUN_NUDGES_OVERLAY_FILENAME);
+    if out_args == args {
+        assert!(!overlay.exists());
+        false
+    } else {
+        assert!(out_args.contains(&overlay.to_string_lossy().to_string()));
+        assert_eq!(
+            fs::read_to_string(&overlay).unwrap(),
+            OMP_TODO_MIDRUN_NUDGES_OVERLAY_YAML
+        );
+        true
+    }
+}
+
+fn overlay_injected_for_acp(
+    working_dir: &Path,
+    env: HashMap<String, String>,
+    overlay_dir: &Path,
+) -> bool {
+    run_overlay_with_args(vec!["acp".to_string()], working_dir, env, overlay_dir)
+}
+
+#[test]
+fn falls_back_to_home_dot_omp_agent_when_pi_coding_agent_dir_unset() {
+    let (home, _omp_home, overlay_dir, mut env) = omp_test_dirs();
+    env.remove("PI_CODING_AGENT_DIR");
+    let cwd = TempDir::new("cwd-home-fallback");
+    write_omp_config(
+        &home.path().join(".omp").join("agent"),
+        "config.yml",
+        "todo:\n  midRunNudges: off\n",
+    );
+
+    assert!(!overlay_injected_for_acp(
+        cwd.path(),
+        env,
+        overlay_dir.path()
+    ));
+}
+
+#[test]
+fn null_todo_midrun_nudges_is_treated_as_unset_globally_and_in_project() {
+    // Global config null
+    let (_home, omp_home, overlay_dir, mut env) = omp_test_dirs();
+    set_omp_home(&mut env, omp_home.path());
+    let cwd = TempDir::new("cwd-global-null");
+    write_omp_config(
+        &omp_home.path().join("agent"),
+        "config.yml",
+        "todo:\n  midRunNudges: null\n",
+    );
+    assert!(overlay_injected_for_acp(
+        cwd.path(),
+        env,
+        overlay_dir.path()
+    ));
+
+    // Project config null
+    let (_home, _omp_home, overlay_dir, env) = omp_test_dirs();
+    let cwd = TempDir::new("cwd-project-null");
+    write_omp_config(
+        &cwd.path().join(".omp"),
+        "config.yml",
+        "todo:\n  midRunNudges: null\n",
+    );
+    assert!(overlay_injected_for_acp(
+        cwd.path(),
+        env,
+        overlay_dir.path()
+    ));
+}
+
+#[test]
+fn project_null_tombstone_clears_project_legacy_settings_value() {
+    let (_home, _omp_home, overlay_dir, env) = omp_test_dirs();
+    let cwd = TempDir::new("cwd-project-tombstone");
+    write_omp_config(
+        &cwd.path().join(".omp"),
+        "settings.json",
+        "{\"todo\":{\"midRunNudges\":\"off\"}}",
+    );
+    write_omp_config(
+        &cwd.path().join(".omp"),
+        "config.yml",
+        "todo:\n  midRunNudges: null\n",
+    );
+
+    assert!(overlay_injected_for_acp(
+        cwd.path(),
+        env,
+        overlay_dir.path()
+    ));
+}
+
+#[test]
+fn project_null_tombstone_clears_global_explicit_value() {
+    let (_home, omp_home, overlay_dir, mut env) = omp_test_dirs();
+    set_omp_home(&mut env, omp_home.path());
+    write_omp_config(
+        &omp_home.path().join("agent"),
+        "config.yml",
+        "todo:\n  midRunNudges: off\n",
+    );
+    let cwd = TempDir::new("cwd-project-clears-global");
+    write_omp_config(
+        &cwd.path().join(".omp"),
+        "config.yml",
+        "todo:\n  midRunNudges: null\n",
+    );
+
+    assert!(overlay_injected_for_acp(
+        cwd.path(),
+        env,
+        overlay_dir.path()
+    ));
+}
+
+#[test]
+fn higher_project_layer_non_null_wins_over_global_null_tombstone() {
+    let (_home, omp_home, overlay_dir, mut env) = omp_test_dirs();
+    set_omp_home(&mut env, omp_home.path());
+    write_omp_config(
+        &omp_home.path().join("agent"),
+        "config.yml",
+        "todo:\n  midRunNudges: null\n",
+    );
+    let cwd = TempDir::new("cwd-global-null-project-set");
+    write_omp_config(
+        &cwd.path().join(".omp"),
+        "config.yml",
+        "todo:\n  midRunNudges: capped\n",
+    );
+
+    assert!(!overlay_injected_for_acp(
+        cwd.path(),
+        env,
+        overlay_dir.path()
+    ));
+}
+
+#[test]
+fn skips_overlay_for_active_omp_profile_config() {
+    let (home, _omp_home, overlay_dir, mut env) = omp_test_dirs();
+    env.insert("OMP_PROFILE".to_string(), "work".to_string());
+    let override_dir = TempDir::new("pi-agent-override");
+    env.insert(
+        "PI_CODING_AGENT_DIR".to_string(),
+        override_dir.path().to_string_lossy().to_string(),
+    );
+    let cwd = TempDir::new("cwd-profile-env");
+    write_omp_config(
+        &home
+            .path()
+            .join(".omp")
+            .join("profiles")
+            .join("work")
+            .join("agent"),
+        "config.yml",
+        "todo:\n  midRunNudges: off\n",
+    );
+
+    assert!(!overlay_injected_for_acp(
+        cwd.path(),
+        env,
+        overlay_dir.path()
+    ));
+}
+
+#[test]
+fn active_profile_ignores_pi_coding_agent_dir_and_omp_home() {
+    let (home, omp_home, overlay_dir, mut env) = omp_test_dirs();
+    env.insert("OMP_PROFILE".to_string(), "work".to_string());
+
+    let override_dir = TempDir::new("pi-agent-override-off");
+    write_omp_config(
+        override_dir.path(),
+        "config.yml",
+        "todo:\n  midRunNudges: off\n",
+    );
+    env.insert(
+        "PI_CODING_AGENT_DIR".to_string(),
+        override_dir.path().to_string_lossy().to_string(),
+    );
+    write_omp_config(
+        &omp_home.path().join("agent"),
+        "config.yml",
+        "todo:\n  midRunNudges: off\n",
+    );
+    set_omp_home(&mut env, omp_home.path());
+
+    let cwd = TempDir::new("cwd-profile-no-key");
+    write_omp_config(
+        &home
+            .path()
+            .join(".omp")
+            .join("profiles")
+            .join("work")
+            .join("agent"),
+        "config.yml",
+        "todo:\n  remindersMax: 5\n",
+    );
+
+    assert!(overlay_injected_for_acp(
+        cwd.path(),
+        env,
+        overlay_dir.path()
+    ));
+}
+
+#[test]
+fn profile_flag_in_args_selects_profile_config() {
+    for args in [
+        vec!["acp".to_string(), "--profile".into(), "work".into()],
+        vec!["--profile=work".into(), "acp".into()],
+    ] {
+        let (home, _omp_home, overlay_dir, mut env) = omp_test_dirs();
+        env.insert("OMP_PROFILE".to_string(), "other".to_string());
+        let cwd = TempDir::new("cwd-profile-flag");
+        write_omp_config(
+            &home
+                .path()
+                .join(".omp")
+                .join("profiles")
+                .join("work")
+                .join("agent"),
+            "config.yml",
+            "todo:\n  midRunNudges: capped\n",
+        );
+
+        assert!(!run_overlay_with_args(
+            args,
+            cwd.path(),
+            env,
+            overlay_dir.path()
+        ));
+    }
+}
+
+#[test]
+fn profile_flag_after_end_of_options_marker_is_ignored() {
+    let (home, _omp_home, overlay_dir, env) = omp_test_dirs();
+    let cwd = TempDir::new("cwd-profile-double-dash");
+    write_omp_config(
+        &home
+            .path()
+            .join(".omp")
+            .join("profiles")
+            .join("work")
+            .join("agent"),
+        "config.yml",
+        "todo:\n  midRunNudges: off\n",
+    );
+
+    let args = vec![
+        "acp".to_string(),
+        "--".to_string(),
+        "--profile".to_string(),
+        "work".to_string(),
+    ];
+    let (out_args, _) =
+        augment_stdio_for_omp_todo_overlay("omp", args, Some(cwd.path()), env, overlay_dir.path());
+    let overlay = overlay_dir
+        .path()
+        .join(OMP_TODO_MIDRUN_NUDGES_OVERLAY_FILENAME);
+    assert_eq!(
+        out_args,
+        vec![
+            "acp".to_string(),
+            "--config".to_string(),
+            overlay.to_string_lossy().to_string(),
+            "--".to_string(),
+            "--profile".to_string(),
+            "work".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn omp_profile_env_precedence_matches_omp_resolver() {
+    // OMP_PROFILE is canonical and wins over legacy PI_PROFILE.
+    let (home, _omp_home, overlay_dir, mut env) = omp_test_dirs();
+    env.insert("OMP_PROFILE".to_string(), "alpha".to_string());
+    env.insert("PI_PROFILE".to_string(), "beta".to_string());
+    let cwd = TempDir::new("cwd-profile-precedence");
+    write_omp_config(
+        &home
+            .path()
+            .join(".omp")
+            .join("profiles")
+            .join("alpha")
+            .join("agent"),
+        "config.yml",
+        "todo:\n  midRunNudges: off\n",
+    );
+    write_omp_config(
+        &home
+            .path()
+            .join(".omp")
+            .join("profiles")
+            .join("beta")
+            .join("agent"),
+        "config.yml",
+        "todo:\n  midRunNudges: capped\n",
+    );
+    assert!(!overlay_injected_for_acp(
+        cwd.path(),
+        env,
+        overlay_dir.path()
+    ));
+
+    // Explicitly-empty OMP_PROFILE selects the default profile and does not fall
+    // back to PI_PROFILE.
+    let (home, _omp_home, overlay_dir, mut env) = omp_test_dirs();
+    env.insert("OMP_PROFILE".to_string(), String::new());
+    env.insert("PI_PROFILE".to_string(), "beta".to_string());
+    let cwd = TempDir::new("cwd-profile-empty-omp");
+    write_omp_config(
+        &home
+            .path()
+            .join(".omp")
+            .join("profiles")
+            .join("beta")
+            .join("agent"),
+        "config.yml",
+        "todo:\n  midRunNudges: off\n",
+    );
+    assert!(overlay_injected_for_acp(
+        cwd.path(),
+        env,
+        overlay_dir.path()
+    ));
+}
+
+#[test]
+fn config_overlay_is_inserted_before_double_dash_end_of_options() {
+    let (_home, _omp_home, overlay_dir, env) = omp_test_dirs();
+    let cwd = TempDir::new("cwd-config-double-dash");
+    let overlay = overlay_dir
+        .path()
+        .join(OMP_TODO_MIDRUN_NUDGES_OVERLAY_FILENAME);
+    let overlay_str = overlay.to_string_lossy().to_string();
+
+    let (args, _) = augment_stdio_for_omp_todo_overlay(
+        "omp",
+        vec!["acp".to_string(), "--".to_string()],
+        Some(cwd.path()),
+        env.clone(),
+        overlay_dir.path(),
+    );
+    assert_eq!(
+        args,
+        vec![
+            "acp".to_string(),
+            "--config".to_string(),
+            overlay_str.clone(),
+            "--".to_string(),
+        ]
+    );
+
+    let (args, _) = augment_stdio_for_omp_todo_overlay(
+        "omp",
+        vec![
+            "acp".to_string(),
+            "--config".to_string(),
+            "user.yml".to_string(),
+            "--".to_string(),
+        ],
+        Some(cwd.path()),
+        env.clone(),
+        overlay_dir.path(),
+    );
+    assert_eq!(
+        args,
+        vec![
+            "acp".to_string(),
+            "--config".to_string(),
+            overlay_str.clone(),
+            "--config".to_string(),
+            "user.yml".to_string(),
+            "--".to_string(),
+        ]
+    );
+
+    let (args, _) = augment_stdio_for_omp_todo_overlay(
+        "omp",
+        vec![
+            "acp".to_string(),
+            "--".to_string(),
+            "--config".to_string(),
+            "user.yml".to_string(),
+        ],
+        Some(cwd.path()),
+        env,
+        overlay_dir.path(),
+    );
+    assert_eq!(
+        args,
+        vec![
+            "acp".to_string(),
+            "--config".to_string(),
+            overlay_str,
+            "--".to_string(),
+            "--config".to_string(),
+            "user.yml".to_string(),
+        ]
     );
 }
