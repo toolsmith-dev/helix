@@ -24,7 +24,8 @@ use crate::teamwork::{
 use super::schema::{
     CheckExpectation, CheckOnFail, HumanGateActions, LoopAgentSpec, LoopCheckSpec,
     LoopExhaustedPolicy, StartWorkflowRunInput, WorkflowDefinition, WorkflowDiagnosticSeverity,
-    WorkflowMode, WorkflowRecord, WorkflowStepKind,
+    WorkflowMode, WorkflowRecord, WorkflowStep, WorkflowStepKind, DEFAULT_LOOP_ITERATIONS,
+    MAX_LOOP_ITERATIONS, MIN_LOOP_ITERATIONS,
 };
 use super::store::{get_workflow, validate_workflow};
 use super::template::validate_and_resolve_inputs;
@@ -32,6 +33,13 @@ use super::validator::validate_definition;
 
 pub const EXECUTION_MODE_STRICT_WORKFLOW: &str = "strict_workflow";
 pub const EXECUTION_MODE_GUIDED_WORKFLOW: &str = "guided_workflow";
+
+/// Strictly clamps a loop iteration cap into `MIN_LOOP_ITERATIONS..=MAX_LOOP_ITERATIONS` (`1..=10`),
+/// defaulting to `DEFAULT_LOOP_ITERATIONS` (`3`) when unspecified.
+pub fn clamp_loop_max_iterations(raw: Option<u32>) -> u32 {
+    raw.unwrap_or(DEFAULT_LOOP_ITERATIONS)
+        .clamp(MIN_LOOP_ITERATIONS, MAX_LOOP_ITERATIONS)
+}
 
 /// Per-task workflow metadata serialized into `teamwork_tasks.node_config_json`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -65,12 +73,16 @@ pub struct WorkflowNodeConfig {
     pub timeout_hours: Option<u32>,
     // Bounded Loop fields
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_iterations: Option<u32>,
+    #[serde(default, alias = "pass_when", skip_serializing_if = "Option::is_none")]
+    pub pass_when: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_exhausted: Option<LoopExhaustedPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evaluator: Option<LoopAgentSpec>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "fixer", skip_serializing_if = "Option::is_none")]
     pub optimizer: Option<LoopAgentSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_fix_check: Option<LoopCheckSpec>,
@@ -328,6 +340,88 @@ fn clean_opt_str(opt: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn resolve_loop_agent_spec(
+    db: &Db,
+    spec: &LoopAgentSpec,
+    step: &WorkflowStep,
+    default_role: &str,
+    default_use_worktree: bool,
+    role_by_key: &HashMap<String, &TeamRoleConfig>,
+    run_agent_override: Option<&str>,
+    default_agent_id: Option<&str>,
+    run_worker_override: &WorkerOverride,
+    run_config_options: &HashMap<String, String>,
+    session_worker_node_id: Option<&str>,
+) -> LoopAgentSpec {
+    let resolved_role = clean_opt_str(spec.role.as_deref())
+        .or_else(|| clean_opt_str(step.role.as_deref()))
+        .map(|r| normalize_role_key(&r))
+        .unwrap_or_else(|| default_role.to_string());
+    let role_cfg = role_by_key.get(&resolved_role).copied();
+
+    let resolved_agent_id = clean_opt_str(spec.agent_connection_id.as_deref())
+        .or_else(|| clean_opt_str(step.agent_connection_id.as_deref()))
+        .or_else(|| {
+            role_cfg.and_then(|rc| clean_opt_str(rc.agent_connection_id.as_deref()))
+        })
+        .or_else(|| run_agent_override.map(str::to_string))
+        .or_else(|| default_agent_id.map(str::to_string));
+
+    let mut merged_opts: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(rc) = role_cfg {
+        for (k, v) in &rc.config_options {
+            if !k.trim().is_empty() && !v.trim().is_empty() {
+                merged_opts.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+    }
+    for (k, v) in run_config_options {
+        if !k.trim().is_empty() && !v.trim().is_empty() {
+            merged_opts.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    for (k, v) in &step.config_options {
+        if !k.trim().is_empty() && !v.trim().is_empty() {
+            merged_opts.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    for (k, v) in &spec.config_options {
+        if !k.trim().is_empty() && !v.trim().is_empty() {
+            merged_opts.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+
+    let explicit_target = clean_opt_str(spec.target_node_id.as_deref())
+        .or_else(|| clean_opt_str(step.target_node_id.as_deref()));
+    let resolved_target = resolve_step_target_node(
+        db,
+        explicit_target.as_deref(),
+        run_worker_override,
+        role_cfg.and_then(|rc| rc.target_node_id.as_deref()),
+        session_worker_node_id,
+    )
+    .await;
+
+    let mut merged_skills = Vec::new();
+    let mut seen_skills = HashSet::new();
+    for s in step.skills.iter().chain(spec.skills.iter()) {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() && seen_skills.insert(trimmed.to_string()) {
+            merged_skills.push(trimmed.to_string());
+        }
+    }
+
+    let mut resolved = spec.clone();
+    resolved.role = Some(resolved_role);
+    resolved.use_worktree = Some(spec.use_worktree.unwrap_or(default_use_worktree));
+    resolved.agent_connection_id = resolved_agent_id;
+    resolved.target_node_id = resolved_target;
+    resolved.config_options = merged_opts;
+    resolved.skills = merged_skills;
+    resolved
+}
+
 /// Compiles a validated `WorkflowRecord` + launch inputs into a deterministic Stage-DAG plan
 /// ready to be persisted into `teamwork_runs` and `teamwork_tasks` without any Planner LLM turn.
 pub async fn compile_workflow_plan(
@@ -432,16 +526,23 @@ pub async fn compile_workflow_plan(
                 }
             }
             if step.kind == WorkflowStepKind::Loop {
-                if let Some(ref ev) = step.evaluator {
-                    if let Some(r) = clean_opt_str(ev.role.as_deref()) {
-                        step_roles.push(normalize_role_key(&r));
-                    }
-                }
-                if let Some(ref opt) = step.optimizer {
-                    if let Some(r) = clean_opt_str(opt.role.as_deref()) {
-                        step_roles.push(normalize_role_key(&r));
-                    }
-                }
+                let ev_role = step
+                    .evaluator
+                    .as_ref()
+                    .and_then(|ev| clean_opt_str(ev.role.as_deref()))
+                    .or_else(|| clean_opt_str(step.role.as_deref()))
+                    .map(|r| normalize_role_key(&r))
+                    .unwrap_or_else(|| "reviewer".to_string());
+                step_roles.push(ev_role);
+
+                let opt_role = step
+                    .optimizer
+                    .as_ref()
+                    .and_then(|opt| clean_opt_str(opt.role.as_deref()))
+                    .or_else(|| clean_opt_str(step.role.as_deref()))
+                    .map(|r| normalize_role_key(&r))
+                    .unwrap_or_else(|| "implementer".to_string());
+                step_roles.push(opt_role);
             }
             for role_key in step_roles {
                 if role_key.is_empty() || !existing_role_keys.insert(role_key.clone()) {
@@ -667,14 +768,96 @@ pub async fn compile_workflow_plan(
                 }
                 WorkflowStepKind::HumanGate => (0, None, None),
                 WorkflowStepKind::Loop => {
-                    let iters = step.max_iterations.unwrap_or(3) as i64;
+                    let clamped_iters = clamp_loop_max_iterations(step.max_iterations);
                     let retries = if run_config.max_retries < 0 {
                         run_config.max_retries
                     } else {
                         run_config.max_retries.max(incoming_iters)
                     };
-                    (retries, Some(task_key.clone()), Some(iters))
+                    (retries, Some(task_key.clone()), Some(clamped_iters as i64))
                 }
+            };
+
+            let (
+                resolved_loop_max_iterations,
+                resolved_loop_on_exhausted,
+                resolved_loop_evaluator,
+                resolved_loop_optimizer,
+                resolved_post_fix_check,
+            ) = if step.kind == WorkflowStepKind::Loop {
+                let clamped = clamp_loop_max_iterations(step.max_iterations);
+                let on_exhausted = step.on_exhausted.unwrap_or(LoopExhaustedPolicy::HumanGate);
+                let resolved_ev = match step.evaluator.as_ref() {
+                    Some(ev) => Some(
+                        resolve_loop_agent_spec(
+                            db,
+                            ev,
+                            step,
+                            "reviewer",
+                            false,
+                            &role_by_key,
+                            run_agent_override.as_deref(),
+                            default_agent_id.as_deref(),
+                            &run_worker_override,
+                            &run_config_options,
+                            session.worker_node_id.as_deref(),
+                        )
+                        .await,
+                    ),
+                    None => None,
+                };
+                let resolved_opt = match step.optimizer.as_ref() {
+                    Some(opt) => Some(
+                        resolve_loop_agent_spec(
+                            db,
+                            opt,
+                            step,
+                            "implementer",
+                            true,
+                            &role_by_key,
+                            run_agent_override.as_deref(),
+                            default_agent_id.as_deref(),
+                            &run_worker_override,
+                            &run_config_options,
+                            session.worker_node_id.as_deref(),
+                        )
+                        .await,
+                    ),
+                    None => None,
+                };
+                let resolved_pfc = match step.post_fix_check.as_ref() {
+                    Some(pfc) => {
+                        let explicit_target = clean_opt_str(pfc.target_node_id.as_deref())
+                            .or_else(|| clean_opt_str(step.target_node_id.as_deref()));
+                        let resolved_target = resolve_step_target_node(
+                            db,
+                            explicit_target.as_deref(),
+                            &run_worker_override,
+                            None,
+                            session.worker_node_id.as_deref(),
+                        )
+                        .await;
+                        let mut pfc_clone = pfc.clone();
+                        pfc_clone.target_node_id = resolved_target;
+                        Some(pfc_clone)
+                    }
+                    None => None,
+                };
+                (
+                    Some(clamped),
+                    Some(on_exhausted),
+                    resolved_ev,
+                    resolved_opt,
+                    resolved_pfc,
+                )
+            } else {
+                (
+                    step.max_iterations,
+                    step.on_exhausted,
+                    step.evaluator.clone(),
+                    step.optimizer.clone(),
+                    step.post_fix_check.clone(),
+                )
             };
 
             let node_config = WorkflowNodeConfig {
@@ -691,11 +874,13 @@ pub async fn compile_workflow_plan(
                 preview_artifacts: step.preview_artifacts.clone(),
                 actions: step.actions.clone(),
                 timeout_hours: step.timeout_hours,
-                max_iterations: step.max_iterations,
-                on_exhausted: step.on_exhausted,
-                evaluator: step.evaluator.clone(),
-                optimizer: step.optimizer.clone(),
-                post_fix_check: step.post_fix_check.clone(),
+                loop_group_id: loop_group_id.clone(),
+                max_iterations: resolved_loop_max_iterations,
+                pass_when: clean_opt_str(step.pass_when.as_deref()),
+                on_exhausted: resolved_loop_on_exhausted,
+                evaluator: resolved_loop_evaluator,
+                optimizer: resolved_loop_optimizer,
+                post_fix_check: resolved_post_fix_check,
             };
             let node_config_json = serde_json::to_string(&node_config).map_err(|e| {
                 format!("Failed to serialize node_config for '{}': {}", task_key, e)
