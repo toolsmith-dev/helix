@@ -1099,10 +1099,12 @@ export default function SessionView({
     try {
       const result = onDetachWindow();
       if (result && typeof (result as PromiseLike<unknown>).then === "function") {
-        void Promise.resolve(result).finally(() => {
-          detachingWindowRef.current = false;
-          setIsDetachingLocal(false);
-        });
+        void Promise.resolve(result)
+          .catch(() => {})
+          .finally(() => {
+            detachingWindowRef.current = false;
+            setIsDetachingLocal(false);
+          });
       } else {
         detachingWindowRef.current = false;
         setIsDetachingLocal(false);
@@ -1125,10 +1127,12 @@ export default function SessionView({
     try {
       const result = onDockToMainWindow();
       if (result && typeof (result as PromiseLike<unknown>).then === "function") {
-        void Promise.resolve(result).finally(() => {
-          dockingWindowRef.current = false;
-          setIsDockingLocal(false);
-        });
+        void Promise.resolve(result)
+          .catch(() => {})
+          .finally(() => {
+            dockingWindowRef.current = false;
+            setIsDockingLocal(false);
+          });
       } else {
         dockingWindowRef.current = false;
         setIsDockingLocal(false);

@@ -4704,6 +4704,22 @@ impl Default for DetachedWindowLockRegistry {
     }
 }
 
+/// RAII guard returned by `DetachedWindowLockRegistry::acquire`.
+/// Releases the per-label async mutex and prunes the registry entry when no
+/// other caller holds a reference to it, including on early `?` error returns.
+pub struct DetachedWindowLockGuard<'a> {
+    _guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+    registry: &'a DetachedWindowLockRegistry,
+    label: String,
+}
+
+impl Drop for DetachedWindowLockGuard<'_> {
+    fn drop(&mut self) {
+        self._guard.take();
+        self.registry.prune_unused(&self.label);
+    }
+}
+
 impl DetachedWindowLockRegistry {
     pub fn new() -> Self {
         Self {
@@ -4721,6 +4737,16 @@ impl DetachedWindowLockRegistry {
             .clone()
     }
 
+    pub async fn acquire<'a>(&'a self, label: &str) -> DetachedWindowLockGuard<'a> {
+        let lock = self.lock_for(label);
+        let guard = lock.lock_owned().await;
+        DetachedWindowLockGuard {
+            _guard: Some(guard),
+            registry: self,
+            label: label.to_string(),
+        }
+    }
+
     pub fn prune_unused(&self, label: &str) {
         let mut map = self
             .locks
@@ -4731,6 +4757,17 @@ impl DetachedWindowLockRegistry {
                 map.remove(label);
             }
         }
+    }
+
+    pub fn len(&self) -> usize {
+        self.locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -4753,8 +4790,7 @@ pub async fn open_session_window(
     title: Option<String>,
 ) -> Result<(), String> {
     let label = session_window_label(&session_id);
-    let label_lock = detached_window_lock_registry().lock_for(&label);
-    let _guard = label_lock.lock().await;
+    let _guard = detached_window_lock_registry().acquire(&label).await;
 
     if let Some(existing) = app.get_webview_window(&label) {
         let _ = existing.unminimize();
@@ -4855,10 +4891,14 @@ pub async fn reattach_session_window(
         "session-reattach",
         serde_json::json!({ "sessionId": session_id }),
     );
+    let mut closed_calling = false;
     if let Some(detached) = app.get_webview_window(&label) {
         close_webview_window_reliably(&detached);
+        if calling_label == label {
+            closed_calling = true;
+        }
     }
-    if calling_label != "main" {
+    if calling_label != "main" && !closed_calling {
         close_webview_window_reliably(&window);
     }
     Ok(())
@@ -4886,8 +4926,7 @@ pub async fn open_workspace_window(
     title: Option<String>,
 ) -> Result<(), String> {
     let label = workspace_window_label(&window_key);
-    let label_lock = detached_window_lock_registry().lock_for(&label);
-    let _guard = label_lock.lock().await;
+    let _guard = detached_window_lock_registry().acquire(&label).await;
 
     if let Some(existing) = app.get_webview_window(&label) {
         let _ = existing.unminimize();
@@ -4948,10 +4987,14 @@ pub async fn reattach_workspace_window(
             "query": query,
         }),
     );
+    let mut closed_calling = false;
     if let Some(detached) = app.get_webview_window(&label) {
         close_webview_window_reliably(&detached);
+        if calling_label == label {
+            closed_calling = true;
+        }
     }
-    if calling_label != "main" {
+    if calling_label != "main" && !closed_calling {
         close_webview_window_reliably(&window);
     }
     Ok(())

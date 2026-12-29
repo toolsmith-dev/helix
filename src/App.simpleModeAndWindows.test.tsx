@@ -318,17 +318,27 @@ describe("App (simple mode, preferences & windows)", () => {
       expect(screen.getByTestId("simple-mode-bar")).toBeInTheDocument();
     });
 
-    // Emit session-reattach for the non-captain Teamwork session
+    // Emit session-reattach twice for the same non-captain Teamwork session
     for (const cb of handlers.get("session-reattach") ?? []) {
+      cb({ payload: { sessionId: teamworkSession.id } });
       cb({ payload: { sessionId: teamworkSession.id } });
     }
 
     // Should open in the Simple Mode overlay drawer (which has "Pop out to window")
     await waitFor(() => {
+      expect(screen.getByTestId("simple-workstream-drawer")).toBeInTheDocument();
       expect(
         screen.getByRole("button", { name: "Pop out to window" }),
       ).toBeInTheDocument();
       expect(screen.getAllByText("Teamwork Audit Run").length).toBeGreaterThan(0);
+    });
+
+    // Duplicate reattach must not push duplicate entries: a single Back click closes the drawer
+    await user.click(screen.getByTestId("simple-workstream-back"));
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("simple-workstream-drawer"),
+      ).not.toBeInTheDocument();
     });
   });
 

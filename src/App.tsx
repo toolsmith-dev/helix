@@ -2332,14 +2332,30 @@ function App() {
       openSession(session, "focus");
       return;
     }
-    setSimpleOverlayStack((prev) => [
-      ...prev,
-      {
-        kind: "session",
-        session,
-        backLabel: getNextSimpleBackLabel(prev, explicitBackLabel),
-      },
-    ]);
+    setSimpleOverlayStack((prev) => {
+      const top = prev[prev.length - 1];
+      if (top && top.kind === "session" && top.session.id === session.id) {
+        return [
+          ...prev.slice(0, -1),
+          {
+            ...top,
+            session,
+            ...(explicitBackLabel ? { backLabel: explicitBackLabel } : {}),
+          },
+        ];
+      }
+      const filtered = prev.filter(
+        (item) => !(item.kind === "session" && item.session.id === session.id),
+      );
+      return [
+        ...filtered,
+        {
+          kind: "session",
+          session,
+          backLabel: getNextSimpleBackLabel(filtered, explicitBackLabel),
+        },
+      ];
+    });
   };
 
   const pushSimpleOverlayProject = (
