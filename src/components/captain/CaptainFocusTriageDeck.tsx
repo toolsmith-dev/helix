@@ -138,6 +138,10 @@ export default function CaptainFocusTriageDeck({
 
   // Sync minimized state when switching sessions
   useEffect(() => {
+    if (clearedTimerRef.current !== null) {
+      window.clearTimeout(clearedTimerRef.current);
+      clearedTimerRef.current = null;
+    }
     setMinimized(minimizedBySession.get(sessionId) ?? false);
     setActiveIndex(0);
     setReplyOpen(false);
@@ -329,7 +333,7 @@ export default function CaptainFocusTriageDeck({
       if (hasOpenModalDialog()) return;
 
       // Alt+[ / Alt+] -> previous / next card
-      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         if (e.key === "[" || e.code === "BracketLeft") {
           e.preventDefault();
           stepCard(-1);

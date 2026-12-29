@@ -431,6 +431,11 @@ export default function NeedsAttentionDrawer({
             filteredItems.map((pendingItem) => {
               const cardItem = toActionNeededItem(pendingItem);
               if (!cardItem) return null;
+              const canRouteThroughActiveCaptain =
+                Boolean(onCaptainCardAction) &&
+                activeSessionIsCaptain &&
+                Boolean(activeSessionId) &&
+                pendingItem.sessionId === activeSessionId;
               return (
                 <ActionNeededCard
                   key={pendingItem.id}
@@ -449,7 +454,11 @@ export default function NeedsAttentionDrawer({
                   onDismissItem={handleDismiss}
                   onResolved={onResolved}
                   onError={setErrorMessage}
-                  onCaptainCardAction={onCaptainCardAction}
+                  onCaptainCardAction={
+                    canRouteThroughActiveCaptain
+                      ? onCaptainCardAction
+                      : undefined
+                  }
                 />
               );
             })

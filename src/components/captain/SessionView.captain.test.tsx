@@ -2182,7 +2182,10 @@ describe("SessionView Captain Mode integration", () => {
         "_blank",
         "noreferrer",
       );
-      const autoMergeBtn = screen.getByRole("button", { name: /Auto-merge/i });
+      const autoMergeBtn = screen
+        .getAllByRole("button", { name: /Auto-merge/i })
+        .find((el) => el.hasAttribute("aria-pressed"));
+      expect(autoMergeBtn).toBeTruthy();
       expect(autoMergeBtn).toHaveAttribute("aria-pressed", "false");
       expect(submitBtn).toBeDisabled();
     } finally {

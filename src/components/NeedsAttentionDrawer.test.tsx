@@ -1,6 +1,7 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { replyToNotification } from "../api";
 import type { ActionNeededItem } from "../types";
 import { buildPendingActions } from "../hooks/usePendingActions";
 import NeedsAttentionDrawer from "./NeedsAttentionDrawer";
@@ -56,6 +57,7 @@ function makeMilestone(
 
 describe("NeedsAttentionDrawer (Concept B)", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     window.localStorage.clear();
   });
 
@@ -255,6 +257,70 @@ describe("NeedsAttentionDrawer (Concept B)", () => {
         notificationId: "n-1",
         label: "Merge PR",
         prompt: "Merge PR #101 Ready",
+      }),
+    );
+  });
+
+  it("uses standard backend replyToNotification for cards from another Captain session in All Projects scope while routing active Captain session cards through onCaptainCardAction", async () => {
+    const user = userEvent.setup();
+    const onCaptainCardAction = vi.fn();
+    const rawItems = [
+      makeMilestone("n-1", "cap-1", "PR #101 Active Captain", "msg-1"),
+      makeMilestone("n-2", "cap-2", "PR #202 Other Captain", "msg-2"),
+    ];
+    const pending = buildPendingActions({
+      actionNeededItems: rawItems,
+      activeSessionId: "cap-1",
+    });
+
+    render(
+      <NeedsAttentionDrawer
+        open={true}
+        onClose={vi.fn()}
+        allItems={pending.allItems}
+        sessionItems={pending.sessionItems}
+        activeSessionId="cap-1"
+        activeSessionIsCaptain={true}
+        onOpenSession={vi.fn()}
+        onCaptainCardAction={onCaptainCardAction}
+      />,
+    );
+
+    // Switch to All Projects scope so both Captain A and Captain B cards are visible
+    await user.click(screen.getByTestId("needs-attention-scope-all"));
+
+    const otherCard = screen.getByTestId("needs-attention-card-notif:n-2");
+    await user.click(within(otherCard).getByRole("button", { name: "Merge PR" }));
+
+    expect(replyToNotification).toHaveBeenCalledWith(
+      "n-2",
+      "Merge PR #202 Other Captain",
+    );
+    expect(onCaptainCardAction).not.toHaveBeenCalled();
+
+    // Inline reply on Captain B's card should also invoke replyToNotification directly
+    const otherReplyInput = within(otherCard).getByRole("textbox");
+    await user.type(otherReplyInput, "Ship it from drawer");
+    await user.click(within(otherCard).getByRole("button", { name: "Reply" }));
+
+    expect(replyToNotification).toHaveBeenCalledWith(
+      "n-2",
+      "Ship it from drawer",
+    );
+    expect(onCaptainCardAction).not.toHaveBeenCalled();
+
+    // Acting on Captain A's card (currently active) still routes through onCaptainCardAction
+    const activeCard = screen.getByTestId("needs-attention-card-notif:n-1");
+    await user.click(within(activeCard).getByRole("button", { name: "Merge PR" }));
+
+    expect(onCaptainCardAction).toHaveBeenCalledTimes(1);
+    expect(onCaptainCardAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "cap-1",
+        messageId: "msg-1",
+        notificationId: "n-1",
+        label: "Merge PR",
+        prompt: "Merge PR #101 Active Captain",
       }),
     );
   });

@@ -466,10 +466,11 @@ export function buildPendingActions(
         seenQuestionSessionIds.add(activeSessionId);
         if (qMsgKey) seenMessageKeys.add(qMsgKey);
         const firstQ = pendingQuestions[0];
-        const title =
+        const rawTitle =
           firstQ?.header?.trim() ||
           firstQ?.question?.trim() ||
           "Question awaiting answer";
+        const title = stripMarkdownToPlainText(rawTitle) || rawTitle;
         const summary =
           firstQ?.header?.trim() && firstQ?.question?.trim()
             ? firstQ.question.trim()
@@ -481,7 +482,7 @@ export function buildPendingActions(
         const optionActions: CaptainSuggestedAction[] =
           pendingQuestions.length === 1 && Array.isArray(firstQ?.options)
             ? firstQ.options.slice(0, 4).map((opt) => ({
-                label: opt,
+                label: stripMarkdownToPlainText(opt) || opt,
                 prompt: opt,
               }))
             : [];
@@ -526,7 +527,10 @@ export function buildPendingActions(
           ) {
             existing.suggestedActions = pendingQuestions[0].options
               .slice(0, 4)
-              .map((opt) => ({ label: opt, prompt: opt }));
+              .map((opt) => ({
+                label: stripMarkdownToPlainText(opt) || opt,
+                prompt: opt,
+              }));
           }
         }
       }

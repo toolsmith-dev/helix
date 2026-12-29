@@ -5646,34 +5646,36 @@ function App() {
       visibleSessions.length === 0);
 
   const activeFocusedSessionForDrawer = useMemo(() => {
+    if (isSimpleMode && topSimpleOverlay) {
+      return topSimpleOverlay.kind === "session"
+        ? topSimpleOverlay.session
+        : null;
+    }
     if (!focusedSessionId) return null;
     if (
       (isSimpleMode && simpleShowInbox) ||
-      (!isSimpleMode &&
-        (showInbox ||
-          showMissionControl ||
-          Boolean(focusedPrTabId) ||
-          Boolean(focusedIssueTabId) ||
-          Boolean(focusedProjectTabId)))
+      showInbox ||
+      showMissionControl ||
+      isMissionControlActive ||
+      Boolean(focusedPrTabId) ||
+      Boolean(focusedIssueTabId) ||
+      Boolean(focusedProjectTabId)
     ) {
       return null;
     }
-    return (
-      openSessions.find((s) => s.id === focusedSessionId) ??
-      allSessions.find((s) => s.id === focusedSessionId) ??
-      null
-    );
+    return visibleSessions.find((s) => s.id === focusedSessionId) ?? null;
   }, [
     focusedSessionId,
     isSimpleMode,
+    topSimpleOverlay,
     simpleShowInbox,
     showInbox,
     showMissionControl,
+    isMissionControlActive,
     focusedPrTabId,
     focusedIssueTabId,
     focusedProjectTabId,
-    openSessions,
-    allSessions,
+    visibleSessions,
   ]);
 
   const globalPendingActions = usePendingActions({
