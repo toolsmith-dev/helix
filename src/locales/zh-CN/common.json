@@ -32,5 +32,18 @@
   "app": {
     "name": "Helix",
     "version": "版本 {{version}}"
+  },
+  "connection": {
+    "connectingToServer": "正在连接到 {{server}}…",
+    "loadingWorkspace": "正在加载工作区…",
+    "reconnecting": "连接已断开 — 正在重连 ({{attempt}}/{{maxAttempts}})…",
+    "reconnectingToServer": "正在重新连接到 {{server}} ({{attempt}}/{{maxAttempts}})…",
+    "disconnectedFromServer": "已与 {{server}} 断开连接",
+    "offlineFromServer": "离线 — 已与 {{server}} 断开连接",
+    "workspaceLoadFailed": "无法加载工作区",
+    "retryHint": "请检查网络或服务器状态后重试。",
+    "offlineHint": "当前设备似乎处于离线状态，恢复联网后将自动重新连接。",
+    "retryNow": "立即重试",
+    "serversLabel": "服务器 ({{server}})"
   }
 }

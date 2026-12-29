@@ -32,5 +32,18 @@
   "app": {
     "name": "Helix",
     "version": "Version {{version}}"
+  },
+  "connection": {
+    "connectingToServer": "Verbindung zu {{server}} wird hergestellt…",
+    "loadingWorkspace": "Arbeitsbereich wird geladen…",
+    "reconnecting": "Getrennt — Verbindung wird wiederhergestellt ({{attempt}}/{{maxAttempts}})…",
+    "reconnectingToServer": "Verbindung zu {{server}} wird wiederhergestellt ({{attempt}}/{{maxAttempts}})…",
+    "disconnectedFromServer": "Verbindung zu {{server}} getrennt",
+    "offlineFromServer": "Offline — Verbindung zu {{server}} getrennt",
+    "workspaceLoadFailed": "Arbeitsbereich konnte nicht geladen werden",
+    "retryHint": "Überprüfe deine Netzwerkverbindung oder den Serverstatus und versuche es erneut.",
+    "offlineHint": "Dein Gerät scheint offline zu sein. Die Verbindung wird automatisch wiederhergestellt, sobald du wieder online bist.",
+    "retryNow": "Jetzt erneut versuchen",
+    "serversLabel": "Server ({{server}})"
   }
 }
