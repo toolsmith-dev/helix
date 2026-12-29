@@ -1990,4 +1990,81 @@ describe("api Tauri invoke wrappers", () => {
       openSpy.mockRestore();
     }
   });
+
+  it("uses camelCase keys for Helix Workflows CRUD, validation, fork, and startWorkflowRun commands", async () => {
+    mockedInvoke.mockResolvedValueOnce([]);
+    await api.listWorkflows("proj-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("list_workflows", {
+      projectId: "proj-1",
+    });
+
+    mockedInvoke.mockResolvedValueOnce([]);
+    await api.listWorkflows();
+    expect(mockedInvoke).toHaveBeenCalledWith("list_workflows", {
+      projectId: null,
+    });
+
+    mockedInvoke.mockResolvedValueOnce({});
+    await api.getWorkflow("builtin:feature-ship", "proj-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("get_workflow", {
+      workflowId: "builtin:feature-ship",
+      projectId: "proj-1",
+    });
+
+    mockedInvoke.mockResolvedValueOnce({ valid: true, diagnostics: [] });
+    await api.validateWorkflow("apiVersion: helix.workflow/v1", "yaml");
+    expect(mockedInvoke).toHaveBeenCalledWith("validate_workflow", {
+      rawContent: "apiVersion: helix.workflow/v1",
+      format: "yaml",
+    });
+
+    const saveInput = {
+      targetScope: "repo" as const,
+      projectId: "proj-1",
+      slug: "custom-ship",
+      format: "yaml" as const,
+      rawContent: "apiVersion: helix.workflow/v1",
+    };
+    mockedInvoke.mockResolvedValueOnce({});
+    await api.saveWorkflow(saveInput);
+    expect(mockedInvoke).toHaveBeenCalledWith("save_workflow", {
+      input: saveInput,
+    });
+
+    mockedInvoke.mockResolvedValueOnce(undefined);
+    await api.deleteWorkflow("repo:custom-ship", "proj-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("delete_workflow", {
+      workflowId: "repo:custom-ship",
+      projectId: "proj-1",
+    });
+
+    const forkInput = {
+      sourceWorkflowId: "builtin:feature-ship",
+      targetScope: "workspace" as const,
+      slug: "my-feature-ship",
+      projectId: "proj-1",
+    };
+    mockedInvoke.mockResolvedValueOnce({});
+    await api.forkWorkflow(forkInput);
+    expect(mockedInvoke).toHaveBeenCalledWith("fork_workflow", {
+      input: forkInput,
+    });
+
+    const startInput = {
+      sessionId: "sess-wf-1",
+      workflowId: "builtin:feature-ship",
+      inputs: { issue: "#366", goal: "Ship foundation" },
+      projectId: "proj-1",
+      presetId: "preset-1",
+      workerNodeId: "node-1",
+      goalOverride: "Custom goal",
+      agentConnectionId: "agent-1",
+      configOptions: { model: "claude-sonnet" },
+    };
+    mockedInvoke.mockResolvedValueOnce({ id: "run-1" });
+    await api.startWorkflowRun(startInput);
+    expect(mockedInvoke).toHaveBeenCalledWith("start_workflow_run", {
+      input: startInput,
+    });
+  });
 });

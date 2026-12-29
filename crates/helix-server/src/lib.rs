@@ -5315,6 +5315,55 @@ async fn dispatch_command_extended(
             helix_core::teamwork::delete_team_preset(db, str_arg(args, "id")?).await?;
             Ok(Value::Null)
         }
+        "list_workflows" => {
+            let res = helix_core::workflows::list_workflows(
+                db,
+                opt_str_arg(args, "projectId").as_deref(),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_workflow" => {
+            let res = helix_core::workflows::get_workflow(
+                db,
+                &str_arg(args, "workflowId")?,
+                opt_str_arg(args, "projectId").as_deref(),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "validate_workflow" => {
+            let raw_content = str_arg(args, "rawContent")?;
+            let format: Option<helix_core::workflows::WorkflowFormat> = match args.get("format") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| e.to_string())?),
+            };
+            let res = helix_core::workflows::validate_workflow(&raw_content, format);
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "save_workflow" => {
+            let payload = args.get("input").cloned().unwrap_or_else(|| args.clone());
+            let input: helix_core::workflows::SaveWorkflowInput =
+                serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            let res = helix_core::workflows::save_workflow(db, input).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "delete_workflow" => {
+            helix_core::workflows::delete_workflow(
+                db,
+                &str_arg(args, "workflowId")?,
+                opt_str_arg(args, "projectId").as_deref(),
+            )
+            .await?;
+            Ok(Value::Null)
+        }
+        "fork_workflow" => {
+            let payload = args.get("input").cloned().unwrap_or_else(|| args.clone());
+            let input: helix_core::workflows::ForkWorkflowInput =
+                serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            let res = helix_core::workflows::fork_workflow(db, input).await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         _ => Err(DispatchError::Unhandled),
     }
 }
