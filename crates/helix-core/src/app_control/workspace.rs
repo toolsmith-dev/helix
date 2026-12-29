@@ -1750,6 +1750,7 @@ async fn resolve_child_spawn_agent_and_config(
     model_arg: Option<&str>,
     mode_arg: Option<&str>,
     reasoning_arg: Option<&str>,
+    extra_config_options: &BTreeMap<String, String>,
 ) -> Result<ResolvedChildSpawnConfig, AppControlError> {
     // Remote worker sessions must NOT silently inject a local-only captainDefaultChildAgentId
     // or fail create-time validation against a local catalog.
@@ -1776,16 +1777,24 @@ async fn resolve_child_spawn_agent_and_config(
             None
         };
 
-        let mut config_overrides = Vec::new();
+        let mut override_map: BTreeMap<String, String> = BTreeMap::new();
+        for (k, v) in extra_config_options {
+            let ck = k.trim();
+            let cv = v.trim();
+            if !ck.is_empty() && !cv.is_empty() {
+                override_map.insert(ck.to_string(), cv.to_string());
+            }
+        }
         if let Some(model) = model_arg {
-            config_overrides.push(("model".to_string(), model.to_string()));
+            override_map.insert("model".to_string(), model.to_string());
         }
         if let Some(mode) = mode_arg {
-            config_overrides.push(("mode".to_string(), mode.to_string()));
+            override_map.insert("mode".to_string(), mode.to_string());
         }
         if let Some(reasoning) = reasoning_arg {
-            config_overrides.push(("thought_level".to_string(), reasoning.to_string()));
+            override_map.insert("thought_level".to_string(), reasoning.to_string());
         }
+        let config_overrides: Vec<(String, String)> = override_map.into_iter().collect();
 
         return Ok(ResolvedChildSpawnConfig {
             agent_id: resolved_agent_id,
@@ -1871,8 +1880,9 @@ async fn resolve_child_spawn_agent_and_config(
 
     let has_explicit_config =
         model_arg.is_some() || mode_arg.is_some() || reasoning_arg.is_some();
+    let has_extra_config = !extra_config_options.is_empty();
 
-    if !has_explicit_config && saved_opts.is_empty() {
+    if !has_explicit_config && !has_extra_config && saved_opts.is_empty() {
         return Ok(ResolvedChildSpawnConfig {
             agent_id: resolved_agent_id,
             config_overrides: Vec::new(),
@@ -1894,6 +1904,25 @@ async fn resolve_child_spawn_agent_and_config(
                 "Cannot apply model/mode/thoughtLevel without an agent connection.",
             ));
         }
+        if has_extra_config {
+            let direct_overrides: Vec<(String, String)> = extra_config_options
+                .iter()
+                .filter_map(|(k, v)| {
+                    let ck = k.trim();
+                    let cv = v.trim();
+                    if ck.is_empty() || cv.is_empty() {
+                        None
+                    } else {
+                        Some((ck.to_string(), cv.to_string()))
+                    }
+                })
+                .collect();
+            return Ok(ResolvedChildSpawnConfig {
+                agent_id: resolved_agent_id,
+                config_overrides: direct_overrides,
+                resolved_options: None,
+            });
+        }
         eprintln!(
             "[helix] Warning: skipping Captain child default config options because no agent connection could be resolved."
         );
@@ -1909,6 +1938,25 @@ async fn resolve_child_spawn_agent_and_config(
         Err(err) => {
             if has_explicit_config {
                 return Err(err);
+            }
+            if has_extra_config {
+                let direct_overrides: Vec<(String, String)> = extra_config_options
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        let ck = k.trim();
+                        let cv = v.trim();
+                        if ck.is_empty() || cv.is_empty() {
+                            None
+                        } else {
+                            Some((ck.to_string(), cv.to_string()))
+                        }
+                    })
+                    .collect();
+                return Ok(ResolvedChildSpawnConfig {
+                    agent_id: resolved_agent_id,
+                    config_overrides: direct_overrides,
+                    resolved_options: None,
+                });
             }
             eprintln!(
                 "[helix] Warning: could not load config catalog for agent '{}' while applying Captain child defaults ({}); falling back to agent defaults.",
@@ -1950,7 +1998,33 @@ async fn resolve_child_spawn_agent_and_config(
         }
     }
 
-    // 2. Apply explicit ad-hoc overrides strictly (always win over saved defaults).
+    // 2. Apply explicit extra provider configOptions (e.g. Devin org_id/repos/playbook_id/snapshot_id/max_acu_limit or Hermes options).
+    for (raw_key, raw_val) in extra_config_options {
+        let ck = raw_key.trim();
+        let cv = raw_val.trim();
+        if ck.is_empty() || cv.is_empty() {
+            continue;
+        }
+        if let Some(option) = find_option_for_saved_key(&options, ck) {
+            if option.options.is_empty() {
+                override_map.insert(option.id.clone(), cv.to_string());
+            } else {
+                match service::validate_config_option_value(option, cv) {
+                    Ok(valid_val) => {
+                        override_map.insert(option.id.clone(), valid_val);
+                    }
+                    Err(_) => {
+                        // Allow provider-specific free-form values (e.g. Devin repo/playbook/snapshot IDs not yet in cached catalog).
+                        override_map.insert(option.id.clone(), cv.to_string());
+                    }
+                }
+            }
+        } else {
+            override_map.insert(ck.to_string(), cv.to_string());
+        }
+    }
+
+    // 3. Apply explicit ad-hoc overrides strictly (always win over saved defaults and extra configOptions).
     if let Some(model) = model_arg {
         let option = service::find_session_config_option(&options, "model").ok_or_else(|| {
             AppControlError::invalid_params(
@@ -2029,6 +2103,18 @@ pub async fn handle_create_session(
         }
     }
     let reasoning_arg = thought_level_arg.or(effort_level_arg);
+    let mut extra_config_options: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(raw_opts) = args.get("configOptions").and_then(|v| v.as_object()) {
+        for (k, v) in raw_opts {
+            if let Some(s) = v.as_str() {
+                let ck = k.trim();
+                let cv = s.trim();
+                if !ck.is_empty() && !cv.is_empty() {
+                    extra_config_options.insert(ck.to_string(), cv.to_string());
+                }
+            }
+        }
+    }
     let use_worktree_arg = opt_bool_val(args, "useWorktree");
     let lightweight = opt_bool_val(args, "lightweight").unwrap_or(false);
     let branch_name_arg = opt_str(args, "branchName");
@@ -2116,6 +2202,7 @@ pub async fn handle_create_session(
         model_arg,
         mode_arg,
         reasoning_arg,
+        &extra_config_options,
     )
     .await?;
     let resolved_agent_id = resolved_spawn.agent_id;
@@ -5208,6 +5295,18 @@ pub async fn handle_start_teamwork(
         }
     }
     let reasoning_arg = thought_level_arg.or(effort_level_arg);
+    let mut extra_config_options: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(raw_opts) = args.get("configOptions").and_then(|v| v.as_object()) {
+        for (k, v) in raw_opts {
+            if let Some(s) = v.as_str() {
+                let ck = k.trim();
+                let cv = s.trim();
+                if !ck.is_empty() && !cv.is_empty() {
+                    extra_config_options.insert(ck.to_string(), cv.to_string());
+                }
+            }
+        }
+    }
     let worker_node_ref = opt_str(args, "workerNodeId").or_else(|| opt_str(args, "workerNodeName"));
     let parent_session_id_arg = opt_str(args, "parentSessionId");
     let preset_id = opt_str(args, "presetId").map(String::from);
@@ -5272,6 +5371,7 @@ pub async fn handle_start_teamwork(
                     model_arg,
                     mode_arg,
                     reasoning_arg,
+                    &extra_config_options,
                 )
                 .await?;
                 for (k, v) in resolved_cfg.config_overrides {
@@ -5333,6 +5433,7 @@ pub async fn handle_start_teamwork(
             model_arg,
             mode_arg,
             reasoning_arg,
+            &extra_config_options,
         )
         .await?;
 

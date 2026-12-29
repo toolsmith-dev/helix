@@ -366,5 +366,71 @@
       "allowSession": "Autoriser la session",
       "deny": "Refuser"
     }
+  },
+  "dispatchTarget": {
+    "autoRoute": "Routage auto",
+    "triggerAria": "Configurer la cible de dispatch des workstreams",
+    "clearAria": "Réinitialiser la cible de dispatch sur Auto",
+    "clearTitle": "Réinitialiser sur le routage automatique",
+    "dialogAria": "Remplacement de cible de dispatch",
+    "title": "Cible de dispatch des workers",
+    "clarityNote": "S’applique aux workstreams lancés par Captain — distinct du modèle propre de Captain.",
+    "captainBrainTag": "Captain",
+    "tabs": {
+      "auto": "Auto",
+      "local": "Local",
+      "remote": "Distant",
+      "cloudAcp": "Cloud ACP"
+    },
+    "project": {
+      "label": "Projet",
+      "aria": "Remplacement du projet cible",
+      "autoOption": "Projet auto",
+      "fixedProjectTitle": "Limité au projet actuel"
+    },
+    "auto": {
+      "title": "Routage automatique de Captain",
+      "description": "Captain choisit le meilleur projet, nœud worker et agent/modèle pour chaque workstream. Sélectionnez Local, Distant ou Cloud ACP ci-dessus pour forcer une cible."
+    },
+    "local": {
+      "hostLabel": "Hôte local",
+      "slots": "{{active}}/{{max}} emplacements",
+      "queued": "{{count}} en file",
+      "cpuRam": "CPU {{cpu}}% · RAM {{ram}}%",
+      "loadingTelemetry": "Vérification des ressources hôte…",
+      "telemetryUnavailable": "Télémétrie hôte indisponible",
+      "defaultAgentLabel": "Agent par défaut",
+      "defaultAgentDescription": "Exécuter localement avec l’agent par défaut du projet ou de Captain. Sélectionnez un agent à gauche pour choisir un modèle ou des options."
+    },
+    "remote": {
+      "emptyTitle": "Aucun nœud worker distant configuré",
+      "emptyDescription": "Ajoutez un nœud Remote Helix ou SSH dans Paramètres → Workers distants pour déléguer des workstreams à distance.",
+      "online": "En ligne",
+      "offline": "Hors ligne",
+      "activeCount": "{{count}} actifs",
+      "queuedCount": "{{count}} en file",
+      "cpuRam": "CPU {{cpu}}% · RAM {{ram}}%",
+      "telemetryUnavailable": "Télémétrie en attente",
+      "workerDefaultLabel": "Défaut du worker",
+      "workerDefaultDescription": "Utilise l’agent et le modèle par défaut de {{worker}}. Sélectionnez un agent distant à gauche pour choisir un modèle précis."
+    },
+    "cloudAcp": {
+      "emptyTitle": "Aucun agent Cloud ACP configuré",
+      "emptyDescription": "Ajoutez un agent Devin Cloud ou Hermes Gateway dans Paramètres → Agents pour lancer des workstreams cloud.",
+      "manageAgents": "Gérer les agents",
+      "selectAgentHint": "Sélectionnez un agent Cloud ACP pour configurer son modèle et ses options de session."
+    },
+    "scope": {
+      "nextMessageOnly": "Prochain message seul.",
+      "pinUntilCleared": "Épingler jusqu’à effacement",
+      "nextBadge": "Prochain",
+      "pinnedBadge": "Épinglé"
+    },
+    "actions": {
+      "reset": "Réinitialiser",
+      "done": "Terminé",
+      "close": "Fermer le sélecteur de cible de dispatch"
+    },
+    "sentBadgePrefix": "Dispatch :"
   }
 }

@@ -105,6 +105,18 @@ export interface UnifiedModelPickerProps {
   shortcutHint?: string | null;
   /** Optional formatted effort cycling shortcut hint appended to the trigger tooltip. */
   effortShortcutHint?: string | null;
+  /** Optional subtle role badge rendered inside the trigger button (e.g. "Captain" when a dispatch target override is active). */
+  roleBadge?: string | null;
+  /** When true, renders the 3-pane Agent/Model/Reasoning + Session Options body inline without a trigger button or floating dialog. */
+  embedded?: boolean;
+  /** Optional label for the empty/default agent entry in the left rail (defaults to "Local only" or "Worker default"). */
+  emptyAgentLabel?: string;
+  /** Optional description shown in the middle pane when no specific agent is selected. */
+  emptyAgentDescription?: string;
+  /** Hide the "Manage agents" footer action in the left rail. */
+  hideManageAgents?: boolean;
+  /** Hide the empty/local-only entry in the left rail (e.g. when a specific Cloud ACP agent must be selected). */
+  hideEmptyAgentOption?: boolean;
 }
 
 export default function UnifiedModelPicker({
@@ -128,6 +140,12 @@ export default function UnifiedModelPicker({
   isCaptainSession = false,
   shortcutHint = null,
   effortShortcutHint = null,
+  roleBadge = null,
+  embedded = false,
+  emptyAgentLabel,
+  emptyAgentDescription,
+  hideManageAgents = false,
+  hideEmptyAgentOption = false,
 }: UnifiedModelPickerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -138,6 +156,7 @@ export default function UnifiedModelPicker({
   );
 
   useEffect(() => {
+    if (embedded) return;
     if (!open) {
       setSearch("");
       return;
@@ -230,9 +249,8 @@ export default function UnifiedModelPicker({
     [reasoningOpt],
   );
 
-  const emptyAgentFallbackLabel = isRemoteWorkerMode
-    ? "Worker default"
-    : "Local only";
+  const emptyAgentFallbackLabel =
+    emptyAgentLabel ?? (isRemoteWorkerMode ? "Worker default" : "Local only");
 
   const modelLabel =
     activeModelChoice?.name ??
@@ -273,6 +291,574 @@ export default function UnifiedModelPicker({
 
   const triggerAriaLabel = modelOpt ? "Model" : "Select agent";
 
+  const pickerBody = (
+    <>
+      {activeCaptainWarning && (
+        <div
+          role="status"
+          data-testid="captain-agent-compatibility-warning"
+          data-warning-code={activeCaptainWarning.code}
+          className="px-3 py-2 border-b border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2 shrink-0"
+        >
+          <AlertTriangle className="h-3.5 w-3.5 text-amber-500 shrink-0 mt-0.5" />
+          <div className="min-w-0 space-y-0.5">
+            <div className="font-semibold text-[11px] flex items-center gap-1.5 flex-wrap">
+              <span>{activeCaptainWarning.title}</span>
+              <span className="inline-flex items-center rounded-full border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium">
+                {activeCaptainWarning.badge}
+              </span>
+            </div>
+            <p className="text-[11px] opacity-90 leading-snug">
+              {activeCaptainWarning.message}
+            </p>
+          </div>
+        </div>
+      )}
+
+      <div
+        className={cn(
+          "flex flex-col md:flex-row flex-1 min-h-0 overflow-hidden",
+          embedded ? "md:h-[268px]" : "md:flex-none md:h-[320px]",
+        )}
+      >
+        {/* Left Rail (desktop) / Top Agent Pills (mobile): Favorites + ACP Agents + Manage */}
+        <div className="w-full max-h-[124px] overflow-y-auto md:max-h-none md:overflow-y-visible md:w-44 shrink-0 border-b md:border-b-0 md:border-r border-border/70 bg-muted/25 flex flex-wrap md:flex-col md:flex-nowrap items-center md:items-stretch p-2 md:py-2 md:px-1.5 gap-1.5 md:gap-1">
+          <button
+            type="button"
+            aria-label="Filter favorite models"
+            aria-pressed={favoritesOnly}
+            title="Starred models"
+            onClick={() => setFavoritesOnly((v) => !v)}
+            className={cn(
+              "shrink-0 w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-xs transition-colors",
+              favoritesOnly
+                ? "bg-amber-500/15 text-amber-400 font-medium ring-1 ring-amber-500/35 md:ring-0"
+                : "bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent",
+            )}
+          >
+            <Star
+              className={cn(
+                "h-3.5 w-3.5 md:h-3 md:w-3 shrink-0",
+                favoritesOnly && "fill-current",
+              )}
+            />
+            <span className="truncate">Starred</span>
+          </button>
+
+          <div className="hidden md:block h-px bg-border/60 my-0.5 mx-1 shrink-0" />
+
+          <div className="contents md:flex md:flex-col md:flex-1 md:overflow-y-auto md:gap-0.5">
+            {isRemoteWorkerMode && (
+              <div className="hidden md:flex items-center gap-1.5 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-sky-400/90">
+                <Server className="h-3 w-3 shrink-0" />
+                <span className="truncate">{workerNodeName}</span>
+              </div>
+            )}
+            {isRemoteWorkerMode && !hideEmptyAgentOption && (
+              <button
+                type="button"
+                aria-label={emptyAgentFallbackLabel}
+                title={`Use ${workerNodeName}'s default agent and model`}
+                onClick={() => {
+                  setFavoritesOnly(false);
+                  onSelectAgent("");
+                }}
+                className={cn(
+                  "relative w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
+                  !selectedAgentId
+                    ? "bg-primary/15 text-foreground font-medium ring-1 ring-primary/40 md:bg-accent md:ring-0"
+                    : "bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent/60",
+                )}
+              >
+                {!selectedAgentId && (
+                  <span className="hidden md:block absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-primary" />
+                )}
+                <Server className="h-3.5 w-3.5 md:h-3 md:w-3 shrink-0 text-sky-400" />
+                <span className="truncate">{emptyAgentFallbackLabel}</span>
+              </button>
+            )}
+            {effectiveAgents.map((conn) => {
+              const isActive = selectedAgentId === conn.id;
+              const optionWarning = isCaptainSession
+                ? getCaptainAgentCompatibilityWarning(conn)
+                : null;
+              return (
+                <button
+                  key={conn.id}
+                  type="button"
+                  aria-label={`Agent ${conn.name}`}
+                  title={
+                    optionWarning
+                      ? `${conn.name} (${conn.transport}) — ${optionWarning.title}`
+                      : `${conn.name} (${conn.transport})`
+                  }
+                  onClick={() => {
+                    setFavoritesOnly(false);
+                    onSelectAgent(conn.id);
+                  }}
+                  className={cn(
+                    "relative w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
+                    isActive
+                      ? "bg-primary/15 text-foreground font-medium ring-1 ring-primary/40 md:bg-accent md:ring-0"
+                      : "bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent/60",
+                  )}
+                >
+                  {isActive && (
+                    <span className="hidden md:block absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-primary" />
+                  )}
+                  <AgentIcon agent={conn} className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate max-w-[140px] md:max-w-none flex-1">
+                    {conn.name}
+                  </span>
+                  {optionWarning && (
+                    <AlertTriangle
+                      data-testid="captain-agent-option-warning"
+                      aria-label={optionWarning.badge}
+                      className="h-3 w-3 text-amber-500 shrink-0"
+                    />
+                  )}
+                </button>
+              );
+            })}
+            {isRemoteWorkerMode &&
+              isLoadingRemoteAgents &&
+              effectiveAgents.length === 0 && (
+                <div className="flex items-center gap-1.5 px-2 py-1.5 text-[11px] text-muted-foreground">
+                  <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                  <span className="truncate">Probing agents…</span>
+                </div>
+              )}
+            {!isRemoteWorkerMode && !hideEmptyAgentOption && (
+              <button
+                type="button"
+                aria-label={emptyAgentFallbackLabel}
+                title={emptyAgentFallbackLabel}
+                onClick={() => onSelectAgent("")}
+                className={cn(
+                  "relative w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
+                  !selectedAgentId
+                    ? "bg-primary/15 text-foreground font-medium ring-1 ring-primary/40 md:bg-accent md:ring-0"
+                    : "bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent/60",
+                )}
+              >
+                {!selectedAgentId && (
+                  <span className="hidden md:block absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-primary" />
+                )}
+                <Bot className="h-3.5 w-3.5 md:h-3 md:w-3 shrink-0 opacity-75" />
+                <span className="truncate">{emptyAgentFallbackLabel}</span>
+              </button>
+            )}
+          </div>
+
+          {!isRemoteWorkerMode && !hideManageAgents && (
+            <>
+              <div className="hidden md:block h-px bg-border/60 my-0.5 mx-1 shrink-0" />
+
+              <button
+                type="button"
+                aria-label="Manage agents"
+                title="Manage ACP agents…"
+                onClick={() => {
+                  if (!embedded) onOpenChange(false);
+                  onManageAgents();
+                }}
+                className="shrink-0 w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-xs bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+              >
+                <Plus className="h-3.5 w-3.5 md:h-3 md:w-3 shrink-0" />
+                <span className="truncate">Manage agents</span>
+              </button>
+            </>
+          )}
+        </div>
+
+        {/* Middle Pane: Searchable Models */}
+        <div className="w-full flex flex-col flex-1 min-w-0 min-h-0">
+          <div className="p-2 border-b border-border/60 shrink-0">
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 md:left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                aria-label="Search models"
+                placeholder="Search models..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && modelOpt) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (filteredModels.length > 0) {
+                      onChangeConfigOption(
+                        modelOpt.id,
+                        filteredModels[0].value,
+                      );
+                      if (!embedded) onOpenChange(false);
+                    }
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onOpenChange(false);
+                  }
+                }}
+                className="w-full h-9 md:h-7 pl-8 md:pl-7 pr-2 rounded-md border border-border bg-background text-base md:text-xs placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+              />
+            </div>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto p-1.5 space-y-0.5">
+            {!selectedAgentId ? (
+              <div className="px-2.5 py-4 text-xs text-muted-foreground">
+                {emptyAgentDescription ??
+                  (isRemoteWorkerMode
+                    ? `Using ${workerNodeName}'s default agent and model. Select a remote agent on the left to choose a specific model.`
+                    : "Local-only mode — select an ACP agent to choose a model.")}
+              </div>
+            ) : isBusy ? (
+              <div className="flex items-center gap-2 px-2.5 py-4 text-xs text-muted-foreground">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>Loading models for {activeAgent?.name ?? "agent"}…</span>
+              </div>
+            ) : !modelOpt || modelOpt.options.length === 0 ? (
+              <div className="px-2.5 py-4 text-xs text-muted-foreground">
+                {activeAgent?.name ?? "This agent"} has no selectable models.
+              </div>
+            ) : filteredModels.length === 0 ? (
+              <div className="px-2.5 py-4 text-xs text-muted-foreground">
+                {favoritesOnly
+                  ? "No starred models yet."
+                  : "No matching models."}
+              </div>
+            ) : (
+              filteredModels.map((choice, idx) => {
+                const prevGroup =
+                  idx > 0 ? filteredModels[idx - 1]?.group : undefined;
+                const showGroupHeader =
+                  Boolean(choice.group) && choice.group !== prevGroup;
+                const isSelected = modelOpt.currentValue === choice.value;
+                const isFav = favoriteSet.has(makeFavKey(choice.value));
+
+                return (
+                  <div key={choice.value}>
+                    {showGroupHeader && (
+                      <div
+                        className={cn(
+                          "px-2 pt-1.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80",
+                          idx > 0 && "mt-1 border-t border-border/50 pt-2",
+                        )}
+                      >
+                        {choice.group}
+                      </div>
+                    )}
+                    <div className="group/row flex items-center gap-1 rounded-md hover:bg-accent/80 pr-1">
+                      <button
+                        type="button"
+                        title={
+                          onSwitchModelWithHandoff && !isSelected
+                            ? "Click to switch immediately, or Shift+click to switch with context handoff…"
+                            : undefined
+                        }
+                        onClick={(e) => {
+                          if (
+                            e.shiftKey &&
+                            !isSelected &&
+                            onSwitchModelWithHandoff
+                          ) {
+                            onSwitchModelWithHandoff(
+                              modelOpt.id,
+                              choice.value,
+                              choice.name,
+                            );
+                            if (!embedded) onOpenChange(false);
+                            return;
+                          }
+                          onChangeConfigOption(modelOpt.id, choice.value);
+                          if (!embedded && !reasoningOpt) {
+                            onOpenChange(false);
+                          }
+                        }}
+                        className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 md:px-2 py-2.5 md:py-1.5 text-left text-sm md:text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-medium">
+                            {choice.name}
+                          </div>
+                          {choice.description && (
+                            <div className="text-[11px] md:text-[10px] text-muted-foreground truncate">
+                              {choice.description}
+                            </div>
+                          )}
+                        </div>
+                        {isSelected && (
+                          <Check className="h-4 w-4 md:h-3.5 md:w-3.5 text-primary shrink-0" />
+                        )}
+                      </button>
+                      {onSwitchModelWithHandoff && !isSelected && (
+                        <button
+                          type="button"
+                          aria-label={`Switch to ${choice.name} with handoff`}
+                          title="Switch with handoff… (Shift+click)"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSwitchModelWithHandoff(
+                              modelOpt.id,
+                              choice.value,
+                              choice.name,
+                            );
+                            if (!embedded) onOpenChange(false);
+                          }}
+                          className="h-9 w-9 md:h-auto md:w-auto md:p-1 flex items-center justify-center rounded text-muted-foreground opacity-75 md:opacity-0 md:group-hover/row:opacity-100 focus-visible:opacity-100 hover:text-foreground hover:bg-accent transition-opacity shrink-0"
+                        >
+                          <ArrowRightLeft className="h-3.5 w-3.5 md:h-3 md:w-3" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={`${isFav ? "Unstar" : "Star"} ${choice.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleFavorite(choice.value);
+                        }}
+                        className={cn(
+                          "h-9 w-9 md:h-auto md:w-auto md:p-1 flex items-center justify-center rounded transition-opacity shrink-0",
+                          isFav
+                            ? "text-amber-400 opacity-100"
+                            : "text-muted-foreground opacity-75 md:opacity-0 md:group-hover/row:opacity-100 hover:text-foreground",
+                        )}
+                      >
+                        <Star
+                          className={cn(
+                            "h-3.5 w-3.5 md:h-3 md:w-3",
+                            isFav && "fill-current",
+                          )}
+                        />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* Right Pane: Reasoning / Thinking Level */}
+        {reasoningOpt && reasoningOpt.options.length > 0 && (
+          <div className="w-full md:w-44 border-t md:border-t-0 md:border-l border-border/70 flex flex-col min-w-0 shrink-0">
+            <div className="px-3 py-1.5 md:py-2 border-b border-border/60 flex items-center justify-between gap-1.5 shrink-0">
+              <span className="text-xs font-medium text-foreground truncate">
+                {reasoningOpt.name}
+              </span>
+              {activeModelChoice && (
+                <span className="text-[10px] text-muted-foreground truncate">
+                  {activeModelChoice.name}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-row flex-wrap md:flex-col gap-1.5 md:gap-0 md:space-y-0.5 p-2 md:p-1.5 md:flex-1 md:overflow-y-auto">
+              {reasoningOpt.options.map((choice) => {
+                const isSelected = reasoningOpt.currentValue === choice.value;
+                return (
+                  <button
+                    key={choice.value}
+                    type="button"
+                    onClick={() => {
+                      onChangeConfigOption(reasoningOpt.id, choice.value);
+                      if (!embedded) onOpenChange(false);
+                    }}
+                    className={cn(
+                      "w-auto md:w-full min-h-9 md:min-h-0 flex items-center justify-between gap-2 px-3 md:px-2.5 py-1.5 rounded-lg md:rounded-md text-left text-xs transition-colors",
+                      isSelected
+                        ? "bg-primary/15 text-foreground font-medium ring-1 ring-primary/40 md:bg-accent md:ring-0"
+                        : "bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent/70",
+                    )}
+                  >
+                    <span className="truncate">{choice.name}</span>
+                    {isSelected && (
+                      <Check className="h-3.5 w-3.5 text-primary shrink-0" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Footer: Active agent & extra config options (e.g. Mode, Devin Cloud options) */}
+      {otherOpts.length >= 2 ? (
+        <div className="border-t border-border/70 bg-muted/20 px-3 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] md:py-2.5 space-y-2 shrink-0">
+          <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+            <span className="font-medium uppercase tracking-wider">
+              Session Options
+            </span>
+            <span className="truncate opacity-80">
+              {isRemoteWorkerMode
+                ? `${activeAgent ? `${activeAgent.name} (${activeAgent.transport})` : emptyAgentFallbackLabel} · ${workerNodeName}`
+                : activeAgent
+                  ? `${activeAgent.name} (${activeAgent.transport})`
+                  : emptyAgentFallbackLabel}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-2.5 gap-y-2">
+            {otherOpts.map((opt) => {
+              const useSearchableDropdown =
+                opt.options.length > 4 ||
+                opt.id === "org_id" ||
+                opt.id === "repos" ||
+                opt.id === "playbook_id" ||
+                opt.id === "snapshot_id" ||
+                opt.id === "max_acu_limit";
+              return (
+                <div key={opt.id} className="space-y-1 min-w-0">
+                  <div className="text-[10px] font-medium text-muted-foreground truncate">
+                    {opt.name}
+                  </div>
+                  {useSearchableDropdown ? (
+                    <SearchableConfigSelect
+                      ariaLabel={opt.name}
+                      optionName={opt.name}
+                      optionId={opt.id}
+                      optionCategory={opt.category}
+                      choices={opt.options}
+                      value={opt.currentValue}
+                      emptyOptionLabel={
+                        opt.options.some((c) => c.value === "")
+                          ? undefined
+                          : "Default"
+                      }
+                      placeholder="Default"
+                      alwaysShowSearch={true}
+                      stopPropagation={true}
+                      variant="compact"
+                      triggerClassName="w-full h-7 text-[11px]"
+                      onChange={(val) => onChangeConfigOption(opt.id, val)}
+                    />
+                  ) : (
+                    <div
+                      className="grid h-7 w-full items-center rounded border border-input bg-background p-0.5 gap-0.5"
+                      style={{
+                        gridTemplateColumns: `repeat(${Math.max(opt.options.length, 1)}, minmax(0, 1fr))`,
+                      }}
+                      role="group"
+                      aria-label={opt.name}
+                    >
+                      {opt.options.map((choice) => {
+                        const active = opt.currentValue === choice.value;
+                        return (
+                          <button
+                            key={choice.value}
+                            type="button"
+                            onClick={() =>
+                              onChangeConfigOption(opt.id, choice.value)
+                            }
+                            className={cn(
+                              "h-full px-1.5 rounded-sm text-[11px] truncate transition-colors",
+                              active
+                                ? "bg-accent text-foreground font-medium"
+                                : "text-muted-foreground hover:text-foreground",
+                            )}
+                            title={choice.name}
+                          >
+                            {choice.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <div className="border-t border-border/70 bg-muted/20 px-3 md:px-2.5 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
+          <span className="text-muted-foreground truncate">
+            {isRemoteWorkerMode
+              ? `${activeAgent ? `${activeAgent.name} (${activeAgent.transport})` : emptyAgentFallbackLabel} · ${workerNodeName}`
+              : activeAgent
+                ? `${activeAgent.name} (${activeAgent.transport})`
+                : emptyAgentFallbackLabel}
+          </span>
+          {otherOpts.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 max-w-full">
+              {otherOpts.map((opt) => {
+                const useSearchableDropdown =
+                  opt.options.length > 4 ||
+                  opt.id === "org_id" ||
+                  opt.id === "repos" ||
+                  opt.id === "playbook_id" ||
+                  opt.id === "snapshot_id" ||
+                  opt.id === "max_acu_limit";
+                return useSearchableDropdown ? (
+                  <div
+                    key={opt.id}
+                    className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-1.5 py-0.5 text-[10px] text-muted-foreground max-w-[220px]"
+                  >
+                    <span className="shrink-0">{opt.name}:</span>
+                    <SearchableConfigSelect
+                      ariaLabel={opt.name}
+                      optionName={opt.name}
+                      optionId={opt.id}
+                      optionCategory={opt.category}
+                      choices={opt.options}
+                      value={opt.currentValue}
+                      emptyOptionLabel={
+                        opt.options.some((c) => c.value === "")
+                          ? undefined
+                          : "Default"
+                      }
+                      placeholder="Default"
+                      alwaysShowSearch={true}
+                      stopPropagation={true}
+                      variant="pill"
+                      triggerClassName="text-[10px] max-w-[140px]"
+                      onChange={(val) => onChangeConfigOption(opt.id, val)}
+                    />
+                  </div>
+                ) : (
+                  <div
+                    key={opt.id}
+                    className="inline-flex items-center rounded-md border border-border/70 bg-background/70 p-0.5"
+                    role="group"
+                    aria-label={opt.name}
+                  >
+                    {opt.options.map((choice) => {
+                      const active = opt.currentValue === choice.value;
+                      return (
+                        <button
+                          key={choice.value}
+                          type="button"
+                          onClick={() =>
+                            onChangeConfigOption(opt.id, choice.value)
+                          }
+                          className={cn(
+                            "px-2.5 py-1 md:px-1.5 md:py-0.5 rounded text-xs md:text-[10px] transition-colors",
+                            active
+                              ? "bg-accent text-foreground font-medium"
+                              : "text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          {choice.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div className="flex flex-col min-h-0 flex-1 overflow-hidden">
+        {pickerBody}
+      </div>
+    );
+  }
+
   return (
     <div
       ref={containerRef}
@@ -287,7 +873,7 @@ export default function UnifiedModelPicker({
         aria-expanded={open}
         disabled={disabled}
         onClick={() => onOpenChange(!open)}
-        className="inline-flex items-center gap-1.5 px-2 py-1 min-h-9 sm:min-h-0 rounded-lg hover:bg-accent text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 max-w-[165px] sm:max-w-[320px]"
+        className="inline-flex items-center gap-1.5 px-2 py-1 min-h-9 sm:min-h-0 rounded-lg hover:bg-accent text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 max-w-[195px] sm:max-w-[340px]"
         data-telemetry-tooltip={telemetryTooltip || undefined}
         title={(() => {
           const base = isRemoteWorkerMode
@@ -297,9 +883,10 @@ export default function UnifiedModelPicker({
             : activeAgent
               ? `${activeAgent.name} — ${modelLabel}${reasoningLabel ? ` (${reasoningLabel})` : ""}`
               : "Local only";
+          const withRole = roleBadge ? `${roleBadge}: ${base}` : base;
           const withWarning = activeCaptainWarning
-            ? `${base}\n⚠ ${activeCaptainWarning.title}`
-            : base;
+            ? `${withRole}\n⚠ ${activeCaptainWarning.title}`
+            : withRole;
           const withTelemetry = telemetryTooltip
             ? `${withWarning}\n${telemetryTooltip}`
             : withWarning;
@@ -312,6 +899,14 @@ export default function UnifiedModelPicker({
             : withTelemetry;
         })()}
       >
+        {roleBadge && (
+          <span
+            data-testid="captain-brain-role-tag"
+            className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide bg-primary/12 text-primary border border-primary/25 shrink-0 leading-none"
+          >
+            {roleBadge}
+          </span>
+        )}
         <span className="h-4 w-4 flex items-center justify-center shrink-0">
           {isBusy ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
@@ -373,561 +968,7 @@ export default function UnifiedModelPicker({
                 <X className="h-4 w-4" />
               </button>
             </div>
-
-            {activeCaptainWarning && (
-              <div
-                role="status"
-                data-testid="captain-agent-compatibility-warning"
-                data-warning-code={activeCaptainWarning.code}
-                className="px-3 py-2 border-b border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2 shrink-0"
-              >
-                <AlertTriangle className="h-3.5 w-3.5 text-amber-500 shrink-0 mt-0.5" />
-                <div className="min-w-0 space-y-0.5">
-                  <div className="font-semibold text-[11px] flex items-center gap-1.5 flex-wrap">
-                    <span>{activeCaptainWarning.title}</span>
-                    <span className="inline-flex items-center rounded-full border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium">
-                      {activeCaptainWarning.badge}
-                    </span>
-                  </div>
-                  <p className="text-[11px] opacity-90 leading-snug">
-                    {activeCaptainWarning.message}
-                  </p>
-                </div>
-              </div>
-            )}
-
-            <div className="flex flex-col md:flex-row flex-1 min-h-0 md:flex-none md:h-[320px] overflow-hidden">
-              {/* Left Rail (desktop) / Top Agent Pills (mobile): Favorites + ACP Agents + Manage */}
-              <div className="w-full max-h-[124px] overflow-y-auto md:max-h-none md:overflow-y-visible md:w-44 shrink-0 border-b md:border-b-0 md:border-r border-border/70 bg-muted/25 flex flex-wrap md:flex-col md:flex-nowrap items-center md:items-stretch p-2 md:py-2 md:px-1.5 gap-1.5 md:gap-1">
-                <button
-                  type="button"
-                  aria-label="Filter favorite models"
-                  aria-pressed={favoritesOnly}
-                  title="Starred models"
-                  onClick={() => setFavoritesOnly((v) => !v)}
-                  className={cn(
-                    "shrink-0 w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-xs transition-colors",
-                    favoritesOnly
-                      ? "bg-amber-500/15 text-amber-400 font-medium ring-1 ring-amber-500/35 md:ring-0"
-                      : "bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent",
-                  )}
-                >
-                  <Star
-                    className={cn(
-                      "h-3.5 w-3.5 md:h-3 md:w-3 shrink-0",
-                      favoritesOnly && "fill-current",
-                    )}
-                  />
-                  <span className="truncate">Starred</span>
-                </button>
-
-                <div className="hidden md:block h-px bg-border/60 my-0.5 mx-1 shrink-0" />
-
-                <div className="contents md:flex md:flex-col md:flex-1 md:overflow-y-auto md:gap-0.5">
-                  {isRemoteWorkerMode && (
-                    <div className="hidden md:flex items-center gap-1.5 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-sky-400/90">
-                      <Server className="h-3 w-3 shrink-0" />
-                      <span className="truncate">{workerNodeName}</span>
-                    </div>
-                  )}
-                  {isRemoteWorkerMode && (
-                    <button
-                      type="button"
-                      aria-label="Worker default"
-                      title={`Use ${workerNodeName}'s default agent and model`}
-                      onClick={() => {
-                        setFavoritesOnly(false);
-                        onSelectAgent("");
-                      }}
-                      className={cn(
-                        "relative w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
-                        !selectedAgentId
-                          ? "bg-primary/15 text-foreground font-medium ring-1 ring-primary/40 md:bg-accent md:ring-0"
-                          : "bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent/60",
-                      )}
-                    >
-                      {!selectedAgentId && (
-                        <span className="hidden md:block absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-primary" />
-                      )}
-                      <Server className="h-3.5 w-3.5 md:h-3 md:w-3 shrink-0 text-sky-400" />
-                      <span className="truncate">Worker default</span>
-                    </button>
-                  )}
-                  {effectiveAgents.map((conn) => {
-                    const isActive = selectedAgentId === conn.id;
-                    const optionWarning = isCaptainSession
-                      ? getCaptainAgentCompatibilityWarning(conn)
-                      : null;
-                    return (
-                      <button
-                        key={conn.id}
-                        type="button"
-                        aria-label={`Agent ${conn.name}`}
-                        title={
-                          optionWarning
-                            ? `${conn.name} (${conn.transport}) — ${optionWarning.title}`
-                            : `${conn.name} (${conn.transport})`
-                        }
-                        onClick={() => {
-                          setFavoritesOnly(false);
-                          onSelectAgent(conn.id);
-                        }}
-                        className={cn(
-                          "relative w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
-                          isActive
-                            ? "bg-primary/15 text-foreground font-medium ring-1 ring-primary/40 md:bg-accent md:ring-0"
-                            : "bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent/60",
-                        )}
-                      >
-                        {isActive && (
-                          <span className="hidden md:block absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-primary" />
-                        )}
-                        <AgentIcon agent={conn} className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate max-w-[140px] md:max-w-none flex-1">
-                          {conn.name}
-                        </span>
-                        {optionWarning && (
-                          <AlertTriangle
-                            data-testid="captain-agent-option-warning"
-                            aria-label={optionWarning.badge}
-                            className="h-3 w-3 text-amber-500 shrink-0"
-                          />
-                        )}
-                      </button>
-                    );
-                  })}
-                  {isRemoteWorkerMode &&
-                    isLoadingRemoteAgents &&
-                    effectiveAgents.length === 0 && (
-                      <div className="flex items-center gap-1.5 px-2 py-1.5 text-[11px] text-muted-foreground">
-                        <Loader2 className="h-3 w-3 animate-spin shrink-0" />
-                        <span className="truncate">Probing agents…</span>
-                      </div>
-                    )}
-                  {!isRemoteWorkerMode && (
-                    <button
-                      type="button"
-                      aria-label="Local only"
-                      title="Local only (no ACP agent)"
-                      onClick={() => onSelectAgent("")}
-                      className={cn(
-                        "relative w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
-                        !selectedAgentId
-                          ? "bg-primary/15 text-foreground font-medium ring-1 ring-primary/40 md:bg-accent md:ring-0"
-                          : "bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent/60",
-                      )}
-                    >
-                      {!selectedAgentId && (
-                        <span className="hidden md:block absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-primary" />
-                      )}
-                      <Bot className="h-3.5 w-3.5 md:h-3 md:w-3 shrink-0 opacity-75" />
-                      <span className="truncate">Local only</span>
-                    </button>
-                  )}
-                </div>
-
-                {!isRemoteWorkerMode && (
-                  <>
-                    <div className="hidden md:block h-px bg-border/60 my-0.5 mx-1 shrink-0" />
-
-                    <button
-                      type="button"
-                      aria-label="Manage agents"
-                      title="Manage ACP agents…"
-                      onClick={() => {
-                        onOpenChange(false);
-                        onManageAgents();
-                      }}
-                      className="shrink-0 w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-xs bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
-                    >
-                      <Plus className="h-3.5 w-3.5 md:h-3 md:w-3 shrink-0" />
-                      <span className="truncate">Manage agents</span>
-                    </button>
-                  </>
-                )}
-              </div>
-
-              {/* Middle Pane: Searchable Models */}
-              <div className="w-full flex flex-col flex-1 min-w-0 min-h-0">
-                <div className="p-2 border-b border-border/60 shrink-0">
-                  <div className="relative">
-                    <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 md:left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      ref={searchInputRef}
-                      type="text"
-                      aria-label="Search models"
-                      placeholder="Search models..."
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && modelOpt) {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          if (filteredModels.length > 0) {
-                            onChangeConfigOption(
-                              modelOpt.id,
-                              filteredModels[0].value,
-                            );
-                            onOpenChange(false);
-                          }
-                        } else if (e.key === "Escape") {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          onOpenChange(false);
-                        }
-                      }}
-                      className="w-full h-9 md:h-7 pl-8 md:pl-7 pr-2 rounded-md border border-border bg-background text-base md:text-xs placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex-1 min-h-0 overflow-y-auto p-1.5 space-y-0.5">
-                  {!selectedAgentId ? (
-                    <div className="px-2.5 py-4 text-xs text-muted-foreground">
-                      {isRemoteWorkerMode
-                        ? `Using ${workerNodeName}'s default agent and model. Select a remote agent on the left to choose a specific model.`
-                        : "Local-only mode — select an ACP agent to choose a model."}
-                    </div>
-                  ) : isBusy ? (
-                    <div className="flex items-center gap-2 px-2.5 py-4 text-xs text-muted-foreground">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      <span>Loading models for {activeAgent?.name ?? "agent"}…</span>
-                    </div>
-                  ) : !modelOpt || modelOpt.options.length === 0 ? (
-                    <div className="px-2.5 py-4 text-xs text-muted-foreground">
-                      {activeAgent?.name ?? "This agent"} has no selectable models.
-                    </div>
-                  ) : filteredModels.length === 0 ? (
-                    <div className="px-2.5 py-4 text-xs text-muted-foreground">
-                      {favoritesOnly
-                        ? "No starred models yet."
-                        : "No matching models."}
-                    </div>
-                  ) : (
-                    filteredModels.map((choice, idx) => {
-                      const prevGroup =
-                        idx > 0 ? filteredModels[idx - 1]?.group : undefined;
-                      const showGroupHeader =
-                        Boolean(choice.group) && choice.group !== prevGroup;
-                      const isSelected = modelOpt.currentValue === choice.value;
-                      const isFav = favoriteSet.has(makeFavKey(choice.value));
-
-                      return (
-                        <div key={choice.value}>
-                          {showGroupHeader && (
-                            <div
-                              className={cn(
-                                "px-2 pt-1.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80",
-                                idx > 0 && "mt-1 border-t border-border/50 pt-2",
-                              )}
-                            >
-                              {choice.group}
-                            </div>
-                          )}
-                          <div className="group/row flex items-center gap-1 rounded-md hover:bg-accent/80 pr-1">
-                            <button
-                              type="button"
-                              title={
-                                onSwitchModelWithHandoff && !isSelected
-                                  ? "Click to switch immediately, or Shift+click to switch with context handoff…"
-                                  : undefined
-                              }
-                              onClick={(e) => {
-                                if (
-                                  e.shiftKey &&
-                                  !isSelected &&
-                                  onSwitchModelWithHandoff
-                                ) {
-                                  onSwitchModelWithHandoff(
-                                    modelOpt.id,
-                                    choice.value,
-                                    choice.name,
-                                  );
-                                  onOpenChange(false);
-                                  return;
-                                }
-                                onChangeConfigOption(modelOpt.id, choice.value);
-                                if (!reasoningOpt) {
-                                  onOpenChange(false);
-                                }
-                              }}
-                              className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 md:px-2 py-2.5 md:py-1.5 text-left text-sm md:text-xs"
-                            >
-                              <div className="min-w-0">
-                                <div className="truncate font-medium">
-                                  {choice.name}
-                                </div>
-                                {choice.description && (
-                                  <div className="text-[11px] md:text-[10px] text-muted-foreground truncate">
-                                    {choice.description}
-                                  </div>
-                                )}
-                              </div>
-                              {isSelected && (
-                                <Check className="h-4 w-4 md:h-3.5 md:w-3.5 text-primary shrink-0" />
-                              )}
-                            </button>
-                            {onSwitchModelWithHandoff && !isSelected && (
-                              <button
-                                type="button"
-                                aria-label={`Switch to ${choice.name} with handoff`}
-                                title="Switch with handoff… (Shift+click)"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onSwitchModelWithHandoff(
-                                    modelOpt.id,
-                                    choice.value,
-                                    choice.name,
-                                  );
-                                  onOpenChange(false);
-                                }}
-                                className="h-9 w-9 md:h-auto md:w-auto md:p-1 flex items-center justify-center rounded text-muted-foreground opacity-75 md:opacity-0 md:group-hover/row:opacity-100 focus-visible:opacity-100 hover:text-foreground hover:bg-accent transition-opacity shrink-0"
-                              >
-                                <ArrowRightLeft className="h-3.5 w-3.5 md:h-3 md:w-3" />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              aria-label={`${isFav ? "Unstar" : "Star"} ${choice.name}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleFavorite(choice.value);
-                              }}
-                              className={cn(
-                                "h-9 w-9 md:h-auto md:w-auto md:p-1 flex items-center justify-center rounded transition-opacity shrink-0",
-                                isFav
-                                  ? "text-amber-400 opacity-100"
-                                  : "text-muted-foreground opacity-75 md:opacity-0 md:group-hover/row:opacity-100 hover:text-foreground",
-                              )}
-                            >
-                              <Star
-                                className={cn(
-                                  "h-3.5 w-3.5 md:h-3 md:w-3",
-                                  isFav && "fill-current",
-                                )}
-                              />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-
-              {/* Right Pane: Reasoning / Thinking Level */}
-              {reasoningOpt && reasoningOpt.options.length > 0 && (
-                <div className="w-full md:w-44 border-t md:border-t-0 md:border-l border-border/70 flex flex-col min-w-0 shrink-0">
-                  <div className="px-3 py-1.5 md:py-2 border-b border-border/60 flex items-center justify-between gap-1.5 shrink-0">
-                    <span className="text-xs font-medium text-foreground truncate">
-                      {reasoningOpt.name}
-                    </span>
-                    {activeModelChoice && (
-                      <span className="text-[10px] text-muted-foreground truncate">
-                        {activeModelChoice.name}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-row flex-wrap md:flex-col gap-1.5 md:gap-0 md:space-y-0.5 p-2 md:p-1.5 md:flex-1 md:overflow-y-auto">
-                    {reasoningOpt.options.map((choice) => {
-                      const isSelected =
-                        reasoningOpt.currentValue === choice.value;
-                      return (
-                        <button
-                          key={choice.value}
-                          type="button"
-                          onClick={() => {
-                            onChangeConfigOption(reasoningOpt.id, choice.value);
-                            onOpenChange(false);
-                          }}
-                          className={cn(
-                            "w-auto md:w-full min-h-9 md:min-h-0 flex items-center justify-between gap-2 px-3 md:px-2.5 py-1.5 rounded-lg md:rounded-md text-left text-xs transition-colors",
-                            isSelected
-                              ? "bg-primary/15 text-foreground font-medium ring-1 ring-primary/40 md:bg-accent md:ring-0"
-                              : "bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent/70",
-                          )}
-                        >
-                          <span className="truncate">{choice.name}</span>
-                          {isSelected && (
-                            <Check className="h-3.5 w-3.5 text-primary shrink-0" />
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Footer: Active agent & extra config options (e.g. Mode, Devin Cloud options) */}
-            {otherOpts.length >= 2 ? (
-              <div className="border-t border-border/70 bg-muted/20 px-3 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] md:py-2.5 space-y-2 shrink-0">
-                <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                  <span className="font-medium uppercase tracking-wider">
-                    Session Options
-                  </span>
-                  <span className="truncate opacity-80">
-                    {isRemoteWorkerMode
-                      ? `${activeAgent ? `${activeAgent.name} (${activeAgent.transport})` : "Worker default"} · ${workerNodeName}`
-                      : activeAgent
-                        ? `${activeAgent.name} (${activeAgent.transport})`
-                        : "Local only"}
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-2.5 gap-y-2">
-                  {otherOpts.map((opt) => {
-                    const useSearchableDropdown =
-                      opt.options.length > 4 ||
-                      opt.id === "org_id" ||
-                      opt.id === "repos" ||
-                      opt.id === "playbook_id" ||
-                      opt.id === "snapshot_id" ||
-                      opt.id === "max_acu_limit";
-                    return (
-                      <div key={opt.id} className="space-y-1 min-w-0">
-                        <div className="text-[10px] font-medium text-muted-foreground truncate">
-                          {opt.name}
-                        </div>
-                        {useSearchableDropdown ? (
-                          <SearchableConfigSelect
-                            ariaLabel={opt.name}
-                            optionName={opt.name}
-                            optionId={opt.id}
-                            optionCategory={opt.category}
-                            choices={opt.options}
-                            value={opt.currentValue}
-                            emptyOptionLabel={
-                              opt.options.some((c) => c.value === "")
-                                ? undefined
-                                : "Default"
-                            }
-                            placeholder="Default"
-                            alwaysShowSearch={true}
-                            stopPropagation={true}
-                            variant="compact"
-                            triggerClassName="w-full h-7 text-[11px]"
-                            onChange={(val) =>
-                              onChangeConfigOption(opt.id, val)
-                            }
-                          />
-                        ) : (
-                          <div
-                            className="grid h-7 w-full items-center rounded border border-input bg-background p-0.5 gap-0.5"
-                            style={{
-                              gridTemplateColumns: `repeat(${Math.max(opt.options.length, 1)}, minmax(0, 1fr))`,
-                            }}
-                            role="group"
-                            aria-label={opt.name}
-                          >
-                            {opt.options.map((choice) => {
-                              const active = opt.currentValue === choice.value;
-                              return (
-                                <button
-                                  key={choice.value}
-                                  type="button"
-                                  onClick={() =>
-                                    onChangeConfigOption(opt.id, choice.value)
-                                  }
-                                  className={cn(
-                                    "h-full px-1.5 rounded-sm text-[11px] truncate transition-colors",
-                                    active
-                                      ? "bg-accent text-foreground font-medium"
-                                      : "text-muted-foreground hover:text-foreground",
-                                  )}
-                                  title={choice.name}
-                                >
-                                  {choice.name}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : (
-              <div className="border-t border-border/70 bg-muted/20 px-3 md:px-2.5 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
-                <span className="text-muted-foreground truncate">
-                  {isRemoteWorkerMode
-                    ? `${activeAgent ? `${activeAgent.name} (${activeAgent.transport})` : "Worker default"} · ${workerNodeName}`
-                    : activeAgent
-                      ? `${activeAgent.name} (${activeAgent.transport})`
-                      : "Local only"}
-                </span>
-                {otherOpts.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5 max-w-full">
-                    {otherOpts.map((opt) => {
-                      const useSearchableDropdown =
-                        opt.options.length > 4 ||
-                        opt.id === "org_id" ||
-                        opt.id === "repos" ||
-                        opt.id === "playbook_id" ||
-                        opt.id === "snapshot_id" ||
-                        opt.id === "max_acu_limit";
-                      return useSearchableDropdown ? (
-                        <div
-                          key={opt.id}
-                          className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-1.5 py-0.5 text-[10px] text-muted-foreground max-w-[220px]"
-                        >
-                          <span className="shrink-0">{opt.name}:</span>
-                          <SearchableConfigSelect
-                            ariaLabel={opt.name}
-                            optionName={opt.name}
-                            optionId={opt.id}
-                            optionCategory={opt.category}
-                            choices={opt.options}
-                            value={opt.currentValue}
-                            emptyOptionLabel={
-                              opt.options.some((c) => c.value === "")
-                                ? undefined
-                                : "Default"
-                            }
-                            placeholder="Default"
-                            alwaysShowSearch={true}
-                            stopPropagation={true}
-                            variant="pill"
-                            triggerClassName="text-[10px] max-w-[140px]"
-                            onChange={(val) =>
-                              onChangeConfigOption(opt.id, val)
-                            }
-                          />
-                        </div>
-                      ) : (
-                        <div
-                          key={opt.id}
-                          className="inline-flex items-center rounded-md border border-border/70 bg-background/70 p-0.5"
-                          role="group"
-                          aria-label={opt.name}
-                        >
-                          {opt.options.map((choice) => {
-                            const active = opt.currentValue === choice.value;
-                            return (
-                              <button
-                                key={choice.value}
-                                type="button"
-                                onClick={() =>
-                                  onChangeConfigOption(opt.id, choice.value)
-                                }
-                                className={cn(
-                                  "px-2.5 py-1 md:px-1.5 md:py-0.5 rounded text-xs md:text-[10px] transition-colors",
-                                  active
-                                    ? "bg-accent text-foreground font-medium"
-                                    : "text-muted-foreground hover:text-foreground",
-                                )}
-                              >
-                                {choice.name}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
+            {pickerBody}
           </div>
         </>
       )}

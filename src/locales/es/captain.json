@@ -366,5 +366,71 @@
       "allowSession": "Permitir sesión",
       "deny": "Denegar"
     }
+  },
+  "dispatchTarget": {
+    "autoRoute": "Ruta automática",
+    "triggerAria": "Configurar destino de despacho del flujo de trabajo",
+    "clearAria": "Restablecer destino de despacho a automático",
+    "clearTitle": "Restablecer a enrutamiento automático",
+    "dialogAria": "Anulación de destino de despacho",
+    "title": "Destino de despacho de workers",
+    "clarityNote": "Se aplica a los flujos que despacha Captain — independiente del modelo propio de Captain.",
+    "captainBrainTag": "Captain",
+    "tabs": {
+      "auto": "Auto",
+      "local": "Local",
+      "remote": "Remoto",
+      "cloudAcp": "Cloud ACP"
+    },
+    "project": {
+      "label": "Proyecto",
+      "aria": "Anulación de proyecto de destino",
+      "autoOption": "Proyecto auto",
+      "fixedProjectTitle": "Limitado al proyecto actual"
+    },
+    "auto": {
+      "title": "Enrutamiento automático de Captain",
+      "description": "Captain elige el mejor proyecto, nodo worker y agente/modelo para cada flujo. Selecciona Local, Remoto o Cloud ACP arriba para anularlo."
+    },
+    "local": {
+      "hostLabel": "Host local",
+      "slots": "{{active}}/{{max}} ranuras",
+      "queued": "{{count}} en cola",
+      "cpuRam": "CPU {{cpu}}% · RAM {{ram}}%",
+      "loadingTelemetry": "Comprobando recursos del host…",
+      "telemetryUnavailable": "Telemetría local no disponible",
+      "defaultAgentLabel": "Agente predeterminado",
+      "defaultAgentDescription": "Ejecuta localmente con el agente predeterminado del proyecto o de Captain. Selecciona un agente a la izquierda para anular su modelo u opciones."
+    },
+    "remote": {
+      "emptyTitle": "No hay nodos worker remotos configurados",
+      "emptyDescription": "Agrega un nodo Remote Helix o SSH en Configuración → Workers remotos para despachar flujos de forma remota.",
+      "online": "En línea",
+      "offline": "Sin conexión",
+      "activeCount": "{{count}} activos",
+      "queuedCount": "{{count}} en cola",
+      "cpuRam": "CPU {{cpu}}% · RAM {{ram}}%",
+      "telemetryUnavailable": "Telemetría pendiente",
+      "workerDefaultLabel": "Predeterminado del worker",
+      "workerDefaultDescription": "Usa el agente y modelo predeterminados de {{worker}}. Selecciona un agente remoto a la izquierda para elegir un modelo específico."
+    },
+    "cloudAcp": {
+      "emptyTitle": "No hay agentes Cloud ACP configurados",
+      "emptyDescription": "Agrega un agente Devin Cloud o Hermes Gateway en Configuración → Agentes para despachar flujos en la nube.",
+      "manageAgents": "Administrar agentes",
+      "selectAgentHint": "Selecciona un agente Cloud ACP para configurar su modelo y opciones de sesión."
+    },
+    "scope": {
+      "nextMessageOnly": "Solo siguiente mensaje",
+      "pinUntilCleared": "Fijar hasta limpiar",
+      "nextBadge": "Sig. msg",
+      "pinnedBadge": "Fijado"
+    },
+    "actions": {
+      "reset": "Restablecer",
+      "done": "Listo",
+      "close": "Cerrar selector de destino de despacho"
+    },
+    "sentBadgePrefix": "Despacho:"
   }
 }

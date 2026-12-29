@@ -1,4 +1,5 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import type { CaptainDispatchTargetOverride } from "./utils/captainDispatchTarget";
 import {
   backendInvoke as invoke,
   backendListen,
@@ -884,6 +885,7 @@ export interface PromptExecutionPreference {
   teamPresetId?: string | null;
   teamPresetName?: string | null;
   delegationPreference?: "auto" | "standard" | "teamwork" | null;
+  dispatchTargetOverride?: CaptainDispatchTargetOverride | null;
 }
 
 export const sendPrompt = (
@@ -899,7 +901,8 @@ export const sendPrompt = (
   if (
     executionPreference?.requestTeamwork ||
     (executionPreference?.delegationPreference &&
-      executionPreference.delegationPreference !== "auto")
+      executionPreference.delegationPreference !== "auto") ||
+    Boolean(executionPreference?.dispatchTargetOverride)
   ) {
     payload.executionPreference = executionPreference;
   }

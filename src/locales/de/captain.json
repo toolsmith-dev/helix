@@ -366,5 +366,71 @@
       "allowSession": "Für Sitzung erlauben",
       "deny": "Ablehnen"
     }
+  },
+  "dispatchTarget": {
+    "autoRoute": "Auto-Routing",
+    "triggerAria": "Workstream-Dispatch-Ziel konfigurieren",
+    "clearAria": "Dispatch-Ziel auf Auto zurücksetzen",
+    "clearTitle": "Auf Auto-Routing zurücksetzen",
+    "dialogAria": "Workstream-Dispatch-Ziel überschreiben",
+    "title": "Worker-Dispatch-Ziel",
+    "clarityNote": "Gilt für von Captain gestartete Workstreams — getrennt von Captains eigenem Modell.",
+    "captainBrainTag": "Captain",
+    "tabs": {
+      "auto": "Auto",
+      "local": "Lokal",
+      "remote": "Remote",
+      "cloudAcp": "Cloud ACP"
+    },
+    "project": {
+      "label": "Projekt",
+      "aria": "Zielprojekt überschreiben",
+      "autoOption": "Auto-Projekt",
+      "fixedProjectTitle": "Auf aktuelles Projekt beschränkt"
+    },
+    "auto": {
+      "title": "Automatisches Captain-Routing",
+      "description": "Captain wählt automatisch das beste Projekt, den Worker-Knoten sowie Agent und Modell. Wähle oben Lokal, Remote oder Cloud ACP zum Überschreiben."
+    },
+    "local": {
+      "hostLabel": "Lokaler Host",
+      "slots": "{{active}}/{{max}} Slots",
+      "queued": "{{count}} in Warteschlange",
+      "cpuRam": "CPU {{cpu}}% · RAM {{ram}}%",
+      "loadingTelemetry": "Host-Ressourcen werden geprüft…",
+      "telemetryUnavailable": "Live-Host-Telemetrie nicht verfügbar",
+      "defaultAgentLabel": "Standard-Agent",
+      "defaultAgentDescription": "Lokal mit dem Projekt- oder Captain-Standard-Agent ausführen. Links einen Agent wählen, um Modell oder Optionen zu überschreiben."
+    },
+    "remote": {
+      "emptyTitle": "Keine Remote-Worker-Knoten konfiguriert",
+      "emptyDescription": "Füge unter Einstellungen → Remote-Worker einen Remote-Helix- oder SSH-Knoten hinzu, um Workstreams remote auszuführen.",
+      "online": "Online",
+      "offline": "Offline",
+      "activeCount": "{{count}} aktiv",
+      "queuedCount": "{{count}} in Warteschlange",
+      "cpuRam": "CPU {{cpu}}% · RAM {{ram}}%",
+      "telemetryUnavailable": "Telemetrie ausstehend",
+      "workerDefaultLabel": "Worker-Standard",
+      "workerDefaultDescription": "Standard-Agent und -Modell von {{worker}} verwenden. Links einen Remote-Agent wählen, um ein bestimmtes Modell festzulegen."
+    },
+    "cloudAcp": {
+      "emptyTitle": "Keine Cloud-ACP-Agenten konfiguriert",
+      "emptyDescription": "Füge unter Einstellungen → Agenten einen Devin-Cloud- oder Hermes-Gateway-Agent hinzu, um Cloud-Workstreams zu starten.",
+      "manageAgents": "Agenten verwalten",
+      "selectAgentHint": "Wähle einen Cloud-ACP-Agent, um Modell und Sitzungsoptionen zu konfigurieren."
+    },
+    "scope": {
+      "nextMessageOnly": "Nur nächste Nachricht",
+      "pinUntilCleared": "Fixieren bis gelöscht",
+      "nextBadge": "Nächste",
+      "pinnedBadge": "Fixiert"
+    },
+    "actions": {
+      "reset": "Zurücksetzen",
+      "done": "Fertig",
+      "close": "Dispatch-Zielauswahl schließen"
+    },
+    "sentBadgePrefix": "Dispatch:"
   }
 }

@@ -33,6 +33,68 @@ export interface SentReplyToCardBadge {
   selectedLabel?: string;
 }
 
+export type SentDispatchTargetTone =
+  | "emerald"
+  | "sky"
+  | "cyan"
+  | "violet"
+  | "amber";
+
+export interface SentDispatchTargetBadge {
+  summary: string;
+  destination?: "local" | "remote" | "cloud_acp";
+  tone?: SentDispatchTargetTone;
+  workerNodeName?: string;
+  projectName?: string;
+  agentName?: string;
+  modelLabel?: string;
+}
+
+const VALID_DISPATCH_TARGET_TONES = new Set<SentDispatchTargetTone>([
+  "emerald",
+  "sky",
+  "cyan",
+  "violet",
+  "amber",
+]);
+
+function normalizeDispatchTargetBadge(
+  raw: unknown,
+): SentDispatchTargetBadge | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.summary !== "string") return undefined;
+  const summary = obj.summary.trim();
+  if (!summary) return undefined;
+  const entry: SentDispatchTargetBadge = { summary };
+  if (
+    obj.destination === "local" ||
+    obj.destination === "remote" ||
+    obj.destination === "cloud_acp"
+  ) {
+    entry.destination = obj.destination;
+  }
+  if (
+    typeof obj.tone === "string" &&
+    VALID_DISPATCH_TARGET_TONES.has(obj.tone as SentDispatchTargetTone)
+  ) {
+    entry.tone = obj.tone as SentDispatchTargetTone;
+  }
+  if (typeof obj.workerNodeName === "string" && obj.workerNodeName.trim()) {
+    entry.workerNodeName = obj.workerNodeName.trim();
+  }
+  if (typeof obj.projectName === "string" && obj.projectName.trim()) {
+    entry.projectName = obj.projectName.trim();
+  }
+  if (typeof obj.agentName === "string" && obj.agentName.trim()) {
+    entry.agentName = obj.agentName.trim();
+  }
+  if (typeof obj.modelLabel === "string" && obj.modelLabel.trim()) {
+    entry.modelLabel = obj.modelLabel.trim();
+  }
+  return entry;
+}
+
 const VALID_REPLY_TO_CARD_KINDS = new Set<ReplyToCardKind>([
   "milestone",
   "question",
@@ -71,6 +133,7 @@ export interface ChatMessageBadges {
   quotes?: SentQuoteBadge[];
   workstreams?: SentWorkstreamBadge[];
   replyToCard?: SentReplyToCardBadge;
+  dispatchTarget?: SentDispatchTargetBadge;
 }
 
 const BADGES_PREFIX = "<!--HELIX_CHAT_BADGES:";
@@ -117,13 +180,18 @@ export function encodeChatBadgesForMessage(
   const hasWorkstreams = normalizedWorkstreams.length > 0;
   const normalizedReplyToCard = normalizeReplyToCardBadge(badges.replyToCard);
   const hasReplyToCard = Boolean(normalizedReplyToCard);
+  const normalizedDispatchTarget = normalizeDispatchTargetBadge(
+    badges.dispatchTarget,
+  );
+  const hasDispatchTarget = Boolean(normalizedDispatchTarget);
   if (
     !hasMacros &&
     !hasSkill &&
     !hasCommand &&
     !hasQuotes &&
     !hasWorkstreams &&
-    !hasReplyToCard
+    !hasReplyToCard &&
+    !hasDispatchTarget
   ) {
     return userText;
   }
@@ -135,6 +203,9 @@ export function encodeChatBadgesForMessage(
   if (hasQuotes) normalized.quotes = normalizedQuotes;
   if (hasWorkstreams) normalized.workstreams = normalizedWorkstreams;
   if (normalizedReplyToCard) normalized.replyToCard = normalizedReplyToCard;
+  if (normalizedDispatchTarget) {
+    normalized.dispatchTarget = normalizedDispatchTarget;
+  }
 
   // Escape `-->` inside JSON string values so it can never terminate the HTML comment early.
   const payload = JSON.stringify(normalized).replace(/-->/g, "--\\u003e");
@@ -260,13 +331,19 @@ export function parseChatBadgesFromMessage(content: string): {
     badges.replyToCard = parsedReplyToCard;
   }
 
+  const parsedDispatchTarget = normalizeDispatchTargetBadge(obj.dispatchTarget);
+  if (parsedDispatchTarget) {
+    badges.dispatchTarget = parsedDispatchTarget;
+  }
+
   if (
     !badges.macros &&
     !badges.skill &&
     !badges.command &&
     !badges.quotes &&
     !badges.workstreams &&
-    !badges.replyToCard
+    !badges.replyToCard &&
+    !badges.dispatchTarget
   ) {
     return { badges: null, cleanContent: content };
   }
