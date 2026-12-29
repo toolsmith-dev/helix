@@ -2,6 +2,7 @@ import React from "react";
 import { Composition } from "remotion";
 import {
   CAPTAIN_BLISS_CUES,
+  CAPTAIN_WORKFLOW_CUES,
   FORMAT_SPECS,
   FPS,
   SIMPLE_VS_ADVANCED_CUES,
@@ -17,6 +18,11 @@ import {
   HelixCaptainBliss,
   HelixCaptainBlissProps,
 } from "./HelixCaptainBliss";
+import {
+  CAPTAIN_WORKFLOW_FRAMES,
+  HelixCaptainWorkflow,
+  HelixCaptainWorkflowProps,
+} from "./HelixCaptainWorkflow";
 import {
   HelixSimpleVsAdvanced,
   SIMPLE_VS_ADVANCED_FRAMES,
@@ -38,6 +44,16 @@ const captainLandscapeProps: HelixCaptainBlissProps = {
 };
 
 const captainVerticalProps: HelixCaptainBlissProps = {
+  format: "vertical",
+  enableAudio: true,
+};
+
+const captainWorkflowLandscapeProps: HelixCaptainWorkflowProps = {
+  format: "landscape",
+  enableAudio: true,
+};
+
+const captainWorkflowVerticalProps: HelixCaptainWorkflowProps = {
   format: "vertical",
   enableAudio: true,
 };
@@ -84,6 +100,32 @@ export const RemotionRoot: React.FC = () => {
         width={1080}
         height={1920}
         defaultProps={captainVerticalProps as unknown as Record<string, unknown>}
+      />
+      <Composition
+        id={CAPTAIN_WORKFLOW_CUES.idLandscape}
+        component={
+          HelixCaptainWorkflow as unknown as React.FC<Record<string, unknown>>
+        }
+        durationInFrames={CAPTAIN_WORKFLOW_FRAMES}
+        fps={FPS}
+        width={1920}
+        height={1080}
+        defaultProps={
+          captainWorkflowLandscapeProps as unknown as Record<string, unknown>
+        }
+      />
+      <Composition
+        id={CAPTAIN_WORKFLOW_CUES.idVertical}
+        component={
+          HelixCaptainWorkflow as unknown as React.FC<Record<string, unknown>>
+        }
+        durationInFrames={CAPTAIN_WORKFLOW_FRAMES}
+        fps={FPS}
+        width={1080}
+        height={1920}
+        defaultProps={
+          captainWorkflowVerticalProps as unknown as Record<string, unknown>
+        }
       />
       <Composition
         id={SIMPLE_VS_ADVANCED_CUES.idLandscape}
