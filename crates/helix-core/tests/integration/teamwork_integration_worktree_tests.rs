@@ -540,6 +540,28 @@ async fn non_git_project_cleanly_noops_integration_worktree() {
 }
 
 #[tokio::test]
+async fn session_without_explicit_working_dir_cleanly_noops_integration_worktree() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+    let host_session = create_session(&db, None, "Quick Chat Host".into(), None)
+        .await
+        .unwrap();
+    let run_id = insert_run(&db, &host_session.id).await;
+
+    let res = ensure_teamwork_run_integration_worktree(None, &db, &acp, &run_id)
+        .await
+        .unwrap();
+    assert!(
+        res.is_none(),
+        "Quick Chat with no project/agent working_dir must not create a worktree in current_dir()"
+    );
+
+    let run = get_teamwork_run(&db, &run_id).await.unwrap();
+    assert!(run.integration_worktree_path.is_none());
+    assert!(run.integration_branch.is_none());
+}
+
+#[tokio::test]
 async fn teamwork_pause_on_merge_conflict_and_failure_enqueues_captain_wakeup_event() {
     let repo_dir = init_temp_git_repo();
     let db = init_memory_db().await.unwrap();
