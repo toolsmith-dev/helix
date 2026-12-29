@@ -41,5 +41,6 @@ pub mod wakeups_mcp;
 pub mod webhooks;
 pub mod worker;
 pub mod worker_nodes;
+pub mod workflows;
 pub mod workstream_governor;
 pub mod worktree;
