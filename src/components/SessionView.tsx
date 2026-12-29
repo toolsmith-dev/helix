@@ -14,6 +14,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { useAnchoredPopoverPosition } from "../utils/useAnchoredPopoverPosition";
+import { useHistoryOverlay } from "../hooks/useBrowserNavigationHistory";
 import { backendListen as listen, isTauriEnv } from "../backend";
 import { AppControlActionError, type SessionControlHandle } from "../appControl";
 import {
@@ -3565,6 +3566,61 @@ export default function SessionView({
     SidePanelTabId | "launcher"
   >(() => initialSidePanelState?.sidePanelTab ?? "launcher");
   reviewPanelActiveRef.current = showSidePanel && sidePanelTab === "changes";
+  const historyOverlayEnabled = isVisible && !isPlanningDrawer;
+  useHistoryOverlay(
+    `session:${session.id}:captain-workstreams`,
+    isCaptainSession && !isPlanningDrawer && showCaptainWorkstreams,
+    () => setShowCaptainWorkstreams(false),
+    { enabled: historyOverlayEnabled },
+  );
+  useHistoryOverlay(
+    `session:${session.id}:side-panel`,
+    showSidePanel,
+    () => setShowSidePanel(false),
+    { enabled: historyOverlayEnabled },
+  );
+  useHistoryOverlay(
+    `session:${session.id}:teamwork-drawer`,
+    showTeamworkDrawer && Boolean(activeTeamworkRun),
+    () => setShowTeamworkDrawer(false),
+    { enabled: historyOverlayEnabled },
+  );
+  useHistoryOverlay(
+    `session:${session.id}:captain-plan-drawer`,
+    isCaptainSession && !isPlanningDrawer && showCaptainPlanDrawer,
+    () => setShowCaptainPlanDrawer(false),
+    { enabled: historyOverlayEnabled },
+  );
+  useHistoryOverlay(
+    `session:${session.id}:delegate-modal`,
+    showDelegateModal,
+    () => setShowDelegateModal(false),
+    { enabled: historyOverlayEnabled },
+  );
+  useHistoryOverlay(
+    `session:${session.id}:team-preset-modal`,
+    Boolean(teamPresetModalState),
+    () => setTeamPresetModalState(null),
+    { enabled: historyOverlayEnabled },
+  );
+  useHistoryOverlay(
+    `session:${session.id}:context-transfer-modal`,
+    Boolean(contextTransferRequest),
+    () => setContextTransferRequest(null),
+    { enabled: historyOverlayEnabled },
+  );
+  useHistoryOverlay(
+    `session:${session.id}:worktree-trust-modal`,
+    trustModalOpen,
+    () => setTrustModalOpen(false),
+    { enabled: historyOverlayEnabled },
+  );
+  useHistoryOverlay(
+    `session:${session.id}:checkpoint-restore-modal`,
+    !isReadOnlyChildSession && Boolean(restoringCheckpoint),
+    () => setRestoringCheckpoint(null),
+    { enabled: historyOverlayEnabled },
+  );
   const isCaptainLogPanelOpen =
     isCaptainSession && showSidePanel && sidePanelTab === "captain-log";
   captainLogOpenRef.current = isCaptainLogPanelOpen;
