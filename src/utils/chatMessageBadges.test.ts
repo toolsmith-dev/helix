@@ -364,4 +364,60 @@ describe("chatMessageBadges utilities", () => {
       ),
     ).toBe("Plain message");
   });
+
+  it("encodes and parses replyToCard badges with optional kind/selectedLabel, --> escaping, and defensive validation", () => {
+    const encoded = encodeChatBadgesForMessage(
+      {
+        replyToCard: {
+          messageId: "msg-milestone-1",
+          title: "PR #284 --> reviewed & approved",
+          kind: "milestone",
+          selectedLabel: "Approve & merge #284 on green",
+        },
+      },
+      "Approve and merge PR #284 when CI is green.",
+    );
+
+    expect(encoded).toContain("<!--HELIX_CHAT_BADGES:");
+    expect(encoded).not.toContain("--> reviewed-->");
+    expect(parseChatBadgesFromMessage(encoded)).toEqual({
+      badges: {
+        replyToCard: {
+          messageId: "msg-milestone-1",
+          title: "PR #284 --> reviewed & approved",
+          kind: "milestone",
+          selectedLabel: "Approve & merge #284 on green",
+        },
+      },
+      cleanContent: "Approve and merge PR #284 when CI is green.",
+    });
+
+    // Invalid/empty replyToCard is ignored cleanly
+    expect(
+      encodeChatBadgesForMessage(
+        { replyToCard: { messageId: "  ", title: "Missing ID" } },
+        "Plain reply",
+      ),
+    ).toBe("Plain reply");
+
+    // Unknown kind is omitted rather than crashing or rejecting the badge
+    const unknownKindRaw = `<!--HELIX_CHAT_BADGES:${JSON.stringify({
+      replyToCard: {
+        messageId: "msg-q1",
+        title: "Deploy target?",
+        kind: "unknown_kind",
+        selectedLabel: "  Staging  ",
+      },
+    })}-->\nStaging`;
+    expect(parseChatBadgesFromMessage(unknownKindRaw)).toEqual({
+      badges: {
+        replyToCard: {
+          messageId: "msg-q1",
+          title: "Deploy target?",
+          selectedLabel: "Staging",
+        },
+      },
+      cleanContent: "Staging",
+    });
+  });
 });

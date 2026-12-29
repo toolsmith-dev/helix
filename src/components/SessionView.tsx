@@ -37,6 +37,7 @@ import {
   Clock,
   Compass,
   Copy,
+  CornerUpLeft,
   Database,
   Download,
   ExternalLink,
@@ -253,36 +254,81 @@ import CaptainMessageCard, {
 const CAPTAIN_ACTED_CARDS_STORAGE_PREFIX = "helix_captain_acted_cards_v1:";
 const MAX_PERSISTED_ACTED_CAPTAIN_CARDS = 500;
 
-function loadActedCaptainCardIds(sessionId: string): Set<string> {
+interface ActedCaptainCardEntry {
+  actedAt: number;
+  selectedLabel?: string;
+}
+
+type ActedCaptainCardsMap = Record<string, ActedCaptainCardEntry>;
+
+function loadActedCaptainCards(sessionId: string): ActedCaptainCardsMap {
   try {
     const raw = localStorage.getItem(
       `${CAPTAIN_ACTED_CARDS_STORAGE_PREFIX}${sessionId}`,
     );
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return new Set();
-    return new Set(
-      parsed.filter((id): id is string => typeof id === "string" && id.length > 0),
-    );
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    const result: ActedCaptainCardsMap = {};
+    if (Array.isArray(parsed)) {
+      for (const id of parsed) {
+        if (typeof id === "string" && id.length > 0) {
+          result[id] = { actedAt: 0 };
+        }
+      }
+      return result;
+    }
+    if (parsed && typeof parsed === "object") {
+      for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
+        if (!id || !value || typeof value !== "object") continue;
+        const v = value as Record<string, unknown>;
+        const actedAt =
+          typeof v.actedAt === "number" && Number.isFinite(v.actedAt)
+            ? v.actedAt
+            : 0;
+        const selectedLabel =
+          typeof v.selectedLabel === "string" && v.selectedLabel.trim()
+            ? v.selectedLabel.trim()
+            : undefined;
+        result[id] = {
+          actedAt,
+          ...(selectedLabel ? { selectedLabel } : {}),
+        };
+      }
+    }
+    return result;
   } catch {
-    return new Set();
+    return {};
   }
 }
 
-function saveActedCaptainCardIds(sessionId: string, ids: Set<string>): void {
+function saveActedCaptainCards(
+  sessionId: string,
+  cards: ActedCaptainCardsMap,
+): void {
   try {
-    const arr = Array.from(ids);
-    const trimmed =
-      arr.length > MAX_PERSISTED_ACTED_CAPTAIN_CARDS
-        ? arr.slice(arr.length - MAX_PERSISTED_ACTED_CAPTAIN_CARDS)
-        : arr;
+    const entries = Object.entries(cards);
+    const trimmedEntries =
+      entries.length > MAX_PERSISTED_ACTED_CAPTAIN_CARDS
+        ? entries
+            .sort((a, b) => a[1].actedAt - b[1].actedAt)
+            .slice(entries.length - MAX_PERSISTED_ACTED_CAPTAIN_CARDS)
+        : entries;
     localStorage.setItem(
       `${CAPTAIN_ACTED_CARDS_STORAGE_PREFIX}${sessionId}`,
-      JSON.stringify(trimmed),
+      JSON.stringify(Object.fromEntries(trimmedEntries)),
     );
   } catch {
     // Ignore storage quota or restricted-environment errors
   }
+}
+
+function toReplyToCardKind(
+  kind?: string | null,
+): ReplyToCardKind {
+  if (kind === "milestone") return "milestone";
+  if (kind === "question") return "question";
+  if (kind === "alert" || kind === "loop_guard") return "alert";
+  return "update";
 }
 import CaptainStatusBar from "./captain/CaptainStatusBar";
 import CaptainWakeupsPill from "./captain/CaptainWakeupsPill";
@@ -476,6 +522,8 @@ import {
   parseLegacySkillSlashMessage,
   resolveMacroBadgesForDisplay,
   type ChatMessageBadges,
+  type ReplyToCardKind,
+  type SentReplyToCardBadge,
 } from "../utils/chatMessageBadges";
 import {
   filterWorkstreamsForPicker,
@@ -1765,18 +1813,31 @@ export default function SessionView({
     ],
   );
 
-  const [actedCaptainCardIds, setActedCaptainCardIds] = useState<Set<string>>(
-    () => loadActedCaptainCardIds(session.id),
+  const [actedCaptainCards, setActedCaptainCards] = useState<ActedCaptainCardsMap>(
+    () => loadActedCaptainCards(session.id),
   );
 
   const markCaptainCardActed = useCallback(
-    (messageId: string) => {
+    (messageId: string, selectedLabel?: string) => {
       if (!messageId) return;
-      setActedCaptainCardIds((prev) => {
-        if (prev.has(messageId)) return prev;
-        const next = new Set(prev);
-        next.add(messageId);
-        saveActedCaptainCardIds(session.id, next);
+      const trimmedLabel = selectedLabel?.trim() || undefined;
+      setActedCaptainCards((prev) => {
+        const existing = prev[messageId];
+        if (
+          existing &&
+          (!trimmedLabel || existing.selectedLabel === trimmedLabel)
+        ) {
+          return prev;
+        }
+        const resolvedLabel = trimmedLabel ?? existing?.selectedLabel;
+        const next: ActedCaptainCardsMap = {
+          ...prev,
+          [messageId]: {
+            actedAt: Date.now(),
+            ...(resolvedLabel ? { selectedLabel: resolvedLabel } : {}),
+          },
+        };
+        saveActedCaptainCards(session.id, next);
         return next;
       });
     },
@@ -1823,7 +1884,7 @@ export default function SessionView({
     setCaptainNotificationsLoaded(false);
     setDismissedActionItemIds(new Set());
     setCheckedCaptainNotificationIds(new Set());
-    setActedCaptainCardIds(loadActedCaptainCardIds(session.id));
+    setActedCaptainCards(loadActedCaptainCards(session.id));
     knownMessageNotifIdsRef.current = new Set();
     requestedCaptainNotifIdsRef.current = new Set();
     setCaptainMemoryGroups(
@@ -3897,6 +3958,22 @@ export default function SessionView({
   const onScrollToMessageHandledRef = useRef(onScrollToMessageHandled);
   onScrollToMessageHandledRef.current = onScrollToMessageHandled;
 
+  const [internalScrollTarget, setInternalScrollTarget] = useState<{
+    messageId: string;
+    token: number;
+  } | null>(null);
+  const internalScrollTokenRef = useRef(0);
+  const lastHandledInternalScrollTokenRef = useRef(0);
+
+  const scrollToMessageInTimeline = useCallback((targetMessageId: string) => {
+    if (!targetMessageId) return;
+    internalScrollTokenRef.current += 1;
+    setInternalScrollTarget({
+      messageId: targetMessageId,
+      token: internalScrollTokenRef.current,
+    });
+  }, []);
+
   const findScrollTargetIndex = useCallback(
     (
       timeline: Message[],
@@ -3915,6 +3992,38 @@ export default function SessionView({
         );
       }
       return -1;
+    },
+    [],
+  );
+
+  const focusAndHighlightMessageElement = useCallback(
+    (resolvedMessageId: string, fallbackNotificationId?: string | null) => {
+      const container = messagesContainerRef.current ?? document;
+      const escapeAttr = (val: string) =>
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(val)
+          : val.replace(/"/g, '\\"');
+      let el = container.querySelector<HTMLElement>(
+        `[data-message-id="${escapeAttr(resolvedMessageId)}"]`,
+      );
+      if (!el && fallbackNotificationId) {
+        el = container.querySelector<HTMLElement>(
+          `[data-notification-id="${escapeAttr(fallbackNotificationId)}"]`,
+        );
+      }
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      setHighlightedMessageId(resolvedMessageId);
+      if (highlightClearTimerRef.current !== null) {
+        window.clearTimeout(highlightClearTimerRef.current);
+      }
+      highlightClearTimerRef.current = window.setTimeout(() => {
+        highlightClearTimerRef.current = null;
+        setHighlightedMessageId((curr) =>
+          curr === resolvedMessageId ? null : curr,
+        );
+      }, 2000);
     },
     [],
   );
@@ -3982,32 +4091,7 @@ export default function SessionView({
     const frame = window.requestAnimationFrame(() => {
       if (lastScrolledTokenRef.current === scrollToMessageToken) return;
       lastScrolledTokenRef.current = scrollToMessageToken;
-      const container = messagesContainerRef.current ?? document;
-      const escapeAttr = (val: string) =>
-        typeof CSS !== "undefined" && typeof CSS.escape === "function"
-          ? CSS.escape(val)
-          : val.replace(/"/g, '\\"');
-      let el = container.querySelector<HTMLElement>(
-        `[data-message-id="${escapeAttr(resolvedMessageId)}"]`,
-      );
-      if (!el && scrollToNotificationId) {
-        el = container.querySelector<HTMLElement>(
-          `[data-notification-id="${escapeAttr(scrollToNotificationId)}"]`,
-        );
-      }
-      if (el && typeof el.scrollIntoView === "function") {
-        el.scrollIntoView({ behavior: "smooth", block: "center" });
-      }
-      setHighlightedMessageId(resolvedMessageId);
-      if (highlightClearTimerRef.current !== null) {
-        window.clearTimeout(highlightClearTimerRef.current);
-      }
-      highlightClearTimerRef.current = window.setTimeout(() => {
-        highlightClearTimerRef.current = null;
-        setHighlightedMessageId((curr) =>
-          curr === resolvedMessageId ? null : curr,
-        );
-      }, 2000);
+      focusAndHighlightMessageElement(resolvedMessageId, scrollToNotificationId);
       onScrollToMessageHandledRef.current?.(scrollToMessageToken);
     });
     return () => {
@@ -4025,6 +4109,67 @@ export default function SessionView({
     activeSettings.autoScrollChat,
     scrollToBottomInstant,
     findScrollTargetIndex,
+    focusAndHighlightMessageElement,
+  ]);
+
+  useEffect(() => {
+    if (!internalScrollTarget) return;
+    if (lastHandledInternalScrollTokenRef.current === internalScrollTarget.token) {
+      return;
+    }
+
+    const timelineMessages = buildTimelineMessagesWithTeamworkPrompt(
+      messages,
+      activeTeamworkRun,
+    );
+    const targetIdx = findScrollTargetIndex(
+      timelineMessages,
+      internalScrollTarget.messageId,
+    );
+    if (targetIdx === -1) {
+      lastHandledInternalScrollTokenRef.current = internalScrollTarget.token;
+      return;
+    }
+
+    const resolvedMessageId = timelineMessages[targetIdx].id;
+
+    hasInitialScrolledRef.current = true;
+    isNearBottomRef.current = false;
+    pendingScrollRestoreRef.current = null;
+    pendingForceScrollToBottomRef.current = false;
+
+    const requiredVisibleCount = timelineMessages.length - targetIdx;
+    if (requiredVisibleCount > visibleMessageCount) {
+      const nextVisibleCount = Math.max(
+        requiredVisibleCount + 10,
+        visibleMessageCount,
+      );
+      setVisibleMessageCount(nextVisibleCount);
+      setSessionScrollState(sessionIdRef.current, {
+        scrollTop: messagesContainerRef.current?.scrollTop ?? 0,
+        isNearBottom: false,
+        visibleMessageCount: nextVisibleCount,
+      });
+      return;
+    }
+
+    const frame = window.requestAnimationFrame(() => {
+      if (lastHandledInternalScrollTokenRef.current === internalScrollTarget.token) {
+        return;
+      }
+      lastHandledInternalScrollTokenRef.current = internalScrollTarget.token;
+      focusAndHighlightMessageElement(resolvedMessageId);
+    });
+    return () => {
+      window.cancelAnimationFrame(frame);
+    };
+  }, [
+    internalScrollTarget,
+    messages,
+    activeTeamworkRun,
+    visibleMessageCount,
+    findScrollTargetIndex,
+    focusAndHighlightMessageElement,
   ]);
   const [selectionAction, setSelectionAction] = useState<{
     text: string;
@@ -5845,6 +5990,7 @@ export default function SessionView({
         quotedSnippets: string[];
         browserComments: BrowserElementComment[];
         diffComments?: DiffLineComment[];
+        replyToCard?: SentReplyToCardBadge;
         fromQueue?: boolean;
       };
 
@@ -5970,6 +6116,9 @@ export default function SessionView({
         );
         return toSentWorkstreamBadge(live ?? ws);
       });
+    }
+    if (payloadOverride?.replyToCard) {
+      sentChatBadges.replyToCard = payloadOverride.replyToCard;
     }
     const pendingBrowserComments =
       stringOverride !== null
@@ -9019,22 +9168,51 @@ export default function SessionView({
   const handleTriggerCaptainSuggestedAction = useCallback(
     async (
       prompt: string,
+      selectedLabel?: string,
       messageId?: string,
       notificationId?: string | null,
+      cardMeta?: { title?: string | null; kind?: string | null; fallbackContent?: string },
     ) => {
       const trimmed = prompt.trim();
-      if (!trimmed || isLoadingRef.current) return;
+      if (!trimmed) return;
+      const trimmedLabel = selectedLabel?.trim() || undefined;
       if (messageId) {
-        markCaptainCardActed(messageId);
+        markCaptainCardActed(messageId, trimmedLabel);
       }
       if (notificationId) {
         void handleAcknowledgeCaptainNotification(notificationId).catch(
           () => {},
         );
       }
+      if (messageId) {
+        const fallbackTitle = cardMeta?.fallbackContent
+          ? stripMarkdownToPlainText(cardMeta.fallbackContent).slice(0, 80)
+          : "";
+        const resolvedTitle =
+          cardMeta?.title?.trim() ||
+          fallbackTitle ||
+          t(`captain:messageCard.kinds.${cardMeta?.kind ?? "update"}`, {
+            defaultValue: "Update",
+          });
+        const replyToCard: SentReplyToCardBadge = {
+          messageId,
+          title: resolvedTitle,
+          kind: toReplyToCardKind(cardMeta?.kind),
+          ...(trimmedLabel ? { selectedLabel: trimmedLabel } : {}),
+        };
+        await sendRef.current({
+          text: trimmed,
+          attachments: [],
+          quotedSnippets: [],
+          browserComments: [],
+          diffComments: [],
+          replyToCard,
+        });
+        return;
+      }
       await sendRef.current(trimmed);
     },
-    [markCaptainCardActed, handleAcknowledgeCaptainNotification],
+    [markCaptainCardActed, handleAcknowledgeCaptainNotification, t],
   );
 
   const sendRef = useRef(send);
@@ -9232,6 +9410,30 @@ export default function SessionView({
       if (timer) clearTimeout(timer);
     };
   }, [session.acp_session_id, session.id, isLoading, hasChildWorkHint, hasRunningSwarmMembers]);
+
+  const repliedCardActionsByMessageId = useMemo(() => {
+    const map = new Map<string, { selectedLabel?: string }>();
+    if (!isCaptainSession) return map;
+    for (const m of messages) {
+      if (m.role !== "user") continue;
+      const { cleanContent: afterBrowser } = parseBrowserCommentsFromMessage(
+        m.content,
+      );
+      const { cleanContent: afterDiff } =
+        parseDiffCommentsFromMessage(afterBrowser);
+      const { badges } = parseChatBadgesFromMessage(afterDiff);
+      const reply = badges?.replyToCard;
+      if (reply?.messageId) {
+        const existing = map.get(reply.messageId);
+        if (!existing || (!existing.selectedLabel && reply.selectedLabel)) {
+          map.set(reply.messageId, {
+            selectedLabel: reply.selectedLabel,
+          });
+        }
+      }
+    }
+    return map;
+  }, [isCaptainSession, messages]);
 
   const pendingQuestions = useMemo(
     () => (!isLoading ? extractPendingQuestions(messages) : []),
@@ -11367,7 +11569,27 @@ export default function SessionView({
                               ...prev,
                               [entry.msg.id]: answer,
                             }));
-                            void send(answer);
+                            if (isCaptainSession) {
+                              const firstQ = entry.questions[0];
+                              const qTitle =
+                                firstQ?.header?.trim() ||
+                                firstQ?.question?.trim() ||
+                                t("captain:messageCard.kinds.question");
+                              void send({
+                                text: answer,
+                                attachments: [],
+                                quotedSnippets: [],
+                                browserComments: [],
+                                diffComments: [],
+                                replyToCard: {
+                                  messageId: entry.msg.id,
+                                  title: qTitle.slice(0, 80),
+                                  kind: "question",
+                                },
+                              });
+                            } else {
+                              void send(answer);
+                            }
                           }}
                           sessionId={session.id}
                           onOpenFile={openWorkspaceFile}
@@ -11671,7 +11893,8 @@ export default function SessionView({
                       msgBadges?.skill ||
                       (msgBadges?.macros?.length ?? 0) > 0 ||
                       (msgBadges?.quotes?.length ?? 0) > 0 ||
-                      (msgBadges?.workstreams?.length ?? 0) > 0,
+                      (msgBadges?.workstreams?.length ?? 0) > 0 ||
+                      msgBadges?.replyToCard,
                   );
                   const isCommentOnly =
                     (msgComments.length > 0 || msgDiffComments.length > 0) &&
@@ -11828,6 +12051,29 @@ export default function SessionView({
                       {hasBadges && (
                         <div className="space-y-1.5">
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {msgBadges?.replyToCard && (
+                              <button
+                                type="button"
+                                data-testid={`sent-reply-to-card-${msgBadges.replyToCard.messageId}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  scrollToMessageInTimeline(
+                                    msgBadges.replyToCard!.messageId,
+                                  );
+                                }}
+                                title={t("captain:messageCard.jumpToCardTooltip", {
+                                  title: msgBadges.replyToCard.title,
+                                })}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-border/80 bg-background/60 hover:bg-background/90 text-muted-foreground hover:text-foreground text-[11px] font-medium transition-colors max-w-[280px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                              >
+                                <CornerUpLeft className="h-3 w-3 shrink-0 opacity-80" />
+                                <span className="truncate">
+                                  {t("captain:messageCard.replyToCardLabel", {
+                                    title: msgBadges.replyToCard.title,
+                                  })}
+                                </span>
+                              </button>
+                            )}
                             {msgBadges?.command && (
                               <span
                                 title={
@@ -12273,6 +12519,18 @@ export default function SessionView({
                   ) : isCaptainSession ? (
                     (() => {
                       const notifState = resolveCaptainCardNotification(msg);
+                      const cardMeta = parseCaptainMessageMetadata(
+                        msg.metadata_json,
+                      );
+                      const localActed = actedCaptainCards[msg.id];
+                      const repliedActed = repliedCardActionsByMessageId.get(
+                        msg.id,
+                      );
+                      const isCardActed = Boolean(localActed || repliedActed);
+                      const selectedActionLabel =
+                        localActed?.selectedLabel ??
+                        repliedActed?.selectedLabel ??
+                        null;
                       return (
                         <CaptainMessageCard
                           message={msg}
@@ -12286,14 +12544,21 @@ export default function SessionView({
                           knownFiles={teamworkArtifacts}
                           notificationId={notifState.notificationId}
                           notificationStatus={notifState.status}
-                          isActed={actedCaptainCardIds.has(msg.id)}
+                          isActed={isCardActed}
+                          selectedActionLabel={selectedActionLabel}
                           onAcknowledgeNotification={handleAcknowledgeCaptainNotification}
                           onAcknowledgeCard={markCaptainCardActed}
-                          onTriggerSuggestedAction={(prompt) =>
+                          onTriggerSuggestedAction={(prompt, label) =>
                             handleTriggerCaptainSuggestedAction(
                               prompt,
+                              label,
                               msg.id,
                               notifState.notificationId,
+                              {
+                                title: cardMeta?.title,
+                                kind: cardMeta?.captainMessageKind,
+                                fallbackContent: displayContent,
+                              },
                             )
                           }
                           onResumeMonitoring={handleResumeCaptainMonitoring}
@@ -12571,7 +12836,34 @@ export default function SessionView({
             questions={pendingQuestions}
             disabled={isLoading}
             prefixCustomAnswer={isCaptainSession || isPlanningSession}
-            onSubmit={(answer) => void send(answer)}
+            onSubmit={(answer) => {
+              const pendingQuestionMsg =
+                pendingQuestionToolIndex !== null &&
+                pendingQuestionToolIndex >= 0
+                  ? messages[pendingQuestionToolIndex]
+                  : null;
+              if (isCaptainSession && pendingQuestionMsg) {
+                const firstQ = pendingQuestions[0];
+                const qTitle =
+                  firstQ?.header?.trim() ||
+                  firstQ?.question?.trim() ||
+                  t("captain:messageCard.kinds.question");
+                void send({
+                  text: answer,
+                  attachments: [],
+                  quotedSnippets: [],
+                  browserComments: [],
+                  diffComments: [],
+                  replyToCard: {
+                    messageId: pendingQuestionMsg.id,
+                    title: qTitle.slice(0, 80),
+                    kind: "question",
+                  },
+                });
+              } else {
+                void send(answer);
+              }
+            }}
             sessionId={session.id}
             onOpenFile={openWorkspaceFile}
             knownFiles={teamworkArtifacts}

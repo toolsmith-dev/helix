@@ -105,9 +105,10 @@ interface CaptainMessageCardProps {
   notificationId?: string | null;
   notificationStatus?: "active" | "acknowledged" | null;
   isActed?: boolean;
+  selectedActionLabel?: string | null;
   onAcknowledgeNotification?: (notificationId: string) => void | Promise<void>;
   onAcknowledgeCard?: (messageId: string) => void | Promise<void>;
-  onTriggerSuggestedAction?: (prompt: string) => void | Promise<void>;
+  onTriggerSuggestedAction?: (prompt: string, label?: string) => void | Promise<void>;
   onResumeMonitoring?: () => void | Promise<void>;
   loopGuardPaused?: boolean;
   isCaptainRunning?: boolean;
@@ -214,12 +215,12 @@ const CaptainMessageCard = memo(function CaptainMessageCard({
   notificationId,
   notificationStatus,
   isActed = false,
+  selectedActionLabel = null,
   onAcknowledgeNotification,
   onAcknowledgeCard,
   onTriggerSuggestedAction,
   onResumeMonitoring,
   loopGuardPaused = false,
-  isCaptainRunning = false,
 }: CaptainMessageCardProps) {
   const { t } = useTranslation("captain");
   const metadata = useMemo(
@@ -267,19 +268,16 @@ const CaptainMessageCard = memo(function CaptainMessageCard({
     e: React.MouseEvent<HTMLButtonElement>,
     idx: number,
     prompt: string,
+    label: string,
   ) => {
     e.stopPropagation();
-    if (
-      !onTriggerSuggestedAction ||
-      isCaptainRunning ||
-      sendingActionRef.current
-    ) {
+    if (!onTriggerSuggestedAction || sendingActionRef.current) {
       return;
     }
     sendingActionRef.current = true;
     setSendingActionIndex(idx);
     try {
-      await onTriggerSuggestedAction(prompt);
+      await onTriggerSuggestedAction(prompt, label);
     } finally {
       sendingActionRef.current = false;
       if (mountedRef.current) {
@@ -538,9 +536,7 @@ const CaptainMessageCard = memo(function CaptainMessageCard({
           {suggestedActions.map((action, idx) => {
             const isSendingThis = sendingActionIndex === idx;
             const isActionDisabled =
-              !onTriggerSuggestedAction ||
-              isCaptainRunning ||
-              sendingActionIndex !== null;
+              !onTriggerSuggestedAction || sendingActionIndex !== null;
             return (
               <button
                 key={`${action.label}:${idx}`}
@@ -550,7 +546,12 @@ const CaptainMessageCard = memo(function CaptainMessageCard({
                 aria-busy={isSendingThis || undefined}
                 title={stripMarkdownToPlainText(action.prompt)}
                 onClick={(e) => {
-                  void handleSuggestedActionClick(e, idx, action.prompt);
+                  void handleSuggestedActionClick(
+                    e,
+                    idx,
+                    action.prompt,
+                    action.label,
+                  );
                 }}
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 disabled:opacity-50 disabled:cursor-not-allowed",
@@ -564,6 +565,18 @@ const CaptainMessageCard = memo(function CaptainMessageCard({
               </button>
             );
           })}
+        </div>
+      )}
+
+      {isCardAcknowledged && selectedActionLabel && (
+        <div
+          data-testid="captain-selected-action"
+          className="flex items-center gap-1.5 pt-2 border-t border-border/50 text-xs text-muted-foreground"
+        >
+          <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <span className="truncate font-medium text-foreground/85">
+            {t("messageCard.selectedAction", { label: selectedActionLabel })}
+          </span>
         </div>
       )}
     </div>

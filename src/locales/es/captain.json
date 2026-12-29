@@ -169,6 +169,9 @@
     "workstreamsLabel": "Flujos de trabajo:",
     "sessionFallback": "Sesión {{id}}",
     "suggestedQuickReplies": "Respuestas rápidas sugeridas",
+    "selectedAction": "Seleccionado: {{label}}",
+    "replyToCardLabel": "Re: {{title}}",
+    "jumpToCardTooltip": "Ir a {{title}}",
     "referenceWorkstreamAria": "Referenciar flujo de trabajo {{title}} en el editor de Captain",
     "referenceWorkstreamTitle": "Referenciar en el editor de Captain"
   },

@@ -169,6 +169,9 @@
     "workstreamsLabel": "Flux de travail :",
     "sessionFallback": "Session {{id}}",
     "suggestedQuickReplies": "Réponses rapides suggérées",
+    "selectedAction": "Sélectionné : {{label}}",
+    "replyToCardLabel": "Réf. : {{title}}",
+    "jumpToCardTooltip": "Aller à {{title}}",
     "referenceWorkstreamAria": "Référencer le flux de travail {{title}} dans l'éditeur de Captain",
     "referenceWorkstreamTitle": "Référencer dans l'éditeur de Captain"
   },

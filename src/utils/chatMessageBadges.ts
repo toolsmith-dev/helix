@@ -24,12 +24,53 @@ export interface SentQuoteBadge {
   text: string;
 }
 
+export type ReplyToCardKind = "milestone" | "question" | "alert" | "update";
+
+export interface SentReplyToCardBadge {
+  messageId: string;
+  title: string;
+  kind?: ReplyToCardKind;
+  selectedLabel?: string;
+}
+
+const VALID_REPLY_TO_CARD_KINDS = new Set<ReplyToCardKind>([
+  "milestone",
+  "question",
+  "alert",
+  "update",
+]);
+
+function normalizeReplyToCardBadge(
+  raw: unknown,
+): SentReplyToCardBadge | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.messageId !== "string" || typeof obj.title !== "string") {
+    return undefined;
+  }
+  const messageId = obj.messageId.trim();
+  const title = obj.title.trim();
+  if (!messageId || !title) return undefined;
+  const entry: SentReplyToCardBadge = { messageId, title };
+  if (
+    typeof obj.kind === "string" &&
+    VALID_REPLY_TO_CARD_KINDS.has(obj.kind as ReplyToCardKind)
+  ) {
+    entry.kind = obj.kind as ReplyToCardKind;
+  }
+  if (typeof obj.selectedLabel === "string" && obj.selectedLabel.trim()) {
+    entry.selectedLabel = obj.selectedLabel.trim();
+  }
+  return entry;
+}
+
 export interface ChatMessageBadges {
   macros?: SentMacroBadge[];
   skill?: SentSkillBadge;
   command?: SentCommandBadge;
   quotes?: SentQuoteBadge[];
   workstreams?: SentWorkstreamBadge[];
+  replyToCard?: SentReplyToCardBadge;
 }
 
 const BADGES_PREFIX = "<!--HELIX_CHAT_BADGES:";
@@ -74,7 +115,16 @@ export function encodeChatBadgesForMessage(
     normalizedWorkstreams.push(entry);
   }
   const hasWorkstreams = normalizedWorkstreams.length > 0;
-  if (!hasMacros && !hasSkill && !hasCommand && !hasQuotes && !hasWorkstreams) {
+  const normalizedReplyToCard = normalizeReplyToCardBadge(badges.replyToCard);
+  const hasReplyToCard = Boolean(normalizedReplyToCard);
+  if (
+    !hasMacros &&
+    !hasSkill &&
+    !hasCommand &&
+    !hasQuotes &&
+    !hasWorkstreams &&
+    !hasReplyToCard
+  ) {
     return userText;
   }
 
@@ -84,6 +134,7 @@ export function encodeChatBadgesForMessage(
   if (hasCommand) normalized.command = badges.command;
   if (hasQuotes) normalized.quotes = normalizedQuotes;
   if (hasWorkstreams) normalized.workstreams = normalizedWorkstreams;
+  if (normalizedReplyToCard) normalized.replyToCard = normalizedReplyToCard;
 
   // Escape `-->` inside JSON string values so it can never terminate the HTML comment early.
   const payload = JSON.stringify(normalized).replace(/-->/g, "--\\u003e");
@@ -204,12 +255,18 @@ export function parseChatBadgesFromMessage(content: string): {
     }
   }
 
+  const parsedReplyToCard = normalizeReplyToCardBadge(obj.replyToCard);
+  if (parsedReplyToCard) {
+    badges.replyToCard = parsedReplyToCard;
+  }
+
   if (
     !badges.macros &&
     !badges.skill &&
     !badges.command &&
     !badges.quotes &&
-    !badges.workstreams
+    !badges.workstreams &&
+    !badges.replyToCard
   ) {
     return { badges: null, cleanContent: content };
   }

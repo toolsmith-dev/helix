@@ -489,6 +489,20 @@ const messagesBySession = {
         title: "PR #59 review ready to merge",
         relatedSessionIds: ["ws-1"],
         notificationId: "notif-milestone-1",
+        suggestedActions: [
+          {
+            label: "Approve & merge #59 on green",
+            prompt: "Approve and merge PR #59 once CI checks are green.",
+          },
+          {
+            label: "Open follow-up PR",
+            prompt: "Open a follow-up PR for the contrast polish fixes.",
+          },
+          {
+            label: "Hold off",
+            prompt: "Hold off on merging PR #59 for now.",
+          },
+        ],
       }),
       created_at: nowIso,
     },

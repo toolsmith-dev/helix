@@ -169,6 +169,9 @@
     "workstreamsLabel": "Workstreams:",
     "sessionFallback": "Sitzung {{id}}",
     "suggestedQuickReplies": "Vorgeschlagene Schnellantworten",
+    "selectedAction": "Ausgewählt: {{label}}",
+    "replyToCardLabel": "Antw.: {{title}}",
+    "jumpToCardTooltip": "Zu {{title}} springen",
     "referenceWorkstreamAria": "Workstream {{title}} im Captain-Eingabefeld referenzieren",
     "referenceWorkstreamTitle": "Im Captain-Eingabefeld referenzieren"
   },

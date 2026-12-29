@@ -3213,7 +3213,7 @@ describe("SessionView Captain Mode integration", () => {
       screen.queryByRole("button", { name: "Old Option" }),
     ).not.toBeInTheDocument();
 
-    // While Captain is actively running a turn, quick-reply buttons are disabled
+    // While Captain is actively running a turn, quick-reply buttons remain clickable (they queue cleanly)
     act(() => {
       emitEvent("captain-status", {
         sessionId: "cap-1",
@@ -3226,9 +3226,9 @@ describe("SessionView Captain Mode integration", () => {
         updatedAt: "2026-12-25T00:00:03.5Z",
       } satisfies CaptainStatusEvent);
     });
-    expect(approveBtn).toBeDisabled();
+    expect(approveBtn).not.toBeDisabled();
 
-    // Once Captain returns to idle, quick-reply buttons re-enable
+    // Return Captain to idle before clicking to test immediate send
     act(() => {
       emitEvent("captain-status", {
         sessionId: "cap-1",
@@ -4136,6 +4136,248 @@ describe("SessionView Captain Mode integration", () => {
           screen.getByTestId("composer-workstream-chip-ws-1"),
         ).toBeTruthy();
       });
+    });
+
+    it("persists chosen suggested action label on the card, attaches replyToCard back-link on user message, survives reload, and scrolls/highlights older windowed cards", async () => {
+      const storageKey = "helix_captain_acted_cards_v1:cap-1";
+      // Seed legacy string-array format for an older card to verify backward compatibility
+      localStorage.setItem(storageKey, JSON.stringify(["m-legacy-acted"]));
+
+      const oldMilestone: Message = {
+        id: "m-old-milestone",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "PR #284 passed all checks and is ready to merge.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "PR #284 reviewed & approved",
+          suggestedActions: [
+            {
+              label: "Approve & merge #284 on green",
+              prompt: "Approve and merge PR #284 once CI is green.",
+            },
+            {
+              label: "Hold off",
+              prompt: "Hold off on merging PR #284 for now.",
+            },
+          ],
+        }),
+        created_at: "2026-12-25T00:00:01Z",
+      };
+
+      const legacyActedMilestone: Message = {
+        id: "m-legacy-acted",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "Legacy acknowledged milestone.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "Legacy Milestone",
+          suggestedActions: [{ label: "Ship it", prompt: "Ship it now." }],
+        }),
+        created_at: "2026-12-25T00:00:02Z",
+      };
+
+      const threadMessages: Message[] = [oldMilestone, legacyActedMilestone];
+      listMessagesMock.mockImplementation(async () => [...threadMessages]);
+      createMessageMock.mockImplementation(
+        async (_sid: string, role: string, content: string) => {
+          const created: Message = {
+            id: `m-user-${threadMessages.length + 1}`,
+            session_id: "cap-1",
+            role: role as Message["role"],
+            content,
+            visibility: "visible",
+            created_at: "2026-12-25T00:00:10Z",
+          };
+          threadMessages.push(created);
+          return created;
+        },
+      );
+
+      const { unmount } = render(
+        <SessionView
+          session={{ ...captainSession, agent_connection_id: "agent-1" }}
+          projectName="Helix"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      // Legacy string-array card is recognized as acted (no suggested actions, no Selected label)
+      const legacyEl = await screen.findByText("Legacy Milestone");
+      const legacyCard = legacyEl.closest('[data-testid="captain-message-card"]') as HTMLElement;
+      expect(within(legacyCard).queryByTestId("captain-suggested-actions")).toBeNull();
+      expect(within(legacyCard).queryByTestId("captain-selected-action")).toBeNull();
+
+      // Click suggested action on oldMilestone
+      const approveBtn = await screen.findByRole("button", {
+        name: "Approve & merge #284 on green",
+      });
+      fireEvent.click(approveBtn);
+
+      // Raw prompt sent to LLM is NOT polluted with badge metadata
+      await waitFor(() => {
+        expect(sendPromptMock).toHaveBeenCalledWith(
+          "cap-1",
+          "Approve and merge PR #284 once CI is green.",
+          undefined,
+        );
+      });
+
+      // Persisted user message contains replyToCard badge
+      const persistedContent = createMessageMock.mock.calls[0][2] as string;
+      expect(persistedContent).toContain("<!--HELIX_CHAT_BADGES:");
+      expect(persistedContent).toContain('"messageId":"m-old-milestone"');
+      expect(persistedContent).toContain('"selectedLabel":"Approve & merge #284 on green"');
+
+      // Card immediately shows the chosen option footer
+      const milestoneCard = screen
+        .getByText("PR #284 reviewed & approved")
+        .closest('[data-testid="captain-message-card"]') as HTMLElement;
+      await waitFor(() => {
+        expect(
+          within(milestoneCard).getByTestId("captain-selected-action"),
+        ).toHaveTextContent("Selected: Approve & merge #284 on green");
+      });
+
+      // User message displays clickable back-link pill
+      const backLinkBtn = await screen.findByTestId(
+        "sent-reply-to-card-m-old-milestone",
+      );
+      expect(backLinkBtn).toHaveTextContent("Re: PR #284 reviewed & approved");
+
+      // Unmount, clear localStorage, and add 90 filler messages (> INITIAL_VISIBLE_MESSAGES=80)
+      // between the milestone and the user reply to verify BOTH cross-device reconstruction
+      // (no localStorage) AND windowed scroll expansion!
+      unmount();
+      localStorage.removeItem(storageKey);
+
+      const userReplyMsg = threadMessages[threadMessages.length - 1];
+      const fillerMessages: Message[] = Array.from({ length: 90 }, (_, idx) => ({
+        id: `m-filler-${idx}`,
+        session_id: "cap-1",
+        role: idx % 2 === 0 ? "assistant" : "user",
+        content: `Filler message #${idx}`,
+        visibility: "visible",
+        created_at: `2026-12-25T00:${String(Math.floor(idx / 60) + 1).padStart(2, "0")}:${String(idx % 60).padStart(2, "0")}Z`,
+      }));
+      const windowedMessages: Message[] = [
+        oldMilestone,
+        ...fillerMessages,
+        userReplyMsg,
+      ];
+      listMessagesMock.mockImplementation(async () => [...windowedMessages]);
+
+      const scrollIntoViewMock = vi
+        .spyOn(HTMLElement.prototype, "scrollIntoView")
+        .mockImplementation(() => {});
+
+      try {
+        render(
+          <SessionView
+            session={{ ...captainSession, agent_connection_id: "agent-1" }}
+            projectName="Helix"
+            settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+            onOpenSession={vi.fn()}
+          />,
+        );
+
+        // Initially oldMilestone is outside the rendered 80-message window
+        const reloadedBackLink = await screen.findByTestId(
+          "sent-reply-to-card-m-old-milestone",
+        );
+        expect(screen.queryByText("PR #284 reviewed & approved")).toBeNull();
+
+        // Clicking the back-link expands the window, mounts oldMilestone with reconstructed Selected footer,
+        // scrolls smoothly to it, and applies the highlight ring!
+        fireEvent.click(reloadedBackLink);
+
+        const expandedTitle = await screen.findByText(
+          "PR #284 reviewed & approved",
+        );
+        const expandedCard = expandedTitle.closest(
+          '[data-testid="captain-message-card"]',
+        ) as HTMLElement;
+        expect(
+          within(expandedCard).getByTestId("captain-selected-action"),
+        ).toHaveTextContent("Selected: Approve & merge #284 on green");
+
+        await waitFor(() => {
+          expect(scrollIntoViewMock).toHaveBeenCalledWith({
+            behavior: "smooth",
+            block: "center",
+          });
+        });
+
+        const targetWrapper = expandedCard.closest(
+          '[data-message-id="m-old-milestone"]',
+        ) as HTMLElement;
+        expect(targetWrapper.className).toContain("ring-2");
+      } finally {
+        scrollIntoViewMock.mockRestore();
+      }
+    });
+
+    it("queues suggested action with replyToCard badge when Captain is busy and immediately shows Selected footer", async () => {
+      const busyMilestone: Message = {
+        id: "m-busy-milestone",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "Tests passed on branch feat/foo.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "Branch feat/foo ready",
+          suggestedActions: [
+            {
+              label: "Open PR",
+              prompt: "Open a PR for feat/foo.",
+            },
+          ],
+        }),
+        created_at: "2026-12-25T00:00:01Z",
+      };
+      listMessagesMock.mockResolvedValue([busyMilestone]);
+
+      render(
+        <SessionView
+          session={{ ...captainSession, agent_connection_id: "agent-1" }}
+          projectName="Helix"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      const openPrBtn = await screen.findByRole("button", { name: "Open PR" });
+
+      // Mark Captain as busy with an active wakeup turn
+      act(() => {
+        emitEvent("captain-status", {
+          sessionId: "cap-1",
+          state: "thinking",
+          summary: "Running checks…",
+          activeChildCount: 0,
+          activeTurnKind: "wakeup",
+          consecutiveWakeups: 1,
+          loopGuardPaused: false,
+          updatedAt: "2026-12-25T00:00:02Z",
+        } satisfies CaptainStatusEvent);
+      });
+
+      fireEvent.click(openPrBtn);
+
+      // Should NOT send immediately while busy; should queue in PendingMessagesBar
+      expect(sendPromptMock).not.toHaveBeenCalled();
+      const pendingBar = await screen.findByTestId("pending-messages-bar");
+      expect(pendingBar).toHaveTextContent("Open a PR for feat/foo.");
+
+      // Card immediately shows chosen option footer
+      expect(screen.getByTestId("captain-selected-action")).toHaveTextContent(
+        "Selected: Open PR",
+      );
     });
   });
 });

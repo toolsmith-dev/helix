@@ -169,6 +169,9 @@
     "workstreamsLabel": "工作流：",
     "sessionFallback": "会话 {{id}}",
     "suggestedQuickReplies": "建议的快速回复",
+    "selectedAction": "已选择：{{label}}",
+    "replyToCardLabel": "回复：{{title}}",
+    "jumpToCardTooltip": "跳转到 {{title}}",
     "referenceWorkstreamAria": "在 Captain 输入框中引用工作流 {{title}}",
     "referenceWorkstreamTitle": "在 Captain 输入框中引用"
   },
