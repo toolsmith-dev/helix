@@ -2488,6 +2488,7 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
     - **PR-watching pattern (CI failures, cancellations & merge conflicts)**: **Never** watch only `--json state` or `--json state,mergeable,mergeStateStatus` — a failed CI check leaves all three unchanged (`OPEN` / `MERGEABLE` / `BLOCKED`), so `wakeOn: \"output_changed\"` won't fire until `maxChecks` exhausts. Always include sorted failed/cancelled/timed-out check names from `statusCheckRollup` alongside `state`, `mergeable`, and `mergeStateStatus` with `wakeOn: \"output_changed\"` and `validate: true`:\n\
       - Windows (PowerShell — avoid `--jq` double-quote stripping): `$p = gh pr view <PR> --repo <OWNER/REPO> --json state,mergeable,mergeStateStatus,statusCheckRollup | ConvertFrom-Json; $f = @($p.statusCheckRollup | Where-Object {{ $_.conclusion -in 'FAILURE','CANCELLED','TIMED_OUT' }} | ForEach-Object {{ $_.name }} | Sort-Object) -join ','; \"$($p.state)|$($p.mergeable)|$($p.mergeStateStatus)|failed=$f\"`\n\
       - Unix (`sh`/`bash`): `gh pr view <PR> --repo <OWNER/REPO> --json state,mergeable,mergeStateStatus,statusCheckRollup --jq '{{state,mergeable,mergeStateStatus,failed:[.statusCheckRollup[]|select(.conclusion==\"FAILURE\" or .conclusion==\"CANCELLED\" or .conclusion==\"TIMED_OUT\")|.name]|sort}}'`\n\
+  - **Delegating CI-watching, PR-merging, release-watching, or deploy-monitoring to child/helper sessions**: Whenever you delegate waiting or monitoring work to a child session or lightweight `helper` (`lightweight: true`), explicitly instruct it to use `app_schedule_wakeup` (`checkCommand` + `wakeOn` + `intervalSeconds` + `validate: true`) and end its turn cleanly while waiting so Helix evaluates the check at 0 LLM token cost and wakes the child when the condition flips — **never** tell helpers or children to `\"poll every 30s\"` or loop on built-in `schedule` timers or shell `sleep`.\n\
 - **User messages take priority**: Direct messages from the user always preempt autonomous background monitoring and wakeups.\n\
 - On an autonomous wakeup:\n\
   1. Inspect the affected child session(s) using `app_get_session_status` if needed.\n\
@@ -3758,6 +3759,9 @@ pub async fn clear_completed_captain_workstreams(
                 ws.state,
                 CaptainWorkstreamState::Ready | CaptainWorkstreamState::Merged
             )
+            && !crate::captain_wakeups::has_pending_wakeup(db, &ws.session_id)
+                .await
+                .unwrap_or(false)
         {
             sqlx::query(
                 "UPDATE sessions SET workstream_dismissed_at = ? WHERE id = ? AND workstream_dismissed_at IS NULL",

@@ -96,6 +96,14 @@ async fn captain_system_prompt_enforces_thin_router_and_lightweight_helpers() {
         prompt.contains("do NOT consume a local coding workstream slot"),
         "expected coding slot exemption note in Captain prompt"
     );
+    assert!(
+        prompt.contains("app_schedule_wakeup"),
+        "expected child/helper app_schedule_wakeup delegation guidance in Captain prompt"
+    );
+    assert!(
+        prompt.contains("poll every 30s"),
+        "expected explicit anti-polling-loop delegation rule in Captain prompt"
+    );
 }
 
 #[test]
@@ -448,5 +456,182 @@ async fn lightweight_helper_auto_archives_when_turn_completes() {
                 && payload["childSessionId"] == json!(helper.id)
                 && payload["eventKind"] == json!("completed")),
         "expected captain-child-event completion to still be emitted for helper"
+    );
+}
+
+#[tokio::test]
+async fn lightweight_helper_with_pending_wakeup_skips_auto_archive_until_wakeup_cleared() {
+    let db = init_memory_db().await.expect("init memory db");
+    let acp = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Workspace Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .expect("create captain");
+
+    let helper = service::create_session_with_worker_kind_and_parent(
+        &db,
+        None,
+        "CI Merge Helper".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_HELPER.to_string()),
+        Some(captain.id.clone()),
+    )
+    .await
+    .expect("create helper");
+    assert!(helper.workstream_dismissed_at.is_none());
+
+    let sink_impl = Arc::new(RecordingEventSink::default());
+    let sink: Arc<dyn EventSink> = sink_impl.clone();
+
+    // Arm a pending wakeup on the helper session
+    let wakeup = helix_core::captain_wakeups::schedule_captain_wakeup(
+        &db,
+        &helper.id,
+        helix_core::captain_wakeups::ScheduleCaptainWakeupInput {
+            delay_seconds: 60,
+            reason: "Wait for PR CI checks to pass".to_string(),
+            dedupe_key: Some("helper-ci-watch".to_string()),
+            interval_seconds: Some(30),
+            max_fires: Some(1),
+            check_command: None,
+            check_cwd: None,
+            wake_on: None,
+            max_checks: None,
+            check_timeout_seconds: None,
+            stale_after_seconds: None,
+            cooldown_seconds: None,
+            validate: None,
+        },
+    )
+    .await
+    .expect("schedule helper wakeup");
+
+    // 1. Helper ends its turn cleanly while wakeup is pending:
+    //    must NOT auto-archive and must NOT emit premature captain-child-event.
+    acp.captain_manager
+        .handle_hub_event(
+            &db,
+            &acp,
+            Some(&sink),
+            "prompt-update",
+            &json!({
+                "type": "stop",
+                "session_id": helper.id,
+                "stopReason": "end_turn"
+            }),
+        )
+        .await;
+
+    let still_active = service::get_session(&db, helper.id.clone())
+        .await
+        .expect("fetch helper while waiting");
+    assert!(
+        still_active.workstream_dismissed_at.is_none(),
+        "helper with a pending wakeup must NOT be auto-archived on turn completion"
+    );
+    assert!(
+        !sink_impl
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, payload)| name == "captain-child-event"
+                && payload["childSessionId"] == json!(helper.id)),
+        "helper with a pending wakeup must NOT emit premature captain-child-event"
+    );
+
+    // 2. Bulk clear_completed_captain_workstreams must also leave the waiting helper active.
+    let dismissed_ids = helix_core::captain::clear_completed_captain_workstreams(
+        &db,
+        &acp,
+        Some(&sink),
+        &captain.id,
+    )
+    .await
+    .expect("clear completed captain workstreams");
+    assert!(
+        !dismissed_ids.contains(&helper.id),
+        "clear_completed_captain_workstreams must not archive a helper with a pending wakeup"
+    );
+
+    // 3. Errors while a wakeup is pending must still notify Captain immediately.
+    acp.captain_manager
+        .handle_hub_event(
+            &db,
+            &acp,
+            Some(&sink),
+            "prompt-update",
+            &json!({
+                "type": "error",
+                "session_id": helper.id,
+                "message": "gh cli auth failed"
+            }),
+        )
+        .await;
+    assert!(
+        sink_impl
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, payload)| name == "captain-child-event"
+                && payload["childSessionId"] == json!(helper.id)
+                && payload["eventKind"] == json!("failed")),
+        "errors on a helper with a pending wakeup must still notify Captain immediately"
+    );
+
+    // 4. Once the wakeup is cancelled/completed and the final turn finishes with 0 pending wakeups,
+    //    the helper IS auto-archived and Captain IS notified of completion.
+    let _ = helix_core::captain_wakeups::cancel_captain_wakeup(
+        &db,
+        &helper.id,
+        Some(&wakeup.id),
+        None,
+    )
+    .await
+    .expect("cancel helper wakeup");
+    sink_impl.events.lock().unwrap().clear();
+
+    acp.captain_manager
+        .handle_hub_event(
+            &db,
+            &acp,
+            Some(&sink),
+            "prompt-update",
+            &json!({
+                "type": "stop",
+                "session_id": helper.id,
+                "stopReason": "end_turn"
+            }),
+        )
+        .await;
+
+    let archived = service::get_session(&db, helper.id.clone())
+        .await
+        .expect("fetch helper after final turn");
+    assert!(
+        archived.workstream_dismissed_at.is_some(),
+        "helper should auto-archive once its pending wakeup is cleared and final turn finishes"
+    );
+    assert!(
+        sink_impl
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, payload)| name == "captain-child-event"
+                && payload["childSessionId"] == json!(helper.id)
+                && payload["eventKind"] == json!("completed")),
+        "expected captain-child-event completion once helper finishes with 0 pending wakeups"
     );
 }
