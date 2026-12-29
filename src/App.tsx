@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import {
@@ -5531,6 +5531,46 @@ function App() {
     };
   }, [activeBackendId, needsWebPairing]);
 
+  const isMissionControlActive =
+    showMissionControl ||
+    (!showInbox &&
+      !focusedPrTab &&
+      !focusedIssueTab &&
+      !(showProjectDetail && focusedProjectTab) &&
+      visibleSessions.length === 0);
+
+  const activeFocusedSessionForDrawer = (() => {
+    if (needsWebPairing) return null;
+    if (isSimpleMode && topSimpleOverlay) {
+      return topSimpleOverlay.kind === "session"
+        ? topSimpleOverlay.session
+        : null;
+    }
+    if (!focusedSessionId) return null;
+    if (
+      (isSimpleMode && simpleShowInbox) ||
+      showInbox ||
+      showMissionControl ||
+      isMissionControlActive ||
+      Boolean(focusedPrTabId) ||
+      Boolean(focusedIssueTabId) ||
+      Boolean(focusedProjectTabId)
+    ) {
+      return null;
+    }
+    return visibleSessions.find((s) => s.id === focusedSessionId) ?? null;
+  })();
+
+  const globalPendingActions = usePendingActions({
+    actionNeededItems: needsWebPairing
+      ? null
+      : (inboxSummary?.actionNeeded ?? null),
+    dismissedActionItemIds: dismissedActionIds,
+    activeSessionId: activeFocusedSessionForDrawer?.id ?? null,
+    activeSessionTitle: activeFocusedSessionForDrawer?.title ?? null,
+    activeProjectId: activeFocusedSessionForDrawer?.project_id ?? null,
+  });
+
   if (needsWebPairing) {
     const hasSavedRemotes = listRemoteBackends().length > 0;
     return (
@@ -5637,54 +5677,6 @@ function App() {
               : sum,
           0,
         );
-  const isMissionControlActive =
-    showMissionControl ||
-    (!showInbox &&
-      !focusedPrTab &&
-      !focusedIssueTab &&
-      !(showProjectDetail && focusedProjectTab) &&
-      visibleSessions.length === 0);
-
-  const activeFocusedSessionForDrawer = useMemo(() => {
-    if (isSimpleMode && topSimpleOverlay) {
-      return topSimpleOverlay.kind === "session"
-        ? topSimpleOverlay.session
-        : null;
-    }
-    if (!focusedSessionId) return null;
-    if (
-      (isSimpleMode && simpleShowInbox) ||
-      showInbox ||
-      showMissionControl ||
-      isMissionControlActive ||
-      Boolean(focusedPrTabId) ||
-      Boolean(focusedIssueTabId) ||
-      Boolean(focusedProjectTabId)
-    ) {
-      return null;
-    }
-    return visibleSessions.find((s) => s.id === focusedSessionId) ?? null;
-  }, [
-    focusedSessionId,
-    isSimpleMode,
-    topSimpleOverlay,
-    simpleShowInbox,
-    showInbox,
-    showMissionControl,
-    isMissionControlActive,
-    focusedPrTabId,
-    focusedIssueTabId,
-    focusedProjectTabId,
-    visibleSessions,
-  ]);
-
-  const globalPendingActions = usePendingActions({
-    actionNeededItems: inboxSummary?.actionNeeded ?? null,
-    dismissedActionItemIds: dismissedActionIds,
-    activeSessionId: activeFocusedSessionForDrawer?.id ?? null,
-    activeSessionTitle: activeFocusedSessionForDrawer?.title ?? null,
-    activeProjectId: activeFocusedSessionForDrawer?.project_id ?? null,
-  });
 
   const sidebarNode = (
     <ProjectSidebar
