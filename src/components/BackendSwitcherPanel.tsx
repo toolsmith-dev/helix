@@ -306,15 +306,36 @@ export default function BackendSwitcherPanel({
 
   useEffect(() => {
     if (!isEmbeddedPairingOpen && !isRemotePairingOpen) return;
-    const timer = window.setInterval(() => {
-      if (isEmbeddedPairingOpen) {
-        void refreshEmbeddedDevices();
+    let cancelled = false;
+    let timer: number | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled || !isMountedRef.current) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (cancelled || !isMountedRef.current) return;
+        const tasks: Promise<void>[] = [];
+        if (isEmbeddedPairingOpen) {
+          tasks.push(refreshEmbeddedDevices());
+        }
+        if (isRemotePairingOpen) {
+          tasks.push(refreshRemoteDevices());
+        }
+        void Promise.allSettled(tasks).finally(() => {
+          scheduleNext();
+        });
+      }, PAIRING_POLL_INTERVAL_MS);
+    };
+
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
       }
-      if (isRemotePairingOpen) {
-        void refreshRemoteDevices();
-      }
-    }, PAIRING_POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    };
   }, [
     isEmbeddedPairingOpen,
     isRemotePairingOpen,
@@ -560,11 +581,16 @@ export default function BackendSwitcherPanel({
       setEmbeddedHost(st.host);
       setEmbeddedPort(String(st.port));
       if (!st.running) {
+        embeddedDevicesReqIdRef.current += 1;
+        if (activePairingModeRef.current === "embedded") {
+          activePairingModeRef.current = null;
+          pairingBaselineIdsRef.current = null;
+          setNewlyPairedNames([]);
+        }
         setEmbeddedPairing(null);
         setEmbeddedDevices([]);
       } else {
-        const devs = await listEmbeddedPairedDevices().catch(() => []);
-        setEmbeddedDevices(Array.isArray(devs) ? devs : []);
+        await refreshEmbeddedDevices();
       }
     } catch (err) {
       setError(String(err));

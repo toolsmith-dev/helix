@@ -836,4 +836,127 @@ describe("BackendSwitcherPanel", () => {
       vi.useRealTimers();
     }
   });
+
+  it("does not overlap slow poll requests and still applies the deferred response once resolved", async () => {
+    vi.useFakeTimers();
+    try {
+      localStorage.setItem(
+        "helix_remote_backends",
+        JSON.stringify([
+          {
+            id: "remote-wan",
+            name: "Tailscale Box",
+            url: "http://100.64.0.99:7878",
+            token: "tok",
+            os: "linux",
+          },
+        ]),
+      );
+      localStorage.setItem("helix_active_backend", "remote-wan");
+
+      vi.mocked(backend.listRemoteDevices).mockResolvedValueOnce([]);
+      vi.mocked(backend.generateRemotePairingCode).mockResolvedValue({
+        code: "SLOW-8888",
+        expiresAt: "2026-12-29T12:10:00Z",
+        pairingUrl: "http://100.64.0.99:7878/?pair=SLOW-8888",
+        qrSvg: "<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+      });
+
+      render(
+        <BackendSwitcherPanel
+          onClose={vi.fn()}
+          onBackendChanged={vi.fn()}
+        />,
+      );
+
+      // Flush initial mount load
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(backend.listRemoteDevices).toHaveBeenCalledTimes(1);
+
+      // Set up a deferred response simulating a >2s WAN/Tailscale poll
+      let resolveSlowPoll!: (devices: backend.PairedDeviceInfo[]) => void;
+      const slowPollPromise = new Promise<backend.PairedDeviceInfo[]>(
+        (resolve) => {
+          resolveSlowPoll = resolve;
+        },
+      );
+      vi.mocked(backend.listRemoteDevices).mockReturnValueOnce(slowPollPromise);
+
+      // Open pairing modal
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Generate pairing code" }),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByText("SLOW-8888")).toBeInTheDocument();
+
+      // Advance 2s -> fires the slow poll request
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        await Promise.resolve();
+      });
+      expect(backend.listRemoteDevices).toHaveBeenCalledTimes(2);
+
+      // Advance another 6s while the slow poll is still pending -> must NOT overlap
+      await act(async () => {
+        vi.advanceTimersByTime(6000);
+        await Promise.resolve();
+      });
+      expect(backend.listRemoteDevices).toHaveBeenCalledTimes(2);
+
+      // Resolve the slow poll with the newly paired device
+      const pairedDevice: backend.PairedDeviceInfo = {
+        id: "wan-dev-1",
+        device_id: "tailscale-phone-uuid",
+        device_name: "Tailscale Phone",
+        created_at: "2026-12-29T10:10:00Z",
+        last_seen_at: "2026-12-29T10:10:00Z",
+      };
+      vi.mocked(backend.listRemoteDevices).mockResolvedValue([pairedDevice]);
+
+      await act(async () => {
+        resolveSlowPoll([pairedDevice]);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Deferred response was NOT discarded by a newer reqId
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Device paired: Tailscale Phone",
+      );
+      expect(screen.getByText("Tailscale Phone")).toBeInTheDocument();
+
+      // Next poll schedules 2s after settlement
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(backend.listRemoteDevices).toHaveBeenCalledTimes(3);
+
+      // Closing modal stops further polling
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Done" }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const callsAfterClose = vi.mocked(backend.listRemoteDevices).mock.calls
+        .length;
+      await act(async () => {
+        vi.advanceTimersByTime(6000);
+        await Promise.resolve();
+      });
+      expect(vi.mocked(backend.listRemoteDevices).mock.calls.length).toBe(
+        callsAfterClose,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
