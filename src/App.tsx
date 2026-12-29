@@ -228,6 +228,10 @@ import { appendSessionDraft, clearSessionDraft } from "./utils/sessionDrafts";
 import type { CaptainPlanPrefill } from "./utils/plannerHandoff";
 import { stripMarkdown } from "./utils/stripMarkdown";
 import { clearSessionScrollState } from "./utils/sessionScrollState";
+import {
+  clearAllCachedSessionMessages,
+  clearCachedSessionMessages,
+} from "./utils/sessionMessagesCache";
 import { clearSessionSidePanelState } from "./utils/sessionSidePanelState";
 import { clearSessionTeamworkCanvasTab } from "./utils/sessionTeamworkViewState";
 import { clearPendingMessages } from "./utils/pendingMessages";
@@ -1347,6 +1351,14 @@ function App() {
     needsWebPairing,
   ]);
 
+  const prevActiveBackendIdForCacheRef = useRef<string>(activeBackendId);
+  useEffect(() => {
+    if (prevActiveBackendIdForCacheRef.current !== activeBackendId) {
+      prevActiveBackendIdForCacheRef.current = activeBackendId;
+      clearAllCachedSessionMessages();
+    }
+  }, [activeBackendId]);
+
   useEffect(() => {
     if (!isTauriEnv() && !getActiveRemoteBackend()) {
       setAvailableUpdate(null);
@@ -1602,6 +1614,7 @@ function App() {
       return changed ? next : prev;
     });
     for (const id of doomed) {
+      clearCachedSessionMessages(id);
       cleanupSessionNativeBrowser(id);
       pruneWorkerStreamSession(id);
       void deleteSession(id).catch(() => {});
@@ -2725,6 +2738,16 @@ function App() {
   };
 
   const handleProjectDeleted = (id: string) => {
+    const projectSessionIds = new Set<string>();
+    for (const s of openSessions) {
+      if (s.project_id === id) projectSessionIds.add(s.id);
+    }
+    for (const s of sessionsByProject[id] ?? []) {
+      projectSessionIds.add(s.id);
+    }
+    for (const sid of projectSessionIds) {
+      clearCachedSessionMessages(sid);
+    }
     setProjects((prev) => prev.filter((p) => p.id !== id));
     setOpenSessions((prev) => prev.filter((s) => s.project_id !== id));
     setSessionsByProject((prev) => {
@@ -4014,6 +4037,7 @@ function App() {
     for (const id of deletedIds) {
       clearSessionDraft(id);
       clearSessionScrollState(id);
+      clearCachedSessionMessages(id);
       clearSessionSidePanelState(id);
       clearSessionTeamworkCanvasTab(id);
       clearPendingMessages(id);
@@ -7231,6 +7255,7 @@ function App() {
               onSessionDeleted={(id) => {
                 clearSessionDraft(id);
                 clearSessionScrollState(id);
+                clearCachedSessionMessages(id);
                 clearSessionCompletion(id);
                 cleanupSessionNativeBrowser(id);
                 pruneWorkerStreamSession(id);
@@ -8054,6 +8079,7 @@ function App() {
                         onSessionDeleted={(id) => {
                           clearSessionDraft(id);
                           clearSessionScrollState(id);
+                          clearCachedSessionMessages(id);
                           clearSessionCompletion(id);
                           cleanupSessionNativeBrowser(id);
                           pruneWorkerStreamSession(id);

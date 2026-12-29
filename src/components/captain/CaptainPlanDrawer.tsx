@@ -57,6 +57,7 @@ import { cn } from "../../lib/utils";
 import { processFilesToAttachments } from "../../utils/attachments";
 import { extractDroppedFiles, hasDraggedFiles } from "../../utils/fileDrop";
 import { hasBrowserMicrophoneSupport } from "../../utils/voiceRecorder";
+import { clearCachedSessionMessages } from "../../utils/sessionMessagesCache";
 import {
   composeMessageWithMacros,
   filterChatMacros,
@@ -1497,6 +1498,7 @@ export default function CaptainPlanDrawer({
       setDrawerError(null);
       try {
         await deleteSession(planId);
+        clearCachedSessionMessages(planId);
         const remaining = plans.filter((p) => p.id !== planId);
         onPlansChange(remaining);
         setMessagesByPlanId((prev) => {

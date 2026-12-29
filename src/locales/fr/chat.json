@@ -47,6 +47,12 @@
     "startConversation": "Démarrer une conversation",
     "askAnything": "Posez une question ou décrivez une tâche pour commencer."
   },
+  "loadingState": {
+    "loadingConversation": "Chargement de la conversation...",
+    "loadFailed": "Impossible de charger la conversation",
+    "loadFailedHint": "Vérifiez votre connexion et réessayez.",
+    "retry": "Réessayer"
+  },
   "sidePanel": {
     "back": "Retour",
     "backToChat": "Retour au chat",

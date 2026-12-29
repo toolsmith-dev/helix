@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import { clearAllSessionDrafts } from "../utils/sessionDrafts";
 import { clearPromptHistory } from "../utils/promptHistory";
 import { clearAllSessionScrollStates } from "../utils/sessionScrollState";
+import { clearAllCachedSessionMessages } from "../utils/sessionMessagesCache";
 import { clearAllSessionSidePanelStates } from "../utils/sessionSidePanelState";
 import { clearAllSessionTeamworkCanvasTabs } from "../utils/sessionTeamworkViewState";
 import { clearPendingMessages } from "../utils/pendingMessages";
@@ -249,6 +250,7 @@ export function resetSessionViewMocks(
   clearAllSessionDrafts();
   clearPromptHistory();
   clearAllSessionScrollStates();
+  clearAllCachedSessionMessages();
   clearAllSessionSidePanelStates();
   clearAllSessionTeamworkCanvasTabs();
   vi.mocked(api.listMcpServers).mockResolvedValue([]);

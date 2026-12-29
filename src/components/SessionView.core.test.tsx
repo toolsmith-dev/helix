@@ -72,7 +72,7 @@ describe("SessionView (core)", () => {
     );
 
     expect(
-      screen.getByText("What would you like to work on?"),
+      await screen.findByText("What would you like to work on?"),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Explain this codebase" }),
@@ -120,7 +120,7 @@ describe("SessionView (core)", () => {
     // Compact tiles keep only the heading and the team CTA.
     render(<SessionView session={baseSession} compact onBack={vi.fn()} />);
     expect(
-      screen.getByText("What would you like to work on?"),
+      await screen.findByText("What would you like to work on?"),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Explain this codebase" }),
