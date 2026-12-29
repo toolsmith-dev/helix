@@ -1,5 +1,5 @@
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -21,9 +21,11 @@ use crate::service::{
     self, AcpSessionManager,
 };
 use crate::workflows::{
-    evaluate_when_expr, interpolate_template, parse_output_schema_json,
-    parse_workflow_node_config, CheckExpectation, TemplateContext, WorkflowOutputType,
-    EXECUTION_MODE_GUIDED_WORKFLOW, EXECUTION_MODE_STRICT_WORKFLOW,
+    clamp_loop_max_iterations, evaluate_when_expr, interpolate_template, parse_output_schema_json,
+    parse_workflow_node_config, validate_step_outputs, CheckExpectation, LoopAgentSpec,
+    LoopExhaustedPolicy, TemplateContext, TemplateLoopContext, WorkflowNodeConfig,
+    WorkflowOutputType, EXECUTION_MODE_GUIDED_WORKFLOW, EXECUTION_MODE_STRICT_WORKFLOW,
+    MAX_LOOP_ITERATIONS, MIN_LOOP_ITERATIONS,
 };
 
 pub use super::executor::{
@@ -136,6 +138,14 @@ pub async fn handle_worker_rework_or_failure(
     reporting_task_id: &str,
 ) -> Result<bool, String> {
     let reporting = get_teamwork_task(db, reporting_task_id).await?;
+    if reporting.node_kind == "loop"
+        && matches!(
+            reporting.status.as_str(),
+            "awaiting_gate" | "failed" | "completed"
+        )
+    {
+        return Ok(false);
+    }
     let all_tasks = list_teamwork_tasks(db, &reporting.run_id).await?;
     let now = Utc::now();
 
@@ -386,8 +396,9 @@ pub struct TeamworkReconcileSummary {
 
 /// Reconciles teamwork runs left in active states (`planning`, `running`, `synthesizing`)
 /// or with orphaned `in_progress` tasks after an abrupt app close or PC restart.
-/// Never modifies `awaiting_approval`, `completed`, `cancelled`, or `failed` runs,
-/// and never burns task `retry_count` when resetting orphaned `in_progress` tasks.
+/// Never modifies `awaiting_approval`, `awaiting_gate`, `completed`, `cancelled`, or `failed` runs,
+/// leaves `awaiting_gate` tasks intact, and preserves `retry_count`, `loop_iteration`, and
+/// `outputs_json` when resetting orphaned `in_progress` tasks.
 pub async fn reconcile_interrupted_teamwork_runs(
     db: &Db,
     sink: Option<&Arc<dyn EventSink>>,
@@ -944,7 +955,13 @@ pub async fn ensure_teamwork_mcp_attached_for_session(
         if let Some(latest) = runs.first() {
             if matches!(
                 latest.status.as_str(),
-                "planning" | "awaiting_approval" | "running" | "paused" | "failed" | "synthesizing"
+                "planning"
+                    | "awaiting_approval"
+                    | "awaiting_gate"
+                    | "running"
+                    | "paused"
+                    | "failed"
+                    | "synthesizing"
             ) {
                 ensure_teamwork_mcp_attached(db, sink, acp_manager).await;
             }
@@ -3729,6 +3746,2137 @@ async fn run_single_check_task(
     task_id
 }
 
+// ---------------------------------------------------------------------------
+// Bounded Evaluator-Optimizer (`Review ⇄ Fix`) Loop Execution Engine
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopSubstepPhase {
+    Evaluator,
+    Optimizer,
+}
+
+impl LoopSubstepPhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            LoopSubstepPhase::Evaluator => "Evaluator",
+            LoopSubstepPhase::Optimizer => "Fixer",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopSubstepTelemetry {
+    #[serde(default)]
+    pub turns: i64,
+    #[serde(default)]
+    pub steps: i64,
+    #[serde(default)]
+    pub input_tokens: i64,
+    #[serde(default)]
+    pub output_tokens: i64,
+    #[serde(default)]
+    pub cached_read_tokens: i64,
+    #[serde(default)]
+    pub total_tokens: i64,
+    #[serde(default)]
+    pub llm_ms: i64,
+    #[serde(default)]
+    pub tool_ms: i64,
+}
+
+impl LoopSubstepTelemetry {
+    pub fn accumulate(&mut self, other: &LoopSubstepTelemetry) {
+        self.turns += other.turns;
+        self.steps += other.steps;
+        self.input_tokens += other.input_tokens;
+        self.output_tokens += other.output_tokens;
+        self.cached_read_tokens += other.cached_read_tokens;
+        self.total_tokens += other.total_tokens;
+        self.llm_ms += other.llm_ms;
+        self.tool_ms += other.tool_ms;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LoopSubstepRequest {
+    pub run: TeamworkRun,
+    pub cfg: TeamworkRunConfig,
+    pub parent_task: TeamworkTask,
+    pub phase: LoopSubstepPhase,
+    pub iteration: u32,
+    pub max_iterations: u32,
+    pub spec: LoopAgentSpec,
+    pub interpolated_prompt: String,
+    pub loop_context: TemplateLoopContext,
+    pub working_dir: Option<String>,
+    pub output_schema_json: Option<String>,
+    pub use_worktree: bool,
+    pub worktree_branch: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoopSubstepResult {
+    pub status: String,
+    pub summary: String,
+    pub outputs: Option<Value>,
+    pub error: Option<String>,
+    pub worker_session_id: Option<String>,
+    pub worktree_branch: Option<String>,
+    pub worktree_path: Option<String>,
+    pub duration_ms: u64,
+    pub telemetry: LoopSubstepTelemetry,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopPostFixCheckRecord {
+    pub command: String,
+    pub expect: String,
+    pub exit_code: i32,
+    pub passed: bool,
+    pub timed_out: bool,
+    pub duration_ms: u64,
+    pub stdout_tail: String,
+    pub stderr_tail: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopIterationRecord {
+    pub iteration: u32,
+    pub started_at: String,
+    pub completed_at: String,
+    pub verdict: String,
+    pub passed: bool,
+    #[serde(default)]
+    pub findings: Vec<String>,
+    #[serde(default)]
+    pub evaluator_summary: String,
+    #[serde(default)]
+    pub evaluator_outputs: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluator_session_id: Option<String>,
+    #[serde(default)]
+    pub evaluator_duration_ms: u64,
+    #[serde(default)]
+    pub evaluator_telemetry: LoopSubstepTelemetry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimizer_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimizer_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimizer_worktree_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimizer_duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimizer_telemetry: Option<LoopSubstepTelemetry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_fix_check: Option<LoopPostFixCheckRecord>,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub total_tokens: i64,
+}
+
+#[async_trait]
+pub trait LoopSubstepRunner: Send + Sync {
+    async fn run_substep(&self, req: LoopSubstepRequest) -> Result<LoopSubstepResult, String>;
+}
+
+/// Production `LoopSubstepRunner` backed by Helix's `WorkerExecutor` backends
+/// (`Local`, `RemoteHelix`, `SshRemote`, and `EphemeralContainer`).
+pub struct WorkerExecutorLoopSubstepRunner {
+    pub sink: Option<Arc<dyn EventSink>>,
+    pub db: Db,
+    pub acp_manager: Arc<AcpSessionManager>,
+}
+
+impl WorkerExecutorLoopSubstepRunner {
+    pub fn new(
+        sink: Option<Arc<dyn EventSink>>,
+        db: Db,
+        acp_manager: Arc<AcpSessionManager>,
+    ) -> Self {
+        Self {
+            sink,
+            db,
+            acp_manager,
+        }
+    }
+}
+
+async fn load_session_telemetry(db: &Db, session_id: &str) -> LoopSubstepTelemetry {
+    type MetricAggRow = (i64, i64, i64, i64, i64, i64, i64, i64);
+    let row: MetricAggRow = query_as(
+        "SELECT COUNT(*), COALESCE(SUM(steps),0), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cached_read_tokens),0), COALESCE(SUM(total_tokens),0), COALESCE(SUM(llm_ms),0), COALESCE(SUM(tool_ms),0) FROM session_turn_metrics WHERE session_id = ?",
+    )
+    .bind(session_id)
+    .fetch_one(db)
+    .await
+    .unwrap_or((0, 0, 0, 0, 0, 0, 0, 0));
+
+    LoopSubstepTelemetry {
+        turns: row.0,
+        steps: row.1,
+        input_tokens: row.2,
+        output_tokens: row.3,
+        cached_read_tokens: row.4,
+        total_tokens: row.5,
+        llm_ms: row.6,
+        tool_ms: row.7,
+    }
+}
+
+#[async_trait]
+impl LoopSubstepRunner for WorkerExecutorLoopSubstepRunner {
+    async fn run_substep(&self, req: LoopSubstepRequest) -> Result<LoopSubstepResult, String> {
+        let started = Instant::now();
+        let before_task = get_teamwork_task(&self.db, &req.parent_task.id).await?;
+
+        let default_role = match req.phase {
+            LoopSubstepPhase::Evaluator => "reviewer",
+            LoopSubstepPhase::Optimizer => "implementer",
+        };
+        let sub_role = req
+            .spec
+            .role
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_else(|| default_role.to_string());
+        let sub_title = req
+            .spec
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|t| format!("{} ({}/{})", t, req.iteration, req.max_iterations))
+            .unwrap_or_else(|| {
+                format!(
+                    "{} — {} ({}/{})",
+                    req.parent_task.title,
+                    req.phase.label(),
+                    req.iteration,
+                    req.max_iterations
+                )
+            });
+        let sub_agent = req
+            .spec
+            .agent_connection_id
+            .clone()
+            .or_else(|| before_task.agent_connection_id.clone());
+        let sub_target_node = req
+            .spec
+            .target_node_id
+            .clone()
+            .or_else(|| before_task.target_node_id.clone());
+        let sub_config_opts_json = if req.spec.config_options.is_empty() {
+            before_task.config_options_json.clone()
+        } else {
+            serde_json::to_string(&req.spec.config_options).unwrap_or_else(|_| "{}".to_string())
+        };
+        let sub_node_cfg_json = if req.spec.skills.is_empty() {
+            None
+        } else {
+            let mut sub_ncfg = WorkflowNodeConfig::default();
+            sub_ncfg.skills = req.spec.skills.clone();
+            serde_json::to_string(&sub_ncfg).ok()
+        };
+
+        let mut sub_task = before_task.clone();
+        sub_task.title = sub_title;
+        sub_task.description = req.interpolated_prompt.clone();
+        sub_task.acceptance_criteria = String::new();
+        sub_task.assigned_role = sub_role.clone();
+        sub_task.agent_connection_id = sub_agent.clone();
+        sub_task.config_options_json = sub_config_opts_json.clone();
+        sub_task.target_node_id = sub_target_node.clone();
+        sub_task.use_worktree = req.use_worktree;
+        sub_task.worktree_branch = req.worktree_branch.clone();
+        sub_task.output_schema_json = req.output_schema_json.clone();
+        sub_task.node_kind = "loop_substep".to_string();
+        sub_task.node_config_json = sub_node_cfg_json;
+        sub_task.rework_feedback = None;
+
+        // Prepare DB row for the substep so `teamwork_report_task_result` validates against
+        // this substep's schema and worktree settings while preserving `node_kind = 'loop'`,
+        // `loop_iteration`, `loop_max_iterations`, and `outputs_json`.
+        let now = Utc::now();
+        query(
+            "UPDATE teamwork_tasks SET status = 'in_progress', assigned_role = ?, agent_connection_id = ?, config_options_json = ?, target_node_id = ?, use_worktree = ?, worktree_branch = ?, output_schema_json = ?, rework_feedback = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
+        )
+        .bind(&sub_role)
+        .bind(&sub_agent)
+        .bind(&sub_config_opts_json)
+        .bind(&sub_target_node)
+        .bind(req.use_worktree)
+        .bind(&req.worktree_branch)
+        .bind(&req.output_schema_json)
+        .bind(&now)
+        .bind(&before_task.id)
+        .execute(&self.db)
+        .await
+        .map_err(|e| format!("Failed to prepare loop substep task row: {}", e))?;
+
+        let executor = select_worker_executor_for_task(&self.db, &sub_task, &req.cfg).await;
+        let outcome = executor
+            .execute(WorkerExecContext {
+                sink: self.sink.clone(),
+                db: self.db.clone(),
+                acp_manager: self.acp_manager.clone(),
+                run: req.run.clone(),
+                cfg: req.cfg.clone(),
+                task: sub_task.clone(),
+            })
+            .await;
+
+        let after_task = get_teamwork_task(&self.db, &before_task.id)
+            .await
+            .unwrap_or_else(|_| before_task.clone());
+
+        let reported_outputs = if after_task.outputs_json != before_task.outputs_json {
+            after_task
+                .outputs_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        } else {
+            None
+        };
+
+        let worker_session_id = after_task.worker_session_id.clone();
+        let telemetry = match worker_session_id.as_deref() {
+            Some(wsid) => load_session_telemetry(&self.db, wsid).await,
+            None => LoopSubstepTelemetry::default(),
+        };
+
+        let worktree_branch = if req.use_worktree {
+            after_task
+                .worktree_branch
+                .clone()
+                .or_else(|| req.worktree_branch.clone())
+        } else {
+            None
+        };
+        let worktree_path = if req.use_worktree {
+            resolve_task_session_worktree_path(&self.db, &after_task).await
+        } else {
+            None
+        };
+
+        let summary = after_task
+            .result_summary
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| outcome.error.clone())
+            .unwrap_or_else(|| format!("{} finished with status {}", req.phase.label(), outcome.status));
+        let error = outcome.error.clone().or_else(|| {
+            if outcome.status == "failed" || outcome.status == "needs_rework" {
+                after_task.rework_feedback.clone()
+            } else {
+                None
+            }
+        });
+
+        // Restore parent loop task metadata immediately so SQLite stays consistent.
+        let restore_now = Utc::now();
+        let _ = query(
+            "UPDATE teamwork_tasks SET status = 'in_progress', assigned_role = ?, agent_connection_id = ?, config_options_json = ?, target_node_id = ?, use_worktree = ?, worktree_branch = NULL, output_schema_json = ?, outputs_json = ?, rework_feedback = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
+        )
+        .bind(&before_task.assigned_role)
+        .bind(&before_task.agent_connection_id)
+        .bind(&before_task.config_options_json)
+        .bind(&before_task.target_node_id)
+        .bind(before_task.use_worktree)
+        .bind(&before_task.output_schema_json)
+        .bind(&before_task.outputs_json)
+        .bind(&restore_now)
+        .bind(&before_task.id)
+        .execute(&self.db)
+        .await;
+
+        Ok(LoopSubstepResult {
+            status: outcome.status,
+            summary,
+            outputs: reported_outputs,
+            error,
+            worker_session_id,
+            worktree_branch,
+            worktree_path,
+            duration_ms: started.elapsed().as_millis() as u64,
+            telemetry,
+        })
+    }
+}
+
+/// Strictly enforces the hard `1..=10` loop iteration cap (default `3`),
+/// regardless of any tampered DB `loop_max_iterations` or `node_config_json` value.
+pub fn resolve_effective_loop_max_iterations(
+    task: &TeamworkTask,
+    node_cfg: &WorkflowNodeConfig,
+) -> u32 {
+    if let Some(db_max) = task.loop_max_iterations {
+        return db_max.clamp(MIN_LOOP_ITERATIONS as i64, MAX_LOOP_ITERATIONS as i64) as u32;
+    }
+    clamp_loop_max_iterations(node_cfg.max_iterations)
+}
+
+/// Normalizes evaluator verdicts case-insensitively.
+/// Returns `Some(true)` for pass/approve verdicts, `Some(false)` for needs-fix/rework verdicts,
+/// and `None` for unrecognized values.
+pub fn parse_loop_verdict_pass(verdict: &str) -> Option<bool> {
+    match verdict.trim().to_ascii_lowercase().as_str() {
+        "pass" | "approve" | "approved" => Some(true),
+        "needs_rework" | "needs_fix" | "reject" | "rejected" | "fail" | "failed" => Some(false),
+        _ => None,
+    }
+}
+
+fn extract_loop_findings(outputs: &BTreeMap<String, Value>) -> Vec<String> {
+    let Some(val) = outputs.get("findings") else {
+        return Vec::new();
+    };
+    match val {
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| match item {
+                Value::String(s) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                }
+                Value::Null => None,
+                other => Some(other.to_string()),
+            })
+            .collect(),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Vec::new()
+            } else {
+                vec![trimmed.to_string()]
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn post_fix_record_to_map(rec: &LoopPostFixCheckRecord) -> BTreeMap<String, Value> {
+    let mut map = BTreeMap::new();
+    map.insert("command".to_string(), json!(rec.command));
+    map.insert("expect".to_string(), json!(rec.expect));
+    map.insert("exit_code".to_string(), json!(rec.exit_code));
+    map.insert("exitCode".to_string(), json!(rec.exit_code));
+    map.insert("passed".to_string(), json!(rec.passed));
+    map.insert("timed_out".to_string(), json!(rec.timed_out));
+    map.insert("timedOut".to_string(), json!(rec.timed_out));
+    map.insert("duration_ms".to_string(), json!(rec.duration_ms));
+    map.insert("durationMs".to_string(), json!(rec.duration_ms));
+    map.insert("stdout_tail".to_string(), json!(rec.stdout_tail));
+    map.insert("stdout".to_string(), json!(rec.stdout_tail));
+    map.insert("stderr_tail".to_string(), json!(rec.stderr_tail));
+    map.insert("stderr".to_string(), json!(rec.stderr_tail));
+    map.insert("detail".to_string(), json!(rec.detail));
+    map
+}
+
+fn restore_loop_history_from_outputs(outputs_json: Option<&str>) -> Vec<LoopIterationRecord> {
+    let Some(raw) = outputs_json.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    val.get("history")
+        .cloned()
+        .and_then(|h| serde_json::from_value::<Vec<LoopIterationRecord>>(h).ok())
+        .unwrap_or_default()
+}
+
+fn build_loop_context_from_history(
+    iteration: u32,
+    max_iterations: u32,
+    history: &[LoopIterationRecord],
+) -> TemplateLoopContext {
+    let mut ctx = TemplateLoopContext {
+        iteration,
+        max_iterations,
+        ..Default::default()
+    };
+    if let Some(last) = history.last() {
+        ctx.last_evaluator_outputs = last.evaluator_outputs.clone();
+        ctx.previous_findings = last.findings.clone();
+    }
+    if let Some(last_check) = history
+        .iter()
+        .rev()
+        .find_map(|entry| entry.post_fix_check.as_ref())
+    {
+        ctx.last_post_fix_check = post_fix_record_to_map(last_check);
+        ctx.previous_check_stderr = if !last_check.stderr_tail.trim().is_empty() {
+            last_check.stderr_tail.clone()
+        } else if !last_check.passed {
+            if !last_check.stdout_tail.trim().is_empty() {
+                last_check.stdout_tail.clone()
+            } else {
+                last_check.detail.clone()
+            }
+        } else {
+            String::new()
+        };
+        ctx.last_check_exit_code = Some(last_check.exit_code as i64);
+    }
+    ctx
+}
+
+fn aggregate_loop_telemetry(history: &[LoopIterationRecord]) -> (LoopSubstepTelemetry, u64) {
+    let mut total = LoopSubstepTelemetry::default();
+    let mut total_duration_ms: u64 = 0;
+    for entry in history {
+        total.accumulate(&entry.evaluator_telemetry);
+        if let Some(ref opt_tel) = entry.optimizer_telemetry {
+            total.accumulate(opt_tel);
+        }
+        if let Some(ref check) = entry.post_fix_check {
+            total.tool_ms += check.duration_ms as i64;
+        }
+        total_duration_ms = total_duration_ms.saturating_add(entry.duration_ms);
+    }
+    (total, total_duration_ms)
+}
+
+fn build_loop_outputs_value(
+    verdict: &str,
+    passed: bool,
+    exhausted: bool,
+    iterations_used: u32,
+    max_iterations: u32,
+    findings: &[String],
+    latest_evaluator_outputs: &BTreeMap<String, Value>,
+    history: &[LoopIterationRecord],
+) -> Value {
+    let (telemetry, total_duration_ms) = aggregate_loop_telemetry(history);
+    let last_post_fix_check = history
+        .iter()
+        .rev()
+        .find_map(|entry| entry.post_fix_check.as_ref())
+        .cloned();
+
+    let mut map = serde_json::Map::new();
+    for (k, v) in latest_evaluator_outputs {
+        map.insert(k.clone(), v.clone());
+    }
+    map.insert("verdict".to_string(), json!(verdict));
+    map.insert("passed".to_string(), json!(passed));
+    map.insert("exhausted".to_string(), json!(exhausted));
+    map.insert("findings".to_string(), json!(findings));
+    map.insert("iterations".to_string(), json!(iterations_used));
+    map.insert("iterationsUsed".to_string(), json!(iterations_used));
+    map.insert("iterations_used".to_string(), json!(iterations_used));
+    map.insert("maxIterations".to_string(), json!(max_iterations));
+    map.insert("history".to_string(), json!(history));
+    map.insert("telemetry".to_string(), json!(telemetry));
+    map.insert("totalDurationMs".to_string(), json!(total_duration_ms));
+    if let Some(check) = last_post_fix_check {
+        map.insert("lastPostFixCheck".to_string(), json!(check));
+    }
+    Value::Object(map)
+}
+
+fn build_loop_exhausted_gate_payload(
+    task: &TeamworkTask,
+    iterations_used: u32,
+    max_iterations: u32,
+    last_verdict: &str,
+    remaining_findings: &[String],
+    history: &[LoopIterationRecord],
+) -> Value {
+    let last_post_fix_check = history
+        .iter()
+        .rev()
+        .find_map(|entry| entry.post_fix_check.as_ref())
+        .cloned();
+    let reason = format!(
+        "Review ⇄ Fix Loop reached maximum iterations ({}/{}) with last verdict '{}'.",
+        iterations_used, max_iterations, last_verdict
+    );
+    let prompt = format!(
+        "Review ⇄ Fix Loop '{}' ({}) exhausted {}/{} iteration(s) (last verdict: '{}'). Inspect the remaining findings and iteration history, then choose Approve Anyway or Abort Run.",
+        task.task_key, task.title, iterations_used, max_iterations, last_verdict
+    );
+    json!({
+        "kind": "loop_exhausted",
+        "stepId": task.task_key,
+        "taskId": task.id,
+        "title": format!("Human Gate: {} (Loop Exhausted)", task.title),
+        "reason": reason,
+        "prompt": prompt,
+        "iteration": iterations_used,
+        "maxIterations": max_iterations,
+        "lastVerdict": last_verdict,
+        "remainingFindings": remaining_findings,
+        "lastPostFixCheck": last_post_fix_check,
+        "history": history,
+        "options": [
+            {
+                "id": "approve",
+                "label": "Approve Anyway",
+                "next": "continue",
+                "description": "Accept the current integration worktree state and unblock downstream stages."
+            },
+            {
+                "id": "abort",
+                "label": "Abort Run",
+                "next": "cancel",
+                "description": "Stop this workflow run without continuing downstream stages."
+            }
+        ],
+        "actions": {
+            "approve": {
+                "label": "Approve Anyway",
+                "next": "continue"
+            },
+            "reject": {
+                "label": "Abort Run",
+                "next": "cancel"
+            },
+            "abort": {
+                "label": "Abort Run",
+                "next": "cancel"
+            }
+        }
+    })
+}
+
+fn sanitize_loop_branch_segment(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "loop".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+async fn auto_commit_and_merge_loop_fixer_worktree(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    acp_manager: Option<&Arc<AcpSessionManager>>,
+    run: &TeamworkRun,
+    task: &TeamworkTask,
+    iteration: u32,
+    branch: &str,
+    worktree_path_hint: Option<&str>,
+    worker_session_id: Option<&str>,
+) -> Result<bool, String> {
+    let target_dir = resolve_run_working_dir(db, run).await?;
+    let mut resolved_wt_path = worktree_path_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && Path::new(s).exists())
+        .map(str::to_string);
+
+    if resolved_wt_path.is_none() {
+        let td = target_dir.clone();
+        let br = branch.to_string();
+        resolved_wt_path = tokio::task::spawn_blocking(move || {
+            find_worktree_path_for_branch(&td, &br).filter(|p| Path::new(p).exists())
+        })
+        .await
+        .ok()
+        .flatten();
+    }
+
+    if let Some(wt_dir) = resolved_wt_path.clone() {
+        let commit_msg = format!(
+            "chore(teamwork): auto-commit {} fix iteration {} ({})",
+            task.task_key,
+            iteration,
+            task.title.trim()
+        );
+        let committed =
+            tokio::task::spawn_blocking(move || auto_commit_worktree_dir(&wt_dir, &commit_msg))
+                .await
+                .map_err(|e| format!("Fixer worktree auto-commit task join error: {}", e))??;
+        if committed {
+            let _ = add_teamwork_note(
+                db,
+                sink,
+                run.id.clone(),
+                Some(task.id.clone()),
+                "system".to_string(),
+                "Orchestrator".to_string(),
+                "status".to_string(),
+                format!(
+                    "Auto-committed fixer worktree edits for {} (iteration {}) onto branch `{}`.",
+                    task.task_key, iteration, branch
+                ),
+            )
+            .await;
+        }
+    }
+
+    let commit_msg = format!(
+        "Merge Review ⇄ Fix Loop {} iteration {} ({})",
+        task.task_key, iteration, branch
+    );
+    let resolver = acp_manager
+        .map(|mgr| AcpMergeConflictResolver::new(sink.cloned(), db.clone(), mgr.clone(), run.clone()));
+    let max_attempts = if resolver.is_some() {
+        DEFAULT_CONFLICT_RESOLUTION_MAX_ATTEMPTS
+    } else {
+        0
+    };
+
+    let (outcome, resolved_conflicts) = merge_branch_with_optional_conflict_resolution(
+        &target_dir,
+        &run.id,
+        task,
+        branch,
+        &commit_msg,
+        resolver.as_ref().map(|r| r as &dyn MergeConflictResolver),
+        max_attempts,
+    )
+    .await?;
+
+    match outcome {
+        WorktreeMergeOutcome::Merged { already_merged } => {
+            verify_merged_and_clean_before_persisting(
+                &target_dir,
+                branch,
+                resolved_wt_path.as_deref(),
+            )
+            .await?;
+
+            if let Some(wt_path) = resolved_wt_path {
+                let td = target_dir.clone();
+                let br = branch.to_string();
+                let cleanup_res = tokio::task::spawn_blocking(move || {
+                    crate::worktree::cleanup_worktree_if_safe(&td, &wt_path, Some(&br), true, true)
+                })
+                .await
+                .ok()
+                .and_then(Result::ok);
+                if matches!(
+                    cleanup_res,
+                    Some(
+                        crate::worktree::SafeWorktreeCleanupOutcome::Removed { .. }
+                            | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { .. }
+                    )
+                ) {
+                    if let Some(wsid) = worker_session_id.filter(|s| !s.trim().is_empty()) {
+                        let _ = query(
+                            "UPDATE sessions SET worktree_path = NULL, updated_at = ? WHERE id = ?",
+                        )
+                        .bind(&Utc::now())
+                        .bind(wsid)
+                        .execute(db)
+                        .await;
+                    }
+                }
+            }
+
+            let note_msg = if already_merged {
+                format!(
+                    "Fixer worktree branch `{}` for {} (iteration {}) had no new commits to merge.",
+                    branch, task.task_key, iteration
+                )
+            } else if resolved_conflicts {
+                format!(
+                    "Resolved merge conflicts and merged fixer worktree branch `{}` for {} (iteration {}) into integration worktree.",
+                    branch, task.task_key, iteration
+                )
+            } else {
+                format!(
+                    "Merged fixer worktree branch `{}` for {} (iteration {}) into integration worktree.",
+                    branch, task.task_key, iteration
+                )
+            };
+            let _ = add_teamwork_note(
+                db,
+                sink,
+                run.id.clone(),
+                Some(task.id.clone()),
+                "loop".to_string(),
+                format!("Review ⇄ Fix Loop ({})", task.task_key),
+                "status".to_string(),
+                note_msg,
+            )
+            .await;
+            Ok(!already_merged)
+        }
+        WorktreeMergeOutcome::Conflict { message, .. } => Err(message),
+    }
+}
+
+async fn fail_loop_task(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    run_id: &str,
+    task_id: &str,
+    task_key: &str,
+    loop_iteration: u32,
+    max_iterations: u32,
+    outputs_json: Option<String>,
+    summary: String,
+    feedback: String,
+) -> String {
+    let now = Utc::now();
+    let _ = query(
+        "UPDATE teamwork_tasks SET status = 'failed', loop_iteration = ?, loop_max_iterations = ?, outputs_json = COALESCE(?, outputs_json), gate_payload_json = NULL, result_summary = ?, rework_feedback = ?, started_at = COALESCE(started_at, ?), completed_at = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(loop_iteration as i64)
+    .bind(max_iterations as i64)
+    .bind(&outputs_json)
+    .bind(&summary)
+    .bind(&feedback)
+    .bind(&now)
+    .bind(&now)
+    .bind(&now)
+    .bind(task_id)
+    .execute(db)
+    .await;
+    if let Ok(updated) = get_teamwork_task(db, task_id).await {
+        emit_task_updated(sink, &updated);
+    }
+    let _ = add_teamwork_note(
+        db,
+        sink,
+        run_id.to_string(),
+        Some(task_id.to_string()),
+        "loop".to_string(),
+        format!("Review ⇄ Fix Loop ({})", task_key),
+        "status".to_string(),
+        feedback,
+    )
+    .await;
+    task_id.to_string()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn trigger_loop_exhausted(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    run: &TeamworkRun,
+    task: &TeamworkTask,
+    policy: LoopExhaustedPolicy,
+    iterations_used: u32,
+    max_iterations: u32,
+    last_verdict: &str,
+    remaining_findings: &[String],
+    latest_evaluator_outputs: &BTreeMap<String, Value>,
+    history: &[LoopIterationRecord],
+) -> String {
+    let outputs_val = build_loop_outputs_value(
+        last_verdict,
+        false,
+        true,
+        iterations_used,
+        max_iterations,
+        remaining_findings,
+        latest_evaluator_outputs,
+        history,
+    );
+    let outputs_json = serde_json::to_string(&outputs_val).ok();
+    let now = Utc::now();
+
+    match policy {
+        LoopExhaustedPolicy::HumanGate => {
+            let gate_payload = build_loop_exhausted_gate_payload(
+                task,
+                iterations_used,
+                max_iterations,
+                last_verdict,
+                remaining_findings,
+                history,
+            );
+            let gate_payload_json = serde_json::to_string(&gate_payload).ok();
+            let summary = format!(
+                "Human Gate required: Review ⇄ Fix Loop exhausted ({}/{} iterations; last verdict: {})",
+                iterations_used, max_iterations, last_verdict
+            );
+            let _ = query(
+                "UPDATE teamwork_tasks SET status = 'awaiting_gate', loop_iteration = ?, loop_max_iterations = ?, outputs_json = ?, gate_payload_json = ?, result_summary = ?, rework_feedback = NULL, started_at = COALESCE(started_at, ?), completed_at = NULL, updated_at = ? WHERE id = ?",
+            )
+            .bind(iterations_used as i64)
+            .bind(max_iterations as i64)
+            .bind(&outputs_json)
+            .bind(&gate_payload_json)
+            .bind(&summary)
+            .bind(&now)
+            .bind(&now)
+            .bind(&task.id)
+            .execute(db)
+            .await;
+
+            if let Ok(updated) = get_teamwork_task(db, &task.id).await {
+                emit_task_updated(sink, &updated);
+            }
+            let findings_note = if remaining_findings.is_empty() {
+                "none reported".to_string()
+            } else {
+                remaining_findings.join("; ")
+            };
+            let _ = add_teamwork_note(
+                db,
+                sink,
+                run.id.clone(),
+                Some(task.id.clone()),
+                "loop".to_string(),
+                format!("Review ⇄ Fix Loop ({})", task.task_key),
+                "status".to_string(),
+                format!(
+                    "Review ⇄ Fix Loop `{}` reached max iterations ({}/{}) with verdict `{}` and escalated to Human Gate. Remaining findings: {}",
+                    task.task_key, iterations_used, max_iterations, last_verdict, findings_note
+                ),
+            )
+            .await;
+            task.id.clone()
+        }
+        LoopExhaustedPolicy::Fail => {
+            let findings_preview = if remaining_findings.is_empty() {
+                "none reported".to_string()
+            } else {
+                remaining_findings.join("; ")
+            };
+            let summary = format!(
+                "Review ⇄ Fix Loop exhausted ({}/{} iterations; last verdict: {})",
+                iterations_used, max_iterations, last_verdict
+            );
+            let diagnostic = format!(
+                "Review ⇄ Fix Loop `{}` exhausted maximum iterations ({}/{}); last verdict: {}; remaining findings: {}",
+                task.task_key, iterations_used, max_iterations, last_verdict, findings_preview
+            );
+            fail_loop_task(
+                db,
+                sink,
+                &run.id,
+                &task.id,
+                &task.task_key,
+                iterations_used,
+                max_iterations,
+                outputs_json,
+                summary,
+                diagnostic,
+            )
+            .await
+        }
+    }
+}
+
+fn collect_loop_output_search_roots(
+    run: &TeamworkRun,
+    working_dir: Option<&str>,
+    substep_worktree_path: Option<&str>,
+) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut push_if_exists = |candidate: Option<&str>| {
+        if let Some(p) = candidate.map(str::trim).filter(|s| !s.is_empty()) {
+            let pb = PathBuf::from(p);
+            if pb.exists() && !roots.contains(&pb) {
+                roots.push(pb);
+            }
+        }
+    };
+    push_if_exists(substep_worktree_path);
+    push_if_exists(run.integration_worktree_path.as_deref());
+    push_if_exists(working_dir);
+    let artifacts_dir = teamwork_run_artifacts_dir(&run.id);
+    if artifacts_dir.exists() && !roots.contains(&artifacts_dir) {
+        roots.push(artifacts_dir);
+    }
+    roots
+}
+
+/// Executes a bounded Evaluator-Optimizer (`Review ⇄ Fix`) loop task using an injectable
+/// `LoopSubstepRunner`. Uses real SQLite persistence, real template interpolation, real
+/// `postFixCheck` execution via `run_shell_check_command`, and real git worktree auto-commit
+/// and auto-merge.
+pub async fn execute_loop_task_with_runner(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Option<Arc<AcpSessionManager>>,
+    run: TeamworkRun,
+    cfg: TeamworkRunConfig,
+    initial_task: TeamworkTask,
+    runner: Arc<dyn LoopSubstepRunner>,
+) -> String {
+    let task_id = initial_task.id.clone();
+    let task = get_teamwork_task(&db, &task_id)
+        .await
+        .unwrap_or(initial_task);
+
+    let Some(node_cfg) = parse_workflow_node_config(task.node_config_json.as_deref()) else {
+        let msg = format!(
+            "Review ⇄ Fix Loop '{}' is missing valid workflow node configuration.",
+            task.task_key
+        );
+        return fail_loop_task(
+            &db,
+            sink.as_ref(),
+            &run.id,
+            &task_id,
+            &task.task_key,
+            task.loop_iteration.max(0) as u32,
+            clamp_loop_max_iterations(None),
+            None,
+            msg.clone(),
+            msg,
+        )
+        .await;
+    };
+
+    let max_iterations = resolve_effective_loop_max_iterations(&task, &node_cfg);
+    let on_exhausted = node_cfg
+        .on_exhausted
+        .unwrap_or(LoopExhaustedPolicy::HumanGate);
+
+    let Some(evaluator_spec) = node_cfg.evaluator.clone() else {
+        let msg = format!(
+            "Review ⇄ Fix Loop '{}' is missing its `evaluator` step configuration.",
+            task.task_key
+        );
+        return fail_loop_task(
+            &db,
+            sink.as_ref(),
+            &run.id,
+            &task_id,
+            &task.task_key,
+            task.loop_iteration.max(0) as u32,
+            max_iterations,
+            None,
+            msg.clone(),
+            msg,
+        )
+        .await;
+    };
+
+    // Persist clamped `loop_max_iterations` and `in_progress` status immediately.
+    let start_now = Utc::now();
+    let _ = query(
+        "UPDATE teamwork_tasks SET status = 'in_progress', loop_max_iterations = ?, started_at = COALESCE(started_at, ?), completed_at = NULL, updated_at = ? WHERE id = ?",
+    )
+    .bind(max_iterations as i64)
+    .bind(&start_now)
+    .bind(&start_now)
+    .bind(&task_id)
+    .execute(&db)
+    .await;
+
+    // Restore persisted iteration count and history from SQLite so restarts never reset
+    // `loop_iteration` to 0 or exceed `max_iterations`.
+    let persisted_iter = u32::try_from(task.loop_iteration.max(0)).unwrap_or(u32::MAX);
+    let mut history = restore_loop_history_from_outputs(task.outputs_json.as_deref());
+
+    if persisted_iter >= max_iterations {
+        let (last_verdict, remaining_findings, latest_eval_outputs) = match history.last() {
+            Some(last) => (
+                last.verdict.clone(),
+                last.findings.clone(),
+                last.evaluator_outputs.clone(),
+            ),
+            None => (
+                "needs_rework".to_string(),
+                Vec::new(),
+                BTreeMap::new(),
+            ),
+        };
+        return trigger_loop_exhausted(
+            &db,
+            sink.as_ref(),
+            &run,
+            &task,
+            on_exhausted,
+            persisted_iter.min(max_iterations),
+            max_iterations,
+            &last_verdict,
+            &remaining_findings,
+            &latest_eval_outputs,
+            &history,
+        )
+        .await;
+    }
+
+    let start_iter = persisted_iter.saturating_add(1).max(MIN_LOOP_ITERATIONS);
+    let mut loop_ctx = build_loop_context_from_history(start_iter, max_iterations, &history);
+
+    for iter in start_iter..=max_iterations {
+        let iter_started_at = Utc::now();
+        let iter_started_instant = Instant::now();
+        loop_ctx.iteration = iter;
+        loop_ctx.max_iterations = max_iterations;
+
+        // Persist `loop_iteration` BEFORE running the evaluator so crashes never lose progress.
+        let _ = query(
+            "UPDATE teamwork_tasks SET status = 'in_progress', loop_iteration = ?, loop_max_iterations = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(iter as i64)
+        .bind(max_iterations as i64)
+        .bind(&iter_started_at)
+        .bind(&task_id)
+        .execute(&db)
+        .await;
+        if let Ok(updated) = get_teamwork_task(&db, &task_id).await {
+            emit_task_updated(sink.as_ref(), &updated);
+        }
+
+        let all_tasks = list_teamwork_tasks(&db, &run.id).await.unwrap_or_default();
+        let working_dir = resolve_check_working_dir(&db, &run).await;
+        let mut eval_template_ctx =
+            TemplateContext::from_run_and_tasks(&run, &all_tasks, working_dir.as_deref());
+        eval_template_ctx.loop_ctx = Some(loop_ctx.clone());
+
+        let evaluator_prompt = match interpolate_template(&evaluator_spec.prompt, &eval_template_ctx)
+        {
+            Ok(p) => p,
+            Err(err) => {
+                let msg = format!(
+                    "Review ⇄ Fix Loop '{}' evaluator prompt interpolation failed (iteration {}/{}): {}",
+                    task.task_key, iter, max_iterations, err
+                );
+                let out_json = serde_json::to_string(&build_loop_outputs_value(
+                    "failed",
+                    false,
+                    false,
+                    iter,
+                    max_iterations,
+                    &loop_ctx.previous_findings,
+                    &loop_ctx.last_evaluator_outputs,
+                    &history,
+                ))
+                .ok();
+                return fail_loop_task(
+                    &db,
+                    sink.as_ref(),
+                    &run.id,
+                    &task_id,
+                    &task.task_key,
+                    iter,
+                    max_iterations,
+                    out_json,
+                    msg.clone(),
+                    msg,
+                )
+                .await;
+            }
+        };
+
+        let eval_schema_json = if evaluator_spec.outputs.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&evaluator_spec.outputs).ok()
+        };
+        let eval_use_worktree = evaluator_spec.use_worktree.unwrap_or(false);
+        let eval_branch = if eval_use_worktree {
+            let short_run = &run.id[..8.min(run.id.len())];
+            Some(format!(
+                "helix/tw-{}-{}-eval-{}",
+                short_run,
+                sanitize_loop_branch_segment(&task.task_key),
+                iter
+            ))
+        } else {
+            None
+        };
+
+        let eval_res = match runner
+            .run_substep(LoopSubstepRequest {
+                run: run.clone(),
+                cfg: cfg.clone(),
+                parent_task: task.clone(),
+                phase: LoopSubstepPhase::Evaluator,
+                iteration: iter,
+                max_iterations,
+                spec: evaluator_spec.clone(),
+                interpolated_prompt: evaluator_prompt,
+                loop_context: loop_ctx.clone(),
+                working_dir: working_dir.clone(),
+                output_schema_json: eval_schema_json,
+                use_worktree: eval_use_worktree,
+                worktree_branch: eval_branch,
+            })
+            .await
+        {
+            Ok(r) => r,
+            Err(err) => {
+                let msg = format!(
+                    "Review ⇄ Fix Loop '{}' evaluator execution failed (iteration {}/{}): {}",
+                    task.task_key, iter, max_iterations, err
+                );
+                let out_json = serde_json::to_string(&build_loop_outputs_value(
+                    "failed",
+                    false,
+                    false,
+                    iter,
+                    max_iterations,
+                    &loop_ctx.previous_findings,
+                    &loop_ctx.last_evaluator_outputs,
+                    &history,
+                ))
+                .ok();
+                return fail_loop_task(
+                    &db,
+                    sink.as_ref(),
+                    &run.id,
+                    &task_id,
+                    &task.task_key,
+                    iter,
+                    max_iterations,
+                    out_json,
+                    msg.clone(),
+                    msg,
+                )
+                .await;
+            }
+        };
+
+        if eval_res.status == "failed" {
+            let detail = eval_res
+                .error
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&eval_res.summary);
+            let msg = format!(
+                "Review ⇄ Fix Loop '{}' evaluator failed (iteration {}/{}): {}",
+                task.task_key, iter, max_iterations, detail
+            );
+            let out_json = serde_json::to_string(&build_loop_outputs_value(
+                "failed",
+                false,
+                false,
+                iter,
+                max_iterations,
+                &loop_ctx.previous_findings,
+                &loop_ctx.last_evaluator_outputs,
+                &history,
+            ))
+            .ok();
+            return fail_loop_task(
+                &db,
+                sink.as_ref(),
+                &run.id,
+                &task_id,
+                &task.task_key,
+                iter,
+                max_iterations,
+                out_json,
+                msg.clone(),
+                msg,
+            )
+            .await;
+        }
+
+        // Normalize evaluator outputs; if an agent called `needs_rework` without an explicit
+        // `verdict`, synthesize `verdict = "needs_rework"` and findings from its feedback/summary.
+        let mut raw_eval_outputs = eval_res
+            .outputs
+            .clone()
+            .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+        if eval_res.status == "needs_rework" {
+            if let Some(obj) = raw_eval_outputs.as_object_mut() {
+                obj.entry("verdict".to_string())
+                    .or_insert_with(|| json!("needs_rework"));
+                if !obj.contains_key("findings") {
+                    let fb = eval_res
+                        .error
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(eval_res.summary.trim());
+                    if !fb.is_empty() {
+                        obj.insert("findings".to_string(), json!([fb]));
+                    }
+                }
+            }
+        }
+
+        if !evaluator_spec.outputs.is_empty() {
+            let search_roots = collect_loop_output_search_roots(
+                &run,
+                working_dir.as_deref(),
+                eval_res.worktree_path.as_deref(),
+            );
+            if let Err(violations) =
+                validate_step_outputs(&raw_eval_outputs, &evaluator_spec.outputs, &search_roots)
+            {
+                let msg = format!(
+                    "Review ⇄ Fix Loop '{}' evaluator outputs failed schema validation (iteration {}/{}): {}",
+                    task.task_key,
+                    iter,
+                    max_iterations,
+                    violations.join("; ")
+                );
+                let out_json = serde_json::to_string(&build_loop_outputs_value(
+                    "failed",
+                    false,
+                    false,
+                    iter,
+                    max_iterations,
+                    &loop_ctx.previous_findings,
+                    &loop_ctx.last_evaluator_outputs,
+                    &history,
+                ))
+                .ok();
+                return fail_loop_task(
+                    &db,
+                    sink.as_ref(),
+                    &run.id,
+                    &task_id,
+                    &task.task_key,
+                    iter,
+                    max_iterations,
+                    out_json,
+                    msg.clone(),
+                    msg,
+                )
+                .await;
+            }
+        }
+
+        let eval_outputs_map: BTreeMap<String, Value> = match raw_eval_outputs.as_object() {
+            Some(obj) => obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            None => {
+                let msg = format!(
+                    "Review ⇄ Fix Loop '{}' evaluator outputs must be a JSON object (iteration {}/{}).",
+                    task.task_key, iter, max_iterations
+                );
+                let out_json = serde_json::to_string(&build_loop_outputs_value(
+                    "failed",
+                    false,
+                    false,
+                    iter,
+                    max_iterations,
+                    &loop_ctx.previous_findings,
+                    &loop_ctx.last_evaluator_outputs,
+                    &history,
+                ))
+                .ok();
+                return fail_loop_task(
+                    &db,
+                    sink.as_ref(),
+                    &run.id,
+                    &task_id,
+                    &task.task_key,
+                    iter,
+                    max_iterations,
+                    out_json,
+                    msg.clone(),
+                    msg,
+                )
+                .await;
+            }
+        };
+
+        let findings = extract_loop_findings(&eval_outputs_map);
+        let raw_verdict = eval_outputs_map
+            .get("verdict")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        // Update loop_ctx with the latest evaluator outputs before evaluating `passWhen` or fixer prompt.
+        loop_ctx.last_evaluator_outputs = eval_outputs_map.clone();
+        loop_ctx.previous_findings = findings.clone();
+
+        let (passed, verdict_label) = if let Some(pass_expr) = node_cfg
+            .pass_when
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let mut pass_ctx = eval_template_ctx.clone();
+            pass_ctx.loop_ctx = Some(loop_ctx.clone());
+            match evaluate_when_expr(pass_expr, &pass_ctx) {
+                Ok(is_pass) => {
+                    let label = raw_verdict.unwrap_or_else(|| {
+                        if is_pass {
+                            "pass".to_string()
+                        } else {
+                            "needs_rework".to_string()
+                        }
+                    });
+                    (is_pass, label)
+                }
+                Err(err) => {
+                    let msg = format!(
+                        "Review ⇄ Fix Loop '{}' passWhen expression `{}` failed (iteration {}/{}): {}",
+                        task.task_key, pass_expr, iter, max_iterations, err
+                    );
+                    let out_json = serde_json::to_string(&build_loop_outputs_value(
+                        "failed",
+                        false,
+                        false,
+                        iter,
+                        max_iterations,
+                        &findings,
+                        &eval_outputs_map,
+                        &history,
+                    ))
+                    .ok();
+                    return fail_loop_task(
+                        &db,
+                        sink.as_ref(),
+                        &run.id,
+                        &task_id,
+                        &task.task_key,
+                        iter,
+                        max_iterations,
+                        out_json,
+                        msg.clone(),
+                        msg,
+                    )
+                    .await;
+                }
+            }
+        } else {
+            let Some(ref v) = raw_verdict else {
+                let msg = format!(
+                    "Review ⇄ Fix Loop '{}' evaluator must return a structured `verdict` output (pass/approve or needs_rework/needs_fix) on iteration {}/{}.",
+                    task.task_key, iter, max_iterations
+                );
+                let out_json = serde_json::to_string(&build_loop_outputs_value(
+                    "failed",
+                    false,
+                    false,
+                    iter,
+                    max_iterations,
+                    &findings,
+                    &eval_outputs_map,
+                    &history,
+                ))
+                .ok();
+                return fail_loop_task(
+                    &db,
+                    sink.as_ref(),
+                    &run.id,
+                    &task_id,
+                    &task.task_key,
+                    iter,
+                    max_iterations,
+                    out_json,
+                    msg.clone(),
+                    msg,
+                )
+                .await;
+            };
+            match parse_loop_verdict_pass(v) {
+                Some(is_pass) => (is_pass, v.clone()),
+                None => {
+                    let msg = format!(
+                        "Review ⇄ Fix Loop '{}' evaluator returned unrecognized verdict '{}' (expected pass, approve, approved, needs_rework, needs_fix, reject, or fail) on iteration {}/{}.",
+                        task.task_key, v, iter, max_iterations
+                    );
+                    let out_json = serde_json::to_string(&build_loop_outputs_value(
+                        "failed",
+                        false,
+                        false,
+                        iter,
+                        max_iterations,
+                        &findings,
+                        &eval_outputs_map,
+                        &history,
+                    ))
+                    .ok();
+                    return fail_loop_task(
+                        &db,
+                        sink.as_ref(),
+                        &run.id,
+                        &task_id,
+                        &task.task_key,
+                        iter,
+                        max_iterations,
+                        out_json,
+                        msg.clone(),
+                        msg,
+                    )
+                    .await;
+                }
+            }
+        };
+
+        let mut iter_record = LoopIterationRecord {
+            iteration: iter,
+            started_at: iter_started_at.to_rfc3339(),
+            completed_at: Utc::now().to_rfc3339(),
+            verdict: verdict_label.clone(),
+            passed,
+            findings: findings.clone(),
+            evaluator_summary: eval_res.summary.clone(),
+            evaluator_outputs: eval_outputs_map.clone(),
+            evaluator_session_id: eval_res.worker_session_id.clone(),
+            evaluator_duration_ms: eval_res.duration_ms,
+            evaluator_telemetry: eval_res.telemetry.clone(),
+            optimizer_summary: None,
+            optimizer_session_id: None,
+            optimizer_worktree_branch: None,
+            optimizer_duration_ms: None,
+            optimizer_telemetry: None,
+            post_fix_check: None,
+            duration_ms: iter_started_instant.elapsed().as_millis() as u64,
+            total_tokens: eval_res.telemetry.total_tokens,
+        };
+
+        // Pass -> finalize loop cleanly and unblock downstream DAG stages!
+        if passed {
+            history.push(iter_record);
+            let final_outputs = build_loop_outputs_value(
+                &verdict_label,
+                true,
+                false,
+                iter,
+                max_iterations,
+                &findings,
+                &eval_outputs_map,
+                &history,
+            );
+            let final_outputs_json = serde_json::to_string(&final_outputs).ok();
+            let now = Utc::now();
+            let summary = format!(
+                "Review ⇄ Fix Loop passed on iteration {}/{} (verdict: {})",
+                iter, max_iterations, verdict_label
+            );
+            let _ = query(
+                "UPDATE teamwork_tasks SET status = 'completed', loop_iteration = ?, loop_max_iterations = ?, outputs_json = ?, gate_payload_json = NULL, result_summary = ?, rework_feedback = NULL, started_at = COALESCE(started_at, ?), completed_at = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(iter as i64)
+            .bind(max_iterations as i64)
+            .bind(&final_outputs_json)
+            .bind(&summary)
+            .bind(&now)
+            .bind(&now)
+            .bind(&now)
+            .bind(&task_id)
+            .execute(&db)
+            .await;
+
+            if let Ok(updated) = get_teamwork_task(&db, &task_id).await {
+                emit_task_updated(sink.as_ref(), &updated);
+            }
+            let _ = add_teamwork_note(
+                &db,
+                sink.as_ref(),
+                run.id.clone(),
+                Some(task_id.clone()),
+                "loop".to_string(),
+                format!("Review ⇄ Fix Loop ({})", task.task_key),
+                "status".to_string(),
+                format!(
+                    "Review ⇄ Fix Loop `{}` passed on iteration {}/{} (verdict: `{}`).",
+                    task.task_key, iter, max_iterations, verdict_label
+                ),
+            )
+            .await;
+            return task_id;
+        }
+
+        // Needs fix AND iteration cap reached -> DO NOT run fixer; escalate deterministically.
+        if iter >= max_iterations {
+            history.push(iter_record);
+            return trigger_loop_exhausted(
+                &db,
+                sink.as_ref(),
+                &run,
+                &task,
+                on_exhausted,
+                iter,
+                max_iterations,
+                &verdict_label,
+                &findings,
+                &eval_outputs_map,
+                &history,
+            )
+            .await;
+        }
+
+        // Persist incremental evaluator result before running fixer so mid-iteration crashes keep findings.
+        {
+            let mut preview_history = history.clone();
+            preview_history.push(iter_record.clone());
+            let interim_outputs = serde_json::to_string(&build_loop_outputs_value(
+                &verdict_label,
+                false,
+                false,
+                iter,
+                max_iterations,
+                &findings,
+                &eval_outputs_map,
+                &preview_history,
+            ))
+            .ok();
+            let _ = query(
+                "UPDATE teamwork_tasks SET outputs_json = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(&interim_outputs)
+            .bind(&Utc::now())
+            .bind(&task_id)
+            .execute(&db)
+            .await;
+        }
+
+        let _ = add_teamwork_note(
+            &db,
+            sink.as_ref(),
+            run.id.clone(),
+            Some(task_id.clone()),
+            "loop".to_string(),
+            format!("Review ⇄ Fix Loop ({})", task.task_key),
+            "finding".to_string(),
+            format!(
+                "Iteration {}/{} returned `{}` ({} finding(s)); dispatching fixer.",
+                iter,
+                max_iterations,
+                verdict_label,
+                findings.len()
+            ),
+        )
+        .await;
+
+        // Run optimizer / fixer substep
+        let Some(optimizer_spec) = node_cfg.optimizer.clone() else {
+            history.push(iter_record);
+            let msg = format!(
+                "Review ⇄ Fix Loop '{}' returned `{}` on iteration {}/{}, but has no `optimizer`/`fixer` step configured.",
+                task.task_key, verdict_label, iter, max_iterations
+            );
+            let out_json = serde_json::to_string(&build_loop_outputs_value(
+                &verdict_label,
+                false,
+                false,
+                iter,
+                max_iterations,
+                &findings,
+                &eval_outputs_map,
+                &history,
+            ))
+            .ok();
+            return fail_loop_task(
+                &db,
+                sink.as_ref(),
+                &run.id,
+                &task_id,
+                &task.task_key,
+                iter,
+                max_iterations,
+                out_json,
+                msg.clone(),
+                msg,
+            )
+            .await;
+        };
+
+        let mut opt_template_ctx = eval_template_ctx.clone();
+        opt_template_ctx.loop_ctx = Some(loop_ctx.clone());
+        let optimizer_prompt = match interpolate_template(&optimizer_spec.prompt, &opt_template_ctx)
+        {
+            Ok(p) => p,
+            Err(err) => {
+                history.push(iter_record);
+                let msg = format!(
+                    "Review ⇄ Fix Loop '{}' fixer prompt interpolation failed (iteration {}/{}): {}",
+                    task.task_key, iter, max_iterations, err
+                );
+                let out_json = serde_json::to_string(&build_loop_outputs_value(
+                    &verdict_label,
+                    false,
+                    false,
+                    iter,
+                    max_iterations,
+                    &findings,
+                    &eval_outputs_map,
+                    &history,
+                ))
+                .ok();
+                return fail_loop_task(
+                    &db,
+                    sink.as_ref(),
+                    &run.id,
+                    &task_id,
+                    &task.task_key,
+                    iter,
+                    max_iterations,
+                    out_json,
+                    msg.clone(),
+                    msg,
+                )
+                .await;
+            }
+        };
+
+        let opt_schema_json = if optimizer_spec.outputs.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&optimizer_spec.outputs).ok()
+        };
+        let opt_use_worktree = optimizer_spec.use_worktree.unwrap_or(true);
+        let opt_branch = if opt_use_worktree {
+            let short_run = &run.id[..8.min(run.id.len())];
+            Some(format!(
+                "helix/tw-{}-{}-fix-{}",
+                short_run,
+                sanitize_loop_branch_segment(&task.task_key),
+                iter
+            ))
+        } else {
+            None
+        };
+
+        let opt_res = match runner
+            .run_substep(LoopSubstepRequest {
+                run: run.clone(),
+                cfg: cfg.clone(),
+                parent_task: task.clone(),
+                phase: LoopSubstepPhase::Optimizer,
+                iteration: iter,
+                max_iterations,
+                spec: optimizer_spec.clone(),
+                interpolated_prompt: optimizer_prompt,
+                loop_context: loop_ctx.clone(),
+                working_dir: working_dir.clone(),
+                output_schema_json: opt_schema_json,
+                use_worktree: opt_use_worktree,
+                worktree_branch: opt_branch.clone(),
+            })
+            .await
+        {
+            Ok(r) => r,
+            Err(err) => {
+                history.push(iter_record);
+                let msg = format!(
+                    "Review ⇄ Fix Loop '{}' fixer execution failed (iteration {}/{}): {}",
+                    task.task_key, iter, max_iterations, err
+                );
+                let out_json = serde_json::to_string(&build_loop_outputs_value(
+                    &verdict_label,
+                    false,
+                    false,
+                    iter,
+                    max_iterations,
+                    &findings,
+                    &eval_outputs_map,
+                    &history,
+                ))
+                .ok();
+                return fail_loop_task(
+                    &db,
+                    sink.as_ref(),
+                    &run.id,
+                    &task_id,
+                    &task.task_key,
+                    iter,
+                    max_iterations,
+                    out_json,
+                    msg.clone(),
+                    msg,
+                )
+                .await;
+            }
+        };
+
+        iter_record.optimizer_summary = Some(opt_res.summary.clone());
+        iter_record.optimizer_session_id = opt_res.worker_session_id.clone();
+        iter_record.optimizer_worktree_branch = opt_res.worktree_branch.clone();
+        iter_record.optimizer_duration_ms = Some(opt_res.duration_ms);
+        iter_record.optimizer_telemetry = Some(opt_res.telemetry.clone());
+        iter_record.total_tokens += opt_res.telemetry.total_tokens;
+
+        if opt_res.status == "failed" {
+            iter_record.completed_at = Utc::now().to_rfc3339();
+            iter_record.duration_ms = iter_started_instant.elapsed().as_millis() as u64;
+            history.push(iter_record);
+            let detail = opt_res
+                .error
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&opt_res.summary);
+            let msg = format!(
+                "Review ⇄ Fix Loop '{}' fixer failed (iteration {}/{}): {}",
+                task.task_key, iter, max_iterations, detail
+            );
+            let out_json = serde_json::to_string(&build_loop_outputs_value(
+                &verdict_label,
+                false,
+                false,
+                iter,
+                max_iterations,
+                &findings,
+                &eval_outputs_map,
+                &history,
+            ))
+            .ok();
+            return fail_loop_task(
+                &db,
+                sink.as_ref(),
+                &run.id,
+                &task_id,
+                &task.task_key,
+                iter,
+                max_iterations,
+                out_json,
+                msg.clone(),
+                msg,
+            )
+            .await;
+        }
+
+        if !optimizer_spec.outputs.is_empty() {
+            let opt_out = opt_res
+                .outputs
+                .clone()
+                .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+            let search_roots = collect_loop_output_search_roots(
+                &run,
+                working_dir.as_deref(),
+                opt_res.worktree_path.as_deref(),
+            );
+            if let Err(violations) =
+                validate_step_outputs(&opt_out, &optimizer_spec.outputs, &search_roots)
+            {
+                iter_record.completed_at = Utc::now().to_rfc3339();
+                iter_record.duration_ms = iter_started_instant.elapsed().as_millis() as u64;
+                history.push(iter_record);
+                let msg = format!(
+                    "Review ⇄ Fix Loop '{}' fixer outputs failed schema validation (iteration {}/{}): {}",
+                    task.task_key,
+                    iter,
+                    max_iterations,
+                    violations.join("; ")
+                );
+                let out_json = serde_json::to_string(&build_loop_outputs_value(
+                    &verdict_label,
+                    false,
+                    false,
+                    iter,
+                    max_iterations,
+                    &findings,
+                    &eval_outputs_map,
+                    &history,
+                ))
+                .ok();
+                return fail_loop_task(
+                    &db,
+                    sink.as_ref(),
+                    &run.id,
+                    &task_id,
+                    &task.task_key,
+                    iter,
+                    max_iterations,
+                    out_json,
+                    msg.clone(),
+                    msg,
+                )
+                .await;
+            }
+        }
+
+        // Auto-commit and auto-merge fixer worktree edits into the integration worktree
+        if opt_use_worktree {
+            if let Some(ref merge_branch) = opt_res.worktree_branch {
+                if let Err(merge_err) = auto_commit_and_merge_loop_fixer_worktree(
+                    &db,
+                    sink.as_ref(),
+                    acp_manager.as_ref(),
+                    &run,
+                    &task,
+                    iter,
+                    merge_branch,
+                    opt_res.worktree_path.as_deref(),
+                    opt_res.worker_session_id.as_deref(),
+                )
+                .await
+                {
+                    iter_record.completed_at = Utc::now().to_rfc3339();
+                    iter_record.duration_ms = iter_started_instant.elapsed().as_millis() as u64;
+                    history.push(iter_record);
+                    let out_json = serde_json::to_string(&build_loop_outputs_value(
+                        &verdict_label,
+                        false,
+                        false,
+                        iter,
+                        max_iterations,
+                        &findings,
+                        &eval_outputs_map,
+                        &history,
+                    ))
+                    .ok();
+                    let block_msg = format!(
+                        "Blocked waiting for fixer worktree merge resolution on {} (iteration {}/{}): {}",
+                        task.task_key, iter, max_iterations, merge_err
+                    );
+                    let now = Utc::now();
+                    let _ = query(
+                        "UPDATE teamwork_tasks SET status = 'blocked', loop_iteration = ?, loop_max_iterations = ?, outputs_json = ?, worktree_branch = ?, worktree_merged = 0, worktree_merge_error = ?, result_summary = ?, rework_feedback = ?, completed_at = NULL, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(iter as i64)
+                    .bind(max_iterations as i64)
+                    .bind(&out_json)
+                    .bind(merge_branch)
+                    .bind(&merge_err)
+                    .bind(&block_msg)
+                    .bind(&block_msg)
+                    .bind(&now)
+                    .bind(&task_id)
+                    .execute(&db)
+                    .await;
+                    if let Ok(updated) = get_teamwork_task(&db, &task_id).await {
+                        emit_task_updated(sink.as_ref(), &updated);
+                    }
+                    let _ = add_teamwork_note(
+                        &db,
+                        sink.as_ref(),
+                        run.id.clone(),
+                        Some(task_id.clone()),
+                        "loop".to_string(),
+                        format!("Review ⇄ Fix Loop ({})", task.task_key),
+                        "status".to_string(),
+                        block_msg,
+                    )
+                    .await;
+                    return task_id;
+                }
+            }
+        }
+
+        // Optional deterministic `postFixCheck` Shell Check in integration worktree
+        if let Some(ref check_spec) = node_cfg.post_fix_check {
+            let raw_cmd = check_spec.command.trim();
+            if !raw_cmd.is_empty() {
+                let mut check_template_ctx = eval_template_ctx.clone();
+                check_template_ctx.loop_ctx = Some(loop_ctx.clone());
+                let check_cmd = match interpolate_template(raw_cmd, &check_template_ctx) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        iter_record.completed_at = Utc::now().to_rfc3339();
+                        iter_record.duration_ms = iter_started_instant.elapsed().as_millis() as u64;
+                        history.push(iter_record);
+                        let msg = format!(
+                            "Review ⇄ Fix Loop '{}' postFixCheck command interpolation failed (iteration {}/{}): {}",
+                            task.task_key, iter, max_iterations, err
+                        );
+                        let out_json = serde_json::to_string(&build_loop_outputs_value(
+                            &verdict_label,
+                            false,
+                            false,
+                            iter,
+                            max_iterations,
+                            &findings,
+                            &eval_outputs_map,
+                            &history,
+                        ))
+                        .ok();
+                        return fail_loop_task(
+                            &db,
+                            sink.as_ref(),
+                            &run.id,
+                            &task_id,
+                            &task.task_key,
+                            iter,
+                            max_iterations,
+                            out_json,
+                            msg.clone(),
+                            msg,
+                        )
+                        .await;
+                    }
+                };
+                let check_pattern = match check_spec
+                    .pattern
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw_pat) => match interpolate_template(raw_pat, &check_template_ctx) {
+                        Ok(p) => Some(p),
+                        Err(err) => {
+                            iter_record.completed_at = Utc::now().to_rfc3339();
+                            iter_record.duration_ms =
+                                iter_started_instant.elapsed().as_millis() as u64;
+                            history.push(iter_record);
+                            let msg = format!(
+                                "Review ⇄ Fix Loop '{}' postFixCheck pattern interpolation failed (iteration {}/{}): {}",
+                                task.task_key, iter, max_iterations, err
+                            );
+                            let out_json = serde_json::to_string(&build_loop_outputs_value(
+                                &verdict_label,
+                                false,
+                                false,
+                                iter,
+                                max_iterations,
+                                &findings,
+                                &eval_outputs_map,
+                                &history,
+                            ))
+                            .ok();
+                            return fail_loop_task(
+                                &db,
+                                sink.as_ref(),
+                                &run.id,
+                                &task_id,
+                                &task.task_key,
+                                iter,
+                                max_iterations,
+                                out_json,
+                                msg.clone(),
+                                msg,
+                            )
+                            .await;
+                        }
+                    },
+                    None => None,
+                };
+
+                let check_timeout = check_spec
+                    .timeout_seconds
+                    .unwrap_or(DEFAULT_CHECK_TIMEOUT_SECONDS)
+                    .max(1);
+                let check_expect = check_spec.expect.unwrap_or(CheckExpectation::Exit0);
+                let check_cwd = resolve_check_working_dir(&db, &run).await;
+
+                let exec = run_shell_check_command(&check_cmd, check_cwd.as_deref(), check_timeout).await;
+                let (check_passed, check_detail) = evaluate_shell_check_expectation(
+                    check_expect,
+                    check_pattern.as_deref(),
+                    &exec,
+                );
+                let exit_code_num = exec.exit_code.unwrap_or(-1);
+
+                let check_record = LoopPostFixCheckRecord {
+                    command: check_cmd.clone(),
+                    expect: check_expect.as_str().to_string(),
+                    exit_code: exit_code_num,
+                    passed: check_passed,
+                    timed_out: exec.timed_out,
+                    duration_ms: exec.duration_ms,
+                    stdout_tail: exec.stdout_tail.clone(),
+                    stderr_tail: exec.stderr_tail.clone(),
+                    detail: check_detail.clone(),
+                };
+
+                loop_ctx.last_post_fix_check = post_fix_record_to_map(&check_record);
+                loop_ctx.previous_check_stderr = if !exec.stderr_tail.trim().is_empty() {
+                    exec.stderr_tail.clone()
+                } else if !check_passed {
+                    if !exec.stdout_tail.trim().is_empty() {
+                        exec.stdout_tail.clone()
+                    } else {
+                        check_detail.clone()
+                    }
+                } else {
+                    String::new()
+                };
+                loop_ctx.last_check_exit_code = Some(exit_code_num as i64);
+
+                let note_kind = if check_passed { "status" } else { "finding" };
+                let note_msg = if check_passed {
+                    format!(
+                        "Post-Fix Shell Check passed on iteration {}/{} ({}, {}ms): `{}`",
+                        iter, max_iterations, check_detail, exec.duration_ms, check_cmd
+                    )
+                } else {
+                    let stderr_suffix = if exec.stderr_tail.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!("\nstderr:\n{}", exec.stderr_tail.trim())
+                    };
+                    format!(
+                        "Post-Fix Shell Check failed on iteration {}/{} ({}, {}ms): `{}`{}",
+                        iter, max_iterations, check_detail, exec.duration_ms, check_cmd, stderr_suffix
+                    )
+                };
+                let _ = add_teamwork_note(
+                    &db,
+                    sink.as_ref(),
+                    run.id.clone(),
+                    Some(task_id.clone()),
+                    "check".to_string(),
+                    format!("Shell Check ({} postFixCheck)", task.task_key),
+                    note_kind.to_string(),
+                    note_msg,
+                )
+                .await;
+
+                iter_record.post_fix_check = Some(check_record);
+            }
+        }
+
+        // Persist completed iteration record into SQLite `outputs_json` before next iteration.
+        iter_record.completed_at = Utc::now().to_rfc3339();
+        iter_record.duration_ms = iter_started_instant.elapsed().as_millis() as u64;
+        history.push(iter_record);
+
+        let updated_outputs = serde_json::to_string(&build_loop_outputs_value(
+            &verdict_label,
+            false,
+            false,
+            iter,
+            max_iterations,
+            &findings,
+            &eval_outputs_map,
+            &history,
+        ))
+        .ok();
+        let _ = query(
+            "UPDATE teamwork_tasks SET loop_iteration = ?, loop_max_iterations = ?, outputs_json = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(iter as i64)
+        .bind(max_iterations as i64)
+        .bind(&updated_outputs)
+        .bind(&Utc::now())
+        .bind(&task_id)
+        .execute(&db)
+        .await;
+        if let Ok(updated) = get_teamwork_task(&db, &task_id).await {
+            emit_task_updated(sink.as_ref(), &updated);
+        }
+    }
+
+    task_id
+}
+
+async fn run_single_loop_task(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    run: TeamworkRun,
+    cfg: TeamworkRunConfig,
+    initial_task: TeamworkTask,
+    custom_runner: Option<Arc<dyn LoopSubstepRunner>>,
+) -> String {
+    let runner = custom_runner.unwrap_or_else(|| {
+        Arc::new(WorkerExecutorLoopSubstepRunner::new(
+            sink.clone(),
+            db.clone(),
+            acp_manager.clone(),
+        ))
+    });
+    execute_loop_task_with_runner(
+        sink,
+        db,
+        Some(acp_manager),
+        run,
+        cfg,
+        initial_task,
+        runner,
+    )
+    .await
+}
+
 fn output_type_display(ty: WorkflowOutputType) -> &'static str {
     match ty {
         WorkflowOutputType::String => "string",
@@ -3866,10 +6014,11 @@ pub async fn build_worker_prompt_checked(
 ) -> Result<String, String> {
     let all_tasks = list_teamwork_tasks(db, &run.id).await.unwrap_or_default();
     let working_dir = resolve_run_working_dir(db, run).await.ok();
-    let is_workflow = matches!(
-        run.execution_mode.as_str(),
-        EXECUTION_MODE_STRICT_WORKFLOW | EXECUTION_MODE_GUIDED_WORKFLOW
-    ) || task.node_config_json.is_some();
+    let is_workflow = task.node_kind != "loop_substep"
+        && (matches!(
+            run.execution_mode.as_str(),
+            EXECUTION_MODE_STRICT_WORKFLOW | EXECUTION_MODE_GUIDED_WORKFLOW
+        ) || task.node_config_json.is_some());
 
     let template_ctx = TemplateContext::from_run_and_tasks(run, &all_tasks, working_dir.as_deref());
 
@@ -4065,7 +6214,47 @@ pub async fn execute_teamwork_dag(
         notifiers.insert(run_id.clone(), run_notify.clone());
         cancels.insert(run_id.clone(), cancel_tx);
     }
-    execute_teamwork_dag_inner(sink, db, acp_manager, run_id, run_notify, cancel_rx).await;
+    execute_teamwork_dag_inner_with_loop_runner(
+        sink,
+        db,
+        acp_manager,
+        run_id,
+        run_notify,
+        cancel_rx,
+        None,
+    )
+    .await;
+}
+
+/// Executes a teamwork/workflow DAG with an injected `LoopSubstepRunner` for `loop` steps.
+/// Used by integration tests to verify full multi-stage DAG execution, downstream unblocking,
+/// real SQLite state, real `postFixCheck` shell execution, and `awaiting_gate` escalation
+/// without requiring an external LLM process.
+pub async fn execute_teamwork_dag_with_loop_runner(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    run_id: String,
+    loop_runner: Arc<dyn LoopSubstepRunner>,
+) {
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let run_notify = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut notifiers = acp_manager.teamwork_run_notifiers.lock().await;
+        let mut cancels = acp_manager.teamwork_cancel_tokens.lock().await;
+        notifiers.insert(run_id.clone(), run_notify.clone());
+        cancels.insert(run_id.clone(), cancel_tx);
+    }
+    execute_teamwork_dag_inner_with_loop_runner(
+        sink,
+        db,
+        acp_manager,
+        run_id,
+        run_notify,
+        cancel_rx,
+        Some(loop_runner),
+    )
+    .await;
 }
 
 async fn execute_teamwork_dag_inner(
@@ -4075,6 +6264,27 @@ async fn execute_teamwork_dag_inner(
     run_id: String,
     run_notify: Arc<tokio::sync::Notify>,
     cancel_rx: watch::Receiver<bool>,
+) {
+    execute_teamwork_dag_inner_with_loop_runner(
+        sink,
+        db,
+        acp_manager,
+        run_id,
+        run_notify,
+        cancel_rx,
+        None,
+    )
+    .await;
+}
+
+async fn execute_teamwork_dag_inner_with_loop_runner(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    run_id: String,
+    run_notify: Arc<tokio::sync::Notify>,
+    cancel_rx: watch::Receiver<bool>,
+    loop_runner: Option<Arc<dyn LoopSubstepRunner>>,
 ) {
     ensure_teamwork_mcp_attached(&db, sink.as_ref(), &acp_manager).await;
     let _ = ensure_teamwork_run_integration_worktree(sink.as_ref(), &db, &acp_manager, &run_id)
@@ -4253,12 +6463,11 @@ async fn execute_teamwork_dag_inner(
                 }
             }
 
-            // Gracefully handle Wave 3 node kinds (`human_gate`, `loop`) instead of running them as blank agent tasks.
-            if !matches!(task.node_kind.as_str(), "agent" | "check" | "") {
+            // Gracefully handle `human_gate` until #368 merges while dispatching `agent`, `check`, and `loop`.
+            if !matches!(task.node_kind.as_str(), "agent" | "check" | "loop" | "") {
                 let now = Utc::now();
                 let kind_label = match task.node_kind.as_str() {
-                    "human_gate" => "Human approval gate",
-                    "loop" => "Bounded review-fix loop",
+                    "human_gate" => "Human Gate",
                     other => other,
                 };
                 let block_msg = format!(
@@ -4371,6 +6580,14 @@ async fn execute_teamwork_dag_inner(
                     let id = run_single_check_task(s, d, r, task).await;
                     (id, seq)
                 })
+            } else if task.node_kind == "loop" {
+                let m = acp_manager.clone();
+                let c = cfg.clone();
+                let lr = loop_runner.clone();
+                join_set.spawn(async move {
+                    let id = run_single_loop_task(s, d, m, r, c, task, lr).await;
+                    (id, seq)
+                })
             } else {
                 let m = acp_manager.clone();
                 let c = cfg.clone();
@@ -4429,7 +6646,40 @@ async fn execute_teamwork_dag_inner(
                 break;
             }
 
-            if tasks_after
+            let awaiting_gate_keys: Vec<String> = tasks_after
+                .iter()
+                .filter(|t| t.status == "awaiting_gate")
+                .map(|t| t.task_key.clone())
+                .collect();
+
+            if !awaiting_gate_keys.is_empty()
+                && !tasks_after
+                    .iter()
+                    .any(|t| t.status == "blocked" || t.status == "failed")
+            {
+                let gate_msg = format!(
+                    "Awaiting Human Gate decision on {}. Review gate details to approve or abort.",
+                    awaiting_gate_keys.join(", ")
+                );
+                let _ = set_run_status(
+                    &db,
+                    sink.as_ref(),
+                    &run_id,
+                    "awaiting_gate",
+                    Some(gate_msg.clone()),
+                )
+                .await;
+                crate::captain::notify_captain_teamwork_run_event(
+                    &db,
+                    &acp_manager,
+                    sink.as_ref(),
+                    &run.session_id,
+                    &run_id,
+                    "awaiting_gate",
+                    Some(gate_msg),
+                )
+                .await;
+            } else if tasks_after
                 .iter()
                 .any(|t| t.status == "blocked" || t.status == "failed")
             {
@@ -4448,13 +6698,23 @@ async fn execute_teamwork_dag_inner(
                         .filter(|t| t.status == "failed" && t.node_kind == "check")
                         .map(|t| t.task_key.clone())
                         .collect();
-                    if failed_checks.is_empty() {
-                        None
-                    } else {
+                    let failed_loops: Vec<String> = tasks_after
+                        .iter()
+                        .filter(|t| t.status == "failed" && t.node_kind == "loop")
+                        .map(|t| t.task_key.clone())
+                        .collect();
+                    if !failed_checks.is_empty() {
                         Some(format!(
                             "Paused: Shell Check failed on {}. Inspect check output and click Retry or Skip.",
                             failed_checks.join(", ")
                         ))
+                    } else if !failed_loops.is_empty() {
+                        Some(format!(
+                            "Paused: Review ⇄ Fix Loop exhausted or failed on {}. Inspect iteration history and click Retry or Skip.",
+                            failed_loops.join(", ")
+                        ))
+                    } else {
+                        None
                     }
                 } else {
                     Some(format!(
@@ -4923,17 +7183,31 @@ pub async fn retry_teamwork_task(
 
     // Update DB to `pending` BEFORE aborting the running worker so `execute_teamwork_dag`
     // immediately sees the task as runnable when the abort wakes its `join_set.join_next()`.
-    query(
-        "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, loop_iteration = 0, worktree_merged = 0, worktree_merge_error = NULL, completed_at = NULL, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, updated_at = ? WHERE id = ?",
-    )
-    .bind(&role)
-    .bind(&agent)
-    .bind(&config_options_json)
-    .bind(&Utc::now())
-    .bind(&task_id)
-    .execute(&db)
-    .await
-    .map_err(|e| e.to_string())?;
+    if existing.node_kind == "loop" {
+        query(
+            "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, loop_iteration = 0, outputs_json = NULL, gate_payload_json = NULL, worktree_merged = 0, worktree_merge_error = NULL, completed_at = NULL, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(&role)
+        .bind(&agent)
+        .bind(&config_options_json)
+        .bind(&Utc::now())
+        .bind(&task_id)
+        .execute(&db)
+        .await
+        .map_err(|e| e.to_string())?;
+    } else {
+        query(
+            "UPDATE teamwork_tasks SET status = 'pending', retry_count = 0, loop_iteration = 0, gate_payload_json = NULL, worktree_merged = 0, worktree_merge_error = NULL, completed_at = NULL, assigned_role = ?, agent_connection_id = ?, config_options_json = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(&role)
+        .bind(&agent)
+        .bind(&config_options_json)
+        .bind(&Utc::now())
+        .bind(&task_id)
+        .execute(&db)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
 
     let updated = get_teamwork_task(&db, &task_id).await?;
     emit_task_updated(sink.as_ref(), &updated);
@@ -5628,6 +7902,76 @@ pub async fn reconcile_run_worktree_merge_status(
     Ok(reconciled_keys)
 }
 
+fn auto_commit_worktree_dir(wt_dir: &str, commit_msg: &str) -> Result<bool, String> {
+    let status_out = git_command(wt_dir)
+        .args(["status", "--porcelain"])
+        .output()
+        .map_err(|e| format!("Failed to check git status in worktree: {}", e))?;
+    if !status_out.status.success() {
+        return Err(String::from_utf8_lossy(&status_out.stderr).trim().to_string());
+    }
+    if String::from_utf8_lossy(&status_out.stdout).trim().is_empty() {
+        return Ok(false);
+    }
+
+    let add_out = git_command(wt_dir)
+        .args(["add", "-A"])
+        .output()
+        .map_err(|e| format!("Failed to stage worktree changes: {}", e))?;
+    if !add_out.status.success() {
+        return Err(String::from_utf8_lossy(&add_out.stderr).trim().to_string());
+    }
+
+    // Verify something is actually staged after `git add -A`
+    let cached_out = git_command(wt_dir)
+        .args(["diff", "--cached", "--quiet"])
+        .output()
+        .map_err(|e| format!("Failed to inspect staged worktree diff: {}", e))?;
+    if cached_out.status.success() {
+        return Ok(false);
+    }
+
+    let commit_out = git_command(wt_dir)
+        .args(["commit", "-m", commit_msg])
+        .output()
+        .map_err(|e| format!("Failed to commit worktree changes: {}", e))?;
+    if commit_out.status.success() {
+        return Ok(true);
+    }
+
+    // Fallback if repo/global git identity is not configured
+    let stderr = String::from_utf8_lossy(&commit_out.stderr).trim().to_string();
+    if stderr.to_lowercase().contains("user.name")
+        || stderr.to_lowercase().contains("user.email")
+        || stderr.to_lowercase().contains("please tell me who you are")
+    {
+        let retry_out = git_command(wt_dir)
+            .args([
+                "-c",
+                "user.name=Helix Teamwork",
+                "-c",
+                "user.email=teamwork@helix.local",
+                "commit",
+                "-m",
+                commit_msg,
+            ])
+            .output()
+            .map_err(|e| format!("Failed to commit worktree changes: {}", e))?;
+        if retry_out.status.success() {
+            return Ok(true);
+        }
+        let retry_err = String::from_utf8_lossy(&retry_out.stderr).trim().to_string();
+        return Err(if !retry_err.is_empty() {
+            retry_err
+        } else {
+            String::from_utf8_lossy(&retry_out.stdout).trim().to_string()
+        });
+    }
+
+    let stdout = String::from_utf8_lossy(&commit_out.stdout).trim().to_string();
+    Err(if !stderr.is_empty() { stderr } else { stdout })
+}
+
 /// Stages and commits any uncommitted changes in a worktree task's working directory onto its
 /// `helix-tw-*` branch. Whenever a new commit is created, resets `worktree_merged = 0` and
 /// `worktree_merge_error = NULL` in SQLite so the new commit must be merged into the integration
@@ -5676,77 +8020,10 @@ pub async fn auto_commit_task_worktree(
         task.task_key,
         task.title.trim()
     );
-    let committed = tokio::task::spawn_blocking(move || -> Result<bool, String> {
-        let status_out = git_command(&wt_dir)
-            .args(["status", "--porcelain"])
-            .output()
-            .map_err(|e| format!("Failed to check git status in worktree: {}", e))?;
-        if !status_out.status.success() {
-            return Err(String::from_utf8_lossy(&status_out.stderr).trim().to_string());
-        }
-        if String::from_utf8_lossy(&status_out.stdout).trim().is_empty() {
-            return Ok(false);
-        }
-
-        let add_out = git_command(&wt_dir)
-            .args(["add", "-A"])
-            .output()
-            .map_err(|e| format!("Failed to stage worktree changes: {}", e))?;
-        if !add_out.status.success() {
-            return Err(String::from_utf8_lossy(&add_out.stderr).trim().to_string());
-        }
-
-        // Verify something is actually staged after `git add -A`
-        let cached_out = git_command(&wt_dir)
-            .args(["diff", "--cached", "--quiet"])
-            .output()
-            .map_err(|e| format!("Failed to inspect staged worktree diff: {}", e))?;
-        if cached_out.status.success() {
-            return Ok(false);
-        }
-
-        let commit_out = git_command(&wt_dir)
-            .args(["commit", "-m", &commit_msg])
-            .output()
-            .map_err(|e| format!("Failed to commit worktree changes: {}", e))?;
-        if commit_out.status.success() {
-            return Ok(true);
-        }
-
-        // Fallback if repo/global git identity is not configured
-        let stderr = String::from_utf8_lossy(&commit_out.stderr).trim().to_string();
-        if stderr.to_lowercase().contains("user.name")
-            || stderr.to_lowercase().contains("user.email")
-            || stderr.to_lowercase().contains("please tell me who you are")
-        {
-            let retry_out = git_command(&wt_dir)
-                .args([
-                    "-c",
-                    "user.name=Helix Teamwork",
-                    "-c",
-                    "user.email=teamwork@helix.local",
-                    "commit",
-                    "-m",
-                    &commit_msg,
-                ])
-                .output()
-                .map_err(|e| format!("Failed to commit worktree changes: {}", e))?;
-            if retry_out.status.success() {
-                return Ok(true);
-            }
-            let retry_err = String::from_utf8_lossy(&retry_out.stderr).trim().to_string();
-            return Err(if !retry_err.is_empty() {
-                retry_err
-            } else {
-                String::from_utf8_lossy(&retry_out.stdout).trim().to_string()
-            });
-        }
-
-        let stdout = String::from_utf8_lossy(&commit_out.stdout).trim().to_string();
-        Err(if !stderr.is_empty() { stderr } else { stdout })
-    })
-    .await
-    .map_err(|e| format!("Worktree auto-commit task join error: {}", e))??;
+    let committed =
+        tokio::task::spawn_blocking(move || auto_commit_worktree_dir(&wt_dir, &commit_msg))
+            .await
+            .map_err(|e| format!("Worktree auto-commit task join error: {}", e))??;
 
     if committed {
         let now = Utc::now();
