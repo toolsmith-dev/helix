@@ -46,12 +46,19 @@ const EMPTY_STATE: PendingQueueState = Object.freeze({
   priorityId: null,
 });
 
+export const OPTIMISTIC_PENDING_ID_PREFIX = "optimistic-pending-";
+
+export function isOptimisticPendingId(id: string): boolean {
+  return id.startsWith(OPTIMISTIC_PENDING_ID_PREFIX);
+}
+
 const queues = new Map<string, PendingQueueState>();
 const listeners = new Map<string, Set<() => void>>();
 let nextPendingId = 1;
 
-function createPendingId(): string {
-  const id = `pending-${Date.now()}-${nextPendingId}`;
+function createPendingId(optimistic = false): string {
+  const prefix = optimistic ? OPTIMISTIC_PENDING_ID_PREFIX : "pending-";
+  const id = `${prefix}${Date.now()}-${nextPendingId}`;
   nextPendingId += 1;
   return id;
 }
@@ -155,10 +162,11 @@ export function usePendingMessages(sessionId: string): PendingQueueState {
 export function enqueuePendingMessage(
   sessionId: string,
   input: PendingMessageInput,
+  options?: { optimistic?: boolean },
 ): PendingMessage {
   const current = getPendingQueueState(sessionId);
   const message: PendingMessage = {
-    id: createPendingId(),
+    id: createPendingId(Boolean(options?.optimistic)),
     text: input.text,
     ...(input.persistedUserContent !== undefined
       ? { persistedUserContent: input.persistedUserContent }

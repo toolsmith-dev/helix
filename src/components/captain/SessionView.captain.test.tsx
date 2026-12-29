@@ -4473,7 +4473,14 @@ describe("SessionView Captain Mode integration", () => {
       expect(persistedContent).toContain('"sessionId":"ws-1"');
       expect(persistedContent).not.toContain("<referenced_workstreams>");
 
-      // Chip was restored after send failure
+      // Retryable failed bubble retains the workstream without leaking chips onto the composer
+      await screen.findByTestId("optimistic-message-status-failed");
+      expect(
+        screen.queryByTestId("composer-workstream-chip-ws-1"),
+      ).not.toBeInTheDocument();
+
+      // Clicking Edit restores the workstream chip cleanly into the composer
+      fireEvent.click(screen.getByTestId("optimistic-restore-btn"));
       await waitFor(() => {
         expect(
           screen.getByTestId("composer-workstream-chip-ws-1"),

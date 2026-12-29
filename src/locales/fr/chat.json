@@ -125,5 +125,15 @@
     "collapseAria": "Masquer les réveils programmés supplémentaires",
     "zeroTokenBadge": "Vérification 0 jeton",
     "regionAria": "Réveils programmés de la session"
+  },
+  "optimistic": {
+    "sending": "Envoi…",
+    "failedToSend": "Échec de l'envoi",
+    "retry": "Réessayer",
+    "edit": "Modifier",
+    "copy": "Copier",
+    "dismiss": "Ignorer",
+    "dismissAria": "Ignorer le message échoué",
+    "requestFailed": "Échec de la requête"
   }
 }

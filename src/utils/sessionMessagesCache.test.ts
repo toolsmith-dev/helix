@@ -50,10 +50,11 @@ describe("sessionMessagesCache", () => {
     expect(getCachedSessionMessages("remote-2", "s1")).toBeUndefined();
   });
 
-  it("strips transient streaming-* messages when caching", () => {
+  it("strips transient streaming-* and optimistic-* messages when caching", () => {
     setCachedSessionMessages("local", "s1", [
       makeMessage("m1", "s1", "persisted"),
       makeMessage("streaming-12345", "s1", "partial stream"),
+      makeMessage("optimistic-user-12345-1", "s1", "optimistic send"),
     ]);
 
     const entry = getCachedSessionMessages("local", "s1");
