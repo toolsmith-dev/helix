@@ -2624,9 +2624,25 @@ describe("SessionView Captain Mode integration", () => {
       />,
     );
 
-    // Open drawer and click Insert into Composer
+    // Open drawer and verify embedded active-plan chat hides Teamwork & MCP controls while keeping Attach
     fireEvent.click(await screen.findByTestId("captain-plan-toggle"));
     await screen.findByTestId("captain-plan-handoff-bar");
+    const planChatContainer = screen.getByTestId("captain-plan-chat-container");
+    expect(
+      within(planChatContainer).queryByRole("button", {
+        name: /Session MCP servers/i,
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(planChatContainer).queryByRole("button", {
+        name: /Teamwork/i,
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(planChatContainer).getByRole("button", {
+        name: /Attach files/i,
+      }),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("captain-plan-insert-composer-btn"));
 
     await waitFor(() => {

@@ -11,21 +11,49 @@ import {
   FolderGit2,
   Loader2,
   MessageSquarePlus,
+  Paperclip,
   Plus,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
-import type { Message, Project, Session } from "../../types";
+import type {
+  Message,
+  Project,
+  PromptAttachment,
+  Session,
+  SessionConfigOption,
+} from "../../types";
 import type {
   CaptainPlanPrefill,
   CaptainPlanPrefillMode,
 } from "../../utils/plannerHandoff";
-import { createSession, deleteSession } from "../../api";
+import {
+  createSession,
+  deleteSession,
+  getVoiceStatus,
+  probeAgentConfigOptions,
+  setSessionConfigOption,
+} from "../../api";
+import { isTauriEnv } from "../../backend";
 import { cn } from "../../lib/utils";
+import {
+  extractClipboardFiles,
+  formatFileSize,
+  isImageAttachment,
+  processFilesToAttachments,
+} from "../../utils/attachments";
+import { extractDroppedFiles, hasDraggedFiles } from "../../utils/fileDrop";
+import { hasBrowserMicrophoneSupport } from "../../utils/voiceRecorder";
+import AttachmentThumbnail from "../AttachmentThumbnail";
+import LiveTranscriptPreview from "../LiveTranscriptPreview";
 import SearchableConfigSelect, {
   type SelectChoice,
 } from "../SearchableConfigSelect";
+import VoiceInputButton, {
+  type VoiceInputHandle,
+  type VoiceInputState,
+} from "../VoiceInputButton";
 
 export type PlanningStarterMode = "grill_me" | "draft_spec" | "freeform";
 
@@ -140,10 +168,32 @@ export function buildCaptainPlanHandoffPrompt(opts: {
   return lines.join("\n");
 }
 
+export function findModelConfigOption(
+  options: SessionConfigOption[],
+): SessionConfigOption | null {
+  return (
+    options.find((opt) => {
+      const cat = (opt.category ?? "").toLowerCase();
+      const id = opt.id.toLowerCase();
+      const name = opt.name.toLowerCase();
+      return (
+        cat === "model" ||
+        id === "model" ||
+        id === "devin_version" ||
+        name === "model"
+      );
+    }) ?? null
+  );
+}
+
 export interface PlanningSessionRenderProps {
   session: Session;
   projectName?: string;
-  initialAutoSendPrompt: { token: string; text: string } | null;
+  initialAutoSendPrompt: {
+    token: string;
+    text: string;
+    attachments?: PromptAttachment[];
+  } | null;
   onConsumeInitialAutoSendPrompt: () => void;
   onMessagesChange: (messages: Message[]) => void;
   onSessionUpdated: (updated: Session) => void;
@@ -156,6 +206,9 @@ export interface CaptainPlanDrawerProps {
   projects?: Project[];
   currentProjectName?: string;
   defaultAgentId?: string | null;
+  configOptions?: SessionConfigOption[];
+  voiceSupported?: boolean;
+  voiceLiveStreaming?: boolean;
   onPlansChange: (nextPlans: Session[]) => void;
   onSendToCaptain: (handoffText: string) => void;
   onInsertIntoComposer: (handoffText: string) => void;
@@ -172,6 +225,9 @@ export default function CaptainPlanDrawer({
   projects = [],
   currentProjectName,
   defaultAgentId = null,
+  configOptions = [],
+  voiceSupported,
+  voiceLiveStreaming = false,
   onPlansChange,
   onSendToCaptain,
   onInsertIntoComposer,
@@ -194,6 +250,35 @@ export default function CaptainPlanDrawer({
     () => captainSession.project_id ?? "",
   );
   const [topic, setTopic] = useState("");
+  const [topicCursor, setTopicCursor] = useState(0);
+  const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [probedConfigOptions, setProbedConfigOptions] = useState<
+    SessionConfigOption[]
+  >([]);
+  const [selectedModelValue, setSelectedModelValue] = useState<string>("");
+  const hasManualModelSelectionRef = useRef(false);
+  const [detectedVoiceSupported, setDetectedVoiceSupported] = useState<boolean>(
+    () => isTauriEnv(),
+  );
+  const effectiveVoiceSupported =
+    typeof voiceSupported === "boolean"
+      ? voiceSupported
+      : detectedVoiceSupported;
+  const voiceInputRef = useRef<VoiceInputHandle>(null);
+  const [voiceState, setVoiceState] = useState<VoiceInputState>({
+    phase: "idle",
+    levels: [],
+    durationMs: 0,
+    downloadPercent: 0,
+    committedText: "",
+    tentativeText: "",
+    streaming: false,
+  });
+  const [voiceNotice, setVoiceNotice] = useState<{
+    kind: "info" | "error";
+    text: string;
+  } | null>(null);
   const [creating, setCreating] = useState(false);
   const [deletingPlanId, setDeletingPlanId] = useState<string | null>(null);
   const [drawerError, setDrawerError] = useState<string | null>(null);
@@ -204,9 +289,11 @@ export default function CaptainPlanDrawer({
     sessionId: string;
     token: string;
     text: string;
+    attachments?: PromptAttachment[];
   } | null>(null);
 
   const topicInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastAppliedPrefillIdRef = useRef<string | null>(null);
   const prevCaptainSessionIdRef = useRef<string>(captainSession.id);
 
@@ -224,13 +311,61 @@ export default function CaptainPlanDrawer({
     }
   }, [plans, activePlanId, showNewPlanView]);
 
-  // Reset default project when switching Captain sessions
+  // Reset default project & manual model selection when switching Captain sessions
   useEffect(() => {
     if (prevCaptainSessionIdRef.current !== captainSession.id) {
       prevCaptainSessionIdRef.current = captainSession.id;
       setSelectedProjectId(captainSession.project_id ?? "");
+      hasManualModelSelectionRef.current = false;
     }
   }, [captainSession.id, captainSession.project_id]);
+
+  // Auto-detect remote voice support when voiceSupported prop is not explicitly provided
+  useEffect(() => {
+    if (typeof voiceSupported === "boolean") return;
+    if (isTauriEnv()) {
+      setDetectedVoiceSupported(true);
+      return;
+    }
+    if (!hasBrowserMicrophoneSupport()) {
+      setDetectedVoiceSupported(false);
+      return;
+    }
+    let active = true;
+    void getVoiceStatus()
+      .then((status) => {
+        if (!active) return;
+        setDetectedVoiceSupported(Boolean(status && status.modelId));
+      })
+      .catch(() => {
+        if (!active) return;
+        setDetectedVoiceSupported(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [voiceSupported]);
+
+  // Auto-dismiss transient voice notices
+  useEffect(() => {
+    if (!voiceNotice) return;
+    const timer = window.setTimeout(() => setVoiceNotice(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [voiceNotice]);
+
+  // Clear drag highlight if drag ends outside the drawer
+  useEffect(() => {
+    if (!isDraggingFiles) return;
+    const clearDragState = () => setIsDraggingFiles(false);
+    window.addEventListener("dragend", clearDragState);
+    window.addEventListener("drop", clearDragState);
+    window.addEventListener("blur", clearDragState);
+    return () => {
+      window.removeEventListener("dragend", clearDragState);
+      window.removeEventListener("drop", clearDragState);
+      window.removeEventListener("blur", clearDragState);
+    };
+  }, [isDraggingFiles]);
 
   // Apply external prefill payload (e.g. "Send to Planner" from Issues or Task Queue)
   useEffect(() => {
@@ -256,11 +391,17 @@ export default function CaptainPlanDrawer({
     return () => window.cancelAnimationFrame(id);
   }, [showNewPlanView]);
 
-  // Escape-to-close (respecting SearchableConfigSelect popovers and already-handled events)
+  // Escape-to-close (respecting active voice recording, SearchableConfigSelect popovers, and already-handled events)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (e.defaultPrevented) return;
+      if (voiceState.phase === "recording") {
+        e.preventDefault();
+        e.stopPropagation();
+        voiceInputRef.current?.discard();
+        return;
+      }
       if (document.querySelector('[data-searchable-select-popover="true"]')) {
         return;
       }
@@ -270,11 +411,206 @@ export default function CaptainPlanDrawer({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
+  }, [onClose, voiceState.phase]);
 
   const projectById = useMemo(
     () => new Map(projects.map((p) => [p.id, p])),
     [projects],
+  );
+
+  const resolvedTargetProjectId = isWorkspaceCaptain
+    ? selectedProjectId || null
+    : (captainSession.project_id ?? null);
+
+  const resolvedTargetProject = resolvedTargetProjectId
+    ? (projectById.get(resolvedTargetProjectId) ?? null)
+    : null;
+
+  const resolvedAgentId =
+    defaultAgentId ??
+    captainSession.agent_connection_id ??
+    resolvedTargetProject?.default_agent_connection_id ??
+    null;
+
+  const propModelOption = useMemo(
+    () => findModelConfigOption(configOptions),
+    [configOptions],
+  );
+
+  // Fallback probe when Captain configOptions don't already include a model option
+  useEffect(() => {
+    if (propModelOption || !resolvedAgentId) {
+      setProbedConfigOptions([]);
+      return;
+    }
+    let cancelled = false;
+    void probeAgentConfigOptions(
+      resolvedAgentId,
+      resolvedTargetProject?.working_dir || undefined,
+    )
+      .then((opts) => {
+        if (!cancelled && Array.isArray(opts)) {
+          setProbedConfigOptions(opts);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setProbedConfigOptions([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [propModelOption, resolvedAgentId, resolvedTargetProject?.working_dir]);
+
+  const modelOption = useMemo(
+    () => propModelOption ?? findModelConfigOption(probedConfigOptions),
+    [propModelOption, probedConfigOptions],
+  );
+
+  const modelChoices = useMemo<SelectChoice[]>(
+    () =>
+      (modelOption?.options ?? []).map((opt) => ({
+        value: opt.value,
+        name: opt.name,
+        description: opt.description,
+      })),
+    [modelOption],
+  );
+
+  // Sync default selected model to Captain's current model unless user explicitly picked one
+  useEffect(() => {
+    if (!modelOption) return;
+    if (
+      !hasManualModelSelectionRef.current ||
+      !modelOption.options.some((opt) => opt.value === selectedModelValue)
+    ) {
+      setSelectedModelValue(
+        modelOption.currentValue || modelOption.options[0]?.value || "",
+      );
+    }
+  }, [modelOption, selectedModelValue]);
+
+  const showLiveTranscriptPreview =
+    voiceState.phase === "recording" ||
+    (voiceState.phase === "transcribing" &&
+      (voiceState.committedText.trim().length > 0 ||
+        voiceState.tentativeText.trim().length > 0));
+
+  const handleAttachFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const { loaded, oversizedNames, failedNames } =
+        await processFilesToAttachments(files, captainSession.id);
+      if (oversizedNames.length > 0) {
+        setDrawerError(
+          t("planDrawer.fileTooLargeError", {
+            files: oversizedNames.join(", "),
+            defaultValue: `File too large (max 20 MB): ${oversizedNames.join(", ")}`,
+          }),
+        );
+      } else if (failedNames.length > 0) {
+        setDrawerError(
+          t("planDrawer.fileReadError", {
+            files: failedNames.join(", "),
+            defaultValue: `Failed to read file: ${failedNames.join(", ")}`,
+          }),
+        );
+      }
+      if (loaded.length > 0) {
+        setAttachments((prev) => [...prev, ...loaded]);
+      }
+    },
+    [captainSession.id, t],
+  );
+
+  const handleStarterDragEnter = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!hasDraggedFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      setIsDraggingFiles(true);
+    },
+    [],
+  );
+
+  const handleStarterDragOver = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!hasDraggedFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = "copy";
+      }
+      setIsDraggingFiles(true);
+    },
+    [],
+  );
+
+  const handleStarterDragLeave = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+        setIsDraggingFiles(false);
+      }
+    },
+    [],
+  );
+
+  const handleStarterDrop = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!hasDraggedFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setIsDraggingFiles(false);
+      const { files, skippedDirectories } = extractDroppedFiles(e.dataTransfer);
+      if (skippedDirectories.length > 0) {
+        setDrawerError(
+          t("planDrawer.foldersNotSupportedError", {
+            folders: skippedDirectories.join(", "),
+            defaultValue: `Folders cannot be attached directly: ${skippedDirectories.join(", ")}`,
+          }),
+        );
+      }
+      if (files.length > 0) {
+        void handleAttachFiles(files);
+        topicInputRef.current?.focus();
+      }
+    },
+    [handleAttachFiles, t],
+  );
+
+  const handleVoiceTranscript = useCallback(
+    (transcript: string) => {
+      const clean = transcript.trim();
+      if (!clean) return;
+      setTopic((prev) => {
+        const pos = Math.max(0, Math.min(topicCursor, prev.length));
+        const before = prev.slice(0, pos);
+        const after = prev.slice(pos);
+        const needLeadingSpace = before.length > 0 && !/\s$/.test(before);
+        const needTrailingSpace = after.length > 0 && !/^\s/.test(after);
+        const inserted = `${needLeadingSpace ? " " : ""}${clean}${needTrailingSpace ? " " : ""}`;
+        const nextCursor = before.length + inserted.length;
+        window.requestAnimationFrame(() => {
+          setTopicCursor(nextCursor);
+          const el = topicInputRef.current;
+          if (el) {
+            el.focus();
+            try {
+              el.setSelectionRange(nextCursor, nextCursor);
+            } catch {
+              // ignore selection errors on detached inputs
+            }
+          }
+        });
+        return `${before}${inserted}${after}`;
+      });
+    },
+    [topicCursor],
+  );
+
+  const handleVoiceNotice = useCallback(
+    (notice: { kind: "info" | "error"; text: string }) => {
+      setVoiceNotice(notice);
+    },
+    [],
   );
 
   const projectChoices = useMemo<SelectChoice[]>(
@@ -324,23 +660,16 @@ export default function CaptainPlanDrawer({
     [selectedMode],
   );
 
+  const canStartPlanning =
+    (topic.trim().length > 0 || attachments.length > 0) && !creating;
+
   const handleStartPlanning = useCallback(async () => {
     const trimmedTopic = topic.trim();
-    if (!trimmedTopic || creating) return;
+    if ((!trimmedTopic && attachments.length === 0) || creating) return;
     setCreating(true);
     setDrawerError(null);
     try {
-      const targetProjectId = isWorkspaceCaptain
-        ? selectedProjectId || null
-        : (captainSession.project_id ?? null);
-      const targetProject = targetProjectId
-        ? projectById.get(targetProjectId)
-        : null;
-      const resolvedAgentId =
-        defaultAgentId ??
-        captainSession.agent_connection_id ??
-        targetProject?.default_agent_connection_id ??
-        undefined;
+      const targetProjectId = resolvedTargetProjectId;
       const planTitle = derivePlanTitle(trimmedTopic, selectedMode);
       const created = await createSession(
         targetProjectId,
@@ -350,9 +679,22 @@ export default function CaptainPlanDrawer({
         "planning",
         captainSession.id,
       );
+      if (modelOption && selectedModelValue) {
+        try {
+          await setSessionConfigOption(
+            created.id,
+            modelOption.id,
+            selectedModelValue,
+          );
+        } catch {
+          // Non-fatal: proceed with agent's default model if applying option fails
+        }
+      }
       const starterPrompt = buildPlanningStarterPrompt({
         topic: trimmedTopic,
       });
+      const pendingAttachments =
+        attachments.length > 0 ? [...attachments] : undefined;
       const nextPlans = [
         created,
         ...plans.filter((p) => p.id !== created.id),
@@ -361,10 +703,13 @@ export default function CaptainPlanDrawer({
       setActivePlanId(created.id);
       setShowNewPlanView(false);
       setTopic("");
+      setTopicCursor(0);
+      setAttachments([]);
       setPendingAutoSend({
         sessionId: created.id,
         token: `${created.id}:${Date.now()}`,
         text: starterPrompt,
+        attachments: pendingAttachments,
       });
     } catch (err) {
       setDrawerError(err instanceof Error ? err.message : String(err));
@@ -373,15 +718,13 @@ export default function CaptainPlanDrawer({
     }
   }, [
     topic,
+    attachments,
     creating,
-    isWorkspaceCaptain,
-    selectedProjectId,
-    captainSession.project_id,
-    captainSession.agent_connection_id,
+    resolvedTargetProjectId,
+    resolvedAgentId,
     captainSession.id,
-    projectById,
-    currentProjectName,
-    defaultAgentId,
+    modelOption,
+    selectedModelValue,
     selectedMode,
     plans,
     onPlansChange,
@@ -630,6 +973,10 @@ export default function CaptainPlanDrawer({
         {showNewPlanView || !activePlan ? (
           <div
             data-testid="captain-plan-starter-view"
+            onDragEnter={handleStarterDragEnter}
+            onDragOver={handleStarterDragOver}
+            onDragLeave={handleStarterDragLeave}
+            onDrop={handleStarterDrop}
             className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-4"
           >
             <div className="space-y-1">
@@ -744,7 +1091,7 @@ export default function CaptainPlanDrawer({
               </div>
             </div>
 
-            {/* Topic / Initial Prompt */}
+            {/* Topic / Initial Prompt — Rich Composer */}
             <div className="space-y-1.5">
               <label
                 htmlFor="captain-plan-topic-input"
@@ -752,48 +1099,278 @@ export default function CaptainPlanDrawer({
               >
                 {t("planDrawer.topicLabel")}
               </label>
-              <textarea
-                ref={topicInputRef}
-                id="captain-plan-topic-input"
-                data-testid="captain-plan-topic-input"
-                rows={4}
-                value={topic}
-                onChange={(e) => setTopic(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                    e.preventDefault();
-                    void handleStartPlanning();
-                  }
-                }}
-                placeholder={t(`planDrawer.modes.${selectedModeMeta.id}.placeholder`, {
-                  defaultValue: selectedModeMeta.placeholder,
-                })}
-                className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring resize-y min-h-[96px]"
-              />
-              <div className="flex items-center justify-between gap-2 pt-1">
+
+              {voiceNotice && (
+                <div
+                  role="status"
+                  className={cn(
+                    "px-2.5 py-1.5 rounded-md border text-[11px] flex items-center justify-between gap-2",
+                    voiceNotice.kind === "error"
+                      ? "border-destructive/30 bg-destructive/10 text-destructive"
+                      : "border-border bg-muted/50 text-muted-foreground",
+                  )}
+                >
+                  <span className="truncate">{voiceNotice.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setVoiceNotice(null)}
+                    aria-label="Dismiss notice"
+                    className="p-0.5 rounded hover:bg-accent shrink-0 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
+
+              <div
+                data-testid="captain-plan-composer"
+                className={cn(
+                  "rounded-xl border bg-card helix-glass-surface shadow-sm focus-within:ring-2 focus-within:ring-ring transition-colors",
+                  isDraggingFiles
+                    ? "border-primary ring-2 ring-primary/40 bg-primary/[0.03]"
+                    : "border-input",
+                )}
+              >
+                {showLiveTranscriptPreview && (
+                  <LiveTranscriptPreview
+                    committed={voiceState.committedText}
+                    tentative={voiceState.tentativeText}
+                    levels={voiceState.levels}
+                    durationMs={voiceState.durationMs}
+                    phase={
+                      voiceState.phase === "transcribing"
+                        ? "transcribing"
+                        : "recording"
+                    }
+                    onCancel={() => voiceInputRef.current?.discard()}
+                  />
+                )}
+
+                {attachments.length > 0 && (
+                  <div
+                    data-testid="captain-plan-attachments"
+                    className="flex flex-wrap gap-1.5 px-3 pt-2.5"
+                  >
+                    {attachments.map((att, idx) => {
+                      const isImg = isImageAttachment(att);
+                      const label = att.name ?? (isImg ? "image" : "file");
+                      const sizeText = formatFileSize(att.size);
+                      return (
+                        <div
+                          key={`${label}-${idx}`}
+                          data-testid="captain-plan-attachment-chip"
+                          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-border bg-muted/40 text-xs"
+                        >
+                          {isImg ? (
+                            <AttachmentThumbnail
+                              att={att}
+                              alt={label}
+                              className="h-5 w-5 rounded object-cover shrink-0"
+                            />
+                          ) : (
+                            <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+                          )}
+                          <span className="max-w-[140px] truncate">{label}</span>
+                          {sizeText && (
+                            <span className="text-[10px] text-muted-foreground shrink-0">
+                              {sizeText}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            aria-label={t("planDrawer.removeAttachmentAria", {
+                              name: label,
+                              defaultValue: `Remove ${label}`,
+                            })}
+                            onClick={() =>
+                              setAttachments((prev) =>
+                                prev.filter((_, i) => i !== idx),
+                              )
+                            }
+                            className="text-muted-foreground hover:text-foreground cursor-pointer"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div
+                  onClick={() => topicInputRef.current?.focus()}
+                  className="flex items-start gap-2 px-3.5 pt-3 pb-2 cursor-text"
+                >
+                  <input
+                    ref={fileInputRef}
+                    data-testid="captain-plan-file-input"
+                    type="file"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files) {
+                        void handleAttachFiles(e.target.files);
+                        e.target.value = "";
+                      }
+                    }}
+                  />
+                  <textarea
+                    ref={topicInputRef}
+                    id="captain-plan-topic-input"
+                    data-testid="captain-plan-topic-input"
+                    rows={4}
+                    spellCheck={true}
+                    data-allow-native-context-menu="true"
+                    value={topic}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setTopic(next);
+                      setTopicCursor(e.target.selectionStart ?? next.length);
+                    }}
+                    onClick={(e) => {
+                      setTopicCursor(
+                        e.currentTarget.selectionStart ??
+                          e.currentTarget.value.length,
+                      );
+                    }}
+                    onKeyUp={(e) => {
+                      setTopicCursor(
+                        e.currentTarget.selectionStart ??
+                          e.currentTarget.value.length,
+                      );
+                    }}
+                    onKeyDown={(e) => {
+                      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                        e.preventDefault();
+                        void handleStartPlanning();
+                      }
+                    }}
+                    onPaste={(e) => {
+                      const files = extractClipboardFiles(e.clipboardData);
+                      if (files.length > 0) {
+                        e.preventDefault();
+                        void handleAttachFiles(files);
+                      }
+                    }}
+                    placeholder={t(
+                      `planDrawer.modes.${selectedModeMeta.id}.placeholder`,
+                      {
+                        defaultValue: selectedModeMeta.placeholder,
+                      },
+                    )}
+                    className="flex-1 min-w-0 bg-transparent text-sm sm:text-xs text-foreground placeholder:text-muted-foreground focus:outline-none resize-y min-h-[88px] max-h-[220px] leading-relaxed whitespace-pre-wrap break-words"
+                  />
+                  {topic.length > 0 && !creating && (
+                    <button
+                      type="button"
+                      aria-label={t("planDrawer.clearDraftAria", {
+                        defaultValue: "Clear message",
+                      })}
+                      title={t("planDrawer.clearDraftAria", {
+                        defaultValue: "Clear message",
+                      })}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setTopic("");
+                        setTopicCursor(0);
+                        topicInputRef.current?.focus();
+                      }}
+                      className="inline-flex items-center justify-center rounded-full shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/80 h-7 w-7 -mr-1 -my-0.5 transition-colors cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Focused Composer Toolbar (Attach · Model · Voice · Start Planning) */}
+                <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-3 pb-2.5 pt-1 text-[11px] sm:text-xs">
+                  <div className="flex items-center gap-1 min-w-0">
+                    <button
+                      type="button"
+                      data-testid="captain-plan-attach-btn"
+                      aria-label={t("planDrawer.attachFiles", {
+                        defaultValue: "Attach files or images",
+                      })}
+                      title={t("planDrawer.attachFiles", {
+                        defaultValue: "Attach files or images",
+                      })}
+                      disabled={creating}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="h-8 w-8 sm:h-7 sm:w-7 inline-flex items-center justify-center rounded-md hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    >
+                      <Paperclip className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 ml-auto">
+                    {modelOption && modelChoices.length > 0 && (
+                      <SearchableConfigSelect
+                        id="captain-plan-model-select"
+                        dataTestId="captain-plan-model-select"
+                        ariaLabel={t("planDrawer.modelAria", {
+                          defaultValue: "Select model",
+                        })}
+                        optionName={t("planDrawer.modelOptionName", {
+                          defaultValue: modelOption.name || "Model",
+                        })}
+                        optionId={modelOption.id}
+                        optionCategory={modelOption.category ?? "model"}
+                        choices={modelChoices}
+                        value={selectedModelValue}
+                        onChange={(val) => {
+                          hasManualModelSelectionRef.current = true;
+                          setSelectedModelValue(val);
+                        }}
+                        placeholder={t("planDrawer.modelPlaceholder", {
+                          defaultValue: "Model",
+                        })}
+                        variant="compact"
+                        triggerClassName="w-auto max-w-[180px] h-7 px-2 rounded-md border-border/70 bg-muted/40 hover:bg-accent/70 text-[11px] font-medium text-foreground"
+                        disabled={creating}
+                      />
+                    )}
+
+                    {effectiveVoiceSupported && (
+                      <VoiceInputButton
+                        ref={voiceInputRef}
+                        sessionId={captainSession.id}
+                        disabled={creating}
+                        liveStreaming={voiceLiveStreaming}
+                        onTranscript={handleVoiceTranscript}
+                        onNotice={handleVoiceNotice}
+                        onVoiceStateChange={setVoiceState}
+                        className="h-7 w-7 rounded-md"
+                      />
+                    )}
+
+                    <button
+                      type="button"
+                      data-testid="captain-plan-start-btn"
+                      disabled={!canStartPlanning}
+                      onClick={() => void handleStartPlanning()}
+                      className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+                    >
+                      {creating ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {creating
+                          ? t("planDrawer.starting")
+                          : t("planDrawer.startPlanning")}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 px-0.5">
                 <span className="text-[11px] text-muted-foreground">
                   {loading
                     ? t("planDrawer.loadingDrafts")
                     : t("planDrawer.ctrlEnterHint")}
                 </span>
-                <button
-                  type="button"
-                  data-testid="captain-plan-start-btn"
-                  disabled={!topic.trim() || creating}
-                  onClick={() => void handleStartPlanning()}
-                  className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {creating ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="h-3.5 w-3.5" />
-                  )}
-                  <span>
-                    {creating
-                      ? t("planDrawer.starting")
-                      : t("planDrawer.startPlanning")}
-                  </span>
-                </button>
               </div>
             </div>
           </div>
@@ -835,6 +1412,7 @@ export default function CaptainPlanDrawer({
                       ? {
                           token: pendingAutoSend.token,
                           text: pendingAutoSend.text,
+                          attachments: pendingAutoSend.attachments,
                         }
                       : null,
                   onConsumeInitialAutoSendPrompt: handleConsumeAutoSend,
