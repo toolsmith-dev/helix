@@ -31,6 +31,8 @@ export interface HelixHistoryState {
   overlayIds: string[];
   /** Present when kind === "overlay" */
   overlayId?: string;
+  /** Optional per-hook instance identifier to isolate orphaned self-triggered popstate events */
+  instanceId?: number;
 }
 
 export interface BrowserNavigationHistoryOptions {
@@ -64,6 +66,9 @@ interface OverlayRegistration {
 
 const useIsomorphicLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+let nextHistoryInstanceId = 1;
+const orphanedIgnoredPopStateKeys = new Set<string>();
 
 export const BrowserHistoryContext =
   createContext<BrowserHistoryController | null>(null);
@@ -173,6 +178,7 @@ function buildHistoryState(
   route: HelixRouteSnapshot,
   simpleOverlayDepth: number,
   overlayIds: readonly string[],
+  instanceId?: number,
 ): HelixHistoryState {
   const normalizedOverlays = [...overlayIds];
   const kind = deriveHistoryKind(simpleOverlayDepth, normalizedOverlays);
@@ -186,6 +192,9 @@ function buildHistoryState(
   };
   if (kind === "overlay") {
     state.overlayId = normalizedOverlays[normalizedOverlays.length - 1];
+  }
+  if (instanceId !== undefined) {
+    state.instanceId = instanceId;
   }
   return state;
 }
@@ -263,6 +272,22 @@ export function useBrowserNavigationHistory(
   const onTrimSimpleOverlayRef = useRef(onTrimSimpleOverlay);
   onTrimSimpleOverlayRef.current = onTrimSimpleOverlay;
 
+  const instanceIdRef = useRef<number>(0);
+  if (instanceIdRef.current === 0) {
+    instanceIdRef.current = nextHistoryInstanceId++;
+  }
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      for (const seq of pendingIgnoredSeqsRef.current) {
+        orphanedIgnoredPopStateKeys.add(`${instanceIdRef.current}:${seq}`);
+      }
+      pendingIgnoredSeqsRef.current = [];
+    };
+  }, []);
+
   const seqCounterRef = useRef(0);
   const seededRef = useRef(false);
   const stackRef = useRef<HelixHistoryState[]>([]);
@@ -339,7 +364,7 @@ export function useBrowserNavigationHistory(
   }, []);
 
   const syncNow = useCallback(() => {
-    if (!enabledRef.current) return;
+    if (!mountedRef.current || !enabledRef.current) return;
     if (typeof window === "undefined" || !window.history) return;
 
     const currentRoute = latestRouteRef.current;
@@ -356,6 +381,7 @@ export function useBrowserNavigationHistory(
         currentRoute,
         currentDepth,
         currentOverlayIds,
+        instanceIdRef.current,
       );
       lastCommittedRef.current = synced;
       if (indexRef.current >= 0 && indexRef.current < stackRef.current.length) {
@@ -376,6 +402,7 @@ export function useBrowserNavigationHistory(
         currentRoute,
         currentDepth,
         currentOverlayIds,
+        instanceIdRef.current,
       );
       commitReplace(initialState);
       return;
@@ -388,6 +415,7 @@ export function useBrowserNavigationHistory(
         currentRoute,
         currentDepth,
         currentOverlayIds,
+        instanceIdRef.current,
       );
       commitReplace(seeded);
       return;
@@ -414,6 +442,7 @@ export function useBrowserNavigationHistory(
         currentRoute,
         currentDepth,
         currentOverlayIds,
+        instanceIdRef.current,
       );
       const overlayClosedWithRouteChange =
         prev.kind === "overlay" &&
@@ -438,6 +467,7 @@ export function useBrowserNavigationHistory(
           currentRoute,
           currentDepth,
           currentOverlayIds,
+          instanceIdRef.current,
         );
         const overlayClosedWithSimpleOverlayPush =
           prev.kind === "overlay" &&
@@ -472,6 +502,7 @@ export function useBrowserNavigationHistory(
         currentRoute,
         currentDepth,
         currentOverlayIds,
+        instanceIdRef.current,
       );
       commitReplace(nextState);
       return;
@@ -484,6 +515,7 @@ export function useBrowserNavigationHistory(
         currentRoute,
         currentDepth,
         currentOverlayIds,
+        instanceIdRef.current,
       );
       commitPush(nextState);
       return;
@@ -514,6 +546,7 @@ export function useBrowserNavigationHistory(
       currentRoute,
       currentDepth,
       currentOverlayIds,
+      instanceIdRef.current,
     );
     commitReplace(nextState);
   }, [
@@ -549,8 +582,16 @@ export function useBrowserNavigationHistory(
 
       const rawState = event.state;
 
-      // Ignore popstate events triggered by our own programmatic history.back()/go().
+      // Ignore popstate events triggered by our own programmatic history.back()/go(),
+      // including any orphaned popstate from a previously unmounted instance.
       if (isHelixHistoryState(rawState)) {
+        if (rawState.instanceId !== undefined) {
+          const orphanKey = `${rawState.instanceId}:${rawState.seq}`;
+          if (orphanedIgnoredPopStateKeys.has(orphanKey)) {
+            orphanedIgnoredPopStateKeys.delete(orphanKey);
+            return;
+          }
+        }
         const ignoredIdx = pendingIgnoredSeqsRef.current.indexOf(rawState.seq);
         if (ignoredIdx !== -1) {
           pendingIgnoredSeqsRef.current.splice(0, ignoredIdx + 1);
@@ -634,6 +675,7 @@ export function useBrowserNavigationHistory(
         nextRoute,
         nextDepth,
         remainingOverlayIds,
+        instanceIdRef.current,
       );
       lastCommittedRef.current = reconciledState;
       if (indexRef.current >= 0 && indexRef.current < stackRef.current.length) {

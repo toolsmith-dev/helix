@@ -233,10 +233,10 @@ export default function NeedsAttentionDrawer({
         aria-label={t("inbox:drawer.ariaLabel")}
         data-testid="needs-attention-drawer"
         data-needs-attention-drawer="true"
-        className="relative z-10 w-[460px] max-w-[92vw] h-full bg-card text-card-foreground border-l border-border shadow-2xl flex flex-col overflow-hidden"
+        className="relative z-10 w-full sm:w-[460px] sm:max-w-[92vw] h-dvh bg-card text-card-foreground border-l border-border shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
-        <div className="px-4 py-3 border-b border-border bg-card space-y-2.5 shrink-0">
+        <div className="px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 border-b border-border bg-card space-y-2.5 shrink-0">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <Bell className="h-4 w-4 text-amber-500 shrink-0" />
@@ -270,7 +270,7 @@ export default function NeedsAttentionDrawer({
                 aria-label={t("common:actions.close")}
                 title={t("inbox:drawer.closeTooltip")}
                 onClick={onClose}
-                className="inline-flex items-center justify-center h-7 w-7 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center h-9 w-9 sm:h-7 sm:w-7 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -466,7 +466,7 @@ export default function NeedsAttentionDrawer({
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-2.5 border-t border-border bg-background/60 flex items-center justify-between gap-2 text-xs text-muted-foreground shrink-0">
+        <div className="px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] border-t border-border bg-background/60 flex items-center justify-between gap-2 text-xs text-muted-foreground shrink-0">
           <span className="truncate">{t("inbox:drawer.footerHint")}</span>
           {onOpenFullInbox && (
             <button
