@@ -4826,5 +4826,217 @@ describe("SessionView Captain Mode integration", () => {
 
       resolveFirstTurn();
     });
+
+    it("contains replyToCard, dispatchTarget, attachment, and sibling user-message badge pills within narrow mobile bubbles", async () => {
+      const longTitle =
+        "Root cause found: old PR #130 card on mobile overflows past the right edge of the user message bubble";
+      const longDispatchSummary =
+        "Remote Worker · linux-build-node-west-04 · Claude Code (Sonnet)";
+      const userReplyContent = encodeChatBadgesForMessage(
+        {
+          dispatchTarget: {
+            destination: "remote",
+            summary: longDispatchSummary,
+            tone: "sky",
+          },
+          replyToCard: {
+            messageId: "m-card-overflow",
+            title: longTitle,
+            kind: "milestone",
+          },
+          command: {
+            name: "super-long-slash-command-name-for-mobile-check",
+            description: "Run mobile overflow check",
+          },
+          skill: {
+            name: "very-long-skill-identifier-for-mobile-check",
+            description: "Skill description",
+          },
+          macros: [
+            {
+              trigger: "very-long-macro-trigger-name-for-mobile-check",
+              description: "Macro description",
+              expandedText: "Expanded macro body",
+            },
+          ],
+          quotes: [
+            {
+              text: "Quoted message text that is much wider than a 390px mobile user bubble",
+            },
+          ],
+          workstreams: [
+            {
+              sessionId: "ws-active-mobile",
+              title: "Active workstream with a very long title for mobile truncation",
+            },
+            {
+              sessionId: "ws-deleted-mobile",
+              title: "Deleted workstream with a very long title for mobile truncation",
+            },
+          ],
+        },
+        "Go ahead and fix it.",
+      );
+
+      listCaptainWorkstreamsMock.mockResolvedValue([
+        {
+          sessionId: "ws-active-mobile",
+          title: "Active workstream with a very long title for mobile truncation",
+          status: "active",
+          agentConnectionId: "agent-1",
+          updatedAt: "2026-12-25T00:00:00Z",
+          messageCount: 2,
+          isRunning: false,
+          isProjectCaptain: false,
+        },
+      ]);
+
+      listMessagesMock.mockResolvedValue([
+        {
+          id: "m-user-mobile-badges",
+          session_id: "cap-1",
+          role: "user",
+          content: userReplyContent,
+          attachments: JSON.stringify([
+            {
+              id: "att-img-mobile",
+              kind: "image",
+              name: "very-long-mobile-screenshot-filename-for-bubble-containment.png",
+              mimeType: "image/png",
+              size: 1024,
+              data: "iVBORw0KGgo=",
+            },
+            {
+              id: "att-file-mobile",
+              kind: "file",
+              name: "very-long-diagnostic-report-filename-for-bubble-containment.txt",
+              mimeType: "text/plain",
+              size: 2048,
+            },
+          ]),
+          visibility: "visible",
+          created_at: "2026-12-25T00:01:00Z",
+        },
+      ]);
+
+      render(
+        <SessionView
+          session={{ ...captainSession, agent_connection_id: "agent-1" }}
+          projectName="Helix"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      const dispatchBadge = await screen.findByTestId(
+        "sent-dispatch-target-badge",
+      );
+      expect(dispatchBadge.className).toContain("max-w-[min(280px,100%)]");
+      expect(dispatchBadge.className).toContain("min-w-0");
+      expect(dispatchBadge.className).not.toContain("max-w-[280px]");
+      expect(
+        dispatchBadge.querySelector("svg")?.getAttribute("class"),
+      ).toContain("shrink-0");
+      const dispatchLabel = dispatchBadge.querySelector("span");
+      expect(dispatchLabel?.className).toContain("min-w-0");
+      expect(dispatchLabel?.className).toContain("truncate");
+
+      const replyBtn = await screen.findByTestId(
+        "sent-reply-to-card-m-card-overflow",
+      );
+      expect(replyBtn).toHaveAttribute(
+        "title",
+        `Jump to ${longTitle}`,
+      );
+      expect(replyBtn.className).toContain("max-w-[min(280px,100%)]");
+      expect(replyBtn.className).toContain("min-w-0");
+      expect(replyBtn.className).not.toContain("max-w-[280px]");
+      expect(replyBtn.querySelector("svg")?.getAttribute("class")).toContain(
+        "shrink-0",
+      );
+      const replyLabel = replyBtn.querySelector("span");
+      expect(replyLabel?.className).toContain("min-w-0");
+      expect(replyLabel?.className).toContain("truncate");
+
+      // Parent flex row, outer badge wrapper, and bubble container all constrain width cleanly
+      const badgeRow = replyBtn.parentElement as HTMLElement;
+      expect(badgeRow.className).toContain("max-w-full");
+      expect(badgeRow.className).toContain("min-w-0");
+      const badgeSection = badgeRow.parentElement as HTMLElement;
+      expect(badgeSection.className).toContain("max-w-full");
+      expect(badgeSection.className).toContain("min-w-0");
+      const bubble = badgeSection.parentElement as HTMLElement;
+      expect(bubble.className).toContain("min-w-0");
+      expect(bubble.className).toContain("overflow-hidden");
+
+      // Attachment pills preserve desktop upper bounds while clamping to 100% on narrow viewports
+      const imageAttBtn = screen.getByRole("button", {
+        name: "Preview very-long-mobile-screenshot-filename-for-bubble-containment.png",
+      });
+      expect(imageAttBtn.className).toContain("max-w-[min(200px,100%)]");
+      expect(imageAttBtn.className).toContain("min-w-0");
+      expect(imageAttBtn.querySelector("span.truncate")?.className).toContain(
+        "min-w-0",
+      );
+      const fileAttBtn = screen.getByRole("button", {
+        name: "Download very-long-diagnostic-report-filename-for-bubble-containment.txt",
+      });
+      expect(fileAttBtn.className).toContain("max-w-[min(240px,100%)]");
+      expect(fileAttBtn.className).toContain("min-w-0");
+      expect(fileAttBtn.querySelector("span.truncate")?.className).toContain(
+        "min-w-0",
+      );
+
+      // Sibling badges inside the same user bubble
+      const quoteBadge = screen.getByTestId("sent-quote-badge");
+      const activeWsBadge = screen.getByTestId(
+        "sent-workstream-badge-ws-active-mobile",
+      );
+      const deletedWsBadge = screen.getByTestId(
+        "sent-workstream-badge-ws-deleted-mobile",
+      );
+      const commandBadge = screen
+        .getByText("/super-long-slash-command-name-for-mobile-check")
+        .closest("span.inline-flex") as HTMLElement;
+      const skillBadge = screen
+        .getByText("$very-long-skill-identifier-for-mobile-check")
+        .closest("span.inline-flex") as HTMLElement;
+      const macroBadge = screen
+        .getByText("!very-long-macro-trigger-name-for-mobile-check")
+        .closest("button") as HTMLElement;
+
+      for (const pill of [quoteBadge, activeWsBadge, deletedWsBadge]) {
+        expect(pill.className).toContain("max-w-[min(240px,100%)]");
+        expect(pill.className).toContain("min-w-0");
+        expect(pill.className).not.toMatch(/max-w-\[\d+px\]/);
+        const innerLabel = pill.querySelector("span.truncate");
+        expect(innerLabel).not.toBeNull();
+        expect(innerLabel?.className).toContain("min-w-0");
+        expect(innerLabel?.className).toContain("truncate");
+      }
+
+      for (const pill of [commandBadge, skillBadge, macroBadge]) {
+        expect(pill.className).toContain("max-w-full");
+        expect(pill.className).toContain("min-w-0");
+        expect(pill.className).not.toMatch(/max-w-\[\d+px\]/);
+        const innerLabel = pill.querySelector("span.truncate");
+        expect(innerLabel).not.toBeNull();
+        expect(innerLabel?.className).toContain("min-w-0");
+        expect(innerLabel?.className).toContain("truncate");
+      }
+
+      // Expanding a macro pill renders its trigger with min-w-0 truncate (not shrink-0)
+      fireEvent.click(macroBadge);
+      const expandedTriggers = screen.getAllByText(
+        "!very-long-macro-trigger-name-for-mobile-check",
+      );
+      const expandedHeaderTrigger = expandedTriggers.find(
+        (el) => el.closest("button") !== macroBadge,
+      );
+      expect(expandedHeaderTrigger).toBeDefined();
+      expect(expandedHeaderTrigger?.className).toContain("min-w-0");
+      expect(expandedHeaderTrigger?.className).toContain("truncate");
+      expect(expandedHeaderTrigger?.className).not.toContain("shrink-0");
+    });
   });
 });
