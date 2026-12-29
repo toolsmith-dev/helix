@@ -374,65 +374,78 @@ const CaptainMessageCard = memo(function CaptainMessageCard({
       )}
     >
       {showHeader && (
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex items-center flex-wrap gap-2 min-w-0">
-            <span
-              className={cn(
-                "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium",
-                style.badgeBg,
-                style.badgeText,
-              )}
-            >
-              <KindIcon className="h-3 w-3 shrink-0" />
-              {t(`messageCard.kinds.${kind}`, { defaultValue: style.label })}
-            </span>
-            {metadata?.title && (
-              <h4 className="text-sm font-semibold text-foreground leading-snug">
-                {metadata.title}
-              </h4>
-            )}
-          </div>
-          {showAckControl && (
-            <div className="shrink-0">
-              {!isCardAcknowledged &&
-              (canAcknowledgeViaNotification || canAcknowledgeLocally) ? (
-                <button
-                  type="button"
-                  data-testid="captain-message-acknowledge-btn"
-                  disabled={
-                    isAcknowledging ||
-                    (canAcknowledgeViaNotification
-                      ? !onAcknowledgeNotification
-                      : !onAcknowledgeCard)
-                  }
-                  onClick={handleAcknowledge}
-                  title={t("messageCard.acknowledgeTooltip")}
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium border shadow-sm transition-all cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 disabled:opacity-60 disabled:cursor-wait",
-                    kind === "alert"
-                      ? "border-amber-600/80 bg-amber-500 text-amber-950 hover:bg-amber-400 active:bg-amber-600 focus-visible:ring-amber-500/50 dark:border-amber-400/70 dark:bg-amber-500 dark:text-amber-950 dark:hover:bg-amber-400 dark:active:bg-amber-600"
-                      : "border-emerald-700/80 bg-emerald-600 text-white hover:bg-emerald-700 active:bg-emerald-800 focus-visible:ring-emerald-500/50 dark:border-emerald-400/60 dark:bg-emerald-600 dark:text-white dark:hover:bg-emerald-500 dark:active:bg-emerald-700",
-                  )}
+        <div className="space-y-1.5 min-w-0">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center flex-wrap gap-2 min-w-0">
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0",
+                  style.badgeBg,
+                  style.badgeText,
+                )}
+              >
+                <KindIcon className="h-3 w-3 shrink-0" />
+                {t(`messageCard.kinds.${kind}`, { defaultValue: style.label })}
+              </span>
+              {metadata?.title && !showAckControl && (
+                <h4
+                  data-testid="captain-message-title"
+                  className="text-sm font-semibold text-foreground leading-snug break-words min-w-0"
                 >
-                  {isAcknowledging && (
-                    <Loader2 className="h-3 w-3 animate-spin shrink-0" />
-                  )}
-                  <span>
-                    {isAcknowledging
-                      ? t("messageCard.acknowledging")
-                      : t("messageCard.acknowledge")}
-                  </span>
-                </button>
-              ) : (
-                <span
-                  data-testid="captain-message-acknowledged-badge"
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-xs font-medium text-muted-foreground/85 select-none"
-                >
-                  <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                  <span>{t("messageCard.acknowledged")}</span>
-                </span>
+                  {metadata.title}
+                </h4>
               )}
             </div>
+            {showAckControl && (
+              <div className="shrink-0">
+                {!isCardAcknowledged &&
+                (canAcknowledgeViaNotification || canAcknowledgeLocally) ? (
+                  <button
+                    type="button"
+                    data-testid="captain-message-acknowledge-btn"
+                    disabled={
+                      isAcknowledging ||
+                      (canAcknowledgeViaNotification
+                        ? !onAcknowledgeNotification
+                        : !onAcknowledgeCard)
+                    }
+                    onClick={handleAcknowledge}
+                    title={t("messageCard.acknowledgeTooltip")}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium border shadow-sm transition-all cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 disabled:opacity-60 disabled:cursor-wait",
+                      kind === "alert"
+                        ? "border-amber-600/80 bg-amber-500 text-amber-950 hover:bg-amber-400 active:bg-amber-600 focus-visible:ring-amber-500/50 dark:border-amber-400/70 dark:bg-amber-500 dark:text-amber-950 dark:hover:bg-amber-400 dark:active:bg-amber-600"
+                        : "border-emerald-700/80 bg-emerald-600 text-white hover:bg-emerald-700 active:bg-emerald-800 focus-visible:ring-emerald-500/50 dark:border-emerald-400/60 dark:bg-emerald-600 dark:text-white dark:hover:bg-emerald-500 dark:active:bg-emerald-700",
+                    )}
+                  >
+                    {isAcknowledging && (
+                      <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                    )}
+                    <span>
+                      {isAcknowledging
+                        ? t("messageCard.acknowledging")
+                        : t("messageCard.acknowledge")}
+                    </span>
+                  </button>
+                ) : (
+                  <span
+                    data-testid="captain-message-acknowledged-badge"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 text-xs font-medium text-muted-foreground/85 select-none"
+                  >
+                    <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <span>{t("messageCard.acknowledged")}</span>
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+          {metadata?.title && showAckControl && (
+            <h4
+              data-testid="captain-message-title"
+              className="text-sm font-semibold text-foreground leading-snug break-words"
+            >
+              {metadata.title}
+            </h4>
           )}
         </div>
       )}

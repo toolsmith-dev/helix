@@ -1209,6 +1209,11 @@ export default function UnifiedInboxView({
                 ? projectById.get(notif.projectId)?.name
                 : null;
               const draft = replyDrafts[notif.id] ?? "";
+              const showNotifBody = Boolean(
+                notif.body &&
+                  stripMarkdownToPlainText(notif.body).toLowerCase() !==
+                    stripMarkdownToPlainText(notif.title).toLowerCase(),
+              );
 
               return (
                 <div
@@ -1225,14 +1230,14 @@ export default function UnifiedInboxView({
                         : "border-border/70 bg-card/50 opacity-85",
                   )}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex items-center gap-1.5 flex-wrap">
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-start gap-1.5 min-w-0">
                         {isUnread && (
                           <span
                             aria-label={t("notifications.unreadAriaLabel")}
                             className={cn(
-                              "h-2 w-2 rounded-full shrink-0",
+                              "h-2 w-2 rounded-full shrink-0 mt-1.5",
                               isMilestone
                                 ? "bg-emerald-500"
                                 : isAction
@@ -1242,9 +1247,9 @@ export default function UnifiedInboxView({
                           />
                         )}
                         {isMilestone ? (
-                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                         ) : (
-                          <Bell className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                          <Bell className="h-3.5 w-3.5 text-muted-foreground shrink-0 mt-0.5" />
                         )}
                         <MarkdownMessage
                           content={notif.title}
@@ -1252,11 +1257,13 @@ export default function UnifiedInboxView({
                           stopLinkPropagation
                           sessionId={targetSessionId ?? undefined}
                           title={stripMarkdownToPlainText(notif.title)}
-                          className="text-xs font-semibold text-foreground leading-snug line-clamp-2"
+                          className="text-[13px] font-semibold text-foreground leading-snug line-clamp-2 break-words"
                         />
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-muted-foreground">
                         <span
                           className={cn(
-                            "px-1.5 py-0 rounded-full border text-[10px] font-medium",
+                            "px-1.5 py-0 rounded-full border text-[10px] font-medium shrink-0",
                             isMilestone
                               ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
                               : isAction
@@ -1278,8 +1285,6 @@ export default function UnifiedInboxView({
                               testId={`inbox-notif-origin-badge-${notif.id}`}
                             />
                           )}
-                      </div>
-                      <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                         {projName && (
                           <span className="font-medium text-foreground/80">
                             {projName}
@@ -1290,7 +1295,7 @@ export default function UnifiedInboxView({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1 sm:shrink-0 sm:justify-end">
                       {targetSessionId && (
                         <Button
                           type="button"
@@ -1345,7 +1350,7 @@ export default function UnifiedInboxView({
                     </div>
                   </div>
 
-                  {notif.body && (
+                  {showNotifBody && notif.body && (
                     <MarkdownMessage
                       content={notif.body}
                       variant="compact"

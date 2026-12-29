@@ -1013,4 +1013,43 @@ describe("ActionNeededCard helpers & component", () => {
       openSpy.mockRestore();
     }
   });
+
+  it("falls back to notification payload title when item.title is empty and omits identical body", () => {
+    const item: ActionNeededItem = {
+      id: "notif:n-fallback",
+      kind: "agent_notification",
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      projectAccentColor: "#6366f1",
+      sessionId: "cap-1",
+      sessionTitle: "Workspace Captain",
+      title: "   ",
+      subtitle: null,
+      createdAt: "2026-12-29T10:00:00Z",
+      payload: {
+        notificationId: "n-fallback",
+        kind: "captain_milestone",
+        urgency: "action_needed",
+        title: "PR #345 ready to merge — Lean Captain MCP params",
+        body: "**PR #345 ready to merge — Lean Captain MCP params**",
+        actionPayloadJson: JSON.stringify({
+          captainSessionId: "cap-1",
+          messageId: "m-345",
+          suggestedActions: [{ label: "Approve", prompt: "Approve PR #345" }],
+        }),
+      },
+    };
+
+    render(
+      <ActionNeededCard
+        item={item}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const matches = screen.getAllByText(
+      "PR #345 ready to merge — Lean Captain MCP params",
+    );
+    expect(matches).toHaveLength(1);
+  });
 });
