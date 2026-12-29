@@ -338,7 +338,9 @@ describe("UnifiedInboxView", () => {
     // ArrowDown moves selection to second item (pending_question s-q), Enter jumps
     fireEvent.keyDown(window, { key: "ArrowDown" });
     fireEvent.keyDown(window, { key: "Enter" });
-    expect(onOpenSession).toHaveBeenCalledWith("s-q", "p1");
+    expect(onOpenSession).toHaveBeenCalledWith("s-q", "p1", {
+      messageId: "m-1",
+    });
   });
 
   it("renders Notifications tab actions and Snoozed sessions drawer", async () => {
@@ -853,7 +855,9 @@ describe("UnifiedInboxView", () => {
     await user.click(
       within(multiCard).getByRole("button", { name: /Answer in chat/i }),
     );
-    expect(onOpenSession).toHaveBeenCalledWith("s-quiz", "p1");
+    expect(onOpenSession).toHaveBeenCalledWith("s-quiz", "p1", {
+      messageId: "m-10",
+    });
 
     // Single-question card: keeps inline option chips + text input
     const singleCard = screen.getByTestId(
@@ -1019,11 +1023,13 @@ describe("UnifiedInboxView", () => {
       "Yes, please open a PR.",
     );
 
-    // Jump to Captain opens the Captain session
+    // Jump to Captain opens the Captain session (passing notificationId for fallback matching)
     await user.click(
       within(card).getByRole("button", { name: /Jump to Captain/i }),
     );
-    expect(onOpenSession).toHaveBeenCalledWith("s-captain-1", "p1");
+    expect(onOpenSession).toHaveBeenCalledWith("s-captain-1", "p1", {
+      notificationId: "cap-ms-1",
+    });
 
     // Notifications tab also styles captain_milestone with Milestone badge and Jump to Captain
     await user.click(screen.getByRole("tab", { name: /Notifications/i }));
@@ -1356,11 +1362,112 @@ describe("UnifiedInboxView", () => {
     // 'j' moves down to second item (pending_question s-q), Enter jumps to it
     fireEvent.keyDown(window, { key: "j" });
     fireEvent.keyDown(window, { key: "Enter" });
-    expect(onOpenSession).toHaveBeenCalledWith("s-q", "p1");
+    expect(onOpenSession).toHaveBeenCalledWith("s-q", "p1", {
+      messageId: "m-1",
+    });
 
     // 'k' moves back up to first item (pending_permission s-perm), Enter jumps to it
     fireEvent.keyDown(window, { key: "k" });
     fireEvent.keyDown(window, { key: "Enter" });
     expect(onOpenSession).toHaveBeenCalledWith("s-perm", "p1");
+  });
+
+  it("passes messageId and notificationId when jumping from Notifications tab and uses Jump to message label", async () => {
+    const user = userEvent.setup();
+    const onOpenSession = vi.fn();
+
+    vi.mocked(api.getInboxSummary).mockResolvedValue({
+      ...sampleSummary,
+      actionNeededCount: 0,
+      unreadNotificationsCount: 2,
+      totalBadgeCount: 2,
+      actionNeeded: [],
+    });
+    vi.mocked(api.listNotifications).mockResolvedValue([
+      {
+        id: "notif-linked-1",
+        projectId: "p1",
+        sessionId: "s-captain-1",
+        kind: "captain_milestone",
+        urgency: "action_needed",
+        title: "Release v2 ready",
+        body: "All checks green.",
+        actionPayloadJson: JSON.stringify({
+          captainSessionId: "s-captain-1",
+          messageId: "cap-msg-42",
+        }),
+        readAt: null,
+        dismissedAt: null,
+        createdAt: "2026-12-25T12:10:00Z",
+      },
+      {
+        id: "notif-alert-2",
+        projectId: "p1",
+        sessionId: "s-captain-1",
+        kind: "error",
+        urgency: "action_needed",
+        title: "CI failed on main",
+        body: "Build broke on rustfmt.",
+        actionPayloadJson: JSON.stringify({
+          captainSessionId: "s-captain-1",
+          messageId: "cap-msg-99",
+        }),
+        readAt: null,
+        dismissedAt: null,
+        createdAt: "2026-12-25T12:05:00Z",
+      },
+      {
+        id: "notif-legacy-3",
+        projectId: "p1",
+        sessionId: "s-captain-1",
+        kind: "captain_milestone",
+        urgency: "info",
+        title: "Legacy milestone",
+        body: "No messageId stored.",
+        actionPayloadJson: JSON.stringify({
+          captainSessionId: "s-captain-1",
+        }),
+        readAt: null,
+        dismissedAt: null,
+        createdAt: "2026-12-25T11:55:00Z",
+      },
+    ]);
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        initialTab="notifications"
+        onOpenSession={onOpenSession}
+      />,
+    );
+
+    const linkedRow = await screen.findByTestId(
+      "inbox-notification-notif-linked-1",
+    );
+    await user.click(
+      within(linkedRow).getByRole("button", { name: /Jump to message/i }),
+    );
+    expect(onOpenSession).toHaveBeenCalledWith("s-captain-1", "p1", {
+      messageId: "cap-msg-42",
+      notificationId: "notif-linked-1",
+    });
+
+    const alertRow = screen.getByTestId("inbox-notification-notif-alert-2");
+    await user.click(
+      within(alertRow).getByRole("button", { name: /Jump to message/i }),
+    );
+    expect(onOpenSession).toHaveBeenCalledWith("s-captain-1", "p1", {
+      messageId: "cap-msg-99",
+      notificationId: "notif-alert-2",
+    });
+
+    // Legacy notification without messageId keeps "Jump to Captain" and still passes notificationId
+    const legacyRow = screen.getByTestId("inbox-notification-notif-legacy-3");
+    await user.click(
+      within(legacyRow).getByRole("button", { name: /Jump to Captain/i }),
+    );
+    expect(onOpenSession).toHaveBeenCalledWith("s-captain-1", "p1", {
+      notificationId: "notif-legacy-3",
+    });
   });
 });

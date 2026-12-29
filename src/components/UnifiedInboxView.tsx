@@ -65,6 +65,7 @@ import ActionNeededCard, {
   runPermissionResolution,
   subscribeDismissedActionItemIds,
   syncDismissedActionItemIdsFromSummary,
+  type OpenSessionTargetOptions,
 } from "./ActionNeededCard";
 import { formatRelativeTime } from "./ProjectSidebar";
 import OriginPlatformBadge, { getOriginPlatform } from "./OriginPlatformBadge";
@@ -80,7 +81,11 @@ export interface UnifiedInboxViewProps {
   sessions?: Session[];
   initialTab?: InboxTab;
   initialSummary?: InboxSummary | null;
-  onOpenSession: (sessionId: string, projectId?: string | null) => void;
+  onOpenSession: (
+    sessionId: string,
+    projectId?: string | null,
+    options?: OpenSessionTargetOptions,
+  ) => void;
   onOpenMissionControlTaskQueue?: (projectId?: string | null) => void;
   onInboxSummaryChange?: (summary: InboxSummary) => void;
 }
@@ -441,16 +446,32 @@ export default function UnifiedInboxView({
         }
         return;
       }
-      const targetSession =
-        item.sessionId ||
-        (item.kind === "agent_notification"
-          ? parseCaptainMilestoneActionPayload(
-              (item.payload as AgentNotificationActionPayload)
-                .actionPayloadJson,
-            ).captainSessionId
-          : null);
+      const notifPayload =
+        item.kind === "agent_notification"
+          ? (item.payload as AgentNotificationActionPayload)
+          : null;
+      const notifMeta = notifPayload
+        ? parseCaptainMilestoneActionPayload(notifPayload.actionPayloadJson)
+        : null;
+      const questionMessageId =
+        item.kind === "pending_question"
+          ? (() => {
+              const mid = (item.payload as PendingQuestionActionPayload)?.messageId;
+              return typeof mid === "string" && mid.trim() ? mid.trim() : null;
+            })()
+          : null;
+      const targetMessageId = notifMeta?.messageId ?? questionMessageId ?? null;
+      const targetNotificationId = notifPayload?.notificationId ?? null;
+      const targetSession = item.sessionId || notifMeta?.captainSessionId;
       if (targetSession) {
-        onOpenSession(targetSession, item.projectId);
+        if (targetMessageId || targetNotificationId) {
+          const opts: OpenSessionTargetOptions = {};
+          if (targetMessageId) opts.messageId = targetMessageId;
+          if (targetNotificationId) opts.notificationId = targetNotificationId;
+          onOpenSession(targetSession, item.projectId, opts);
+        } else {
+          onOpenSession(targetSession, item.projectId);
+        }
       }
     },
     [onOpenSession, onOpenMissionControlTaskQueue],
@@ -1176,11 +1197,13 @@ export default function UnifiedInboxView({
               const isUnread = !notif.readAt;
               const isAction = notif.urgency === "action_needed";
               const isMilestone = notif.kind === "captain_milestone";
-              const milestoneMeta = isMilestone
-                ? parseCaptainMilestoneActionPayload(notif.actionPayloadJson)
-                : null;
+              const notifMeta = parseCaptainMilestoneActionPayload(
+                notif.actionPayloadJson,
+              );
+              const milestoneMeta = isMilestone ? notifMeta : null;
               const targetSessionId =
-                notif.sessionId || milestoneMeta?.captainSessionId || null;
+                notif.sessionId || notifMeta.captainSessionId || null;
+              const targetMessageId = notifMeta.messageId;
               const isBusy = Boolean(busyNotifIds[notif.id]);
               const projName = notif.projectId
                 ? projectById.get(notif.projectId)?.name
@@ -1273,13 +1296,21 @@ export default function UnifiedInboxView({
                           type="button"
                           size="xs"
                           variant="outline"
-                          onClick={() =>
-                            onOpenSession(targetSessionId, notif.projectId)
-                          }
+                          onClick={() => {
+                            const opts: OpenSessionTargetOptions = {
+                              notificationId: notif.id,
+                            };
+                            if (targetMessageId) {
+                              opts.messageId = targetMessageId;
+                            }
+                            onOpenSession(targetSessionId, notif.projectId, opts);
+                          }}
                         >
-                          {isMilestone
-                            ? t("notifications.jumpToCaptain")
-                            : t("notifications.jump")}
+                          {targetMessageId
+                            ? t("notifications.jumpToMessage")
+                            : isMilestone
+                              ? t("notifications.jumpToCaptain")
+                              : t("notifications.jump")}
                           <ArrowUpRight className="h-3 w-3 ml-0.5" />
                         </Button>
                       )}

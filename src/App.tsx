@@ -169,9 +169,11 @@ import MissionControlView, {
 import UnifiedInboxView from "./components/UnifiedInboxView";
 import {
   loadDismissedActionItemIds,
+  parseCaptainMilestoneActionPayload,
   reconcileProjectActivitySummary,
   subscribeDismissedActionItemIds,
   syncDismissedActionItemIdsFromSummary,
+  type OpenSessionTargetOptions,
 } from "./components/ActionNeededCard";
 import ProjectSidebar, {
   isTeamworkStatusWorking,
@@ -1518,9 +1520,31 @@ function App() {
   );
   const [scrollToMessageRequest, setScrollToMessageRequest] = useState<{
     sessionId: string;
-    messageId: string;
+    messageId?: string | null;
+    notificationId?: string | null;
     token: number;
   } | null>(null);
+
+  const queueScrollToMessage = useCallback(
+    (sessionId: string, options?: OpenSessionTargetOptions) => {
+      const messageId = options?.messageId?.trim() || null;
+      const notificationId = options?.notificationId?.trim() || null;
+      if (!messageId && !notificationId) return;
+      setScrollToMessageRequest((prev) => ({
+        sessionId,
+        messageId,
+        notificationId,
+        token: (prev?.token ?? 0) + 1,
+      }));
+    },
+    [],
+  );
+
+  const handleScrollToMessageHandled = useCallback((token: number) => {
+    setScrollToMessageRequest((prev) =>
+      prev && prev.token === token ? null : prev,
+    );
+  }, []);
 
   const handleCreateTag = async (name: string, color: string): Promise<Tag> => {
     const created = await createTag(name, color);
@@ -2928,6 +2952,7 @@ function App() {
   const handleOpenSessionInSimpleOverlay = async (
     sessionId: string,
     hintProjectId?: string | null,
+    options?: OpenSessionTargetOptions,
   ) => {
     const existing = allSessions.find((s) => s.id === sessionId);
     let target: Session | undefined = existing;
@@ -2959,6 +2984,7 @@ function App() {
     }
     if (!target) return;
     pushSimpleOverlaySession(target);
+    queueScrollToMessage(target.id, options);
   };
 
   const handleSendToCaptainInSimpleMode = async (
@@ -3149,10 +3175,12 @@ function App() {
   const handleOpenSessionById = async (
     sessionId: string,
     hintProjectId?: string | null,
+    options?: OpenSessionTargetOptions,
   ) => {
     const existing = allSessions.find((s) => s.id === sessionId);
     if (existing) {
       openSession(existing, "focus");
+      queueScrollToMessage(existing.id, options);
       return;
     }
     try {
@@ -3179,6 +3207,7 @@ function App() {
       }
       if (found) {
         openSession(found, "focus");
+        queueScrollToMessage(found.id, options);
       }
     } catch {
       // Ignore transient fetch errors
@@ -4799,8 +4828,16 @@ function App() {
               body: notif.body || "",
               tag: `helix-notif-${notif.id}`,
               onClick: () => {
-                if (notif.sessionId) {
-                  void handleOpenSessionById(notif.sessionId, notif.projectId);
+                const notifMeta = parseCaptainMilestoneActionPayload(
+                  notif.actionPayloadJson,
+                );
+                const targetSessionId =
+                  notif.sessionId || notifMeta.captainSessionId;
+                if (targetSessionId) {
+                  void handleOpenSessionById(targetSessionId, notif.projectId, {
+                    messageId: notifMeta.messageId,
+                    notificationId: notif.id,
+                  });
                 } else {
                   setFocusedPrTabId(null);
                   setFocusedIssueTabId(null);
@@ -6217,8 +6254,8 @@ function App() {
                   projects={projects}
                   sessions={allSessions}
                   initialSummary={inboxSummary}
-                  onOpenSession={(sid, pid) =>
-                    void handleOpenSessionInSimpleOverlay(sid, pid)
+                  onOpenSession={(sid, pid, opts) =>
+                    void handleOpenSessionInSimpleOverlay(sid, pid, opts)
                   }
                   onOpenMissionControlTaskQueue={openMissionControlTaskQueue}
                   onInboxSummaryChange={setInboxSummary}
@@ -6231,7 +6268,9 @@ function App() {
               projects={projects}
               sessions={allSessions}
               initialSummary={inboxSummary}
-              onOpenSession={(sid, pid) => void handleOpenSessionById(sid, pid)}
+              onOpenSession={(sid, pid, opts) =>
+                void handleOpenSessionById(sid, pid, opts)
+              }
               onOpenMissionControlTaskQueue={openMissionControlTaskQueue}
               onInboxSummaryChange={setInboxSummary}
             />
@@ -6251,10 +6290,10 @@ function App() {
               activeBackendLabel={activeBackendLabel}
               isCreatingSession={isCreatingSession}
               onOpenProject={(pid) => openProjectTab(pid)}
-              onOpenSession={(sid, pid) =>
+              onOpenSession={(sid, pid, opts) =>
                 isSimpleMode
-                  ? void handleOpenSessionInSimpleOverlay(sid, pid)
-                  : void handleOpenSessionById(sid, pid)
+                  ? void handleOpenSessionInSimpleOverlay(sid, pid, opts)
+                  : void handleOpenSessionById(sid, pid, opts)
               }
               onCreateSession={handleQuickCreateSession}
               onCreateStandaloneSession={handleCreateStandaloneSession}
@@ -6576,7 +6615,12 @@ function App() {
                     }}
                     scrollToMessageId={
                       scrollToMessageRequest?.sessionId === sess.id
-                        ? scrollToMessageRequest.messageId
+                        ? (scrollToMessageRequest.messageId ?? null)
+                        : null
+                    }
+                    scrollToNotificationId={
+                      scrollToMessageRequest?.sessionId === sess.id
+                        ? (scrollToMessageRequest.notificationId ?? null)
                         : null
                     }
                     scrollToMessageToken={
@@ -6584,6 +6628,7 @@ function App() {
                         ? scrollToMessageRequest.token
                         : 0
                     }
+                    onScrollToMessageHandled={handleScrollToMessageHandled}
                     onOpenSession={(sid) =>
                       isSimpleMode
                         ? void handleOpenSessionInSimpleOverlay(
@@ -7030,7 +7075,9 @@ function App() {
                 activeBackendLabel={activeBackendLabel}
                 isCreatingSession={isCreatingSession}
                 onOpenProject={(pid) => openProjectTab(pid)}
-                onOpenSession={(sid, pid) => void handleOpenSessionById(sid, pid)}
+                onOpenSession={(sid, pid, opts) =>
+                  void handleOpenSessionById(sid, pid, opts)
+                }
                 onCreateSession={handleQuickCreateSession}
                 onCreateStandaloneSession={handleCreateStandaloneSession}
                 onStartTeamworkSession={handleStartTeamworkSession}
@@ -7127,6 +7174,25 @@ function App() {
                       key={`simple-overlay-${topSimpleOverlay.session.id}`}
                       session={topSimpleOverlay.session}
                       projects={projects}
+                      scrollToMessageId={
+                        scrollToMessageRequest?.sessionId ===
+                        topSimpleOverlay.session.id
+                          ? (scrollToMessageRequest.messageId ?? null)
+                          : null
+                      }
+                      scrollToNotificationId={
+                        scrollToMessageRequest?.sessionId ===
+                        topSimpleOverlay.session.id
+                          ? (scrollToMessageRequest.notificationId ?? null)
+                          : null
+                      }
+                      scrollToMessageToken={
+                        scrollToMessageRequest?.sessionId ===
+                        topSimpleOverlay.session.id
+                          ? scrollToMessageRequest.token
+                          : 0
+                      }
+                      onScrollToMessageHandled={handleScrollToMessageHandled}
                       projectName={
                         topSimpleOverlay.session.project_id
                           ? projects.find(
