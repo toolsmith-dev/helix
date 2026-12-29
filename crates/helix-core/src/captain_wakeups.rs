@@ -694,6 +694,17 @@ pub async fn schedule_captain_wakeup_at_with_check(
     .await
     .map_err(|e| e.to_string())?;
 
+    // Ensure a workstream with an active armed wakeup is never left archived in Completed.
+    sqlx::query(
+        "UPDATE sessions
+         SET workstream_dismissed_at = NULL
+         WHERE id = ? AND workstream_dismissed_at IS NOT NULL",
+    )
+    .bind(session_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
     tx.commit().await.map_err(|e| e.to_string())?;
 
     Ok(CaptainWakeup {

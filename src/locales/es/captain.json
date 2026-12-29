@@ -73,6 +73,7 @@
       "queuePosition": "Cola #{{position}}",
       "queuedWaiting": "En cola · esperando recursos",
       "running": "En ejecución",
+      "watching": "Vigilando",
       "needsApproval": "Requiere aprobación",
       "needsYou": "Te necesita",
       "ready": "Listo",
@@ -83,11 +84,20 @@
     "summaryCounts": {
       "needsYou": "{{count}} te necesitan",
       "running": "{{count}} en ejecución",
+      "watching": "{{count}} vigilando",
       "ready": "{{count}} listos",
       "failed": "{{count}} fallidos",
       "merged": "{{count}} fusionados",
       "idle": "{{count}} inactivos",
       "queued": "{{count}} en cola"
+    },
+    "watching": {
+      "badgeWithCountdown": "Vigilando · {{countdown}}",
+      "inTime": "en {{time}}",
+      "checking": "Comprobando…",
+      "moreWakeups": "+{{count}}",
+      "tooltip": "{{count}} temporizador de activación activo · Próxima comprobación: {{next}}",
+      "tooltipWithLabel": "Vigilando {{label}} ({{count}} activos) · Próxima comprobación: {{next}}"
     },
     "filters": {
       "groupAria": "Filtrar flujos de trabajo por estado",

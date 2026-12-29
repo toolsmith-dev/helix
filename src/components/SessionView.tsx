@@ -304,7 +304,9 @@ import CaptainStatusBar from "./captain/CaptainStatusBar";
 import CaptainWakeupsPill from "./captain/CaptainWakeupsPill";
 import SessionWakeupBar from "./SessionWakeupBar";
 import CaptainWorkstreamsDrawer, {
+  hasActiveWakeup,
   isActiveNonMergedWorkstream,
+  isWatchingWorkstream,
   resolveWorkstreamState,
 } from "./captain/CaptainWorkstreamsDrawer";
 import CaptainPlanDrawer from "./captain/CaptainPlanDrawer";
@@ -1595,7 +1597,8 @@ export default function SessionView({
     CaptainInternalTraceEvent[]
   >([]);
   const activeCaptainWorkstreams = useMemo(
-    () => captainWorkstreams.filter((w) => !w.dismissedAt),
+    () =>
+      captainWorkstreams.filter((w) => !w.dismissedAt || hasActiveWakeup(w)),
     [captainWorkstreams],
   );
   const inFlightCaptainWorkstreamCount = useMemo(
@@ -1609,6 +1612,11 @@ export default function SessionView({
       activeCaptainWorkstreams.filter(
         (w) => resolveWorkstreamState(w) === "running",
       ).length,
+    [activeCaptainWorkstreams],
+  );
+  const watchingCaptainWorkstreamCount = useMemo(
+    () =>
+      activeCaptainWorkstreams.filter((w) => isWatchingWorkstream(w)).length,
     [activeCaptainWorkstreams],
   );
   const attentionCaptainWorkstreamCount = useMemo(
@@ -2563,8 +2571,11 @@ export default function SessionView({
     });
 
     listen<CaptainWakeupsUpdatedEvent>("captain-wakeups-updated", (event) => {
-      if (!active || event.payload.sessionId !== session.id) return;
-      void refreshCaptainWakeups();
+      if (!active) return;
+      if (event.payload.sessionId === session.id) {
+        void refreshCaptainWakeups();
+      }
+      scheduleCaptainWorkstreamsRefresh();
     }).then((fn) => {
       if (!active) fn();
       else unlisteners.push(fn);
@@ -11466,6 +11477,13 @@ export default function SessionView({
                   <span
                     data-testid="captain-workstreams-running-dot"
                     className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"
+                    aria-hidden="true"
+                  />
+                )}
+                {watchingCaptainWorkstreamCount > 0 && (
+                  <span
+                    data-testid="captain-workstreams-watching-dot"
+                    className="h-1.5 w-1.5 rounded-full bg-sky-500 animate-pulse"
                     aria-hidden="true"
                   />
                 )}

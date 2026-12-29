@@ -819,6 +819,12 @@ pub struct CaptainWorkstreamSummary {
     pub started_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_wakeup_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_wakeup_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_wakeup_label: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -3346,6 +3352,17 @@ pub async fn enrich_child_permission_payload(
     Some(meta)
 }
 
+fn derive_wakeup_short_label(dedupe_key: Option<&str>, reason: &str) -> Option<String> {
+    if let Some(key) = dedupe_key.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(key.to_string());
+    }
+    let first_line = reason
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    Some(truncate_preview(first_line, 64))
+}
+
 pub(crate) async fn derive_workstreams_for_sessions(
     db: &Db,
     acp_manager: &AcpSessionManager,
@@ -3353,6 +3370,36 @@ pub(crate) async fn derive_workstreams_for_sessions(
 ) -> Result<Vec<CaptainWorkstreamSummary>, String> {
     if children.is_empty() {
         return Ok(Vec::new());
+    }
+
+    let child_id_set: HashSet<&str> = children.iter().map(|c| c.id.as_str()).collect();
+
+    // Single batched query for all active (`status = 'pending'`) wakeups ordered soonest-first.
+    let pending_wakeup_rows: Vec<(String, chrono::DateTime<Utc>, Option<String>, String)> =
+        sqlx::query_as(
+            "SELECT session_id, fire_at, dedupe_key, reason
+             FROM captain_wakeups
+             WHERE status = ?
+             ORDER BY fire_at ASC, created_at ASC",
+        )
+        .bind(crate::models::CAPTAIN_WAKEUP_STATUS_PENDING)
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
+
+    let mut pending_wakeup_session_ids: HashSet<String> = HashSet::new();
+    let mut wakeup_summary_by_session: HashMap<String, (u32, String, Option<String>)> =
+        HashMap::new();
+    for (sid, fire_at, dedupe_key, reason) in pending_wakeup_rows {
+        pending_wakeup_session_ids.insert(sid.clone());
+        if !child_id_set.contains(sid.as_str()) {
+            continue;
+        }
+        let entry = wakeup_summary_by_session.entry(sid).or_insert_with(|| {
+            let label = derive_wakeup_short_label(dedupe_key.as_deref(), &reason);
+            (0, fire_at.to_rfc3339(), label)
+        });
+        entry.0 = entry.0.saturating_add(1);
     }
 
     let projects = crate::service::list_projects(db).await.unwrap_or_default();
@@ -3614,7 +3661,7 @@ pub(crate) async fn derive_workstreams_for_sessions(
             .await
             .unwrap_or_default();
             for (nid, dismissed_opt) in &nested_rows {
-                if dismissed_opt.is_none() {
+                if dismissed_opt.is_none() || pending_wakeup_session_ids.contains(nid) {
                     nested_workstream_count += 1;
                 }
                 let nested_active = active_ids.contains(nid)
@@ -3776,13 +3823,25 @@ pub(crate) async fn derive_workstreams_for_sessions(
             None
         };
 
+        let (active_wakeup_count, next_wakeup_at, next_wakeup_label) =
+            if let Some((count, fire_at, label)) = wakeup_summary_by_session.get(&child.id) {
+                (Some(*count), Some(fire_at.clone()), label.clone())
+            } else {
+                (None, None, None)
+            };
+        let has_active_wakeup = active_wakeup_count.is_some_and(|c| c > 0);
+
         out.push(CaptainWorkstreamSummary {
             is_running,
             has_pending_permission,
             has_pending_question,
             state,
             workstream_status: child.workstream_status,
-            dismissed_at: child.workstream_dismissed_at.map(|dt| dt.to_rfc3339()),
+            dismissed_at: if has_active_wakeup {
+                None
+            } else {
+                child.workstream_dismissed_at.map(|dt| dt.to_rfc3339())
+            },
             is_queued,
             queue_item_id: queued_info.map(|q| q.id.clone()),
             queue_position: queued_info.map(|q| q.position),
@@ -3815,6 +3874,9 @@ pub(crate) async fn derive_workstreams_for_sessions(
             pr_url,
             started_at,
             completed_at,
+            active_wakeup_count,
+            next_wakeup_at,
+            next_wakeup_label,
             created_at: child.created_at.to_rfc3339(),
             updated_at: child.updated_at.to_rfc3339(),
         });
@@ -3934,12 +3996,19 @@ pub async fn list_all_workstreams(
                  WHERE LOWER(p.session_kind) = ?
                    AND LOWER(s.session_kind) != ?
                    AND s.project_id = ?
-                   AND s.workstream_dismissed_at IS NULL
+                   AND (
+                       s.workstream_dismissed_at IS NULL
+                       OR EXISTS (
+                           SELECT 1 FROM captain_wakeups w
+                           WHERE w.session_id = s.id AND w.status = ?
+                       )
+                   )
                  ORDER BY s.updated_at DESC, s.created_at DESC",
             )
             .bind(SESSION_KIND_CAPTAIN)
             .bind(SESSION_KIND_PLANNING)
             .bind(pid)
+            .bind(crate::models::CAPTAIN_WAKEUP_STATUS_PENDING)
             .fetch_all(db)
             .await
             .map_err(|e| e.to_string())?
@@ -3964,11 +4033,18 @@ pub async fn list_all_workstreams(
                  INNER JOIN sessions p ON p.id = s.parent_session_id
                  WHERE LOWER(p.session_kind) = ?
                    AND LOWER(s.session_kind) != ?
-                   AND s.workstream_dismissed_at IS NULL
+                   AND (
+                       s.workstream_dismissed_at IS NULL
+                       OR EXISTS (
+                           SELECT 1 FROM captain_wakeups w
+                           WHERE w.session_id = s.id AND w.status = ?
+                       )
+                   )
                  ORDER BY s.updated_at DESC, s.created_at DESC",
             )
             .bind(SESSION_KIND_CAPTAIN)
             .bind(SESSION_KIND_PLANNING)
+            .bind(crate::models::CAPTAIN_WAKEUP_STATUS_PENDING)
             .fetch_all(db)
             .await
             .map_err(|e| e.to_string())?
@@ -4129,13 +4205,11 @@ pub async fn clear_completed_captain_workstreams(
 
     for ws in workstreams {
         if ws.dismissed_at.is_none()
+            && ws.active_wakeup_count.unwrap_or(0) == 0
             && matches!(
                 ws.state,
                 CaptainWorkstreamState::Ready | CaptainWorkstreamState::Merged
             )
-            && !crate::captain_wakeups::has_pending_wakeup(db, &ws.session_id)
-                .await
-                .unwrap_or(false)
         {
             sqlx::query(
                 "UPDATE sessions SET workstream_dismissed_at = ? WHERE id = ? AND workstream_dismissed_at IS NULL",

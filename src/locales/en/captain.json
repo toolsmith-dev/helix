@@ -73,6 +73,7 @@
       "queuePosition": "Queue #{{position}}",
       "queuedWaiting": "Queued · waiting for resources",
       "running": "Running",
+      "watching": "Watching",
       "needsApproval": "Needs approval",
       "needsYou": "Needs you",
       "ready": "Ready",
@@ -83,11 +84,20 @@
     "summaryCounts": {
       "needsYou": "{{count}} needs you",
       "running": "{{count}} running",
+      "watching": "{{count}} watching",
       "ready": "{{count}} ready",
       "failed": "{{count}} failed",
       "merged": "{{count}} merged",
       "idle": "{{count}} idle",
       "queued": "{{count}} queued"
+    },
+    "watching": {
+      "badgeWithCountdown": "Watching · {{countdown}}",
+      "inTime": "in {{time}}",
+      "checking": "Checking…",
+      "moreWakeups": "+{{count}}",
+      "tooltip": "{{count}} active wakeup timer · Next check: {{next}}",
+      "tooltipWithLabel": "Watching {{label}} ({{count}} active) · Next check: {{next}}"
     },
     "filters": {
       "groupAria": "Filter workstreams by status",
