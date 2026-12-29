@@ -2484,6 +2484,37 @@ async fn dispatch_command_core(
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_captain_internal_messages" => {
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .and_then(|v| usize::try_from(v).ok());
+            let before_created_at = opt_str_arg(args, "beforeCreatedAt");
+            let before_id = opt_str_arg(args, "beforeId");
+            let max_content_bytes = args
+                .get("maxContentBytes")
+                .and_then(|v| v.as_u64())
+                .and_then(|v| usize::try_from(v).ok());
+            let res = service::list_captain_internal_messages(
+                db,
+                str_arg(args, "sessionId")?,
+                limit,
+                before_created_at,
+                before_id,
+                max_content_bytes,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_captain_internal_message" => {
+            let res = service::get_captain_internal_message(
+                db,
+                str_arg(args, "sessionId")?,
+                str_arg(args, "messageId")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "get_captain_live_state" => {
             let res = service::get_captain_live_state(db, acp, str_arg(args, "sessionId")?).await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

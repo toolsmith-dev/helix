@@ -341,6 +341,38 @@ pub struct Message {
     pub created_at: DateTime<Utc>,
 }
 
+/// Paginated item returned by `list_captain_internal_messages`.
+/// Keeps `content` bounded to a preview cap while preserving a pre-extracted
+/// `summary` so the UI never needs to parse truncated JSON payloads on mount.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptainInternalMessageItem {
+    pub id: String,
+    pub session_id: String,
+    pub role: String,
+    pub content: String,
+    pub attachments: String,
+    pub visibility: String,
+    pub metadata_json: Option<String>,
+    pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    pub content_truncated: bool,
+    pub content_bytes: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptainInternalMessagesPage {
+    pub items: Vec<CaptainInternalMessageItem>,
+    pub has_more: bool,
+    pub total_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_before_created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_before_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct AgentConnection {
     pub id: String,

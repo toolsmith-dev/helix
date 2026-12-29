@@ -2,6 +2,7 @@ import {
   Fragment,
   Suspense,
   lazy,
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -202,6 +203,8 @@ import {
   fetchRemoteAttachmentBlob,
   forgetMemory,
   getAttachmentRemoteUrl,
+  getCaptainInternalMessage,
+  listCaptainInternalMessages,
   listDismissedInboxActionItems,
   listNotifications,
   listRemoteDelegations,
@@ -222,6 +225,7 @@ import {
 import type {
   AgentSkill,
   CaptainChildEventPayload,
+  CaptainInternalMessageItem,
   CaptainInternalTraceEvent,
   CaptainLiveState,
   CaptainMemorySavedEvent,
@@ -908,6 +912,104 @@ function parsePersistedToolCall(raw: string): ToolCallState | null {
   return null;
 }
 
+const TurnElapsedDuration = memo(function TurnElapsedDuration({
+  startedAt,
+}: {
+  startedAt: number | null;
+}) {
+  const [elapsedMs, setElapsedMs] = useState(() =>
+    startedAt !== null ? Math.max(0, Date.now() - startedAt) : 0,
+  );
+
+  useEffect(() => {
+    if (startedAt === null) {
+      setElapsedMs(0);
+      return;
+    }
+    setElapsedMs(Math.max(0, Date.now() - startedAt));
+    const id = window.setInterval(() => {
+      setElapsedMs(Math.max(0, Date.now() - startedAt));
+    }, 1000);
+    return () => {
+      window.clearInterval(id);
+    };
+  }, [startedAt]);
+
+  return (
+    <span className="font-mono tabular-nums text-[11px] text-muted-foreground/80">
+      {formatElapsedDuration(elapsedMs)}
+    </span>
+  );
+});
+
+const CaptainWorkingIndicator = memo(function CaptainWorkingIndicator({
+  startedAt,
+  liveState,
+  displayedActivityPhase,
+  seed,
+}: {
+  startedAt: number | null;
+  liveState: CaptainLiveState | null;
+  displayedActivityPhase: "working" | "thinking" | "tool" | "responding";
+  seed: number;
+}) {
+  const [elapsedMs, setElapsedMs] = useState(() =>
+    startedAt !== null ? Math.max(0, Date.now() - startedAt) : 0,
+  );
+
+  useEffect(() => {
+    if (startedAt === null) {
+      setElapsedMs(0);
+      return;
+    }
+    setElapsedMs(Math.max(0, Date.now() - startedAt));
+    const id = window.setInterval(() => {
+      setElapsedMs(Math.max(0, Date.now() - startedAt));
+    }, 1000);
+    return () => {
+      window.clearInterval(id);
+    };
+  }, [startedAt]);
+
+  const captainStatusLabel = getCaptainWorkingPhrase({
+    liveState,
+    displayedActivityPhase,
+    elapsedMs,
+    seed,
+  });
+
+  return (
+    <div
+      role="status"
+      aria-label="Captain is working"
+      data-testid="captain-working-indicator"
+      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-border bg-muted/40 text-xs text-muted-foreground"
+    >
+      <span className="flex items-center gap-1">
+        <span className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce" />
+        <span
+          className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
+          style={{ animationDelay: "150ms" }}
+        />
+        <span
+          className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
+          style={{ animationDelay: "300ms" }}
+        />
+      </span>
+      <Compass className="h-3.5 w-3.5 text-primary/80 shrink-0" />
+      <span
+        key={captainStatusLabel}
+        className="transition-opacity duration-300"
+      >
+        {captainStatusLabel}
+      </span>
+      <span className="font-mono tabular-nums text-[11px] text-muted-foreground/80">
+        {formatElapsedDuration(elapsedMs)}
+      </span>
+    </div>
+  );
+});
+
 export default function SessionView({
   session,
   projects,
@@ -1037,10 +1139,22 @@ export default function SessionView({
       Boolean(settings?.captainAutoOpenWorkstreams),
   );
   const [captainInternalMessages, setCaptainInternalMessages] = useState<
-    Message[]
+    CaptainInternalMessageItem[]
   >([]);
   const [captainInternalLogLoading, setCaptainInternalLogLoading] =
     useState(false);
+  const [captainInternalLogLoadingMore, setCaptainInternalLogLoadingMore] =
+    useState(false);
+  const [captainInternalLogHasMore, setCaptainInternalLogHasMore] =
+    useState(false);
+  const [captainInternalLogTotalCount, setCaptainInternalLogTotalCount] =
+    useState<number | null>(null);
+  const captainInternalLogCursorRef = useRef<{
+    beforeCreatedAt: string | null;
+    beforeId: string | null;
+  }>({ beforeCreatedAt: null, beforeId: null });
+  const captainLogOpenRef = useRef(false);
+  const captainLiveTracesRef = useRef<CaptainInternalTraceEvent[]>([]);
   const [captainLiveTraces, setCaptainLiveTraces] = useState<
     CaptainInternalTraceEvent[]
   >([]);
@@ -1216,7 +1330,9 @@ export default function SessionView({
     const requestSeq = ++captainInternalLogRequestSeqRef.current;
     setCaptainInternalLogLoading(true);
     try {
-      const all = await listMessagesForSession(targetSessionId, true);
+      const page = await listCaptainInternalMessages(targetSessionId, {
+        limit: 100,
+      });
       if (
         !mountedRef.current ||
         sessionIdRef.current !== targetSessionId ||
@@ -1224,11 +1340,16 @@ export default function SessionView({
       ) {
         return;
       }
-      setCaptainInternalMessages(
-        (Array.isArray(all) ? all : []).filter(
-          (m) => m.visibility === "internal",
-        ),
+      const items = Array.isArray(page?.items) ? page.items : [];
+      setCaptainInternalMessages(items);
+      setCaptainInternalLogHasMore(Boolean(page?.hasMore));
+      setCaptainInternalLogTotalCount(
+        typeof page?.totalCount === "number" ? page.totalCount : items.length,
       );
+      captainInternalLogCursorRef.current = {
+        beforeCreatedAt: page?.nextBeforeCreatedAt ?? null,
+        beforeId: page?.nextBeforeId ?? null,
+      };
     } catch {
       // ignore transient errors
     } finally {
@@ -1241,6 +1362,59 @@ export default function SessionView({
       }
     }
   }, [isCaptainSession, session.id]);
+
+  const loadMoreCaptainInternalLog = useCallback(async () => {
+    if (!isCaptainSession || captainInternalLogLoadingMore) return;
+    const cursor = captainInternalLogCursorRef.current;
+    if (!cursor.beforeCreatedAt) return;
+    const targetSessionId = session.id;
+    const requestSeq = captainInternalLogRequestSeqRef.current;
+    setCaptainInternalLogLoadingMore(true);
+    try {
+      const page = await listCaptainInternalMessages(targetSessionId, {
+        limit: 100,
+        beforeCreatedAt: cursor.beforeCreatedAt,
+        beforeId: cursor.beforeId,
+      });
+      if (
+        !mountedRef.current ||
+        sessionIdRef.current !== targetSessionId ||
+        requestSeq !== captainInternalLogRequestSeqRef.current
+      ) {
+        return;
+      }
+      const olderItems = Array.isArray(page?.items) ? page.items : [];
+      setCaptainInternalMessages((prev) => {
+        if (olderItems.length === 0) return prev;
+        const existingIds = new Set(prev.map((m) => m.id));
+        const uniqueOlder = olderItems.filter((m) => !existingIds.has(m.id));
+        return uniqueOlder.length > 0 ? [...uniqueOlder, ...prev] : prev;
+      });
+      setCaptainInternalLogHasMore(Boolean(page?.hasMore));
+      if (typeof page?.totalCount === "number") {
+        setCaptainInternalLogTotalCount(page.totalCount);
+      }
+      captainInternalLogCursorRef.current = {
+        beforeCreatedAt: page?.nextBeforeCreatedAt ?? null,
+        beforeId: page?.nextBeforeId ?? null,
+      };
+    } catch {
+      // ignore transient errors
+    } finally {
+      if (mountedRef.current && sessionIdRef.current === targetSessionId) {
+        setCaptainInternalLogLoadingMore(false);
+      }
+    }
+  }, [isCaptainSession, session.id, captainInternalLogLoadingMore]);
+
+  const loadFullCaptainInternalMessage = useCallback(
+    async (messageId: string): Promise<string | null> => {
+      if (!isCaptainSession) return null;
+      const full = await getCaptainInternalMessage(session.id, messageId);
+      return full?.content ?? null;
+    },
+    [isCaptainSession, session.id],
+  );
   const handleCancelCaptainWorkstream = useCallback(
     async (childSessionId: string) => {
       if (pendingWorkstreamCancelIdsRef.current.has(childSessionId)) return;
@@ -1636,8 +1810,15 @@ export default function SessionView({
     setCaptainWorkstreams([]);
     setCaptainWorkstreamsLoaded(false);
     setCaptainWakeups([]);
+    captainLiveTracesRef.current = [];
     setCaptainLiveTraces([]);
     setCaptainInternalMessages([]);
+    setCaptainInternalLogHasMore(false);
+    setCaptainInternalLogTotalCount(null);
+    captainInternalLogCursorRef.current = {
+      beforeCreatedAt: null,
+      beforeId: null,
+    };
     setCaptainNotifications([]);
     setCaptainNotificationsLoaded(false);
     setDismissedActionItemIds(new Set());
@@ -1695,7 +1876,10 @@ export default function SessionView({
             setIsLoading(true);
           }
           if (Array.isArray(live.recentTraces)) {
-            setCaptainLiveTraces(live.recentTraces);
+            captainLiveTracesRef.current = live.recentTraces.slice(-200);
+            if (captainLogOpenRef.current) {
+              setCaptainLiveTraces(captainLiveTracesRef.current);
+            }
           }
         })
         .catch(() => {});
@@ -1812,10 +1996,12 @@ export default function SessionView({
 
     listen<CaptainInternalTraceEvent>("captain-internal-trace", (event) => {
       if (!active || event.payload.sessionId !== session.id) return;
-      setCaptainLiveTraces((prev) => {
-        const next = [...prev, event.payload];
-        return next.length > 500 ? next.slice(next.length - 500) : next;
-      });
+      const next = [...captainLiveTracesRef.current, event.payload];
+      captainLiveTracesRef.current =
+        next.length > 200 ? next.slice(next.length - 200) : next;
+      if (captainLogOpenRef.current) {
+        setCaptainLiveTraces(captainLiveTracesRef.current);
+      }
     }).then((fn) => {
       if (!active) fn();
       else unlisteners.push(fn);
@@ -2120,7 +2306,7 @@ export default function SessionView({
       active = false;
     };
   }, [session.id, session.parent_session_id, cachedParentSessionTitle]);
-  const [elapsedMs, setElapsedMs] = useState(0);
+  const [turnStartedAt, setTurnStartedAt] = useState<number | null>(null);
   const turnStartedAtRef = useRef<number | null>(null);
   const [responseDurations, setResponseDurations] = useState<
     Record<string, number>
@@ -3353,11 +3539,27 @@ export default function SessionView({
     SidePanelTabId | "launcher"
   >(() => initialSidePanelState?.sidePanelTab ?? "launcher");
   reviewPanelActiveRef.current = showSidePanel && sidePanelTab === "changes";
+  const isCaptainLogPanelOpen =
+    isCaptainSession && showSidePanel && sidePanelTab === "captain-log";
+  captainLogOpenRef.current = isCaptainLogPanelOpen;
   useEffect(() => {
-    if (isCaptainSession && showSidePanel && sidePanelTab === "captain-log") {
+    if (isCaptainLogPanelOpen) {
+      setCaptainLiveTraces([...captainLiveTracesRef.current]);
       void refreshCaptainInternalLog();
+    } else {
+      // Release persisted internal log entries from renderer RAM when panel closes
+      captainInternalLogRequestSeqRef.current += 1;
+      setCaptainInternalMessages([]);
+      setCaptainInternalLogHasMore(false);
+      setCaptainInternalLogTotalCount(null);
+      setCaptainInternalLogLoading(false);
+      setCaptainInternalLogLoadingMore(false);
+      captainInternalLogCursorRef.current = {
+        beforeCreatedAt: null,
+        beforeId: null,
+      };
     }
-  }, [isCaptainSession, showSidePanel, sidePanelTab, refreshCaptainInternalLog]);
+  }, [isCaptainLogPanelOpen, refreshCaptainInternalLog]);
   useEffect(() => {
     if (sidePanelSessionIdRef.current !== session.id) return;
     setSessionSidePanelState(session.id, {
@@ -3617,10 +3819,12 @@ export default function SessionView({
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
   const [visibleMessageCount, setVisibleMessageCount] = useState(
-    Math.max(
-      INITIAL_VISIBLE_MESSAGES,
-      savedScrollOnInit?.visibleMessageCount ?? 0,
-    ),
+    savedScrollOnInit && !savedScrollOnInit.isNearBottom
+      ? Math.max(
+          INITIAL_VISIBLE_MESSAGES,
+          savedScrollOnInit.visibleMessageCount ?? 0,
+        )
+      : INITIAL_VISIBLE_MESSAGES,
   );
   const visibleMessageCountRef = useRef(visibleMessageCount);
   visibleMessageCountRef.current = visibleMessageCount;
@@ -3834,10 +4038,12 @@ export default function SessionView({
     setShowJumpToLatest(false);
     setHasUnreadBelow(false);
     setVisibleMessageCount(
-      Math.max(
-        INITIAL_VISIBLE_MESSAGES,
-        savedScroll?.visibleMessageCount ?? 0,
-      ),
+      savedScroll && !savedScroll.isNearBottom
+        ? Math.max(
+            INITIAL_VISIBLE_MESSAGES,
+            savedScroll.visibleMessageCount ?? 0,
+          )
+        : INITIAL_VISIBLE_MESSAGES,
     );
 
     const applyHydratedLiveState = (
@@ -4011,8 +4217,12 @@ export default function SessionView({
     };
     setSessionMcpOverride(parseMcpIdList(session.enabled_mcp_server_ids));
     listMcpServers()
-      .then(setMcpServers)
-      .catch(() => setMcpServers([]));
+      .then((servers) => {
+        if (active) setMcpServers(servers);
+      })
+      .catch(() => {
+        if (active) setMcpServers([]);
+      });
     setBrowserState({
       url: "",
       title: "",
@@ -4024,24 +4234,28 @@ export default function SessionView({
       headless: true,
     });
     browserGetState(session.id)
-      .then(setBrowserState)
+      .then((state) => {
+        if (active) setBrowserState(state);
+      })
       .catch(() => {});
     screenGetStatus(session.id)
       .then((st) => {
-        if (st && typeof st.available === "boolean") {
+        if (active && st && typeof st.available === "boolean") {
           setScreenStatus(st);
         }
       })
       .catch(() => {
-        setScreenStatus(null);
+        if (active) setScreenStatus(null);
       });
     if (session.project_id) {
       getProject(session.project_id)
         .then((proj) => {
+          if (!active) return;
           setProjectMcpIds(parseMcpIdList(proj.enabled_mcp_server_ids));
           setProjectWorkingDir(proj.working_dir || null);
         })
         .catch(() => {
+          if (!active) return;
           setProjectMcpIds(null);
           setProjectWorkingDir(null);
         });
@@ -4151,7 +4365,7 @@ export default function SessionView({
           }));
         }
         const thought = event.payload.delta;
-        setStreamingThought((prev) => prev + thought);
+        appendStreamingThought(thought);
       } else if (
         event.payload.type === "availableCommands" &&
         event.payload.commands
@@ -4180,6 +4394,7 @@ export default function SessionView({
           reason: nextFallback.reason,
         });
       } else if (event.payload.type === "toolCall" && event.payload.toolCallId) {
+        flushStreamingBuffers();
         syncRemoteTurnStart();
         setIsLoading(true);
         const incoming = event.payload;
@@ -4318,6 +4533,7 @@ export default function SessionView({
           setSessionStats((prev) => applyCompactionToStats(prev, incoming));
         }
       } else if (event.payload.type === "error") {
+        flushStreamingBuffers();
         setError(event.payload.message ?? "Agent error");
         isLoadingRef.current = false;
         setIsLoading(false);
@@ -4345,6 +4561,7 @@ export default function SessionView({
           }
         }
       } else if (event.payload.type === "stop" || event.payload.type === "done") {
+        flushStreamingBuffers();
         const timing = turnTimingRef.current;
         if (timing.turnStartMs !== null) {
           const now = Date.now();
@@ -4771,17 +4988,12 @@ export default function SessionView({
 
   useEffect(() => {
     if (!isLoading) {
+      setTurnStartedAt(null);
       return;
     }
     const startedAt = Date.now();
     turnStartedAtRef.current = startedAt;
-    setElapsedMs(0);
-    const id = window.setInterval(() => {
-      setElapsedMs(Date.now() - startedAt);
-    }, 1000);
-    return () => {
-      window.clearInterval(id);
-    };
+    setTurnStartedAt(startedAt);
   }, [isLoading]);
 
   // Layout effect so the scroll correction lands in the same commit as the DOM
@@ -5309,26 +5521,101 @@ export default function SessionView({
     setAgentConnections(data);
   };
 
-  const appendStreamingDelta = (delta: string) => {
-    setMessages((prev) => {
-      const last = prev[prev.length - 1];
-      if (last && last.role === "assistant" && last.id.startsWith("streaming-")) {
+  const pendingStreamDeltaRef = useRef("");
+  const pendingThoughtDeltaRef = useRef("");
+  const streamFlushRafRef = useRef<number | null>(null);
+  const lastStreamFlushMsRef = useRef(0);
+
+  const commitStreamingBuffers = useCallback(() => {
+    const textDelta = pendingStreamDeltaRef.current;
+    const thoughtDelta = pendingThoughtDeltaRef.current;
+    pendingStreamDeltaRef.current = "";
+    pendingThoughtDeltaRef.current = "";
+    lastStreamFlushMsRef.current = Date.now();
+
+    if (textDelta) {
+      setMessages((prev) => {
+        const last = prev[prev.length - 1];
+        if (
+          last &&
+          last.role === "assistant" &&
+          last.id.startsWith("streaming-")
+        ) {
+          return [
+            ...prev.slice(0, -1),
+            { ...last, content: last.content + textDelta },
+          ];
+        }
         return [
-          ...prev.slice(0, -1),
-          { ...last, content: last.content + delta },
+          ...prev,
+          {
+            id: `streaming-${Date.now()}`,
+            session_id: sessionIdRef.current,
+            role: "assistant",
+            content: textDelta,
+            created_at: new Date().toISOString(),
+          },
         ];
-      }
-      return [
-        ...prev,
-        {
-          id: `streaming-${Date.now()}`,
-          session_id: session.id,
-          role: "assistant",
-          content: delta,
-          created_at: new Date().toISOString(),
-        },
-      ];
+      });
+    }
+    if (thoughtDelta) {
+      setStreamingThought((prev) => prev + thoughtDelta);
+    }
+  }, []);
+
+  const flushStreamingBuffers = useCallback(() => {
+    if (streamFlushRafRef.current !== null) {
+      window.cancelAnimationFrame(streamFlushRafRef.current);
+      streamFlushRafRef.current = null;
+    }
+    if (pendingStreamDeltaRef.current || pendingThoughtDeltaRef.current) {
+      commitStreamingBuffers();
+    }
+  }, [commitStreamingBuffers]);
+
+  const scheduleStreamingFlush = useCallback(() => {
+    if (streamFlushRafRef.current !== null) return;
+    const now = Date.now();
+    if (
+      typeof window.requestAnimationFrame !== "function" ||
+      now - lastStreamFlushMsRef.current >= 16
+    ) {
+      commitStreamingBuffers();
+      return;
+    }
+    streamFlushRafRef.current = window.requestAnimationFrame(() => {
+      streamFlushRafRef.current = null;
+      commitStreamingBuffers();
     });
+  }, [commitStreamingBuffers]);
+
+  useEffect(() => {
+    pendingStreamDeltaRef.current = "";
+    pendingThoughtDeltaRef.current = "";
+    if (streamFlushRafRef.current !== null) {
+      window.cancelAnimationFrame(streamFlushRafRef.current);
+      streamFlushRafRef.current = null;
+    }
+    return () => {
+      pendingStreamDeltaRef.current = "";
+      pendingThoughtDeltaRef.current = "";
+      if (streamFlushRafRef.current !== null) {
+        window.cancelAnimationFrame(streamFlushRafRef.current);
+        streamFlushRafRef.current = null;
+      }
+    };
+  }, [session.id]);
+
+  const appendStreamingDelta = (delta: string) => {
+    if (!delta) return;
+    pendingStreamDeltaRef.current += delta;
+    scheduleStreamingFlush();
+  };
+
+  const appendStreamingThought = (delta: string) => {
+    if (!delta) return;
+    pendingThoughtDeltaRef.current += delta;
+    scheduleStreamingFlush();
   };
 
   const agentHasBtw = availableCommands.some(
@@ -8570,7 +8857,10 @@ export default function SessionView({
         captainLiveStateRef.current = live;
         setCaptainLiveState(live);
         if (Array.isArray(live.recentTraces)) {
-          setCaptainLiveTraces(live.recentTraces);
+          captainLiveTracesRef.current = live.recentTraces.slice(-200);
+          if (captainLogOpenRef.current) {
+            setCaptainLiveTraces(captainLiveTracesRef.current);
+          }
         }
       } else {
         setCaptainLiveState((prev) =>
@@ -8802,8 +9092,14 @@ export default function SessionView({
     };
   }, [session.acp_session_id, session.id, isLoading, hasChildWorkHint, hasRunningSwarmMembers]);
 
-  const pendingQuestions = !isLoading ? extractPendingQuestions(messages) : [];
-  const pendingQuestionToolIndex = findPendingQuestionToolIndex(messages);
+  const pendingQuestions = useMemo(
+    () => (!isLoading ? extractPendingQuestions(messages) : []),
+    [isLoading, messages],
+  );
+  const pendingQuestionToolIndex = useMemo(
+    () => findPendingQuestionToolIndex(messages),
+    [messages],
+  );
   let lastUserMessageIndex = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role === "user") {
@@ -8996,19 +9292,231 @@ export default function SessionView({
   ).length;
   const showComposerSubagentChip = !isCaptainSession && subagentRuns.length > 0;
 
-  const toggleToolCallItem = (itemKey: string) => {
+  const toggleToolCallItem = useCallback((itemKey: string) => {
     setExpandedToolCalls((prev) => ({
       ...prev,
       [itemKey]: !prev[itemKey],
     }));
-  };
+  }, []);
 
-  const toggleToolCallGroup = (groupKey: string) => {
+  const toggleToolCallGroup = useCallback((groupKey: string) => {
     setExpandedToolCallGroups((prev) => ({
       ...prev,
       [groupKey]: !prev[groupKey],
     }));
-  };
+  }, []);
+
+  const captainWorkstreamById = useMemo(() => {
+    const map = new Map<string, CaptainWorkstreamSummary>();
+    for (const ws of captainWorkstreams) {
+      map.set(ws.sessionId, ws);
+    }
+    return map;
+  }, [captainWorkstreams]);
+
+  const timelinePrecomputed = useMemo(() => {
+    const timelineMessages = buildTimelineMessagesWithTeamworkPrompt(
+      messages,
+      activeTeamworkRun,
+    );
+    const teamworkCardInsertIndex = computeTeamworkCardInsertIndex(
+      timelineMessages,
+      activeTeamworkRun,
+    );
+    const hasTeamworkRun = Boolean(activeTeamworkRun);
+    const hiddenMessageCount = Math.max(
+      0,
+      timelineMessages.length - visibleMessageCount,
+    );
+    const visibleStartIdx = hiddenMessageCount;
+    const visibleMessages =
+      hiddenMessageCount > 0
+        ? timelineMessages.slice(visibleStartIdx)
+        : timelineMessages;
+
+    const answeredQuestionsByUserIdx = new Map<number, ParsedQuestion[]>();
+    const answeredQuestionToolIndices = new Set<number>();
+    const answeredUserIndices = new Set<number>();
+    for (
+      let visibleOffset = 0;
+      visibleOffset < visibleMessages.length;
+      visibleOffset++
+    ) {
+      const msg = visibleMessages[visibleOffset];
+      if (msg.role !== "user") continue;
+      const idx = visibleStartIdx + visibleOffset;
+      const msgAttachments = parseMessageAttachments(msg.attachments);
+      if (msgAttachments.length > 0) continue;
+      const { comments: msgComments, cleanContent: afterBrowserComments } =
+        parseBrowserCommentsFromMessage(msg.content);
+      if (msgComments.length > 0) continue;
+      const { comments: msgDiffComments, cleanContent: afterComments } =
+        parseDiffCommentsFromMessage(afterBrowserComments);
+      if (msgDiffComments.length > 0) continue;
+      const parsedBadges = parseChatBadgesFromMessage(afterComments);
+      const legacySkill = parsedBadges.badges
+        ? { skill: null, cleanContent: parsedBadges.cleanContent }
+        : parseLegacySkillSlashMessage(afterComments, agentSkills);
+      const msgBadges: ChatMessageBadges | null =
+        parsedBadges.badges ??
+        (legacySkill.skill ? { skill: legacySkill.skill } : null);
+      const cleanContent = parsedBadges.badges
+        ? parsedBadges.cleanContent
+        : legacySkill.cleanContent;
+      const hasBadges = Boolean(
+        msgBadges?.command ||
+          msgBadges?.skill ||
+          (msgBadges?.macros?.length ?? 0) > 0 ||
+          (msgBadges?.quotes?.length ?? 0) > 0 ||
+          (msgBadges?.workstreams?.length ?? 0) > 0,
+      );
+      if (!cleanContent || hasBadges) continue;
+      const match = extractAnsweredQuestionMatchForUserMessage(
+        messages,
+        idx,
+        {
+          requireExplicitMatch: isCaptainSession || isPlanningSession,
+          answerContent: cleanContent,
+        },
+      );
+      if (match && match.questions.length > 0) {
+        answeredQuestionsByUserIdx.set(idx, match.questions);
+        answeredUserIndices.add(idx);
+        if (match.toolIndex !== null) {
+          answeredQuestionToolIndices.add(match.toolIndex);
+        }
+      }
+    }
+
+    const visibleEntries: Array<
+      | { kind: "message"; msg: Message; idx: number }
+      | {
+          kind: "inlineQuestion";
+          msg: Message;
+          idx: number;
+          questions: ParsedQuestion[];
+        }
+      | {
+          kind: "toolGroup";
+          groupKey: string;
+          items: ToolCallGroupItem[];
+          firstIdx: number;
+        }
+    > = [];
+    let pendingToolItems: ToolCallGroupItem[] = [];
+    let pendingToolGroupKey = "";
+    let pendingToolFirstIdx = -1;
+    const flushPendingTools = () => {
+      if (pendingToolItems.length > 0) {
+        visibleEntries.push({
+          kind: "toolGroup",
+          groupKey: pendingToolGroupKey,
+          items: pendingToolItems,
+          firstIdx: pendingToolFirstIdx,
+        });
+        pendingToolItems = [];
+        pendingToolGroupKey = "";
+        pendingToolFirstIdx = -1;
+      }
+    };
+    for (
+      let visibleOffset = 0;
+      visibleOffset < visibleMessages.length;
+      visibleOffset++
+    ) {
+      const msg = visibleMessages[visibleOffset];
+      const idx = visibleStartIdx + visibleOffset;
+      if (idx === teamworkCardInsertIndex && hasTeamworkRun) {
+        flushPendingTools();
+      }
+      if (msg.role === "subagent") {
+        if (idx === teamworkCardInsertIndex && hasTeamworkRun) {
+          visibleEntries.push({ kind: "message", msg, idx });
+        }
+        continue;
+      }
+      if (msg.role === "tool") {
+        const parsedTc = parsePersistedToolCall(msg.content);
+        const captainMeta = parseCaptainMessageMetadata(msg.metadata_json);
+        const isCaptainQuestionMsg =
+          captainMeta?.captainMessageKind === "question";
+        const inlineQuestions = parsedTc
+          ? extractInlineAskQuestionsForToolMessage(
+              messages,
+              idx,
+              parsedTc,
+              { allowEmptyOptions: isCaptainQuestionMsg },
+            )
+          : [];
+        if (inlineQuestions.length > 0) {
+          const isPendingAtBottom = idx === pendingQuestionToolIndex;
+          const isRenderedAsAnsweredBelow =
+            answeredQuestionToolIndices.has(idx);
+          if (isPendingAtBottom || isRenderedAsAnsweredBelow) {
+            if (isCaptainSession || isCaptainQuestionMsg) {
+              if (idx === teamworkCardInsertIndex && hasTeamworkRun) {
+                flushPendingTools();
+                visibleEntries.push({ kind: "message", msg, idx });
+              }
+              continue;
+            }
+          } else {
+            flushPendingTools();
+            visibleEntries.push({
+              kind: "inlineQuestion",
+              msg,
+              idx,
+              questions: inlineQuestions,
+            });
+            continue;
+          }
+        }
+        if (activeSettings.showToolCalls) {
+          if (parsedTc) {
+            const normalizedTc = normalizePersistedAskQuestionToolCall(
+              messages,
+              idx,
+              parsedTc,
+            );
+            if (pendingToolItems.length === 0) {
+              pendingToolGroupKey = `tool-group-${msg.id}`;
+              pendingToolFirstIdx = idx;
+            }
+            pendingToolItems.push({
+              key: `msg-${msg.id}`,
+              toolCall: normalizedTc,
+            });
+          }
+        } else if (idx === teamworkCardInsertIndex && hasTeamworkRun) {
+          visibleEntries.push({ kind: "message", msg, idx });
+        }
+        continue;
+      }
+      flushPendingTools();
+      visibleEntries.push({ kind: "message", msg, idx });
+    }
+    flushPendingTools();
+
+    return {
+      timelineMessages,
+      teamworkCardInsertIndex,
+      hiddenMessageCount,
+      visibleStartIdx,
+      visibleMessages,
+      answeredQuestionsByUserIdx,
+      answeredUserIndices,
+      visibleEntries,
+    };
+  }, [
+    messages,
+    activeTeamworkRun,
+    visibleMessageCount,
+    agentSkills,
+    isCaptainSession,
+    isPlanningSession,
+    pendingQuestionToolIndex,
+    activeSettings.showToolCalls,
+  ]);
 
   useEffect(() => {
     const el = paneRootRef.current;
@@ -9378,7 +9886,6 @@ export default function SessionView({
                     setShowSidePanel(false);
                   } else {
                     openSidePanelTab("captain-log");
-                    void refreshCaptainInternalLog();
                   }
                 }}
                 className={cn(
@@ -9600,7 +10107,6 @@ export default function SessionView({
                           setShowSidePanel(false);
                         } else {
                           openSidePanelTab("captain-log");
-                          void refreshCaptainInternalLog();
                         }
                       }}
                       className="md:hidden w-full flex items-center justify-between px-2.5 py-1.5 rounded text-left hover:bg-accent"
@@ -10571,14 +11077,14 @@ export default function SessionView({
           )
         )}
         {(() => {
-          const timelineMessages = buildTimelineMessagesWithTeamworkPrompt(
-            messages,
-            activeTeamworkRun,
-          );
-          const teamworkCardInsertIndex = computeTeamworkCardInsertIndex(
+          const {
             timelineMessages,
-            activeTeamworkRun,
-          );
+            teamworkCardInsertIndex,
+            hiddenMessageCount,
+            answeredQuestionsByUserIdx,
+            answeredUserIndices,
+            visibleEntries,
+          } = timelinePrecomputed;
           const teamworkMissionCardNode = activeTeamworkRun ? (
             <TeamworkMissionCard
               run={activeTeamworkRun}
@@ -10635,15 +11141,6 @@ export default function SessionView({
               onMergeWorktree={handleMergeWorktree}
             />
           ) : null;
-          const hiddenMessageCount = Math.max(
-            0,
-            timelineMessages.length - visibleMessageCount,
-          );
-          const visibleStartIdx = hiddenMessageCount;
-          const visibleMessages =
-            hiddenMessageCount > 0
-              ? timelineMessages.slice(visibleStartIdx)
-              : timelineMessages;
           const handleLoadEarlierMessages = () => {
             const el = messagesContainerRef.current;
             const prevScrollHeight = el?.scrollHeight ?? 0;
@@ -10664,174 +11161,7 @@ export default function SessionView({
               });
             }
           };
-          const answeredQuestionsByUserIdx = new Map<number, ParsedQuestion[]>();
-          const answeredQuestionToolIndices = new Set<number>();
-          const answeredUserIndices = new Set<number>();
-          for (
-            let visibleOffset = 0;
-            visibleOffset < visibleMessages.length;
-            visibleOffset++
-          ) {
-            const msg = visibleMessages[visibleOffset];
-            if (msg.role !== "user") continue;
-            const idx = visibleStartIdx + visibleOffset;
-            const msgAttachments = parseMessageAttachments(msg.attachments);
-            if (msgAttachments.length > 0) continue;
-            const { comments: msgComments, cleanContent: afterBrowserComments } =
-              parseBrowserCommentsFromMessage(msg.content);
-            if (msgComments.length > 0) continue;
-            const { comments: msgDiffComments, cleanContent: afterComments } =
-              parseDiffCommentsFromMessage(afterBrowserComments);
-            if (msgDiffComments.length > 0) continue;
-            const parsedBadges = parseChatBadgesFromMessage(afterComments);
-            const legacySkill = parsedBadges.badges
-              ? { skill: null, cleanContent: parsedBadges.cleanContent }
-              : parseLegacySkillSlashMessage(afterComments, agentSkills);
-            const msgBadges: ChatMessageBadges | null =
-              parsedBadges.badges ??
-              (legacySkill.skill ? { skill: legacySkill.skill } : null);
-            const cleanContent = parsedBadges.badges
-              ? parsedBadges.cleanContent
-              : legacySkill.cleanContent;
-            const hasBadges = Boolean(
-              msgBadges?.command ||
-                msgBadges?.skill ||
-                (msgBadges?.macros?.length ?? 0) > 0 ||
-                (msgBadges?.quotes?.length ?? 0) > 0 ||
-                (msgBadges?.workstreams?.length ?? 0) > 0,
-            );
-            if (!cleanContent || hasBadges) continue;
-            const match = extractAnsweredQuestionMatchForUserMessage(
-              messages,
-              idx,
-              {
-                requireExplicitMatch: isCaptainSession || isPlanningSession,
-                answerContent: cleanContent,
-              },
-            );
-            if (match && match.questions.length > 0) {
-              answeredQuestionsByUserIdx.set(idx, match.questions);
-              answeredUserIndices.add(idx);
-              if (match.toolIndex !== null) {
-                answeredQuestionToolIndices.add(match.toolIndex);
-              }
-            }
-          }
 
-          const visibleEntries: Array<
-            | { kind: "message"; msg: Message; idx: number }
-            | {
-                kind: "inlineQuestion";
-                msg: Message;
-                idx: number;
-                questions: ParsedQuestion[];
-              }
-            | {
-                kind: "toolGroup";
-                groupKey: string;
-                items: ToolCallGroupItem[];
-                firstIdx: number;
-              }
-          > = [];
-          let pendingToolItems: ToolCallGroupItem[] = [];
-          let pendingToolGroupKey = "";
-          let pendingToolFirstIdx = -1;
-          const flushPendingTools = () => {
-            if (pendingToolItems.length > 0) {
-              visibleEntries.push({
-                kind: "toolGroup",
-                groupKey: pendingToolGroupKey,
-                items: pendingToolItems,
-                firstIdx: pendingToolFirstIdx,
-              });
-              pendingToolItems = [];
-              pendingToolGroupKey = "";
-              pendingToolFirstIdx = -1;
-            }
-          };
-          for (
-            let visibleOffset = 0;
-            visibleOffset < visibleMessages.length;
-            visibleOffset++
-          ) {
-            const msg = visibleMessages[visibleOffset];
-            const idx = visibleStartIdx + visibleOffset;
-            if (idx === teamworkCardInsertIndex && teamworkMissionCardNode) {
-              flushPendingTools();
-            }
-            if (msg.role === "subagent") {
-              if (idx === teamworkCardInsertIndex && teamworkMissionCardNode) {
-                visibleEntries.push({ kind: "message", msg, idx });
-              }
-              continue;
-            }
-            if (msg.role === "tool") {
-              const parsedTc = parsePersistedToolCall(msg.content);
-              const captainMeta = parseCaptainMessageMetadata(msg.metadata_json);
-              const isCaptainQuestionMsg =
-                captainMeta?.captainMessageKind === "question";
-              const inlineQuestions = parsedTc
-                ? extractInlineAskQuestionsForToolMessage(
-                    messages,
-                    idx,
-                    parsedTc,
-                    { allowEmptyOptions: isCaptainQuestionMsg },
-                  )
-                : [];
-              if (inlineQuestions.length > 0) {
-                const isPendingAtBottom = idx === pendingQuestionToolIndex;
-                const isRenderedAsAnsweredBelow =
-                  answeredQuestionToolIndices.has(idx);
-                if (isPendingAtBottom || isRenderedAsAnsweredBelow) {
-                  if (isCaptainSession || isCaptainQuestionMsg) {
-                    if (
-                      idx === teamworkCardInsertIndex &&
-                      teamworkMissionCardNode
-                    ) {
-                      flushPendingTools();
-                      visibleEntries.push({ kind: "message", msg, idx });
-                    }
-                    continue;
-                  }
-                } else {
-                  flushPendingTools();
-                  visibleEntries.push({
-                    kind: "inlineQuestion",
-                    msg,
-                    idx,
-                    questions: inlineQuestions,
-                  });
-                  continue;
-                }
-              }
-              if (activeSettings.showToolCalls) {
-                if (parsedTc) {
-                  const normalizedTc = normalizePersistedAskQuestionToolCall(
-                    messages,
-                    idx,
-                    parsedTc,
-                  );
-                  if (pendingToolItems.length === 0) {
-                    pendingToolGroupKey = `tool-group-${msg.id}`;
-                    pendingToolFirstIdx = idx;
-                  }
-                  pendingToolItems.push({
-                    key: `msg-${msg.id}`,
-                    toolCall: normalizedTc,
-                  });
-                }
-              } else if (
-                idx === teamworkCardInsertIndex &&
-                teamworkMissionCardNode
-              ) {
-                visibleEntries.push({ kind: "message", msg, idx });
-              }
-              continue;
-            }
-            flushPendingTools();
-            visibleEntries.push({ kind: "message", msg, idx });
-          }
-          flushPendingTools();
 
           return (
             <>
@@ -11788,9 +12118,11 @@ export default function SessionView({
                       const notifState = resolveCaptainCardNotification(msg);
                       return (
                         <CaptainMessageCard
-                          message={{ ...msg, content: displayContent }}
+                          message={msg}
+                          contentOverride={displayContent}
                           sessionId={session.id}
                           workstreams={captainWorkstreams}
+                          workstreamById={captainWorkstreamById}
                           onOpenSession={onOpenSession}
                           onReferenceWorkstream={attachWorkstreamById}
                           onOpenFile={openWorkspaceFile}
@@ -11972,9 +12304,7 @@ export default function SessionView({
                   </span>
                   <Brain className="h-3.5 w-3.5 text-primary/80 shrink-0" />
                   <span>Thinking…</span>
-                  <span className="font-mono tabular-nums text-[11px] text-muted-foreground/80">
-                    {formatElapsedDuration(elapsedMs)}
-                  </span>
+                  <TurnElapsedDuration startedAt={turnStartedAt} />
                   {showThought ? (
                     <ChevronDown className="h-3.5 w-3.5 ml-auto" />
                   ) : (
@@ -12046,9 +12376,7 @@ export default function SessionView({
                     <Sparkles className="h-3.5 w-3.5 text-primary/80 shrink-0" />
                   )}
                   <span>{statusLabel}</span>
-                  <span className="font-mono tabular-nums text-[11px] text-muted-foreground/80">
-                    {formatElapsedDuration(elapsedMs)}
-                  </span>
+                  <TurnElapsedDuration startedAt={turnStartedAt} />
                 </div>
               )}
             </>
@@ -12073,41 +12401,14 @@ export default function SessionView({
             ))}
           </div>
         )}
-        {isCaptainSession && isLoading && (() => {
-          const captainStatusLabel = getCaptainWorkingPhrase({
-            liveState: captainLiveState,
-            displayedActivityPhase,
-            elapsedMs,
-            seed: captainPhraseSeed,
-          });
-          return (
-            <div
-              role="status"
-              aria-label="Captain is working"
-              data-testid="captain-working-indicator"
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-border bg-muted/40 text-xs text-muted-foreground"
-            >
-              <span className="flex items-center gap-1">
-                <span className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce" />
-                <span
-                  className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
-                  style={{ animationDelay: "150ms" }}
-                />
-                <span
-                  className="h-1.5 w-1.5 rounded-full bg-primary animate-bounce"
-                  style={{ animationDelay: "300ms" }}
-                />
-              </span>
-              <Compass className="h-3.5 w-3.5 text-primary/80 shrink-0" />
-              <span key={captainStatusLabel} className="transition-opacity duration-300">
-                {captainStatusLabel}
-              </span>
-              <span className="font-mono tabular-nums text-[11px] text-muted-foreground/80">
-                {formatElapsedDuration(elapsedMs)}
-              </span>
-            </div>
-          );
-        })()}
+        {isCaptainSession && isLoading && (
+          <CaptainWorkingIndicator
+            startedAt={turnStartedAt}
+            liveState={captainLiveState}
+            displayedActivityPhase={displayedActivityPhase}
+            seed={captainPhraseSeed}
+          />
+        )}
         {pendingQuestions.length > 0 && (
           <QuestionChoiceCard
             questions={pendingQuestions}
@@ -12321,7 +12622,6 @@ export default function SessionView({
                     setShowSidePanel(false);
                   } else {
                     openSidePanelTab("captain-log");
-                    void refreshCaptainInternalLog();
                   }
                 }}
                 internalLogOpen={showSidePanel && sidePanelTab === "captain-log"}
@@ -15123,8 +15423,15 @@ export default function SessionView({
                 <CaptainInternalLogPanel
                   internalMessages={captainInternalMessages}
                   liveTraces={captainLiveTraces}
+                  sessionId={session.id}
+                  autoScroll={activeSettings.autoScrollChat}
                   loading={captainInternalLogLoading}
+                  loadingMore={captainInternalLogLoadingMore}
+                  hasMore={captainInternalLogHasMore}
+                  totalPersistedCount={captainInternalLogTotalCount}
                   onRefresh={() => void refreshCaptainInternalLog()}
+                  onLoadMore={loadMoreCaptainInternalLog}
+                  onLoadFullMessage={loadFullCaptainInternalMessage}
                 />
               </div>
             )}

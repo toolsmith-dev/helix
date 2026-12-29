@@ -15,6 +15,8 @@ export interface SessionSidePanelState {
   sidePanelTab: SidePanelTabId | "launcher";
 }
 
+export const MAX_SESSION_SIDE_PANEL_STATES = 100;
+
 const sidePanelStates = new Map<string, SessionSidePanelState>();
 
 export function getSessionSidePanelState(
@@ -22,6 +24,9 @@ export function getSessionSidePanelState(
 ): SessionSidePanelState | undefined {
   const saved = sidePanelStates.get(sessionId);
   if (!saved) return undefined;
+  // Refresh LRU recency
+  sidePanelStates.delete(sessionId);
+  sidePanelStates.set(sessionId, saved);
   return {
     showSidePanel: saved.showSidePanel,
     openSidePanelTabs: [...saved.openSidePanelTabs],
@@ -34,6 +39,14 @@ export function setSessionSidePanelState(
   state: SessionSidePanelState,
 ): void {
   if (!sessionId) return;
+  if (sidePanelStates.has(sessionId)) {
+    sidePanelStates.delete(sessionId);
+  } else if (sidePanelStates.size >= MAX_SESSION_SIDE_PANEL_STATES) {
+    const oldestKey = sidePanelStates.keys().next().value;
+    if (oldestKey !== undefined) {
+      sidePanelStates.delete(oldestKey);
+    }
+  }
   sidePanelStates.set(sessionId, {
     showSidePanel: state.showSidePanel,
     openSidePanelTabs: [...state.openSidePanelTabs],
@@ -47,4 +60,8 @@ export function clearSessionSidePanelState(sessionId: string): void {
 
 export function clearAllSessionSidePanelStates(): void {
   sidePanelStates.clear();
+}
+
+export function getSessionSidePanelStateCount(): number {
+  return sidePanelStates.size;
 }

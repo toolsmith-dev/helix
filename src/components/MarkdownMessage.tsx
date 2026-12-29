@@ -19,6 +19,7 @@ import {
   revealSessionWorkspaceFile,
 } from "../api";
 import { isLocalBackend } from "../backend";
+import { createAttachmentDataUrlCache } from "../utils/attachmentDataUrlCache";
 import { copyImageToClipboard } from "../utils/clipboardImage";
 import { startWorkspaceFileDownload } from "../utils/fileDownloads";
 import { getUnclosedMermaidSource } from "../utils/mermaidRenderer";
@@ -357,7 +358,22 @@ function allowSafeAndFileUrls(url: string): string {
   return "";
 }
 
-const inlineImageDataUrlCache = new Map<string, string>();
+export const MAX_INLINE_IMAGE_CACHE_ENTRIES = 48;
+export const MAX_INLINE_IMAGE_CACHE_BYTES = 24 * 1024 * 1024;
+
+export const inlineImageDataUrlCache = createAttachmentDataUrlCache({
+  maxEntries: MAX_INLINE_IMAGE_CACHE_ENTRIES,
+  maxBytes: MAX_INLINE_IMAGE_CACHE_BYTES,
+});
+
+export function evictInlineImageCacheForSession(sessionId: string): number {
+  if (!sessionId) return 0;
+  return inlineImageDataUrlCache.deleteByPrefix(`${sessionId}::`);
+}
+
+export function clearInlineImageCache(): void {
+  inlineImageDataUrlCache.clear();
+}
 
 function LocalMarkdownImage({
   src,
@@ -952,8 +968,12 @@ const MarkdownMessage = memo(function MarkdownMessage({
   isStreamingRef.current = isStreaming;
   const stopLinkPropagationRef = useRef(stopLinkPropagation);
   stopLinkPropagationRef.current = stopLinkPropagation;
+  const unclosedMermaidSource = useMemo(
+    () => getUnclosedMermaidSource(content),
+    [content],
+  );
   const unclosedMermaidSourceRef = useRef<string | null>(null);
-  unclosedMermaidSourceRef.current = getUnclosedMermaidSource(content);
+  unclosedMermaidSourceRef.current = unclosedMermaidSource;
   const mathExpressionsRef = useRef<Map<string, ExtractedMath>>(new Map());
 
   const remarkPlugins = useMemo(

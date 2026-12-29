@@ -76,6 +76,34 @@ vi.mock("../../api", async (importOriginal) => {
   return {
     ...stubbed,
     listMessagesForSession: (...args: unknown[]) => listMessagesMock(...args),
+    listCaptainInternalMessages: async (
+      sid: string,
+      _opts?: Record<string, unknown>,
+    ) => {
+      const all = await listMessagesMock(sid, true);
+      const internal = (Array.isArray(all) ? all : []).filter(
+        (m: Message) => m.visibility === "internal",
+      );
+      return {
+        items: internal.map((m: Message) => ({
+          id: m.id,
+          sessionId: m.session_id,
+          role: m.role,
+          content: m.content,
+          attachments: m.attachments ?? "[]",
+          visibility: "internal",
+          metadataJson: m.metadata_json ?? null,
+          createdAt: m.created_at,
+          summary: null,
+          contentTruncated: false,
+          contentBytes: m.content.length,
+        })),
+        hasMore: false,
+        totalCount: internal.length,
+        nextBeforeCreatedAt: null,
+        nextBeforeId: null,
+      };
+    },
     getCaptainLiveState: (...args: unknown[]) => getCaptainLiveStateMock(...args),
     resumeCaptainMonitoring: (...args: unknown[]) =>
       resumeCaptainMonitoringMock(...args),

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
@@ -100,6 +100,8 @@ interface CaptainMessageCardProps {
   onDownloadFile?: (path: string) => void;
   onRevealFile?: (path: string) => void;
   knownFiles?: Array<{ name: string; path: string }>;
+  contentOverride?: string;
+  workstreamById?: Map<string, CaptainWorkstreamSummary>;
   notificationId?: string | null;
   notificationStatus?: "active" | "acknowledged" | null;
   isActed?: boolean;
@@ -197,10 +199,12 @@ const KIND_STYLES: Record<
       "border-border bg-background/80 hover:bg-accent text-foreground focus-visible:ring-primary/50",
   };
 
-export default function CaptainMessageCard({
+const CaptainMessageCard = memo(function CaptainMessageCard({
   message,
   sessionId,
   workstreams = [],
+  workstreamById: workstreamByIdProp,
+  contentOverride,
   onOpenSession,
   onReferenceWorkstream,
   onOpenFile,
@@ -336,12 +340,13 @@ export default function CaptainMessageCard({
   }, [metadata]);
 
   const workstreamById = useMemo(() => {
+    if (workstreamByIdProp) return workstreamByIdProp;
     const map = new Map<string, CaptainWorkstreamSummary>();
     for (const ws of workstreams) {
       map.set(ws.sessionId, ws);
     }
     return map;
-  }, [workstreams]);
+  }, [workstreamByIdProp, workstreams]);
 
   const showHeader =
     Boolean(metadata?.title) ||
@@ -426,7 +431,7 @@ export default function CaptainMessageCard({
 
       <div className="min-w-0">
         <MarkdownMessage
-          content={message.content}
+          content={contentOverride ?? message.content}
           sessionId={sessionId}
           onOpenFile={onOpenFile}
           onDownloadFile={onDownloadFile}
@@ -563,4 +568,6 @@ export default function CaptainMessageCard({
       )}
     </div>
   );
-}
+});
+
+export default CaptainMessageCard;
