@@ -16,6 +16,7 @@ mod azure_devops_regression_tests;
 mod browser_tests;
 mod cancelled_empty_turn_tests;
 mod captain_child_defaults_tests;
+mod captain_dispatch_target_override_tests;
 mod captain_heartbeat_tests;
 mod captain_hierarchy_tests;
 mod captain_lightweight_helpers_tests;

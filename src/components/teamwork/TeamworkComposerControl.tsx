@@ -144,25 +144,30 @@ export default function TeamworkComposerControl({
   ).length;
 
   return (
-    <div className="relative inline-flex items-center">
+    <div
+      className="relative inline-flex items-center"
+      onMouseEnter={() => setShowTooltip(true)}
+      onMouseLeave={() => setShowTooltip(false)}
+    >
       {!enabled ? (
         <button
           type="button"
           role="switch"
           aria-checked={false}
           aria-label={t("composer.enableAria")}
+          aria-disabled={disabled}
           disabled={disabled}
-          onMouseEnter={() => setShowTooltip(true)}
-          onMouseLeave={() => setShowTooltip(false)}
+          title={resolvedTooltipText}
           onFocus={() => setShowTooltip(true)}
           onBlur={() => setShowTooltip(false)}
           onClick={() => {
+            if (disabled) return;
             setShowTooltip(false);
             onToggleEnabled(true);
           }}
           className={cn(
             "inline-flex items-center justify-center p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/50",
-            disabled && "opacity-50 cursor-not-allowed",
+            disabled && "opacity-45 cursor-not-allowed hover:bg-transparent hover:text-muted-foreground",
           )}
         >
           <Users className="h-3.5 w-3.5 shrink-0" />
@@ -174,11 +179,12 @@ export default function TeamworkComposerControl({
             role="switch"
             aria-checked={true}
             aria-label={t("composer.enableAria")}
+            aria-disabled={disabled}
             disabled={disabled}
-            onMouseEnter={() => setShowTooltip(true)}
-            onMouseLeave={() => setShowTooltip(false)}
+            title={resolvedTooltipText}
             onBlur={() => setShowTooltip(false)}
             onClick={() => {
+              if (disabled) return;
               setShowTooltip(false);
               setMenuOpen(false);
               onToggleEnabled(false);

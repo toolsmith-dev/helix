@@ -366,5 +366,76 @@
       "allowSession": "Allow Session",
       "deny": "Deny"
     }
+  },
+  "dispatchTarget": {
+    "autoRoute": "Auto route",
+    "triggerAria": "Configure workstream dispatch target",
+    "clearAria": "Reset dispatch target to Auto",
+    "clearTitle": "Reset to Auto routing",
+    "dialogAria": "Workstream dispatch target override",
+    "title": "Dispatch Worker Target",
+    "clarityNote": "Applies to workstreams Captain dispatches — separate from Captain's own model.",
+    "captainBrainTag": "Captain",
+    "tabs": {
+      "auto": "Auto",
+      "local": "Local",
+      "remote": "Remote",
+      "cloudAcp": "Cloud ACP"
+    },
+    "project": {
+      "label": "Project",
+      "aria": "Target project override",
+      "autoOption": "Auto project",
+      "fixedProjectTitle": "Scoped to current project"
+    },
+    "auto": {
+      "title": "Automatic Captain Routing",
+      "description": "Captain chooses the best project, worker node, and agent/model for each workstream. Select Local, Remote, or Cloud ACP above to override."
+    },
+    "local": {
+      "hostLabel": "Local host",
+      "slots": "{{active}}/{{max}} slots",
+      "queued": "{{count}} queued",
+      "cpuRam": "CPU {{cpu}}% · RAM {{ram}}%",
+      "loadingTelemetry": "Checking host resources…",
+      "telemetryUnavailable": "Live host telemetry unavailable",
+      "defaultAgentLabel": "Default agent",
+      "defaultAgentDescription": "Run locally using the project or Captain default agent. Select an agent on the left to override its model or options."
+    },
+    "remote": {
+      "emptyTitle": "No remote worker nodes configured",
+      "emptyDescription": "Add a Remote Helix or SSH worker node in Settings → Remote Workers to dispatch workstreams remotely.",
+      "online": "Online",
+      "offline": "Offline",
+      "activeCount": "{{count}} active",
+      "queuedCount": "{{count}} queued",
+      "cpuRam": "CPU {{cpu}}% · RAM {{ram}}%",
+      "telemetryUnavailable": "Telemetry pending",
+      "workerDefaultLabel": "Worker default",
+      "workerDefaultDescription": "Use {{worker}}'s default agent and model. Select a remote agent on the left to choose a specific model."
+    },
+    "cloudAcp": {
+      "emptyTitle": "No Cloud ACP agents configured",
+      "emptyDescription": "Add a Devin Cloud or Hermes Gateway agent in Settings → Agents to dispatch cloud workstreams directly.",
+      "manageAgents": "Manage agents",
+      "selectAgentHint": "Select a Cloud ACP agent to configure its model and session options."
+    },
+    "scope": {
+      "groupAria": "Override persistence scope",
+      "nextMessageOnly": "Next message only",
+      "pinUntilCleared": "Pin until cleared",
+      "nextBadge": "Next msg",
+      "pinnedBadge": "Pinned"
+    },
+    "actions": {
+      "reset": "Reset",
+      "done": "Done",
+      "close": "Close dispatch target selector"
+    },
+    "teamwork": {
+      "unavailableForCloudAcp": "Teamwork is unavailable for Cloud ACP targets (Devin / Hermes).",
+      "cloudAcpDisabledHint": "Cloud ACP (Devin / Hermes) is unavailable while Teamwork is enabled — turn off Teamwork to use Cloud ACP."
+    },
+    "sentBadgePrefix": "Dispatch:"
   }
 }

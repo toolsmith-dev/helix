@@ -2308,6 +2308,92 @@ pub async fn count_active_captain_children(
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct CaptainDispatchTargetOverride {
+    /// Explicit execution destination: `"local"`, `"remote"`, or `"cloud_acp"`.
+    #[serde(default)]
+    pub destination: Option<String>,
+    #[serde(default)]
+    pub worker_node_id: Option<String>,
+    #[serde(default)]
+    pub worker_node_name: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_name: Option<String>,
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub agent_name: Option<String>,
+    #[serde(default)]
+    pub agent_transport: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub thought_level: Option<String>,
+    #[serde(default)]
+    pub effort_level: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Optional provider-specific ACP config option overrides (e.g. Devin `org_id`,
+    /// `repos`, `playbook_id`, `snapshot_id`, `max_acu_limit`, or Hermes options).
+    #[serde(default)]
+    pub config_options: BTreeMap<String, String>,
+}
+
+impl CaptainDispatchTargetOverride {
+    pub fn is_empty(&self) -> bool {
+        let has_destination = self
+            .destination
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
+        let non_empty = |v: &Option<String>| {
+            v.as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
+        };
+        !has_destination
+            && !non_empty(&self.worker_node_id)
+            && !non_empty(&self.worker_node_name)
+            && !non_empty(&self.project_id)
+            && !non_empty(&self.project_name)
+            && !non_empty(&self.agent_id)
+            && !non_empty(&self.agent_name)
+            && !non_empty(&self.model)
+            && !non_empty(&self.thought_level)
+            && !non_empty(&self.effort_level)
+            && !non_empty(&self.mode)
+            && !self
+                .config_options
+                .iter()
+                .any(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
+    }
+
+    pub fn is_teamwork_compatible(&self) -> bool {
+        if self
+            .destination
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|d| d.eq_ignore_ascii_case("cloud_acp"))
+        {
+            return false;
+        }
+        if self
+            .agent_transport
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|t| {
+                t.eq_ignore_ascii_case("devin-cloud") || t.eq_ignore_ascii_case("hermes-gateway")
+            })
+        {
+            return false;
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct PromptExecutionPreference {
     #[serde(default)]
     pub request_teamwork: bool,
@@ -2318,20 +2404,224 @@ pub struct PromptExecutionPreference {
     /// Optional global Captain delegation preference (`"auto"`, `"standard"`, or `"teamwork"`).
     #[serde(default)]
     pub delegation_preference: Option<String>,
+    /// Optional explicit workstream dispatch target override chosen in the Captain composer.
+    #[serde(default)]
+    pub dispatch_target_override: Option<CaptainDispatchTargetOverride>,
 }
 
-/// Builds a machine-readable `<execution_preference>` prompt prefix for a Captain turn
-/// when the user explicitly toggled Teamwork / a Team Preset in the composer, or when a
-/// global Captain delegation preference (`standard` or `teamwork`) applies.
+fn sanitize_dispatch_prompt_str(raw: &str) -> String {
+    // Strip ASCII control chars / newlines so interpolated values cannot break prompt framing.
+    let single_line: String = raw
+        .chars()
+        .map(|c| {
+            if c == '\r' || c == '\n' || c == '\t' || c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    // Neutralize any injected XML wrapper tags (case-insensitive).
+    let mut cleaned = single_line.trim().to_string();
+    for needle in ["</dispatch_target_override>", "<dispatch_target_override>"] {
+        loop {
+            let lower = cleaned.to_ascii_lowercase();
+            let Some(pos) = lower.find(needle) else {
+                break;
+            };
+            cleaned.replace_range(pos..pos + needle.len(), " ");
+        }
+    }
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Builds a machine-readable `<dispatch_target_override>` prompt prefix for a Captain turn
+/// when the user explicitly overrode the workstream execution target (destination, remote
+/// worker, project, agent, model, thought level, mode, or cloud ACP options) in the composer.
+pub fn build_captain_dispatch_target_block(override_cfg: &CaptainDispatchTargetOverride) -> String {
+    if override_cfg.is_empty() {
+        return String::new();
+    }
+
+    let clean = |opt: &Option<String>| -> Option<String> {
+        opt.as_deref()
+            .map(sanitize_dispatch_prompt_str)
+            .filter(|s| !s.is_empty())
+    };
+
+    let dest = clean(&override_cfg.destination).map(|s| s.to_ascii_lowercase());
+    let worker_node_id = clean(&override_cfg.worker_node_id);
+    let worker_node_name = clean(&override_cfg.worker_node_name);
+    let project_id = clean(&override_cfg.project_id);
+    let project_name = clean(&override_cfg.project_name);
+    let agent_id = clean(&override_cfg.agent_id);
+    let agent_name = clean(&override_cfg.agent_name);
+    let agent_transport = clean(&override_cfg.agent_transport);
+    let model = clean(&override_cfg.model);
+    let thought_level = clean(&override_cfg.thought_level).or_else(|| clean(&override_cfg.effort_level));
+    let mode = clean(&override_cfg.mode);
+
+    let mut lines: Vec<String> = Vec::new();
+    lines.push("<dispatch_target_override>".to_string());
+    lines.push(
+        "The user explicitly set a **Workstream Dispatch Target Override** in the Captain composer for this turn. You MUST strictly honor every field below when spawning child sessions via `app_create_session` or Teamwork runs via `app_start_teamwork`:".to_string(),
+    );
+
+    match dest.as_deref() {
+        Some("local") => {
+            lines.push(
+                "- destination: `local` — MUST execute locally on this host; **omit** `workerNodeId` and `workerNodeName`.".to_string(),
+            );
+        }
+        Some("remote") => {
+            match (&worker_node_id, &worker_node_name) {
+                (Some(id), Some(name)) => lines.push(format!(
+                    "- destination: `remote` — MUST pass `workerNodeId: \"{}\"` (remote worker: **{}**).",
+                    id, name
+                )),
+                (Some(id), None) => lines.push(format!(
+                    "- destination: `remote` — MUST pass `workerNodeId: \"{}\"`.",
+                    id
+                )),
+                (None, Some(name)) => lines.push(format!(
+                    "- destination: `remote` — MUST pass `workerNodeName: \"{}\"`.",
+                    name
+                )),
+                (None, None) => lines.push(
+                    "- destination: `remote` — run on a configured remote worker node.".to_string(),
+                ),
+            }
+        }
+        Some("cloud_acp") => {
+            lines.push(
+                "- destination: `cloud_acp` — MUST run on the selected Cloud ACP agent below via `app_create_session` (do NOT use `app_start_teamwork`, which is unsupported on Cloud ACP targets); **omit** `workerNodeId` and `workerNodeName`.".to_string(),
+            );
+        }
+        _ => {
+            if let Some(id) = &worker_node_id {
+                if let Some(name) = &worker_node_name {
+                    lines.push(format!(
+                        "- workerNodeId: `{}` (remote worker: **{}**)",
+                        id, name
+                    ));
+                } else {
+                    lines.push(format!("- workerNodeId: `{}`", id));
+                }
+            } else if let Some(name) = &worker_node_name {
+                lines.push(format!("- workerNodeName: `{}`", name));
+            }
+        }
+    }
+
+    match (&project_id, &project_name) {
+        (Some(id), Some(name)) => lines.push(format!(
+            "- projectId: `{}` (project: **{}**) — MUST pass `projectId: \"{}\"`.",
+            id, name, id
+        )),
+        (Some(id), None) => lines.push(format!(
+            "- projectId: `{}` — MUST pass `projectId: \"{}\"`.",
+            id, id
+        )),
+        (None, Some(name)) => lines.push(format!(
+            "- projectName: `{}` — MUST pass `projectName: \"{}\"`.",
+            name, name
+        )),
+        (None, None) => {}
+    }
+
+    match (&agent_id, &agent_name) {
+        (Some(id), Some(name)) => {
+            let transport_suffix = agent_transport
+                .as_deref()
+                .map(|t| format!(", transport: `{}`", t))
+                .unwrap_or_default();
+            lines.push(format!(
+                "- agentId: `{}` (agent: **{}**{}) — MUST pass `agentId: \"{}\"`.",
+                id, name, transport_suffix, id
+            ));
+        }
+        (Some(id), None) => lines.push(format!(
+            "- agentId: `{}` — MUST pass `agentId: \"{}\"`.",
+            id, id
+        )),
+        (None, Some(name)) => lines.push(format!(
+            "- agentName: `{}` — MUST pass `agentName: \"{}\"`.",
+            name, name
+        )),
+        (None, None) => {}
+    }
+
+    if let Some(m) = &model {
+        lines.push(format!(
+            "- model: `{}` — MUST pass `model: \"{}\"`.",
+            m, m
+        ));
+    }
+    if let Some(tl) = &thought_level {
+        lines.push(format!(
+            "- thoughtLevel: `{}` — MUST pass `thoughtLevel: \"{}\"`.",
+            tl, tl
+        ));
+    }
+    if let Some(m) = &mode {
+        lines.push(format!(
+            "- mode: `{}` — MUST pass `mode: \"{}\"`.",
+            m, m
+        ));
+    }
+
+    let cleaned_extra_opts: BTreeMap<String, String> = override_cfg
+        .config_options
+        .iter()
+        .filter_map(|(k, v)| {
+            let ck = sanitize_dispatch_prompt_str(k);
+            let cv = sanitize_dispatch_prompt_str(v);
+            if ck.is_empty() || cv.is_empty() {
+                None
+            } else {
+                Some((ck, cv))
+            }
+        })
+        .collect();
+    if !cleaned_extra_opts.is_empty() {
+        let json_opts =
+            serde_json::to_string(&cleaned_extra_opts).unwrap_or_else(|_| "{}".to_string());
+        lines.push(format!(
+            "- configOptions: `{}` — MUST pass `configOptions: {}` to `app_create_session`.",
+            json_opts, json_opts
+        ));
+    }
+
+    lines.push("</dispatch_target_override>\n\n".to_string());
+    lines.join("\n")
+}
+
+/// Builds a machine-readable `<execution_preference>` (and optional `<dispatch_target_override>`)
+/// prompt prefix for a Captain turn when the user explicitly toggled Teamwork / a Team Preset
+/// or set a Dispatch Target override in the composer, or when a global Captain delegation
+/// preference (`standard` or `teamwork`) applies.
 /// Returns an empty string for `auto`, unknown, or missing preferences.
 pub fn build_captain_execution_preference_block(pref: &PromptExecutionPreference) -> String {
-    if !pref.request_teamwork {
+    let dispatch_block = pref
+        .dispatch_target_override
+        .as_ref()
+        .map(build_captain_dispatch_target_block)
+        .unwrap_or_default();
+    let teamwork_allowed = pref
+        .dispatch_target_override
+        .as_ref()
+        .map(CaptainDispatchTargetOverride::is_teamwork_compatible)
+        .unwrap_or(true);
+
+    let exec_block = if !teamwork_allowed {
+        String::new()
+    } else if !pref.request_teamwork {
         let delegation = pref
             .delegation_preference
             .as_deref()
             .map(str::trim)
             .map(str::to_ascii_lowercase);
-        return match delegation.as_deref() {
+        match delegation.as_deref() {
             Some("standard") => "<execution_preference>\n\
 The user's global Captain delegation preference is **standard child sessions**.\n\
 - Prefer delegating this turn to a single `app_create_session` unless the user explicitly asks for Teamwork or the task clearly needs multi-stage team planning + QA/review.\n\
@@ -2346,41 +2636,44 @@ The user's global Captain delegation preference is **Agent Teamwork**.\n\
 </execution_preference>\n\n"
                 .to_string(),
             _ => String::new(),
-        };
-    }
-    let preset_id = pref
-        .team_preset_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let preset_name = pref
-        .team_preset_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let preset_line = match (preset_id, preset_name) {
-        (Some(id), Some(name)) => format!(
-            "- Use the selected Team Preset: **\"{}\"** (`presetId`: `{}`). Pass `presetId: \"{}\"` and `autoTeam: false` to `app_start_teamwork`.\n",
-            name, id, id
-        ),
-        (Some(id), None) => format!(
-            "- Use the selected Team Preset (`presetId`: `{}`). Pass `presetId: \"{}\"` and `autoTeam: false` to `app_start_teamwork`.\n",
-            id, id
-        ),
-        (None, _) => {
-            "- No specific Team Preset was selected; pass `autoTeam: true` to `app_start_teamwork` so the Planner designs tailored roles automatically.\n".to_string()
         }
+    } else {
+        let preset_id = pref
+            .team_preset_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let preset_name = pref
+            .team_preset_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let preset_line = match (preset_id, preset_name) {
+            (Some(id), Some(name)) => format!(
+                "- Use the selected Team Preset: **\"{}\"** (`presetId`: `{}`). Pass `presetId: \"{}\"` and `autoTeam: false` to `app_start_teamwork`.\n",
+                name, id, id
+            ),
+            (Some(id), None) => format!(
+                "- Use the selected Team Preset (`presetId`: `{}`). Pass `presetId: \"{}\"` and `autoTeam: false` to `app_start_teamwork`.\n",
+                id, id
+            ),
+            (None, _) => {
+                "- No specific Team Preset was selected; pass `autoTeam: true` to `app_start_teamwork` so the Planner designs tailored roles automatically.\n".to_string()
+            }
+        };
+
+        format!(
+            "<execution_preference>\n\
+             The user explicitly enabled **Agent Teamwork** in the Captain composer for this turn.\n\
+             - Honor this preference by delegating execution via `app_start_teamwork(...)` rather than a single `app_create_session` (unless a brief clarifying question is strictly required first).\n\
+             {}\
+             </execution_preference>\n\n",
+            preset_line
+        )
     };
 
-    format!(
-        "<execution_preference>\n\
-         The user explicitly enabled **Agent Teamwork** in the Captain composer for this turn.\n\
-         - Honor this preference by delegating execution via `app_start_teamwork(...)` rather than a single `app_create_session` (unless a brief clarifying question is strictly required first).\n\
-         {}\
-         </execution_preference>\n\n",
-        preset_line
-    )
+    format!("{}{}", exec_block, dispatch_block)
 }
 
 /// Hidden system context prepended server-side to the first prompt of every
@@ -2480,6 +2773,7 @@ You are the **Helix Captain** — an autonomous engineering coordinator managing
     - **Agent Teamwork** (`app_start_teamwork(goal, projectId/projectName?, autoTeam?, autoRunPlan?, presetId?, roles?, workerNodeId?)`): larger multi-step work, cross-file features, full-stack changes, UI work that benefits from dedicated planning + implementation + QA/visual verification + code review, broad refactors, audits, and parallelizable/remote-worker-verified work. Pass `autoTeam: true` when no preset is selected (in Auto Team mode the Planner automatically sees remote workers and can assign roles/tasks via `targetNodeId`, or pass explicit `roles` with `targetNodeId`), and set `autoRunPlan` as appropriate (e.g. `true` to run without pausing for plan approval).\n\
     - **Ask when in doubt**: if the task sits on the boundary (ambiguous scope or a tradeoff between speed and multi-stage QA), briefly call `captain_ask_user` with concise options (e.g. \"Quick standard session\" vs. \"Agent Teamwork — plan + QA + review\") instead of guessing. Do not ask when the choice is obvious or the user already specified (composer Teamwork toggle, `/team`, or an explicit request).\n\
     - **Honor preferences**: an explicit request in the user's current message overrides everything; otherwise honor this turn's `<execution_preference>` block (per-turn composer Teamwork toggle, including `presetId` + `autoTeam: false` when a specific preset is selected, or the user's global delegation preference).\n\
+    - **Honor `<dispatch_target_override>` strictly**: whenever a user turn includes a `<dispatch_target_override>` block, strictly pass every specified field (`workerNodeId`, `projectId`, `agentId`, `model`, `thoughtLevel`, `mode`, and `configOptions`) to `app_create_session` (or `app_start_teamwork` for Teamwork runs). When `destination: \"local\"` or `destination: \"cloud_acp\"` is specified, explicitly pin execution off remote workers by omitting `workerNodeId`/`workerNodeName`.\n\
   - **Inspect & manage Teamwork runs**: Call `app_get_teamwork_status(runId | sessionId, includeWorkerMessages?)` to inspect the main orchestrator status, roles + remote worker assignments, topological DAG stages, per-task progress/summaries, board notes, and worker messages. Call `app_manage_teamwork(runId | sessionId, action, ...)` to `approve_plan`, `retry_task` (with optional `feedback` or `targetNodeId` reassignment), `skip_task`, `post_note`, `update_config`, `cancel`, or `steer_orchestrator`.\n\
   - **Full workspace management**: You also have direct tools for **Inbox & triage** (`app_get_inbox`, `app_manage_inbox`), **Automations / scheduled jobs** (`app_list_automations`, `app_manage_automation`), **Git & worktrees** (`app_get_session_git`, `app_manage_session_git`), **Task queues** (`app_enqueue_task`, `app_list_tasks`, `app_cancel_task`, `app_manage_task_queue`), **Session search/org/handoff** (`app_search_sessions`, `app_manage_session`), **Usage & quotas** (`app_get_usage_and_quotas`), **Team presets** (`app_list_team_presets`, `app_manage_team_preset`), and **Remote project sync** (`app_sync_project_worker`).\n\
   - Use `app_list_agents` if you need to select a specific `agentId` or `model`; otherwise omit `agentId`/`model`/`thoughtLevel`/`mode` to automatically use the user's configured Captain Child Session Defaults (or inherit from Captain).\n\

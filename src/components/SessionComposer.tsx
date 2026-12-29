@@ -166,6 +166,7 @@ export interface SessionComposerProps {
   inputRowRightSlot?: ReactNode;
   mcpControlSlot?: ReactNode;
   teamworkControlSlot?: ReactNode;
+  dispatchTargetControlSlot?: ReactNode;
   rightToolbarPrefix?: ReactNode;
   submitSlot?: ReactNode;
 }
@@ -256,6 +257,7 @@ export default function SessionComposer({
   inputRowRightSlot,
   mcpControlSlot,
   teamworkControlSlot,
+  dispatchTargetControlSlot,
   rightToolbarPrefix,
   submitSlot,
 }: SessionComposerProps) {
@@ -843,6 +845,7 @@ export default function SessionComposer({
 
                 {!hideMcp && mcpControlSlot}
                 {!hideTeamwork && teamworkControlSlot}
+                {dispatchTargetControlSlot}
               </div>
 
               <div className="flex items-center gap-1.5 ml-auto">

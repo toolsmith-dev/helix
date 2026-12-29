@@ -637,7 +637,7 @@ async fn cloud_agent_create_session_with_prompt_bypasses_full_cap_and_ram_guard(
 }
 
 #[tokio::test]
-async fn cloud_agent_start_teamwork_bypasses_full_cap_and_never_queues() {
+async fn cloud_agent_start_teamwork_rejects_devin_cloud_without_queueing() {
     let db = init_memory_db().await.expect("init db");
     let acp = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
         SecretStore::ephemeral(),
@@ -700,11 +700,96 @@ async fn cloud_agent_start_teamwork_bypasses_full_cap_and_never_queues() {
     args.insert("goal".to_string(), json!("Run remote teamwork"));
     args.insert("title".to_string(), json!("Cloud Teamwork"));
     args.insert("autoRunPlan".to_string(), json!(false));
+    let err = handle_start_teamwork(&ctx, &args)
+        .await
+        .expect_err("devin-cloud must be rejected for Teamwork");
+    assert!(
+        err.message.contains("Cloud ACP transport (devin-cloud)"),
+        "expected Cloud ACP rejection error, got: {:?}",
+        err
+    );
+    assert_eq!(service::list_queued_workstreams(&acp).len(), 0);
+    assert_eq!(acp.workstream_governor.queued_count(), 0);
+    while let Ok(raw) = rx.try_recv() {
+        assert!(
+            !raw.contains("workstream-queue-updated"),
+            "unexpected queue event: {raw}"
+        );
+    }
+    let snap = get_host_resource_snapshot(&db, Some(&acp)).await;
+    assert_eq!(snap.active_local_workstreams, 1);
+    assert_eq!(snap.queued_local_workstreams, 0);
+}
+
+#[tokio::test]
+async fn non_local_transport_start_teamwork_bypasses_full_cap_and_never_queues() {
+    let db = init_memory_db().await.expect("init db");
+    let acp = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+    acp.workstream_governor
+        .set_metrics_override(Some(high_ram_metrics()));
+    acp.workstream_governor
+        .set_poll_interval(Duration::from_secs(60));
+
+    service::update_ui_settings(
+        &db,
+        UiSettings {
+            max_concurrent_local_workstreams: 1,
+            resource_guard_max_ram_percent: 85,
+            resource_guard_max_cpu_percent: 90,
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .expect("save settings");
+
+    let busy = service::create_session(&db, None, "Busy Local".to_string(), None)
+        .await
+        .expect("busy");
+    mark_session_active_turn(&acp, &busy.id);
+
+    let remote_ws = service::create_agent_connection(
+        &db,
+        "Remote WS Agent".to_string(),
+        "websocket".to_string(),
+        r#"{"url":"ws://127.0.0.1:9999"}"#.to_string(),
+        None,
+    )
+    .await
+    .expect("remote ws agent");
+    let session = service::create_session(
+        &db,
+        None,
+        "Remote Teamwork Session".to_string(),
+        Some(remote_ws.id.clone()),
+    )
+    .await
+    .expect("remote session");
+
+    let hub = Arc::new(EventHub::with_default_capacity());
+    let mut rx = hub.subscribe();
+    let sink: Arc<dyn EventSink> = hub.clone();
+    let app_control = AppControlManager::default();
+    let ctx = WorkspaceContext {
+        db: &db,
+        acp_manager: Arc::clone(&acp),
+        app_control: &app_control,
+        sink: Some(&sink),
+        calling_session_id: None,
+    };
+
+    let mut args = Map::new();
+    args.insert("sessionId".to_string(), json!(session.id));
+    args.insert("goal".to_string(), json!("Run remote teamwork"));
+    args.insert("title".to_string(), json!("Remote Teamwork"));
+    args.insert("autoRunPlan".to_string(), json!(false));
     let res = handle_start_teamwork(&ctx, &args)
         .await
         .expect("handle_start_teamwork");
     assert_eq!(res["ok"], json!(true));
-    assert_eq!(res["queued"], json!(false), "cloud teamwork must not queue: {res}");
+    assert_eq!(res["queued"], json!(false), "remote teamwork must not queue: {res}");
     assert!(res["runId"].is_string());
     assert_eq!(res["status"], json!("planning"));
     assert_eq!(service::list_queued_workstreams(&acp).len(), 0);

@@ -1550,7 +1550,10 @@ pub fn is_model_config_option(opt: &SessionConfigOption) -> bool {
         .as_deref()
         .map(|c| normalized_config_key(c) == "model")
         .unwrap_or(false)
-        || normalized_config_key(&opt.id) == "model"
+        || matches!(
+            normalized_config_key(&opt.id).as_str(),
+            "model" | "devinversion"
+        )
         || normalized_config_key(&opt.name) == "model"
 }
 

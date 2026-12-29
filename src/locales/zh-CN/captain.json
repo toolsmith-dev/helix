@@ -366,5 +366,76 @@
       "allowSession": "本会话允许",
       "deny": "拒绝"
     }
+  },
+  "dispatchTarget": {
+    "autoRoute": "自动路由",
+    "triggerAria": "配置工作流派发目标",
+    "clearAria": "重置派发目标为自动",
+    "clearTitle": "重置为自动路由",
+    "dialogAria": "工作流派发目标覆盖",
+    "title": "工作流派发目标",
+    "clarityNote": "仅作用于 Captain 派发的工作流 — 与 Captain 自身模型相互独立。",
+    "captainBrainTag": "Captain",
+    "tabs": {
+      "auto": "自动",
+      "local": "本地",
+      "remote": "远程",
+      "cloudAcp": "云端 ACP"
+    },
+    "project": {
+      "label": "项目",
+      "aria": "目标项目覆盖",
+      "autoOption": "自动项目",
+      "fixedProjectTitle": "限定为当前项目"
+    },
+    "auto": {
+      "title": "Captain 自动路由",
+      "description": "Captain 会自动为每个工作流选择最合适的项目、工作节点与代理/模型。在上方选择本地、远程或云端 ACP 以手动覆盖。"
+    },
+    "local": {
+      "hostLabel": "本地主机",
+      "slots": "{{active}}/{{max}} 槽位",
+      "queued": "{{count}} 排队中",
+      "cpuRam": "CPU {{cpu}}% · 内存 {{ram}}%",
+      "loadingTelemetry": "正在检查主机资源…",
+      "telemetryUnavailable": "暂无本地实时遥测",
+      "defaultAgentLabel": "默认代理",
+      "defaultAgentDescription": "在本地使用项目或 Captain 默认代理运行。在左侧选择特定代理以覆盖模型或选项。"
+    },
+    "remote": {
+      "emptyTitle": "尚未配置远程工作节点",
+      "emptyDescription": "请在设置 → 远程工作节点中添加远程 Helix 或 SSH 节点，以远程派发工作流。",
+      "online": "在线",
+      "offline": "离线",
+      "activeCount": "{{count}} 运行中",
+      "queuedCount": "{{count}} 排队中",
+      "cpuRam": "CPU {{cpu}}% · 内存 {{ram}}%",
+      "telemetryUnavailable": "等待遥测",
+      "workerDefaultLabel": "节点默认",
+      "workerDefaultDescription": "使用 {{worker}} 的默认代理和模型。在左侧选择远程代理以指定具体模型。"
+    },
+    "cloudAcp": {
+      "emptyTitle": "尚未配置云端 ACP 代理",
+      "emptyDescription": "请在设置 → 代理中添加 Devin Cloud 或 Hermes Gateway，以直接派发云端工作流。",
+      "manageAgents": "管理代理",
+      "selectAgentHint": "选择一个云端 ACP 代理以配置模型和会话选项。"
+    },
+    "scope": {
+      "groupAria": "覆盖生效范围",
+      "nextMessageOnly": "仅下一条消息",
+      "pinUntilCleared": "固定直至清除",
+      "nextBadge": "仅下次",
+      "pinnedBadge": "已固定"
+    },
+    "actions": {
+      "reset": "重置",
+      "done": "完成",
+      "close": "关闭派发目标选择器"
+    },
+    "teamwork": {
+      "unavailableForCloudAcp": "云端 ACP 目标（Devin / Hermes）不支持 Teamwork 协作模式。",
+      "cloudAcpDisabledHint": "启用 Teamwork 时无法选择云端 ACP（Devin / Hermes）— 请先关闭 Teamwork 再使用云端 ACP。"
+    },
+    "sentBadgePrefix": "派发："
   }
 }

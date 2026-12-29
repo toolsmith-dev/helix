@@ -36,6 +36,7 @@ import {
   CircleDot,
   ClipboardList,
   Clock,
+  Cloud,
   Compass,
   Copy,
   CornerUpLeft,
@@ -54,6 +55,7 @@ import {
   Globe,
   GripVertical,
   Hash,
+  Laptop,
   LayoutGrid,
   Loader2,
   Maximize2,
@@ -68,6 +70,7 @@ import {
   Plus,
   Quote,
   RotateCcw,
+  Route,
   ScrollText,
   Send,
   Server,
@@ -124,6 +127,17 @@ import TeamworkComposerControl, {
   buildDefaultTeamRoles,
   type TeamworkDraftConfig,
 } from "./teamwork/TeamworkComposerControl";
+import CaptainDispatchTargetControl, {
+  type CaptainDispatchResolvedContext,
+} from "./captain/CaptainDispatchTargetControl";
+import {
+  buildDispatchTargetOverride,
+  createDefaultDispatchTargetDraft,
+  formatDispatchTargetSummary,
+  isDispatchOverrideTeamworkCompatible,
+  isDispatchTargetTeamworkCompatible,
+  type CaptainDispatchTargetDraft,
+} from "../utils/captainDispatchTarget";
 import type {
   VoiceInputHandle,
   VoiceInputState,
@@ -3093,6 +3107,15 @@ export default function SessionView({
   );
   const [teamworkEnabled, setTeamworkEnabled] = useState(false);
   const [teamPresets, setTeamPresets] = useState<TeamPreset[]>([]);
+  const [captainDispatchTarget, setCaptainDispatchTarget] =
+    useState<CaptainDispatchTargetDraft>(() =>
+      createDefaultDispatchTargetDraft(),
+    );
+  const [captainDispatchResolvedCtx, setCaptainDispatchResolvedCtx] =
+    useState<CaptainDispatchResolvedContext>({
+      remoteAgents: [],
+      configOptions: [],
+    });
   const [workerNodes, setWorkerNodes] = useState<
     import("../types").WorkerNode[]
   >([]);
@@ -3152,6 +3175,86 @@ export default function SessionView({
         : null,
     [workerNodes, effectiveWorkerNodeId],
   );
+  const isProjectScopedCaptain = Boolean(isCaptainSession && session.project_id);
+  const activeCaptainDispatchOverride = useMemo(
+    () =>
+      isCaptainSession
+        ? buildDispatchTargetOverride(captainDispatchTarget, {
+            projects: projects ?? [],
+            agents: agentConnections,
+            workerNodes: workerNodes.filter((n) => n.enabled !== false),
+            remoteAgents: captainDispatchResolvedCtx.remoteAgents,
+            configOptions: captainDispatchResolvedCtx.configOptions,
+            isProjectScopedCaptain,
+          })
+        : null,
+    [
+      isCaptainSession,
+      captainDispatchTarget,
+      projects,
+      agentConnections,
+      workerNodes,
+      captainDispatchResolvedCtx,
+      isProjectScopedCaptain,
+    ],
+  );
+  const isCaptainDispatchIncompatibleWithTeamwork = useMemo(
+    () =>
+      isCaptainSession &&
+      (!isDispatchTargetTeamworkCompatible(
+        captainDispatchTarget,
+        agentConnections,
+        captainDispatchResolvedCtx.remoteAgents,
+      ) ||
+        !isDispatchOverrideTeamworkCompatible(activeCaptainDispatchOverride)),
+    [
+      isCaptainSession,
+      captainDispatchTarget,
+      agentConnections,
+      captainDispatchResolvedCtx.remoteAgents,
+      activeCaptainDispatchOverride,
+    ],
+  );
+  useEffect(() => {
+    if (!isCaptainDispatchIncompatibleWithTeamwork) return;
+    setTeamworkEnabled(false);
+    setTeamworkConfig((prev) => ({
+      ...prev,
+      presetId: null,
+      autoRoles: true,
+    }));
+    setTeamPresetModalState(null);
+  }, [isCaptainDispatchIncompatibleWithTeamwork]);
+  const handleCaptainDispatchTargetChange = useCallback(
+    (nextDraft: CaptainDispatchTargetDraft) => {
+      setCaptainDispatchTarget(nextDraft);
+      if (
+        isCaptainSession &&
+        !isDispatchTargetTeamworkCompatible(
+          nextDraft,
+          agentConnections,
+          captainDispatchResolvedCtx.remoteAgents,
+        )
+      ) {
+        setTeamworkEnabled(false);
+        setTeamworkConfig((prev) => ({
+          ...prev,
+          presetId: null,
+          autoRoles: true,
+        }));
+        setTeamPresetModalState(null);
+      }
+    },
+    [
+      isCaptainSession,
+      agentConnections,
+      captainDispatchResolvedCtx.remoteAgents,
+    ],
+  );
+  useEffect(() => {
+    setCaptainDispatchTarget(createDefaultDispatchTargetDraft());
+    setCaptainDispatchResolvedCtx({ remoteAgents: [], configOptions: [] });
+  }, [session.id]);
   const [teamworkConfig, setTeamworkConfig] = useState<TeamworkDraftConfig>(() => ({
     presetId: null,
     roles: buildDefaultTeamRoles(session.agent_connection_id),
@@ -6241,6 +6344,33 @@ export default function SessionView({
     if (payloadOverride?.replyToCard) {
       sentChatBadges.replyToCard = payloadOverride.replyToCard;
     }
+    const pendingDispatchOverride =
+      isCaptainSession && !fromQueue ? activeCaptainDispatchOverride : null;
+    const pendingDispatchPersistence = captainDispatchTarget.persistence;
+    if (pendingDispatchOverride) {
+      const dispatchSummary = formatDispatchTargetSummary(
+        pendingDispatchOverride,
+        {
+          local: t("captain:dispatchTarget.tabs.local"),
+          remote: t("captain:dispatchTarget.tabs.remote"),
+          cloudAcp: t("captain:dispatchTarget.tabs.cloudAcp"),
+        },
+      );
+      if (dispatchSummary.summary) {
+        sentChatBadges.dispatchTarget = {
+          summary: dispatchSummary.summary,
+          destination: pendingDispatchOverride.destination ?? undefined,
+          tone: dispatchSummary.tone,
+          workerNodeName: pendingDispatchOverride.workerNodeName ?? undefined,
+          projectName: pendingDispatchOverride.projectName ?? undefined,
+          agentName: pendingDispatchOverride.agentName ?? undefined,
+          modelLabel:
+            pendingDispatchOverride.modelLabel ??
+            pendingDispatchOverride.model ??
+            undefined,
+        };
+      }
+    }
     const pendingBrowserComments =
       stringOverride !== null
         ? []
@@ -6707,13 +6837,18 @@ export default function SessionView({
           activeTeamworkRun.status === "synthesizing"),
     );
 
+    const isPendingDispatchTeamworkCompatible =
+      isDispatchOverrideTeamworkCompatible(pendingDispatchOverride);
+    const effectiveCaptainTeamworkEnabled =
+      isCaptainSession && teamworkEnabled && isPendingDispatchTeamworkCompatible;
+
     const activeCaptainTeamworkPreset =
-      isCaptainSession && teamworkEnabled && teamworkConfig.presetId
+      effectiveCaptainTeamworkEnabled && teamworkConfig.presetId
         ? (teamPresets.find((p) => p.id === teamworkConfig.presetId) ?? null)
         : null;
     let captainExecutionPreference: PromptExecutionPreference | undefined;
     if (isCaptainSession && !fromQueue) {
-      if (teamworkEnabled) {
+      if (effectiveCaptainTeamworkEnabled) {
         captainExecutionPreference = {
           requestTeamwork: true,
           teamPresetId:
@@ -6721,11 +6856,25 @@ export default function SessionView({
             teamworkConfig.presetId ??
             null,
           teamPresetName: activeCaptainTeamworkPreset?.name ?? null,
+          ...(pendingDispatchOverride
+            ? { dispatchTargetOverride: pendingDispatchOverride }
+            : {}),
         };
-      } else if (activeSettings.captainDelegationPreference !== "auto") {
+      } else if (
+        isPendingDispatchTeamworkCompatible &&
+        activeSettings.captainDelegationPreference !== "auto"
+      ) {
         captainExecutionPreference = {
           requestTeamwork: false,
           delegationPreference: activeSettings.captainDelegationPreference,
+          ...(pendingDispatchOverride
+            ? { dispatchTargetOverride: pendingDispatchOverride }
+            : {}),
+        };
+      } else if (pendingDispatchOverride) {
+        captainExecutionPreference = {
+          requestTeamwork: false,
+          dispatchTargetOverride: pendingDispatchOverride,
         };
       }
     }
@@ -6739,6 +6888,24 @@ export default function SessionView({
         autoRoles: true,
       }));
     };
+
+    const clearOneShotCaptainDispatchTarget = (expectedSessionId: string) => {
+      if (
+        !pendingDispatchOverride ||
+        pendingDispatchPersistence !== "once" ||
+        !mountedRef.current ||
+        sessionIdRef.current !== expectedSessionId
+      ) {
+        return;
+      }
+      setCaptainDispatchTarget(createDefaultDispatchTargetDraft());
+    };
+
+    const teamMatch = text.match(/^\/(helix:team|team)(?:\s+([\s\S]+))?$/i);
+    if (teamMatch && isCaptainSession && !isPendingDispatchTeamworkCompatible) {
+      setError(t("captain:dispatchTarget.teamwork.unavailableForCloudAcp"));
+      return;
+    }
 
     if (
       (isLoadingRef.current ||
@@ -6765,6 +6932,10 @@ export default function SessionView({
       };
       if (captainExecutionPreference?.requestTeamwork) {
         resetCaptainTeamworkToggle();
+      }
+      clearOneShotCaptainDispatchTarget(queueSessionId);
+      if (openMenu === "dispatch-target") {
+        setOpenMenu(null);
       }
       if (!usingOverride) {
         setInput("");
@@ -6818,6 +6989,8 @@ export default function SessionView({
         setOpenMenu(null);
         setIsMobileComposerExpanded(false);
         composerInputRef.current?.blur();
+      } else if (openMenu === "dispatch-target") {
+        setOpenMenu(null);
       }
     }
     setError(null);
@@ -6897,7 +7070,6 @@ export default function SessionView({
       scrollToBottomInstant();
     };
 
-    const teamMatch = text.match(/^\/(helix:team|team)(?:\s+([\s\S]+))?$/i);
     if (teamMatch) {
       const goalArg = (teamMatch[2] ?? "").trim();
       if (isCaptainSession) {
@@ -6917,6 +7089,9 @@ export default function SessionView({
             teamworkConfig.presetId ??
             null,
           teamPresetName: activeCaptainTeamworkPreset?.name ?? null,
+          ...(pendingDispatchOverride
+            ? { dispatchTargetOverride: pendingDispatchOverride }
+            : {}),
         };
         promptTextForAgent = goalArg;
       } else {
@@ -7126,6 +7301,7 @@ export default function SessionView({
             pendingAttachments.length > 0 ? pendingAttachments : undefined,
           );
         }
+        clearOneShotCaptainDispatchTarget(turnSessionId);
         // Streaming updates append live; once stopped we persist happened on the backend.
         const refreshed = await loadMessages();
         if (turnStartedAtRef.current !== null) {
@@ -7150,6 +7326,7 @@ export default function SessionView({
             () => null,
           );
           if (live?.isRunning) {
+            clearOneShotCaptainDispatchTarget(turnSessionId);
             keepLoadingAfterDrop = true;
             setStreamingThought(live.streamingThought ?? "");
             setToolCalls((live.toolCalls ?? []).map(capLiveToolCall));
@@ -12129,7 +12306,8 @@ export default function SessionView({
                       (msgBadges?.macros?.length ?? 0) > 0 ||
                       (msgBadges?.quotes?.length ?? 0) > 0 ||
                       (msgBadges?.workstreams?.length ?? 0) > 0 ||
-                      msgBadges?.replyToCard,
+                      msgBadges?.replyToCard ||
+                      msgBadges?.dispatchTarget,
                   );
                   const isCommentOnly =
                     (msgComments.length > 0 || msgDiffComments.length > 0) &&
@@ -12286,6 +12464,37 @@ export default function SessionView({
                       {hasBadges && (
                         <div className="space-y-1.5">
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {msgBadges?.dispatchTarget && (
+                              <span
+                                data-testid="sent-dispatch-target-badge"
+                                title={`${t("captain:dispatchTarget.sentBadgePrefix")} ${msgBadges.dispatchTarget.summary}`}
+                                className={cn(
+                                  "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium max-w-[280px]",
+                                  msgBadges.dispatchTarget.tone === "sky"
+                                    ? "border-sky-500/35 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                                    : msgBadges.dispatchTarget.tone === "cyan"
+                                      ? "border-cyan-500/35 bg-cyan-500/12 text-cyan-700 dark:text-cyan-300"
+                                      : msgBadges.dispatchTarget.tone === "violet"
+                                        ? "border-violet-500/35 bg-violet-500/12 text-violet-700 dark:text-violet-300"
+                                        : msgBadges.dispatchTarget.tone === "emerald"
+                                          ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                                          : "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300",
+                                )}
+                              >
+                                {msgBadges.dispatchTarget.destination === "remote" ? (
+                                  <Server className="h-3 w-3 shrink-0 opacity-85" />
+                                ) : msgBadges.dispatchTarget.destination === "cloud_acp" ? (
+                                  <Cloud className="h-3 w-3 shrink-0 opacity-85" />
+                                ) : msgBadges.dispatchTarget.destination === "local" ? (
+                                  <Laptop className="h-3 w-3 shrink-0 opacity-85" />
+                                ) : (
+                                  <Route className="h-3 w-3 shrink-0 opacity-85" />
+                                )}
+                                <span className="truncate">
+                                  {msgBadges.dispatchTarget.summary}
+                                </span>
+                              </span>
+                            )}
                             {msgBadges?.replyToCard && (
                               <button
                                 type="button"
@@ -14207,6 +14416,10 @@ export default function SessionView({
               : false,
             disabled: isLoading || isSwitchingContext,
             dimmed: !isCaptainSession && teamworkEnabled,
+            roleBadge:
+              isCaptainSession && activeCaptainDispatchOverride
+                ? t("captain:dispatchTarget.captainBrainTag")
+                : null,
             align: "right",
             open:
               openMenu === "model-picker" ||
@@ -14816,8 +15029,12 @@ export default function SessionView({
           })()}
           teamworkControlSlot={
             <TeamworkComposerControl
-              enabled={teamworkEnabled}
+              enabled={teamworkEnabled && !isCaptainDispatchIncompatibleWithTeamwork}
+              disabled={isCaptainDispatchIncompatibleWithTeamwork}
               onToggleEnabled={(next) => {
+                if (next && isCaptainDispatchIncompatibleWithTeamwork) {
+                  return;
+                }
                 setTeamworkEnabled(next);
                 if (next && (isCaptainSession || !activeTeamworkRun)) {
                   setTeamworkConfig((prev) => ({
@@ -14866,10 +15083,41 @@ export default function SessionView({
               }}
               tooltipText={
                 isCaptainSession
-                  ? t("composer.captainTeamworkTooltip")
+                  ? isCaptainDispatchIncompatibleWithTeamwork
+                    ? t("captain:dispatchTarget.teamwork.unavailableForCloudAcp")
+                    : t("composer.captainTeamworkTooltip")
                   : undefined
               }
             />
+          }
+          dispatchTargetControlSlot={
+            isCaptainSession ? (
+              <CaptainDispatchTargetControl
+                draft={captainDispatchTarget}
+                onDraftChange={handleCaptainDispatchTargetChange}
+                onResolvedContextChange={setCaptainDispatchResolvedCtx}
+                open={openMenu === "dispatch-target"}
+                onOpenChange={(nextOpen) =>
+                  setOpenMenu(nextOpen ? "dispatch-target" : null)
+                }
+                projects={projects ?? []}
+                currentProjectId={session.project_id}
+                currentProjectName={projectName ?? null}
+                isProjectScopedCaptain={isProjectScopedCaptain}
+                agents={agentConnections}
+                workerNodes={workerNodes}
+                teamworkEnabled={teamworkEnabled}
+                onManageAgents={() => {
+                  setOpenMenu(null);
+                  if (onOpenAgents) {
+                    onOpenAgents();
+                  } else {
+                    setShowAgents(true);
+                  }
+                }}
+                disabled={isSwitchingContext}
+              />
+            ) : undefined
           }
           rightToolbarPrefix={
             <>
