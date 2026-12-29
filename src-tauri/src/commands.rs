@@ -4691,6 +4691,98 @@ pub fn session_window_label(session_id: &str) -> String {
     format!("session-{}", sanitized)
 }
 
+/// Per-label async mutex registry used to serialize pop-out window lookup + creation
+/// so rapid concurrent `open_session_window` / `open_workspace_window` IPC calls for
+/// the same label can never race to spawn duplicate native windows.
+pub struct DetachedWindowLockRegistry {
+    locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl Default for DetachedWindowLockRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// RAII guard returned by `DetachedWindowLockRegistry::acquire`.
+/// Releases the per-label async mutex and prunes the registry entry when no
+/// other caller holds a reference to it, including on early `?` error returns.
+pub struct DetachedWindowLockGuard<'a> {
+    _guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+    registry: &'a DetachedWindowLockRegistry,
+    label: String,
+}
+
+impl Drop for DetachedWindowLockGuard<'_> {
+    fn drop(&mut self) {
+        self._guard.take();
+        self.registry.prune_unused(&self.label);
+    }
+}
+
+impl DetachedWindowLockRegistry {
+    pub fn new() -> Self {
+        Self {
+            locks: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    pub fn lock_for(&self, label: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut map = self
+            .locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.entry(label.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    pub async fn acquire<'a>(&'a self, label: &str) -> DetachedWindowLockGuard<'a> {
+        let lock = self.lock_for(label);
+        let guard = lock.lock_owned().await;
+        DetachedWindowLockGuard {
+            _guard: Some(guard),
+            registry: self,
+            label: label.to_string(),
+        }
+    }
+
+    pub fn prune_unused(&self, label: &str) {
+        let mut map = self
+            .locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(lock) = map.get(label) {
+            if Arc::strong_count(lock) == 1 {
+                map.remove(label);
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+fn detached_window_lock_registry() -> &'static DetachedWindowLockRegistry {
+    static REGISTRY: std::sync::OnceLock<DetachedWindowLockRegistry> =
+        std::sync::OnceLock::new();
+    REGISTRY.get_or_init(DetachedWindowLockRegistry::new)
+}
+
+fn close_webview_window_reliably(win: &tauri::WebviewWindow) {
+    if win.close().is_err() {
+        let _ = win.destroy();
+    }
+}
+
 #[tauri::command]
 pub async fn open_session_window(
     app: AppHandle,
@@ -4698,6 +4790,8 @@ pub async fn open_session_window(
     title: Option<String>,
 ) -> Result<(), String> {
     let label = session_window_label(&session_id);
+    let _guard = detached_window_lock_registry().acquire(&label).await;
+
     if let Some(existing) = app.get_webview_window(&label) {
         let _ = existing.unminimize();
         let _ = existing.show();
@@ -4753,13 +4847,16 @@ pub async fn focus_session_window(
 #[tauri::command]
 pub async fn reattach_session_window(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     session_id: String,
 ) -> Result<(), String> {
     use tauri::Emitter;
     let label = session_window_label(&session_id);
+    let calling_label = window.label().to_string();
     let browser_label = native_browser_webview_label(&session_id);
     if let Some(webview) = app.get_webview(&browser_label) {
-        if webview.window().label() == label {
+        let parent_label = webview.window().label().to_string();
+        if parent_label == label || parent_label == calling_label {
             let existing_url = webview.url().ok().map(|u| u.to_string());
             let target_url =
                 crate::native_browser::resolve_reparent_url(existing_url.as_deref(), None);
@@ -4784,9 +4881,6 @@ pub async fn reattach_session_window(
             }
         }
     }
-    if let Some(detached) = app.get_webview_window(&label) {
-        let _ = detached.close();
-    }
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.unminimize();
         let _ = main_win.show();
@@ -4797,6 +4891,16 @@ pub async fn reattach_session_window(
         "session-reattach",
         serde_json::json!({ "sessionId": session_id }),
     );
+    let mut closed_calling = false;
+    if let Some(detached) = app.get_webview_window(&label) {
+        close_webview_window_reliably(&detached);
+        if calling_label == label {
+            closed_calling = true;
+        }
+    }
+    if calling_label != "main" && !closed_calling {
+        close_webview_window_reliably(&window);
+    }
     Ok(())
 }
 
@@ -4822,6 +4926,8 @@ pub async fn open_workspace_window(
     title: Option<String>,
 ) -> Result<(), String> {
     let label = workspace_window_label(&window_key);
+    let _guard = detached_window_lock_registry().acquire(&label).await;
+
     if let Some(existing) = app.get_webview_window(&label) {
         let _ = existing.unminimize();
         let _ = existing.show();
@@ -4861,14 +4967,13 @@ pub async fn open_workspace_window(
 #[tauri::command]
 pub async fn reattach_workspace_window(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     window_key: String,
     query: String,
 ) -> Result<(), String> {
     use tauri::Emitter;
     let label = workspace_window_label(&window_key);
-    if let Some(detached) = app.get_webview_window(&label) {
-        let _ = detached.close();
-    }
+    let calling_label = window.label().to_string();
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.unminimize();
         let _ = main_win.show();
@@ -4882,6 +4987,16 @@ pub async fn reattach_workspace_window(
             "query": query,
         }),
     );
+    let mut closed_calling = false;
+    if let Some(detached) = app.get_webview_window(&label) {
+        close_webview_window_reliably(&detached);
+        if calling_label == label {
+            closed_calling = true;
+        }
+    }
+    if calling_label != "main" && !closed_calling {
+        close_webview_window_reliably(&window);
+    }
     Ok(())
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   CircleDot,
@@ -30,6 +30,7 @@ import {
   subscribeToSystemTheme,
 } from "../themes";
 import type { AgentConnection, Project, Session } from "../types";
+import { closeDetachedWindowReliably } from "../utils/detachedWindowActions";
 import { useWindowMaximized } from "../utils/useWindowMaximized";
 import AppContextMenu from "./AppContextMenu";
 import AppTooltipLayer from "./AppTooltipLayer";
@@ -146,6 +147,8 @@ export default function DetachedWorkspaceWindow({
   );
   const [sessions, setSessions] = useState<Session[]>([]);
   const [loading, setLoading] = useState(true);
+  const dockingRef = useRef(false);
+  const [isDocking, setIsDocking] = useState(false);
 
   const descriptor = useMemo(
     () => buildWorkspaceWindowDescriptor(workspace),
@@ -250,6 +253,10 @@ export default function DetachedWorkspaceWindow({
   }, []);
 
   const runWindowAction = (action: "minimize" | "maximize" | "close") => {
+    if (action === "close") {
+      void closeDetachedWindowReliably(isTauri);
+      return;
+    }
     try {
       const win = getCurrentWindow();
       if (action === "minimize") {
@@ -258,8 +265,6 @@ export default function DetachedWorkspaceWindow({
         void Promise.resolve(win.toggleMaximize()).finally(() => {
           void syncMaximized();
         });
-      } else {
-        void win.close();
       }
     } catch {
       // ignore in non-Tauri / test environments
@@ -267,13 +272,22 @@ export default function DetachedWorkspaceWindow({
   };
 
   const handleDock = async () => {
-    if (isTauri) {
-      await reattachWorkspaceWindow(
-        descriptor.windowKey,
-        descriptor.queryParams,
-      );
-    } else {
-      window.close();
+    if (dockingRef.current) return;
+    dockingRef.current = true;
+    setIsDocking(true);
+    try {
+      if (isTauri) {
+        await reattachWorkspaceWindow(
+          descriptor.windowKey,
+          descriptor.queryParams,
+        );
+      }
+    } catch (err) {
+      console.error("Failed to reattach detached workspace window:", err);
+    } finally {
+      await closeDetachedWindowReliably(isTauri);
+      dockingRef.current = false;
+      setIsDocking(false);
     }
   };
 
@@ -321,10 +335,11 @@ export default function DetachedWorkspaceWindow({
         <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
+            disabled={isDocking}
             aria-label="Dock to main window"
             title="Dock to main window"
             onClick={() => void handleDock()}
-            className="h-7 px-2 inline-flex items-center gap-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground text-[11px] font-medium transition-colors cursor-pointer"
+            className="h-7 px-2 inline-flex items-center gap-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:pointer-events-none"
           >
             <CornerDownLeft className="h-3 w-3 shrink-0" />
             <span className="hidden sm:inline">Dock</span>

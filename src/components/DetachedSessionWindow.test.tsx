@@ -40,6 +40,7 @@ const mockWindowState = vi.hoisted(() => ({
   minimize: vi.fn(),
   toggleMaximize: vi.fn(),
   close: vi.fn(),
+  destroy: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/window", () => ({
@@ -47,6 +48,7 @@ vi.mock("@tauri-apps/api/window", () => ({
     minimize: mockWindowState.minimize,
     toggleMaximize: mockWindowState.toggleMaximize,
     close: mockWindowState.close,
+    destroy: mockWindowState.destroy,
     isMaximized: vi.fn(() => Promise.resolve(mockWindowState.maximized)),
     onResized: vi.fn((cb: () => void) => {
       mockWindowState.resizeListeners.add(cb);
@@ -65,6 +67,8 @@ describe("DetachedSessionWindow", () => {
     mockWindowState.toggleMaximize.mockReset().mockImplementation(async () => {
       mockWindowState.maximized = !mockWindowState.maximized;
     });
+    mockWindowState.close.mockReset().mockResolvedValue(undefined);
+    mockWindowState.destroy.mockReset().mockResolvedValue(undefined);
     localStorage.clear();
     document.documentElement.removeAttribute("data-theme");
     document.documentElement.removeAttribute("data-glass");
@@ -206,5 +210,74 @@ describe("DetachedSessionWindow", () => {
         restoreBtn.querySelector('[data-window-maximize-state="restore"]'),
       ).toBeInTheDocument();
     });
+  });
+
+  it("falls back to destroy() when close() fails on the X button", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, "getSession").mockResolvedValue({
+      id: "sess-close-fallback",
+      project_id: null,
+      title: "Orphaned Window",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    });
+    mockWindowState.close.mockRejectedValueOnce(new Error("window not found"));
+
+    render(<DetachedSessionWindow sessionId="sess-close-fallback" />);
+
+    await user.click(screen.getByRole("button", { name: "Close window" }));
+
+    await waitFor(() => {
+      expect(mockWindowState.close).toHaveBeenCalledTimes(1);
+      expect(mockWindowState.destroy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("still closes the detached window when reattachSessionWindow fails and deduplicates rapid Dock clicks", async () => {
+    const user = userEvent.setup();
+    const consoleErrSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    try {
+      vi.spyOn(api, "getSession").mockResolvedValue({
+        id: "sess-dock-fallback",
+        project_id: null,
+        title: "Stuck Window",
+        agent_connection_id: null,
+        acp_session_id: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      });
+      let rejectReattach!: (err: Error) => void;
+      const reattachSpy = vi
+        .spyOn(api, "reattachSessionWindow")
+        .mockImplementation(
+          () =>
+            new Promise((_res, rej) => {
+              rejectReattach = rej;
+            }),
+        );
+      mockWindowState.close.mockRejectedValueOnce(new Error("stale label"));
+
+      render(<DetachedSessionWindow sessionId="sess-dock-fallback" />);
+
+      const dockBtn = await screen.findByRole("button", {
+        name: "Dock to main window",
+      });
+      await user.click(dockBtn);
+      await user.click(dockBtn);
+      expect(reattachSpy).toHaveBeenCalledTimes(1);
+
+      rejectReattach(new Error("IPC failed"));
+
+      await waitFor(() => {
+        expect(mockWindowState.close).toHaveBeenCalledTimes(1);
+        expect(mockWindowState.destroy).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      consoleErrSpy.mockRestore();
+    }
   });
 });

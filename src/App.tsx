@@ -429,6 +429,11 @@ function App() {
     Record<string, ProjectActivitySummary>
   >({});
   const detachedSessionIdsRef = useRef<Set<string>>(new Set());
+  const detachingSessionIdsRef = useRef<Set<string>>(new Set());
+  const [detachingSessionIds, setDetachingSessionIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const detachingWorkspaceKeysRef = useRef<Set<string>>(new Set());
   const pendingIdleCloseNativeBrowserIdsRef = useRef<Set<string>>(new Set());
   const visibleSessionIdsRef = useRef<Set<string>>(new Set());
   const [focusedSessionId, setFocusedSessionId] = useState<string | null>(
@@ -2333,14 +2338,30 @@ function App() {
       openSession(session, "focus");
       return;
     }
-    setSimpleOverlayStack((prev) => [
-      ...prev,
-      {
-        kind: "session",
-        session,
-        backLabel: getNextSimpleBackLabel(prev, explicitBackLabel),
-      },
-    ]);
+    setSimpleOverlayStack((prev) => {
+      const top = prev[prev.length - 1];
+      if (top && top.kind === "session" && top.session.id === session.id) {
+        return [
+          ...prev.slice(0, -1),
+          {
+            ...top,
+            session,
+            ...(explicitBackLabel ? { backLabel: explicitBackLabel } : {}),
+          },
+        ];
+      }
+      const filtered = prev.filter(
+        (item) => !(item.kind === "session" && item.session.id === session.id),
+      );
+      return [
+        ...filtered,
+        {
+          kind: "session",
+          session,
+          backLabel: getNextSimpleBackLabel(filtered, explicitBackLabel),
+        },
+      ];
+    });
   };
 
   const pushSimpleOverlayProject = (
@@ -3294,50 +3315,81 @@ function App() {
     session: Session,
     options?: { closeSimpleOverlay?: boolean },
   ): Promise<boolean> => {
-    if (isNativeBrowserPanelVisibleForSession(session.id)) {
-      markPendingBrowserTransferOpen(session.id);
-    }
-    try {
-      await openSessionWindow(session.id, session.title);
-    } catch (err) {
-      clearPendingBrowserTransferOpen(session.id);
-      console.error("Failed to open detached session window:", err);
-      showPopoutError(err);
+    if (detachingSessionIdsRef.current.has(session.id)) {
       return false;
     }
-    markQuickChatActive(session.id);
-    detachedSessionIdsRef.current.add(session.id);
-    if (options?.closeSimpleOverlay) {
-      setSimpleOverlayStack((prev) =>
-        prev.filter(
-          (item) => !(item.kind === "session" && item.session.id === session.id),
-        ),
-      );
-    }
-    setOpenSessions((prev) => {
-      const next = prev.filter((s) => s.id !== session.id);
-      const { preferredFocusId, shouldReturnToSingle } =
-        resolveSplitPairOnClose(new Set([session.id]), next);
-      if (focusedSessionId === session.id) {
-        setFocusedSessionId(
-          preferredFocusId ?? next[next.length - 1]?.id ?? null,
-        );
-      }
-      if (
-        (next.length <= 1 || shouldReturnToSingle) &&
-        layoutModeRef.current !== "single"
-      ) {
-        updateLayoutMode("single");
-      }
+    detachingSessionIdsRef.current.add(session.id);
+    setDetachingSessionIds((prev) => {
+      if (prev.has(session.id)) return prev;
+      const next = new Set(prev);
+      next.add(session.id);
       return next;
     });
-    return true;
+
+    try {
+      if (isNativeBrowserPanelVisibleForSession(session.id)) {
+        markPendingBrowserTransferOpen(session.id);
+      }
+      try {
+        await openSessionWindow(session.id, session.title);
+      } catch (err) {
+        clearPendingBrowserTransferOpen(session.id);
+        console.error("Failed to open detached session window:", err);
+        showPopoutError(err);
+        return false;
+      }
+      markQuickChatActive(session.id);
+      detachedSessionIdsRef.current.add(session.id);
+      if (options?.closeSimpleOverlay) {
+        setSimpleOverlayStack((prev) =>
+          prev.filter(
+            (item) => !(item.kind === "session" && item.session.id === session.id),
+          ),
+        );
+      }
+      setOpenSessions((prev) => {
+        const next = prev.filter((s) => s.id !== session.id);
+        const { preferredFocusId, shouldReturnToSingle } =
+          resolveSplitPairOnClose(new Set([session.id]), next);
+        if (focusedSessionId === session.id) {
+          setFocusedSessionId(
+            preferredFocusId ?? next[next.length - 1]?.id ?? null,
+          );
+        }
+        if (
+          (next.length <= 1 || shouldReturnToSingle) &&
+          layoutModeRef.current !== "single"
+        ) {
+          updateLayoutMode("single");
+        }
+        return next;
+      });
+      return true;
+    } finally {
+      detachingSessionIdsRef.current.delete(session.id);
+      setDetachingSessionIds((prev) => {
+        if (!prev.has(session.id)) return prev;
+        const next = new Set(prev);
+        next.delete(session.id);
+        return next;
+      });
+    }
   };
 
   const reattachHandlerRef = useRef<(sessionId: string) => void>(() => {});
   reattachHandlerRef.current = (sessionId: string) => {
     detachedSessionIdsRef.current.delete(sessionId);
     const selectReattached = (target: Session) => {
+      if (isSimpleMode && target.session_kind !== "captain") {
+        setSimpleShowInbox(false);
+        pushSimpleOverlaySession(target);
+        if (typeof window !== "undefined") {
+          window.setTimeout(() => {
+            notifyNativeBrowserLayoutChanged({ force: true });
+          }, 0);
+        }
+        return;
+      }
       setSelectedProjectId(target.project_id);
       setOpenSessions((prev) => {
         const exists = prev.some((s) => s.id === target.id);
@@ -5154,49 +5206,57 @@ function App() {
   const detachWorkspaceTabToWindow = useCallback(
     async (target: DetachedWorkspaceParams): Promise<boolean> => {
       const desc = buildWorkspaceWindowDescriptor(target);
-      try {
-        await openWorkspaceWindow(desc.windowKey, desc.queryParams, desc.title);
-      } catch (err) {
-        console.error("Failed to open detached workspace window:", err);
-        showPopoutError(err);
+      if (detachingWorkspaceKeysRef.current.has(desc.windowKey)) {
         return false;
       }
-      if (target.kind === "mission-control") {
-        closeMissionControlTab();
-      } else if (target.kind === "inbox") {
-        closeInboxTab();
-      } else if (target.kind === "pull-requests") {
-        const inboxTab = openPrTabs.find((t) => t.kind === "inbox");
-        if (inboxTab) closePrTab(inboxTab.id);
-      } else if (target.kind === "issues") {
-        const inboxTab = openIssueTabs.find((t) => t.kind === "inbox");
-        if (inboxTab) closeIssueTab(inboxTab.id);
-      } else if (
-        target.kind === "pr-detail" &&
-        target.projectId &&
-        target.prNumber != null
-      ) {
-        const match = openPrTabs.find(
-          (t) =>
-            t.kind === "detail" &&
-            t.projectId === target.projectId &&
-            t.prNumber === target.prNumber,
-        );
-        if (match) closePrTab(match.id);
-      } else if (
-        target.kind === "issue-detail" &&
-        target.projectId &&
-        target.issueKey
-      ) {
-        const match = openIssueTabs.find(
-          (t) =>
-            t.kind === "detail" &&
-            t.projectId === target.projectId &&
-            t.issueKey === target.issueKey,
-        );
-        if (match) closeIssueTab(match.id);
+      detachingWorkspaceKeysRef.current.add(desc.windowKey);
+      try {
+        try {
+          await openWorkspaceWindow(desc.windowKey, desc.queryParams, desc.title);
+        } catch (err) {
+          console.error("Failed to open detached workspace window:", err);
+          showPopoutError(err);
+          return false;
+        }
+        if (target.kind === "mission-control") {
+          closeMissionControlTab();
+        } else if (target.kind === "inbox") {
+          closeInboxTab();
+        } else if (target.kind === "pull-requests") {
+          const inboxTab = openPrTabs.find((t) => t.kind === "inbox");
+          if (inboxTab) closePrTab(inboxTab.id);
+        } else if (target.kind === "issues") {
+          const inboxTab = openIssueTabs.find((t) => t.kind === "inbox");
+          if (inboxTab) closeIssueTab(inboxTab.id);
+        } else if (
+          target.kind === "pr-detail" &&
+          target.projectId &&
+          target.prNumber != null
+        ) {
+          const match = openPrTabs.find(
+            (t) =>
+              t.kind === "detail" &&
+              t.projectId === target.projectId &&
+              t.prNumber === target.prNumber,
+          );
+          if (match) closePrTab(match.id);
+        } else if (
+          target.kind === "issue-detail" &&
+          target.projectId &&
+          target.issueKey
+        ) {
+          const match = openIssueTabs.find(
+            (t) =>
+              t.kind === "detail" &&
+              t.projectId === target.projectId &&
+              t.issueKey === target.issueKey,
+          );
+          if (match) closeIssueTab(match.id);
+        }
+        return true;
+      } finally {
+        detachingWorkspaceKeysRef.current.delete(desc.windowKey);
       }
-      return true;
     },
     [
       closeMissionControlTab,
@@ -7257,10 +7317,9 @@ function App() {
                     onDetachWindow={
                       isSimpleMode && sess.session_kind === "captain"
                         ? undefined
-                        : () => {
-                            void detachSessionToWindow(sess);
-                          }
+                        : () => detachSessionToWindow(sess)
                     }
+                    isDetachingWindow={detachingSessionIds.has(sess.id)}
                     settings={settings}
                     onUpdateSettings={(patch) =>
                       commitSettings((prev) => ({ ...prev, ...patch }))
@@ -7757,13 +7816,14 @@ function App() {
                       onDetachWindow={
                         topSimpleOverlay.session.session_kind === "captain"
                           ? undefined
-                          : () => {
-                              void detachSessionToWindow(
-                                topSimpleOverlay.session,
-                                { closeSimpleOverlay: true },
-                              );
-                            }
+                          : () =>
+                              detachSessionToWindow(topSimpleOverlay.session, {
+                                closeSimpleOverlay: true,
+                              })
                       }
+                      isDetachingWindow={detachingSessionIds.has(
+                        topSimpleOverlay.session.id,
+                      )}
                       settings={settings}
                       onUpdateSettings={(patch) =>
                         commitSettings((prev) => ({ ...prev, ...patch }))
