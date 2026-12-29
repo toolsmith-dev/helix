@@ -559,7 +559,13 @@ async fn dismiss_inbox_action_item_for_notif_updates_notifications_table_and_res
     assert!(acted_msg_ids.contains(&"msg-info-notif-1"));
     assert!(acted_msg_ids.contains(&"msg-action-notif-1"));
 
-    // Restoring "notif:<id>" clears dismissed_at on the notification row
+    // While dismissed, get_inbox_summary excludes the action_needed milestone notification
+    let summary_dismissed = get_inbox_summary(&db, &acp).await.unwrap();
+    assert_eq!(summary_dismissed.action_needed_count, 0);
+
+    // Restoring "notif:<id>" clears dismissed_at, deletes the linked captain_acted_cards row,
+    // emits notification:updated, and restores the item to get_inbox_summary
+    while rx.try_recv().is_ok() {}
     restore_inbox_action_item(
         &db,
         Some(&acp),
@@ -570,6 +576,84 @@ async fn dismiss_inbox_action_item_for_notif_updates_notifications_table_and_res
     .unwrap();
     let restored_action = get_notification(&db, &action_notif.id).await.unwrap();
     assert!(restored_action.dismissed_at.is_none());
+
+    let acted_after_restore = list_acted_captain_cards(&db, Some(&sess.id)).await.unwrap();
+    let acted_ids_after_restore: Vec<&str> = acted_after_restore
+        .iter()
+        .map(|r| r.message_id.as_str())
+        .collect();
+    assert!(!acted_ids_after_restore.contains(&"msg-action-notif-1"));
+    assert!(acted_ids_after_restore.contains(&"msg-info-notif-1"));
+
+    let summary_restored = get_inbox_summary(&db, &acp).await.unwrap();
+    assert_eq!(summary_restored.action_needed_count, 1);
+    assert_eq!(
+        summary_restored.action_needed[0].id,
+        format!("notif:{}", action_notif.id)
+    );
+
+    let mut restored_notif_events = Vec::new();
+    while let Ok(raw) = rx.try_recv() {
+        let (event, payload) = parse_hub_event(&raw);
+        if event == EVENT_NOTIFICATION_UPDATED {
+            if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                restored_notif_events.push(id.to_string());
+            }
+        }
+    }
+    assert!(restored_notif_events.contains(&action_notif.id));
+
+    // Re-dismiss action_notif, then clear_dismissed_inbox_action_items restores BOTH
+    // notifications and clears BOTH captain_acted_cards entries cleanly
+    dismiss_inbox_action_item(
+        &db,
+        Some(&acp),
+        Some(&sink),
+        &format!("notif:{}", action_notif.id),
+    )
+    .await
+    .unwrap();
+    assert_eq!(get_inbox_summary(&db, &acp).await.unwrap().action_needed_count, 0);
+
+    while rx.try_recv().is_ok() {}
+    let cleared = clear_dismissed_inbox_action_items(&db, Some(&acp), Some(&sink))
+        .await
+        .unwrap();
+    assert_eq!(cleared, 2);
+
+    assert!(get_notification(&db, &info_notif.id)
+        .await
+        .unwrap()
+        .dismissed_at
+        .is_none());
+    assert!(get_notification(&db, &action_notif.id)
+        .await
+        .unwrap()
+        .dismissed_at
+        .is_none());
+    assert!(list_acted_captain_cards(&db, Some(&sess.id))
+        .await
+        .unwrap()
+        .is_empty());
+
+    let summary_after_clear = get_inbox_summary(&db, &acp).await.unwrap();
+    assert_eq!(summary_after_clear.action_needed_count, 1);
+    assert_eq!(
+        summary_after_clear.action_needed[0].id,
+        format!("notif:{}", action_notif.id)
+    );
+
+    let mut cleared_notif_events = Vec::new();
+    while let Ok(raw) = rx.try_recv() {
+        let (event, payload) = parse_hub_event(&raw);
+        if event == EVENT_NOTIFICATION_UPDATED {
+            if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                cleared_notif_events.push(id.to_string());
+            }
+        }
+    }
+    assert!(cleared_notif_events.contains(&info_notif.id));
+    assert!(cleared_notif_events.contains(&action_notif.id));
 }
 
 #[tokio::test]
@@ -750,4 +834,17 @@ async fn captain_acted_cards_persist_sync_linked_notifications_and_hydrate_acros
     // Global list_acted_captain_cards(None) returns records across both sessions
     let all_acted = list_acted_captain_cards(&db, None).await.unwrap();
     assert_eq!(all_acted.len(), 3);
+
+    // Deleting sess_a cleans up its captain_acted_cards rows without leaving orphans
+    // while preserving sess_b's records
+    service::delete_session(&db, &acp, sess_a.id.clone())
+        .await
+        .unwrap();
+    assert!(list_acted_captain_cards(&db, Some(&sess_a.id))
+        .await
+        .unwrap()
+        .is_empty());
+    let remaining_acted = list_acted_captain_cards(&db, None).await.unwrap();
+    assert_eq!(remaining_acted.len(), 2);
+    assert!(remaining_acted.iter().all(|r| r.session_id == sess_b.id));
 }

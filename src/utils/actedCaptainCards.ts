@@ -170,6 +170,23 @@ export function applyActedCaptainCardRecord(
 }
 
 /**
+ * Remove a cached acted-card entry (e.g. when a dismissed notification action
+ * item is restored on the backend and emits `notification:updated`).
+ */
+export function removeActedCaptainCard(
+  sessionId: string,
+  messageId: string,
+): ActedCaptainCardsMap {
+  if (!sessionId || !messageId) return {};
+  const current = loadActedCaptainCards(sessionId);
+  if (!(messageId in current)) return current;
+  const next: ActedCaptainCardsMap = { ...current };
+  delete next[messageId];
+  saveActedCaptainCards(sessionId, next);
+  return next;
+}
+
+/**
  * Optimistically mark a Captain card acted in localStorage cache AND persist
  * to SQLite via `mark_captain_card_acted` so all connected Desktop, Web, and
  * Mobile clients stay synchronized.

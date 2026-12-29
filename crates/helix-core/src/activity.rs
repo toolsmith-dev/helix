@@ -11,7 +11,7 @@ use crate::events::EventSink;
 use crate::models::{Project, Session, PROJECT_LIFECYCLE_ARCHIVED, PROJECT_LIFECYCLE_PAUSED};
 use crate::notifications::{
     dismiss_notification, emit_inbox_updated, get_notification, is_session_currently_snoozed,
-    Notification, NOTIFICATION_URGENCY_ACTION_NEEDED,
+    Notification, EVENT_NOTIFICATION_UPDATED, NOTIFICATION_URGENCY_ACTION_NEEDED,
 };
 use crate::service::{self, AcpSessionManager};
 use crate::task_queue::{
@@ -1083,6 +1083,39 @@ pub async fn dismiss_inbox_action_item(
     list_dismissed_inbox_action_items(db).await
 }
 
+async fn restore_notification_for_dismissed_action_item(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    notif_id: &str,
+) {
+    let Ok(res) = query("UPDATE notifications SET dismissed_at = NULL WHERE id = ?")
+        .bind(notif_id)
+        .execute(db)
+        .await
+    else {
+        return;
+    };
+    if res.rows_affected() == 0 {
+        return;
+    }
+    if let Ok(notif) = get_notification(db, notif_id).await {
+        if let Some((session_id, message_id)) = extract_captain_card_key_from_notification(&notif) {
+            let _ = query(
+                "DELETE FROM captain_acted_cards WHERE session_id = ? AND message_id = ?",
+            )
+            .bind(&session_id)
+            .bind(&message_id)
+            .execute(db)
+            .await;
+        }
+        if let Some(s) = sink {
+            if let Ok(payload) = serde_json::to_value(&notif) {
+                s.emit(EVENT_NOTIFICATION_UPDATED, payload);
+            }
+        }
+    }
+}
+
 pub async fn restore_inbox_action_item(
     db: &Db,
     acp_manager: Option<&AcpSessionManager>,
@@ -1106,10 +1139,7 @@ pub async fn restore_inbox_action_item(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let _ = query("UPDATE notifications SET dismissed_at = NULL WHERE id = ?")
-                .bind(notif_id)
-                .execute(db)
-                .await;
+            restore_notification_for_dismissed_action_item(db, sink, notif_id).await;
         }
         emit_inbox_updated(sink, "action_item_restored", None, None);
         if let Some(acp) = acp_manager {
@@ -1145,10 +1175,7 @@ pub async fn clear_dismissed_inbox_action_items(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                let _ = query("UPDATE notifications SET dismissed_at = NULL WHERE id = ?")
-                    .bind(notif_id)
-                    .execute(db)
-                    .await;
+                restore_notification_for_dismissed_action_item(db, sink, notif_id).await;
             }
         }
         emit_inbox_updated(sink, "action_items_dismissals_cleared", None, None);

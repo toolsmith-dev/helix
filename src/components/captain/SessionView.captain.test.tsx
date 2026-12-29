@@ -5283,7 +5283,26 @@ describe("SessionView Captain Mode integration", () => {
         created_at: "2026-12-18T00:00:00Z",
       };
 
-      listMessagesMock.mockResolvedValue([oldCardOutsideWindow]);
+      const notificationlessActedCard: Message = {
+        id: "m-local-acted-on-desktop",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "Notification-less milestone already acted on desktop.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "Local Acted PR #13",
+          suggestedActions: [
+            { label: "Ship #13", prompt: "Ship PR #13." },
+          ],
+        }),
+        created_at: "2026-12-19T00:00:00Z",
+      };
+
+      listMessagesMock.mockResolvedValue([
+        oldCardOutsideWindow,
+        notificationlessActedCard,
+      ]);
       let resolveNotifs: ((items: Notification[]) => void) | null = null;
       listNotificationsMock.mockImplementation(
         () =>
@@ -5291,6 +5310,14 @@ describe("SessionView Captain Mode integration", () => {
             resolveNotifs = resolve;
           }),
       );
+      listActedCaptainCardsMock.mockResolvedValue([
+        {
+          sessionId: "cap-1",
+          messageId: "m-local-acted-on-desktop",
+          actedAt: 1735300000000,
+          selectedLabel: "Ship #13",
+        },
+      ]);
 
       render(
         <SessionView
@@ -5301,11 +5328,18 @@ describe("SessionView Captain Mode integration", () => {
         />,
       );
 
-      // Wait for message to render while listNotifications is STILL pending
+      // Wait for messages to render while listNotifications/hydration is STILL pending
       expect(await screen.findByText("Ancient PR #12")).toBeInTheDocument();
-      // Must NOT flash actionable buttons in-thread or in Focus Triage Deck while loading
+      expect(screen.getByText("Local Acted PR #13")).toBeInTheDocument();
+      // Must NOT flash actionable buttons or Acknowledge controls for either card while loading
       expect(
         screen.queryByRole("button", { name: "Merge #12" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Ship #13" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("captain-message-acknowledge-btn"),
       ).not.toBeInTheDocument();
       expect(
         screen.queryByTestId("captain-focus-triage-deck"),
@@ -5318,14 +5352,20 @@ describe("SessionView Captain Mode integration", () => {
         resolveNotifs?.([]);
       });
 
-      // Resolves cleanly as Acknowledged — never resurrects as actionable
+      // Both cards resolve cleanly as Acknowledged — neither ever resurrects as actionable
       await waitFor(() => {
         expect(
-          screen.getByTestId("captain-message-acknowledged-badge"),
-        ).toBeInTheDocument();
+          screen.getAllByTestId("captain-message-acknowledged-badge"),
+        ).toHaveLength(2);
       });
       expect(
+        screen.getByTestId("captain-selected-action"),
+      ).toHaveTextContent("Selected: Ship #13");
+      expect(
         screen.queryByRole("button", { name: "Merge #12" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Ship #13" }),
       ).not.toBeInTheDocument();
       expect(
         screen.queryByTestId("captain-focus-triage-deck"),

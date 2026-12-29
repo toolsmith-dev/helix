@@ -126,6 +126,7 @@ import { getNextCaptainTitle } from "./utils/captainTitle";
 import {
   applyActedCaptainCardRecord,
   mergeActedCaptainCardsBySession,
+  removeActedCaptainCard,
 } from "./utils/actedCaptainCards";
 import {
   DEFAULT_APPEARANCE,
@@ -5019,7 +5020,17 @@ function App() {
     }
     if (typeof onNotificationUpdated === "function") {
       register(
-        onNotificationUpdated(() => {
+        onNotificationUpdated((notif) => {
+          if (!active) return;
+          if (notif && !notif.dismissedAt && notif.urgency === "action_needed") {
+            const meta = parseCaptainMilestoneActionPayload(
+              notif.actionPayloadJson,
+            );
+            const targetSessionId = meta.captainSessionId ?? notif.sessionId;
+            if (targetSessionId && meta.messageId) {
+              removeActedCaptainCard(targetSessionId, meta.messageId);
+            }
+          }
           scheduleLoadSummary();
         }),
       );

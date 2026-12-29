@@ -13021,6 +13021,7 @@ export default function SessionView({
                           knownFiles={teamworkArtifacts}
                           notificationId={notifState.notificationId}
                           notificationStatus={notifState.status}
+                          captainNotificationsLoaded={captainNotificationsLoaded}
                           isActed={isCardActed}
                           selectedActionLabel={selectedActionLabel}
                           onAcknowledgeNotification={(nid) =>

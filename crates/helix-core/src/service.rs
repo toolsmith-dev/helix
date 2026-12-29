@@ -3958,6 +3958,10 @@ pub async fn delete_session_with_events(
         .bind(sid)
         .execute(db)
         .await;
+        let _ = query("DELETE FROM captain_acted_cards WHERE session_id = ?")
+            .bind(sid)
+            .execute(db)
+            .await;
     }
     let _ = crate::attachments::delete_attachments_for_sessions(
         db,

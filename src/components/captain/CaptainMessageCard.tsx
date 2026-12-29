@@ -104,6 +104,7 @@ interface CaptainMessageCardProps {
   workstreamById?: Map<string, CaptainWorkstreamSummary>;
   notificationId?: string | null;
   notificationStatus?: "active" | "acknowledged" | null;
+  captainNotificationsLoaded?: boolean;
   isActed?: boolean;
   selectedActionLabel?: string | null;
   onAcknowledgeNotification?: (notificationId: string) => void | Promise<void>;
@@ -214,6 +215,7 @@ const CaptainMessageCard = memo(function CaptainMessageCard({
   knownFiles,
   notificationId,
   notificationStatus,
+  captainNotificationsLoaded = true,
   isActed = false,
   selectedActionLabel = null,
   onAcknowledgeNotification,
@@ -249,12 +251,14 @@ const CaptainMessageCard = memo(function CaptainMessageCard({
   const isAcknowledgeableKind = kind === "milestone" || kind === "alert";
   const suggestedActions = metadata?.suggestedActions ?? [];
   const isCardAcknowledged = notificationStatus === "acknowledged" || isActed;
+  const isHydrationPending = !captainNotificationsLoaded;
   const canAcknowledgeViaNotification =
     notificationStatus === "active" && Boolean(resolvedNotificationId);
   const canAcknowledgeLocally =
     !resolvedNotificationId &&
     notificationStatus == null &&
     !isActed &&
+    !isHydrationPending &&
     suggestedActions.length > 0 &&
     Boolean(onAcknowledgeCard);
   const showAckControl =
@@ -263,7 +267,8 @@ const CaptainMessageCard = memo(function CaptainMessageCard({
       isCardAcknowledged ||
       canAcknowledgeLocally);
   const isNotificationPending =
-    Boolean(resolvedNotificationId) && notificationStatus == null;
+    isHydrationPending ||
+    (Boolean(resolvedNotificationId) && notificationStatus == null);
   const showSuggestedActions =
     suggestedActions.length > 0 &&
     !isCardAcknowledged &&
