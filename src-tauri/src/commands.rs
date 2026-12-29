@@ -691,6 +691,35 @@ pub async fn list_messages_for_session(
 }
 
 #[tauri::command]
+pub async fn list_captain_internal_messages(
+    db: State<'_, Db>,
+    session_id: String,
+    limit: Option<usize>,
+    before_created_at: Option<String>,
+    before_id: Option<String>,
+    max_content_bytes: Option<usize>,
+) -> Result<helix_core::models::CaptainInternalMessagesPage, String> {
+    service::list_captain_internal_messages(
+        &db,
+        session_id,
+        limit,
+        before_created_at,
+        before_id,
+        max_content_bytes,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn get_captain_internal_message(
+    db: State<'_, Db>,
+    session_id: String,
+    message_id: String,
+) -> Result<Option<Message>, String> {
+    service::get_captain_internal_message(&db, session_id, message_id).await
+}
+
+#[tauri::command]
 pub async fn get_captain_live_state(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,

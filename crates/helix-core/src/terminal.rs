@@ -301,9 +301,13 @@ impl OutputBuffer {
     }
 }
 
+pub const EXITED_TERMINAL_TTL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+pub const MAX_EXITED_TERMINALS: usize = 64;
+
 struct ManagedTerminal {
     buffer: Arc<StdMutex<OutputBuffer>>,
     exit_rx: watch::Receiver<Option<TerminalExitStatus>>,
+    exited_at: Arc<StdMutex<Option<std::time::Instant>>>,
     kill_tx: Option<oneshot::Sender<()>>,
 }
 
@@ -455,6 +459,9 @@ impl TerminalManager {
             });
         }
 
+        let exited_at = Arc::new(StdMutex::new(None));
+        let exited_at_task = Arc::clone(&exited_at);
+
         tokio::spawn(async move {
             let status = tokio::select! {
                 res = child.wait() => res.ok(),
@@ -482,6 +489,9 @@ impl TerminalManager {
                     signal: None,
                 },
             };
+            if let Ok(mut guard) = exited_at_task.lock() {
+                *guard = Some(std::time::Instant::now());
+            }
             let _ = exit_tx.send(Some(exit_status));
         });
 
@@ -492,10 +502,12 @@ impl TerminalManager {
                 ManagedTerminal {
                     buffer,
                     exit_rx,
+                    exited_at,
                     kill_tx: Some(kill_tx),
                 },
             );
         }
+        let _ = self.prune_exited();
         Ok(id)
     }
 
@@ -574,6 +586,63 @@ impl TerminalManager {
             let _ = tx.send(());
         }
         Ok(())
+    }
+
+    pub fn len(&self) -> usize {
+        self.terminals.lock().map(|m| m.len()).unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Reaps exited, unreleased terminals older than `EXITED_TERMINAL_TTL` and
+    /// caps total retained exited terminals at `MAX_EXITED_TERMINALS`.
+    pub fn prune_exited(&self) -> usize {
+        self.prune_exited_with_policy(EXITED_TERMINAL_TTL, MAX_EXITED_TERMINALS)
+    }
+
+    pub fn prune_exited_with_policy(
+        &self,
+        ttl: std::time::Duration,
+        max_exited: usize,
+    ) -> usize {
+        let Ok(mut map) = self.terminals.lock() else {
+            return 0;
+        };
+        let now = std::time::Instant::now();
+        let mut expired: Vec<String> = Vec::new();
+        let mut surviving_exited: Vec<(String, std::time::Instant)> = Vec::new();
+
+        for (id, term) in map.iter() {
+            let exited_ts = term.exited_at.lock().ok().and_then(|g| *g);
+            if let Some(ts) = exited_ts {
+                if now.saturating_duration_since(ts) >= ttl {
+                    expired.push(id.clone());
+                } else {
+                    surviving_exited.push((id.clone(), ts));
+                }
+            }
+        }
+
+        let mut removed = 0usize;
+        for id in expired {
+            if map.remove(&id).is_some() {
+                removed += 1;
+            }
+        }
+
+        if surviving_exited.len() > max_exited {
+            surviving_exited.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+            let excess = surviving_exited.len() - max_exited;
+            for (id, _) in surviving_exited.into_iter().take(excess) {
+                if map.remove(&id).is_some() {
+                    removed += 1;
+                }
+            }
+        }
+
+        removed
     }
 }
 
