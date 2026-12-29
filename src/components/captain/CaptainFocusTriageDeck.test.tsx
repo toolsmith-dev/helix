@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PendingActionItem } from "../../hooks/usePendingActions";
 import CaptainFocusTriageDeck, {
+  formatTriageCardText,
   resetFocusTriageDeckSessionState,
 } from "./CaptainFocusTriageDeck";
 
@@ -461,5 +462,145 @@ describe("CaptainFocusTriageDeck (Concept D)", () => {
     expect(screen.getByTestId("focus-deck-title")).toHaveTextContent(
       "Second Card",
     );
+  });
+
+  it("renders card title prominently as a heading above a markdown-stripped summary inside the body", () => {
+    const item = makeItem({
+      id: "pr-345",
+      title: "**PR #345** ready to merge — Lean Captain MCP params & `prompt` hygiene",
+      summary:
+        "- **[PR #345](https://github.com/toolsmith-dev/helix/pull/345)** (`38bc51ba`) passed independent code review with **zero blockers**.",
+    });
+
+    render(
+      <CaptainFocusTriageDeck
+        sessionId="cap-1"
+        items={[item]}
+        totalPendingCount={2}
+        onOpenAllDrawer={vi.fn()}
+        onJumpToMessage={vi.fn()}
+        onTriggerSuggestedAction={vi.fn()}
+      />,
+    );
+
+    const heading = screen.getByTestId("focus-deck-title");
+    expect(heading.tagName).toBe("H4");
+    expect(heading).toHaveTextContent(
+      "PR #345 ready to merge — Lean Captain MCP params & prompt hygiene",
+    );
+    expect(heading.className).toContain("font-semibold");
+    expect(heading.className).toContain("line-clamp-2");
+
+    const summary = screen.getByTestId("focus-deck-summary");
+    expect(summary).toHaveTextContent(
+      "PR #345 (38bc51ba) passed independent code review with zero blockers.",
+    );
+    expect(summary.textContent).not.toContain("**");
+    expect(summary.textContent).not.toContain("`");
+    expect(summary.textContent).not.toContain("](");
+
+    // Title appears before summary in DOM order inside the card body (not inside the kind badge header)
+    expect(
+      heading.compareDocumentPosition(summary) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("deduplicates summary when body starts with or matches the title, and falls back gracefully when title is absent", async () => {
+    const user = userEvent.setup();
+    const prefixDupeItem = makeItem({
+      id: "dupe-prefix",
+      title: "PR #345 ready to merge — Lean Captain MCP params",
+      summary:
+        "**PR #345 ready to merge — Lean Captain MCP params**\n\nPassed independent code review with zero blockers.",
+    });
+    const exactDupeItem = makeItem({
+      id: "dupe-exact",
+      title: "All CI checks passed.",
+      summary: "**All CI checks passed**",
+    });
+    const missingTitleItem = makeItem({
+      id: "no-title",
+      title: "   ",
+      summary: "- Ready to deploy `v0.1.138` to **staging**.",
+    });
+
+    const { rerender } = render(
+      <CaptainFocusTriageDeck
+        sessionId="cap-1"
+        items={[prefixDupeItem]}
+        onTriggerSuggestedAction={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("focus-deck-title")).toHaveTextContent(
+      "PR #345 ready to merge — Lean Captain MCP params",
+    );
+    expect(screen.getByTestId("focus-deck-summary")).toHaveTextContent(
+      "Passed independent code review with zero blockers.",
+    );
+
+    // Exact match omits redundant summary paragraph
+    rerender(
+      <CaptainFocusTriageDeck
+        sessionId="cap-1"
+        items={[exactDupeItem]}
+        onTriggerSuggestedAction={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("focus-deck-title")).toHaveTextContent(
+      "All CI checks passed.",
+    );
+    expect(screen.queryByTestId("focus-deck-summary")).not.toBeInTheDocument();
+
+    // Missing/empty title omits empty heading, renders cleaned summary, and uses summary on minimized chip
+    rerender(
+      <CaptainFocusTriageDeck
+        sessionId="cap-1"
+        items={[missingTitleItem]}
+        onTriggerSuggestedAction={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("focus-deck-title")).not.toBeInTheDocument();
+    expect(screen.getByTestId("focus-deck-summary")).toHaveTextContent(
+      "Ready to deploy v0.1.138 to staging.",
+    );
+
+    await user.click(screen.getByTestId("focus-deck-minimize"));
+    expect(screen.getByTestId("focus-deck-minimized-title")).toHaveTextContent(
+      "Ready to deploy v0.1.138 to staging.",
+    );
+  });
+});
+
+describe("formatTriageCardText", () => {
+  it("strips Markdown and deduplicates leading title prefixes on word boundaries", () => {
+    expect(
+      formatTriageCardText(
+        "**PR #345** ready to merge",
+        "**PR #345** ready to merge: Passed [review](https://example.com) with `0` blockers.",
+      ),
+    ).toEqual({
+      title: "PR #345 ready to merge",
+      summary: "Passed review with 0 blockers.",
+    });
+
+    // Does not strip mid-token when title is a partial numeric prefix of summary
+    expect(
+      formatTriageCardText("PR #34", "PR #345 passed independent code review."),
+    ).toEqual({
+      title: "PR #34",
+      summary: "PR #345 passed independent code review.",
+    });
+
+    // Preserves raw shell/path characters when preserveSummaryRaw is enabled
+    expect(
+      formatTriageCardText("Run command", "C:\\dev\\helix-acp\\run_tests.ps1", {
+        preserveSummaryRaw: true,
+      }),
+    ).toEqual({
+      title: "Run command",
+      summary: "C:\\dev\\helix-acp\\run_tests.ps1",
+    });
   });
 });

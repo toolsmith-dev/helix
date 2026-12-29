@@ -250,8 +250,8 @@ function convertActionNeededItem(
       tier: 1,
       kind: "question",
       filterBucket: "questions",
-      title: item.title,
-      summary: item.subtitle ?? "",
+      title: stripMarkdownToPlainText(item.title) || item.title,
+      summary: stripMarkdownToPlainText(item.subtitle ?? ""),
       createdAt: item.createdAt,
       sessionId: item.sessionId ?? payload.sessionId ?? null,
       sessionTitle: item.sessionTitle,
@@ -272,8 +272,8 @@ function convertActionNeededItem(
       tier: 1,
       kind: "teamwork_blocked",
       filterBucket: "questions",
-      title: item.title,
-      summary: item.subtitle ?? "",
+      title: stripMarkdownToPlainText(item.title) || item.title,
+      summary: stripMarkdownToPlainText(item.subtitle ?? ""),
       createdAt: item.createdAt,
       sessionId: item.sessionId,
       sessionTitle: item.sessionTitle,
@@ -294,8 +294,8 @@ function convertActionNeededItem(
       tier: 2,
       kind: "task_review",
       filterBucket: "milestones",
-      title: item.title,
-      summary: item.subtitle ?? "",
+      title: stripMarkdownToPlainText(item.title) || item.title,
+      summary: stripMarkdownToPlainText(item.subtitle ?? ""),
       createdAt: item.createdAt,
       sessionId: item.sessionId,
       sessionTitle: item.sessionTitle,
@@ -733,6 +733,9 @@ export function buildPendingActions(
           if (!matchedExisting.captainMessageKind) {
             matchedExisting.captainMessageKind = card.kind;
           }
+          if (!matchedExisting.title && card.title?.trim()) {
+            matchedExisting.title = stripMarkdownToPlainText(card.title);
+          }
           if (!matchedExisting.summary && card.content) {
             matchedExisting.summary = stripMarkdownToPlainText(card.content);
           }
@@ -747,9 +750,21 @@ export function buildPendingActions(
           suggestedActions: actions,
         });
         const plainContent = stripMarkdownToPlainText(card.content);
+        const explicitTitle = stripMarkdownToPlainText(card.title?.trim() || "");
+        let fallbackTitle = "";
+        if (!explicitTitle && plainContent) {
+          if (plainContent.length <= 80) {
+            fallbackTitle = plainContent;
+          } else {
+            const cut = plainContent.slice(0, 80);
+            const lastSpace = cut.lastIndexOf(" ");
+            fallbackTitle =
+              lastSpace > 24 ? cut.slice(0, lastSpace).trimEnd() : cut.trimEnd();
+          }
+        }
         const resolvedTitle =
-          stripMarkdownToPlainText(card.title?.trim() || "") ||
-          plainContent.slice(0, 80) ||
+          explicitTitle ||
+          fallbackTitle ||
           (card.kind === "question"
             ? "Captain Question"
             : card.kind === "alert"

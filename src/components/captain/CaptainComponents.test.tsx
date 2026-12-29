@@ -500,6 +500,41 @@ describe("CaptainMessageCard", () => {
       screen.getByTestId("captain-message-acknowledged-badge"),
     ).toBeInTheDocument();
   });
+
+  it("renders milestone title with full-width readable layout alongside Acknowledge control", () => {
+    const message: Message = {
+      id: "msg-title-layout",
+      session_id: "cap-1",
+      role: "assistant",
+      content: "Passed independent review with zero blockers.",
+      visibility: "visible",
+      metadata_json: JSON.stringify({
+        captainMessageKind: "milestone",
+        title: "PR #345 ready to merge — Lean Captain MCP params & prompt hygiene",
+        notificationId: "notif-345",
+      }),
+      created_at: "2026-12-29T12:00:00Z",
+    };
+
+    render(
+      <CaptainMessageCard
+        message={message}
+        sessionId="cap-1"
+        notificationId="notif-345"
+        notificationStatus="active"
+        onAcknowledgeNotification={vi.fn()}
+      />,
+    );
+
+    const titleEl = screen.getByTestId("captain-message-title");
+    expect(titleEl).toHaveTextContent(
+      "PR #345 ready to merge — Lean Captain MCP params & prompt hygiene",
+    );
+    expect(titleEl.className).toContain("break-words");
+    expect(
+      screen.getByTestId("captain-message-acknowledge-btn"),
+    ).toBeInTheDocument();
+  });
 });
 
 describe("CaptainStatusBar", () => {

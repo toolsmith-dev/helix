@@ -1053,9 +1053,16 @@ export default function ActionNeededCard({
     ? extractQuestionLines(questionPayload)
     : null;
   const isMultiQuestion = (parsedQuestions?.questionCount ?? 0) > 1;
+  const rawDisplayTitle =
+    item.title?.trim() || notifPayload?.title?.trim() || "";
   const displayTitle = questionPayload
-    ? item.title.replace(/^\s*\d+[.)]\s+/, "")
-    : item.title;
+    ? rawDisplayTitle.replace(/^\s*\d+[.)]\s+/, "")
+    : rawDisplayTitle;
+  const showNotifBody = Boolean(
+    notifPayload?.body &&
+      stripMarkdownToPlainText(notifPayload.body).toLowerCase() !==
+        stripMarkdownToPlainText(displayTitle).toLowerCase(),
+  );
   const visibleQuestionPrompts = parsedQuestions
     ? parsedQuestions.prompts.filter((line) => {
         const trimmed = line.trim();
@@ -1125,7 +1132,10 @@ export default function ActionNeededCard({
       {/* Header Row */}
       <div
         data-testid={`action-needed-header-${item.id}`}
-        className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2"
+        className={cn(
+          "flex flex-col gap-2",
+          !compact && "sm:flex-row sm:items-start sm:justify-between",
+        )}
       >
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex items-start gap-1.5 min-w-0">
@@ -1139,8 +1149,8 @@ export default function ActionNeededCard({
               sessionId={questionPayload?.sessionId ?? snoozeSessionId ?? undefined}
               title={stripMarkdownToPlainText(displayTitle)}
               className={cn(
-                "text-xs font-semibold text-foreground leading-snug break-words",
-                compact ? "truncate" : "line-clamp-2",
+                "font-semibold text-foreground leading-snug break-words line-clamp-2",
+                compact ? "text-xs" : "text-[13px]",
               )}
             />
           </div>
@@ -1222,7 +1232,10 @@ export default function ActionNeededCard({
         {/* Top-right Jump & Quick Buttons for compact / non-form kinds */}
         <div
           data-testid={`action-needed-actions-${item.id}`}
-          className="flex flex-wrap items-center gap-1 sm:shrink-0 sm:justify-end"
+          className={cn(
+            "flex flex-wrap items-center gap-1",
+            !compact && "sm:shrink-0 sm:justify-end",
+          )}
         >
           {canJump && !isMultiQuestion && (
             <Button
@@ -1639,7 +1652,7 @@ export default function ActionNeededCard({
         />
       )}
 
-      {notifPayload?.body && (
+      {showNotifBody && notifPayload?.body && (
         <MarkdownMessage
           content={notifPayload.body}
           variant="compact"

@@ -684,4 +684,79 @@ describe("usePendingActions", () => {
     });
     expect(result.current.allItems).toHaveLength(0);
   });
+
+  it("strips Markdown from converted action items and enriches missing titles from in-thread Captain cards", () => {
+    const emptyTitleNotif = makeMilestoneActionItem({
+      id: "notif:n-empty-title",
+      notificationId: "n-empty-title",
+      sessionId: "cap-1",
+      messageId: "msg-enriched",
+      title: "",
+      createdAt: "2026-12-29T06:00:00Z",
+      suggestedActions: [{ label: "Approve", prompt: "Approve" }],
+    });
+    const mdReviewItem: ActionNeededItem = {
+      id: "task_review:t-md",
+      kind: "task_needs_review",
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      projectAccentColor: null,
+      sessionId: "cap-1",
+      sessionTitle: "Captain",
+      title: "**Fix** `FocusTriageDeck` mobile title",
+      subtitle: "- Ready on `fix/triage-title`",
+      createdAt: "2026-12-29T05:00:00Z",
+      payload: {
+        taskId: "t-md",
+        title: "**Fix** `FocusTriageDeck` mobile title",
+        status: "needs_review",
+        sessionId: "cap-1",
+      },
+    };
+    const untitledCard: CaptainThreadCardInput = {
+      messageId: "msg-untitled",
+      createdAt: "2026-12-29T04:00:00Z",
+      kind: "milestone",
+      title: null,
+      content:
+        "PR #345 passed independent code review with zero blockers and is cleanly rebased onto main for immediate merge approval.",
+      suggestedActions: [{ label: "Approve", prompt: "Approve" }],
+    };
+
+    const result = buildPendingActions({
+      actionNeededItems: [emptyTitleNotif, mdReviewItem],
+      activeSessionId: "cap-1",
+      captainCards: [
+        {
+          messageId: "msg-enriched",
+          createdAt: "2026-12-29T06:00:00Z",
+          kind: "milestone",
+          title: "PR #345 ready to merge — Lean Captain MCP params",
+          content: "Body text",
+          notificationId: "n-empty-title",
+          notificationStatus: "active",
+          suggestedActions: [{ label: "Approve", prompt: "Approve" }],
+        },
+        untitledCard,
+      ],
+    });
+
+    const enriched = result.sessionItems.find(
+      (i) => i.id === "notif:n-empty-title",
+    );
+    expect(enriched?.title).toBe(
+      "PR #345 ready to merge — Lean Captain MCP params",
+    );
+
+    const review = result.sessionItems.find((i) => i.id === "task_review:t-md");
+    expect(review?.title).toBe("Fix FocusTriageDeck mobile title");
+    expect(review?.summary).toBe("Ready on fix/triage-title");
+
+    // Untitled fallback title cuts cleanly at a word boundary (<= 80 chars, no broken word)
+    const untitled = result.sessionItems.find(
+      (i) => i.id === "captain-card:msg-untitled",
+    );
+    expect(untitled?.title.length).toBeLessThanOrEqual(80);
+    expect(untitled?.summary.startsWith(`${untitled?.title} `)).toBe(true);
+  });
 });

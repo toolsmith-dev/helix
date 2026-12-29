@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
+import { stripMarkdownToPlainText } from "../../utils/stripMarkdown";
 import {
   hasOpenModalDialog,
   isComposingEvent,
@@ -22,6 +23,61 @@ import {
 import type { PendingActionItem, PendingActionKind } from "../../hooks/usePendingActions";
 
 const ALL_CAUGHT_UP_MS = 1800;
+
+const TRAILING_TITLE_PUNCT_RE = /[\s:.\-–—!?]+$/;
+const LEADING_SUMMARY_SEP_RE = /^[\s:.\-–—|·,;!?]+/;
+const WORD_CHAR_RE = /^[\p{L}\p{N}_]/u;
+
+/**
+ * Normalize a Focus Triage Deck card's title and summary for compact plain-text
+ * display: strips Markdown syntax and removes redundant leading title text from
+ * the summary so users immediately see what the card is about plus fresh detail.
+ */
+export function formatTriageCardText(
+  rawTitle: string | null | undefined,
+  rawSummary: string | null | undefined,
+  options?: { preserveSummaryRaw?: boolean },
+): { title: string; summary: string } {
+  const title = stripMarkdownToPlainText(rawTitle).trim();
+  const summaryRaw = rawSummary ?? "";
+  let summary = options?.preserveSummaryRaw
+    ? summaryRaw.replace(/\s+/g, " ").trim()
+    : stripMarkdownToPlainText(summaryRaw).trim();
+
+  if (title && summary) {
+    const titleLower = title.toLowerCase();
+    const summaryLower = summary.toLowerCase();
+    const titleStem = title.replace(TRAILING_TITLE_PUNCT_RE, "");
+    const titleStemLower = titleStem.toLowerCase();
+    const summaryStemLower = summary
+      .replace(TRAILING_TITLE_PUNCT_RE, "")
+      .toLowerCase();
+
+    if (
+      summaryLower === titleLower ||
+      (titleStemLower.length > 0 && summaryStemLower === titleStemLower)
+    ) {
+      summary = "";
+    } else {
+      const candidates = [titleLower];
+      if (titleStemLower.length > 0 && titleStemLower !== titleLower) {
+        candidates.push(titleStemLower);
+      }
+      for (const prefix of candidates) {
+        if (!summaryLower.startsWith(prefix)) continue;
+        const remainder = summary.slice(prefix.length);
+        // Ensure we only strip at a non-word boundary (so "PR #34" never eats "PR #345").
+        if (remainder.length > 0 && WORD_CHAR_RE.test(remainder)) {
+          continue;
+        }
+        summary = remainder.replace(LEADING_SUMMARY_SEP_RE, "").trim();
+        break;
+      }
+    }
+  }
+
+  return { title, summary };
+}
 
 /** Persists collapsed state per session while pending items remain. */
 const minimizedBySession = new Map<string, boolean>();
@@ -466,8 +522,12 @@ export default function CaptainFocusTriageDeck({
     (totalPendingCount ?? items.length) - optimisticallyHiddenCount,
     visibleItems.length,
   );
-  const topItem = visibleItems[0];
-  const topAccent = getUrgencyAccent(topItem.kind);
+  const chipItem = visibleItems[clampedIndex] ?? visibleItems[0];
+  const chipAccent = getUrgencyAccent(chipItem.kind);
+  const chipText = formatTriageCardText(chipItem.title, chipItem.summary, {
+    preserveSummaryRaw: chipItem.kind === "permission",
+  });
+  const chipPreview = chipText.title || chipText.summary;
 
   // Minimized slim 1-line chip
   if (minimized || !currentItem) {
@@ -476,31 +536,39 @@ export default function CaptainFocusTriageDeck({
         data-testid="focus-deck-minimized-chip"
         role="region"
         aria-label={t("captain:focusDeck.ariaLabel")}
-        className="flex items-center justify-between gap-2 h-8 px-2.5 rounded-lg border border-primary/35 bg-primary/8 text-xs"
+        className="flex items-center justify-between gap-1.5 sm:gap-2 h-8 px-2 sm:px-2.5 rounded-lg border border-primary/35 bg-primary/8 text-xs min-w-0 max-w-full overflow-hidden"
       >
         <button
           type="button"
           data-testid="focus-deck-expand"
           onClick={() => setMinimizedPersisted(false)}
-          className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer group"
+          className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 text-left cursor-pointer group"
         >
           <span
-            className={cn("h-2 w-2 rounded-full shrink-0", topAccent.dot)}
+            className={cn("h-2 w-2 rounded-full shrink-0", chipAccent.dot)}
           />
           <span className="font-semibold text-foreground tabular-nums shrink-0">
             {t("captain:focusDeck.needActionCount", { count: visibleItems.length })}
           </span>
-          <span className="text-muted-foreground/70 shrink-0">·</span>
-          <span className="truncate text-muted-foreground group-hover:text-foreground transition-colors">
-            {topItem.title}
-          </span>
+          {chipPreview && (
+            <>
+              <span className="text-muted-foreground/70 shrink-0">·</span>
+              <span
+                data-testid="focus-deck-minimized-title"
+                title={chipPreview}
+                className="truncate font-medium text-foreground/90 group-hover:text-foreground transition-colors"
+              >
+                {chipPreview}
+              </span>
+            </>
+          )}
         </button>
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
           <button
             type="button"
             data-testid="focus-deck-expand-btn"
             onClick={() => setMinimizedPersisted(false)}
-            className="inline-flex items-center gap-1 h-6 px-2 rounded-md text-[11px] font-medium text-primary hover:bg-primary/15 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 h-6 px-1.5 sm:px-2 rounded-md text-[11px] font-medium text-primary hover:bg-primary/15 transition-colors cursor-pointer"
           >
             <span>{t("captain:focusDeck.expand")}</span>
             <ChevronUp className="h-3 w-3" />
@@ -510,7 +578,7 @@ export default function CaptainFocusTriageDeck({
               type="button"
               data-testid="focus-deck-chip-open-all"
               onClick={onOpenAllDrawer}
-              className="inline-flex items-center gap-1 h-6 px-2 rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 h-6 px-1.5 sm:px-2 rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
             >
               <span>
                 {t("captain:focusDeck.allCount", { count: effectiveAllCount })}
@@ -527,10 +595,11 @@ export default function CaptainFocusTriageDeck({
   const kindLabel = t(`captain:focusDeck.kinds.${currentItem.kind}`, {
     defaultValue: currentItem.kind,
   });
-  const showSummary =
-    Boolean(currentItem.summary.trim()) &&
-    currentItem.summary.trim().toLowerCase() !==
-      currentItem.title.trim().toLowerCase();
+  const { title: displayTitle, summary: displaySummary } = formatTriageCardText(
+    currentItem.title,
+    currentItem.summary,
+    { preserveSummaryRaw: currentItem.kind === "permission" },
+  );
 
   return (
     <div
@@ -538,12 +607,12 @@ export default function CaptainFocusTriageDeck({
       role="region"
       aria-label={t("captain:focusDeck.ariaLabel")}
       className={cn(
-        "rounded-xl border bg-card text-card-foreground shadow-md overflow-hidden",
+        "rounded-xl border bg-card text-card-foreground shadow-md overflow-hidden min-w-0 max-w-full",
         accent.border,
       )}
     >
       {/* Header Row */}
-      <div className="px-3 py-1.5 bg-muted/45 border-b border-border/70 flex items-center justify-between gap-2 min-h-[34px]">
+      <div className="px-2.5 sm:px-3 py-1.5 bg-muted/45 border-b border-border/70 flex items-center justify-between gap-1.5 sm:gap-2 min-h-[34px] min-w-0">
         <div className="flex items-center gap-1.5 min-w-0">
           <span
             className={cn("h-2 w-2 rounded-full shrink-0", accent.dot)}
@@ -552,27 +621,20 @@ export default function CaptainFocusTriageDeck({
           <span
             data-testid="focus-deck-kind-badge"
             className={cn(
-              "inline-flex items-center px-1.5 py-0.25 rounded-full text-[10.5px] font-semibold shrink-0",
+              "inline-flex items-center px-1.5 py-0.25 rounded-full text-[10.5px] font-semibold truncate max-w-full",
               accent.badge,
             )}
           >
             {kindLabel}
           </span>
-          <span
-            data-testid="focus-deck-title"
-            className="text-xs font-semibold text-foreground truncate"
-            title={currentItem.title}
-          >
-            {currentItem.title}
-          </span>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
           {visibleItems.length > 1 && (
             <div className="inline-flex items-center gap-0.5 mr-0.5">
               <span
                 data-testid="focus-deck-stepper"
-                className="text-[11px] font-medium tabular-nums text-muted-foreground px-1"
+                className="text-[11px] font-medium tabular-nums text-muted-foreground px-1 whitespace-nowrap"
               >
                 {t("captain:focusDeck.stepper", {
                   current: clampedIndex + 1,
@@ -608,10 +670,10 @@ export default function CaptainFocusTriageDeck({
               data-testid="focus-deck-jump"
               title={t("captain:focusDeck.jumpTooltip")}
               onClick={handleJump}
-              className="inline-flex items-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
+              className="inline-flex items-center gap-0.5 sm:gap-1 h-6 px-1.5 rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer whitespace-nowrap"
             >
               <span>{t("captain:focusDeck.jump")}</span>
-              <ArrowUpRight className="h-3 w-3" />
+              <ArrowUpRight className="h-3 w-3 shrink-0" />
               <kbd className="hidden sm:inline-block text-[9.5px] px-1 rounded border border-border/80 bg-background/70 text-muted-foreground font-mono">
                 J
               </kbd>
@@ -624,12 +686,12 @@ export default function CaptainFocusTriageDeck({
               data-testid="focus-deck-open-all"
               title={t("captain:focusDeck.openAllTooltip")}
               onClick={onOpenAllDrawer}
-              className="inline-flex items-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
+              className="inline-flex items-center gap-0.5 sm:gap-1 h-6 px-1.5 rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer whitespace-nowrap"
             >
               <span className="tabular-nums">
                 {t("captain:focusDeck.allCount", { count: effectiveAllCount })}
               </span>
-              <ArrowUpRight className="h-3 w-3" />
+              <ArrowUpRight className="h-3 w-3 shrink-0" />
             </button>
           )}
 
@@ -647,18 +709,36 @@ export default function CaptainFocusTriageDeck({
       </div>
 
       {/* Compact Body */}
-      <div className="px-3 py-2 space-y-2 max-h-[134px] overflow-y-auto">
-        {showSummary && (
-          <p
-            data-testid="focus-deck-summary"
-            className="text-xs text-muted-foreground line-clamp-2 leading-relaxed"
-          >
-            {currentItem.summary}
-          </p>
+      <div className="px-3 py-2 space-y-2 max-h-[200px] overflow-y-auto min-w-0">
+        {(displayTitle || displaySummary) && (
+          <div className="space-y-1 min-w-0">
+            {displayTitle && (
+              <h4
+                data-testid="focus-deck-title"
+                title={displayTitle}
+                className="text-[13px] font-semibold text-foreground leading-snug line-clamp-2 break-words"
+              >
+                {displayTitle}
+              </h4>
+            )}
+            {displaySummary && (
+              <p
+                data-testid="focus-deck-summary"
+                className={cn(
+                  "text-xs line-clamp-2 leading-relaxed break-words",
+                  displayTitle
+                    ? "text-muted-foreground"
+                    : "text-foreground/90 font-medium",
+                )}
+              >
+                {displaySummary}
+              </p>
+            )}
+          </div>
         )}
 
         {/* Action Pills Row */}
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           {actionButtons.map((btn, idx) => (
             <button
               key={btn.id}
@@ -667,7 +747,7 @@ export default function CaptainFocusTriageDeck({
               title={btn.title}
               onClick={() => triggerItemAction(currentItem.id, btn.run)}
               className={cn(
-                "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed",
+                "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed max-w-full min-w-0",
                 btn.destructive
                   ? "border-destructive/35 bg-destructive/10 hover:bg-destructive/20 text-destructive"
                   : btn.primary
@@ -675,10 +755,12 @@ export default function CaptainFocusTriageDeck({
                     : "border-border bg-background/80 hover:bg-accent text-foreground",
               )}
             >
-              <kbd className="text-[10px] px-1 rounded border border-current/25 bg-background/50 font-mono leading-tight opacity-80">
+              <kbd className="text-[10px] px-1 rounded border border-current/25 bg-background/50 font-mono leading-tight opacity-80 shrink-0">
                 {idx + 1}
               </kbd>
-              <span className="truncate max-w-[200px]">{btn.label}</span>
+              <span className="truncate max-w-[200px] sm:max-w-[240px]">
+                {btn.label}
+              </span>
             </button>
           ))}
 
