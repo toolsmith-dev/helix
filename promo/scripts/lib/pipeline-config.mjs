@@ -66,7 +66,7 @@ export function getTargets(contract = loadCuesContract()) {
       audioRelPath: compositions.captainWorkflow.audioFile,
       audioScript: "scripts/generate-captain-workflow-audio.mjs",
       outputFile: "helix-captain-workflow-16x9.mp4",
-      heroThumbSec: 29.5,
+      heroThumbSec: 24.3,
       isVertical: false,
     },
     "captain-workflow-9x16": {
@@ -80,7 +80,7 @@ export function getTargets(contract = loadCuesContract()) {
       audioRelPath: compositions.captainWorkflow.audioFile,
       audioScript: "scripts/generate-captain-workflow-audio.mjs",
       outputFile: "helix-captain-workflow-9x16.mp4",
-      heroThumbSec: 29.5,
+      heroThumbSec: 24.3,
       isVertical: true,
     },
     "simple-vs-advanced": {

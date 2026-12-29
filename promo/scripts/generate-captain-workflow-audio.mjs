@@ -1,11 +1,12 @@
 /**
- * Cue-Locked 40.0s "Chaos -> Exhale -> Captain Workflow" Audio & Sound-Design Engine (48 kHz)
- * for `promo/public/audio/captain-workflow.wav` (40.0s · 1200f @ 30 FPS).
+ * Cue-Locked 28.0s Pure Instrumental Chillwave / Warm Analog-Synth Audio Engine (48 kHz)
+ * for `promo/public/audio/captain-workflow.wav` (28.0s · 840f @ 30 FPS).
  *
  * Single Source of Truth: `promo/src/design/cues.json` (`compositions.captainWorkflow`)
  * Mastering Target      : -14.0 LUFS (+/- 1.0 LU), <= -1.0 dBTP, 48 kHz 16-bit TPDF WAV
- * External Stems        : Automatically mixes optional stems in `promo/assets/stems/captain-workflow.*`
- *                         (or split `captain-workflow.chaos.*` + `captain-workflow.bliss.*`)
+ * Pure Instrumental     : Synthesizes 100% pure instrumental analog-synth + Rhodes + micro-SFX
+ *                         directly. Ignores generic/fallback stems — only accepts an explicit
+ *                         `promo/assets/stems/captain-workflow-instrumental.*` stem if present.
  */
 
 import path from "node:path";
@@ -33,17 +34,23 @@ import { loadCuesContract, buildBeatGrid, recordTrackCueSheet } from "./lib/cue-
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const AUDIO_DIR = path.resolve(__dirname, "../public/audio");
 
+/**
+ * Only an explicitly instrumental stem is ever permitted for captain-workflow.
+ * Generic fallback stems (which may contain vocals/speech) are strictly ignored.
+ */
+export const CAPTAIN_WORKFLOW_INSTRUMENTAL_STEM_ID = "captain-workflow-instrumental";
+
 // ---------------------------------------------------------------------------
-// Warm Rhodes / Felt Piano Voice (Articulate Transients + Organic Decay)
+// Warm Rhodes / Felt Electric Piano Voice (Clean Transients + Organic Decay)
 // ---------------------------------------------------------------------------
 
 function addRhodesNote(dryL, dryR, delayInL, delayInR, wetInL, wetInR, {
   timeSec,
   midi,
-  velocity = 0.75,
-  durSec = 2.4,
+  velocity = 0.72,
+  durSec = 2.1,
   pan = 0,
-  amp = 0.14,
+  amp = 0.13,
 }) {
   const startIdx = Math.round(timeSec * SAMPLE_RATE);
   const len = Math.round(durSec * SAMPLE_RATE);
@@ -55,37 +62,37 @@ function addRhodesNote(dryL, dryR, delayInL, delayInR, wetInL, wetInR, {
     if (idx < 0 || idx >= dryL.length) continue;
     const t = i / SAMPLE_RATE;
 
-    const attack = Math.min(1, t / 0.006);
-    const bodyEnv = attack * Math.exp(-t / (durSec * 0.34));
-    const tineEnv = Math.exp(-t * 14.0) * velocity;
+    const attack = Math.min(1, t / 0.007);
+    const bodyEnv = attack * Math.exp(-t / (durSec * 0.36));
+    const tineEnv = Math.exp(-t * 16.0) * velocity;
 
     const f1 = Math.sin(TWO_PI * freq * t);
-    const f2 = 0.28 * Math.sin(TWO_PI * freq * 2.0 * t) * Math.exp(-t * 1.9);
-    const f3 = 0.11 * Math.sin(TWO_PI * freq * 3.0 * t) * Math.exp(-t * 4.2);
-    const tine = 0.08 * Math.sin(TWO_PI * freq * 7.0 * t) * tineEnv;
+    const f2 = 0.24 * Math.sin(TWO_PI * freq * 2.0 * t) * Math.exp(-t * 2.2);
+    const f3 = 0.09 * Math.sin(TWO_PI * freq * 3.0 * t) * Math.exp(-t * 4.8);
+    const tine = 0.06 * Math.sin(TWO_PI * freq * 7.0 * t) * tineEnv;
 
-    const cutoff = 1200 + 2600 * velocity * Math.exp(-t * 4.5);
-    const tone = svf.process(f1 + f2 + f3 + tine, cutoff, 0.75).low;
+    const cutoff = 1100 + 2100 * velocity * Math.exp(-t * 4.8);
+    const tone = svf.process(f1 + f2 + f3 + tine, cutoff, 0.72).low;
     const val = tone * bodyEnv * amp * (0.55 + 0.45 * velocity);
 
-    addStereo(dryL, dryR, idx, val * 0.62, pan);
-    addStereo(delayInL, delayInR, idx, val * 0.45, pan);
-    addStereo(wetInL, wetInR, idx, val * 0.55, pan);
+    addStereo(dryL, dryR, idx, val * 0.65, pan);
+    addStereo(delayInL, delayInR, idx, val * 0.38, pan);
+    addStereo(wetInL, wetInR, idx, val * 0.46, pan);
   }
 }
 
 // ---------------------------------------------------------------------------
-// True Polyphonic Analog Pad Voice (Zero Pitch Glide)
+// Warm Polyphonic Analog Pad Voice (Zero Pitch Glide, Smooth Low-Pass)
 // ---------------------------------------------------------------------------
 
-function renderPolyphonicPadChord(dryL, dryR, wetInL, wetInR, {
+function renderWarmAnalogPadChord(dryL, dryR, wetInL, wetInR, {
   startSec,
   sustainEndSec,
-  releaseSec = 1.6,
-  attackSec = 0.85,
+  releaseSec = 1.4,
+  attackSec = 0.7,
   midiNotes,
-  amp = 0.24,
-  baseCutoff = 1140,
+  amp = 0.23,
+  baseCutoff = 1040,
   trackEndSec,
 }) {
   const startIdx = Math.round(startSec * SAMPLE_RATE);
@@ -117,8 +124,8 @@ function renderPolyphonicPadChord(dryL, dryR, wetInL, wetInR, {
       env *= 0.5 + 0.5 * Math.cos(Math.PI * relFrac);
     }
     const rem = trackEndSec - t;
-    if (rem < 2.4) {
-      env *= clamp(rem / 2.4, 0, 1) ** 1.3;
+    if (rem < 2.2) {
+      env *= clamp(rem / 2.2, 0, 1) ** 1.35;
     }
 
     let sumL = 0;
@@ -126,9 +133,9 @@ function renderPolyphonicPadChord(dryL, dryR, wetInL, wetInR, {
 
     for (let v = 0; v < numVoices; v++) {
       const freq = midiToFreq(midiNotes[v]);
-      const detune = (v - (numVoices - 1) * 0.5) * 0.0014;
-      const dtL = (freq * (0.9983 + detune)) / SAMPLE_RATE;
-      const dtR = (freq * (1.0017 - detune)) / SAMPLE_RATE;
+      const detune = (v - (numVoices - 1) * 0.5) * 0.0012;
+      const dtL = (freq * (0.9985 + detune)) / SAMPLE_RATE;
+      const dtR = (freq * (1.0015 - detune)) / SAMPLE_RATE;
       phasesL[v] = (phasesL[v] + dtL) % 1;
       phasesR[v] = (phasesR[v] + dtR) % 1;
 
@@ -140,165 +147,129 @@ function renderPolyphonicPadChord(dryL, dryR, wetInL, wetInR, {
       const sawR = blepSaw(phasesR[v], dtR);
 
       const w = v === 0 ? 0.28 : v === 1 ? 0.22 : 0.15;
-      sumL += (sL * 0.52 + triL * 0.30 + sawL * 0.18) * w;
-      sumR += (sR * 0.52 + triR * 0.30 + sawR * 0.18) * w;
+      sumL += (sL * 0.56 + triL * 0.30 + sawL * 0.14) * w;
+      sumR += (sR * 0.56 + triR * 0.30 + sawR * 0.14) * w;
     }
 
-    const breathL = 0.5 + 0.5 * Math.sin(TWO_PI * 0.19 * t);
-    const breathR = 0.5 + 0.5 * Math.sin(TWO_PI * 0.19 * t + 1.1);
-    const pL = svfL.process(sumL, baseCutoff + breathL * 620, 0.85).low * env * amp;
-    const pR = svfR.process(sumR, baseCutoff + 60 + breathR * 620, 0.85).low * env * amp;
+    const breathL = 0.5 + 0.5 * Math.sin(TWO_PI * 0.17 * t);
+    const breathR = 0.5 + 0.5 * Math.sin(TWO_PI * 0.17 * t + 1.0);
+    const pL = svfL.process(sumL, baseCutoff + breathL * 420, 0.72).low * env * amp;
+    const pR = svfR.process(sumR, baseCutoff + 45 + breathR * 420, 0.72).low * env * amp;
 
-    dryL[idx] += pL * 0.58;
-    dryR[idx] += pR * 0.58;
-    wetInL[idx] += pL * 0.72;
-    wetInR[idx] += pR * 0.72;
+    dryL[idx] += pL * 0.62;
+    dryR[idx] += pR * 0.62;
+    wetInL[idx] += pL * 0.64;
+    wetInR[idx] += pR * 0.64;
   }
 }
 
 // ---------------------------------------------------------------------------
-// Act 1 (0.0s - 3.2s): High-Craft Chaos Engine (132 BPM -> Breath Mute @ 3.2s)
+// Act 1 (0.0s - 2.6s): Restrained Analog Tension Pulse (Zero EDM Risers)
 // ---------------------------------------------------------------------------
 
-function renderChaosPhase(dryL, dryR, { chaosEndSec, bpmChaos, rng }) {
+function renderTensionPhase(dryL, dryR, { chaosEndSec, bpmChaos, rng }) {
   const chaosSamples = Math.min(dryL.length, Math.round(chaosEndSec * SAMPLE_RATE));
   const beatSec = 60 / bpmChaos;
-  const sixteenth = beatSec / 4;
+  const eighth = beatSec * 0.5;
   const svfBassL = new SVF();
   const svfBassR = new SVF();
-  const svfRiser = new SVF();
 
   let subPhase = 0;
   let sawPhaseA = 0;
   let sawPhaseB = 0;
-  let tensionPhase = 0;
 
-  const d1Freq = midiToFreq(26); // D1 sub (36.7 Hz)
-  const d2Freq = midiToFreq(38); // D2 bass (73.4 Hz)
-  const eb2Freq = midiToFreq(39); // Eb2 subtle tension beat
+  const d1Freq = midiToFreq(26); // D1 warm sub (36.7 Hz)
+  const d2Freq = midiToFreq(38); // D2 muted analog bass (73.4 Hz)
 
   for (let i = 0; i < chaosSamples; i++) {
     const t = i / SAMPLE_RATE;
     const progress = clamp(t / chaosEndSec, 0, 1);
-    const fadeIn = Math.min(1, t / 0.06);
-    const fadeOut = t > chaosEndSec - 0.04 ? clamp((chaosEndSec - t) / 0.04, 0, 1) : 1;
+    const fadeIn = Math.min(1, t / 0.08);
+    const fadeOut = t > chaosEndSec - 0.08 ? clamp((chaosEndSec - t) / 0.08, 0, 1) : 1;
     const env = fadeIn * fadeOut;
 
-    const gatePos = (t / (beatSec * 0.5)) % 1;
-    const pump = 0.35 + 0.65 * Math.exp(-gatePos * 5.2);
+    const gatePos = (t / eighth) % 1;
+    const pulse = 0.42 + 0.58 * Math.exp(-gatePos * 5.8);
 
     subPhase += (TWO_PI * d1Freq) / SAMPLE_RATE;
-    const dtA = (d2Freq * 0.9965) / SAMPLE_RATE;
-    const dtB = (d2Freq * 1.0035) / SAMPLE_RATE;
-    const dtT = (eb2Freq * (1 + 0.002 * Math.sin(TWO_PI * 2.6 * t))) / SAMPLE_RATE;
+    const dtA = (d2Freq * 0.9975) / SAMPLE_RATE;
+    const dtB = (d2Freq * 1.0025) / SAMPLE_RATE;
     sawPhaseA = (sawPhaseA + dtA) % 1;
     sawPhaseB = (sawPhaseB + dtB) % 1;
-    tensionPhase = (tensionPhase + dtT) % 1;
 
-    const sawL = blepSaw(sawPhaseA, dtA) * 0.65 + blepSaw(tensionPhase, dtT) * (0.14 + 0.14 * progress);
-    const sawR = blepSaw(sawPhaseB, dtB) * 0.65 + blepSaw(tensionPhase, dtT) * (0.14 + 0.14 * progress);
+    const sawL = blepSaw(sawPhaseA, dtA) * 0.55 + triangleWave(sawPhaseA) * 0.45;
+    const sawR = blepSaw(sawPhaseB, dtB) * 0.55 + triangleWave(sawPhaseB) * 0.45;
 
-    const cutoff = 280 + 1850 * Math.pow(progress, 1.75) * pump;
-    const bL = svfBassL.process(sawL, cutoff, 1.45).low;
-    const bR = svfBassR.process(sawR, cutoff * 1.05, 1.45).low;
-    const sub = Math.sin(subPhase) * 0.34 * pump;
+    // Warm, low-passed analog pulse (stays below 950 Hz — zero harsh/formant resonance)
+    const cutoff = 240 + 680 * (0.35 + 0.65 * progress) * pulse;
+    const bL = svfBassL.process(sawL, cutoff, 0.85).low;
+    const bR = svfBassR.process(sawR, cutoff * 1.04, 0.85).low;
+    const sub = Math.sin(subPhase) * 0.30 * pulse;
 
-    let riserL = 0;
-    let riserR = 0;
-    if (progress > 0.28) {
-      const rProg = (progress - 0.28) / 0.72;
-      const rNoise = rng() * 2 - 1;
-      const rCut = 480 + 5400 * Math.pow(rProg, 2.2);
-      const rSig = svfRiser.process(rNoise, rCut, 2.2).band * Math.pow(rProg, 1.9) * 0.22;
-      const pan = Math.sin(t * 6.5) * 0.45;
-      riserL = rSig * (1 - pan * 0.35);
-      riserR = rSig * (1 + pan * 0.35);
-    }
-
-    dryL[i] += (sub * 1.25 + bL * 0.42 + riserL * 1.25) * env;
-    dryR[i] += (sub * 1.25 + bR * 0.42 + riserR * 1.25) * env;
+    dryL[i] += (sub * 1.1 + bL * 0.38) * env;
+    dryR[i] += (sub * 1.1 + bR * 0.38) * env;
   }
 
-  // Sculpted 132 BPM percussion: tight punchy kick, swung high-passed hats, woody rim clicks
-  const totalSteps = Math.floor((chaosEndSec - 0.035) / sixteenth);
+  // Tight minimal muted kick + crisp brushed tick (developer-tool aesthetic)
+  const totalSteps = Math.floor((chaosEndSec - 0.05) / (eighth * 0.5));
   for (let step = 0; step < totalSteps; step++) {
-    const swing = step % 2 === 1 ? 0.011 : 0;
-    const t0 = step * sixteenth + swing;
-    if (t0 >= chaosEndSec - 0.035) break;
-    const progress = clamp(t0 / chaosEndSec, 0, 1);
+    const t0 = step * (eighth * 0.5);
+    if (t0 >= chaosEndSec - 0.05) break;
     const startIdx = Math.round(t0 * SAMPLE_RATE);
 
-    const isKick = step % 4 === 0 || (progress > 0.7 && step % 2 === 0);
-    if (isKick) {
+    if (step % 4 === 0) {
       const kLen = Math.round(0.16 * SAMPLE_RATE);
       let kPhase = 0;
       for (let j = 0; j < kLen; j++) {
         const idx = startIdx + j;
         if (idx >= chaosSamples) break;
         const kt = j / SAMPLE_RATE;
-        const freq = 46 + 115 * Math.exp(-kt * 44) + 45 * Math.exp(-kt * 160);
+        const freq = 46 + 72 * Math.exp(-kt * 36);
         kPhase += (TWO_PI * freq) / SAMPLE_RATE;
-        const body = Math.sin(kPhase) * Math.min(1, kt / 0.0018) * Math.exp(-kt * 14.5);
-        const click = Math.sin(TWO_PI * 1850 * kt) * Math.exp(-kt * 260) * 0.22;
-        const s = softClip((body + click) * 1.35, 1.2) * 0.50;
+        const body = Math.sin(kPhase) * Math.min(1, kt / 0.003) * Math.exp(-kt * 13.0);
+        const s = softClip(body * 1.2, 1.1) * 0.38;
         dryL[idx] += s;
         dryR[idx] += s;
       }
     }
 
-    const hpHat = new SVF();
-    const bpHat = new SVF();
-    const hatLen = Math.round(0.036 * SAMPLE_RATE);
-    const vel = step % 4 === 2 ? 1.0 : step % 2 === 1 ? 0.62 : 0.38;
-    const hatAmp = (0.08 + 0.07 * progress) * vel;
-    const pan = step % 2 === 0 ? -0.26 : 0.28;
-    for (let j = 0; j < hatLen; j++) {
-      const idx = startIdx + j;
-      if (idx >= chaosSamples) break;
-      const ht = j / SAMPLE_RATE;
-      const raw = rng() * 2 - 1;
-      const filt = hpHat.process(raw, 7800, 0.85).high * 0.72 + bpHat.process(raw, 10800, 1.4).band * 0.35;
-      const env = Math.min(1, ht / 0.0012) * Math.exp(-ht * 78);
-      addStereo(dryL, dryR, idx, filt * env * hatAmp, pan);
-    }
-
-    if (step % 8 === 3 || step % 8 === 6) {
-      const rimLen = Math.round(0.045 * SAMPLE_RATE);
-      const bpRim = new SVF();
-      const rimPan = step % 8 === 3 ? -0.42 : 0.42;
-      for (let j = 0; j < rimLen; j++) {
+    if (step % 2 === 1) {
+      const hpHat = new SVF();
+      const hatLen = Math.round(0.026 * SAMPLE_RATE);
+      const pan = step % 4 === 1 ? -0.24 : 0.24;
+      const amp = step % 4 === 3 ? 0.055 : 0.036;
+      for (let j = 0; j < hatLen; j++) {
         const idx = startIdx + j;
         if (idx >= chaosSamples) break;
-        const rt = j / SAMPLE_RATE;
-        const tone = Math.sin(TWO_PI * 760 * rt) * Math.exp(-rt * 95) * 0.65;
-        const snap = bpRim.process(rng() * 2 - 1, 2400, 2.5).band * Math.exp(-rt * 160) * 0.5;
-        addStereo(dryL, dryR, idx, (tone + snap) * 0.16, rimPan);
+        const ht = j / SAMPLE_RATE;
+        const filt = hpHat.process(rng() * 2 - 1, 8400, 0.78).high;
+        const env = Math.min(1, ht / 0.0015) * Math.exp(-ht * 95);
+        addStereo(dryL, dryR, idx, filt * env * amp, pan);
       }
     }
   }
 }
 
 // ---------------------------------------------------------------------------
-// Acts 2 - 6 (4.0s - 40.0s): Evolving 6-Act Captain Workflow Bliss Engine (76 BPM)
+// Acts 2 - 6 (3.2s - 28.0s): Modern Chillwave / Warm Analog-Synth Bed (82 BPM)
 // ---------------------------------------------------------------------------
 
-function renderWorkflowBlissPhase(dryL, dryR, delayInL, delayInR, wetInL, wetInR, {
+function renderChillwaveBed(dryL, dryR, delayInL, delayInR, wetInL, wetInR, {
   blissStartSec,
   outroStartSec,
   durationSeconds,
   bpmBliss,
+  flowingStartSec,
+  confidentStartSec,
   focusedRanges = [],
   confidentRanges = [],
   flowingRanges = [],
   rng,
 }) {
-  const beatSec = 60 / bpmBliss; // ~0.7895s
-  const barSec = beatSec * 4;    // ~3.1579s
+  const beatSec = 60 / bpmBliss; // ~0.7317s
+  const barSec = beatSec * 4;    // ~2.9268s
 
-  // 8-bar evolving progression in F major / D minor so the 40s arc breathes and develops:
-  // A-section (Acts 2-3): Fmaj9 -> Cmaj9 -> Am9 -> G6/9
-  // B-section (Acts 4-5): Bbmaj9 -> Cmaj9 -> Dm9 -> C6/9
-  // Resolve (Act 6): returns home to warm Fmaj9
+  // Warm 8-bar chillwave progression in F major / D minor (resolves home to Fmaj9 in Outro)
   const progression = [
     { name: "Fmaj9",  root: 29, pad: [41, 48, 52, 55, 57, 60], arp: [65, 69, 72, 76, 79, 76, 72, 69] },
     { name: "Cmaj9",  root: 36, pad: [36, 43, 47, 50, 52, 55], arp: [64, 67, 71, 74, 76, 74, 71, 67] },
@@ -311,26 +282,31 @@ function renderWorkflowBlissPhase(dryL, dryR, delayInL, delayInR, wetInL, wetInR
   ];
 
   const getChordAtTime = (t) => {
-    if (t >= outroStartSec - 0.15) return progression[0]; // Always resolve home to Fmaj9 in Outro
+    if (t >= outroStartSec - 0.12) return progression[0];
     const barIdx = Math.max(0, Math.floor((t - blissStartSec) / barSec));
     return progression[barIdx % progression.length];
   };
 
-  // 1. True Polyphonic Chord Pads across Acts 2-6
+  // 1. Warm Polyphonic Analog Pads across Acts 2-5
   let chordIndex = 0;
-  for (let ct = blissStartSec; ct < durationSeconds - 0.8; ct += barSec) {
+  for (let ct = blissStartSec; ct < durationSeconds - 0.6; ct += barSec) {
     const chord = getChordAtTime(ct);
-    const isOutroChord = ct >= outroStartSec - 0.15;
-    const sustainEnd = Math.min(durationSeconds - 0.7, ct + (isOutroChord ? barSec * 1.4 : barSec));
-    const brightness = ct >= 25.5 && ct < outroStartSec ? 1320 : ct >= 9.5 && ct < outroStartSec ? 1180 : 1080;
+    const isOutroChord = ct >= outroStartSec - 0.12;
+    const sustainEnd = Math.min(durationSeconds - 0.55, ct + (isOutroChord ? barSec * 1.25 : barSec));
+    const brightness =
+      ct >= confidentStartSec && ct < outroStartSec
+        ? 1220
+        : ct >= flowingStartSec && ct < outroStartSec
+          ? 1110
+          : 1030;
 
-    renderPolyphonicPadChord(dryL, dryR, wetInL, wetInR, {
+    renderWarmAnalogPadChord(dryL, dryR, wetInL, wetInR, {
       startSec: ct,
       sustainEndSec: sustainEnd,
-      attackSec: chordIndex === 0 ? 0.95 : 0.72,
-      releaseSec: isOutroChord ? 2.2 : 1.55,
+      attackSec: chordIndex === 0 ? 0.72 : 0.58,
+      releaseSec: isOutroChord ? 2.1 : 1.35,
       midiNotes: chord.pad,
-      amp: isOutroChord ? 0.22 : 0.25,
+      amp: isOutroChord ? 0.20 : 0.23,
       baseCutoff: brightness,
       trackEndSec: durationSeconds,
     });
@@ -338,7 +314,7 @@ function renderWorkflowBlissPhase(dryL, dryR, delayInL, delayInR, wetInL, wetInR
     if (isOutroChord) break;
   }
 
-  // 2. Warm Harmonic Sub-Bass following exact chord roots with gentle sidechain breathing
+  // 2. Gentle Muted Analog Bass Pulse following exact chord roots
   const blissStartIdx = Math.round(blissStartSec * SAMPLE_RATE);
   let subPhase = 0;
   let smoothFreq = midiToFreq(progression[0].root);
@@ -350,48 +326,48 @@ function renderWorkflowBlissPhase(dryL, dryR, delayInL, delayInR, wetInL, wetInR
 
     const chord = getChordAtTime(t);
     const targetFreq = midiToFreq(chord.root);
-    smoothFreq += (targetFreq - smoothFreq) * 0.00075;
+    smoothFreq += (targetFreq - smoothFreq) * 0.00085;
     subPhase += (TWO_PI * smoothFreq) / SAMPLE_RATE;
 
-    const fadeIn = Math.min(1, bt / 1.1);
-    const outroFade = t >= outroStartSec ? clamp(1 - (t - outroStartSec) / 4.2, 0, 1) ** 1.3 : 1.0;
-    const fadeOut = rem < 2.6 ? clamp(rem / 2.6, 0, 1) ** 1.4 : 1.0;
+    const fadeIn = Math.min(1, bt / 0.85);
+    const outroFade = t >= outroStartSec ? clamp(1 - (t - outroStartSec) / 3.0, 0, 1) ** 1.35 : 1.0;
+    const fadeOut = rem < 2.0 ? clamp(rem / 2.0, 0, 1) ** 1.4 : 1.0;
 
     const twoBeatPos = (bt % (beatSec * 2)) / (beatSec * 2);
-    const sidechain = t < outroStartSec ? 1.0 - 0.36 * Math.exp(-twoBeatPos * 10.5) : 1.0;
+    const sidechain = t < outroStartSec ? 1.0 - 0.30 * Math.exp(-twoBeatPos * 10.0) : 1.0;
 
-    const warmSub = Math.sin(subPhase) * 0.82 + Math.sin(subPhase * 2) * 0.18;
-    const val = softClip(warmSub * 1.15, 1.1) * 0.23 * fadeIn * outroFade * fadeOut * sidechain;
+    const warmSub = Math.sin(subPhase) * 0.84 + Math.sin(subPhase * 2) * 0.16;
+    const val = softClip(warmSub * 1.12, 1.08) * 0.22 * fadeIn * outroFade * fadeOut * sidechain;
 
     dryL[i] += val;
     dryR[i] += val;
   }
 
-  // 3. Soft Muted Felt Kick / Heartbeat (76 BPM, drops out smoothly at Outro)
-  const kickEndSec = outroStartSec - 0.25;
+  // 3. Soft Muted Felt Kick Groove (82 BPM, drops out cleanly at Outro)
+  const kickEndSec = outroStartSec - 0.2;
   const totalBlissBeats = Math.floor((kickEndSec - blissStartSec) / beatSec);
   for (let b = 0; b < totalBlissBeats; b++) {
     const kt0 = blissStartSec + b * beatSec;
     if (b % 2 !== 0) continue;
     const kStart = Math.round(kt0 * SAMPLE_RATE);
-    const kLen = Math.round(0.28 * SAMPLE_RATE);
-    const kAmp = b === 0 ? 0.14 : kt0 >= 25.5 ? 0.24 : 0.21;
+    const kLen = Math.round(0.24 * SAMPLE_RATE);
+    const kAmp = b === 0 ? 0.14 : kt0 >= confidentStartSec ? 0.22 : 0.19;
     let kPhase = 0;
 
     for (let j = 0; j < kLen; j++) {
       const idx = kStart + j;
       if (idx >= dryL.length) break;
       const kt = j / SAMPLE_RATE;
-      const freq = 44 + 48 * Math.exp(-kt * 26);
+      const freq = 44 + 44 * Math.exp(-kt * 28);
       kPhase += (TWO_PI * freq) / SAMPLE_RATE;
-      const env = Math.min(1, kt / 0.005) * Math.exp(-kt * 9.5);
+      const env = Math.min(1, kt / 0.005) * Math.exp(-kt * 10.0);
       const val = Math.sin(kPhase) * env * kAmp;
       dryL[idx] += val;
       dryR[idx] += val;
     }
   }
 
-  // 4. Subtle Brushed Air Shaker during Flowing (Act 3) & Confident (Act 5) sections
+  // 4. Subtle Brushed Air Hi-Hat Groove during Flowing (Act 3) & Confident (Act 5) sections
   const shakerRanges = [...flowingRanges, ...confidentRanges];
   const sixteenth = beatSec / 4;
   for (const [rStart, rEnd] of shakerRanges) {
@@ -404,24 +380,24 @@ function renderWorkflowBlissPhase(dryL, dryR, delayInL, delayInR, wetInL, wetInR
       const prog = clamp((st - rStart) / Math.max(0.2, rEnd - rStart), 0, 1);
       const edgeEnv = Math.min(1, prog * 6) * Math.min(1, (1 - prog) * 6);
       const startIdx = Math.round(st * SAMPLE_RATE);
-      const len = Math.round(0.028 * SAMPLE_RATE);
+      const len = Math.round(0.024 * SAMPLE_RATE);
       const hp = new SVF();
-      const pan = sStep % 4 === 1 ? -0.34 : 0.34;
-      const amp = 0.032 * edgeEnv * (sStep % 4 === 3 ? 1.0 : 0.65);
+      const pan = sStep % 4 === 1 ? -0.30 : 0.30;
+      const amp = 0.026 * edgeEnv * (sStep % 4 === 3 ? 1.0 : 0.62);
 
       for (let j = 0; j < len; j++) {
         const idx = startIdx + j;
         if (idx >= dryL.length) break;
         const ht = j / SAMPLE_RATE;
-        const air = hp.process(rng() * 2 - 1, 8600, 0.9).high;
-        const env = Math.min(1, ht / 0.002) * Math.exp(-ht * 95);
+        const air = hp.process(rng() * 2 - 1, 9000, 0.85).high;
+        const env = Math.min(1, ht / 0.002) * Math.exp(-ht * 105);
         addStereo(dryL, dryR, idx, air * env * amp, pan);
       }
       sStep++;
     }
   }
 
-  // 5. Expressive Warm Rhodes / Felt Piano Humanized Phrasing (synced to chords & 76 BPM)
+  // 5. Warm Rhodes / Airy Arpeggio Shimmer synced to chords & 82 BPM
   const phraseSteps = [0, 1.5, 2.5, 4.0, 5.5, 6.5, 7.5];
   const totalBars = Math.ceil((outroStartSec - blissStartSec) / barSec);
   let noteCounter = 0;
@@ -429,31 +405,31 @@ function renderWorkflowBlissPhase(dryL, dryR, delayInL, delayInR, wetInL, wetInR
     const barStart = blissStartSec + bar * barSec;
     const chord = getChordAtTime(barStart + 0.05);
     for (let s = 0; s < phraseSteps.length; s++) {
-      const humanOffset = (rng() - 0.5) * 0.016;
+      const humanOffset = (rng() - 0.5) * 0.012;
       const nt = barStart + phraseSteps[s] * (beatSec * 0.5) + humanOffset;
-      if (nt < blissStartSec + 0.45 || nt > outroStartSec - 0.35) continue;
+      if (nt < blissStartSec + 0.35 || nt > outroStartSec - 0.25) continue;
 
       const midi = chord.arp[(s + bar * 2) % chord.arp.length];
       const vel = clamp(
-        0.55 + 0.32 * Math.sin((s / phraseSteps.length) * Math.PI) + (rng() - 0.5) * 0.1,
+        0.54 + 0.30 * Math.sin((s / phraseSteps.length) * Math.PI) + (rng() - 0.5) * 0.08,
         0.35,
-        0.95
+        0.92
       );
-      const pan = Math.sin(noteCounter * 0.95) * 0.48;
+      const pan = Math.sin(noteCounter * 0.9) * 0.44;
 
       addRhodesNote(dryL, dryR, delayInL, delayInR, wetInL, wetInR, {
         timeSec: nt,
         midi,
         velocity: vel,
-        durSec: 2.3,
+        durSec: 2.0,
         pan,
-        amp: 0.132,
+        amp: 0.125,
       });
       noteCounter++;
     }
   }
 
-  // 6. Subtle Focused Quarter-Note Pulse during Inbox & Alert Decision (Act 4)
+  // 6. Focused Quarter-Note Rhodes Pulse during Inbox & 1-Click Resolution (Act 4)
   for (const [rStart, rEnd] of focusedRanges) {
     let fStep = 0;
     for (let pt = rStart + beatSec * 0.5; pt < rEnd - 0.15; pt += beatSec) {
@@ -464,16 +440,16 @@ function renderWorkflowBlissPhase(dryL, dryR, delayInL, delayInR, wetInL, wetInR
       addRhodesNote(dryL, dryR, delayInL, delayInR, wetInL, wetInR, {
         timeSec: pt,
         midi,
-        velocity: 0.45 + 0.25 * env,
-        durSec: 0.85,
-        pan: fStep % 2 === 0 ? -0.25 : 0.25,
-        amp: 0.062 * env,
+        velocity: 0.46 + 0.24 * env,
+        durSec: 0.8,
+        pan: fStep % 2 === 0 ? -0.22 : 0.22,
+        amp: 0.06 * env,
       });
       fStep++;
     }
   }
 
-  // 7. Confident Uplifting 8th-Note Octave Pluck Pulse during Milestone & Diff Viewer (Act 5)
+  // 7. Confident Uplifting 8th-Note Shimmer during CI Green -> Diff -> Merge (Act 5)
   for (const [rStart, rEnd] of confidentRanges) {
     const eighth = beatSec * 0.5;
     let pStep = 0;
@@ -485,10 +461,10 @@ function renderWorkflowBlissPhase(dryL, dryR, delayInL, delayInR, wetInL, wetInR
       addRhodesNote(dryL, dryR, delayInL, delayInR, wetInL, wetInR, {
         timeSec: pt,
         midi,
-        velocity: 0.52 + 0.3 * env,
-        durSec: 0.65,
-        pan: pStep % 2 === 0 ? -0.34 : 0.34,
-        amp: 0.075 * env,
+        velocity: 0.50 + 0.28 * env,
+        durSec: 0.62,
+        pan: pStep % 2 === 0 ? -0.32 : 0.32,
+        amp: 0.072 * env,
       });
       pStep++;
     }
@@ -496,10 +472,10 @@ function renderWorkflowBlissPhase(dryL, dryR, delayInL, delayInR, wetInL, wetInR
 }
 
 // ---------------------------------------------------------------------------
-// Full Track Orchestrator (Procedural or External Stem + Cue SFX + EBU R128 Master)
+// Full Track Orchestrator (Pure Instrumental DSP + Micro-SFX + EBU R128 Master)
 // ---------------------------------------------------------------------------
 
-export function generateCaptainWorkflowTrack(contract = loadCuesContract(), seed = 20261229) {
+export function generateCaptainWorkflowTrack(contract = loadCuesContract(), seed = 20261230) {
   const t0 = Date.now();
   const comp = contract.compositions.captainWorkflow;
   if (!comp) {
@@ -510,15 +486,14 @@ export function generateCaptainWorkflowTrack(contract = loadCuesContract(), seed
   const totalSeconds = comp.durationSeconds;
   const totalSamples = Math.round(totalSeconds * SAMPLE_RATE);
   const outPath = path.join(AUDIO_DIR, path.basename(comp.audioFile));
-  const trackId = path.basename(comp.audioFile, ".wav"); // "captain-workflow"
 
-  const chaosEndSec = comp.cues.breathMute.sec;   // 3.2s
-  const blissStartSec = comp.cues.blissBloom.sec; // 4.0s
-  const outroStartSec = comp.cues.outroScaleOut.sec; // 34.5s
+  const chaosEndSec = comp.cues.breathMute.sec;      // 2.6s
+  const blissStartSec = comp.cues.blissBloom.sec;    // 3.3s
+  const outroStartSec = comp.cues.outroScaleOut.sec; // 27.5s
   const bpmChaos = comp.bpmChaos;
   const bpmBliss = comp.bpmBliss;
 
-  // Group section ranges by mood for musical arrangement transitions
+  // Group section ranges by mood directly from comp.sections
   const flowingRanges = [];
   const focusedRanges = [];
   const confidentRanges = [];
@@ -527,18 +502,20 @@ export function generateCaptainWorkflowTrack(contract = loadCuesContract(), seed
     if (sec.mood === "focused") focusedRanges.push([sec.startSec, sec.endSec]);
     if (sec.mood === "confident") confidentRanges.push([sec.startSec, sec.endSec]);
   }
+  const flowingStartSec = flowingRanges[0]?.[0] ?? blissStartSec + 8.0;
+  const confidentStartSec = confidentRanges[0]?.[0] ?? outroStartSec - 9.0;
 
-  // Always synthesize frame-accurate SFX bus first (shared by procedural & external-stem paths)
+  // Synthesize crisp, restrained cue-locked micro-SFX bus
   const sfxDryL = new Float32Array(totalSamples);
   const sfxDryR = new Float32Array(totalSamples);
   const sfxWetL = new Float32Array(totalSamples);
   const sfxWetR = new Float32Array(totalSamples);
-  synthBreathExhale(sfxWetL, sfxWetR, chaosEndSec, blissStartSec, rng, 0.08);
+  synthBreathExhale(sfxWetL, sfxWetR, chaosEndSec, blissStartSec, rng, 0.065);
   const renderedCues = renderCueSfx(sfxDryL, sfxDryR, sfxWetL, sfxWetR, comp.cues, rng);
 
-  // Check for optional external studio/AI stem drop-in in `promo/assets/stems/captain-workflow.*`
+  // Strictly ignore generic stems; only load an explicitly named instrumental stem if present
   const externalStem = loadExternalMusicStem({
-    trackId,
+    trackId: CAPTAIN_WORKFLOW_INSTRUMENTAL_STEM_ID,
     totalSamples,
     silenceWindows: [[chaosEndSec, blissStartSec]],
     chaosEndSec,
@@ -547,25 +524,25 @@ export function generateCaptainWorkflowTrack(contract = loadCuesContract(), seed
 
   let premasterL;
   let premasterR;
-  let musicSource = "procedural";
+  let musicSource = "procedural-instrumental";
   let stemFiles = [];
 
   const reverb = new HadamardShimmerReverb({
-    dampingHz: 4200,
-    shimmerAmount: 0.19,
-    modDepthSamples: 6.5,
+    dampingHz: 3900,
+    shimmerAmount: 0.12,
+    modDepthSamples: 5.5,
   });
 
   if (externalStem) {
-    musicSource = "external-stem";
+    musicSource = "external-instrumental-stem";
     stemFiles = externalStem.sources;
 
     const sfxBusL = new Float32Array(totalSamples);
     const sfxBusR = new Float32Array(totalSamples);
     for (let i = 0; i < totalSamples; i++) {
-      const [rL, rR] = reverb.process(sfxWetL[i], sfxWetR[i], 0.76);
-      sfxBusL[i] = sfxDryL[i] + rL * 0.72;
-      sfxBusR[i] = sfxDryR[i] + rR * 0.72;
+      const [rL, rR] = reverb.process(sfxWetL[i], sfxWetR[i], 0.72);
+      sfxBusL[i] = sfxDryL[i] + rL * 0.65;
+      sfxBusR[i] = sfxDryR[i] + rR * 0.65;
     }
     const mixed = mixStemWithSfxDucking(externalStem.left, externalStem.right, sfxBusL, sfxBusR);
     premasterL = mixed.left;
@@ -578,19 +555,21 @@ export function generateCaptainWorkflowTrack(contract = loadCuesContract(), seed
     const wetInL = new Float32Array(totalSamples);
     const wetInR = new Float32Array(totalSamples);
 
-    renderChaosPhase(dryL, dryR, { chaosEndSec, bpmChaos, rng });
-    renderWorkflowBlissPhase(dryL, dryR, delayInL, delayInR, wetInL, wetInR, {
+    renderTensionPhase(dryL, dryR, { chaosEndSec, bpmChaos, rng });
+    renderChillwaveBed(dryL, dryR, delayInL, delayInR, wetInL, wetInR, {
       blissStartSec,
       outroStartSec,
       durationSeconds: totalSeconds,
       bpmBliss,
+      flowingStartSec,
+      confidentStartSec,
       flowingRanges,
       focusedRanges,
       confidentRanges,
       rng,
     });
 
-    // Combine procedural music + cue SFX buses
+    // Combine pure instrumental music + cue micro-SFX buses
     for (let i = 0; i < totalSamples; i++) {
       dryL[i] += sfxDryL[i];
       dryR[i] += sfxDryR[i];
@@ -602,7 +581,7 @@ export function generateCaptainWorkflowTrack(contract = loadCuesContract(), seed
     const pingPong = new StereoPingPongDelay(blissBeatSec * 0.75, blissBeatSec * 0.5);
     const glue = new BusCompressor({
       thresholdDb: -10,
-      ratio: 1.6,
+      ratio: 1.55,
       attackMs: 22,
       releaseMs: 160,
       makeupDb: 0.5,
@@ -613,41 +592,38 @@ export function generateCaptainWorkflowTrack(contract = loadCuesContract(), seed
 
     const chaosEndIdx = Math.round(chaosEndSec * SAMPLE_RATE);
     const blissStartIdx = Math.round(blissStartSec * SAMPLE_RATE);
-    const alertJumpSec = comp.cues.inboxJumpClick?.sec ?? 21.0;
-    const alertResolvedSec = comp.cues.alertResolvedChime?.sec ?? 23.9;
-    const milestoneStartSec = comp.cues.milestoneCardReveal?.sec ?? 25.8;
+    const decisionFocusSec = comp.cues.decisionFocusReveal?.sec ?? focusedRanges[0]?.[0] ?? 5.8;
+    const alertResolvedSec = comp.cues.alertResolvedChime?.sec ?? 7.6;
+    const ciGreenSec = comp.cues.ciChecksGreen?.sec ?? confidentStartSec + 1.1;
 
     for (let i = 0; i < totalSamples; i++) {
       const t = i / SAMPLE_RATE;
-      const [dL, dR] = pingPong.process(delayInL[i], delayInR[i], 0.34);
-      const revFb = i < chaosEndIdx ? 0.48 : i < blissStartIdx ? 0.62 : 0.80;
-      const [rL, rR] = reverb.process(wetInL[i] + dL * 0.35, wetInR[i] + dR * 0.35, revFb);
+      const [dL, dR] = pingPong.process(delayInL[i], delayInR[i], 0.30);
+      const revFb = i < chaosEndIdx ? 0.42 : i < blissStartIdx ? 0.58 : 0.75;
+      const [rL, rR] = reverb.process(wetInL[i] + dL * 0.30, wetInR[i] + dR * 0.30, revFb);
 
-      // Expressive 6-act macro-dynamics contour (healthy LRA ~5-8 LU):
-      // Act 1 Chaos hook (1.22) -> Exhale silence (1.0) -> Act 2 intimate swell (0.48->0.82)
-      // -> Act 3 flowing (0.85) -> Act 4 focused dip on Alert jump (0.78) then resolve (0.88)
-      // -> Act 5 confident lift (0.92) -> Act 6 gentle resolve (0.82->0.36).
+      // Expressive 5-act macro-dynamics contour (healthy LRA ~5-7.5 LU)
       let macroGain = 1.0;
       if (t < chaosEndSec) {
-        macroGain = 1.22;
-      } else if (t >= blissStartSec && t < blissStartSec + 5.5) {
-        const bp = (t - blissStartSec) / 5.5;
-        macroGain = 0.48 + 0.36 * (bp * bp);
-      } else if (t >= blissStartSec + 5.5 && t < alertJumpSec) {
-        macroGain = 0.85;
-      } else if (t >= alertJumpSec && t < alertResolvedSec) {
+        macroGain = 1.12;
+      } else if (t >= blissStartSec && t < decisionFocusSec) {
+        const bp = clamp((t - blissStartSec) / Math.max(0.5, decisionFocusSec - blissStartSec), 0, 1);
+        macroGain = 0.54 + 0.28 * (bp * bp);
+      } else if (t >= decisionFocusSec && t < alertResolvedSec) {
         macroGain = 0.78;
-      } else if (t >= alertResolvedSec && t < milestoneStartSec) {
+      } else if (t >= alertResolvedSec && t < flowingStartSec) {
+        macroGain = 0.87;
+      } else if (t >= flowingStartSec && t < ciGreenSec) {
         macroGain = 0.88;
-      } else if (t >= milestoneStartSec && t < outroStartSec) {
-        macroGain = 0.92;
+      } else if (t >= ciGreenSec && t < outroStartSec) {
+        macroGain = 0.94;
       } else if (t >= outroStartSec) {
         const op = clamp((t - outroStartSec) / Math.max(0.5, totalSeconds - outroStartSec), 0, 1);
-        macroGain = 0.82 - 0.46 * op;
+        macroGain = 0.82 - 0.48 * op;
       }
 
-      const mixL = (dryL[i] + dL * 0.42 + rL * 0.78) * macroGain;
-      const mixR = (dryR[i] + dR * 0.42 + rR * 0.78) * macroGain;
+      const mixL = (dryL[i] + dL * 0.36 + rL * 0.68) * macroGain;
+      const mixR = (dryR[i] + dR * 0.36 + rR * 0.68) * macroGain;
       const [gL, gR] = glue.process(mixL, mixR);
       premasterL[i] = gL;
       premasterR[i] = gR;

@@ -17,10 +17,9 @@ export const HELIX_PROMO_CUES = cuesData.compositions.helixPromo;
 
 export type CaptainWorkflowActId =
   | "hook"
-  | "dispatch"
+  | "decision"
   | "workstreamsWakeups"
-  | "inboxAlert"
-  | "milestoneDiff"
+  | "milestoneMerge"
   | "outro";
 
 export type CaptainWorkflowCueKey = keyof typeof CAPTAIN_WORKFLOW_CUES.cues;

@@ -16,6 +16,7 @@ import {
   parseBlackDetectOutput,
   validateMediaSpecs,
 } from "../lib/qa-checks.mjs";
+import { CAPTAIN_WORKFLOW_INSTRUMENTAL_STEM_ID } from "../generate-captain-workflow-audio.mjs";
 
 function makeBox(type, payloadBytes) {
   const size = 8 + payloadBytes;
@@ -268,7 +269,7 @@ test("validateMediaSpecs passes compliant social delivery and fails on spec regr
   assert.ok(fail.failures.some((f) => f.includes("black screen")));
 });
 
-test("captainWorkflow contract defines 40.0s 6-act structure and strictly monotonic cues", () => {
+test("captainWorkflow contract defines 31.0s 5-act structure and strictly monotonic cues", () => {
   const contract = loadCuesContract();
   const cw = contract.compositions.captainWorkflow;
 
@@ -276,38 +277,38 @@ test("captainWorkflow contract defines 40.0s 6-act structure and strictly monoto
   assert.equal(cw.idLandscape, "HelixCaptainWorkflowLandscape");
   assert.equal(cw.idVertical, "HelixCaptainWorkflowVertical");
   assert.equal(cw.audioFile, "audio/captain-workflow.wav");
-  assert.equal(cw.durationSeconds, 40.0);
-  assert.equal(cw.durationFrames, 1200);
+  assert.equal(cw.durationSeconds, 31.0);
+  assert.equal(cw.durationFrames, 930);
 
-  assert.equal(cw.sections.length, 6);
+  assert.equal(cw.sections.length, 5);
   assert.deepEqual(
     cw.sections.map((s) => [s.startFrame, s.endFrame]),
     [
-      [0, 120],
-      [120, 285],
-      [285, 525],
-      [525, 765],
-      [765, 1035],
-      [1035, 1200],
+      [0, 135],
+      [135, 345],
+      [345, 555],
+      [555, 825],
+      [825, 930],
     ]
   );
 
   // Key locked cues
-  assert.equal(cw.cues.breathMute.sec, 3.2);
-  assert.equal(cw.cues.breathMute.frame, 96);
-  assert.equal(cw.cues.simpleToggleClick.sec, 3.7);
-  assert.equal(cw.cues.simpleToggleClick.frame, 111);
-  assert.ok(cw.cues.promptTypeStart);
-  assert.ok(cw.cues.promptDispatch);
+  assert.equal(cw.cues.breathMute.sec, 2.6);
+  assert.equal(cw.cues.breathMute.frame, 78);
+  assert.equal(cw.cues.simpleToggleClick.sec, 3.0);
+  assert.equal(cw.cues.simpleToggleClick.frame, 90);
+  assert.ok(cw.cues.decisionFocusReveal);
+  assert.ok(cw.cues.alertDecisionClick);
+  assert.ok(cw.cues.alertResolvedChime);
   assert.ok(cw.cues.workstreamsClick);
   assert.ok(cw.cues.wakeupsClick);
-  assert.ok(cw.cues.needsAttentionClick);
-  assert.ok(cw.cues.inboxJumpClick);
-  assert.ok(cw.cues.alertDecisionClick);
-  assert.ok(cw.cues.milestoneCtaClick);
+  assert.ok(cw.cues.ciCheckingReveal);
+  assert.ok(cw.cues.ciChecksGreen);
   assert.ok(cw.cues.diffViewerOpen);
-  assert.equal(cw.cues.outroScaleOut.sec, 34.5);
-  assert.equal(cw.cues.outroScaleOut.frame, 1035);
+  assert.ok(cw.cues.prMergeClick);
+  assert.ok(cw.cues.prMergedChime);
+  assert.equal(cw.cues.outroScaleOut.sec, 27.5);
+  assert.equal(cw.cues.outroScaleOut.frame, 825);
 
   // Strict monotonicity across all cues in declaration order
   let prevSec = -1;
@@ -338,24 +339,24 @@ test("pipeline targets register captain-workflow-16x9 and captain-workflow-9x16 
   assert.equal(landscape.compositionId, "HelixCaptainWorkflowLandscape");
   assert.equal(landscape.width, 1920);
   assert.equal(landscape.height, 1080);
-  assert.equal(landscape.durationSeconds, 40.0);
-  assert.equal(landscape.durationFrames, 1200);
+  assert.equal(landscape.durationSeconds, 31.0);
+  assert.equal(landscape.durationFrames, 930);
   assert.equal(landscape.audioRelPath, "audio/captain-workflow.wav");
   assert.equal(landscape.audioScript, "scripts/generate-captain-workflow-audio.mjs");
   assert.equal(landscape.outputFile, "helix-captain-workflow-16x9.mp4");
-  assert.equal(landscape.heroThumbSec, 29.5);
+  assert.equal(landscape.heroThumbSec, 24.3);
   assert.equal(landscape.isVertical, false);
 
   assert.ok(vertical, "captain-workflow-9x16 target must be registered");
   assert.equal(vertical.compositionId, "HelixCaptainWorkflowVertical");
   assert.equal(vertical.width, 1080);
   assert.equal(vertical.height, 1920);
-  assert.equal(vertical.durationSeconds, 40.0);
-  assert.equal(vertical.durationFrames, 1200);
+  assert.equal(vertical.durationSeconds, 31.0);
+  assert.equal(vertical.durationFrames, 930);
   assert.equal(vertical.audioRelPath, "audio/captain-workflow.wav");
   assert.equal(vertical.audioScript, "scripts/generate-captain-workflow-audio.mjs");
   assert.equal(vertical.outputFile, "helix-captain-workflow-9x16.mp4");
-  assert.equal(vertical.heroThumbSec, 29.5);
+  assert.equal(vertical.heroThumbSec, 24.3);
   assert.equal(vertical.isVertical, true);
 
   const parsed = parseCliArgs(
@@ -376,4 +377,9 @@ test("pipeline targets register captain-workflow-16x9 and captain-workflow-9x16 
     });
     assert.equal(res.passed, true, `Expected ${target.key} to pass QA: ${res.failures.join("; ")}`);
   }
+});
+
+test("captainWorkflow audio generator strictly requires explicit instrumental stem ID", () => {
+  assert.equal(CAPTAIN_WORKFLOW_INSTRUMENTAL_STEM_ID, "captain-workflow-instrumental");
+  assert.notEqual(CAPTAIN_WORKFLOW_INSTRUMENTAL_STEM_ID, "captain-workflow");
 });
