@@ -37,6 +37,7 @@ pub mod terminal;
 pub mod theme_ai;
 pub mod ui_preferences;
 pub mod voice;
+pub mod wakeups_mcp;
 pub mod webhooks;
 pub mod worker;
 pub mod worker_nodes;

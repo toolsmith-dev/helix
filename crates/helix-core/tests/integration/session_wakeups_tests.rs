@@ -914,3 +914,342 @@ async fn captain_backward_compatibility_and_child_wakeup_suppresses_premature_ca
         "Captain should be notified once child finishes with no pending wakeups"
     );
 }
+
+async fn post_mcp_descriptor(desc: &Value, body: Value) -> Value {
+    let url = desc["url"].as_str().expect("descriptor url");
+    let auth = desc["headers"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|h| h["name"] == "Authorization")
+                .and_then(|h| h["value"].as_str())
+        })
+        .expect("Authorization header");
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(url)
+        .header("Authorization", auth)
+        .header("Content-Type", "application/json")
+        .json(&body)
+        .send()
+        .await
+        .expect("POST to MCP descriptor url");
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    resp.json::<Value>().await.expect("valid JSON-RPC response")
+}
+
+#[tokio::test]
+async fn default_normal_session_receives_helix_wakeups_mcp_and_roundtrips_without_leaking_admin_tools()
+{
+    let db = init_memory_db().await.expect("init db");
+    let acp = Arc::new(AcpSessionManager::default());
+    let (sink, _events) = RecordingSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink;
+
+    // Default config: app_control.enabled = false, workspace_actions_enabled = false
+    let normal = service::create_session(&db, None, "Default Normal Session".into(), None)
+        .await
+        .expect("create normal session");
+
+    let captain = service::create_session(&db, None, "Captain Thread".into(), None)
+        .await
+        .expect("create captain session");
+    sqlx::query("UPDATE sessions SET session_kind = ? WHERE id = ?")
+        .bind(SESSION_KIND_CAPTAIN)
+        .bind(&captain.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let child = service::create_session(&db, None, "Captain Child Workstream".into(), None)
+        .await
+        .expect("create child session");
+    sqlx::query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
+        .bind(&captain.id)
+        .bind(&child.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    // 1. Default normal session does NOT get helix-app, DOES get helix-wakeups
+    let app_desc =
+        service::resolve_app_control_mcp_descriptor(&db, &acp, &normal.id, Some(&sink_dyn), true)
+            .await;
+    assert!(
+        app_desc.is_none(),
+        "default normal session must not attach helix-app"
+    );
+
+    let desc =
+        service::resolve_wakeups_mcp_descriptor(&db, &acp, &normal.id, Some(&sink_dyn), true)
+            .await
+            .expect("default normal session must receive helix-wakeups descriptor");
+    assert_eq!(desc["name"], "helix-wakeups");
+    assert!(
+        desc["url"]
+            .as_str()
+            .unwrap_or("")
+            .contains(&format!("/mcp?session_id={}", normal.id)),
+        "descriptor url must embed session_id: {:?}",
+        desc["url"]
+    );
+
+    // Captain child workstream also receives helix-wakeups by default
+    let child_desc =
+        service::resolve_wakeups_mcp_descriptor(&db, &acp, &child.id, Some(&sink_dyn), true)
+            .await
+            .expect("Captain child workstream must receive helix-wakeups descriptor");
+    assert_eq!(child_desc["name"], "helix-wakeups");
+
+    // 2. Initialize & tools/list on the normal-session MCP endpoint
+    let init = post_mcp_descriptor(
+        &desc,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+    )
+    .await;
+    assert_eq!(init["result"]["serverInfo"]["name"], "helix-wakeups");
+
+    let listed = post_mcp_descriptor(
+        &desc,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
+    )
+    .await;
+    let tools = listed["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+    let tool_names: Vec<&str> = tools
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(
+        tool_names,
+        vec![
+            "app_schedule_wakeup",
+            "app_list_wakeups",
+            "app_cancel_wakeup"
+        ],
+        "helix-wakeups must expose exactly the 3 session wakeup tools"
+    );
+    assert!(!tool_names.contains(&"app_delete_sessions"));
+    assert!(!tool_names.contains(&"app_update_backend_settings"));
+    assert!(!tool_names.contains(&"captain_schedule_wakeup"));
+
+    // 3. Attempting to invoke admin helix-app tools on helix-wakeups is rejected
+    let admin_call = post_mcp_descriptor(
+        &desc,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "app_delete_sessions",
+                "arguments": { "sessionIds": [normal.id] }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(admin_call["result"]["isError"], json!(true));
+    assert_eq!(
+        parse_tool_text(&admin_call)["error"]["code"],
+        json!("UNKNOWN_TOOL")
+    );
+
+    // 4. wakeOn: "child_state_changed" remains rejected on non-Captain sessions
+    let hb_call = post_mcp_descriptor(
+        &desc,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "app_schedule_wakeup",
+                "arguments": {
+                    "delaySeconds": 30,
+                    "reason": "illegal heartbeat on normal session",
+                    "wakeOn": "child_state_changed"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(hb_call["result"]["isError"], json!(true));
+
+    // 5. Full round-trip: app_schedule_wakeup -> app_list_wakeups -> app_cancel_wakeup
+    //    with sessionId inferred automatically from the MCP URL context
+    let sched = post_mcp_descriptor(
+        &desc,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "app_schedule_wakeup",
+                "arguments": {
+                    "delaySeconds": 45,
+                    "reason": "Check PR CI status",
+                    "dedupeKey": "normal-ci"
+                }
+            }
+        }),
+    )
+    .await;
+    let sched_data = parse_tool_data(&sched);
+    let wakeup_id = sched_data["id"]
+        .as_str()
+        .expect("wakeup id")
+        .to_string();
+    assert!(!wakeup_id.is_empty());
+
+    let list_resp = post_mcp_descriptor(
+        &desc,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "app_list_wakeups",
+                "arguments": {}
+            }
+        }),
+    )
+    .await;
+    let list_data = parse_tool_data(&list_resp);
+    let wakeups = list_data["wakeups"].as_array().expect("wakeups array");
+    assert_eq!(wakeups.len(), 1);
+    assert_eq!(wakeups[0]["id"], json!(wakeup_id));
+    assert_eq!(wakeups[0]["dedupeKey"], json!("normal-ci"));
+
+    let db_wakeups = list_pending_captain_wakeups(&db, &normal.id)
+        .await
+        .expect("list pending wakeups from db");
+    assert_eq!(db_wakeups.len(), 1);
+    assert_eq!(db_wakeups[0].id, wakeup_id);
+    assert_eq!(db_wakeups[0].session_id, normal.id);
+
+    let cancel_resp = post_mcp_descriptor(
+        &desc,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "app_cancel_wakeup",
+                "arguments": { "wakeupId": wakeup_id }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(parse_tool_data(&cancel_resp)["cancelledCount"], json!(1));
+
+    let list_after = post_mcp_descriptor(
+        &desc,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "app_list_wakeups",
+                "arguments": {}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(
+        parse_tool_data(&list_after)["wakeups"]
+            .as_array()
+            .expect("wakeups array")
+            .len(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn wakeups_mcp_descriptor_deduplication_and_session_kind_gating() {
+    let db = init_memory_db().await.expect("init db");
+    let acp = Arc::new(AcpSessionManager::default());
+    let (sink, _events) = RecordingSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink;
+
+    let normal = service::create_session(&db, None, "Normal".into(), None)
+        .await
+        .expect("create normal session");
+    let captain = service::create_session(&db, None, "Captain".into(), None)
+        .await
+        .expect("create captain session");
+    sqlx::query("UPDATE sessions SET session_kind = ? WHERE id = ?")
+        .bind(SESSION_KIND_CAPTAIN)
+        .bind(&captain.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let planning = service::create_session(&db, None, "Planning".into(), None)
+        .await
+        .expect("create planning session");
+    sqlx::query("UPDATE sessions SET session_kind = 'planning' WHERE id = ?")
+        .bind(&planning.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    // Captain sessions already expose app_*_wakeup + captain_*_wakeup on helix-app
+    assert!(
+        service::resolve_app_control_mcp_descriptor(&db, &acp, &captain.id, Some(&sink_dyn), true)
+            .await
+            .is_some()
+    );
+    assert!(
+        service::resolve_wakeups_mcp_descriptor(&db, &acp, &captain.id, Some(&sink_dyn), true)
+            .await
+            .is_none(),
+        "Captain session must not receive duplicate helix-wakeups descriptor"
+    );
+
+    // Planning sessions only expose ask_user
+    assert!(
+        service::resolve_wakeups_mcp_descriptor(&db, &acp, &planning.id, Some(&sink_dyn), true)
+            .await
+            .is_none(),
+        "Planning session must not receive helix-wakeups descriptor"
+    );
+
+    // Normal session with App Control enabled (UI tools only, workspace_actions=false):
+    // still needs helix-wakeups because helix-app does not expose workspace/wakeup tools yet.
+    save_app_control_config(
+        &db,
+        AppControlConfig {
+            enabled: true,
+            workspace_actions_enabled: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        service::resolve_app_control_mcp_descriptor(&db, &acp, &normal.id, Some(&sink_dyn), true)
+            .await
+            .is_some()
+    );
+    assert!(
+        service::resolve_wakeups_mcp_descriptor(&db, &acp, &normal.id, Some(&sink_dyn), true)
+            .await
+            .is_some(),
+        "Normal session with UI-only App Control must still receive helix-wakeups"
+    );
+
+    // Normal session with App Control + Workspace Actions enabled:
+    // helix-app already exposes app_*_wakeup, so helix-wakeups is omitted to avoid duplicates.
+    save_app_control_config(
+        &db,
+        AppControlConfig {
+            enabled: true,
+            workspace_actions_enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        service::resolve_wakeups_mcp_descriptor(&db, &acp, &normal.id, Some(&sink_dyn), true)
+            .await
+            .is_none(),
+        "Normal session with workspace_actions_enabled already gets wakeups on helix-app"
+    );
+}

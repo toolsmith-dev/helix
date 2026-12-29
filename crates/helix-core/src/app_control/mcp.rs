@@ -58,6 +58,12 @@ pub const WORKSPACE_TOOL_NAMES: &[&str] = &[
     "app_cancel_wakeup",
 ];
 
+pub const SESSION_WAKEUP_TOOL_NAMES: &[&str] = &[
+    "app_schedule_wakeup",
+    "app_list_wakeups",
+    "app_cancel_wakeup",
+];
+
 pub fn is_workspace_tool(name: &str) -> bool {
     WORKSPACE_TOOL_NAMES.contains(&name)
 }
@@ -1212,7 +1218,20 @@ pub fn app_control_extended_tool_definitions() -> Value {
                 },
                 "required": ["action"]
             }
-        },
+        }
+        ])
+        .as_array()
+        .cloned()
+        .unwrap_or_default(),
+    );
+    if let Some(wakeups) = session_wakeup_tool_definitions().as_array() {
+        items.extend(wakeups.iter().cloned());
+    }
+    Value::Array(items)
+}
+
+pub fn session_wakeup_tool_definitions() -> Value {
+    json!([
         {
             "name": "app_schedule_wakeup",
             "description": "Schedule a Helix-native non-blocking wakeup for the current session and end your turn cleanly while waiting. When polling external state (PR CI checks, builds, deploys, file changes), ALWAYS prefer app_schedule_wakeup with checkCommand + wakeOn ('exit_0' | 'exit_nonzero' | 'output_changed') + intervalSeconds + maxChecks over repeated LLM polling timers: Helix evaluates checkCommand locally at 0 LLM token cost and only wakes this session when the condition flips or maxChecks is exhausted.",
@@ -1307,12 +1326,7 @@ pub fn app_control_extended_tool_definitions() -> Value {
                 }
             }
         }
-        ])
-        .as_array()
-        .cloned()
-        .unwrap_or_default(),
-    );
-    Value::Array(items)
+    ])
 }
 
 pub fn captain_tool_definitions() -> Value {
