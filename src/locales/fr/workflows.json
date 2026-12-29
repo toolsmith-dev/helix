@@ -1,0 +1,120 @@
+{
+  "picker": {
+    "triggerAria": "Orchestration et workflows",
+    "triggerTooltip": "Lancez un workflow déterministe, activez Équipe auto ou choisissez un préréglage d'équipe enregistré.",
+    "popoverAria": "Sélecteur d'orchestration",
+    "mobileTitle": "Choisir un workflow",
+    "closeAria": "Fermer le sélecteur d'orchestration",
+    "shortcutHint": "/wf",
+    "tabs": {
+      "ariaLabel": "Onglets du mode d'orchestration",
+      "workflows": "Workflows",
+      "autoTeam": "Équipe auto",
+      "autoShort": "Auto",
+      "presets": "Préréglages"
+    },
+    "search": {
+      "placeholder": "Rechercher des workflows...",
+      "ariaLabel": "Filtrer les workflows",
+      "clearAria": "Effacer la recherche de workflows"
+    },
+    "sections": {
+      "repo": "Workflows du dépôt",
+      "repoPath": ".helix/workflows/",
+      "workspace": "Workflows de l'espace de travail",
+      "builtin": "Modèles intégrés",
+      "autoTeam": "DAG d'équipe dynamique",
+      "presets": "Rôles enregistrés"
+    },
+    "sources": {
+      "repo": "Dépôt",
+      "workspace": "Espace",
+      "builtin": "Modèle"
+    },
+    "meta": {
+      "stages_one": "{{count}} étape",
+      "stages_other": "{{count}} étapes",
+      "gates_one": "{{count}} validation",
+      "gates_other": "{{count}} validations",
+      "checks_one": "{{count}} contrôle",
+      "checks_other": "{{count}} contrôles",
+      "loops_one": "{{count}} boucle",
+      "loops_other": "{{count}} boucles",
+      "invalidBadge": "Invalide"
+    },
+    "autoPanel": {
+      "title": "Équipe auto (Planificateur dynamique)",
+      "description": "Idéal pour les demandes exploratoires ou inédites. Helix conçoit les rôles et les tâches parallèles à la volée — et vous permet d'enregistrer les exécutions réussies en workflow réutilisable.",
+      "enableButton": "Activer Équipe auto",
+      "enabledBadge": "Actif",
+      "disableButton": "Désactiver Équipe auto"
+    },
+    "empty": {
+      "noWorkflows": "Aucun workflow trouvé pour le moment.",
+      "noSearchMatches": "Aucun workflow ne correspond à « {{query}} ».",
+      "createHint": "Ajoutez des workflows YAML dans .helix/workflows/ ou créez-en un dans la bibliothèque."
+    },
+    "footer": {
+      "autoTeamToggle": "Équipe auto",
+      "autoTeamToggleAria": "Basculer Équipe auto",
+      "browseLibrary": "Bibliothèque",
+      "newWorkflow": "+ Nouveau",
+      "browseLibraryFull": "Parcourir la bibliothèque de workflows…",
+      "newWorkflowFull": "+ Nouveau workflow"
+    }
+  },
+  "chip": {
+    "stagesMeta_one": "{{count}} étape",
+    "stagesMeta_other": "{{count}} étapes",
+    "stagesCompact": "{{count}}",
+    "editAria": "Changer ou configurer le workflow {{name}}",
+    "clearAria": "Retirer le workflow {{name}}",
+    "clearTitle": "Retirer le workflow sélectionné"
+  },
+  "launchBar": {
+    "ariaLabel": "Paramètres de lancement du workflow",
+    "requiredBadge": "Requis",
+    "requiredAria": "{{label}} (requis)",
+    "booleanOn": "Activé",
+    "booleanOff": "Désactivé",
+    "selectPlaceholder": "Sélectionner…",
+    "numberPlaceholder": "Saisir un nombre…",
+    "textPlaceholder": "Saisir une valeur…",
+    "teamOverrideLabel": "Équipe",
+    "teamOverrideDefault": "Par défaut du workflow",
+    "teamOverrideAria": "Remplacement du préréglage d'équipe",
+    "missingFields_one": "{{count}} champ requis",
+    "missingFields_other": "{{count}} champs requis",
+    "allFieldsReady": "Prêt à lancer",
+    "tapToEdit": "Appuyer pour modifier",
+    "parametersCount_one": "{{count}} paramètre",
+    "parametersCount_other": "{{count}} paramètres",
+    "mobileSummaryAria": "Modifier les paramètres de lancement pour {{name}}",
+    "sheet": {
+      "title": "Paramètres de lancement",
+      "subtitle": "Configurez les entrées avant de lancer {{name}}.",
+      "closeAria": "Fermer le panneau des paramètres",
+      "done": "Terminé",
+      "clearWorkflow": "Retirer le workflow",
+      "resetDefaults": "Réinitialiser"
+    }
+  },
+  "slash": {
+    "headerTitle": "Workflows",
+    "headerHint": "Sélectionnez un workflow à associer",
+    "emptyTitle": "Aucun workflow correspondant",
+    "emptyQuery": "Aucun workflow correspondant à « {{query}} »",
+    "keyboardHint": "↑↓ naviguer · Entrée sélectionner · Échap fermer"
+  },
+  "composer": {
+    "launchButton": "Lancer",
+    "launchingButton": "Lancement…",
+    "launchAria": "Lancer le workflow {{name}}",
+    "primaryPlaceholder": "Décrivez ce que {{name}} doit accomplir…",
+    "optionalPromptPlaceholder": "Instructions facultatives pour {{name}} (ou appuyez sur Entrée pour lancer)…",
+    "validationMissingFields": "Renseignez les champs requis avant le lancement : {{fields}}",
+    "validationMissingPrimary": "Renseignez {{field}} avant de lancer ce workflow.",
+    "launchFailed": "Échec du lancement du workflow : {{error}}",
+    "launchStarted": "Workflow {{name}} lancé"
+  }
+}

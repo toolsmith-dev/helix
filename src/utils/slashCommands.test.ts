@@ -6,6 +6,7 @@ import type {
   CaptainWorkstreamSummary,
   Session,
   SessionConfigOption,
+  WorkflowSummary,
 } from "../types";
 import {
   buildLinkableSourceControlItems,
@@ -19,6 +20,7 @@ import {
   parseSlashArgAutocomplete,
   parseSlashLinkAutocomplete,
   parseSlashResumeAutocomplete,
+  parseSlashWorkflowAutocomplete,
   parseSlashWorkstreamAutocomplete,
   resolveAgentSlashCommandInvocation,
   resolveConfigOptionForCommand,
@@ -517,6 +519,125 @@ describe("slashCommands", () => {
 
     expect(
       parseSlashWorkstreamAutocomplete("/other oauth", sampleWorkstreams),
+    ).toBeNull();
+  });
+
+  it("registers /wf and /workflow commands with helix: conflict fallback and workflow autocomplete", () => {
+    const defaultCommands = buildSlashCommands({
+      availableCommands: [],
+      configOptions: [],
+      hasBtw: false,
+      hasNewSession: false,
+    });
+    const wfCommands = defaultCommands.filter(
+      (c) => c.localAction === "workflow",
+    );
+    expect(wfCommands.map((c) => c.name)).toEqual(["wf", "workflow"]);
+    expect(wfCommands.every((c) => c.source === "helix")).toBe(true);
+
+    // Can be disabled via hasWorkflows: false
+    const disabledCommands = buildSlashCommands({
+      availableCommands: [],
+      configOptions: [],
+      hasBtw: false,
+      hasNewSession: false,
+      hasWorkflows: false,
+    });
+    expect(disabledCommands.some((c) => c.localAction === "workflow")).toBe(
+      false,
+    );
+
+    // Fallback to helix: prefix when agent already claims wf or workflow
+    const conflictCommands = buildSlashCommands({
+      availableCommands: [
+        { name: "wf", description: "Agent wf" },
+        { name: "workflow", description: "Agent workflow" },
+      ],
+      configOptions: [],
+      hasBtw: false,
+      hasNewSession: false,
+    });
+    expect(
+      conflictCommands
+        .filter((c) => c.localAction === "workflow")
+        .map((c) => c.name),
+    ).toEqual(["helix:wf", "helix:workflow"]);
+    expect(conflictCommands.find((c) => c.name === "wf")?.source).toBe("agent");
+
+    const sampleWorkflows: WorkflowSummary[] = [
+      {
+        workflowId: "repo:feature-ship",
+        slug: "feature-ship",
+        name: "Feature Ship Pipeline",
+        description: "End-to-end feature delivery",
+        category: "shipping",
+        version: 1,
+        mode: "strict",
+        sourceKind: "repo",
+        format: "yaml",
+        isReadOnly: false,
+        hasUncommittedChanges: false,
+        stageCount: 6,
+        stepCount: 8,
+        agentCount: 4,
+        checkCount: 2,
+        gateCount: 1,
+        loopCount: 1,
+        valid: true,
+      },
+      {
+        workflowId: "repo:pr-review-fix",
+        slug: "pr-review-fix",
+        name: "PR Review & Fix Loop",
+        description: "Automated PR review and fix loop",
+        category: "review",
+        version: 1,
+        mode: "strict",
+        sourceKind: "repo",
+        format: "yaml",
+        isReadOnly: false,
+        hasUncommittedChanges: false,
+        stageCount: 4,
+        stepCount: 6,
+        agentCount: 4,
+        checkCount: 1,
+        gateCount: 0,
+        loopCount: 1,
+        valid: true,
+      },
+    ];
+
+    expect(parseSlashWorkflowAutocomplete("/wf", sampleWorkflows)).toEqual({
+      commandName: "wf",
+      query: "",
+      workflows: sampleWorkflows,
+    });
+
+    expect(
+      parseSlashWorkflowAutocomplete("/wf feat", sampleWorkflows)?.workflows.map(
+        (w) => w.slug,
+      ),
+    ).toEqual(["feature-ship"]);
+
+    expect(
+      parseSlashWorkflowAutocomplete(
+        "/workflow review",
+        sampleWorkflows,
+      )?.workflows.map((w) => w.slug),
+    ).toEqual(["pr-review-fix"]);
+
+    expect(
+      parseSlashWorkflowAutocomplete("/helix:wf pr", sampleWorkflows),
+    ).toEqual({
+      commandName: "helix:wf",
+      query: "pr",
+      workflows: [sampleWorkflows[1]],
+    });
+
+    expect(parseSlashWorkflowAutocomplete("/w", sampleWorkflows)).toBeNull();
+    expect(parseSlashWorkflowAutocomplete("/wfoo", sampleWorkflows)).toBeNull();
+    expect(
+      parseSlashWorkflowAutocomplete("/other feat", sampleWorkflows),
     ).toBeNull();
   });
 });

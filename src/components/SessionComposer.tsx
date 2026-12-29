@@ -42,6 +42,12 @@ import VoiceInputButton, {
   type VoiceInputState,
 } from "./VoiceInputButton";
 import { Button } from "./ui/button";
+import {
+  WorkflowActiveChip,
+  type WorkflowActiveChipProps,
+} from "./workflows/WorkflowActiveChip";
+
+export { WorkflowActiveChip, type WorkflowActiveChipProps };
 
 export interface SessionComposerProps {
   /** Ref for the outer composer menu container (used for click-outside closing). */
@@ -163,6 +169,7 @@ export interface SessionComposerProps {
   beforeFormSlot?: ReactNode;
   topSlot?: ReactNode;
   activeModifiersSlot?: ReactNode;
+  workflowLaunchSlot?: ReactNode;
   middleChipsSlot?: ReactNode;
   inputRowRightSlot?: ReactNode;
   mcpControlSlot?: ReactNode;
@@ -255,6 +262,7 @@ export default function SessionComposer({
   beforeFormSlot,
   topSlot,
   activeModifiersSlot,
+  workflowLaunchSlot,
   middleChipsSlot,
   inputRowRightSlot,
   mcpControlSlot,
@@ -606,6 +614,8 @@ export default function SessionComposer({
             </div>
           )}
 
+          {!isInactiveTile && !isMobileCompactComposer && workflowLaunchSlot}
+
           {(attachedSlashCommand !== null ||
             attachedSkill !== null ||
             attachedMacros.length > 0) && (
@@ -762,7 +772,7 @@ export default function SessionComposer({
                 ? "px-2.5 py-1.5"
                 : isMobileCompactComposer
                   ? "px-3.5 py-1.5"
-                  : activeModifiersSlot
+                  : activeModifiersSlot || workflowLaunchSlot
                     ? "px-3 pt-2 pb-1.5 sm:px-3.5 sm:pt-2.5 sm:pb-3"
                     : "px-3 pt-2.5 pb-1.5 sm:px-3.5 sm:pt-3 sm:pb-3",
             )}

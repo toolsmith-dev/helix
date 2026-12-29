@@ -13,6 +13,7 @@ import enInbox from "../locales/en/inbox.json";
 import enGit from "../locales/en/git.json";
 import enWorkspace from "../locales/en/workspace.json";
 import enModals from "../locales/en/modals.json";
+import enWorkflows from "../locales/en/workflows.json";
 
 import zhCNCommon from "../locales/zh-CN/common.json";
 import zhCNNavigation from "../locales/zh-CN/navigation.json";
@@ -25,6 +26,7 @@ import zhCNInbox from "../locales/zh-CN/inbox.json";
 import zhCNGit from "../locales/zh-CN/git.json";
 import zhCNWorkspace from "../locales/zh-CN/workspace.json";
 import zhCNModals from "../locales/zh-CN/modals.json";
+import zhCNWorkflows from "../locales/zh-CN/workflows.json";
 
 import esCommon from "../locales/es/common.json";
 import esNavigation from "../locales/es/navigation.json";
@@ -37,6 +39,7 @@ import esInbox from "../locales/es/inbox.json";
 import esGit from "../locales/es/git.json";
 import esWorkspace from "../locales/es/workspace.json";
 import esModals from "../locales/es/modals.json";
+import esWorkflows from "../locales/es/workflows.json";
 
 import deCommon from "../locales/de/common.json";
 import deNavigation from "../locales/de/navigation.json";
@@ -49,6 +52,7 @@ import deInbox from "../locales/de/inbox.json";
 import deGit from "../locales/de/git.json";
 import deWorkspace from "../locales/de/workspace.json";
 import deModals from "../locales/de/modals.json";
+import deWorkflows from "../locales/de/workflows.json";
 
 import frCommon from "../locales/fr/common.json";
 import frNavigation from "../locales/fr/navigation.json";
@@ -61,6 +65,7 @@ import frInbox from "../locales/fr/inbox.json";
 import frGit from "../locales/fr/git.json";
 import frWorkspace from "../locales/fr/workspace.json";
 import frModals from "../locales/fr/modals.json";
+import frWorkflows from "../locales/fr/workflows.json";
 
 import type { I18nNamespace } from "./types";
 
@@ -84,6 +89,7 @@ export const I18N_NAMESPACES: readonly I18nNamespace[] = [
   "git",
   "workspace",
   "modals",
+  "workflows",
 ] as const;
 
 export const resources = {
@@ -99,6 +105,7 @@ export const resources = {
     git: enGit,
     workspace: enWorkspace,
     modals: enModals,
+    workflows: enWorkflows,
   },
   "zh-CN": {
     common: zhCNCommon,
@@ -112,6 +119,7 @@ export const resources = {
     git: zhCNGit,
     workspace: zhCNWorkspace,
     modals: zhCNModals,
+    workflows: zhCNWorkflows,
   },
   es: {
     common: esCommon,
@@ -125,6 +133,7 @@ export const resources = {
     git: esGit,
     workspace: esWorkspace,
     modals: esModals,
+    workflows: esWorkflows,
   },
   de: {
     common: deCommon,
@@ -138,6 +147,7 @@ export const resources = {
     git: deGit,
     workspace: deWorkspace,
     modals: deModals,
+    workflows: deWorkflows,
   },
   fr: {
     common: frCommon,
@@ -151,6 +161,7 @@ export const resources = {
     git: frGit,
     workspace: frWorkspace,
     modals: frModals,
+    workflows: frWorkflows,
   },
 } as const;
 

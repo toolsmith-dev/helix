@@ -1,0 +1,120 @@
+{
+  "picker": {
+    "triggerAria": "Orchestration and workflows",
+    "triggerTooltip": "Launch a deterministic workflow, toggle Auto Team, or pick a saved Team Preset.",
+    "popoverAria": "Orchestration picker",
+    "mobileTitle": "Pick Workflow",
+    "closeAria": "Close orchestration picker",
+    "shortcutHint": "/wf",
+    "tabs": {
+      "ariaLabel": "Orchestration mode tabs",
+      "workflows": "Workflows",
+      "autoTeam": "Auto Team",
+      "autoShort": "Auto",
+      "presets": "Team Presets"
+    },
+    "search": {
+      "placeholder": "Search workflows...",
+      "ariaLabel": "Filter workflows",
+      "clearAria": "Clear workflow search"
+    },
+    "sections": {
+      "repo": "Repository Workflows",
+      "repoPath": ".helix/workflows/",
+      "workspace": "Workspace Workflows",
+      "builtin": "Built-in Blueprints",
+      "autoTeam": "Dynamic Teamwork DAG",
+      "presets": "Saved Role Bindings"
+    },
+    "sources": {
+      "repo": "Repo",
+      "workspace": "Workspace",
+      "builtin": "Blueprint"
+    },
+    "meta": {
+      "stages_one": "{{count}} stage",
+      "stages_other": "{{count}} stages",
+      "gates_one": "{{count}} gate",
+      "gates_other": "{{count}} gates",
+      "checks_one": "{{count}} check",
+      "checks_other": "{{count}} checks",
+      "loops_one": "{{count}} loop",
+      "loops_other": "{{count}} loops",
+      "invalidBadge": "Invalid"
+    },
+    "autoPanel": {
+      "title": "Auto Team (Dynamic Planner)",
+      "description": "Best for novel or exploratory requests. Helix designs roles and parallel tasks on the fly — and lets you save successful runs as a reusable workflow.",
+      "enableButton": "Enable Auto Team",
+      "enabledBadge": "Active",
+      "disableButton": "Disable Auto Team"
+    },
+    "empty": {
+      "noWorkflows": "No workflows found yet.",
+      "noSearchMatches": "No workflows match \"{{query}}\".",
+      "createHint": "Add YAML workflows to .helix/workflows/ or create one in the library."
+    },
+    "footer": {
+      "autoTeamToggle": "Auto Team",
+      "autoTeamToggleAria": "Toggle Auto Team",
+      "browseLibrary": "Browse Library",
+      "newWorkflow": "+ New",
+      "browseLibraryFull": "Browse Workflow Library…",
+      "newWorkflowFull": "+ New Workflow"
+    }
+  },
+  "chip": {
+    "stagesMeta_one": "{{count}} stage",
+    "stagesMeta_other": "{{count}} stages",
+    "stagesCompact": "{{count}}",
+    "editAria": "Switch or configure workflow {{name}}",
+    "clearAria": "Clear workflow {{name}}",
+    "clearTitle": "Clear selected workflow"
+  },
+  "launchBar": {
+    "ariaLabel": "Workflow launch parameters",
+    "requiredBadge": "Required",
+    "requiredAria": "{{label}} (required)",
+    "booleanOn": "On",
+    "booleanOff": "Off",
+    "selectPlaceholder": "Select…",
+    "numberPlaceholder": "Enter number…",
+    "textPlaceholder": "Enter value…",
+    "teamOverrideLabel": "Team",
+    "teamOverrideDefault": "Workflow default",
+    "teamOverrideAria": "Team preset override",
+    "missingFields_one": "{{count}} field needed",
+    "missingFields_other": "{{count}} fields needed",
+    "allFieldsReady": "Ready to launch",
+    "tapToEdit": "Tap to edit",
+    "parametersCount_one": "{{count}} param",
+    "parametersCount_other": "{{count}} params",
+    "mobileSummaryAria": "Edit launch parameters for {{name}}",
+    "sheet": {
+      "title": "Launch Parameters",
+      "subtitle": "Configure inputs before launching {{name}}.",
+      "closeAria": "Close parameters sheet",
+      "done": "Done",
+      "clearWorkflow": "Clear Workflow",
+      "resetDefaults": "Reset Defaults"
+    }
+  },
+  "slash": {
+    "headerTitle": "Workflows",
+    "headerHint": "Select a workflow to attach",
+    "emptyTitle": "No matching workflows",
+    "emptyQuery": "No workflows matching \"{{query}}\"",
+    "keyboardHint": "↑↓ navigate · Enter select · Esc close"
+  },
+  "composer": {
+    "launchButton": "Launch",
+    "launchingButton": "Launching…",
+    "launchAria": "Launch workflow {{name}}",
+    "primaryPlaceholder": "Describe what you want {{name}} to accomplish…",
+    "optionalPromptPlaceholder": "Optional instructions for {{name}} (or press Enter to launch)…",
+    "validationMissingFields": "Fill in required workflow inputs before launching: {{fields}}",
+    "validationMissingPrimary": "Enter {{field}} before launching this workflow.",
+    "launchFailed": "Failed to launch workflow: {{error}}",
+    "launchStarted": "Launched workflow {{name}}"
+  }
+}

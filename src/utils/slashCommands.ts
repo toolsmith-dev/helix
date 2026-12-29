@@ -8,8 +8,10 @@ import type {
   PullRequestSummary,
   Session,
   SessionConfigOption,
+  WorkflowSummary,
 } from "../types";
 import { filterWorkstreamsForPicker } from "./captainWorkstreamRefs";
+import { filterWorkflowsForPicker } from "./workflowComposer";
 
 export type SlashCommandSource = "config" | "helix" | "agent" | "skill";
 
@@ -24,6 +26,7 @@ export interface SlashCommandItem extends AvailableCommand {
     | "copy"
     | "resume"
     | "team"
+    | "workflow"
     | "link"
     | "pr"
     | "workstream";
@@ -128,6 +131,7 @@ export function buildSlashCommands(params: {
   hasNewSession: boolean;
   hasResume?: boolean;
   hasSourceControl?: boolean;
+  hasWorkflows?: boolean;
   isCaptain?: boolean;
   agentSkills?: AgentSkill[];
 }): SlashCommandItem[] {
@@ -138,6 +142,7 @@ export function buildSlashCommands(params: {
     hasNewSession,
     hasResume = false,
     hasSourceControl = false,
+    hasWorkflows = true,
     isCaptain = false,
     agentSkills = [],
   } = params;
@@ -267,6 +272,30 @@ export function buildSlashCommands(params: {
     source: "helix",
     localAction: "team",
   });
+
+  if (hasWorkflows !== false) {
+    const wfName = agentNames.has("wf") ? "helix:wf" : "wf";
+    claimed.add(wfName.toLowerCase());
+    helixItems.push({
+      name: wfName,
+      description: "Attach a workflow pipeline to this message",
+      inputHint: "[workflow]",
+      source: "helix",
+      localAction: "workflow",
+    });
+
+    const workflowName = agentNames.has("workflow")
+      ? "helix:workflow"
+      : "workflow";
+    claimed.add(workflowName.toLowerCase());
+    helixItems.push({
+      name: workflowName,
+      description: "Attach a workflow pipeline to this message (alias for /wf)",
+      inputHint: "[workflow]",
+      source: "helix",
+      localAction: "workflow",
+    });
+  }
 
   if (hasSourceControl) {
     const linkName = agentNames.has("link") ? "helix:link" : "link";
@@ -642,6 +671,27 @@ export function parseSlashWorkstreamAutocomplete(
     commandName: match[1],
     query: match[2],
     workstreams: filterWorkstreamsForPicker(workstreams, match[2], options),
+  };
+}
+
+export interface SlashWorkflowMatch {
+  commandName: string;
+  query: string;
+  workflows: WorkflowSummary[];
+}
+
+export function parseSlashWorkflowAutocomplete(
+  input: string,
+  workflows: WorkflowSummary[],
+): SlashWorkflowMatch | null {
+  const match = input.match(/^\/((?:helix:)?(?:wf|workflow))(?:\s+(.*))?$/i);
+  if (!match) return null;
+
+  const query = match[2] ?? "";
+  return {
+    commandName: match[1],
+    query,
+    workflows: filterWorkflowsForPicker(workflows, query),
   };
 }
 

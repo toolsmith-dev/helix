@@ -1,12 +1,97 @@
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import TeamworkComposerControl, {
   TeamworkActiveChip,
+  WorkflowActiveChip,
   buildDefaultTeamRoles,
   type TeamworkDraftConfig,
 } from "./TeamworkComposerControl";
-import type { TeamPreset } from "../../types";
+import type { TeamPreset, WorkflowSummary } from "../../types";
+
+const SAMPLE_WORKFLOWS: WorkflowSummary[] = [
+  {
+    workflowId: "repo:feature-ship",
+    slug: "feature-ship",
+    name: "Feature Ship Pipeline",
+    description: "Spec, gate, parallel implementation, check, loop, and PR.",
+    category: "feature",
+    version: 1,
+    mode: "strict",
+    sourceKind: "repo",
+    format: "yaml",
+    isReadOnly: false,
+    projectId: "p1",
+    relativePath: ".helix/workflows/feature-ship.yaml",
+    hasUncommittedChanges: false,
+    stageCount: 6,
+    stepCount: 8,
+    agentCount: 4,
+    checkCount: 2,
+    gateCount: 1,
+    loopCount: 1,
+    valid: true,
+    stages: [
+      { id: "spec", name: "Spec", stepCount: 1, stepKinds: ["agent"] },
+      { id: "gate", name: "Gate", stepCount: 1, stepKinds: ["human_gate"] },
+      {
+        id: "impl",
+        name: "Parallel Impl",
+        stepCount: 2,
+        stepKinds: ["agent", "agent"],
+      },
+      { id: "check", name: "Check", stepCount: 2, stepKinds: ["check", "check"] },
+      { id: "loop", name: "Loop(3)", stepCount: 1, stepKinds: ["loop"] },
+      { id: "pr", name: "PR", stepCount: 1, stepKinds: ["agent"] },
+    ],
+  },
+  {
+    workflowId: "workspace:release-cut",
+    slug: "release-cut",
+    name: "Release Cut & Smoke Test",
+    description: "Build 3-OS release artifacts and gate before tagging.",
+    category: "release",
+    version: 1,
+    mode: "strict",
+    sourceKind: "workspace",
+    format: "yaml",
+    isReadOnly: false,
+    hasUncommittedChanges: false,
+    stageCount: 4,
+    stepCount: 6,
+    agentCount: 4,
+    checkCount: 1,
+    gateCount: 1,
+    loopCount: 0,
+    valid: true,
+    stages: [
+      { id: "changelog", name: "Changelog", stepCount: 1, stepKinds: ["agent"] },
+      { id: "build", name: "3-OS Build", stepCount: 3, stepKinds: ["agent", "agent", "agent"] },
+      { id: "gate", name: "Go/No-Go Gate", stepCount: 1, stepKinds: ["human_gate"] },
+      { id: "tag", name: "Tag", stepCount: 1, stepKinds: ["agent"] },
+    ],
+  },
+  {
+    workflowId: "builtin:bug-repro",
+    slug: "bug-repro",
+    name: "Bug Repro → Fix → Verify",
+    description: "Reproduce bug with a failing test, patch, and verify suite.",
+    category: "debugging",
+    version: 1,
+    mode: "strict",
+    sourceKind: "builtin",
+    format: "yaml",
+    isReadOnly: true,
+    hasUncommittedChanges: false,
+    stageCount: 5,
+    stepCount: 5,
+    agentCount: 3,
+    checkCount: 2,
+    gateCount: 0,
+    loopCount: 0,
+    valid: false,
+  },
+];
 
 function renderControlWithChip(props: {
   enabled: boolean;
@@ -393,5 +478,507 @@ describe("TeamworkComposerControl", () => {
     );
     expect(onDuplicatePreset).toHaveBeenCalledWith(builtInPreset);
     expect(onEditPreset).not.toHaveBeenCalled();
+  });
+
+  describe("Unified Orchestration Picker & Workflows", () => {
+    const baseConfig: TeamworkDraftConfig = {
+      presetId: null,
+      roles: buildDefaultTeamRoles("a1"),
+      maxParallelWorkers: 3,
+      maxRetries: 2,
+      autoRunPlan: false,
+      autoApproveWorkers: true,
+      autoRoles: true,
+    };
+
+    const samplePresets: TeamPreset[] = [
+      {
+        id: "builtin:fullstack",
+        name: "FullStack Eng",
+        description: "Architect, frontend, backend, reviewer",
+        roles_json: JSON.stringify(buildDefaultTeamRoles("a1")),
+        max_parallel_workers: 3,
+        max_retries: 2,
+        auto_run_plan: false,
+        auto_approve_workers: true,
+        is_default: true,
+        created_at: "",
+        updated_at: "",
+      },
+      {
+        id: "custom:security",
+        name: "Security Audit Squad",
+        description: "Threat analyst and patch engineer",
+        roles_json: JSON.stringify(buildDefaultTeamRoles("a1").slice(0, 2)),
+        max_parallel_workers: 2,
+        max_retries: 2,
+        auto_run_plan: false,
+        auto_approve_workers: true,
+        is_default: false,
+        created_at: "",
+        updated_at: "",
+      },
+    ];
+
+    it("opens unified 3-tab popover without forcing Auto Team on when workflows are available", () => {
+      const onToggleEnabled = vi.fn();
+      const onSelectWorkflow = vi.fn();
+
+      render(
+        <TeamworkComposerControl
+          enabled={false}
+          onToggleEnabled={onToggleEnabled}
+          config={baseConfig}
+          presets={samplePresets}
+          workflows={SAMPLE_WORKFLOWS}
+          selectedWorkflow={null}
+          onSelectWorkflow={onSelectWorkflow}
+          isMobile={false}
+        />,
+      );
+
+      const trigger = screen.getByTestId("teamwork-composer-trigger");
+      expect(trigger).toHaveAttribute("data-active", "false");
+      expect(trigger).toHaveAttribute("data-orchestration-mode", "none");
+      expect(trigger).toHaveTextContent("");
+
+      fireEvent.click(trigger);
+      expect(onToggleEnabled).not.toHaveBeenCalled();
+
+      const popover = screen.getByTestId("orchestration-popover");
+      expect(popover).toBeInTheDocument();
+      expect(screen.getByTestId("orchestration-wf-shortcut")).toHaveTextContent(
+        "/wf",
+      );
+
+      // 3 segmented tabs
+      expect(screen.getByTestId("orchestration-tab-workflows")).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(screen.getByTestId("orchestration-tab-auto")).toHaveAttribute(
+        "aria-selected",
+        "false",
+      );
+      expect(screen.getByTestId("orchestration-tab-presets")).toHaveAttribute(
+        "aria-selected",
+        "false",
+      );
+
+      // Grouped source sections, .helix/workflows/ path, source badges, pipeline summaries, and invalid badge
+      expect(screen.getByText(".helix/workflows/")).toBeInTheDocument();
+      expect(screen.getByTestId("workflow-source-badge-repo")).toHaveTextContent(
+        "Repo",
+      );
+      expect(
+        screen.getByTestId("workflow-source-badge-workspace"),
+      ).toHaveTextContent("Workspace");
+      expect(
+        screen.getByTestId("workflow-source-badge-builtin"),
+      ).toHaveTextContent("Blueprint");
+      expect(screen.getByTestId("workflow-pipeline-feature-ship")).toHaveTextContent(
+        "Spec → Gate → 2∥ Impl → Check → Loop(3) → PR",
+      );
+      expect(screen.getByText("Invalid")).toBeInTheDocument();
+
+      // Selecting a workflow calls onSelectWorkflow and closes popover
+      fireEvent.click(screen.getByTestId("workflow-option-feature-ship"));
+      expect(onSelectWorkflow).toHaveBeenCalledWith(SAMPLE_WORKFLOWS[0]);
+      expect(
+        screen.queryByTestId("orchestration-popover"),
+      ).not.toBeInTheDocument();
+    });
+
+    it("shows emerald active dot on trigger and check circle on selected workflow", () => {
+      render(
+        <TeamworkComposerControl
+          enabled={false}
+          onToggleEnabled={vi.fn()}
+          config={baseConfig}
+          presets={samplePresets}
+          workflows={SAMPLE_WORKFLOWS}
+          selectedWorkflow={SAMPLE_WORKFLOWS[0]}
+          onSelectWorkflow={vi.fn()}
+          isMobile={false}
+        />,
+      );
+
+      const trigger = screen.getByTestId("teamwork-composer-trigger");
+      expect(trigger).toHaveAttribute("data-active", "true");
+      expect(trigger).toHaveAttribute("data-orchestration-mode", "workflow");
+      expect(screen.getByTestId("workflow-active-dot")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("teamwork-active-dot"),
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(trigger);
+      const selectedRow = screen.getByTestId("workflow-option-feature-ship");
+      expect(selectedRow).toHaveAttribute("data-selected", "true");
+      expect(
+        within(selectedRow).getByTestId("workflow-selected-check"),
+      ).toBeInTheDocument();
+    });
+
+    it("filters workflows via search input and handles empty search results", () => {
+      render(
+        <TeamworkComposerControl
+          enabled={false}
+          onToggleEnabled={vi.fn()}
+          config={baseConfig}
+          presets={samplePresets}
+          workflows={SAMPLE_WORKFLOWS}
+          selectedWorkflow={null}
+          onSelectWorkflow={vi.fn()}
+          isMobile={false}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+      const searchInput = screen.getByTestId("orchestration-workflow-search");
+
+      fireEvent.change(searchInput, { target: { value: "release" } });
+      expect(
+        screen.getByTestId("workflow-option-release-cut"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("workflow-option-feature-ship"),
+      ).not.toBeInTheDocument();
+
+      fireEvent.change(searchInput, { target: { value: "nonexistent-xyz" } });
+      expect(
+        screen.getByTestId("orchestration-workflows-empty"),
+      ).toHaveTextContent('No workflows match "nonexistent-xyz".');
+
+      fireEvent.click(screen.getByTestId("orchestration-workflow-search-clear"));
+      expect(
+        screen.getByTestId("workflow-option-feature-ship"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByTestId("workflow-option-release-cut"),
+      ).toBeInTheDocument();
+    });
+
+    it("switches cleanly between Auto Team and Team Presets tabs and triggers callbacks", () => {
+      const onToggleEnabled = vi.fn();
+      const onSelectAuto = vi.fn();
+      const onSelectPreset = vi.fn();
+      const onClearWorkflow = vi.fn();
+      const onEditPreset = vi.fn();
+      const onDuplicatePreset = vi.fn();
+      const onEditTeam = vi.fn();
+      const onCreateNewTeam = vi.fn();
+
+      render(
+        <TeamworkComposerControl
+          enabled={false}
+          onToggleEnabled={onToggleEnabled}
+          config={baseConfig}
+          presets={samplePresets}
+          workflows={SAMPLE_WORKFLOWS}
+          selectedWorkflow={SAMPLE_WORKFLOWS[0]}
+          onSelectWorkflow={vi.fn()}
+          onClearWorkflow={onClearWorkflow}
+          onSelectAuto={onSelectAuto}
+          onSelectPreset={onSelectPreset}
+          onEditPreset={onEditPreset}
+          onDuplicatePreset={onDuplicatePreset}
+          onEditTeam={onEditTeam}
+          onCreateNewTeam={onCreateNewTeam}
+          isMobile={false}
+        />,
+      );
+
+      // Open popover -> switch to Auto Team tab
+      fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+      fireEvent.click(screen.getByTestId("orchestration-tab-auto"));
+      expect(screen.getByTestId("orchestration-tab-auto")).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(
+        screen.getByText(/auto team \(dynamic planner\)/i),
+      ).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("orchestration-auto-action"));
+      expect(onClearWorkflow).toHaveBeenCalledTimes(1);
+      expect(onToggleEnabled).toHaveBeenCalledWith(true);
+      expect(onSelectAuto).toHaveBeenCalledTimes(1);
+
+      // Reopen popover -> switch to Team Presets tab
+      fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+      fireEvent.click(screen.getByTestId("orchestration-tab-presets"));
+      expect(screen.getByTestId("orchestration-tab-presets")).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+
+      // Duplicate built-in preset
+      fireEvent.click(
+        screen.getByRole("button", { name: /duplicate fullstack eng/i }),
+      );
+      expect(onDuplicatePreset).toHaveBeenCalledWith(samplePresets[0]);
+
+      // Edit custom preset
+      fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+      fireEvent.click(screen.getByTestId("orchestration-tab-presets"));
+      fireEvent.click(
+        screen.getByRole("button", { name: /edit security audit squad/i }),
+      );
+      expect(onEditPreset).toHaveBeenCalledWith(samplePresets[1]);
+
+      // Select preset clears workflow, enables teamwork, and selects preset
+      fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+      fireEvent.click(screen.getByTestId("orchestration-tab-presets"));
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: /security audit squad/i }),
+      );
+      expect(onClearWorkflow).toHaveBeenCalledTimes(2);
+      expect(onToggleEnabled).toHaveBeenCalledWith(true);
+      expect(onSelectPreset).toHaveBeenCalledWith(samplePresets[1]);
+    });
+
+    it("supports footer Auto Team toggle, Browse Library, + New, and Escape dismiss", () => {
+      const onToggleEnabled = vi.fn();
+      const onSelectAuto = vi.fn();
+      const onClearWorkflow = vi.fn();
+      const onBrowseWorkflowLibrary = vi.fn();
+      const onCreateNewWorkflow = vi.fn();
+
+      const { rerender } = render(
+        <TeamworkComposerControl
+          enabled={false}
+          onToggleEnabled={onToggleEnabled}
+          config={baseConfig}
+          presets={samplePresets}
+          workflows={SAMPLE_WORKFLOWS}
+          selectedWorkflow={SAMPLE_WORKFLOWS[0]}
+          onSelectWorkflow={vi.fn()}
+          onClearWorkflow={onClearWorkflow}
+          onSelectAuto={onSelectAuto}
+          onBrowseWorkflowLibrary={onBrowseWorkflowLibrary}
+          onCreateNewWorkflow={onCreateNewWorkflow}
+          isMobile={false}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+      const footerSwitch = screen.getByTestId(
+        "orchestration-footer-auto-toggle",
+      );
+      expect(footerSwitch).toHaveAttribute("aria-checked", "false");
+
+      fireEvent.click(footerSwitch);
+      expect(onClearWorkflow).toHaveBeenCalledTimes(1);
+      expect(onToggleEnabled).toHaveBeenCalledWith(true);
+      expect(onSelectAuto).toHaveBeenCalledTimes(1);
+
+      // When Auto Team is active, clicking the footer toggle turns it off
+      rerender(
+        <TeamworkComposerControl
+          enabled={true}
+          onToggleEnabled={onToggleEnabled}
+          config={baseConfig}
+          presets={samplePresets}
+          workflows={SAMPLE_WORKFLOWS}
+          selectedWorkflow={null}
+          onSelectWorkflow={vi.fn()}
+          onClearWorkflow={onClearWorkflow}
+          onSelectAuto={onSelectAuto}
+          onBrowseWorkflowLibrary={onBrowseWorkflowLibrary}
+          onCreateNewWorkflow={onCreateNewWorkflow}
+          isMobile={false}
+        />,
+      );
+      expect(
+        screen.getByTestId("orchestration-footer-auto-toggle"),
+      ).toHaveAttribute("aria-checked", "true");
+      fireEvent.click(screen.getByTestId("orchestration-footer-auto-toggle"));
+      expect(onToggleEnabled).toHaveBeenCalledWith(false);
+
+      // Browse Library & + New footer actions
+      fireEvent.click(screen.getByTestId("orchestration-browse-library"));
+      expect(onBrowseWorkflowLibrary).toHaveBeenCalledTimes(1);
+      expect(
+        screen.queryByTestId("orchestration-popover"),
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+      fireEvent.click(screen.getByTestId("orchestration-new-workflow"));
+      expect(onCreateNewWorkflow).toHaveBeenCalledTimes(1);
+
+      // Escape dismisses open popover
+      fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+      expect(screen.getByTestId("orchestration-popover")).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(
+        screen.queryByTestId("orchestration-popover"),
+      ).not.toBeInTheDocument();
+    });
+
+    it("renders portaled mobile bottom sheet at z-[60] when isMobile is true", () => {
+      const onSelectWorkflow = vi.fn();
+
+      const { container } = render(
+        <TeamworkComposerControl
+          enabled={false}
+          onToggleEnabled={vi.fn()}
+          config={baseConfig}
+          presets={samplePresets}
+          workflows={SAMPLE_WORKFLOWS}
+          selectedWorkflow={SAMPLE_WORKFLOWS[0]}
+          onSelectWorkflow={onSelectWorkflow}
+          isMobile={true}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+
+      const backdrop = screen.getByTestId("orchestration-mobile-backdrop");
+      const sheet = screen.getByTestId("orchestration-mobile-sheet");
+      expect(backdrop).toHaveClass("z-[60]");
+      expect(container.contains(sheet)).toBe(false);
+      expect(document.body.contains(sheet)).toBe(true);
+      expect(within(sheet).getByText("Pick Workflow")).toBeInTheDocument();
+      // Compact Auto tab label on mobile
+      expect(within(sheet).getByTestId("orchestration-tab-auto")).toHaveTextContent(
+        "Auto",
+      );
+
+      // Clicking close button dismisses mobile sheet
+      fireEvent.click(screen.getByTestId("orchestration-mobile-close"));
+      expect(
+        screen.queryByTestId("orchestration-mobile-sheet"),
+      ).not.toBeInTheDocument();
+
+      // Reopen and click backdrop to dismiss
+      fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+      fireEvent.click(screen.getByTestId("orchestration-mobile-backdrop"));
+      expect(
+        screen.queryByTestId("orchestration-mobile-sheet"),
+      ).not.toBeInTheDocument();
+    });
+
+    it("anchors the desktop popover above the enclosing composer form so chips and inputs stay unobstructed", () => {
+      render(
+        <form data-testid="composer-form">
+          <TeamworkComposerControl
+            enabled={false}
+            onToggleEnabled={vi.fn()}
+            config={baseConfig}
+            presets={samplePresets}
+            workflows={SAMPLE_WORKFLOWS}
+            selectedWorkflow={SAMPLE_WORKFLOWS[0]}
+            onSelectWorkflow={vi.fn()}
+            isMobile={false}
+          />
+        </form>,
+      );
+
+      const form = screen.getByTestId("composer-form");
+      const trigger = screen.getByTestId("teamwork-composer-trigger");
+      const triggerContainer = trigger.parentElement as HTMLElement;
+
+      vi.spyOn(form, "getBoundingClientRect").mockReturnValue({
+        top: 560,
+        bottom: 746,
+        left: 366,
+        right: 1206,
+        width: 840,
+        height: 186,
+        x: 366,
+        y: 560,
+        toJSON: () => ({}),
+      });
+      vi.spyOn(triggerContainer, "getBoundingClientRect").mockReturnValue({
+        top: 706,
+        bottom: 734,
+        left: 443,
+        right: 471,
+        width: 28,
+        height: 28,
+        x: 443,
+        y: 706,
+        toJSON: () => ({}),
+      });
+
+      fireEvent.click(trigger);
+
+      const popover = screen.getByTestId("orchestration-popover");
+      // containerRect.top (706) - formRect.top (560) = 146px + 8px gap = 154px above container
+      expect(popover.style.bottom).toBe("calc(100% + 154px)");
+      // formRect.left (366) - containerRect.left (443) = -77px (aligned to composer left edge)
+      expect(popover.style.left).toBe("-77px");
+      expect(popover.style.maxHeight).toBe("500px");
+    });
+  });
+
+  describe("WorkflowActiveChip", () => {
+    it("renders emerald/indigo chip with stage count and handles edit/clear independently", () => {
+      const onConfigure = vi.fn();
+      const onClear = vi.fn();
+      const onParentClick = vi.fn();
+
+      const { rerender } = render(
+        <div onClick={onParentClick}>
+          <WorkflowActiveChip
+            workflow={SAMPLE_WORKFLOWS[0]}
+            menuOpen={false}
+            onConfigure={onConfigure}
+            onClear={onClear}
+          />
+        </div>,
+      );
+
+      const chip = screen.getByTestId("composer-workflow-active-chip");
+      expect(chip).toHaveTextContent("Feature Ship Pipeline · 6 stages");
+      expect(chip).toHaveClass("h-6");
+
+      const editBtn = screen.getByTestId("composer-workflow-chip-edit");
+      expect(editBtn).toHaveAttribute("aria-expanded", "false");
+      fireEvent.click(editBtn);
+      expect(onConfigure).toHaveBeenCalledTimes(1);
+      expect(onClear).not.toHaveBeenCalled();
+      expect(onParentClick).not.toHaveBeenCalled();
+
+      const clearBtn = screen.getByTestId("composer-workflow-clear");
+      fireEvent.click(clearBtn);
+      expect(onClear).toHaveBeenCalledTimes(1);
+      expect(onConfigure).toHaveBeenCalledTimes(1);
+      expect(onParentClick).not.toHaveBeenCalled();
+
+      // Compact mobile rendering shows concise stage count
+      rerender(
+        <WorkflowActiveChip
+          workflow={SAMPLE_WORKFLOWS[0]}
+          menuOpen={true}
+          compact={true}
+          onConfigure={onConfigure}
+          onClear={onClear}
+        />,
+      );
+      expect(
+        screen.getByTestId("composer-workflow-active-chip"),
+      ).toHaveTextContent("Feature Ship Pipeline · 6");
+      expect(
+        screen.getByTestId("composer-workflow-chip-edit"),
+      ).toHaveAttribute("aria-expanded", "true");
+    });
+
+    it("disables chip actions when disabled prop is true", () => {
+      const onConfigure = vi.fn();
+      const onClear = vi.fn();
+
+      render(
+        <WorkflowActiveChip
+          workflow={SAMPLE_WORKFLOWS[0]}
+          disabled={true}
+          onConfigure={onConfigure}
+          onClear={onClear}
+        />,
+      );
+
+      expect(screen.getByTestId("composer-workflow-chip-edit")).toBeDisabled();
+      expect(screen.getByTestId("composer-workflow-clear")).toBeDisabled();
+    });
   });
 });
