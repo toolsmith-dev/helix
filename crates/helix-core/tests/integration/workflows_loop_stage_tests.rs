@@ -1,0 +1,2050 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use chrono::Utc;
+use serde_json::{json, Value};
+
+use helix_core::db::init_memory_db;
+use helix_core::events::EventSink;
+use helix_core::secrets::SecretStore;
+use helix_core::service::{self, AcpSessionManager};
+use helix_core::teamwork::engine::{
+    execute_loop_task_with_runner, execute_teamwork_dag_with_loop_runner,
+    handle_worker_rework_or_failure, parse_loop_verdict_pass,
+    reconcile_interrupted_teamwork_runs, resolve_effective_loop_max_iterations,
+    LoopIterationRecord, LoopPostFixCheckRecord, LoopSubstepPhase, LoopSubstepRequest,
+    LoopSubstepResult, LoopSubstepRunner, LoopSubstepTelemetry,
+};
+use helix_core::teamwork::{
+    get_teamwork_run, get_teamwork_run_snapshot, get_teamwork_run_stats, get_teamwork_task,
+    TeamworkRunConfig,
+};
+use helix_core::workflows::{
+    compile_and_persist_workflow_run, parse_workflow_node_config, save_workflow, CheckExpectation,
+    LoopExhaustedPolicy, SaveWorkflowInput, StartWorkflowRunInput, WorkflowFormat,
+    WorkflowTargetScope,
+};
+
+// ---------------------------------------------------------------------------
+// Temp directory & portable shell helpers (Windows PowerShell 5.1 + POSIX sh)
+// ---------------------------------------------------------------------------
+
+struct TempDir {
+    path: PathBuf,
+}
+
+static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let seq = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let unique = format!(
+            "{}-{}-{}-{}",
+            prefix,
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0),
+            seq
+        );
+        let path = std::env::temp_dir().join(unique);
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self { path }
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[cfg(windows)]
+fn cmd_echo_stdout(text: &str) -> String {
+    format!("Write-Output '{}'", text.replace('\'', "''"))
+}
+
+#[cfg(not(windows))]
+fn cmd_echo_stdout(text: &str) -> String {
+    format!("printf '%s\\n' '{}'", text.replace('\'', "'\\''"))
+}
+
+/// Checks that `marker_file` exists in cwd (and optionally contains `expected_content`).
+/// Otherwise writes `err_msg` to stderr and exits with `fail_code`.
+#[cfg(windows)]
+fn cmd_verify_marker_or_stderr_exit(
+    marker_file: &str,
+    expected_content: Option<&str>,
+    err_msg: &str,
+    fail_code: i32,
+) -> String {
+    let f = marker_file.replace('\'', "''");
+    let err = err_msg.replace('\'', "''");
+    match expected_content {
+        Some(content) => {
+            let c = content.replace('\'', "''");
+            format!(
+                "if ((Test-Path '{f}') -and ((Get-Content -Raw '{f}').Trim() -eq '{c}')) {{ Write-Output 'MARKER_OK'; exit 0 }} else {{ [Console]::Error.WriteLine('{err}'); exit {fail_code} }}"
+            )
+        }
+        None => format!(
+            "if (Test-Path '{f}') {{ Write-Output 'MARKER_OK'; exit 0 }} else {{ [Console]::Error.WriteLine('{err}'); exit {fail_code} }}"
+        ),
+    }
+}
+
+#[cfg(not(windows))]
+fn cmd_verify_marker_or_stderr_exit(
+    marker_file: &str,
+    expected_content: Option<&str>,
+    err_msg: &str,
+    fail_code: i32,
+) -> String {
+    let f = marker_file.replace('\'', "'\\''");
+    let err = err_msg.replace('\'', "'\\''");
+    match expected_content {
+        Some(content) => {
+            let c = content.replace('\'', "'\\''");
+            format!(
+                "if [ -f '{f}' ] && [ \"$(tr -d '\\r\\n' < '{f}')\" = '{c}' ]; then printf '%s\\n' 'MARKER_OK'; exit 0; else printf '%s\\n' '{err}' >&2; exit {fail_code}; fi"
+            )
+        }
+        None => format!(
+            "if [ -f '{f}' ]; then printf '%s\\n' 'MARKER_OK'; exit 0; else printf '%s\\n' '{err}' >&2; exit {fail_code}; fi"
+        ),
+    }
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap_or_else(|e| panic!("failed to run git {:?}: {}", args, e));
+    assert!(
+        out.status.success(),
+        "git {:?} failed in {:?}:\nstdout: {}\nstderr: {}",
+        args,
+        dir,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn init_temp_git_repo(prefix: &str) -> TempDir {
+    let dir = TempDir::new(prefix);
+    run_git(&dir.path, &["init"]);
+    run_git(&dir.path, &["config", "user.email", "test@example.com"]);
+    run_git(&dir.path, &["config", "user.name", "Test User"]);
+    run_git(&dir.path, &["config", "core.autocrlf", "false"]);
+    fs::write(dir.path.join(".gitignore"), ".helix-worktrees/\n").expect("write .gitignore");
+    fs::write(dir.path.join("README.md"), "base\n").expect("write README.md");
+    run_git(&dir.path, &["add", "."]);
+    run_git(&dir.path, &["commit", "-m", "initial commit"]);
+    dir
+}
+
+struct RecordingSink {
+    events: Mutex<Vec<(String, Value)>>,
+}
+
+impl RecordingSink {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            events: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn events(&self) -> Vec<(String, Value)> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+impl EventSink for RecordingSink {
+    fn emit(&self, event: &str, payload: Value) {
+        self.events.lock().unwrap().push((event.to_string(), payload));
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RecordedSubstepCall {
+    phase: LoopSubstepPhase,
+    iteration: u32,
+    max_iterations: u32,
+    interpolated_prompt: String,
+    previous_findings: Vec<String>,
+    previous_check_stderr: String,
+    last_check_exit_code: Option<i64>,
+    last_post_fix_passed: Option<bool>,
+    working_dir: Option<String>,
+    use_worktree: bool,
+    worktree_branch: Option<String>,
+}
+
+type SubstepHandler = Box<
+    dyn Fn(&LoopSubstepRequest) -> Result<LoopSubstepResult, String> + Send + Sync,
+>;
+
+struct ScriptedLoopRunner {
+    calls: Mutex<Vec<RecordedSubstepCall>>,
+    handler: SubstepHandler,
+}
+
+impl ScriptedLoopRunner {
+    fn new<F>(handler: F) -> Arc<Self>
+    where
+        F: Fn(&LoopSubstepRequest) -> Result<LoopSubstepResult, String> + Send + Sync + 'static,
+    {
+        Arc::new(Self {
+            calls: Mutex::new(Vec::new()),
+            handler: Box::new(handler),
+        })
+    }
+
+    fn calls(&self) -> Vec<RecordedSubstepCall> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn evaluator_calls(&self) -> Vec<RecordedSubstepCall> {
+        self.calls()
+            .into_iter()
+            .filter(|c| c.phase == LoopSubstepPhase::Evaluator)
+            .collect()
+    }
+
+    fn optimizer_calls(&self) -> Vec<RecordedSubstepCall> {
+        self.calls()
+            .into_iter()
+            .filter(|c| c.phase == LoopSubstepPhase::Optimizer)
+            .collect()
+    }
+}
+
+#[async_trait]
+impl LoopSubstepRunner for ScriptedLoopRunner {
+    async fn run_substep(&self, req: LoopSubstepRequest) -> Result<LoopSubstepResult, String> {
+        let last_post_fix_passed = req
+            .loop_context
+            .last_post_fix_check
+            .get("passed")
+            .and_then(|v| v.as_bool());
+        self.calls.lock().unwrap().push(RecordedSubstepCall {
+            phase: req.phase,
+            iteration: req.iteration,
+            max_iterations: req.max_iterations,
+            interpolated_prompt: req.interpolated_prompt.clone(),
+            previous_findings: req.loop_context.previous_findings.clone(),
+            previous_check_stderr: req.loop_context.previous_check_stderr.clone(),
+            last_check_exit_code: req.loop_context.last_check_exit_code,
+            last_post_fix_passed,
+            working_dir: req.working_dir.clone(),
+            use_worktree: req.use_worktree,
+            worktree_branch: req.worktree_branch.clone(),
+        });
+        (self.handler)(&req)
+    }
+}
+
+fn ok_substep_result(
+    summary: &str,
+    outputs: Option<Value>,
+    telemetry: LoopSubstepTelemetry,
+    duration_ms: u64,
+) -> LoopSubstepResult {
+    LoopSubstepResult {
+        status: "completed".to_string(),
+        summary: summary.to_string(),
+        outputs,
+        error: None,
+        worker_session_id: None,
+        worktree_branch: None,
+        worktree_path: None,
+        duration_ms,
+        telemetry,
+    }
+}
+
+async fn setup_project_and_session(
+    db: &helix_core::db::Db,
+    working_dir: &Path,
+    label: &str,
+) -> (String, String, String) {
+    let agent = service::create_agent_connection(
+        db,
+        format!("{} Agent", label),
+        "stdio".to_string(),
+        json!({ "command": "echo", "args": [] }).to_string(),
+        None,
+    )
+    .await
+    .expect("create dummy agent");
+
+    let project = service::create_project(
+        db,
+        format!("{} Project", label),
+        String::new(),
+        String::new(),
+        working_dir.to_string_lossy().to_string(),
+        Some(agent.id.clone()),
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+
+    let session = service::create_session(
+        db,
+        Some(project.id.clone()),
+        format!("{} Session", label),
+        Some(agent.id.clone()),
+    )
+    .await
+    .expect("create session");
+
+    (project.id, session.id, agent.id)
+}
+
+async fn save_and_compile_yaml(
+    db: &helix_core::db::Db,
+    project_id: &str,
+    session_id: &str,
+    raw_yaml: &str,
+    inputs: BTreeMap<String, Value>,
+) -> (helix_core::teamwork::TeamworkRun, Vec<helix_core::teamwork::TeamworkTask>) {
+    let saved = save_workflow(
+        db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(project_id.to_string()),
+            slug: None,
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: raw_yaml.to_string(),
+        },
+    )
+    .await
+    .expect("save workflow");
+
+    compile_and_persist_workflow_run(
+        None,
+        db,
+        &StartWorkflowRunInput {
+            session_id: session_id.to_string(),
+            workflow_id: saved.summary.workflow_id,
+            inputs,
+            project_id: Some(project_id.to_string()),
+            preset_id: None,
+            worker_node_id: None,
+            goal_override: None,
+            agent_connection_id: None,
+            config_options: None,
+        },
+    )
+    .await
+    .expect("compile workflow")
+}
+
+fn new_ephemeral_acp_manager() -> Arc<AcpSessionManager> {
+    Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )))
+}
+
+// ---------------------------------------------------------------------------
+// 1. Immediate Pass on Iteration 1 (`APPROVE` and `pass`) + Downstream Unblock
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn loop_immediate_pass_on_iteration_one_approve_and_pass_unblocks_downstream() {
+    let db = init_memory_db().await.expect("init db");
+    let temp_dir = TempDir::new("helix-loop-iter1-pass");
+    let (project_id, session_id, _) =
+        setup_project_and_session(&db, &temp_dir.path, "Iter1 Pass").await;
+
+    for (case_idx, (verdict_value, use_fixer_alias)) in
+        [("APPROVE", true), ("pass", false)].into_iter().enumerate()
+    {
+        let fixer_key = if use_fixer_alias { "fixer" } else { "optimizer" };
+        let downstream_cmd = cmd_echo_stdout(
+            "VERDICT=${{ steps.review_loop.outputs.verdict }}|ITERS=${{ steps.review_loop.outputs.iterationsUsed }}|LEGACY=${{ steps.review_loop.outputs.iterations }}",
+        );
+        let wf_yaml = format!(
+            r#"apiVersion: helix.workflow/v1
+id: loop-iter1-pass-{case_idx}
+name: Loop Iter 1 Pass ({verdict_value})
+version: 1
+mode: strict
+stages:
+  - id: review
+    name: Review Loop
+    steps:
+      - id: review_loop
+        kind: loop
+        title: Review & Fix Cycle
+        maxIterations: 3
+        onExhausted: human_gate
+        evaluator:
+          role: reviewer
+          useWorktree: false
+          prompt: "Eval iter=${{{{ loop.iteration }}}}/${{{{ loop.maxIterations }}}} prev=[${{{{ loop.previousFindings }}}}] stderr=[${{{{ loop.previousCheckStderr }}}}]"
+          outputs:
+            verdict:
+              type: enum
+              values: [APPROVE, NEEDS_FIX, pass, needs_rework]
+              required: true
+            findings:
+              type: string_array
+              required: false
+            confidence:
+              type: string
+              required: false
+        {fixer_key}:
+          role: implementer
+          useWorktree: false
+          prompt: "Fix findings: ${{{{ loop.previousFindings }}}}"
+  - id: downstream
+    name: Downstream Verification
+    steps:
+      - id: echo_summary
+        kind: check
+        title: Echo Loop Outputs
+        command: |
+          {downstream_cmd}
+        expect: exit_0
+"#
+        );
+
+        let (run, _tasks) =
+            save_and_compile_yaml(&db, &project_id, &session_id, &wf_yaml, BTreeMap::new()).await;
+
+        let verdict_owned = verdict_value.to_string();
+        let runner = ScriptedLoopRunner::new(move |req| {
+            assert_eq!(
+                req.phase,
+                LoopSubstepPhase::Evaluator,
+                "fixer/optimizer must never run when evaluator passes on iteration 1"
+            );
+            Ok(ok_substep_result(
+                "Looks great on first pass",
+                Some(json!({
+                    "verdict": verdict_owned,
+                    "findings": [],
+                    "confidence": "high"
+                })),
+                LoopSubstepTelemetry {
+                    turns: 1,
+                    steps: 2,
+                    input_tokens: 400,
+                    output_tokens: 120,
+                    cached_read_tokens: 50,
+                    total_tokens: 520,
+                    llm_ms: 85,
+                    tool_ms: 15,
+                },
+                100,
+            ))
+        });
+
+        let acp = new_ephemeral_acp_manager();
+        execute_teamwork_dag_with_loop_runner(None, db.clone(), acp, run.id.clone(), runner.clone())
+            .await;
+
+        assert_eq!(runner.evaluator_calls().len(), 1);
+        assert_eq!(
+            runner.optimizer_calls().len(),
+            0,
+            "fixer must never run when iteration 1 passes"
+        );
+        let eval_call = &runner.evaluator_calls()[0];
+        assert_eq!(eval_call.iteration, 1);
+        assert_eq!(eval_call.max_iterations, 3);
+        assert_eq!(
+            eval_call.interpolated_prompt,
+            "Eval iter=1/3 prev=[] stderr=[]"
+        );
+
+        let snap = get_teamwork_run_snapshot(&db, run.id.clone())
+            .await
+            .expect("snapshot");
+        assert_eq!(snap.run.status, "completed");
+
+        let loop_task = snap
+            .tasks
+            .iter()
+            .find(|t| t.task_key == "review_loop")
+            .expect("loop task");
+        assert_eq!(loop_task.status, "completed");
+        assert_eq!(loop_task.loop_group_id.as_deref(), Some("review_loop"));
+        assert_eq!(loop_task.loop_iteration, 1);
+        assert_eq!(loop_task.loop_max_iterations, Some(3));
+        assert!(loop_task.gate_payload_json.is_none());
+
+        let loop_outputs: Value =
+            serde_json::from_str(loop_task.outputs_json.as_deref().expect("loop outputs_json"))
+                .expect("parse loop outputs_json");
+        assert_eq!(loop_outputs["verdict"], verdict_value);
+        assert_eq!(loop_outputs["passed"], true);
+        assert_eq!(loop_outputs["exhausted"], false);
+        assert_eq!(loop_outputs["iterations"], 1);
+        assert_eq!(loop_outputs["iterationsUsed"], 1);
+        assert_eq!(loop_outputs["iterations_used"], 1);
+        assert_eq!(loop_outputs["maxIterations"], 3);
+        assert_eq!(loop_outputs["confidence"], "high");
+        assert_eq!(loop_outputs["findings"], json!([]));
+        let history = loop_outputs["history"].as_array().expect("history array");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0]["iteration"], 1);
+        assert_eq!(history[0]["passed"], true);
+        assert!(history[0].get("optimizerSummary").is_none());
+        assert!(history[0].get("postFixCheck").is_none());
+
+        // Downstream shell check step unblocked and interpolated loop outputs
+        let downstream_task = snap
+            .tasks
+            .iter()
+            .find(|t| t.task_key == "echo_summary")
+            .expect("downstream task");
+        assert_eq!(downstream_task.status, "completed");
+        let ds_outputs: Value = serde_json::from_str(
+            downstream_task
+                .outputs_json
+                .as_deref()
+                .expect("downstream outputs"),
+        )
+        .expect("parse downstream outputs");
+        let stdout_tail = ds_outputs["stdout_tail"].as_str().unwrap_or_default();
+        let expected_marker = format!("VERDICT={}|ITERS=1|LEGACY=1", verdict_value);
+        assert!(
+            stdout_tail.contains(&expected_marker),
+            "downstream stdout_tail `{}` did not contain `{}`",
+            stdout_tail,
+            expected_marker
+        );
+
+        // Snapshot stats aggregate loop telemetry cleanly
+        let stats = get_teamwork_run_stats(&db, &run.id)
+            .await
+            .expect("run stats");
+        assert_eq!(stats.total_turns, 1);
+        assert_eq!(stats.total_steps, 2);
+        assert_eq!(stats.input_tokens, 400);
+        assert_eq!(stats.output_tokens, 120);
+        assert_eq!(stats.total_tokens, 520);
+        assert!(stats.by_task.contains_key(&loop_task.id));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Multi-Iteration Pass + Real Git Worktree Auto-Merge + postFixCheck + passWhen
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn loop_multi_iteration_fix_with_real_worktree_merge_postfix_check_and_pass_when() {
+    let db = init_memory_db().await.expect("init db");
+    let git_repo = init_temp_git_repo("helix-loop-multi-wt");
+    let (project_id, session_id, _) =
+        setup_project_and_session(&db, &git_repo.path, "Multi Iter WT").await;
+
+    // Part A: NEEDS_FIX on iter 1 -> fixer patches in a real git worktree -> auto-commit &
+    // auto-merge into integration worktree -> real postFixCheck passes -> APPROVE on iter 2.
+    let postfix_cmd = cmd_verify_marker_or_stderr_exit(
+        "fixed.marker",
+        Some("MERGED_FIX_OK"),
+        "POSTFIX_MISSING_MARKER",
+        1,
+    );
+    let downstream_cmd = cmd_echo_stdout(
+        "FINAL=${{ steps.review_fix.outputs.verdict }}:${{ steps.review_fix.outputs.iterationsUsed }}",
+    );
+
+    let wf_yaml = format!(
+        r#"apiVersion: helix.workflow/v1
+id: loop-multi-iter-wt
+name: Multi-Iteration Worktree Loop
+version: 1
+mode: strict
+team:
+  autoMergeWorktrees: true
+stages:
+  - id: quality_loop
+    name: Review-Fix Loop
+    steps:
+      - id: review_fix
+        kind: loop
+        title: Code Review & Fix Cycle
+        maxIterations: 3
+        onExhausted: human_gate
+        evaluator:
+          role: reviewer
+          useWorktree: false
+          prompt: |
+            Review iteration ${{{{ loop.iteration }}}}/${{{{ loop.maxIterations }}}}.
+            Prior findings: ${{{{ loop.previousFindings }}}}
+            Prior check passed: ${{{{ loop.lastPostFixCheck.passed }}}}
+          outputs:
+            verdict:
+              type: enum
+              values: [APPROVE, NEEDS_FIX]
+              required: true
+            findings:
+              type: string_array
+              required: false
+        fixer:
+          role: implementer
+          useWorktree: true
+          prompt: |
+            Fix iter=${{{{ loop.iteration }}}}/${{{{ loop.maxIterations }}}}
+            PrevFindings=${{{{ loop.previousFindings }}}}
+            EvalFindings=${{{{ loop.lastEvaluatorOutputs.findings }}}}
+        postFixCheck:
+          title: Verify Merged Fix Marker
+          command: |
+            {postfix_cmd}
+          expect: exit_0
+          timeoutSeconds: 60
+  - id: finish
+    name: Confirm Unblocked
+    steps:
+      - id: report_done
+        kind: check
+        title: Report Loop Done
+        command: |
+          {downstream_cmd}
+        expect: exit_0
+"#
+    );
+
+    let (run, _tasks) =
+        save_and_compile_yaml(&db, &project_id, &session_id, &wf_yaml, BTreeMap::new()).await;
+
+    let wt_scratch = TempDir::new("helix-loop-fixer-wts");
+    let wt_scratch_path = wt_scratch.path.clone();
+
+    let runner = ScriptedLoopRunner::new(move |req| match (req.phase, req.iteration) {
+        (LoopSubstepPhase::Evaluator, 1) => Ok(ok_substep_result(
+            "Found 2 blocking issues on iteration 1",
+            Some(json!({
+                "verdict": "NEEDS_FIX",
+                "findings": [
+                    "src/auth.rs:42 missing null guard",
+                    "tests/auth.rs:10 missing boundary test"
+                ]
+            })),
+            LoopSubstepTelemetry {
+                turns: 1,
+                steps: 3,
+                input_tokens: 500,
+                output_tokens: 150,
+                cached_read_tokens: 0,
+                total_tokens: 650,
+                llm_ms: 120,
+                tool_ms: 20,
+            },
+            140,
+        )),
+        (LoopSubstepPhase::Optimizer, 1) => {
+            assert!(req.use_worktree, "fixer should request worktree isolation");
+            let branch = req
+                .worktree_branch
+                .clone()
+                .expect("fixer worktree branch name");
+            let base_dir = PathBuf::from(req.working_dir.as_deref().expect("integration wd"));
+            let fixer_wt_dir = wt_scratch_path.join("fixer-iter-1");
+
+            // Create a real git worktree branched from the integration worktree HEAD,
+            // write `fixed.marker` WITHOUT committing it to verify engine auto-commit + merge!
+            run_git(
+                &base_dir,
+                &[
+                    "worktree",
+                    "add",
+                    "-b",
+                    &branch,
+                    &fixer_wt_dir.to_string_lossy(),
+                    "HEAD",
+                ],
+            );
+            fs::write(fixer_wt_dir.join("fixed.marker"), "MERGED_FIX_OK\n")
+                .expect("write fixed.marker in fixer worktree");
+
+            Ok(LoopSubstepResult {
+                status: "completed".to_string(),
+                summary: "Applied null guard & test fix in worktree".to_string(),
+                outputs: None,
+                error: None,
+                worker_session_id: None,
+                worktree_branch: Some(branch),
+                worktree_path: Some(fixer_wt_dir.to_string_lossy().to_string()),
+                duration_ms: 210,
+                telemetry: LoopSubstepTelemetry {
+                    turns: 2,
+                    steps: 5,
+                    input_tokens: 800,
+                    output_tokens: 300,
+                    cached_read_tokens: 100,
+                    total_tokens: 1100,
+                    llm_ms: 200,
+                    tool_ms: 50,
+                },
+            })
+        }
+        (LoopSubstepPhase::Evaluator, 2) => {
+            // Confirm fixer's worktree edit was merged into the integration worktree!
+            let int_dir = PathBuf::from(req.working_dir.as_deref().expect("integration wd"));
+            let marker = fs::read_to_string(int_dir.join("fixed.marker"))
+                .expect("fixed.marker must exist in integration worktree after auto-merge");
+            assert_eq!(marker.trim(), "MERGED_FIX_OK");
+
+            Ok(ok_substep_result(
+                "All findings cleanly resolved",
+                Some(json!({
+                    "verdict": "APPROVE",
+                    "findings": []
+                })),
+                LoopSubstepTelemetry {
+                    turns: 1,
+                    steps: 2,
+                    input_tokens: 450,
+                    output_tokens: 90,
+                    cached_read_tokens: 50,
+                    total_tokens: 540,
+                    llm_ms: 95,
+                    tool_ms: 10,
+                },
+                105,
+            ))
+        }
+        other => panic!("unexpected substep invocation: {:?}", other),
+    });
+
+    let acp = new_ephemeral_acp_manager();
+    execute_teamwork_dag_with_loop_runner(None, db.clone(), acp, run.id.clone(), runner.clone())
+        .await;
+
+    let eval_calls = runner.evaluator_calls();
+    let opt_calls = runner.optimizer_calls();
+    assert_eq!(eval_calls.len(), 2);
+    assert_eq!(opt_calls.len(), 1);
+
+    // Verify fixer prompt received exact iteration counters & structured findings
+    let fix1 = &opt_calls[0];
+    assert_eq!(fix1.iteration, 1);
+    assert_eq!(fix1.max_iterations, 3);
+    assert!(fix1.use_worktree);
+    assert!(fix1.worktree_branch.as_deref().is_some_and(|b| b.contains("fix-1")));
+    assert!(fix1.working_dir.as_deref().is_some_and(|d| !d.is_empty()));
+    assert!(fix1.interpolated_prompt.contains("Fix iter=1/3"));
+    assert!(fix1
+        .interpolated_prompt
+        .contains("src/auth.rs:42 missing null guard"));
+    assert!(fix1
+        .interpolated_prompt
+        .contains("tests/auth.rs:10 missing boundary test"));
+    assert_eq!(
+        fix1.previous_findings,
+        vec![
+            "src/auth.rs:42 missing null guard".to_string(),
+            "tests/auth.rs:10 missing boundary test".to_string()
+        ]
+    );
+
+    // Verify iteration 2 evaluator saw iteration 2/3 & postFixCheck passed == true
+    let eval2 = &eval_calls[1];
+    assert_eq!(eval2.iteration, 2);
+    assert_eq!(eval2.last_post_fix_passed, Some(true));
+    assert_eq!(eval2.last_check_exit_code, Some(0));
+    assert!(eval2.interpolated_prompt.contains("Review iteration 2/3"));
+    assert!(eval2
+        .interpolated_prompt
+        .contains("Prior check passed: true"));
+
+    // Verify SQLite + TeamworkRunSnapshot + telemetry rollup
+    let snap = get_teamwork_run_snapshot(&db, run.id.clone())
+        .await
+        .expect("snapshot");
+    assert_eq!(snap.run.status, "completed");
+
+    // Main git repo checkout must remain untouched (all edits landed in integration worktree)
+    assert!(
+        !git_repo.path.join("fixed.marker").exists(),
+        "main repo checkout must stay untouched; edits belong in integration worktree"
+    );
+
+    let loop_task = snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "review_fix")
+        .expect("loop task");
+    assert_eq!(loop_task.status, "completed");
+    assert_eq!(loop_task.loop_iteration, 2);
+    assert_eq!(loop_task.loop_max_iterations, Some(3));
+    assert_eq!(loop_task.loop_group_id.as_deref(), Some("review_fix"));
+
+    let out: Value =
+        serde_json::from_str(loop_task.outputs_json.as_deref().unwrap()).expect("parse outputs");
+    assert_eq!(out["verdict"], "APPROVE");
+    assert_eq!(out["passed"], true);
+    assert_eq!(out["exhausted"], false);
+    assert_eq!(out["iterationsUsed"], 2);
+    assert_eq!(out["lastPostFixCheck"]["passed"], true);
+    assert_eq!(out["lastPostFixCheck"]["exitCode"], 0);
+
+    let history: Vec<LoopIterationRecord> =
+        serde_json::from_value(out["history"].clone()).expect("deserialize history");
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].iteration, 1);
+    assert!(!history[0].passed);
+    assert_eq!(history[0].verdict, "NEEDS_FIX");
+    assert_eq!(history[0].findings.len(), 2);
+    assert!(history[0]
+        .optimizer_summary
+        .as_deref()
+        .unwrap_or_default()
+        .contains("null guard"));
+    assert!(history[0].optimizer_worktree_branch.is_some());
+    let pfc = history[0]
+        .post_fix_check
+        .as_ref()
+        .expect("iter 1 post_fix_check");
+    assert!(pfc.passed);
+    assert_eq!(pfc.exit_code, 0);
+    assert!(pfc.stdout_tail.contains("MARKER_OK"));
+
+    assert_eq!(history[1].iteration, 2);
+    assert!(history[1].passed);
+    assert_eq!(history[1].verdict, "APPROVE");
+    assert!(history[1].optimizer_summary.is_none());
+
+    let stats = get_teamwork_run_stats(&db, &run.id)
+        .await
+        .expect("run stats");
+    let loop_stats = stats.by_task.get(&loop_task.id).expect("loop task stats");
+    assert_eq!(loop_stats.turns, 4); // 1 + 2 + 1
+    assert_eq!(loop_stats.steps, 10); // 3 + 5 + 2
+    assert_eq!(loop_stats.total_tokens, 650 + 1100 + 540);
+    assert_eq!(loop_stats.llm_ms, 120 + 200 + 95);
+    assert!(
+        loop_stats.tool_ms >= 80 + pfc.duration_ms as i64,
+        "loop tool_ms should include substep tool_ms + postFixCheck duration_ms"
+    );
+
+    let done_task = snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "report_done")
+        .expect("downstream task");
+    assert_eq!(done_task.status, "completed");
+    let done_out: Value = serde_json::from_str(done_task.outputs_json.as_deref().unwrap()).unwrap();
+    assert!(done_out["stdout_tail"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("FINAL=APPROVE:2"));
+
+    // Part B: Custom `passWhen` expression routing (requires score >= 90 && verdict == 'ship_it')
+    let custom_yaml = r#"apiVersion: helix.workflow/v1
+id: loop-custom-pass-when
+name: Custom passWhen Loop
+version: 1
+mode: strict
+stages:
+  - id: quality
+    name: Score-Gated Review Loop
+    steps:
+      - id: score_loop
+        kind: loop
+        title: Score Gated Loop
+        maxIterations: 3
+        passWhen: "${{ loop.lastEvaluatorOutputs.score >= 90 && loop.lastEvaluatorOutputs.verdict == 'ship_it' }}"
+        onExhausted: fail
+        evaluator:
+          role: reviewer
+          useWorktree: false
+          prompt: "Score iter ${{ loop.iteration }}/${{ loop.maxIterations }}"
+          outputs:
+            verdict:
+              type: string
+              required: true
+            score:
+              type: number
+              required: true
+            findings:
+              type: string_array
+              required: false
+        fixer:
+          role: implementer
+          useWorktree: false
+          prompt: "Improve score from ${{ loop.lastEvaluatorOutputs.score }}: ${{ loop.previousFindings }}"
+"#;
+    let (pw_run, _) =
+        save_and_compile_yaml(&db, &project_id, &session_id, custom_yaml, BTreeMap::new()).await;
+
+    let pw_runner = ScriptedLoopRunner::new(|req| match (req.phase, req.iteration) {
+        (LoopSubstepPhase::Evaluator, 1) => Ok(ok_substep_result(
+            "Score 75 is below threshold 90",
+            Some(json!({
+                "verdict": "ship_it",
+                "score": 75,
+                "findings": ["Add missing edge case coverage"]
+            })),
+            LoopSubstepTelemetry::default(),
+            40,
+        )),
+        (LoopSubstepPhase::Optimizer, 1) => {
+            assert!(req.interpolated_prompt.contains("Improve score from 75"));
+            Ok(ok_substep_result(
+                "Improved coverage",
+                None,
+                LoopSubstepTelemetry::default(),
+                50,
+            ))
+        }
+        (LoopSubstepPhase::Evaluator, 2) => Ok(ok_substep_result(
+            "Score 95 exceeds threshold",
+            Some(json!({
+                "verdict": "ship_it",
+                "score": 95,
+                "findings": []
+            })),
+            LoopSubstepTelemetry::default(),
+            40,
+        )),
+        other => panic!("unexpected custom passWhen call: {:?}", other),
+    });
+
+    execute_teamwork_dag_with_loop_runner(
+        None,
+        db.clone(),
+        new_ephemeral_acp_manager(),
+        pw_run.id.clone(),
+        pw_runner.clone(),
+    )
+    .await;
+
+    assert_eq!(pw_runner.evaluator_calls().len(), 2);
+    assert_eq!(pw_runner.optimizer_calls().len(), 1);
+    let pw_snap = get_teamwork_run_snapshot(&db, pw_run.id.clone())
+        .await
+        .expect("pw snapshot");
+    assert_eq!(pw_snap.run.status, "completed");
+    let pw_task = &pw_snap.tasks[0];
+    assert_eq!(pw_task.status, "completed");
+    assert_eq!(pw_task.loop_iteration, 2);
+    let pw_out: Value = serde_json::from_str(pw_task.outputs_json.as_deref().unwrap()).unwrap();
+    assert_eq!(pw_out["score"], 95);
+    assert_eq!(pw_out["verdict"], "ship_it");
+    assert_eq!(pw_out["passed"], true);
+    assert_eq!(pw_out["iterationsUsed"], 2);
+}
+
+// ---------------------------------------------------------------------------
+// 3. `postFixCheck` Failure Feeds Real `stderr_tail` & `exit_code` Into Loop
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn loop_postfix_check_failure_feeds_real_stderr_and_exit_code_into_next_iteration() {
+    let db = init_memory_db().await.expect("init db");
+    let temp_dir = TempDir::new("helix-loop-postfix-stderr");
+    let (project_id, session_id, _) =
+        setup_project_and_session(&db, &temp_dir.path, "PostFix Stderr").await;
+
+    let stderr_marker = "ERR_MARKER_E0425_MISSING_SYMBOL";
+    let postfix_cmd = cmd_verify_marker_or_stderr_exit(
+        "build_ok.marker",
+        Some("FIXED_OK"),
+        stderr_marker,
+        2,
+    );
+
+    let wf_yaml = format!(
+        r#"apiVersion: helix.workflow/v1
+id: loop-postfix-stderr
+name: PostFixCheck Stderr Feedback Loop
+version: 1
+mode: strict
+stages:
+  - id: review
+    name: Review-Fix With Check Feedback
+    steps:
+      - id: review_with_check
+        kind: loop
+        title: Review & Build Check Loop
+        maxIterations: 3
+        onExhausted: fail
+        evaluator:
+          role: reviewer
+          useWorktree: false
+          prompt: |
+            Eval iter=${{{{ loop.iteration }}}}/${{{{ loop.maxIterations }}}}
+            prevStderr=[${{{{ loop.previousCheckStderr }}}}]
+            lastStderr=[${{{{ loop.lastCheckStderr }}}}]
+            pfcStderr=[${{{{ loop.lastPostFixCheck.stderr_tail }}}}]
+            exit=[${{{{ loop.lastCheckExitCode }}}}]
+          outputs:
+            verdict:
+              type: enum
+              values: [pass, needs_rework]
+              required: true
+            findings:
+              type: string_array
+              required: false
+        optimizer:
+          role: implementer
+          useWorktree: false
+          prompt: |
+            Fix iter=${{{{ loop.iteration }}}}/${{{{ loop.maxIterations }}}}
+            findings=[${{{{ loop.previousFindings }}}}]
+            prevStderr=[${{{{ loop.previousCheckStderr }}}}]
+            pfcStderr=[${{{{ loop.lastPostFixCheck.stderr_tail }}}}]
+            exit=[${{{{ loop.lastCheckExitCode }}}}]
+        postFixCheck:
+          title: Build Verification Shell Check
+          command: |
+            {postfix_cmd}
+          expect: exit_0
+          timeoutSeconds: 60
+"#
+    );
+
+    let (run, _) =
+        save_and_compile_yaml(&db, &project_id, &session_id, &wf_yaml, BTreeMap::new()).await;
+
+    let runner = ScriptedLoopRunner::new(move |req| match (req.phase, req.iteration) {
+        (LoopSubstepPhase::Evaluator, 1) => Ok(ok_substep_result(
+            "Initial issue detected",
+            Some(json!({
+                "verdict": "needs_rework",
+                "findings": ["parser.rs:12 unresolved identifier"]
+            })),
+            LoopSubstepTelemetry::default(),
+            30,
+        )),
+        (LoopSubstepPhase::Optimizer, 1) => {
+            // Deliberately do NOT write `build_ok.marker` yet so `postFixCheck` fails with real stderr!
+            Ok(ok_substep_result(
+                "Partial fix applied (build still broken)",
+                None,
+                LoopSubstepTelemetry::default(),
+                40,
+            ))
+        }
+        (LoopSubstepPhase::Evaluator, 2) => {
+            // Verify real stderr_tail and exit_code == 2 arrived via ALL template aliases
+            assert!(req.interpolated_prompt.contains(&format!("prevStderr=[{}]", stderr_marker))
+                || req.interpolated_prompt.contains(stderr_marker));
+            assert!(req.interpolated_prompt.contains("exit=[2]"));
+            Ok(ok_substep_result(
+                "Post-fix check failed with E0425",
+                Some(json!({
+                    "verdict": "needs_rework",
+                    "findings": ["Fix missing symbol from postFixCheck stderr"]
+                })),
+                LoopSubstepTelemetry::default(),
+                30,
+            ))
+        }
+        (LoopSubstepPhase::Optimizer, 2) => {
+            // Fixer now writes `build_ok.marker` with `FIXED_OK` so `postFixCheck` passes!
+            let wd = PathBuf::from(req.working_dir.as_deref().expect("working_dir"));
+            fs::write(wd.join("build_ok.marker"), "FIXED_OK\n").expect("write build_ok.marker");
+            Ok(ok_substep_result(
+                "Fixed missing symbol and verified marker",
+                None,
+                LoopSubstepTelemetry::default(),
+                45,
+            ))
+        }
+        (LoopSubstepPhase::Evaluator, 3) => Ok(ok_substep_result(
+            "Build check passed and code is clean",
+            Some(json!({
+                "verdict": "pass",
+                "findings": []
+            })),
+            LoopSubstepTelemetry::default(),
+            25,
+        )),
+        other => panic!("unexpected substep call: {:?}", other),
+    });
+
+    execute_teamwork_dag_with_loop_runner(
+        None,
+        db.clone(),
+        new_ephemeral_acp_manager(),
+        run.id.clone(),
+        runner.clone(),
+    )
+    .await;
+
+    let evals = runner.evaluator_calls();
+    let opts = runner.optimizer_calls();
+    assert_eq!(evals.len(), 3);
+    assert_eq!(opts.len(), 2);
+
+    // Iteration 1 evaluator had no prior check stderr
+    assert!(evals[0].previous_check_stderr.is_empty());
+    assert_eq!(evals[0].last_check_exit_code, None);
+
+    // Iteration 2 evaluator & optimizer BOTH saw real stderr_tail & exit_code == 2
+    for call in [&evals[1], &opts[1]] {
+        assert!(
+            call.previous_check_stderr.contains(stderr_marker),
+            "expected stderr marker in previous_check_stderr, got: {:?}",
+            call.previous_check_stderr
+        );
+        assert_eq!(call.last_check_exit_code, Some(2));
+        assert_eq!(call.last_post_fix_passed, Some(false));
+        assert!(call.interpolated_prompt.contains(stderr_marker));
+        assert!(call.interpolated_prompt.contains("exit=[2]"));
+    }
+
+    // Iteration 3 evaluator saw passing check (exit_code == 0, empty stderr)
+    assert_eq!(evals[2].last_check_exit_code, Some(0));
+    assert_eq!(evals[2].last_post_fix_passed, Some(true));
+    assert!(evals[2].previous_check_stderr.trim().is_empty());
+
+    let snap = get_teamwork_run_snapshot(&db, run.id.clone())
+        .await
+        .expect("snapshot");
+    assert_eq!(snap.run.status, "completed");
+    let loop_task = &snap.tasks[0];
+    assert_eq!(loop_task.status, "completed");
+    assert_eq!(loop_task.loop_iteration, 3);
+
+    let out: Value = serde_json::from_str(loop_task.outputs_json.as_deref().unwrap()).unwrap();
+    let history: Vec<LoopIterationRecord> =
+        serde_json::from_value(out["history"].clone()).expect("history");
+    assert_eq!(history.len(), 3);
+
+    let check1 = history[0].post_fix_check.as_ref().expect("iter 1 check");
+    assert!(!check1.passed);
+    assert_eq!(check1.exit_code, 2);
+    assert!(check1.stderr_tail.contains(stderr_marker));
+
+    let check2 = history[1].post_fix_check.as_ref().expect("iter 2 check");
+    assert!(check2.passed);
+    assert_eq!(check2.exit_code, 0);
+    assert!(check2.stdout_tail.contains("MARKER_OK"));
+
+    assert!(history[2].passed);
+    assert_eq!(out["lastPostFixCheck"]["passed"], true);
+    assert_eq!(out["lastPostFixCheck"]["exitCode"], 0);
+}
+
+// ---------------------------------------------------------------------------
+// 4. Exhaustion Policies (`human_gate` and `fail`) + No Extra Fixer Turn
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn loop_exhaustion_human_gate_and_fail_policies_without_extra_fixer_turn() {
+    let db = init_memory_db().await.expect("init db");
+    let temp_dir = TempDir::new("helix-loop-exhaustion");
+    let (project_id, session_id, _) =
+        setup_project_and_session(&db, &temp_dir.path, "Exhaustion").await;
+
+    // 4A. `onExhausted: human_gate`
+    let gate_yaml = format!(
+        r#"apiVersion: helix.workflow/v1
+id: loop-exhaust-human-gate
+name: Exhausted Loop Human Gate
+version: 1
+mode: strict
+stages:
+  - id: quality
+    name: Review Loop
+    steps:
+      - id: review_gate_loop
+        kind: loop
+        title: Strict Code Review Loop
+        maxIterations: 2
+        onExhausted: human_gate
+        evaluator:
+          role: reviewer
+          useWorktree: false
+          prompt: "Review iter ${{{{ loop.iteration }}}}/${{{{ loop.maxIterations }}}}"
+          outputs:
+            verdict:
+              type: enum
+              values: [APPROVE, NEEDS_FIX]
+              required: true
+            findings:
+              type: string_array
+              required: false
+        fixer:
+          role: implementer
+          useWorktree: false
+          prompt: "Fix ${{{{ loop.previousFindings }}}}"
+  - id: ship
+    name: Ship
+    steps:
+      - id: publish_step
+        kind: check
+        title: Downstream Publish Check
+        command: |
+          {downstream_cmd}
+        expect: exit_0
+"#,
+        downstream_cmd = cmd_echo_stdout("SHOULD_NOT_RUN")
+    );
+
+    let (gate_run, _) =
+        save_and_compile_yaml(&db, &project_id, &session_id, &gate_yaml, BTreeMap::new()).await;
+
+    let gate_runner = ScriptedLoopRunner::new(|req| match req.phase {
+        LoopSubstepPhase::Evaluator => Ok(ok_substep_result(
+            &format!("Still failing on iteration {}", req.iteration),
+            Some(json!({
+                "verdict": "NEEDS_FIX",
+                "findings": [format!("finding-iter-{}", req.iteration)]
+            })),
+            LoopSubstepTelemetry::default(),
+            30,
+        )),
+        LoopSubstepPhase::Optimizer => {
+            assert_eq!(
+                req.iteration, 1,
+                "fixer must NOT run after final evaluation (iteration 2/2)"
+            );
+            Ok(ok_substep_result(
+                "Attempted fix on iteration 1",
+                None,
+                LoopSubstepTelemetry::default(),
+                40,
+            ))
+        }
+    });
+
+    let sink = RecordingSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    execute_teamwork_dag_with_loop_runner(
+        Some(sink_dyn),
+        db.clone(),
+        new_ephemeral_acp_manager(),
+        gate_run.id.clone(),
+        gate_runner.clone(),
+    )
+    .await;
+
+    assert_eq!(gate_runner.evaluator_calls().len(), 2);
+    assert_eq!(
+        gate_runner.optimizer_calls().len(),
+        1,
+        "must not execute an unverified fixer turn after maxIterations"
+    );
+
+    let gate_snap = get_teamwork_run_snapshot(&db, gate_run.id.clone())
+        .await
+        .expect("gate snapshot");
+    assert_eq!(
+        gate_snap.run.status, "awaiting_gate",
+        "run must transition cleanly to awaiting_gate"
+    );
+
+    let gate_loop_task = gate_snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "review_gate_loop")
+        .expect("loop task");
+    assert_eq!(gate_loop_task.status, "awaiting_gate");
+    assert_eq!(gate_loop_task.loop_iteration, 2);
+    assert_eq!(gate_loop_task.loop_max_iterations, Some(2));
+
+    let gate_payload: Value = serde_json::from_str(
+        gate_loop_task
+            .gate_payload_json
+            .as_deref()
+            .expect("gate_payload_json must be persisted"),
+    )
+    .expect("parse gate_payload_json");
+    assert_eq!(gate_payload["kind"], "loop_exhausted");
+    assert_eq!(gate_payload["stepId"], "review_gate_loop");
+    assert_eq!(gate_payload["iteration"], 2);
+    assert_eq!(gate_payload["maxIterations"], 2);
+    assert_eq!(gate_payload["lastVerdict"], "NEEDS_FIX");
+    assert_eq!(gate_payload["remainingFindings"], json!(["finding-iter-2"]));
+    assert_eq!(gate_payload["history"].as_array().unwrap().len(), 2);
+
+    let options = gate_payload["options"].as_array().expect("gate options");
+    assert!(options.iter().any(|o| o["id"] == "approve" && o["next"] == "continue"));
+    assert!(options.iter().any(|o| o["id"] == "abort" && o["next"] == "cancel"));
+    assert_eq!(gate_payload["actions"]["approve"]["next"], "continue");
+    assert_eq!(gate_payload["actions"]["abort"]["next"], "cancel");
+
+    // Verify clean product wording (zero "0-token" jargon)
+    let payload_str = gate_payload.to_string();
+    assert!(!payload_str.to_ascii_lowercase().contains("0-token"));
+    assert!(payload_str.contains("Human Gate"));
+
+    // Downstream step remains pending (blocked behind gate)
+    let publish_task = gate_snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "publish_step")
+        .expect("downstream task");
+    assert_eq!(publish_task.status, "pending");
+
+    // `handle_worker_rework_or_failure` must NOT reset an awaiting_gate loop task
+    let retried = handle_worker_rework_or_failure(&db, None, &gate_loop_task.id)
+        .await
+        .expect("handle_worker_rework_or_failure");
+    assert!(!retried);
+    assert_eq!(
+        get_teamwork_task(&db, &gate_loop_task.id)
+            .await
+            .unwrap()
+            .status,
+        "awaiting_gate"
+    );
+
+    // Verify emitted events include awaiting_gate for both task and run
+    let events = sink.events();
+    assert!(events.iter().any(|(name, payload)| {
+        name == "teamwork:run_updated"
+            && payload.get("status").and_then(Value::as_str) == Some("awaiting_gate")
+    }));
+    assert!(events.iter().any(|(name, payload)| {
+        name == "teamwork:task_updated"
+            && payload.get("status").and_then(Value::as_str) == Some("awaiting_gate")
+    }));
+
+    // 4B. `onExhausted: fail`
+    let fail_yaml = format!(
+        r#"apiVersion: helix.workflow/v1
+id: loop-exhaust-fail
+name: Exhausted Loop Fail Policy
+version: 1
+mode: strict
+stages:
+  - id: quality
+    name: Review Loop
+    steps:
+      - id: review_fail_loop
+        kind: loop
+        title: Fail-Fast Review Loop
+        maxIterations: 2
+        onExhausted: fail
+        evaluator:
+          role: reviewer
+          useWorktree: false
+          prompt: "Review iter ${{{{ loop.iteration }}}}/${{{{ loop.maxIterations }}}}"
+          outputs:
+            verdict:
+              type: enum
+              values: [pass, needs_rework]
+              required: true
+            findings:
+              type: string_array
+              required: false
+        optimizer:
+          role: implementer
+          useWorktree: false
+          prompt: "Fix ${{{{ loop.previousFindings }}}}"
+  - id: ship
+    name: Ship
+    steps:
+      - id: after_fail_step
+        kind: check
+        title: Downstream After Fail
+        command: |
+          {downstream_cmd}
+        expect: exit_0
+"#,
+        downstream_cmd = cmd_echo_stdout("SHOULD_NOT_RUN")
+    );
+
+    let (fail_run, _) =
+        save_and_compile_yaml(&db, &project_id, &session_id, &fail_yaml, BTreeMap::new()).await;
+
+    let fail_runner = ScriptedLoopRunner::new(|req| match req.phase {
+        LoopSubstepPhase::Evaluator => Ok(ok_substep_result(
+            "Security issue remains",
+            Some(json!({
+                "verdict": "needs_rework",
+                "findings": ["unresolved-security-bug"]
+            })),
+            LoopSubstepTelemetry::default(),
+            20,
+        )),
+        LoopSubstepPhase::Optimizer => {
+            assert_eq!(
+                req.iteration, 1,
+                "fixer must NOT run after final evaluation (iteration 2/2)"
+            );
+            Ok(ok_substep_result(
+                "Partial fix attempt",
+                None,
+                LoopSubstepTelemetry::default(),
+                25,
+            ))
+        }
+    });
+
+    execute_teamwork_dag_with_loop_runner(
+        None,
+        db.clone(),
+        new_ephemeral_acp_manager(),
+        fail_run.id.clone(),
+        fail_runner.clone(),
+    )
+    .await;
+
+    assert_eq!(fail_runner.evaluator_calls().len(), 2);
+    assert_eq!(fail_runner.optimizer_calls().len(), 1);
+
+    let fail_snap = get_teamwork_run_snapshot(&db, fail_run.id.clone())
+        .await
+        .expect("fail snapshot");
+    assert_eq!(fail_snap.run.status, "paused");
+
+    let fail_loop_task = fail_snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "review_fail_loop")
+        .expect("fail loop task");
+    assert_eq!(fail_loop_task.status, "failed");
+    assert_eq!(fail_loop_task.loop_iteration, 2);
+    assert!(fail_loop_task.gate_payload_json.is_none());
+    assert!(fail_loop_task
+        .result_summary
+        .as_deref()
+        .unwrap_or_default()
+        .contains("2/2"));
+    assert!(fail_loop_task
+        .rework_feedback
+        .as_deref()
+        .unwrap_or_default()
+        .contains("unresolved-security-bug"));
+
+    let fail_out: Value =
+        serde_json::from_str(fail_loop_task.outputs_json.as_deref().unwrap()).unwrap();
+    assert_eq!(fail_out["exhausted"], true);
+    assert_eq!(fail_out["passed"], false);
+    assert_eq!(fail_out["iterationsUsed"], 2);
+    assert_eq!(fail_out["history"].as_array().unwrap().len(), 2);
+
+    // Downstream task stays pending
+    let after_fail_task = fail_snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "after_fail_step")
+        .expect("downstream after fail");
+    assert_eq!(after_fail_task.status, "pending");
+
+    // `handle_worker_rework_or_failure` must NEVER auto-retry an exhausted loop task
+    let retried_fail = handle_worker_rework_or_failure(&db, None, &fail_loop_task.id)
+        .await
+        .expect("handle_worker_rework_or_failure");
+    assert!(!retried_fail);
+    assert_eq!(
+        get_teamwork_task(&db, &fail_loop_task.id)
+            .await
+            .unwrap()
+            .status,
+        "failed"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 5. Hard Runtime Cap (`1..=10`) Against Tampered DB Rows & Node Config
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn loop_hard_runtime_cap_enforced_against_tampered_db_and_node_config() {
+    let db = init_memory_db().await.expect("init db");
+    let temp_dir = TempDir::new("helix-loop-hard-cap");
+    let (project_id, session_id, _) =
+        setup_project_and_session(&db, &temp_dir.path, "Hard Cap").await;
+
+    let base_yaml = |id: &str| {
+        format!(
+            r#"apiVersion: helix.workflow/v1
+id: {id}
+name: Hard Cap Test ({id})
+version: 1
+mode: strict
+stages:
+  - id: review
+    name: Review Loop
+    steps:
+      - id: capped_loop
+        kind: loop
+        title: Capped Loop
+        maxIterations: 3
+        onExhausted: fail
+        evaluator:
+          role: reviewer
+          useWorktree: false
+          prompt: "Iter ${{{{ loop.iteration }}}}/${{{{ loop.maxIterations }}}}"
+          outputs:
+            verdict:
+              type: enum
+              values: [APPROVE, NEEDS_FIX]
+              required: true
+        fixer:
+          role: implementer
+          useWorktree: false
+          prompt: "Fix iter ${{{{ loop.iteration }}}}"
+"#
+        )
+    };
+
+    // 5A. Tampered DB `loop_max_iterations = 99` and `node_config.maxIterations = 50` -> clamped to 10
+    let (run_hi, tasks_hi) = save_and_compile_yaml(
+        &db,
+        &project_id,
+        &session_id,
+        &base_yaml("cap-high"),
+        BTreeMap::new(),
+    )
+    .await;
+    let task_hi = &tasks_hi[0];
+    let mut cfg_hi: Value =
+        serde_json::from_str(task_hi.node_config_json.as_deref().unwrap()).unwrap();
+    cfg_hi["maxIterations"] = json!(50);
+    sqlx::query(
+        "UPDATE teamwork_tasks SET loop_max_iterations = 99, node_config_json = ? WHERE id = ?",
+    )
+    .bind(cfg_hi.to_string())
+    .bind(&task_hi.id)
+    .execute(&db)
+    .await
+    .expect("tamper high cap");
+
+    let tampered_hi = get_teamwork_task(&db, &task_hi.id).await.unwrap();
+    let parsed_hi = parse_workflow_node_config(tampered_hi.node_config_json.as_deref()).unwrap();
+    assert_eq!(resolve_effective_loop_max_iterations(&tampered_hi, &parsed_hi), 10);
+
+    let runner_hi = ScriptedLoopRunner::new(|req| match req.phase {
+        LoopSubstepPhase::Evaluator => Ok(ok_substep_result(
+            "Still needs fix",
+            Some(json!({ "verdict": "NEEDS_FIX" })),
+            LoopSubstepTelemetry::default(),
+            5,
+        )),
+        LoopSubstepPhase::Optimizer => Ok(ok_substep_result(
+            "Attempted fix",
+            None,
+            LoopSubstepTelemetry::default(),
+            5,
+        )),
+    });
+
+    execute_loop_task_with_runner(
+        None,
+        db.clone(),
+        None,
+        run_hi.clone(),
+        TeamworkRunConfig::default(),
+        tampered_hi,
+        runner_hi.clone(),
+    )
+    .await;
+
+    assert_eq!(
+        runner_hi.evaluator_calls().len(),
+        10,
+        "tampered maxIterations=99 must strictly cap at 10 evaluator iterations"
+    );
+    assert_eq!(runner_hi.optimizer_calls().len(), 9);
+    let after_hi = get_teamwork_task(&db, &task_hi.id).await.unwrap();
+    assert_eq!(after_hi.status, "failed");
+    assert_eq!(after_hi.loop_iteration, 10);
+    assert_eq!(after_hi.loop_max_iterations, Some(10));
+
+    // 5B. Tampered DB `loop_max_iterations = 0` and `-1` -> clamped to 1
+    for (suffix, bad_db_max) in [("zero", 0_i64), ("neg", -1_i64)] {
+        let (run_lo, tasks_lo) = save_and_compile_yaml(
+            &db,
+            &project_id,
+            &session_id,
+            &base_yaml(&format!("cap-{}", suffix)),
+            BTreeMap::new(),
+        )
+        .await;
+        let task_lo = &tasks_lo[0];
+        let mut cfg_lo: Value =
+            serde_json::from_str(task_lo.node_config_json.as_deref().unwrap()).unwrap();
+        cfg_lo["maxIterations"] = json!(0);
+        sqlx::query(
+            "UPDATE teamwork_tasks SET loop_max_iterations = ?, node_config_json = ? WHERE id = ?",
+        )
+        .bind(bad_db_max)
+        .bind(cfg_lo.to_string())
+        .bind(&task_lo.id)
+        .execute(&db)
+        .await
+        .expect("tamper low cap");
+
+        let tampered_lo = get_teamwork_task(&db, &task_lo.id).await.unwrap();
+        let parsed_lo =
+            parse_workflow_node_config(tampered_lo.node_config_json.as_deref()).unwrap();
+        assert_eq!(resolve_effective_loop_max_iterations(&tampered_lo, &parsed_lo), 1);
+
+        let runner_lo = ScriptedLoopRunner::new(|req| match req.phase {
+            LoopSubstepPhase::Evaluator => Ok(ok_substep_result(
+                "Needs fix on sole iteration",
+                Some(json!({ "verdict": "NEEDS_FIX" })),
+                LoopSubstepTelemetry::default(),
+                5,
+            )),
+            LoopSubstepPhase::Optimizer => {
+                panic!("fixer must never run when maxIterations is clamped to 1")
+            }
+        });
+
+        execute_loop_task_with_runner(
+            None,
+            db.clone(),
+            None,
+            run_lo.clone(),
+            TeamworkRunConfig::default(),
+            tampered_lo,
+            runner_lo.clone(),
+        )
+        .await;
+
+        assert_eq!(runner_lo.evaluator_calls().len(), 1);
+        assert_eq!(runner_lo.optimizer_calls().len(), 0);
+        let after_lo = get_teamwork_task(&db, &task_lo.id).await.unwrap();
+        assert_eq!(after_lo.status, "failed");
+        assert_eq!(after_lo.loop_iteration, 1);
+        assert_eq!(after_lo.loop_max_iterations, Some(1));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Crash / Restart Reconciliation Persistence (`loop_iteration`, history, `awaiting_gate`)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn loop_crash_restart_reconciliation_preserves_iteration_history_and_awaiting_gate() {
+    let db = init_memory_db().await.expect("init db");
+    let temp_dir = TempDir::new("helix-loop-restart");
+    let (project_id, session_id, _) =
+        setup_project_and_session(&db, &temp_dir.path, "Restart Persistence").await;
+
+    let make_loop_yaml = |id: &str, max_iter: u32| {
+        format!(
+            r#"apiVersion: helix.workflow/v1
+id: {id}
+name: Crash Recovery Loop ({id})
+version: 1
+mode: strict
+stages:
+  - id: review
+    name: Review Loop
+    steps:
+      - id: resilient_loop
+        kind: loop
+        title: Resilient Review Loop
+        maxIterations: {max_iter}
+        onExhausted: human_gate
+        evaluator:
+          role: reviewer
+          useWorktree: false
+          prompt: "Resume iter=${{{{ loop.iteration }}}}/${{{{ loop.maxIterations }}}} findings=[${{{{ loop.previousFindings }}}}] stderr=[${{{{ loop.previousCheckStderr }}}}]"
+          outputs:
+            verdict:
+              type: enum
+              values: [APPROVE, NEEDS_FIX]
+              required: true
+            findings:
+              type: string_array
+              required: false
+        fixer:
+          role: implementer
+          useWorktree: false
+          prompt: "Fix ${{{{ loop.previousFindings }}}}"
+"#
+        )
+    };
+
+    // 6A. Simulate mid-loop crash at `loop_iteration = 2` (with maxIterations = 3)
+    let (run, tasks) = save_and_compile_yaml(
+        &db,
+        &project_id,
+        &session_id,
+        &make_loop_yaml("crash-mid-loop", 3),
+        BTreeMap::new(),
+    )
+    .await;
+    let task = &tasks[0];
+
+    let persisted_history = vec![
+        LoopIterationRecord {
+            iteration: 1,
+            started_at: Utc::now().to_rfc3339(),
+            completed_at: Utc::now().to_rfc3339(),
+            verdict: "NEEDS_FIX".to_string(),
+            passed: false,
+            findings: vec!["iter1-finding".to_string()],
+            evaluator_summary: "Iter 1 review".to_string(),
+            evaluator_outputs: BTreeMap::from([
+                ("verdict".to_string(), json!("NEEDS_FIX")),
+                ("findings".to_string(), json!(["iter1-finding"])),
+            ]),
+            evaluator_session_id: None,
+            evaluator_duration_ms: 50,
+            evaluator_telemetry: LoopSubstepTelemetry::default(),
+            optimizer_summary: Some("Iter 1 fix".to_string()),
+            optimizer_session_id: None,
+            optimizer_worktree_branch: None,
+            optimizer_duration_ms: Some(60),
+            optimizer_telemetry: None,
+            post_fix_check: Some(LoopPostFixCheckRecord {
+                command: "cargo test".to_string(),
+                expect: "exit_0".to_string(),
+                exit_code: 1,
+                passed: false,
+                timed_out: false,
+                duration_ms: 35,
+                stdout_tail: String::new(),
+                stderr_tail: "CRASH_PERSISTED_STDERR".to_string(),
+                detail: "exit code 1".to_string(),
+            }),
+            duration_ms: 145,
+            total_tokens: 0,
+        },
+        LoopIterationRecord {
+            iteration: 2,
+            started_at: Utc::now().to_rfc3339(),
+            completed_at: Utc::now().to_rfc3339(),
+            verdict: "NEEDS_FIX".to_string(),
+            passed: false,
+            findings: vec!["iter2-persisted-finding".to_string()],
+            evaluator_summary: "Iter 2 review before crash".to_string(),
+            evaluator_outputs: BTreeMap::from([
+                ("verdict".to_string(), json!("NEEDS_FIX")),
+                ("findings".to_string(), json!(["iter2-persisted-finding"])),
+            ]),
+            evaluator_session_id: None,
+            evaluator_duration_ms: 45,
+            evaluator_telemetry: LoopSubstepTelemetry::default(),
+            optimizer_summary: None,
+            optimizer_session_id: None,
+            optimizer_worktree_branch: None,
+            optimizer_duration_ms: None,
+            optimizer_telemetry: None,
+            post_fix_check: None,
+            duration_ms: 45,
+            total_tokens: 0,
+        },
+    ];
+    let persisted_outputs = json!({
+        "verdict": "NEEDS_FIX",
+        "passed": false,
+        "exhausted": false,
+        "iterations": 2,
+        "iterationsUsed": 2,
+        "maxIterations": 3,
+        "findings": ["iter2-persisted-finding"],
+        "history": persisted_history
+    })
+    .to_string();
+
+    sqlx::query("UPDATE teamwork_runs SET status = 'running' WHERE id = ?")
+        .bind(&run.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE teamwork_tasks SET status = 'in_progress', loop_iteration = 2, outputs_json = ? WHERE id = ?",
+    )
+    .bind(&persisted_outputs)
+    .bind(&task.id)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    // Run startup crash reconciliation
+    let rec_summary = reconcile_interrupted_teamwork_runs(&db, None)
+        .await
+        .expect("reconcile");
+    assert_eq!(rec_summary.runs_reconciled, 1);
+    assert_eq!(rec_summary.tasks_reset, 1);
+
+    let reconciled_run = get_teamwork_run(&db, &run.id).await.unwrap();
+    assert_eq!(reconciled_run.status, "paused");
+    let reconciled_task = get_teamwork_task(&db, &task.id).await.unwrap();
+    assert_eq!(reconciled_task.status, "pending");
+    assert_eq!(
+        reconciled_task.loop_iteration, 2,
+        "reconciliation MUST preserve loop_iteration=2 and never reset it to 0"
+    );
+    assert_eq!(
+        reconciled_task.outputs_json.as_deref(),
+        Some(persisted_outputs.as_str()),
+        "reconciliation MUST preserve persisted outputs_json history"
+    );
+
+    // Resume execution: only iteration 3/3 remains; must NOT restart at iteration 1!
+    sqlx::query("UPDATE teamwork_runs SET status = 'running' WHERE id = ?")
+        .bind(&run.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let resume_runner = ScriptedLoopRunner::new(|req| {
+        assert_eq!(req.phase, LoopSubstepPhase::Evaluator);
+        assert_eq!(
+            req.iteration, 3,
+            "resumed loop must continue at iteration 3 (never reset to 1)"
+        );
+        assert_eq!(req.max_iterations, 3);
+        Ok(ok_substep_result(
+            "Still needs fix on final resumed iteration",
+            Some(json!({
+                "verdict": "NEEDS_FIX",
+                "findings": ["iter3-final-finding"]
+            })),
+            LoopSubstepTelemetry::default(),
+            30,
+        ))
+    });
+
+    execute_teamwork_dag_with_loop_runner(
+        None,
+        db.clone(),
+        new_ephemeral_acp_manager(),
+        run.id.clone(),
+        resume_runner.clone(),
+    )
+    .await;
+
+    assert_eq!(resume_runner.evaluator_calls().len(), 1);
+    assert_eq!(resume_runner.optimizer_calls().len(), 0);
+    let resumed_eval = &resume_runner.evaluator_calls()[0];
+    assert!(resumed_eval
+        .interpolated_prompt
+        .contains("Resume iter=3/3"));
+    assert!(resumed_eval
+        .interpolated_prompt
+        .contains("iter2-persisted-finding"));
+    assert!(resumed_eval
+        .interpolated_prompt
+        .contains("CRASH_PERSISTED_STDERR"));
+
+    let resumed_snap = get_teamwork_run_snapshot(&db, run.id.clone())
+        .await
+        .expect("resumed snapshot");
+    assert_eq!(resumed_snap.run.status, "awaiting_gate");
+    let resumed_task = &resumed_snap.tasks[0];
+    assert_eq!(resumed_task.status, "awaiting_gate");
+    assert_eq!(resumed_task.loop_iteration, 3);
+    let resumed_out: Value =
+        serde_json::from_str(resumed_task.outputs_json.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        resumed_out["history"].as_array().unwrap().len(),
+        3,
+        "resumed history must preserve prior 2 iterations + append iteration 3"
+    );
+
+    // 6B. Verify `awaiting_gate` run & task survive subsequent restart reconciliation untouched!
+    let gate_payload_before = resumed_task.gate_payload_json.clone();
+    let rec_gate = reconcile_interrupted_teamwork_runs(&db, None)
+        .await
+        .expect("reconcile awaiting_gate");
+    assert_eq!(rec_gate.runs_reconciled, 0);
+    assert_eq!(rec_gate.tasks_reset, 0);
+    assert_eq!(get_teamwork_run(&db, &run.id).await.unwrap().status, "awaiting_gate");
+    let gate_task_after = get_teamwork_task(&db, &task.id).await.unwrap();
+    assert_eq!(gate_task_after.status, "awaiting_gate");
+    assert_eq!(gate_task_after.loop_iteration, 3);
+    assert_eq!(gate_task_after.gate_payload_json, gate_payload_before);
+
+    // 6C. Crash at `loop_iteration == maxIterations` -> resume immediately escalates with 0 calls
+    let (cap_run, cap_tasks) = save_and_compile_yaml(
+        &db,
+        &project_id,
+        &session_id,
+        &make_loop_yaml("crash-at-cap", 2),
+        BTreeMap::new(),
+    )
+    .await;
+    let cap_task = &cap_tasks[0];
+    sqlx::query("UPDATE teamwork_runs SET status = 'running' WHERE id = ?")
+        .bind(&cap_run.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE teamwork_tasks SET status = 'in_progress', loop_iteration = 2, outputs_json = ? WHERE id = ?",
+    )
+    .bind(&persisted_outputs)
+    .bind(&cap_task.id)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let rec_cap = reconcile_interrupted_teamwork_runs(&db, None)
+        .await
+        .expect("reconcile cap");
+    assert_eq!(rec_cap.runs_reconciled, 1);
+    assert_eq!(rec_cap.tasks_reset, 1);
+    assert_eq!(get_teamwork_task(&db, &cap_task.id).await.unwrap().loop_iteration, 2);
+
+    sqlx::query("UPDATE teamwork_runs SET status = 'running' WHERE id = ?")
+        .bind(&cap_run.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let zero_call_runner = ScriptedLoopRunner::new(|req| {
+        panic!("must NOT run any substep when persisted loop_iteration >= maxIterations: {:?}", req.phase)
+    });
+
+    execute_teamwork_dag_with_loop_runner(
+        None,
+        db.clone(),
+        new_ephemeral_acp_manager(),
+        cap_run.id.clone(),
+        zero_call_runner.clone(),
+    )
+    .await;
+
+    assert_eq!(zero_call_runner.calls().len(), 0);
+    assert_eq!(
+        get_teamwork_run(&db, &cap_run.id).await.unwrap().status,
+        "awaiting_gate"
+    );
+    let cap_task_after = get_teamwork_task(&db, &cap_task.id).await.unwrap();
+    assert_eq!(cap_task_after.status, "awaiting_gate");
+    assert_eq!(cap_task_after.loop_iteration, 2);
+}
+
+// ---------------------------------------------------------------------------
+// 7. Built-In `feature-ship` & `pr-review-fix` Blueprint Loop Smoke Check + Verdict Parser
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn builtin_feature_ship_and_pr_review_fix_loop_compilation_smoke_check() {
+    let db = init_memory_db().await.expect("init db");
+    let temp_dir = TempDir::new("helix-loop-blueprints");
+    let (project_id, session_id, _) =
+        setup_project_and_session(&db, &temp_dir.path, "Blueprints").await;
+
+    // 7A. `builtin:feature-ship`
+    let mut fs_inputs = BTreeMap::new();
+    fs_inputs.insert("issue".to_string(), json!("#369"));
+    fs_inputs.insert(
+        "goal".to_string(),
+        json!("Ship bounded Review-Fix loop stage"),
+    );
+
+    let (_fs_run, fs_tasks) = compile_and_persist_workflow_run(
+        None,
+        &db,
+        &StartWorkflowRunInput {
+            session_id: session_id.clone(),
+            workflow_id: "builtin:feature-ship".to_string(),
+            inputs: fs_inputs,
+            project_id: Some(project_id.clone()),
+            preset_id: None,
+            worker_node_id: None,
+            goal_override: None,
+            agent_connection_id: None,
+            config_options: None,
+        },
+    )
+    .await
+    .expect("compile builtin:feature-ship");
+
+    let fs_loop = fs_tasks
+        .iter()
+        .find(|t| t.task_key == "review_fix")
+        .expect("feature-ship review_fix loop task");
+    assert_eq!(fs_loop.node_kind, "loop");
+    assert_eq!(fs_loop.loop_group_id.as_deref(), Some("review_fix"));
+    assert_eq!(fs_loop.loop_iteration, 0);
+    assert_eq!(fs_loop.loop_max_iterations, Some(3));
+    assert!(!fs_loop.use_worktree);
+
+    let fs_cfg = parse_workflow_node_config(fs_loop.node_config_json.as_deref())
+        .expect("parse feature-ship loop config");
+    assert_eq!(fs_cfg.max_iterations, Some(3));
+    assert_eq!(fs_cfg.on_exhausted, Some(LoopExhaustedPolicy::HumanGate));
+    let fs_eval = fs_cfg.evaluator.as_ref().expect("feature-ship evaluator");
+    assert_eq!(fs_eval.role.as_deref(), Some("reviewer"));
+    assert_eq!(fs_eval.use_worktree, Some(false));
+    assert!(fs_eval.outputs.contains_key("verdict"));
+    let fs_opt = fs_cfg.optimizer.as_ref().expect("feature-ship optimizer");
+    assert_eq!(fs_opt.role.as_deref(), Some("implementer"));
+    assert_eq!(fs_opt.use_worktree, Some(true));
+    let fs_pfc = fs_cfg
+        .post_fix_check
+        .as_ref()
+        .expect("feature-ship postFixCheck");
+    assert_eq!(fs_pfc.command.trim(), "pnpm run build");
+    assert_eq!(fs_pfc.expect, Some(CheckExpectation::Exit0));
+
+    // 7B. `builtin:pr-review-fix`
+    let mut pr_inputs = BTreeMap::new();
+    pr_inputs.insert("pr_number".to_string(), json!("#369"));
+
+    let (_pr_run, pr_tasks) = compile_and_persist_workflow_run(
+        None,
+        &db,
+        &StartWorkflowRunInput {
+            session_id: session_id.clone(),
+            workflow_id: "builtin:pr-review-fix".to_string(),
+            inputs: pr_inputs,
+            project_id: Some(project_id.clone()),
+            preset_id: None,
+            worker_node_id: None,
+            goal_override: None,
+            agent_connection_id: None,
+            config_options: None,
+        },
+    )
+    .await
+    .expect("compile builtin:pr-review-fix");
+
+    let pr_loop = pr_tasks
+        .iter()
+        .find(|t| t.task_key == "resolve_findings")
+        .expect("pr-review-fix resolve_findings loop task");
+    assert_eq!(pr_loop.node_kind, "loop");
+    assert_eq!(pr_loop.loop_group_id.as_deref(), Some("resolve_findings"));
+    assert_eq!(pr_loop.loop_iteration, 0);
+    assert_eq!(pr_loop.loop_max_iterations, Some(3));
+    assert!(!pr_loop.use_worktree);
+
+    let pr_cfg = parse_workflow_node_config(pr_loop.node_config_json.as_deref())
+        .expect("parse pr-review-fix loop config");
+    assert_eq!(pr_cfg.max_iterations, Some(3));
+    assert_eq!(pr_cfg.on_exhausted, Some(LoopExhaustedPolicy::HumanGate));
+    let pr_eval = pr_cfg.evaluator.as_ref().expect("pr-review-fix evaluator");
+    assert_eq!(pr_eval.role.as_deref(), Some("reviewer"));
+    assert_eq!(pr_eval.use_worktree, Some(false));
+    assert!(pr_eval.outputs.contains_key("verdict"));
+    let pr_opt = pr_cfg.optimizer.as_ref().expect("pr-review-fix optimizer");
+    assert_eq!(pr_opt.role.as_deref(), Some("implementer"));
+    assert_eq!(pr_opt.use_worktree, Some(true));
+    let pr_pfc = pr_cfg
+        .post_fix_check
+        .as_ref()
+        .expect("pr-review-fix postFixCheck");
+    assert_eq!(pr_pfc.command.trim(), "git diff --check");
+    assert_eq!(pr_pfc.expect, Some(CheckExpectation::Exit0));
+
+    // 7C. Verdict normalization matrix
+    for v in ["pass", "PASS", "approve", "APPROVE", "approved", " Approved "] {
+        assert_eq!(parse_loop_verdict_pass(v), Some(true), "verdict `{}`", v);
+    }
+    for v in [
+        "needs_rework",
+        "NEEDS_REWORK",
+        "needs_fix",
+        "NEEDS_FIX",
+        "reject",
+        "rejected",
+        "fail",
+        "failed",
+    ] {
+        assert_eq!(parse_loop_verdict_pass(v), Some(false), "verdict `{}`", v);
+    }
+    assert_eq!(parse_loop_verdict_pass("maybe"), None);
+    assert_eq!(parse_loop_verdict_pass(""), None);
+}
