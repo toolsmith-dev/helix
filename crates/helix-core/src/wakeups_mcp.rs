@@ -204,7 +204,9 @@ async fn call_wakeup_tool(
             crate::captain_wakeups::handle_session_schedule_wakeup(db, sink, sid, is_captain, obj)
                 .await
         }
-        "app_list_wakeups" => crate::captain_wakeups::handle_captain_list_wakeups(db, sid).await,
+        "app_list_wakeups" => {
+            crate::captain_wakeups::handle_session_list_wakeups(db, sid, obj, false).await
+        }
         "app_cancel_wakeup" => {
             crate::captain_wakeups::handle_captain_cancel_wakeup(db, sink, sid, obj).await
         }
