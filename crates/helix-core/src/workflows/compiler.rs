@@ -511,6 +511,23 @@ pub async fn compile_workflow_plan(
         .map(|r| (normalize_role_key(&r.role), r))
         .collect();
 
+    // Ensure any step targeted by a check step's `onFail.routeTo` has enough `max_retries`
+    // to honor the check step's configured `maxIterations` rework budget.
+    let mut incoming_rework_iters: HashMap<String, i64> = HashMap::new();
+    for stage in &def.stages {
+        for step in &stage.steps {
+            if let Some(ref on_fail) = step.on_fail {
+                if let Some(target) = clean_opt_str(on_fail.route_to.as_deref()) {
+                    let iters = on_fail.max_iterations.unwrap_or(1).max(1) as i64;
+                    incoming_rework_iters
+                        .entry(target)
+                        .and_modify(|cur| *cur = (*cur).max(iters))
+                        .or_insert(iters);
+                }
+            }
+        }
+    }
+
     let mut compiled_tasks = Vec::new();
     let mut prev_stage_step_ids: Vec<String> = Vec::new();
     let mut position: i64 = 0;
@@ -629,20 +646,33 @@ pub async fn compile_workflow_plan(
                 | WorkflowStepKind::Loop => false,
             };
 
+            let incoming_iters = incoming_rework_iters.get(&task_key).copied().unwrap_or(0);
             let (task_max_retries, loop_group_id, loop_max_iterations) = match step.kind {
-                WorkflowStepKind::Agent => (run_config.max_retries, None, None),
+                WorkflowStepKind::Agent => {
+                    let retries = if run_config.max_retries < 0 {
+                        run_config.max_retries
+                    } else {
+                        run_config.max_retries.max(incoming_iters)
+                    };
+                    (retries, None, None)
+                }
                 WorkflowStepKind::Check => {
                     let check_iters = step
                         .on_fail
                         .as_ref()
                         .and_then(|f| f.max_iterations)
                         .map(|v| v as i64);
-                    (check_iters.unwrap_or(0), None, check_iters)
+                    (check_iters.unwrap_or(0).max(incoming_iters), None, check_iters)
                 }
                 WorkflowStepKind::HumanGate => (0, None, None),
                 WorkflowStepKind::Loop => {
                     let iters = step.max_iterations.unwrap_or(3) as i64;
-                    (run_config.max_retries, Some(task_key.clone()), Some(iters))
+                    let retries = if run_config.max_retries < 0 {
+                        run_config.max_retries
+                    } else {
+                        run_config.max_retries.max(incoming_iters)
+                    };
+                    (retries, Some(task_key.clone()), Some(iters))
                 }
             };
 
