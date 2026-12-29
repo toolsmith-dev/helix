@@ -5902,20 +5902,6 @@ export default function SessionView({
       })
       .catch(() => {});
 
-    listWorkflows?.(session.project_id ?? null)
-      ?.then((list) => {
-        if (active && Array.isArray(list)) {
-          setAvailableWorkflows((prev) =>
-            prev.length === 0 && list.length === 0 ? prev : list,
-          );
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setAvailableWorkflows((prev) => (prev.length === 0 ? prev : []));
-        }
-      });
-
     listWorkerNodes?.()
       ?.then((list) => {
         if (active && Array.isArray(list)) setWorkerNodes(list);
@@ -6073,6 +6059,31 @@ export default function SessionView({
       if (unlistenTeamworkStats) unlistenTeamworkStats();
     };
   }, [session.id]);
+
+  const effectiveWorkflowProjectId =
+    (isCaptainSession ? activeCaptainDispatchOverride?.projectId : null) ??
+    session.project_id ??
+    null;
+
+  useEffect(() => {
+    let active = true;
+    listWorkflows?.(effectiveWorkflowProjectId)
+      ?.then((list) => {
+        if (active && Array.isArray(list)) {
+          setAvailableWorkflows((prev) =>
+            prev.length === 0 && list.length === 0 ? prev : list,
+          );
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setAvailableWorkflows((prev) => (prev.length === 0 ? prev : []));
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [session.id, effectiveWorkflowProjectId]);
 
   useEffect(() => {
     if (
@@ -7560,26 +7571,54 @@ export default function SessionView({
           inheritedConfigOptions[opt.id] = opt.currentValue;
         }
       }
+      const mergedConfigOptions: Record<string, string> = {
+        ...inheritedConfigOptions,
+      };
+      if (pendingDispatchOverride?.model) {
+        mergedConfigOptions.model = pendingDispatchOverride.model;
+      }
+      if (pendingDispatchOverride?.thoughtLevel) {
+        mergedConfigOptions.thought_level =
+          pendingDispatchOverride.thoughtLevel;
+      }
+      if (pendingDispatchOverride?.mode) {
+        mergedConfigOptions.mode = pendingDispatchOverride.mode;
+      }
+      if (pendingDispatchOverride?.configOptions) {
+        Object.assign(
+          mergedConfigOptions,
+          pendingDispatchOverride.configOptions,
+        );
+      }
+
+      const effectiveProjectId =
+        pendingDispatchOverride?.projectId ?? session.project_id ?? null;
       const effectiveWorkerNodeId =
-        pendingDispatchOverride?.workerNodeId ??
-        selectedWorkerNodeId ??
-        session.worker_node_id ??
+        pendingDispatchOverride?.destination === "local"
+          ? null
+          : (pendingDispatchOverride?.workerNodeId ??
+            selectedWorkerNodeId ??
+            session.worker_node_id ??
+            null);
+      const effectiveAgentConnectionId =
+        pendingDispatchOverride?.agentId ??
+        selectedAgentId ??
+        session.agent_connection_id ??
         null;
 
       const launchPayload: StartWorkflowRunInput = {
         sessionId: session.id,
         workflowId: selectedWorkflow.workflowId,
         inputs: collectedInputs,
-        projectId: session.project_id ?? null,
+        projectId: effectiveProjectId,
         presetId:
           workflowPresetOverrideId ?? selectedWorkflow.team?.preset ?? null,
         workerNodeId: effectiveWorkerNodeId,
         goalOverride: primaryInput ? null : trimmedPrimaryText || null,
-        agentConnectionId:
-          session.agent_connection_id ?? selectedAgentId ?? null,
+        agentConnectionId: effectiveAgentConnectionId,
         configOptions:
-          Object.keys(inheritedConfigOptions).length > 0
-            ? inheritedConfigOptions
+          Object.keys(mergedConfigOptions).length > 0
+            ? mergedConfigOptions
             : null,
       };
 
@@ -9119,7 +9158,8 @@ export default function SessionView({
     hasNewSession: Boolean(onNewSession),
     hasResume: Boolean(onResumeSession),
     hasSourceControl: Boolean(session.project_id),
-    hasWorkflows: isTeamworkControlVisible,
+    hasWorkflows:
+      isTeamworkControlVisible && !isCaptainDispatchIncompatibleWithTeamwork,
     isCaptain: isCaptainSession,
     agentSkills,
   });

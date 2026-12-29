@@ -28,6 +28,7 @@ import {
   validateWorkflowInputs,
 } from "../../utils/workflowComposer";
 import { cn } from "../../lib/utils";
+import { useHistoryOverlay } from "../../hooks/useBrowserNavigationHistory";
 import SearchableConfigSelect, {
   type SelectChoice,
 } from "../SearchableConfigSelect";
@@ -147,6 +148,12 @@ const WorkflowLaunchBar = forwardRef<
   }, [isMobile]);
 
   const resolvedIsMobile = isMobile !== undefined ? isMobile : viewportIsMobile;
+
+  useHistoryOverlay(
+    `workflow-launch-params:${instanceId}`,
+    resolvedIsMobile && mobileSheetOpen,
+    () => setMobileSheetOpen(false),
+  );
 
   // Close mobile sheet if workflow changes or viewport switches back to desktop
   useEffect(() => {

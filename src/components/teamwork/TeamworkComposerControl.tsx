@@ -1,6 +1,7 @@
 import {
   type CSSProperties,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -33,6 +34,7 @@ import type {
   WorkflowSummary,
 } from "../../types";
 import { cn } from "../../lib/utils";
+import { useHistoryOverlay } from "../../hooks/useBrowserNavigationHistory";
 import {
   filterWorkflowsForPicker,
   formatWorkflowPipelineSummary,
@@ -343,6 +345,7 @@ export default function TeamworkComposerControl({
     (hasUnifiedPicker ? tWf("picker.triggerTooltip") : t("composer.defaultTooltip"));
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const instanceId = useId();
   const [showTooltip, setShowTooltip] = useState(false);
   const [internalMenuOpen, setInternalMenuOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<OrchestrationTab>("workflows");
@@ -357,6 +360,12 @@ export default function TeamworkComposerControl({
       setInternalMenuOpen(next);
     }
   };
+
+  useHistoryOverlay(
+    `orchestration-picker:${instanceId}`,
+    hasUnifiedPicker && effectiveIsMobile && isMenuOpen,
+    () => setMenuOpen(false),
+  );
 
   const activePreset = presets.find((p) => p.id === config.presetId) ?? null;
   const isAutoRoles = Boolean(config.autoRoles) && !activePreset;

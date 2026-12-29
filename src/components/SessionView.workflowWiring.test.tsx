@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { listen } from "@tauri-apps/api/event";
 import SessionView from "./SessionView";
+import {
+  BrowserHistoryProvider,
+  type BrowserHistoryController,
+} from "../hooks/useBrowserNavigationHistory";
 import { DEFAULT_SETTINGS } from "../settings";
 import * as api from "../api";
 import type {
@@ -634,5 +638,360 @@ describe("SessionView Workflow Wiring (/wf autocomplete, params & startWorkflowR
         inputs: { version: "v0.4.0" },
       }),
     );
+  });
+
+  it("forwards Captain Dispatch Target overrides (projectId, local destination, agentId, configOptions) to startWorkflowRun and reloads workflows on project change", async () => {
+    const secondAgent: AgentConnection = {
+      id: "agent-codex",
+      name: "Codex CLI",
+      transport: "stdio",
+      config: "{}",
+      is_default: false,
+      default_config_options: "{}",
+      created_at: "2026-01-01T00:00:00Z",
+    };
+    const workspaceCaptainWithWorker: Session = {
+      ...projectSession,
+      id: "sess-cap-override",
+      project_id: null,
+      worker_node_id: "worker-linux",
+    };
+
+    vi.mocked(api.listAgentConnections).mockResolvedValue([
+      ...sampleAgents,
+      secondAgent,
+    ]);
+    vi.mocked(api.probeAgentConfigOptions).mockResolvedValue([
+      {
+        id: "model",
+        name: "Model",
+        type: "select",
+        category: "model",
+        currentValue: "gpt-5.4",
+        options: [
+          { value: "gpt-5.4", name: "GPT-5.4" },
+          { value: "gpt-5.4-mini", name: "GPT-5.4 Mini" },
+        ],
+      },
+      {
+        id: "sandbox",
+        name: "Sandbox",
+        type: "select",
+        category: "other",
+        currentValue: "read-only",
+        options: [
+          { value: "read-only", name: "Read Only" },
+          { value: "workspace-write", name: "Workspace Write" },
+        ],
+      },
+    ]);
+    vi.mocked(api.listWorkflows).mockImplementation(async (projId) =>
+      projId === "proj-helix" ? [featureShipWorkflow] : [releaseCutWorkflow],
+    );
+
+    render(
+      <SessionView
+        session={workspaceCaptainWithWorker}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        onBack={vi.fn()}
+      />,
+    );
+
+    const textarea = await screen.findByRole("textbox");
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledWith(null);
+    });
+
+    // Configure Captain Dispatch Target: select project "Helix", Local destination (clearing worker-linux),
+    // switch agent to Codex CLI, and set custom config option + model override
+    fireEvent.click(screen.getByTestId("captain-dispatch-target-trigger"));
+    fireEvent.click(screen.getByTestId("captain-dispatch-project-select"));
+    fireEvent.click(await screen.findByRole("option", { name: /Helix/i }));
+
+    fireEvent.click(screen.getByTestId("captain-dispatch-tab-local"));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Codex CLI/i }),
+    );
+    await waitFor(() => {
+      expect(api.probeAgentConfigOptions).toHaveBeenCalledWith(
+        "agent-codex",
+        "C:/dev/helix-acp",
+      );
+    });
+
+    // Select model & custom config option inside embedded UnifiedModelPicker
+    const dispatchPopover = screen.getByTestId("captain-dispatch-target-popover");
+    fireEvent.click(
+      await within(dispatchPopover).findByRole("button", { name: /^GPT-5\.4 Mini$/i }),
+    );
+    fireEvent.click(
+      await within(dispatchPopover).findByRole("button", {
+        name: /^Workspace Write$/i,
+      }),
+    );
+    fireEvent.click(screen.getByTestId("captain-dispatch-done-btn"));
+
+    // Changing project in Dispatch Target reloads repo workflows for proj-helix
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledWith("proj-helix");
+    });
+
+    // Pick Feature Ship Pipeline (now loaded for proj-helix) and launch
+    fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+    fireEvent.click(
+      await screen.findByTestId("workflow-option-feature-ship"),
+    );
+    fireEvent.change(textarea, {
+      target: { value: "Run locally on Helix with Codex overrides" },
+    });
+    fireEvent.click(screen.getByTestId("composer-workflow-launch-btn"));
+
+    await waitFor(() => {
+      expect(api.startWorkflowRun).toHaveBeenCalledTimes(1);
+    });
+    expect(api.startWorkflowRun).toHaveBeenCalledWith({
+      sessionId: "sess-cap-override",
+      workflowId: "repo:feature-ship",
+      projectId: "proj-helix",
+      presetId: "preset-default",
+      workerNodeId: null,
+      goalOverride: null,
+      agentConnectionId: "agent-codex",
+      configOptions: {
+        model: "gpt-5.4-mini",
+        sandbox: "workspace-write",
+      },
+      inputs: {
+        issue: "#364",
+        branch: "main",
+        gate: "Before PR",
+        max_passes: 3,
+        include_ui: true,
+        goal: "Run locally on Helix with Codex overrides",
+      },
+    });
+  });
+
+  it("preserves draft, workflow selection, and input values while surfacing an error when startWorkflowRun fails", async () => {
+    vi.mocked(api.startWorkflowRun).mockRejectedValueOnce(
+      new Error("Workflow compile failed: missing role mapping"),
+    );
+
+    render(
+      <SessionView
+        session={projectSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        onBack={vi.fn()}
+      />,
+    );
+
+    const textarea = await screen.findByRole("textbox");
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledWith("proj-helix");
+    });
+
+    fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+    fireEvent.click(await screen.findByTestId("workflow-option-feature-ship"));
+
+    const issueInput = screen.getByTestId("workflow-param-input-issue");
+    fireEvent.change(issueInput, { target: { value: "#999" } });
+    fireEvent.change(textarea, {
+      target: { value: "Keep this draft intact on error" },
+    });
+
+    fireEvent.click(screen.getByTestId("composer-workflow-launch-btn"));
+
+    await waitFor(() => {
+      expect(api.startWorkflowRun).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      await screen.findByText(/Workflow compile failed: missing role mapping/i),
+    ).toBeInTheDocument();
+
+    // Draft, active workflow chip, and edited input values remain preserved
+    expect(textarea).toHaveValue("Keep this draft intact on error");
+    expect(
+      screen.getByTestId("composer-workflow-active-chip"),
+    ).toHaveTextContent("Feature Ship Pipeline · 6 stages");
+    expect(screen.getByTestId("workflow-param-input-issue")).toHaveValue(
+      "#999",
+    );
+  });
+
+  it("attaches and launches a workflow from a non-Captain regular session", async () => {
+    const standardSession: Session = {
+      id: "sess-std-wf-1",
+      project_id: "proj-helix",
+      title: "Standard Chat Session",
+      agent_connection_id: "agent-claude",
+      acp_session_id: null,
+      session_kind: "standard",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    render(
+      <SessionView
+        session={standardSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        onBack={vi.fn()}
+      />,
+    );
+
+    const textarea = await screen.findByRole("textbox");
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalledWith("proj-helix");
+    });
+
+    // Attach via /wf autocomplete in a regular (non-Captain) session
+    fireEvent.change(textarea, {
+      target: { value: "/wf feature", selectionStart: 11 },
+    });
+    fireEvent.click(
+      await screen.findByTestId("slash-workflow-option-feature-ship"),
+    );
+
+    expect(
+      screen.getByTestId("composer-workflow-active-chip"),
+    ).toHaveTextContent("Feature Ship Pipeline · 6 stages");
+
+    fireEvent.change(textarea, {
+      target: { value: "Ship regular session workflow" },
+    });
+    fireEvent.click(screen.getByTestId("composer-workflow-launch-btn"));
+
+    await waitFor(() => {
+      expect(api.startWorkflowRun).toHaveBeenCalledTimes(1);
+    });
+    expect(api.startWorkflowRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "sess-std-wf-1",
+        workflowId: "repo:feature-ship",
+        projectId: "proj-helix",
+        agentConnectionId: "agent-claude",
+        inputs: expect.objectContaining({
+          issue: "#364",
+          goal: "Ship regular session workflow",
+        }),
+      }),
+    );
+  });
+
+  it("registers both mobile z-[60] bottom sheets with useHistoryOverlay so mobile Back dismisses them", async () => {
+    const origMatchMedia = window.matchMedia;
+    const origInnerWidth = window.innerWidth;
+    const registeredOverlays = new Map<string, () => void>();
+    const historyController: BrowserHistoryController = {
+      registerOverlay: vi.fn((id: string, onClose: () => void) => {
+        registeredOverlays.set(id, onClose);
+      }),
+      unregisterOverlay: vi.fn((id: string) => {
+        registeredOverlays.delete(id);
+      }),
+      updateOverlayCloseHandler: vi.fn((id: string, onClose: () => void) => {
+        if (registeredOverlays.has(id)) {
+          registeredOverlays.set(id, onClose);
+        }
+      }),
+      getActiveOverlayIds: () => Array.from(registeredOverlays.keys()),
+      isApplyingPopState: () => false,
+    };
+
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 375,
+    });
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("max-width: 639px") || query.includes("max-width: 767px"),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      render(
+        <BrowserHistoryProvider value={historyController}>
+          <SessionView
+            session={projectSession}
+            projects={sampleProjects}
+            settings={DEFAULT_SETTINGS}
+            onBack={vi.fn()}
+          />
+        </BrowserHistoryProvider>,
+      );
+
+      await waitFor(() => {
+        expect(api.listWorkflows).toHaveBeenCalledWith("proj-helix");
+      });
+
+      // Expand compact mobile composer first so toolbar is visible
+      const expandBtn = screen.queryByRole("button", {
+        name: /expand composer/i,
+      });
+      if (expandBtn) {
+        fireEvent.click(expandBtn);
+      }
+
+      // 1. Open mobile orchestration picker sheet -> Back dismisses it
+      fireEvent.click(await screen.findByTestId("teamwork-composer-trigger"));
+      expect(
+        await screen.findByTestId("orchestration-mobile-sheet"),
+      ).toBeInTheDocument();
+
+      const pickerOverlayId = Array.from(registeredOverlays.keys()).find((id) =>
+        id.startsWith("orchestration-picker:"),
+      );
+      expect(pickerOverlayId).toBeDefined();
+
+      act(() => {
+        registeredOverlays.get(pickerOverlayId!)?.();
+      });
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("orchestration-mobile-sheet"),
+        ).not.toBeInTheDocument();
+      });
+
+      // 2. Reopen picker, select Feature Ship Pipeline, open mobile params sheet -> Back dismisses it
+      fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+      fireEvent.click(
+        await screen.findByTestId("workflow-option-feature-ship"),
+      );
+      fireEvent.click(
+        await screen.findByTestId("workflow-launch-bar-mobile-trigger"),
+      );
+      expect(
+        await screen.findByTestId("workflow-launch-bar-mobile-sheet"),
+      ).toBeInTheDocument();
+
+      const paramsOverlayId = Array.from(registeredOverlays.keys()).find((id) =>
+        id.startsWith("workflow-launch-params:"),
+      );
+      expect(paramsOverlayId).toBeDefined();
+
+      act(() => {
+        registeredOverlays.get(paramsOverlayId!)?.();
+      });
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("workflow-launch-bar-mobile-sheet"),
+        ).not.toBeInTheDocument();
+      });
+    } finally {
+      window.matchMedia = origMatchMedia;
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: origInnerWidth,
+      });
+    }
   });
 });

@@ -45,6 +45,8 @@ export function createAppApiMock() {
     updateTeamPreset: vi.fn(),
     deleteTeamPreset: vi.fn(),
     startTeamworkRun: vi.fn(),
+    listWorkflows: vi.fn().mockResolvedValue([]),
+    startWorkflowRun: vi.fn(),
     listTeamworkRunsForSession: vi.fn().mockResolvedValue([]),
     getTeamworkRunSnapshot: vi.fn(),
     getCaptainLiveState: vi.fn().mockResolvedValue(null),
