@@ -10,6 +10,7 @@ import {
   GitBranch,
   Info,
   Loader2,
+  MessageSquarePlus,
   PauseCircle,
   Play,
 } from "lucide-react";
@@ -94,6 +95,7 @@ interface CaptainMessageCardProps {
   sessionId: string;
   workstreams?: CaptainWorkstreamSummary[];
   onOpenSession?: (sessionId: string) => void;
+  onReferenceWorkstream?: (sessionId: string) => void;
   onOpenFile?: (path: string, range?: { startLine: number; endLine?: number }) => void;
   onDownloadFile?: (path: string) => void;
   onRevealFile?: (path: string) => void;
@@ -200,6 +202,7 @@ export default function CaptainMessageCard({
   sessionId,
   workstreams = [],
   onOpenSession,
+  onReferenceWorkstream,
   onOpenFile,
   onDownloadFile,
   onRevealFile,
@@ -470,29 +473,51 @@ export default function CaptainMessageCard({
               ws?.title ||
               t("messageCard.sessionFallback", { id: wsId.slice(0, 8) });
             return (
-              <button
+              <span
                 key={wsId}
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenSession?.(wsId);
-                }}
-                disabled={!onOpenSession}
-                title={
-                  ws?.worktreeBranch
-                    ? `${label} (${ws.worktreeBranch})`
-                    : label
-                }
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border border-border/80 bg-background/80 hover:bg-accent hover:text-accent-foreground text-foreground transition-colors cursor-pointer disabled:cursor-default disabled:opacity-70"
+                data-testid={`captain-related-workstream-pill-${wsId}`}
+                className="inline-flex items-stretch rounded-md border border-border/80 bg-background/80 overflow-hidden"
               >
-                {ws?.worktreeBranch && (
-                  <GitBranch className="h-2.5 w-2.5 text-muted-foreground shrink-0" />
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenSession?.(wsId);
+                  }}
+                  disabled={!onOpenSession}
+                  title={
+                    ws?.worktreeBranch
+                      ? `${label} (${ws.worktreeBranch})`
+                      : label
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium hover:bg-accent hover:text-accent-foreground text-foreground transition-colors cursor-pointer disabled:cursor-default disabled:opacity-70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/50"
+                >
+                  {ws?.worktreeBranch && (
+                    <GitBranch className="h-2.5 w-2.5 text-muted-foreground shrink-0" />
+                  )}
+                  <span className="max-w-[180px] truncate">{label}</span>
+                  {onOpenSession && (
+                    <ArrowUpRight className="h-2.5 w-2.5 text-muted-foreground shrink-0" />
+                  )}
+                </button>
+                {onReferenceWorkstream && (
+                  <button
+                    type="button"
+                    data-testid={`captain-related-workstream-ref-${wsId}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onReferenceWorkstream(wsId);
+                    }}
+                    aria-label={t("messageCard.referenceWorkstreamAria", {
+                      title: label,
+                    })}
+                    title={t("messageCard.referenceWorkstreamTitle")}
+                    className="inline-flex items-center justify-center px-1.5 py-0.5 border-l border-border/70 text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/50"
+                  >
+                    <MessageSquarePlus className="h-2.5 w-2.5 shrink-0" />
+                  </button>
                 )}
-                <span className="max-w-[180px] truncate">{label}</span>
-                {onOpenSession && (
-                  <ArrowUpRight className="h-2.5 w-2.5 text-muted-foreground shrink-0" />
-                )}
-              </button>
+              </span>
             );
           })}
         </div>

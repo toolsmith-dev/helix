@@ -7,18 +7,21 @@ import {
   AlertTriangle,
   Archive,
   ArrowUpRight,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   CircleDot,
   Clock,
   Compass,
+  Copy,
   FolderGit2,
   GitBranch,
   GitFork,
   GitMerge,
   HelpCircle,
   Loader2,
+  MessageSquarePlus,
   Play,
   RefreshCw,
   RotateCcw,
@@ -33,6 +36,7 @@ import type {
   CaptainWorkstreamSummary,
 } from "../../types";
 import { cn } from "../../lib/utils";
+import { formatWorkstreamClipboardRef } from "../../utils/captainWorkstreamRefs";
 import { stripMarkdown } from "../../utils/stripMarkdown";
 import { Button } from "../ui/button";
 
@@ -206,6 +210,7 @@ interface CaptainWorkstreamsDrawerProps {
   workstreams: CaptainWorkstreamSummary[];
   loading?: boolean;
   onOpenSession: (sessionId: string) => void;
+  onReferenceWorkstream?: (workstream: CaptainWorkstreamSummary) => void;
   onCancelWorkstream?: (sessionId: string) => void;
   onDismissWorkstream?: (sessionId: string) => void;
   onRestoreWorkstream?: (sessionId: string) => void;
@@ -539,6 +544,7 @@ export default function CaptainWorkstreamsDrawer({
   workstreams,
   loading = false,
   onOpenSession,
+  onReferenceWorkstream,
   onCancelWorkstream,
   onDismissWorkstream,
   onRestoreWorkstream,
@@ -549,6 +555,34 @@ export default function CaptainWorkstreamsDrawer({
 }: CaptainWorkstreamsDrawerProps) {
   const { t } = useTranslation("captain");
   const [showCompleted, setShowCompleted] = useState(false);
+  const [copiedSessionId, setCopiedSessionId] = useState<string | null>(null);
+  const copyResetTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copyResetTimerRef.current !== null) {
+        window.clearTimeout(copyResetTimerRef.current);
+      }
+    };
+  }, []);
+  const handleCopyWorkstreamRef = useCallback(
+    async (ws: CaptainWorkstreamSummary) => {
+      const formatted = formatWorkstreamClipboardRef(ws);
+      try {
+        await navigator.clipboard?.writeText(formatted);
+      } catch {
+        // Ignore clipboard permission errors in restricted environments
+      }
+      setCopiedSessionId(ws.sessionId);
+      if (copyResetTimerRef.current !== null) {
+        window.clearTimeout(copyResetTimerRef.current);
+      }
+      copyResetTimerRef.current = window.setTimeout(() => {
+        copyResetTimerRef.current = null;
+        setCopiedSessionId((prev) => (prev === ws.sessionId ? null : prev));
+      }, 1500);
+    },
+    [],
+  );
   const [enabledFilters, setEnabledFilters] = useState<
     Record<WorkstreamFilterKey, boolean>
   >(DEFAULT_WORKSTREAM_FILTERS);
@@ -997,31 +1031,83 @@ export default function CaptainWorkstreamsDrawer({
             {!hasLeftActions && <span aria-hidden="true" />}
           </div>
 
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenSession(ws.sessionId);
-            }}
-            aria-label={
-              isProjectCaptain
-                ? t("workstreams.actions.openProjectCaptainAria", {
-                    title: ws.title,
-                  })
-                : t("workstreams.actions.openWorkstreamAria", {
-                    title: ws.title,
-                  })
-            }
-            title={
-              isProjectCaptain
-                ? t("workstreams.actions.openProjectCaptainTitle")
-                : t("workstreams.actions.openWorkstreamTitle")
-            }
-            className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2.5 py-1 rounded-md border border-border/80 bg-muted/50 hover:bg-accent text-foreground text-[11px] font-medium transition-colors cursor-pointer shrink-0 ml-auto"
-          >
-            <span>{t("workstreams.actions.open")}</span>
-            <ArrowUpRight className="h-3 w-3 shrink-0" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+            {onReferenceWorkstream && (
+              <button
+                type="button"
+                data-testid={`captain-workstream-reference-${ws.sessionId}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onReferenceWorkstream(ws);
+                }}
+                aria-label={t("workstreams.actions.referenceAria", {
+                  title: ws.title,
+                })}
+                title={t("workstreams.actions.referenceTitle")}
+                className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2 py-1 rounded-md border border-primary/30 bg-primary/10 hover:bg-primary/20 text-primary text-[11px] font-medium transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+              >
+                <MessageSquarePlus className="h-3 w-3 shrink-0" />
+                <span>{t("workstreams.actions.reference")}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid={`captain-workstream-copy-ref-${ws.sessionId}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleCopyWorkstreamRef(ws);
+              }}
+              aria-label={
+                copiedSessionId === ws.sessionId
+                  ? t("workstreams.actions.copiedRef")
+                  : t("workstreams.actions.copyRefAria", {
+                      title: ws.title,
+                    })
+              }
+              title={
+                copiedSessionId === ws.sessionId
+                  ? t("workstreams.actions.copiedRef")
+                  : t("workstreams.actions.copyRefTitle")
+              }
+              className={cn(
+                "inline-flex items-center justify-center min-h-[28px] min-w-[28px] md:min-h-[26px] md:min-w-[26px] px-1.5 py-1 rounded-md border text-[11px] transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+                copiedSessionId === ws.sessionId
+                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  : "border-border/80 bg-muted/40 hover:bg-accent text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {copiedSessionId === ws.sessionId ? (
+                <Check className="h-3 w-3 shrink-0" />
+              ) : (
+                <Copy className="h-3 w-3 shrink-0" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenSession(ws.sessionId);
+              }}
+              aria-label={
+                isProjectCaptain
+                  ? t("workstreams.actions.openProjectCaptainAria", {
+                      title: ws.title,
+                    })
+                  : t("workstreams.actions.openWorkstreamAria", {
+                      title: ws.title,
+                    })
+              }
+              title={
+                isProjectCaptain
+                  ? t("workstreams.actions.openProjectCaptainTitle")
+                  : t("workstreams.actions.openWorkstreamTitle")
+              }
+              className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2.5 py-1 rounded-md border border-border/80 bg-muted/50 hover:bg-accent text-foreground text-[11px] font-medium transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+            >
+              <span>{t("workstreams.actions.open")}</span>
+              <ArrowUpRight className="h-3 w-3 shrink-0" />
+            </button>
+          </div>
         </div>
       </div>
     );
