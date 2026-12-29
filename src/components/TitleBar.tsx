@@ -33,6 +33,7 @@ import {
   type UpdateInfo,
 } from "../updater";
 import { formatShortcut } from "../utils/platform";
+import { useHistoryOverlay } from "../hooks/useBrowserNavigationHistory";
 import { useAnchoredPopoverPosition } from "../utils/useAnchoredPopoverPosition";
 import { useWindowMaximized } from "../utils/useWindowMaximized";
 import { Button } from "./ui/button";
@@ -161,6 +162,8 @@ export default function TitleBar({
     margin: 6,
   });
 
+  useHistoryOverlay("titlebar:helix-menu", menuOpen, () => setMenuOpen(false));
+
   useEffect(() => {
     let active = true;
     void getAppVersion().then((v) => {
@@ -173,13 +176,19 @@ export default function TitleBar({
 
   useEffect(() => {
     if (!menuOpen) return;
-    const onPointerOutside = (e: MouseEvent | TouchEvent) => {
-      const target = e.target as Node | null;
-      if (
+    const isOutsideMenu = (target: Node | null) =>
+      Boolean(
         target &&
-        !menuContainerRef.current?.contains(target) &&
-        !menuRef.current?.contains(target)
-      ) {
+          !menuContainerRef.current?.contains(target) &&
+          !menuRef.current?.contains(target),
+      );
+    const onPointerOutside = (e: MouseEvent | TouchEvent) => {
+      if (isOutsideMenu(e.target as Node | null)) {
+        setMenuOpen(false);
+      }
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      if (isOutsideMenu(e.target as Node | null)) {
         setMenuOpen(false);
       }
     };
@@ -193,10 +202,12 @@ export default function TitleBar({
     };
     window.addEventListener("mousedown", onPointerOutside);
     window.addEventListener("touchstart", onPointerOutside, { passive: true });
+    document.addEventListener("focusin", onFocusIn);
     window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("mousedown", onPointerOutside);
       window.removeEventListener("touchstart", onPointerOutside);
+      document.removeEventListener("focusin", onFocusIn);
       window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [menuOpen]);
@@ -333,7 +344,7 @@ export default function TitleBar({
                         ? { bottom: menuPosition.bottom }
                         : { top: 48 }),
                   }}
-                  className="fixed z-[90] max-w-[calc(100vw-0.75rem)] overflow-y-auto rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 text-xs select-none"
+                  className="fixed z-[49] max-w-[calc(100vw-0.75rem)] overflow-y-auto rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 text-xs select-none"
                 >
               {hasQuickActions && (
                 <>

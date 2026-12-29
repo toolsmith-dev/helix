@@ -1835,7 +1835,7 @@ describe("App (simple mode, preferences & windows)", () => {
     const helixMenu = screen.getByTestId("helix-app-menu");
     expect(titleBar.contains(helixMenu)).toBe(false);
     expect(helixMenu.parentElement).toBe(document.body);
-    expect(helixMenu.className).toContain("z-[90]");
+    expect(helixMenu.className).toContain("z-[49]");
     expect(
       within(helixMenu).getByRole("menuitem", { name: /New Quick Chat/i }),
     ).toBeInTheDocument();
@@ -1843,7 +1843,28 @@ describe("App (simple mode, preferences & windows)", () => {
       within(helixMenu).getByRole("menuitem", { name: /Settings/i }),
     ).toBeInTheDocument();
 
-    // Escape closes the Helix menu without closing the child session overlay
+    // Triggering Ctrl+K (Command Palette, z-50) while Helix menu is open closes the menu
+    // via focusin and keeps Command Palette above both the drawer and header menus
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const paletteDialog = await screen.findByRole("dialog", {
+      name: /Command palette/i,
+    });
+    expect(paletteDialog.parentElement?.className).toContain("z-50");
+    await waitFor(() => {
+      expect(screen.queryByTestId("helix-app-menu")).not.toBeInTheDocument();
+    });
+    // Pressing Escape now closes Command Palette (not hijacked by Helix menu)
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /Command palette/i }),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("simple-workstream-drawer")).toBeInTheDocument();
+
+    // Reopen Helix menu: Escape closes the Helix menu without closing the child session overlay
+    await user.click(screen.getByRole("button", { name: "Helix menu" }));
+    expect(screen.getByTestId("helix-app-menu")).toBeInTheDocument();
     await user.keyboard("{Escape}");
     expect(screen.queryByTestId("helix-app-menu")).not.toBeInTheDocument();
     expect(screen.getByTestId("simple-workstream-drawer")).toBeInTheDocument();
@@ -1872,7 +1893,7 @@ describe("App (simple mode, preferences & windows)", () => {
     const switcherMenu = screen.getByTestId("simple-captain-switcher-menu");
     expect(simpleBar.contains(switcherMenu)).toBe(false);
     expect(switcherMenu.parentElement).toBe(document.body);
-    expect(switcherMenu.className).toContain("z-[90]");
+    expect(switcherMenu.className).toContain("z-[49]");
 
     // Selecting another Captain thread from the switcher dismisses the overlay and switches threads
     await user.click(

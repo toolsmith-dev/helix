@@ -159,13 +159,19 @@ export default function SimpleModeBar({
 
   useEffect(() => {
     if (!switcherOpen) return;
-    const onPointerOutside = (e: MouseEvent | TouchEvent) => {
-      const target = e.target as Node | null;
-      if (
+    const isOutsideSwitcher = (target: Node | null) =>
+      Boolean(
         target &&
-        !switcherRef.current?.contains(target) &&
-        !switcherMenuRef.current?.contains(target)
-      ) {
+          !switcherRef.current?.contains(target) &&
+          !switcherMenuRef.current?.contains(target),
+      );
+    const onPointerOutside = (e: MouseEvent | TouchEvent) => {
+      if (isOutsideSwitcher(e.target as Node | null)) {
+        closeSwitcher();
+      }
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      if (isOutsideSwitcher(e.target as Node | null)) {
         closeSwitcher();
       }
     };
@@ -179,10 +185,12 @@ export default function SimpleModeBar({
     };
     window.addEventListener("mousedown", onPointerOutside);
     window.addEventListener("touchstart", onPointerOutside, { passive: true });
+    document.addEventListener("focusin", onFocusIn);
     window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("mousedown", onPointerOutside);
       window.removeEventListener("touchstart", onPointerOutside);
+      document.removeEventListener("focusin", onFocusIn);
       window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [switcherOpen]);
@@ -323,7 +331,7 @@ export default function SimpleModeBar({
                         ? { bottom: switcherPosition.bottom }
                         : { top: 88 }),
                   }}
-                  className="fixed z-[90] max-w-[calc(100vw-1.25rem)] sm:max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 text-xs select-none"
+                  className="fixed z-[49] max-w-[calc(100vw-1.25rem)] sm:max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 text-xs select-none"
                 >
               {pickerMode === "new" ? (
                 <CaptainScopePicker
