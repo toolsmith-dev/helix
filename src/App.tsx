@@ -269,7 +269,11 @@ import AdvancedModeBottomNav, {
 } from "./components/AdvancedModeBottomNav";
 import { disambiguateCaptainTabTitles } from "./utils/captainTitle";
 import { usePwaInstallPrompt } from "./pwa";
-import { checkForAppUpdate, type UpdateInfo } from "./updater";
+import {
+  checkForAppUpdate,
+  type UpdateInfo,
+  type UpdateInstallStage,
+} from "./updater";
 import {
   clearPersistedWorkspace,
   DEFAULT_SETTINGS,
@@ -545,6 +549,9 @@ function App() {
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [isInstallingUpdate, setIsInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<number | null>(null);
+  const [updateStage, setUpdateStage] = useState<UpdateInstallStage | null>(
+    null,
+  );
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [popoutError, setPopoutError] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
@@ -1396,11 +1403,16 @@ function App() {
     setIsInstallingUpdate(true);
     setUpdateError(null);
     setUpdateProgress(null);
+    setUpdateStage("downloading");
     availableUpdate
-      .install((pct) => setUpdateProgress(pct))
+      .install(
+        (pct) => setUpdateProgress(pct),
+        (status) => setUpdateStage(status.stage),
+      )
       .catch((err) => {
-        setUpdateError(String(err));
+        setUpdateError(err instanceof Error ? err.message : String(err));
         setIsInstallingUpdate(false);
+        setUpdateStage(null);
       });
   };
 
@@ -6675,29 +6687,39 @@ function App() {
       {availableUpdate && !updateBannerDismissed && (
         <div
           role="status"
-          className="px-3 py-1.5 bg-primary/10 border-b border-primary/30 text-xs flex items-center justify-between gap-3 shrink-0"
+          className="px-3 py-1.5 bg-primary/10 border-b border-primary/30 text-xs flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3 shrink-0 min-w-0"
         >
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <Download className="h-3.5 w-3.5 text-primary shrink-0" />
             <span className="font-medium text-foreground truncate">
-              {availableUpdate.target === "server"
-                ? `Helix Server v${availableUpdate.version} is available`
-                : `Helix v${availableUpdate.version} is available`}
+              {isInstallingUpdate && updateStage === "restarting"
+                ? availableUpdate.target === "server"
+                  ? "Restarting & waiting for Helix Server to come back online…"
+                  : "Restarting & waiting for Helix to come back online…"
+                : availableUpdate.target === "server"
+                  ? `Helix Server v${availableUpdate.version} is available`
+                  : `Helix v${availableUpdate.version} is available`}
             </span>
             {updateError && (
               <span className="text-destructive truncate">{updateError}</span>
             )}
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 ml-auto">
             <Button
               size="xs"
               disabled={isInstallingUpdate}
               onClick={handleInstallUpdate}
             >
               {isInstallingUpdate
-                ? updateProgress !== null
-                  ? `Updating… ${updateProgress}%`
-                  : "Updating…"
+                ? updateStage === "restarting"
+                  ? "Restarting…"
+                  : updateStage === "installing"
+                    ? "Installing…"
+                    : updateStage === "verifying"
+                      ? "Verifying…"
+                      : updateProgress !== null
+                        ? `Updating… ${updateProgress}%`
+                        : "Updating…"
                 : "Update & Restart"}
             </Button>
             <button
@@ -8494,6 +8516,7 @@ function App() {
           availableUpdate={availableUpdate}
           isInstallingUpdate={isInstallingUpdate}
           updateProgress={updateProgress}
+          updateStage={updateStage}
           updateError={updateError}
           onInstallUpdate={handleInstallUpdate}
           onUpdateFound={(info) => {

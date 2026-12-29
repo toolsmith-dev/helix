@@ -1,6 +1,9 @@
 use std::collections::HashMap;
+use std::future::Future;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -53,6 +56,68 @@ pub struct ServerUpdateInfo {
     pub notes: Option<String>,
     pub pub_date: Option<String>,
     pub self_update_supported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyUpdateResult {
+    pub updated: bool,
+    pub version: String,
+    pub restarting: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+#[derive(Clone)]
+pub struct UpdateApplyContext {
+    pub event_sink: Arc<dyn EventSink>,
+    in_flight: Arc<AtomicBool>,
+}
+
+impl UpdateApplyContext {
+    pub fn new(event_sink: Arc<dyn EventSink>, in_flight: Arc<AtomicBool>) -> Self {
+        Self {
+            event_sink,
+            in_flight,
+        }
+    }
+
+    /// Release the in-flight update guard if a deferred installer launch or restart fails
+    /// after `apply()` already returned `restarting: true` (for example, if the user
+    /// cancels a Windows UAC elevation prompt).
+    pub fn mark_restart_aborted(&self) {
+        self.in_flight.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Optional host-provided self-updater abstraction (for example, Tauri's desktop updater
+/// when `helix-server` runs embedded inside the Helix desktop app).
+pub trait SelfUpdateProvider: Send + Sync {
+    /// Target kind surfaced to remote clients (`"desktop"` or `"server"`).
+    fn target_kind(&self) -> &'static str {
+        "desktop"
+    }
+
+    /// Optional host application version reported by `/api/health`.
+    fn current_version(&self) -> Option<String> {
+        None
+    }
+
+    /// Whether periodic idle background auto-updates are supported by this host.
+    fn supports_auto_update(&self) -> bool {
+        false
+    }
+
+    /// Check whether a newer update is available.
+    fn check(&self) -> BoxFuture<'_, Result<ServerUpdateInfo, String>>;
+
+    /// Download, install, and schedule a restart for the available update.
+    /// Implementations should emit `server:update-progress` events via `ctx.event_sink`.
+    fn apply(&self, ctx: UpdateApplyContext) -> BoxFuture<'_, Result<ApplyUpdateResult, String>>;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -233,6 +298,7 @@ pub async fn check_for_server_update(
         notes: manifest.notes,
         pub_date: manifest.pub_date,
         self_update_supported,
+        target: Some("server".to_string()),
     })
 }
 

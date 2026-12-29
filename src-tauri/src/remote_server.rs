@@ -5,10 +5,15 @@ use std::sync::Arc;
 use helix_core::db::Db;
 use helix_core::events::{EventHub, EventSink};
 use helix_core::service::{get_app_setting, set_app_setting, AcpSessionManager};
+use helix_server::updater::{
+    current_platform_key, ApplyUpdateResult, BoxFuture, SelfUpdateProvider, ServerUpdateInfo,
+    UpdateApplyContext,
+};
 use helix_server::{
     build_router_with_asset_lookup, render_qr_svg, start_server_on, AssetLookup, ServerState,
 };
 use serde::{Deserialize, Serialize};
+use tauri_plugin_updater::UpdaterExt;
 use tokio::sync::{oneshot, Mutex};
 
 pub const EMBEDDED_SERVER_SETTINGS_KEY: &str = "embedded_remote_server";
@@ -119,6 +124,251 @@ pub async fn save_config(db: &Db, cfg: &EmbeddedServerConfig) -> Result<(), Stri
     set_app_setting(db, EMBEDDED_SERVER_SETTINGS_KEY, &raw).await
 }
 
+pub struct TauriSelfUpdateProvider {
+    app_handle: tauri::AppHandle,
+}
+
+impl TauriSelfUpdateProvider {
+    pub fn new(app_handle: tauri::AppHandle) -> Self {
+        Self { app_handle }
+    }
+}
+
+impl SelfUpdateProvider for TauriSelfUpdateProvider {
+    fn target_kind(&self) -> &'static str {
+        "desktop"
+    }
+
+    fn current_version(&self) -> Option<String> {
+        Some(self.app_handle.package_info().version.to_string())
+    }
+
+    fn supports_auto_update(&self) -> bool {
+        false
+    }
+
+    fn check(&self) -> BoxFuture<'_, Result<ServerUpdateInfo, String>> {
+        Box::pin(async move {
+            let updater = self
+                .app_handle
+                .updater()
+                .map_err(|e| format!("Desktop updater unavailable: {e}"))?;
+            let current_version = self.app_handle.package_info().version.to_string();
+            let pending = updater
+                .check()
+                .await
+                .map_err(|e| format!("Failed to check for updates: {e}"))?;
+
+            if let Some(update) = pending {
+                let pub_date = update
+                    .raw_json
+                    .get("pub_date")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .or_else(|| update.date.map(|d| d.to_string()));
+                Ok(ServerUpdateInfo {
+                    current_version: update.current_version,
+                    latest_version: update.version,
+                    update_available: true,
+                    platform: update.target,
+                    download_url: Some(update.download_url.to_string()),
+                    sha256: None,
+                    notes: update.body,
+                    pub_date,
+                    self_update_supported: true,
+                    target: Some("desktop".to_string()),
+                })
+            } else {
+                Ok(ServerUpdateInfo {
+                    current_version: current_version.clone(),
+                    latest_version: current_version,
+                    update_available: false,
+                    platform: current_platform_key(),
+                    download_url: None,
+                    sha256: None,
+                    notes: None,
+                    pub_date: None,
+                    self_update_supported: true,
+                    target: Some("desktop".to_string()),
+                })
+            }
+        })
+    }
+
+    fn apply(&self, ctx: UpdateApplyContext) -> BoxFuture<'_, Result<ApplyUpdateResult, String>> {
+        Box::pin(async move {
+            let updater = self
+                .app_handle
+                .updater()
+                .map_err(|e| format!("Desktop updater unavailable: {e}"))?;
+            let Some(update) = updater
+                .check()
+                .await
+                .map_err(|e| format!("Failed to check for updates: {e}"))?
+            else {
+                return Err("Helix is already up to date.".to_string());
+            };
+
+            let version = update.version.clone();
+            let emit = {
+                let sink = ctx.event_sink.clone();
+                let version = version.clone();
+                move |stage: &str,
+                      percent: Option<u8>,
+                      message: &str,
+                      downloaded_bytes: Option<u64>,
+                      total_bytes: Option<u64>| {
+                    let mut payload = serde_json::json!({
+                        "stage": stage,
+                        "percent": percent,
+                        "version": version,
+                        "message": message,
+                    });
+                    if let Some(bytes) = downloaded_bytes {
+                        payload["downloadedBytes"] = serde_json::json!(bytes);
+                    }
+                    if let Some(total) = total_bytes {
+                        payload["totalBytes"] = serde_json::json!(total);
+                    }
+                    sink.emit("server:update-progress", payload);
+                }
+            };
+
+            emit("downloading", Some(0), "Downloading Helix update...", Some(0), None);
+
+            let mut downloaded_bytes: u64 = 0;
+            let mut last_pct: u8 = 0;
+            let emit_chunk = emit.clone();
+            let emit_finish = emit.clone();
+            let bytes = match update
+                .download(
+                    move |chunk_len, content_length| {
+                        downloaded_bytes = downloaded_bytes.saturating_add(chunk_len as u64);
+                        if let Some(total) = content_length.filter(|&t| t > 0) {
+                            let pct =
+                                ((downloaded_bytes.saturating_mul(100)) / total).min(100) as u8;
+                            if pct >= last_pct.saturating_add(5) || pct == 100 {
+                                last_pct = pct;
+                                emit_chunk(
+                                    "downloading",
+                                    Some(pct),
+                                    "Downloading Helix update...",
+                                    Some(downloaded_bytes),
+                                    Some(total),
+                                );
+                            }
+                        } else if downloaded_bytes == chunk_len as u64 {
+                            emit_chunk(
+                                "downloading",
+                                None,
+                                "Downloading Helix update...",
+                                Some(downloaded_bytes),
+                                None,
+                            );
+                        }
+                    },
+                    move || {
+                        emit_finish(
+                            "verifying",
+                            Some(100),
+                            "Verifying update signature...",
+                            None,
+                            None,
+                        );
+                    },
+                )
+                .await
+            {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    let msg = format!("Failed to download update: {e}");
+                    emit("error", None, &msg, None, None);
+                    return Err(msg);
+                }
+            };
+
+            #[cfg(windows)]
+            {
+                // On Windows, `Update::install` launches the NSIS/MSI installer (with
+                // restart-after-install enabled by default) and immediately terminates
+                // the current process via `std::process::exit(0)`. Because `Update::download`
+                // already verified the signature, flush HTTP 200 and the restarting progress
+                // event first, then trigger `Update::install` after a brief delay.
+                emit("installing", Some(100), "Installing Helix update...", None, None);
+                emit(
+                    "restarting",
+                    Some(100),
+                    "Launching installer and restarting Helix...",
+                    None,
+                    None,
+                );
+
+                let emit_err = emit.clone();
+                let ctx_for_task = ctx.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                    let install_res =
+                        tokio::task::spawn_blocking(move || update.install(&bytes)).await;
+                    match install_res {
+                        Ok(Ok(())) => {
+                            ctx_for_task.mark_restart_aborted();
+                        }
+                        Ok(Err(e)) => {
+                            let msg = format!("Failed to launch update installer: {e}");
+                            eprintln!("[helix-updater] {msg}");
+                            emit_err("error", None, &msg, None, None);
+                            ctx_for_task.mark_restart_aborted();
+                        }
+                        Err(e) => {
+                            let msg = format!("Update installer task failed: {e}");
+                            eprintln!("[helix-updater] {msg}");
+                            emit_err("error", None, &msg, None, None);
+                            ctx_for_task.mark_restart_aborted();
+                        }
+                    }
+                });
+            }
+
+            #[cfg(not(windows))]
+            {
+                // On macOS and Linux, `Update::install` replaces the bundle/binary without
+                // exiting the process, so run it before returning HTTP 200 to surface any
+                // install errors cleanly, then restart after a short flush delay.
+                emit("installing", Some(100), "Installing Helix update...", None, None);
+                let install_res =
+                    tokio::task::spawn_blocking(move || update.install(&bytes)).await;
+                match install_res {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        let msg = format!("Failed to install update: {e}");
+                        emit("error", None, &msg, None, None);
+                        return Err(msg);
+                    }
+                    Err(e) => {
+                        let msg = format!("Update install task failed: {e}");
+                        emit("error", None, &msg, None, None);
+                        return Err(msg);
+                    }
+                }
+
+                emit("restarting", Some(100), "Restarting Helix...", None, None);
+                let app_handle = self.app_handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                    app_handle.restart();
+                });
+            }
+
+            Ok(ApplyUpdateResult {
+                updated: true,
+                version,
+                restarting: true,
+                message: None,
+            })
+        })
+    }
+}
+
 #[derive(Default)]
 struct EmbeddedServerInner {
     config: EmbeddedServerConfig,
@@ -208,7 +458,15 @@ impl EmbeddedServerManager {
         };
 
         let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(cfg.port);
-        let state = ServerState::with_shared_events(db, acp_manager, event_hub.sender(), event_sink);
+        let external_updater: Arc<dyn SelfUpdateProvider> =
+            Arc::new(TauriSelfUpdateProvider::new(app.clone()));
+        let state = ServerState::with_external_updater(
+            db,
+            acp_manager,
+            event_hub.sender(),
+            event_sink,
+            external_updater,
+        );
         let app_handle = app.clone();
         let asset_lookup: AssetLookup = Arc::new(move |rel_path: &str| {
             let clean = rel_path.trim_start_matches('/');

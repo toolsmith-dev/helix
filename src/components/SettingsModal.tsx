@@ -56,6 +56,7 @@ import {
   FALLBACK_APP_VERSION,
   getAppVersion,
   type UpdateInfo,
+  type UpdateInstallStage,
 } from "../updater";
 import {
   detectBrowserExecutable,
@@ -225,6 +226,7 @@ interface SettingsModalProps {
   availableUpdate?: UpdateInfo | null;
   isInstallingUpdate?: boolean;
   updateProgress?: number | null;
+  updateStage?: UpdateInstallStage | null;
   updateError?: string | null;
   onInstallUpdate?: () => void;
   onUpdateFound?: (info: UpdateInfo) => void;
@@ -356,6 +358,7 @@ export default function SettingsModal({
   availableUpdate = null,
   isInstallingUpdate = false,
   updateProgress = null,
+  updateStage = null,
   updateError = null,
   onInstallUpdate,
   onUpdateFound,
@@ -492,6 +495,8 @@ export default function SettingsModal({
   const [localUpdateProgress, setLocalUpdateProgress] = useState<number | null>(
     null,
   );
+  const [localUpdateStage, setLocalUpdateStage] =
+    useState<UpdateInstallStage | null>(null);
   const [localUpdateError, setLocalUpdateError] = useState<string | null>(null);
   const [serverUpdateConfig, setServerUpdateConfig] =
     useState<ServerUpdateConfig | null>(null);
@@ -507,7 +512,17 @@ export default function SettingsModal({
   const effectiveProgress = isInstallingUpdate
     ? updateProgress
     : localUpdateProgress;
+  const effectiveStage = isInstallingUpdate ? updateStage : localUpdateStage;
   const effectiveUpdateError = updateError ?? localUpdateError;
+  const isRemoteDesktopTarget =
+    isRemoteServer &&
+    (effectiveUpdate?.target === "desktop" ||
+      serverUpdateConfig?.target === "desktop");
+  const isHeadlessServerTarget = isRemoteServer && !isRemoteDesktopTarget;
+  const showServerAutoUpdateToggle =
+    isRemoteServer &&
+    Boolean(serverUpdateConfig?.selfUpdateSupported) &&
+    serverUpdateConfig?.autoUpdateSupported !== false;
 
   const scopedFooterNote =
     activeTab === "agents"
@@ -3783,27 +3798,36 @@ export default function SettingsModal({
                   data-setting-id="setting-about-updates"
                   className="border-t border-border/60 pt-4 space-y-2.5"
                 >
-                  <div className="flex items-start justify-between gap-3">
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
                     <div className="min-w-0 space-y-0.5">
                       <p className="text-sm font-medium text-foreground">
-                        {isRemoteServer
+                        {isHeadlessServerTarget
                           ? t("settings:about.serverUpdates")
                           : t("settings:about.updates")}
                       </p>
                       {updatesSupported ? (
-                        <p className="text-xs text-muted-foreground">
-                          {effectiveUpdate
-                            ? t("settings:about.updateAvailable", {
+                        <p className="text-xs text-muted-foreground break-words">
+                          {effectiveInstalling && effectiveStage === "restarting"
+                            ? t("settings:about.restartingWait", {
                                 target:
-                                  effectiveUpdate.target === "server"
+                                  effectiveUpdate?.target === "server"
                                     ? "Helix Server"
                                     : "Helix",
-                                version: effectiveUpdate.version,
                               })
-                            : upToDateMessage ??
-                              (isRemoteServer
-                                ? t("settings:about.serverUpdatesHint")
-                                : t("settings:about.desktopUpdatesHint"))}
+                            : effectiveUpdate
+                              ? t("settings:about.updateAvailable", {
+                                  target:
+                                    effectiveUpdate.target === "server"
+                                      ? "Helix Server"
+                                      : "Helix",
+                                  version: effectiveUpdate.version,
+                                })
+                              : upToDateMessage ??
+                                (isRemoteDesktopTarget
+                                  ? t("settings:about.desktopRemoteUpdatesHint")
+                                  : isHeadlessServerTarget
+                                    ? t("settings:about.serverUpdatesHint")
+                                    : t("settings:about.desktopUpdatesHint"))}
                         </p>
                       ) : (
                         <p className="text-xs text-muted-foreground">
@@ -3816,6 +3840,7 @@ export default function SettingsModal({
                         <Button
                           type="button"
                           size="sm"
+                          className="shrink-0 self-start"
                           disabled={effectiveInstalling}
                           onClick={() => {
                             if (onInstallUpdate && availableUpdate) {
@@ -3825,21 +3850,36 @@ export default function SettingsModal({
                             setInstallingUpdate(true);
                             setLocalUpdateError(null);
                             setLocalUpdateProgress(null);
+                            setLocalUpdateStage("downloading");
                             effectiveUpdate
-                              .install((pct) => setLocalUpdateProgress(pct))
+                              .install(
+                                (pct) => setLocalUpdateProgress(pct),
+                                (status) => setLocalUpdateStage(status.stage),
+                              )
                               .catch((err) => {
-                                setLocalUpdateError(String(err));
+                                setLocalUpdateError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : String(err),
+                                );
                                 setInstallingUpdate(false);
+                                setLocalUpdateStage(null);
                               });
                           }}
                         >
                           <Download className="h-3.5 w-3.5" />
                           {effectiveInstalling
-                            ? effectiveProgress != null
-                              ? t("settings:about.updatingProgress", {
-                                  progress: effectiveProgress,
-                                })
-                              : t("settings:about.updating")
+                            ? effectiveStage === "restarting"
+                              ? t("settings:about.restarting")
+                              : effectiveStage === "installing"
+                                ? t("settings:about.installing")
+                                : effectiveStage === "verifying"
+                                  ? t("settings:about.verifying")
+                                  : effectiveProgress != null
+                                    ? t("settings:about.updatingProgress", {
+                                        progress: effectiveProgress,
+                                      })
+                                    : t("settings:about.updating")
                             : t("settings:about.updateAndRestart")}
                         </Button>
                       ) : (
@@ -3847,6 +3887,7 @@ export default function SettingsModal({
                           type="button"
                           variant="outline"
                           size="sm"
+                          className="shrink-0 self-start"
                           disabled={checkingUpdate}
                           onClick={() => {
                             setCheckingUpdate(true);
@@ -3888,7 +3929,7 @@ export default function SettingsModal({
                     )}
                   </div>
 
-                  {isRemoteServer && serverUpdateConfig?.selfUpdateSupported && (
+                  {showServerAutoUpdateToggle && serverUpdateConfig && (
                     <label
                       id="setting-about-server-auto-update"
                       data-setting-id="setting-about-server-auto-update"

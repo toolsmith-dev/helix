@@ -3018,7 +3018,7 @@ export const updateStorageRetentionConfig = (
 ): Promise<AutoRetentionConfig> =>
   invoke("update_storage_retention_config", { enabled, retentionDays });
 
-// Headless Server Self-Update
+// Headless Server / Remote Desktop Self-Update
 export interface ServerUpdateInfo {
   currentVersion: string;
   latestVersion: string;
@@ -3027,8 +3027,10 @@ export interface ServerUpdateInfo {
   downloadUrl?: string | null;
   sha256?: string | null;
   notes?: string | null;
+  releaseNotes?: string | null;
   pubDate?: string | null;
   selfUpdateSupported: boolean;
+  target?: "desktop" | "server";
 }
 
 export interface ApplyServerUpdateResult {
@@ -3042,6 +3044,8 @@ export interface ServerUpdateConfig {
   autoUpdateEnabled: boolean;
   checkIntervalMinutes: number;
   selfUpdateSupported: boolean;
+  autoUpdateSupported?: boolean;
+  target?: "desktop" | "server";
 }
 
 export const checkServerUpdate = (): Promise<ServerUpdateInfo> =>

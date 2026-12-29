@@ -37,6 +37,7 @@ vi.mock("../backend", async (importOriginal) => {
     ...actual,
     isTauriEnv: vi.fn().mockReturnValue(true),
     isLocalBackend: vi.fn().mockReturnValue(true),
+    getActiveRemoteBackend: vi.fn().mockReturnValue(null),
   };
 });
 
@@ -251,6 +252,22 @@ vi.mock("../api", () => ({
   onConnectorStatusChanged: vi.fn().mockResolvedValue(() => {}),
   onConnectorEventLogged: vi.fn().mockResolvedValue(() => {}),
   onConnectorUpdated: vi.fn().mockResolvedValue(() => {}),
+  getServerUpdateConfig: vi.fn().mockResolvedValue({
+    autoUpdateEnabled: false,
+    checkIntervalMinutes: 60,
+    selfUpdateSupported: true,
+    autoUpdateSupported: false,
+    target: "desktop",
+  }),
+  updateServerUpdateConfig: vi.fn().mockImplementation(
+    async (autoUpdateEnabled: boolean, checkIntervalMinutes = 60) => ({
+      autoUpdateEnabled,
+      checkIntervalMinutes,
+      selfUpdateSupported: true,
+      autoUpdateSupported: true,
+      target: "server",
+    }),
+  ),
 }));
 
 describe("SettingsModal", () => {
@@ -2670,5 +2687,148 @@ describe("SettingsModal", () => {
       captainDefaultChildAgentId: null,
       captainDefaultChildConfigOptions: {},
     });
+  });
+
+  it("handles remote desktop updates cleanly in Settings -> About without standalone auto-update toggle", async () => {
+    const user = userEvent.setup();
+    vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+    vi.mocked(backend.isLocalBackend).mockReturnValue(false);
+    vi.mocked(backend.getActiveRemoteBackend).mockReturnValue({
+      id: "remote-desktop-1",
+      name: "My Windows PC",
+      url: "http://192.168.1.50:7878",
+      token: "tok",
+    });
+    vi.mocked(api.getServerUpdateConfig).mockResolvedValue({
+      autoUpdateEnabled: false,
+      checkIntervalMinutes: 60,
+      selfUpdateSupported: true,
+      autoUpdateSupported: false,
+      target: "desktop",
+    });
+
+    const installSpy = vi.fn(
+      async (
+        onProgress?: (pct: number | null) => void,
+        onStatus?: (status: updater.UpdateInstallStatus) => void,
+      ) => {
+        onProgress?.(100);
+        onStatus?.({ stage: "restarting", percent: 100 });
+      },
+    );
+    const checkSpy = vi
+      .spyOn(updater, "checkForAppUpdate")
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        version: "0.1.139",
+        currentVersion: "0.1.138",
+        notes: "Remote 1-click desktop update",
+        date: "2026-12-29T00:00:00Z",
+        target: "desktop",
+        install: installSpy,
+      });
+    const onUpdateFound = vi.fn();
+
+    try {
+      render(
+        <SettingsModal
+          settings={DEFAULT_SETTINGS}
+          appearance={TEST_APPEARANCE}
+          systemPrefersDark={true}
+          initialTab="about"
+          onUpdateSettings={vi.fn()}
+          onResetSettings={vi.fn()}
+          onUpdateAppearance={vi.fn()}
+          onResetAppearance={vi.fn()}
+          onUpdateFound={onUpdateFound}
+          onClose={vi.fn()}
+        />,
+      );
+
+      // Desktop remote mode shows "Updates" (not "Server Updates") and hides standalone auto-update toggle
+      await waitFor(() => {
+        expect(api.getServerUpdateConfig).toHaveBeenCalled();
+      });
+      expect(
+        screen.queryByText(/Automatic server updates/i),
+      ).not.toBeInTheDocument();
+
+      // 1st check: up to date
+      await user.click(
+        screen.getByRole("button", { name: /check for updates/i }),
+      );
+      expect(await screen.findByText(/you're up to date/i)).toBeInTheDocument();
+
+      // 2nd check: update available -> shows "Helix v0.1.139 is available." and "Update & Restart"
+      await user.click(
+        screen.getByRole("button", { name: /check for updates/i }),
+      );
+      expect(
+        await screen.findByText(/Helix v0\.1\.139 is available\./i),
+      ).toBeInTheDocument();
+      expect(onUpdateFound).toHaveBeenCalledTimes(1);
+
+      const updateBtn = screen.getByRole("button", {
+        name: /update & restart/i,
+      });
+      await user.click(updateBtn);
+      expect(installSpy).toHaveBeenCalledTimes(1);
+      expect(
+        await screen.findByText(
+          /Restarting & waiting for Helix to come back online/i,
+        ),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: /restarting…/i }),
+      ).toBeDisabled();
+    } finally {
+      checkSpy.mockRestore();
+      vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+      vi.mocked(backend.isLocalBackend).mockReturnValue(true);
+      vi.mocked(backend.getActiveRemoteBackend).mockReturnValue(null);
+    }
+  });
+
+  it("shows standalone server auto-update toggle when connected to headless helix-server", async () => {
+    vi.mocked(backend.isTauriEnv).mockReturnValue(false);
+    vi.mocked(backend.isLocalBackend).mockReturnValue(false);
+    vi.mocked(backend.getActiveRemoteBackend).mockReturnValue({
+      id: "remote-headless-1",
+      name: "Linux Server",
+      url: "http://192.168.1.90:7878",
+      token: "tok",
+    });
+    vi.mocked(api.getServerUpdateConfig).mockResolvedValue({
+      autoUpdateEnabled: false,
+      checkIntervalMinutes: 60,
+      selfUpdateSupported: true,
+      autoUpdateSupported: true,
+      target: "server",
+    });
+
+    try {
+      render(
+        <SettingsModal
+          settings={DEFAULT_SETTINGS}
+          appearance={TEST_APPEARANCE}
+          systemPrefersDark={true}
+          initialTab="about"
+          onUpdateSettings={vi.fn()}
+          onResetSettings={vi.fn()}
+          onUpdateAppearance={vi.fn()}
+          onResetAppearance={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      expect(
+        await screen.findByText(/Automatic server updates \(when idle\)/i),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Server Updates")).toBeInTheDocument();
+    } finally {
+      vi.mocked(backend.isTauriEnv).mockReturnValue(true);
+      vi.mocked(backend.isLocalBackend).mockReturnValue(true);
+      vi.mocked(backend.getActiveRemoteBackend).mockReturnValue(null);
+    }
   });
 });
