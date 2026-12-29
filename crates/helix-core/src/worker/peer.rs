@@ -1070,6 +1070,115 @@ async fn run_remote_task(
             local_session_id: session.id.clone(),
         });
 
+        // Route execution through this worker's own LocalWorkstreamGovernor so the worker
+        // enforces its own concurrency cap and RAM/CPU/disk guards (while still bypassing
+        // for cloud/remote agents configured on this worker and respecting helper/planning
+        // session rules).
+        let (slot_signal, admit_rx) = crate::workstream_governor::QueuedSlotSignal::pair();
+        let submit = acp_manager
+            .workstream_governor
+            .submit_or_enqueue(
+                Some(Arc::clone(&event_sink)),
+                db.clone(),
+                Arc::clone(&acp_manager),
+                crate::workstream_governor::WorkstreamLaunchRequest {
+                    session_id: session.id.clone(),
+                    title: session.title.clone(),
+                    project_id: Some(project.id.clone()),
+                    project_name: Some(project.name.clone()),
+                    parent_session_id: None,
+                    is_remote: false,
+                    worker_node_id: None,
+                    calling_session_id: None,
+                    payload: crate::workstream_governor::QueuedWorkstreamPayload::Waiter {
+                        kind: crate::workstream_governor::QueuedWorkstreamKind::Session,
+                        signal: slot_signal,
+                    },
+                },
+            )
+            .await?;
+
+        let mut _flight_guard: Option<crate::workstream_governor::InFlightWorkstreamGuard> = None;
+        let mut _helper_guard: Option<crate::workstream_governor::InFlightHelperGuard> = None;
+        match submit {
+            crate::workstream_governor::SubmitWorkstreamOutcome::Admitted { bypassed_governor } => {
+                if !bypassed_governor {
+                    _flight_guard = Some(
+                        acp_manager
+                            .workstream_governor
+                            .track_in_flight(session.id.clone()),
+                    );
+                } else if session
+                    .session_kind
+                    .eq_ignore_ascii_case(crate::models::SESSION_KIND_HELPER)
+                {
+                    _helper_guard = Some(
+                        acp_manager
+                            .workstream_governor
+                            .track_helper_in_flight(session.id.clone()),
+                    );
+                }
+            }
+            crate::workstream_governor::SubmitWorkstreamOutcome::Queued(summary) => {
+                let queued_msg = format!(
+                    "Queued on worker (position {}): {}",
+                    summary.position, summary.reason_detail
+                );
+                emit_worker_status(
+                    &event_sink,
+                    &remote_task_id,
+                    "queued",
+                    Some(&queued_msg),
+                );
+
+                let admitted = tokio::select! {
+                    res = admit_rx => {
+                        matches!(res, Ok(Ok(())))
+                    }
+                    _ = async {
+                        while !*cancel_rx.borrow() {
+                            if cancel_rx.changed().await.is_err() {
+                                break;
+                            }
+                        }
+                    } => {
+                        acp_manager
+                            .workstream_governor
+                            .cancel_if_queued(
+                                Some(Arc::clone(&event_sink)),
+                                Some(&db),
+                                &acp_manager,
+                                &session.id,
+                            )
+                            .await;
+                        false
+                    }
+                };
+
+                if !admitted {
+                    return Ok("cancelled");
+                }
+
+                // Governor already marked `session.id` in-flight when admitting; bind an RAII
+                // guard so it is guaranteed to release on completion, error, or cancellation.
+                _flight_guard = Some(
+                    acp_manager
+                        .workstream_governor
+                        .track_in_flight(session.id.clone()),
+                );
+
+                if *cancel_rx.borrow() {
+                    drop(_flight_guard);
+                    acp_manager.workstream_governor.trigger_drain(
+                        Some(Arc::clone(&event_sink)),
+                        db.clone(),
+                        Arc::clone(&acp_manager),
+                    );
+                    return Ok("cancelled");
+                }
+            }
+        }
+
         if !spec.config_options.is_empty()
             && service::connect_acp_session(
                 Some(Arc::clone(&worker_sink)),
@@ -1096,6 +1205,13 @@ async fn run_remote_task(
         }
 
         if *cancel_rx.borrow() {
+            drop(_helper_guard);
+            drop(_flight_guard);
+            acp_manager.workstream_governor.trigger_drain(
+                Some(Arc::clone(&event_sink)),
+                db.clone(),
+                Arc::clone(&acp_manager),
+            );
             return Ok("cancelled");
         }
 
@@ -1136,13 +1252,12 @@ async fn run_remote_task(
             None,
         );
 
-        tokio::select! {
+        let exec_res = tokio::select! {
             res = prompt_fut => {
                 if *cancel_rx.borrow() {
                     Ok("cancelled")
                 } else {
-                    res?;
-                    Ok("completed")
+                    res.map(|()| "completed")
                 }
             }
             _ = async {
@@ -1160,7 +1275,17 @@ async fn run_remote_task(
                 .await;
                 Ok("cancelled")
             }
-        }
+        };
+
+        drop(_helper_guard);
+        drop(_flight_guard);
+        acp_manager.workstream_governor.trigger_drain(
+            Some(Arc::clone(&event_sink)),
+            db.clone(),
+            Arc::clone(&acp_manager),
+        );
+
+        exec_res
     }
     .await;
 

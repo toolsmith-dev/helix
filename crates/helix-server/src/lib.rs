@@ -3195,7 +3195,7 @@ async fn dispatch_command_core(
             let session_id = str_arg(args, "sessionId")?;
             let content = str_arg(args, "content")?;
             // Synchronously validate that the session exists before accepting the async turn.
-            service::get_session(db, session_id.clone()).await?;
+            let session = service::get_session(db, session_id.clone()).await?;
 
             let turn_id = opt_str_arg(args, "turnId")
                 .map(|s| s.trim().to_string())
@@ -3221,12 +3221,58 @@ async fn dispatch_command_core(
                         "alreadyStarted": true,
                     }));
                 }
+            }
+
+            let project_name: Option<String> = if let Some(ref pid) = session.project_id {
+                service::get_project(db, pid.clone())
+                    .await
+                    .ok()
+                    .map(|p| p.name)
+            } else {
+                None
+            };
+
+            let (slot_signal, admit_rx) = helix_core::workstream_governor::QueuedSlotSignal::pair();
+            let submit = acp
+                .workstream_governor
+                .submit_or_enqueue(
+                    sink.clone(),
+                    db.clone(),
+                    Arc::clone(acp),
+                    helix_core::workstream_governor::WorkstreamLaunchRequest {
+                        session_id: session.id.clone(),
+                        title: session.title.clone(),
+                        project_id: session.project_id.clone(),
+                        project_name,
+                        parent_session_id: session.parent_session_id.clone(),
+                        is_remote: false,
+                        worker_node_id: None,
+                        calling_session_id: None,
+                        payload: helix_core::workstream_governor::QueuedWorkstreamPayload::Waiter {
+                            kind: helix_core::workstream_governor::QueuedWorkstreamKind::Session,
+                            signal: slot_signal,
+                        },
+                    },
+                )
+                .await?;
+
+            let (initial_status, queued_summary, bypassed_governor) = match submit {
+                helix_core::workstream_governor::SubmitWorkstreamOutcome::Admitted {
+                    bypassed_governor,
+                } => ("running".to_string(), None, bypassed_governor),
+                helix_core::workstream_governor::SubmitWorkstreamOutcome::Queued(summary) => {
+                    ("queued".to_string(), Some(summary), false)
+                }
+            };
+
+            {
+                let mut turns = state.prompt_turns.lock().await;
                 turns.insert(
                     turn_id.clone(),
                     AsyncPromptTurnEntry {
                         turn_id: turn_id.clone(),
                         session_id: session_id.clone(),
-                        status: "running".to_string(),
+                        status: initial_status.clone(),
                         error: None,
                         assistant_text: None,
                         finished_at: None,
@@ -3234,6 +3280,10 @@ async fn dispatch_command_core(
                 );
             }
 
+            let is_helper = session
+                .session_kind
+                .eq_ignore_ascii_case(helix_core::models::SESSION_KIND_HELPER);
+            let is_queued = queued_summary.is_some();
             let db_owned = db.clone();
             let acp_owned = state.acp_manager.clone();
             let event_sink_owned = state.event_sink.clone();
@@ -3242,6 +3292,60 @@ async fn dispatch_command_core(
             let turn_id_bg = turn_id.clone();
 
             tokio::spawn(async move {
+                let mut _flight_guard: Option<
+                    helix_core::workstream_governor::InFlightWorkstreamGuard,
+                > = None;
+                let mut _helper_guard: Option<
+                    helix_core::workstream_governor::InFlightHelperGuard,
+                > = None;
+
+                if is_queued {
+                    let admitted = matches!(admit_rx.await, Ok(Ok(())));
+                    if !admitted {
+                        {
+                            let mut turns = prompt_turns_owned.lock().await;
+                            if let Some(entry) = turns.get_mut(&turn_id_bg) {
+                                entry.status = "cancelled".to_string();
+                                entry.error = None;
+                                entry.finished_at = Some(std::time::Instant::now());
+                            }
+                        }
+                        event_sink_owned.emit(
+                            "peer-prompt-finished",
+                            json!({
+                                "turnId": turn_id_bg,
+                                "sessionId": sid_bg,
+                                "status": "cancelled",
+                                "error": Value::Null,
+                            }),
+                        );
+                        return;
+                    }
+                    _flight_guard = Some(
+                        acp_owned
+                            .workstream_governor
+                            .track_in_flight(sid_bg.clone()),
+                    );
+                    {
+                        let mut turns = prompt_turns_owned.lock().await;
+                        if let Some(entry) = turns.get_mut(&turn_id_bg) {
+                            entry.status = "running".to_string();
+                        }
+                    }
+                } else if !bypassed_governor {
+                    _flight_guard = Some(
+                        acp_owned
+                            .workstream_governor
+                            .track_in_flight(sid_bg.clone()),
+                    );
+                } else if is_helper {
+                    _helper_guard = Some(
+                        acp_owned
+                            .workstream_governor
+                            .track_helper_in_flight(sid_bg.clone()),
+                    );
+                }
+
                 let prev_last_assistant_id =
                     service::list_messages_for_session(&db_owned, sid_bg.clone())
                         .await
@@ -3256,16 +3360,17 @@ async fn dispatch_command_core(
                 let db_inner = db_owned.clone();
                 let acp_inner = acp_owned.clone();
                 let sid_inner = sid_bg.clone();
+                let sink_inner = sink.clone();
                 let inner_handle = tokio::spawn(async move {
                     helix_core::teamwork::engine::ensure_teamwork_mcp_attached_for_session(
                         &db_inner,
-                        sink.as_ref(),
+                        sink_inner.as_ref(),
                         &acp_inner,
                         &sid_inner,
                     )
                     .await;
                     service::send_prompt(
-                        sink,
+                        sink_inner,
                         &db_inner,
                         &acp_inner,
                         sid_inner,
@@ -3279,6 +3384,14 @@ async fn dispatch_command_core(
                     Ok(res) => res,
                     Err(join_err) => Err(format!("dispatch_prompt task failed: {}", join_err)),
                 };
+
+                drop(_helper_guard);
+                drop(_flight_guard);
+                acp_owned.workstream_governor.trigger_drain(
+                    sink,
+                    db_owned.clone(),
+                    Arc::clone(&acp_owned),
+                );
 
                 let (status, error, assistant_text) = match outcome {
                     Ok(()) => {
@@ -3316,11 +3429,25 @@ async fn dispatch_command_core(
                 );
             });
 
-            Ok(json!({
-                "accepted": true,
-                "turnId": turn_id,
-                "sessionId": session_id,
-            }))
+            if let Some(summary) = queued_summary {
+                Ok(json!({
+                    "accepted": true,
+                    "turnId": turn_id,
+                    "sessionId": session_id,
+                    "status": "queued",
+                    "queueItemId": summary.id,
+                    "queuePosition": summary.position,
+                    "queueReason": summary.reason,
+                    "queueReasonDetail": summary.reason_detail,
+                }))
+            } else {
+                Ok(json!({
+                    "accepted": true,
+                    "turnId": turn_id,
+                    "sessionId": session_id,
+                    "status": initial_status,
+                }))
+            }
         }
         "get_prompt_turn_status" => {
             let turn_id = str_arg(args, "turnId")?;
@@ -5004,7 +5131,7 @@ async fn dispatch_command_tail(
             let input: helix_core::teamwork::StartTeamworkRunInput =
                 serde_json::from_value(args.get("input").cloned().unwrap_or(Value::Null))
                     .map_err(|e| e.to_string())?;
-            let res = Box::pin(helix_core::teamwork::engine::start_teamwork_run(
+            let res = Box::pin(helix_core::teamwork::engine::start_teamwork_run_governed(
                 Some(state.event_sink.clone()),
                 db.clone(),
                 acp.clone(),

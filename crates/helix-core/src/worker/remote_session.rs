@@ -2109,6 +2109,10 @@ struct DispatchPromptResponse {
     accepted: bool,
     #[serde(default)]
     turn_id: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    queue_reason_detail: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2515,6 +2519,22 @@ async fn send_followup_to_live_remote_session(
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .unwrap_or(client_turn_id.clone());
+                if resp.status.as_deref() == Some("queued") {
+                    let detail = resp
+                        .queue_reason_detail
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("waiting for worker capacity");
+                    service::emit_console(
+                        sink.as_ref(),
+                        Some(&acp_manager.session_console_logs),
+                        &session.id,
+                        "info",
+                        Some(endpoint.node.name.clone()),
+                        format!("Queued on worker '{}': {}", endpoint.node.name, detail),
+                    );
+                }
                 dispatched_turn_id = Some(resolved_turn_id);
                 break;
             }
@@ -2678,6 +2698,9 @@ async fn wait_for_dispatched_remote_turn(
                                         .get("status")
                                         .and_then(|v| v.as_str())
                                         .map(String::from);
+                                    if finished_status.as_deref() == Some("cancelled") {
+                                        cancel_requested = true;
+                                    }
                                     finished_error = payload
                                         .get("error")
                                         .and_then(|v| v.as_str())
@@ -2865,7 +2888,7 @@ async fn wait_for_dispatched_remote_turn(
                                 });
                                 break;
                             }
-                            "running" => {
+                            "running" | "queued" => {
                                 let next_interval = if ws_stream.is_some() {
                                     timing.status_poll_interval
                                 } else {
@@ -2874,6 +2897,11 @@ async fn wait_for_dispatched_remote_turn(
                                 poll_timer
                                     .as_mut()
                                     .reset(tokio::time::Instant::now() + next_interval);
+                            }
+                            "cancelled" => {
+                                cancel_requested = true;
+                                finished_status = Some("cancelled".to_string());
+                                break;
                             }
                             _ => {
                                 if status_resp.is_session_running {
