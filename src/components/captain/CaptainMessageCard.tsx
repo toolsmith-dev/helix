@@ -262,8 +262,12 @@ const CaptainMessageCard = memo(function CaptainMessageCard({
     (canAcknowledgeViaNotification ||
       isCardAcknowledged ||
       canAcknowledgeLocally);
+  const isNotificationPending =
+    Boolean(resolvedNotificationId) && notificationStatus == null;
   const showSuggestedActions =
-    suggestedActions.length > 0 && !isCardAcknowledged;
+    suggestedActions.length > 0 &&
+    !isCardAcknowledged &&
+    !isNotificationPending;
 
   const handleSuggestedActionClick = async (
     e: React.MouseEvent<HTMLButtonElement>,

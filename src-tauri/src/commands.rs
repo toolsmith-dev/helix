@@ -5725,6 +5725,35 @@ pub async fn clear_dismissed_inbox_action_items(
 }
 
 #[tauri::command]
+pub async fn list_acted_captain_cards(
+    db: State<'_, Db>,
+    session_id: Option<String>,
+) -> Result<Vec<helix_core::activity::ActedCaptainCardRecord>, String> {
+    helix_core::activity::list_acted_captain_cards(&db, session_id.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn mark_captain_card_acted(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    session_id: String,
+    message_id: String,
+    selected_label: Option<String>,
+) -> Result<helix_core::activity::ActedCaptainCardRecord, String> {
+    let sink = sink_for(&app);
+    helix_core::activity::mark_captain_card_acted(
+        &db,
+        Some(&acp_manager),
+        Some(&sink),
+        &session_id,
+        &message_id,
+        selected_label.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn resolve_permission_action(
     app: AppHandle,
     db: State<'_, Db>,

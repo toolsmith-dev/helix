@@ -297,6 +297,9 @@ pub async fn mark_notification_read(
     }
 
     let notif = get_notification(db, id).await?;
+    if notif.urgency != NOTIFICATION_URGENCY_ACTION_NEEDED {
+        crate::activity::record_acted_captain_card_from_notification(db, sink, &notif).await;
+    }
     if let Some(s) = sink {
         if let Ok(payload) = serde_json::to_value(&notif) {
             s.emit(EVENT_NOTIFICATION_UPDATED, payload);
@@ -404,6 +407,7 @@ pub async fn dismiss_notification(
     }
 
     let notif = get_notification(db, id).await?;
+    crate::activity::record_acted_captain_card_from_notification(db, sink, &notif).await;
     if let Some(s) = sink {
         if let Ok(payload) = serde_json::to_value(&notif) {
             s.emit(EVENT_NOTIFICATION_UPDATED, payload);
@@ -470,6 +474,7 @@ pub async fn dismiss_open_captain_milestone_notifications(
     let mut affected_projects = std::collections::HashSet::new();
     for id in open_ids {
         if let Ok(notif) = get_notification(db, &id).await {
+            crate::activity::record_acted_captain_card_from_notification(db, sink, &notif).await;
             if let Some(ref pid) = notif.project_id {
                 affected_projects.insert(pid.clone());
             }

@@ -14,8 +14,11 @@ import {
   type CaptainThreadCardInput,
 } from "./usePendingActions";
 import {
+  applyActedCaptainCardRecord,
   CAPTAIN_ACTED_CARDS_STORAGE_PREFIX,
+  loadActedCaptainCards,
   markActedCaptainCard,
+  mergeActedCaptainCardsBySession,
 } from "../utils/actedCaptainCards";
 import {
   DISMISSED_ACTION_ITEMS_KEY,
@@ -554,5 +557,131 @@ describe("usePendingActions", () => {
 
     expect(result.current.allItems).toHaveLength(0);
     expect(result.current.sessionItems).toHaveLength(0);
+  });
+
+  it("does not flash Captain cards as actionable while notifications are loading or when notificationStatus is unresolved (null)", () => {
+    const cards: CaptainThreadCardInput[] = [
+      {
+        messageId: "msg-linked-pending",
+        createdAt: "2026-12-28T01:00:00Z",
+        kind: "milestone",
+        title: "Old PR #200",
+        content: "Already dismissed on desktop",
+        notificationId: "notif-old-200",
+        notificationStatus: null,
+        suggestedActions: [{ label: "Merge #200", prompt: "Merge #200" }],
+      },
+      {
+        messageId: "msg-local-only",
+        createdAt: "2026-12-28T02:00:00Z",
+        kind: "milestone",
+        title: "Local milestone",
+        content: "No linked notification",
+        notificationId: null,
+        notificationStatus: null,
+        suggestedActions: [{ label: "Ship", prompt: "Ship" }],
+      },
+    ];
+
+    // While captainNotificationsLoaded === false, no Captain thread cards are surfaced
+    const whileLoading = buildPendingActions({
+      actionNeededItems: [],
+      activeSessionId: "cap-1",
+      captainCards: cards,
+      captainNotificationsLoaded: false,
+    });
+    expect(whileLoading.sessionItems).toHaveLength(0);
+    expect(whileLoading.allItems).toHaveLength(0);
+
+    // Once loaded, a card with notificationId + notificationStatus === null stays suppressed,
+    // while a genuine notification-less card with suggestedActions is surfaced
+    const afterLoaded = buildPendingActions({
+      actionNeededItems: [],
+      activeSessionId: "cap-1",
+      captainCards: cards,
+      captainNotificationsLoaded: true,
+    });
+    expect(afterLoaded.sessionItems.map((i) => i.id)).toEqual([
+      "captain-card:msg-local-only",
+    ]);
+  });
+
+  it("suppresses Captain cards dismissed via captain-card:<msgId> and hydrates cross-device acted records into fresh localStorage", () => {
+    const itemA = makeMilestoneActionItem({
+      id: "notif:n-sync-a",
+      notificationId: "n-sync-a",
+      sessionId: "cap-1",
+      messageId: "msg-sync-a",
+      title: "PR #601 ready",
+      createdAt: "2026-12-29T05:00:00Z",
+      suggestedActions: [{ label: "Merge #601", prompt: "Merge #601" }],
+    });
+    const itemB = makeMilestoneActionItem({
+      id: "notif:n-sync-b",
+      notificationId: "n-sync-b",
+      sessionId: "cap-2",
+      messageId: "msg-sync-b",
+      title: "PR #602 ready",
+      createdAt: "2026-12-29T05:05:00Z",
+      suggestedActions: [{ label: "Merge #602", prompt: "Merge #602" }],
+    });
+
+    // captain-card:<msgId> in dismissedActionItemIds filters out matching actionNeeded items & cards
+    const dismissedByCardId = buildPendingActions({
+      actionNeededItems: [itemA, itemB],
+      dismissedActionItemIds: new Set(["captain-card:msg-sync-a"]),
+      activeSessionId: "cap-1",
+      captainCards: [
+        {
+          messageId: "msg-sync-a",
+          createdAt: "2026-12-29T05:00:00Z",
+          kind: "milestone",
+          title: "PR #601 ready",
+          content: "Body",
+          suggestedActions: [{ label: "Merge #601", prompt: "Merge #601" }],
+        },
+      ],
+    });
+    expect(dismissedByCardId.allItems.map((i) => i.id)).toEqual([
+      "notif:n-sync-b",
+    ]);
+
+    // Fresh localStorage (mobile): hydrating backend SQLite records reactively removes acted cards
+    window.localStorage.clear();
+    const { result } = renderHook(() =>
+      usePendingActions({
+        actionNeededItems: [itemA, itemB],
+        activeSessionId: "cap-1",
+      }),
+    );
+    expect(result.current.allItems).toHaveLength(2);
+
+    act(() => {
+      mergeActedCaptainCardsBySession([
+        {
+          sessionId: "cap-1",
+          messageId: "msg-sync-a",
+          actedAt: 1735450000000,
+          selectedLabel: "Merge #601",
+        },
+      ]);
+    });
+    expect(result.current.sessionItems).toHaveLength(0);
+    expect(result.current.allItems.map((i) => i.id)).toEqual(["notif:n-sync-b"]);
+    expect(loadActedCaptainCards("cap-1")["msg-sync-a"]).toEqual({
+      actedAt: 1735450000000,
+      selectedLabel: "Merge #601",
+    });
+
+    // Real-time event from another device suppresses itemB immediately
+    act(() => {
+      applyActedCaptainCardRecord({
+        sessionId: "cap-2",
+        messageId: "msg-sync-b",
+        actedAt: 1735450005000,
+        selectedLabel: null,
+      });
+    });
+    expect(result.current.allItems).toHaveLength(0);
   });
 });

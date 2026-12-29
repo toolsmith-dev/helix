@@ -216,6 +216,7 @@ import {
   forgetMemory,
   getAttachmentRemoteUrl,
   getCaptainInternalMessage,
+  listActedCaptainCards,
   listCaptainInternalMessages,
   listDismissedInboxActionItems,
   listNotifications,
@@ -235,6 +236,7 @@ import {
   voicePrewarm,
 } from "../api";
 import type {
+  ActedCaptainCardRecord,
   AgentSkill,
   CaptainChildEventPayload,
   CaptainInternalMessageItem,
@@ -267,8 +269,10 @@ import CaptainMessageCard, {
 } from "./captain/CaptainMessageCard";
 
 import {
+  applyActedCaptainCardRecord,
   loadActedCaptainCards,
-  saveActedCaptainCards,
+  markActedCaptainCard,
+  mergeActedCaptainCards,
   subscribeActedCaptainCards,
   type ActedCaptainCardsMap,
 } from "../utils/actedCaptainCards";
@@ -1694,7 +1698,7 @@ export default function SessionView({
         requestedCaptainNotifIdsRef.current.add(id);
       }
       try {
-        const [notifs, dismissed] = await Promise.all([
+        const [notifs, dismissed, actedRecords] = await Promise.all([
           typeof listNotifications === "function"
             ? listNotifications({
                 sessionId: targetSessionId,
@@ -1705,6 +1709,9 @@ export default function SessionView({
             : Promise.resolve([]),
           typeof listDismissedInboxActionItems === "function"
             ? listDismissedInboxActionItems().catch(() => [])
+            : Promise.resolve([]),
+          typeof listActedCaptainCards === "function"
+            ? listActedCaptainCards(targetSessionId).catch(() => [])
             : Promise.resolve([]),
         ]);
         if (
@@ -1718,6 +1725,11 @@ export default function SessionView({
         }
         if (Array.isArray(dismissed)) {
           setDismissedActionItemIds(new Set(dismissed));
+        }
+        if (Array.isArray(actedRecords)) {
+          setActedCaptainCards(
+            mergeActedCaptainCards(targetSessionId, actedRecords),
+          );
         }
         if (snapshotIds.size > 0) {
           setCheckedCaptainNotificationIds((prev) => {
@@ -1778,7 +1790,8 @@ export default function SessionView({
       const meta = parseCaptainMessageMetadata(msg.metadata_json);
       if (
         (meta?.captainMessageKind === "milestone" ||
-          meta?.captainMessageKind === "alert") &&
+          meta?.captainMessageKind === "alert" ||
+          meta?.captainMessageKind === "question") &&
         meta.notificationId
       ) {
         const notifId = meta.notificationId;
@@ -1803,29 +1816,61 @@ export default function SessionView({
     refreshCaptainNotifications,
   ]);
 
+  const [actedCaptainCards, setActedCaptainCards] = useState<ActedCaptainCardsMap>(
+    () => loadActedCaptainCards(session.id),
+  );
+
+  useEffect(() => {
+    return subscribeActedCaptainCards(session.id, (next) => {
+      setActedCaptainCards(next);
+    });
+  }, [session.id]);
+
+  const markCaptainCardActed = useCallback(
+    (messageId: string, selectedLabel?: string) => {
+      if (!messageId) return;
+      const next = markActedCaptainCard(session.id, messageId, selectedLabel);
+      setActedCaptainCards(next);
+    },
+    [session.id],
+  );
+
   const resolveCaptainCardNotification = useCallback(
     (
       msg: Message,
     ): { notificationId: string | null; status: "active" | "acknowledged" | null } => {
       const meta = parseCaptainMessageMetadata(msg.metadata_json);
       const kind = meta?.captainMessageKind;
-      if (kind !== "milestone" && kind !== "alert") {
+      if (kind !== "milestone" && kind !== "alert" && kind !== "question") {
         return { notificationId: null, status: null };
       }
       const matched =
         (meta?.notificationId
           ? captainNotificationLookup.byId.get(meta.notificationId)
           : undefined) ?? captainNotificationLookup.byMessageId.get(msg.id);
+      const isCardDismissed =
+        dismissedActionItemIds.has(`captain-card:${msg.id}`) ||
+        Boolean(actedCaptainCards[msg.id]);
       if (matched) {
         const isDismissed = Boolean(matched.dismissedAt);
         const isActionNeeded = matched.urgency === "action_needed";
         const isActionDismissed =
-          isActionNeeded && dismissedActionItemIds.has(`notif:${matched.id}`);
+          dismissedActionItemIds.has(`notif:${matched.id}`) || isCardDismissed;
         const isUnread = !matched.readAt;
         const isActive = !isDismissed && !isActionDismissed && (isActionNeeded || isUnread);
         return {
           notificationId: matched.id,
           status: isActive ? "active" : "acknowledged",
+        };
+      }
+      if (
+        (meta?.notificationId &&
+          dismissedActionItemIds.has(`notif:${meta.notificationId}`)) ||
+        isCardDismissed
+      ) {
+        return {
+          notificationId: meta?.notificationId ?? null,
+          status: "acknowledged",
         };
       }
       if (meta?.notificationId) {
@@ -1844,48 +1889,12 @@ export default function SessionView({
       captainNotificationsLoaded,
       checkedCaptainNotificationIds,
       dismissedActionItemIds,
+      actedCaptainCards,
     ],
   );
 
-  const [actedCaptainCards, setActedCaptainCards] = useState<ActedCaptainCardsMap>(
-    () => loadActedCaptainCards(session.id),
-  );
-
-  useEffect(() => {
-    return subscribeActedCaptainCards(session.id, (next) => {
-      setActedCaptainCards(next);
-    });
-  }, [session.id]);
-
-  const markCaptainCardActed = useCallback(
-    (messageId: string, selectedLabel?: string) => {
-      if (!messageId) return;
-      const trimmedLabel = selectedLabel?.trim() || undefined;
-      setActedCaptainCards((prev) => {
-        const existing = prev[messageId];
-        if (
-          existing &&
-          (!trimmedLabel || existing.selectedLabel === trimmedLabel)
-        ) {
-          return prev;
-        }
-        const resolvedLabel = trimmedLabel ?? existing?.selectedLabel;
-        const next: ActedCaptainCardsMap = {
-          ...prev,
-          [messageId]: {
-            actedAt: Date.now(),
-            ...(resolvedLabel ? { selectedLabel: resolvedLabel } : {}),
-          },
-        };
-        saveActedCaptainCards(session.id, next);
-        return next;
-      });
-    },
-    [session.id],
-  );
-
   const handleAcknowledgeCaptainNotification = useCallback(
-    async (notificationId: string) => {
+    async (notificationId: string, messageId?: string) => {
       if (!notificationId) return;
       captainNotificationsRequestSeqRef.current += 1;
       const nowIso = new Date().toISOString();
@@ -1898,12 +1907,15 @@ export default function SessionView({
       );
       try {
         await dismissNotification(notificationId);
+        if (messageId) {
+          markCaptainCardActed(messageId);
+        }
       } catch (err) {
         void refreshCaptainNotifications();
         throw err;
       }
     },
-    [refreshCaptainNotifications],
+    [markCaptainCardActed, refreshCaptainNotifications],
   );
 
   useEffect(() => {
@@ -2058,6 +2070,17 @@ export default function SessionView({
     listen("inbox:updated", () => {
       if (!active) return;
       void refreshCaptainNotifications();
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    });
+
+    listen<ActedCaptainCardRecord>("captain-card-acted", (event) => {
+      if (!active || !event.payload?.sessionId || !event.payload?.messageId) return;
+      const merged = applyActedCaptainCardRecord(event.payload);
+      if (event.payload.sessionId === session.id) {
+        setActedCaptainCards(merged);
+      }
     }).then((fn) => {
       if (!active) fn();
       else unlisteners.push(fn);
@@ -9785,7 +9808,11 @@ export default function SessionView({
         content: msg.content,
         notificationId: notifState.notificationId,
         notificationStatus: notifState.status,
-        isActed: Boolean(localActed || repliedActed),
+        isActed: Boolean(
+          localActed ||
+            repliedActed ||
+            dismissedActionItemIds.has(`captain-card:${msg.id}`),
+        ),
         suggestedActions: meta?.suggestedActions ?? [],
       });
     }
@@ -9796,6 +9823,7 @@ export default function SessionView({
     resolveCaptainCardNotification,
     actedCaptainCards,
     repliedCardActionsByMessageId,
+    dismissedActionItemIds,
   ]);
 
   const captainPendingActions = usePendingActions({
@@ -9811,6 +9839,7 @@ export default function SessionView({
     pendingQuestionMessageId: pendingQuestionMsg?.id ?? null,
     pendingQuestionCreatedAt: pendingQuestionMsg?.created_at ?? null,
     captainCards: captainThreadCards,
+    captainNotificationsLoaded,
   });
 
   // Allow NeedsAttentionDrawer to route same-session Captain milestone actions
@@ -12970,7 +12999,11 @@ export default function SessionView({
                       const repliedActed = repliedCardActionsByMessageId.get(
                         msg.id,
                       );
-                      const isCardActed = Boolean(localActed || repliedActed);
+                      const isCardActed = Boolean(
+                        localActed ||
+                          repliedActed ||
+                          dismissedActionItemIds.has(`captain-card:${msg.id}`),
+                      );
                       const selectedActionLabel =
                         localActed?.selectedLabel ??
                         repliedActed?.selectedLabel ??
@@ -12990,7 +13023,9 @@ export default function SessionView({
                           notificationStatus={notifState.status}
                           isActed={isCardActed}
                           selectedActionLabel={selectedActionLabel}
-                          onAcknowledgeNotification={handleAcknowledgeCaptainNotification}
+                          onAcknowledgeNotification={(nid) =>
+                            handleAcknowledgeCaptainNotification(nid, msg.id)
+                          }
                           onAcknowledgeCard={markCaptainCardActed}
                           onTriggerSuggestedAction={(prompt, label) =>
                             handleTriggerCaptainSuggestedAction(

@@ -900,6 +900,8 @@ pub fn run() {
             commands::dismiss_inbox_action_item,
             commands::restore_inbox_action_item,
             commands::clear_dismissed_inbox_action_items,
+            commands::list_acted_captain_cards,
+            commands::mark_captain_card_acted,
             commands::resolve_permission_action,
             commands::answer_session_question,
             commands::reply_to_notification,

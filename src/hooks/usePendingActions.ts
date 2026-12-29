@@ -103,6 +103,12 @@ export interface BuildPendingActionsInput {
   pendingQuestionMessageId?: string | null;
   pendingQuestionCreatedAt?: string | null;
   captainCards?: CaptainThreadCardInput[];
+  /**
+   * When explicitly `false`, active-session Captain cards are held back until
+   * notifications & backend acted-card hydration complete, preventing a
+   * transient actionable flash for old dismissed cards on fresh devices.
+   */
+  captainNotificationsLoaded?: boolean;
 }
 
 export interface PendingActionsResult {
@@ -370,6 +376,7 @@ export function buildPendingActions(
     pendingQuestionMessageId = null,
     pendingQuestionCreatedAt = null,
     captainCards = [],
+    captainNotificationsLoaded = true,
   } = input;
 
   const items: PendingActionItem[] = [];
@@ -386,7 +393,13 @@ export function buildPendingActions(
     if (dismissedActionItemIds?.has(raw.id)) continue;
     const converted = convertActionNeededItem(raw);
 
-    // Filter out notifications whose linked Captain card was already acted locally
+    // Filter out notifications whose linked Captain card was already acted or dismissed
+    if (
+      converted.messageId &&
+      dismissedActionItemIds?.has(`captain-card:${converted.messageId}`)
+    ) {
+      continue;
+    }
     if (
       converted.messageId &&
       converted.sessionId &&
@@ -434,6 +447,12 @@ export function buildPendingActions(
       milestoneMeta.captainSessionId ?? notif.sessionId ?? null;
     const messageId = milestoneMeta.messageId;
 
+    if (
+      messageId &&
+      dismissedActionItemIds?.has(`captain-card:${messageId}`)
+    ) {
+      continue;
+    }
     if (
       messageId &&
       resolvedSessionId &&
@@ -656,97 +675,108 @@ export function buildPendingActions(
       }
     }
 
-    // 4. Merge active-session unacknowledged Captain milestone/alert/question cards
-    for (const card of captainCards) {
-      if (card.isActed || card.notificationStatus === "acknowledged") {
-        continue;
-      }
-      if (
-        isMessageActed(
-          activeSessionId,
-          card.messageId,
-          actedCaptainCardsBySession,
-        )
-      ) {
-        continue;
-      }
-      if (
-        card.notificationId &&
-        dismissedActionItemIds?.has(`notif:${card.notificationId}`)
-      ) {
-        continue;
-      }
-
-      const actions = card.suggestedActions ?? [];
-      const isActionable =
-        card.notificationStatus === "active" ||
-        ((card.kind === "milestone" ||
-          card.kind === "alert" ||
-          card.kind === "question") &&
-          actions.length > 0);
-      if (!isActionable) continue;
-
-      const msgKey = makeMessageKey(activeSessionId, card.messageId);
-      const matchedExisting = items.find(
-        (it) =>
-          (card.notificationId && it.notificationId === card.notificationId) ||
-          (msgKey !== null &&
-            makeMessageKey(it.sessionId, it.messageId) === msgKey),
-      );
-      if (matchedExisting) {
-        // Enrich existing inbox item with in-thread card metadata
-        if (!matchedExisting.messageId) {
-          matchedExisting.messageId = card.messageId;
+    // 4. Merge active-session unacknowledged Captain milestone/alert/question cards.
+    // Hold back until initial notification + acted-card hydration finishes so
+    // old dismissed cards never transiently flash as actionable on fresh devices.
+    if (captainNotificationsLoaded !== false) {
+      for (const card of captainCards) {
+        if (card.isActed || card.notificationStatus === "acknowledged") {
+          continue;
         }
-        if (matchedExisting.suggestedActions.length === 0 && actions.length > 0) {
-          matchedExisting.suggestedActions = actions;
+        if (
+          isMessageActed(
+            activeSessionId,
+            card.messageId,
+            actedCaptainCardsBySession,
+          )
+        ) {
+          continue;
         }
-        if (!matchedExisting.captainMessageKind) {
-          matchedExisting.captainMessageKind = card.kind;
+        if (
+          dismissedActionItemIds?.has(`captain-card:${card.messageId}`) ||
+          (card.notificationId &&
+            dismissedActionItemIds?.has(`notif:${card.notificationId}`))
+        ) {
+          continue;
         }
-        if (!matchedExisting.summary && card.content) {
-          matchedExisting.summary = stripMarkdownToPlainText(card.content);
+        // Never treat a card with a linked notificationId whose status is still
+        // unresolved (`null`) as actionable (prevents flashing old dismissed cards
+        // while notifications load or while verifying IDs outside the 200-row window).
+        if (card.notificationId && card.notificationStatus == null) {
+          continue;
         }
-        continue;
+
+        const actions = card.suggestedActions ?? [];
+        const isActionable =
+          card.notificationStatus === "active" ||
+          ((card.kind === "milestone" ||
+            card.kind === "alert" ||
+            card.kind === "question") &&
+            actions.length > 0);
+        if (!isActionable) continue;
+
+        const msgKey = makeMessageKey(activeSessionId, card.messageId);
+        const matchedExisting = items.find(
+          (it) =>
+            (card.notificationId && it.notificationId === card.notificationId) ||
+            (msgKey !== null &&
+              makeMessageKey(it.sessionId, it.messageId) === msgKey),
+        );
+        if (matchedExisting) {
+          // Enrich existing inbox item with in-thread card metadata
+          if (!matchedExisting.messageId) {
+            matchedExisting.messageId = card.messageId;
+          }
+          if (matchedExisting.suggestedActions.length === 0 && actions.length > 0) {
+            matchedExisting.suggestedActions = actions;
+          }
+          if (!matchedExisting.captainMessageKind) {
+            matchedExisting.captainMessageKind = card.kind;
+          }
+          if (!matchedExisting.summary && card.content) {
+            matchedExisting.summary = stripMarkdownToPlainText(card.content);
+          }
+          continue;
+        }
+
+        if (card.notificationId) seenNotificationIds.add(card.notificationId);
+        if (msgKey) seenMessageKeys.add(msgKey);
+
+        const classified = classifyCaptainItem({
+          captainKind: card.kind,
+          suggestedActions: actions,
+        });
+        const plainContent = stripMarkdownToPlainText(card.content);
+        const resolvedTitle =
+          stripMarkdownToPlainText(card.title?.trim() || "") ||
+          plainContent.slice(0, 80) ||
+          (card.kind === "question"
+            ? "Captain Question"
+            : card.kind === "alert"
+              ? "Captain Alert"
+              : "Captain Milestone");
+
+        items.push({
+          id: card.notificationId
+            ? `notif:${card.notificationId}`
+            : `captain-card:${card.messageId}`,
+          tier: classified.tier,
+          kind: classified.kind,
+          filterBucket: classified.filterBucket,
+          title: resolvedTitle,
+          summary: plainContent,
+          createdAt: card.createdAt,
+          sessionId: activeSessionId,
+          sessionTitle: activeSessionTitle,
+          projectId: activeProjectId,
+          projectName: activeProjectName,
+          projectAccentColor: activeProjectAccentColor,
+          messageId: card.messageId,
+          notificationId: card.notificationId ?? null,
+          suggestedActions: actions,
+          captainMessageKind: card.kind,
+        });
       }
-
-      if (card.notificationId) seenNotificationIds.add(card.notificationId);
-      if (msgKey) seenMessageKeys.add(msgKey);
-
-      const classified = classifyCaptainItem({
-        captainKind: card.kind,
-        suggestedActions: actions,
-      });
-      const plainContent = stripMarkdownToPlainText(card.content);
-      const resolvedTitle =
-        stripMarkdownToPlainText(card.title?.trim() || "") ||
-        plainContent.slice(0, 80) ||
-        (card.kind === "question"
-          ? "Captain Question"
-          : card.kind === "alert"
-            ? "Captain Alert"
-            : "Captain Milestone");
-
-      items.push({
-        id: card.notificationId
-          ? `notif:${card.notificationId}`
-          : `captain-card:${card.messageId}`,
-        tier: classified.tier,
-        kind: classified.kind,
-        filterBucket: classified.filterBucket,
-        title: resolvedTitle,
-        summary: plainContent,
-        createdAt: card.createdAt,
-        sessionId: activeSessionId,
-        sessionTitle: activeSessionTitle,
-        projectId: activeProjectId,
-        projectName: activeProjectName,
-        projectAccentColor: activeProjectAccentColor,
-        messageId: card.messageId,
-        notificationId: card.notificationId ?? null,
-        suggestedActions: actions,
-        captainMessageKind: card.kind,
-      });
     }
   }
 
@@ -881,6 +911,7 @@ export function usePendingActions(
         pendingQuestionMessageId: options.pendingQuestionMessageId,
         pendingQuestionCreatedAt: options.pendingQuestionCreatedAt,
         captainCards: options.captainCards,
+        captainNotificationsLoaded: options.captainNotificationsLoaded,
       }),
     [
       options.actionNeededItems,
@@ -899,6 +930,7 @@ export function usePendingActions(
       options.pendingQuestionMessageId,
       options.pendingQuestionCreatedAt,
       options.captainCards,
+      options.captainNotificationsLoaded,
     ],
   );
 }

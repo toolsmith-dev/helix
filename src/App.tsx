@@ -38,6 +38,7 @@ import {
   getSession,
   getUiPreferences,
   getUiSettings,
+  listActedCaptainCards,
   listActiveSessions,
   listAgentConnections,
   listAllPullRequests,
@@ -50,6 +51,7 @@ import {
   listWorkerNodes,
   nativeBrowserClose,
   nativeBrowserHide,
+  onCaptainCardActed,
   onInboxUpdated,
   onNotificationCreated,
   onNotificationUpdated,
@@ -121,6 +123,10 @@ import {
   type SessionControlHandle,
 } from "./appControl";
 import { getNextCaptainTitle } from "./utils/captainTitle";
+import {
+  applyActedCaptainCardRecord,
+  mergeActedCaptainCardsBySession,
+} from "./utils/actedCaptainCards";
 import {
   DEFAULT_APPEARANCE,
   applyThemeToDocument,
@@ -4876,6 +4882,15 @@ function App() {
           })
           .catch(() => {});
       }
+      if (typeof listActedCaptainCards === "function") {
+        void Promise.resolve(listActedCaptainCards())
+          .then((records) => {
+            if (active && Array.isArray(records)) {
+              mergeActedCaptainCardsBySession(records);
+            }
+          })
+          .catch(() => {});
+      }
     };
 
     const scheduleLoadSummary = () => {
@@ -5006,6 +5021,14 @@ function App() {
       register(
         onNotificationUpdated(() => {
           scheduleLoadSummary();
+        }),
+      );
+    }
+    if (typeof onCaptainCardActed === "function") {
+      register(
+        onCaptainCardActed((record) => {
+          if (!active || !record?.sessionId || !record?.messageId) return;
+          applyActedCaptainCardRecord(record);
         }),
       );
     }

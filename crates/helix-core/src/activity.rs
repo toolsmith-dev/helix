@@ -22,6 +22,16 @@ use crate::task_queue::{
 
 pub const EVENT_PROJECT_ACTIVITY_UPDATED: &str = "project:activity_updated";
 pub const EVENT_TASK_QUEUE_GLOBAL_STATE_UPDATED: &str = "task-queue-global-state-updated";
+pub const EVENT_CAPTAIN_CARD_ACTED: &str = "captain-card-acted";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct ActedCaptainCardRecord {
+    pub session_id: String,
+    pub message_id: String,
+    pub acted_at: i64,
+    pub selected_label: Option<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -902,6 +912,15 @@ pub async fn get_inbox_summary(
     }
 
     // 5. Unresolved notify_user (action_needed) pings + unread notification counts
+    let acted_captain_card_keys: HashSet<(String, String)> = {
+        let rows: Vec<(String, String)> =
+            query_as("SELECT session_id, message_id FROM captain_acted_cards")
+                .fetch_all(db)
+                .await
+                .map_err(|e| e.to_string())?;
+        rows.into_iter().collect()
+    };
+
     let active_notifications = query_as::<_, Notification>(
         "SELECT * FROM notifications
          WHERE dismissed_at IS NULL
@@ -929,6 +948,11 @@ pub async fn get_inbox_summary(
             .unwrap_or(false);
         if is_snoozed {
             continue;
+        }
+        if let Some((cap_sid, msg_id)) = extract_captain_card_key_from_notification(&notif) {
+            if acted_captain_card_keys.contains(&(cap_sid, msg_id)) {
+                continue;
+            }
         }
 
         let is_unread = notif.read_at.is_none();
@@ -1042,6 +1066,15 @@ pub async fn dismiss_inbox_action_item(
     .await
     .map_err(|e| e.to_string())?;
 
+    // Keep underlying notifications row consistent when dismissing a "notif:<id>" action item.
+    if let Some(notif_id) = trimmed
+        .strip_prefix("notif:")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let _ = dismiss_notification(db, None, sink, notif_id).await;
+    }
+
     emit_inbox_updated(sink, "action_item_dismissed", None, None);
     if let Some(acp) = acp_manager {
         emit_all_projects_activity_updated(db, acp, sink).await;
@@ -1068,6 +1101,16 @@ pub async fn restore_inbox_action_item(
         .map_err(|e| e.to_string())?;
 
     if res.rows_affected() > 0 {
+        if let Some(notif_id) = trimmed
+            .strip_prefix("notif:")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let _ = query("UPDATE notifications SET dismissed_at = NULL WHERE id = ?")
+                .bind(notif_id)
+                .execute(db)
+                .await;
+        }
         emit_inbox_updated(sink, "action_item_restored", None, None);
         if let Some(acp) = acp_manager {
             emit_all_projects_activity_updated(db, acp, sink).await;
@@ -1082,6 +1125,13 @@ pub async fn clear_dismissed_inbox_action_items(
     acp_manager: Option<&AcpSessionManager>,
     sink: Option<&Arc<dyn EventSink>>,
 ) -> Result<u64, String> {
+    let dismissed_notif_items: Vec<String> = query_scalar(
+        "SELECT item_id FROM dismissed_inbox_action_items WHERE item_id LIKE 'notif:%'",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
     let res = query("DELETE FROM dismissed_inbox_action_items")
         .execute(db)
         .await
@@ -1089,6 +1139,18 @@ pub async fn clear_dismissed_inbox_action_items(
 
     let cleared = res.rows_affected();
     if cleared > 0 {
+        for item_id in dismissed_notif_items {
+            if let Some(notif_id) = item_id
+                .strip_prefix("notif:")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let _ = query("UPDATE notifications SET dismissed_at = NULL WHERE id = ?")
+                    .bind(notif_id)
+                    .execute(db)
+                    .await;
+            }
+        }
         emit_inbox_updated(sink, "action_items_dismissals_cleared", None, None);
         if let Some(acp) = acp_manager {
             emit_all_projects_activity_updated(db, acp, sink).await;
@@ -1096,6 +1158,210 @@ pub async fn clear_dismissed_inbox_action_items(
     }
 
     Ok(cleared)
+}
+
+pub(crate) fn extract_captain_card_key_from_notification(
+    notif: &Notification,
+) -> Option<(String, String)> {
+    let raw = notif.action_payload_json.as_deref()?;
+    let parsed: Value = serde_json::from_str(raw).ok()?;
+    let msg_id = parsed
+        .get("messageId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let session_id = parsed
+        .get("captainSessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            notif
+                .session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })?;
+    Some((session_id, msg_id))
+}
+
+pub(crate) async fn record_acted_captain_card_from_notification(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    notif: &Notification,
+) {
+    let Some((session_id, message_id)) = extract_captain_card_key_from_notification(notif) else {
+        return;
+    };
+    let acted_at = notif
+        .dismissed_at
+        .or(notif.read_at)
+        .unwrap_or_else(Utc::now)
+        .timestamp_millis();
+
+    let upsert = query(
+        "INSERT INTO captain_acted_cards (session_id, message_id, acted_at, selected_label)
+         VALUES (?, ?, ?, NULL)
+         ON CONFLICT(session_id, message_id) DO UPDATE SET
+             acted_at = MAX(captain_acted_cards.acted_at, excluded.acted_at)",
+    )
+    .bind(&session_id)
+    .bind(&message_id)
+    .bind(acted_at)
+    .execute(db)
+    .await;
+
+    if upsert.is_err() {
+        return;
+    }
+
+    if let Some(s) = sink {
+        if let Ok(Some(record)) = query_as::<_, ActedCaptainCardRecord>(
+            "SELECT session_id, message_id, acted_at, selected_label
+             FROM captain_acted_cards
+             WHERE session_id = ? AND message_id = ?",
+        )
+        .bind(&session_id)
+        .bind(&message_id)
+        .fetch_optional(db)
+        .await
+        {
+            if let Ok(payload) = serde_json::to_value(&record) {
+                s.emit(EVENT_CAPTAIN_CARD_ACTED, payload);
+            }
+        }
+    }
+}
+
+pub async fn list_acted_captain_cards(
+    db: &Db,
+    session_id: Option<&str>,
+) -> Result<Vec<ActedCaptainCardRecord>, String> {
+    let trimmed_session = session_id.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(sid) = trimmed_session {
+        query_as::<_, ActedCaptainCardRecord>(
+            "SELECT session_id, message_id, acted_at, selected_label
+             FROM captain_acted_cards
+             WHERE session_id = ?
+             ORDER BY acted_at DESC, message_id ASC
+             LIMIT 1000",
+        )
+        .bind(sid)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())
+    } else {
+        query_as::<_, ActedCaptainCardRecord>(
+            "SELECT session_id, message_id, acted_at, selected_label
+             FROM captain_acted_cards
+             ORDER BY acted_at DESC, message_id ASC
+             LIMIT 2000",
+        )
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())
+    }
+}
+
+pub async fn mark_captain_card_acted(
+    db: &Db,
+    acp_manager: Option<&AcpSessionManager>,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+    message_id: &str,
+    selected_label: Option<&str>,
+) -> Result<ActedCaptainCardRecord, String> {
+    let trimmed_sid = session_id.trim();
+    if trimmed_sid.is_empty() {
+        return Err("Session ID cannot be empty".to_string());
+    }
+    let trimmed_mid = message_id.trim();
+    if trimmed_mid.is_empty() {
+        return Err("Message ID cannot be empty".to_string());
+    }
+    let trimmed_label = selected_label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let now_ms = Utc::now().timestamp_millis();
+
+    query(
+        "INSERT INTO captain_acted_cards (session_id, message_id, acted_at, selected_label)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(session_id, message_id) DO UPDATE SET
+             acted_at = MAX(captain_acted_cards.acted_at, excluded.acted_at),
+             selected_label = COALESCE(excluded.selected_label, captain_acted_cards.selected_label)",
+    )
+    .bind(trimmed_sid)
+    .bind(trimmed_mid)
+    .bind(now_ms)
+    .bind(&trimmed_label)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let record = query_as::<_, ActedCaptainCardRecord>(
+        "SELECT session_id, message_id, acted_at, selected_label
+         FROM captain_acted_cards
+         WHERE session_id = ? AND message_id = ?",
+    )
+    .bind(trimmed_sid)
+    .bind(trimmed_mid)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    // Best-effort dismiss any open notification linked to this Captain card message.
+    let linked_notif_ids: Vec<String> = query_scalar(
+        "SELECT id FROM notifications
+         WHERE dismissed_at IS NULL
+           AND action_payload_json IS NOT NULL
+           AND json_valid(action_payload_json)
+           AND TRIM(json_extract(action_payload_json, '$.messageId')) = ?
+           AND COALESCE(
+               NULLIF(TRIM(json_extract(action_payload_json, '$.captainSessionId')), ''),
+               session_id
+           ) = ?",
+    )
+    .bind(trimmed_mid)
+    .bind(trimmed_sid)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    for notif_id in linked_notif_ids {
+        let _ = dismiss_notification(db, None, sink, &notif_id).await;
+    }
+
+    if let Some(s) = sink {
+        if let Ok(payload) = serde_json::to_value(&record) {
+            s.emit(EVENT_CAPTAIN_CARD_ACTED, payload);
+        }
+    }
+
+    let project_id: Option<String> =
+        query_scalar::<_, Option<String>>("SELECT project_id FROM sessions WHERE id = ?")
+            .bind(trimmed_sid)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+
+    emit_inbox_updated(
+        sink,
+        "captain_card_acted",
+        project_id.as_deref(),
+        Some(trimmed_sid),
+    );
+    if let (Some(acp), Some(pid)) = (acp_manager, project_id.as_deref()) {
+        emit_project_activity_updated(db, acp, sink, pid).await;
+    }
+
+    Ok(record)
 }
 
 pub async fn list_action_needed_items(

@@ -1574,6 +1574,27 @@ describe("api Tauri invoke wrappers", () => {
       "clear_dismissed_inbox_action_items",
     );
 
+    await api.listActedCaptainCards();
+    expect(mockedInvoke).toHaveBeenCalledWith("list_acted_captain_cards", {});
+
+    await api.listActedCaptainCards("cap-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("list_acted_captain_cards", {
+      sessionId: "cap-1",
+    });
+
+    await api.markCaptainCardActed("cap-1", "msg-1", "Approve & merge");
+    expect(mockedInvoke).toHaveBeenCalledWith("mark_captain_card_acted", {
+      sessionId: "cap-1",
+      messageId: "msg-1",
+      selectedLabel: "Approve & merge",
+    });
+
+    await api.markCaptainCardActed("cap-1", "msg-2");
+    expect(mockedInvoke).toHaveBeenCalledWith("mark_captain_card_acted", {
+      sessionId: "cap-1",
+      messageId: "msg-2",
+    });
+
     await api.resolvePermissionAction("req-1", "allow_session");
     expect(mockedInvoke).toHaveBeenCalledWith("resolve_permission_action", {
       requestId: "req-1",
