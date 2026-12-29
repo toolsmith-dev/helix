@@ -20,10 +20,11 @@ use crate::service::{
 
 pub use super::executor::{
     bridge_peer_worker_event, build_peer_events_ws_url, cancel_worker_task, poll_container_health,
-    resolve_effective_target_node_id, resolve_remote_agent_connection_id, select_worker_executor,
-    select_worker_executor_for_task, EphemeralContainerExecutor, LocalWorkerExecutor,
-    PeerStreamBridgeState, RemoteHelixWorkerExecutor, RemotePeerOverride,
-    SshRemoteWorkerExecutor, WorkerExecContext, WorkerExecOutcome, WorkerExecutor,
+    prepare_local_worker_workspace, resolve_effective_target_node_id,
+    resolve_remote_agent_connection_id, select_worker_executor, select_worker_executor_for_task,
+    EphemeralContainerExecutor, LocalWorkerExecutor, PeerStreamBridgeState,
+    RemoteHelixWorkerExecutor, RemotePeerOverride, SshRemoteWorkerExecutor, WorkerExecContext,
+    WorkerExecOutcome, WorkerExecutor,
 };
 
 use super::{
@@ -736,7 +737,7 @@ async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<Te
 }
 
 pub fn build_planner_prompt(goal: &str, cfg: &TeamworkRunConfig) -> String {
-    build_planner_prompt_with_nodes(goal, cfg, &[])
+    build_planner_prompt_with_context(goal, cfg, &[], None)
 }
 
 pub fn build_planner_prompt_with_nodes(
@@ -744,6 +745,24 @@ pub fn build_planner_prompt_with_nodes(
     cfg: &TeamworkRunConfig,
     worker_nodes: &[crate::worker_nodes::WorkerNode],
 ) -> String {
+    build_planner_prompt_with_context(goal, cfg, worker_nodes, None)
+}
+
+pub fn build_planner_prompt_with_context(
+    goal: &str,
+    cfg: &TeamworkRunConfig,
+    worker_nodes: &[crate::worker_nodes::WorkerNode],
+    integration_branch: Option<&str>,
+) -> String {
+    let integration_block = integration_branch
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|br| {
+            format!(
+                "\nRun Integration Branch: `{br}` (isolated per-run integration worktree; never mutate or checkout branches in the main repo checkout. Editing tasks with `useWorktree: true` branch off and auto-merge into `{br}`; read-only/QA/review tasks with `useWorktree: false` run directly in this run's integration worktree; any final PR/review task should push `{br}` or open a PR from `{br}` rather than touching the main checkout.)\n"
+            )
+        })
+        .unwrap_or_default();
     let enabled_nodes: Vec<&crate::worker_nodes::WorkerNode> =
         worker_nodes.iter().filter(|n| n.enabled).collect();
     let nodes_block = if enabled_nodes.is_empty() {
@@ -772,7 +791,7 @@ You are the **Planner** orchestrating a multi-agent team.
 
 Goal:
 {goal}
-{nodes_block}
+{integration_block}{nodes_block}
 Mode: **Auto Team** — Design the best-suited team of worker roles for this specific goal (using the full conversation context above) AND break the goal into a task DAG in this single turn.
 
 Instructions:
@@ -784,7 +803,7 @@ Instructions:
 2. Break the goal into a minimal, clear DAG of tasks (`T1`, `T2`, ...) with concrete `acceptanceCriteria` and explicit `dependsOn` arrays. You may also set `targetNodeId` on individual tasks to override the role's target node.
 3. Sequential phases (e.g., audit -> implement -> QA/verification) MUST declare `dependsOn` (e.g., `T2` depends on `["T1"]`, `T3` depends on `["T2"]`); only Stage 1 tasks that can truly run immediately in parallel should have `dependsOn: []`.
 4. Assign each task's `assignedRole` to one of the worker `role` keys you designed.
-5. For file-editing implementation tasks, default to isolated worktrees (`useWorktree: true`) — even for sequential stages — because completed worktree branches auto-merge into the target workspace before dependent tasks start (auto-merge is on by default). Leave `useWorktree: false` for read-only, QA/testing, or review tasks, or when auto-merge is disabled and the task is sequential.
+5. For file-editing implementation tasks, default to isolated worktrees (`useWorktree: true`) — even for sequential stages — because completed worktree branches auto-merge into the run's integration branch/worktree before dependent tasks start (auto-merge is on by default, keeping the main repo checkout untouched). Leave `useWorktree: false` for read-only, QA/testing, or review tasks (they run directly in the run's integration worktree), or when auto-merge is disabled and the task is sequential.
 6. Call the `teamwork_upsert_tasks` MCP tool passing BOTH `roles` (your designed worker roles) and `tasks` (and optionally `teamwork_post_note` to share context).
 7. If `teamwork_upsert_tasks` is unavailable, include a fenced ```json teamwork-plan``` object in your reply with keys `roles` (array of `{{"role", "label", "instructions", "targetNodeId"}}`) and `tasks` (array of `{{"taskKey", "title", "description", "acceptanceCriteria", "assignedRole", "dependsOn", "useWorktree", "targetNodeId"}}`).
 8. Stop after creating the roles and plan — do NOT implement the tasks yourself."#
@@ -818,7 +837,7 @@ You are the **Planner** orchestrating a multi-agent team.
 
 Goal:
 {goal}
-{nodes_block}
+{integration_block}{nodes_block}
 Available worker roles:
 {roles_desc}
 
@@ -826,7 +845,7 @@ Instructions:
 1. Break the goal into a minimal, clear DAG of tasks (`T1`, `T2`, ...) with concrete `acceptanceCriteria` and explicit `dependsOn` arrays. You may optionally set `targetNodeId` on individual tasks to route them to a specific remote worker node.
 2. Sequential phases (e.g., audit -> implement -> QA/verification) MUST declare `dependsOn` (e.g., `T2` depends on `["T1"]`, `T3` depends on `["T2"]`); only Stage 1 tasks that can truly run immediately in parallel should have `dependsOn: []`.
 3. Assign each task to the best-suited `assignedRole` (e.g., `implementer`, `tester`, `reviewer`).
-4. For file-editing implementation tasks, default to isolated worktrees (`useWorktree: true`) — even for sequential stages — because completed worktree branches auto-merge into the target workspace before dependent tasks start (auto-merge is on by default). Leave `useWorktree: false` for read-only, QA/testing, or review tasks, or when auto-merge is disabled and the task is sequential.
+4. For file-editing implementation tasks, default to isolated worktrees (`useWorktree: true`) — even for sequential stages — because completed worktree branches auto-merge into the run's integration branch/worktree before dependent tasks start (auto-merge is on by default, keeping the main repo checkout untouched). Leave `useWorktree: false` for read-only, QA/testing, or review tasks (they run directly in the run's integration worktree), or when auto-merge is disabled and the task is sequential.
 5. Call the `teamwork_upsert_tasks` MCP tool with your task list (and optionally `teamwork_post_note` to share context).
 6. If `teamwork_upsert_tasks` is unavailable, include a fenced ```json teamwork-plan``` array of task objects in your reply with keys `taskKey`, `title`, `description`, `acceptanceCriteria`, `assignedRole`, `dependsOn`, `useWorktree`, `targetNodeId`.
 7. Stop after creating the plan — do NOT implement the tasks yourself."#
@@ -1011,6 +1030,174 @@ pub(super) async fn persist_teamwork_goal_user_message(
     Ok(())
 }
 
+/// Ensures a local Teamwork run in a git repository has an isolated per-run integration
+/// worktree and branch (`helix/tw-<short_run_id>` at `.helix-worktrees/helix-tw-<short_run_id>`).
+///
+/// - Cleanly no-ops (`Ok(None)`) for remote-native runs or non-git project directories.
+/// - Never modifies or checks out branches in the main repo checkout.
+/// - Attaches the integration worktree to the host session (`sessions.worktree_path` /
+///   `sessions.worktree_branch`) when the host session does not already have a worktree,
+///   so UI branch badges, diff viewers, and session deletion cleanup work seamlessly.
+pub async fn ensure_teamwork_run_integration_worktree(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    run_id: &str,
+) -> Result<Option<(String, String)>, String> {
+    let run = get_teamwork_run(db, run_id).await?;
+    if run.remote_run_id.is_some() {
+        return Ok(None);
+    }
+
+    if let (Some(wt_path), Some(branch)) = (
+        run.integration_worktree_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        run.integration_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        if std::path::Path::new(wt_path).exists() {
+            return Ok(Some((wt_path.to_string(), branch.to_string())));
+        }
+    }
+
+    let parent_session = service::get_session(db, run.session_id.clone()).await?;
+    let project = match parent_session.project_id.as_deref() {
+        Some(pid) => service::get_project(db, pid.to_string()).await.ok(),
+        None => None,
+    };
+    let agent_config = match parent_session.agent_connection_id.as_deref() {
+        Some(aid) => sqlx::query_scalar::<_, String>(
+            "SELECT config FROM agent_connections WHERE id = ? LIMIT 1",
+        )
+        .bind(aid)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default(),
+        None => String::new(),
+    };
+    let base_dir = service::extract_working_dir_opt(project.as_ref(), &agent_config);
+    let trimmed_base = base_dir.trim().to_string();
+    if trimmed_base.is_empty() || !std::path::Path::new(&trimmed_base).exists() {
+        return Ok(None);
+    }
+
+    let check_dir = trimmed_base.clone();
+    let is_git = tokio::task::spawn_blocking(move || {
+        git_command(&check_dir)
+            .args(["rev-parse", "--show-toplevel"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false);
+    if !is_git {
+        return Ok(None);
+    }
+
+    let short_run = &run.id[..8.min(run.id.len())];
+    let desired_branch = run
+        .integration_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("helix/tw-{}", short_run));
+
+    let host_has_worktree = parent_session
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let start_point = parent_session
+        .worktree_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    let (wt_path, wt_branch) = if !host_has_worktree {
+        let updated_sess = service::create_or_reuse_session_worktree_from_ref_with_sink(
+            sink,
+            db,
+            acp_manager,
+            parent_session.id.clone(),
+            Some(desired_branch),
+            start_point,
+        )
+        .await?;
+        let Some(path) = updated_sess
+            .worktree_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+        else {
+            return Ok(None);
+        };
+        let branch = updated_sess
+            .worktree_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| format!("helix/tw-{}", short_run));
+        (path, branch)
+    } else {
+        let dir_clone = trimmed_base.clone();
+        let br_clone = desired_branch.clone();
+        let sp_clone = start_point.clone();
+        tokio::task::spawn_blocking(move || {
+            service::create_or_reuse_git_worktree_from_ref(
+                &dir_clone,
+                &br_clone,
+                sp_clone.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| format!("Integration worktree creation join error: {}", e))??
+    };
+
+    let now = Utc::now();
+    query(
+        "UPDATE teamwork_runs SET integration_worktree_path = ?, integration_branch = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(&wt_path)
+    .bind(&wt_branch)
+    .bind(&now)
+    .bind(&run.id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Ok(updated_run) = get_teamwork_run(db, &run.id).await {
+        emit_run_updated(sink, &updated_run);
+    }
+
+    let _ = add_teamwork_note(
+        db,
+        sink,
+        run.id.clone(),
+        None,
+        "system".to_string(),
+        "Orchestrator".to_string(),
+        "status".to_string(),
+        format!(
+            "Created isolated integration worktree on branch `{}` at `{}` (main checkout untouched).",
+            wt_branch, wt_path
+        ),
+    )
+    .await;
+
+    Ok(Some((wt_path, wt_branch)))
+}
+
 pub async fn start_teamwork_run(
     sink: Option<Arc<dyn EventSink>>,
     db: Db,
@@ -1078,6 +1265,25 @@ pub async fn start_teamwork_run(
     .map_err(|e| e.to_string())?;
 
     persist_teamwork_goal_user_message(&db, &input.session_id, &goal, now, input.render_markdown).await?;
+
+    if let Err(err) =
+        ensure_teamwork_run_integration_worktree(sink.as_ref(), &db, &acp_manager, &run_id).await
+    {
+        let _ = add_teamwork_note(
+            &db,
+            sink.as_ref(),
+            run_id.clone(),
+            None,
+            "system".to_string(),
+            "Orchestrator".to_string(),
+            "status".to_string(),
+            format!(
+                "Warning: failed to create per-run integration worktree (continuing in project workspace): {}",
+                err
+            ),
+        )
+        .await;
+    }
 
     let run = get_teamwork_run(&db, &run_id).await?;
     emit_run_updated(sink.as_ref(), &run);
@@ -1175,8 +1381,33 @@ async fn run_planner_phase(
     let worker_nodes = crate::worker_nodes::list_worker_nodes(&db)
         .await
         .unwrap_or_default();
-    let planner_prompt = build_planner_prompt_with_nodes(&goal, &cfg, &worker_nodes);
-    if let Err(err) = service::send_local_prompt(
+    let run_snapshot = get_teamwork_run(&db, &run_id).await.ok();
+    let integration_branch = run_snapshot
+        .as_ref()
+        .and_then(|r| r.integration_branch.as_deref());
+    let mut set_planner_dir_override = false;
+    if let Some(int_wt) = run_snapshot
+        .as_ref()
+        .and_then(|r| r.integration_worktree_path.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && std::path::Path::new(s).exists())
+    {
+        let parent_wt = service::get_session(&db, session_id.clone())
+            .await
+            .ok()
+            .and_then(|s| s.worktree_path);
+        if parent_wt.as_deref().map(str::trim) != Some(int_wt) {
+            acp_manager
+                .session_working_dir_overrides
+                .lock()
+                .await
+                .insert(session_id.clone(), int_wt.to_string());
+            set_planner_dir_override = true;
+        }
+    }
+    let planner_prompt =
+        build_planner_prompt_with_context(&goal, &cfg, &worker_nodes, integration_branch);
+    let planner_res = service::send_local_prompt(
         sink.clone(),
         &db,
         &acp_manager,
@@ -1184,8 +1415,15 @@ async fn run_planner_phase(
         planner_prompt,
         None,
     )
-    .await
-    {
+    .await;
+    if set_planner_dir_override {
+        acp_manager
+            .session_working_dir_overrides
+            .lock()
+            .await
+            .remove(&session_id);
+    }
+    if let Err(err) = planner_res {
         let cancelled = *cancel_rx.borrow()
             || get_teamwork_run(&db, &run_id)
                 .await
@@ -1264,12 +1502,23 @@ async fn run_planner_phase(
     }
 
     if tasks.is_empty() {
+        let err_msg = "Planner did not produce any tasks on the teamwork board.".to_string();
         let _ = set_run_status(
             &db,
             sink.as_ref(),
             &run_id,
             "failed",
-            Some("Planner did not produce any tasks on the teamwork board.".to_string()),
+            Some(err_msg.clone()),
+        )
+        .await;
+        crate::captain::notify_captain_teamwork_run_event(
+            &db,
+            &acp_manager,
+            sink.as_ref(),
+            &session_id,
+            &run_id,
+            "failed",
+            Some(err_msg),
         )
         .await;
         release_active_run(&acp_manager, &run_id, &run_notify).await;
@@ -1830,11 +2079,30 @@ pub(super) async fn build_worker_prompt(
     let _ = std::fs::create_dir_all(&artifacts_dir);
     let artifacts_dir_str = artifacts_dir.to_string_lossy().to_string();
 
+    let integration_section = match (
+        run.integration_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        run.integration_worktree_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        (Some(br), Some(wt)) => format!(
+            "\nRun Integration Branch: `{br}`\nRun Integration Worktree: `{wt}`\n(This run is isolated from the main repo checkout. Task worktrees branch off and auto-merge into `{br}`; read-only/QA/review tasks run directly in `{wt}`. Do NOT switch branches or mutate the main repo checkout; if opening a PR or pushing, push `{br}` / open the PR from `{br}`.)\n"
+        ),
+        (Some(br), None) => format!(
+            "\nRun Integration Branch: `{br}`\n(This run is isolated on `{br}`. Do NOT mutate the main repo checkout; if opening a PR or pushing, target `{br}`.)\n"
+        ),
+        _ => String::new(),
+    };
+
     format!(
         r#"[Helix Agent Teamwork — Worker Assignment]
 Role: {role}
 Role Instructions: {role_instr}
-Overall Goal: {goal}
+Overall Goal: {goal}{integration_section}
 
 Assigned Task [{key}]: {title}
 Description:
@@ -1909,6 +2177,8 @@ async fn execute_teamwork_dag_inner(
     cancel_rx: watch::Receiver<bool>,
 ) {
     ensure_teamwork_mcp_attached(&db, sink.as_ref(), &acp_manager).await;
+    let _ = ensure_teamwork_run_integration_worktree(sink.as_ref(), &db, &acp_manager, &run_id)
+        .await;
 
     let mut join_set: JoinSet<(String, u64)> = JoinSet::new();
     let mut active_task_runs: HashMap<String, u64> = HashMap::new();
@@ -1933,6 +2203,70 @@ async fn execute_teamwork_dag_inner(
                 .iter()
                 .all(|t| t.status == "completed" || t.status == "skipped")
         {
+            if cfg.auto_merge_worktrees {
+                match auto_merge_remaining_completed_worktrees_for_run_with_acp(
+                    &db,
+                    sink.as_ref(),
+                    &acp_manager,
+                    &run,
+                )
+                .await
+                {
+                    Ok(merge_res) if !merge_res.conflicts.is_empty() => {
+                        let conflict_keys: Vec<String> = merge_res
+                            .conflicts
+                            .iter()
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        let pause_err = format!(
+                            "Paused due to worktree merge conflict on {}. Resolve conflicts and merge, then click Resume.",
+                            conflict_keys.join(", ")
+                        );
+                        let _ = set_run_status(
+                            &db,
+                            sink.as_ref(),
+                            &run_id,
+                            "paused",
+                            Some(pause_err.clone()),
+                        )
+                        .await;
+                        crate::captain::notify_captain_teamwork_run_event(
+                            &db,
+                            &acp_manager,
+                            sink.as_ref(),
+                            &run.session_id,
+                            &run_id,
+                            "paused",
+                            Some(pause_err),
+                        )
+                        .await;
+                        break;
+                    }
+                    Err(e) => {
+                        let pause_err = format!("Paused due to worktree auto-merge error: {}", e);
+                        let _ = set_run_status(
+                            &db,
+                            sink.as_ref(),
+                            &run_id,
+                            "paused",
+                            Some(pause_err.clone()),
+                        )
+                        .await;
+                        crate::captain::notify_captain_teamwork_run_event(
+                            &db,
+                            &acp_manager,
+                            sink.as_ref(),
+                            &run.session_id,
+                            &run_id,
+                            "paused",
+                            Some(pause_err),
+                        )
+                        .await;
+                        break;
+                    }
+                    Ok(_) => {}
+                }
+            }
             run_final_synthesis(sink.as_ref(), &db, &acp_manager, &run).await;
             break;
         }
@@ -2089,14 +2423,37 @@ async fn execute_teamwork_dag_inner(
                         conflict_keys.join(", ")
                     ))
                 };
-                let _ = set_run_status(&db, sink.as_ref(), &run_id, "paused", pause_err).await;
+                let _ =
+                    set_run_status(&db, sink.as_ref(), &run_id, "paused", pause_err.clone()).await;
+                crate::captain::notify_captain_teamwork_run_event(
+                    &db,
+                    &acp_manager,
+                    sink.as_ref(),
+                    &run.session_id,
+                    &run_id,
+                    "paused",
+                    pause_err,
+                )
+                .await;
             } else {
+                let deadlock_err =
+                    "No runnable tasks remaining (dependency deadlock).".to_string();
                 let _ = set_run_status(
                     &db,
                     sink.as_ref(),
                     &run_id,
                     "failed",
-                    Some("No runnable tasks remaining (dependency deadlock).".to_string()),
+                    Some(deadlock_err.clone()),
+                )
+                .await;
+                crate::captain::notify_captain_teamwork_run_event(
+                    &db,
+                    &acp_manager,
+                    sink.as_ref(),
+                    &run.session_id,
+                    &run_id,
+                    "failed",
+                    Some(deadlock_err),
                 )
                 .await;
             }
@@ -2235,15 +2592,36 @@ async fn run_final_synthesis(
         )
     };
 
+    let integration_summary_section = match (
+        run.integration_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        run.integration_worktree_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        (Some(br), Some(wt)) => format!(
+            "\n\nRun Integration Branch: `{}`\nRun Integration Worktree: `{}`\n(All integrated changes live cleanly on `{}` without modifying the main repo checkout.)",
+            br, wt, br
+        ),
+        (Some(br), None) => format!(
+            "\n\nRun Integration Branch: `{}`\n(All integrated changes live cleanly on `{}`.)",
+            br, br
+        ),
+        _ => String::new(),
+    };
+
     let synth_prompt = format!(
         r#"[Helix Agent Teamwork — Final Synthesis]
 All scheduled tasks for goal: "{}" have finished.
 
 Task Results:
-{}{}
+{}{}{}
 
-Please provide a concise, clear final summary for the user covering what was implemented, verification/test outcomes, and any worktree branches ready for review/merge."#,
-        run.goal_prompt, task_lines, artifacts_section
+Please provide a concise, clear final summary for the user covering what was implemented, verification/test outcomes, and the integration branch / worktree branches ready for PR or merge."#,
+        run.goal_prompt, task_lines, integration_summary_section, artifacts_section
     );
 
     let _ = service::send_local_prompt(
@@ -2792,6 +3170,14 @@ fn git_command(working_dir: &str) -> Command {
 }
 
 pub(crate) async fn resolve_run_working_dir(db: &Db, run: &TeamworkRun) -> Result<String, String> {
+    if let Some(wt) = run
+        .integration_worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(wt.to_string());
+    }
     let parent_session = service::get_session(db, run.session_id.clone()).await?;
     if let Some(wt) = parent_session
         .worktree_path
@@ -3272,6 +3658,12 @@ impl MergeConflictResolver for AcpMergeConflictResolver {
             .mark_headless_only(&child_session.id)
             .await;
 
+        self.acp_manager
+            .session_working_dir_overrides
+            .lock()
+            .await
+            .insert(child_session.id.clone(), req.working_dir.clone());
+
         let prompt = build_merge_conflict_resolution_prompt(&self.run, req);
         let prompt_res = service::send_prompt(
             self.sink.clone(),
@@ -3282,6 +3674,12 @@ impl MergeConflictResolver for AcpMergeConflictResolver {
             None,
         )
         .await;
+
+        self.acp_manager
+            .session_working_dir_overrides
+            .lock()
+            .await
+            .remove(&child_session.id);
 
         self.acp_manager
             .session_allow_all
@@ -3719,6 +4117,171 @@ async fn merge_branch_with_optional_conflict_resolution(
         },
         false,
     ))
+}
+
+/// Auto-merges any remaining completed, unmerged worktree tasks for `run` into the run's
+/// integration worktree before final synthesis so all integrated changes live on
+/// `integration_branch`.
+pub async fn auto_merge_remaining_completed_worktrees_for_run_with_acp(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    acp_manager: &Arc<AcpSessionManager>,
+    run: &TeamworkRun,
+) -> Result<UpstreamMergeResult, String> {
+    let resolver =
+        AcpMergeConflictResolver::new(sink.cloned(), db.clone(), acp_manager.clone(), run.clone());
+    auto_merge_remaining_completed_worktrees_for_run_with_resolver(
+        db,
+        sink,
+        run,
+        Some(&resolver),
+        DEFAULT_CONFLICT_RESOLUTION_MAX_ATTEMPTS,
+    )
+    .await
+}
+
+pub async fn auto_merge_remaining_completed_worktrees_for_run_with_resolver(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    run: &TeamworkRun,
+    resolver: Option<&dyn MergeConflictResolver>,
+    max_attempts: usize,
+) -> Result<UpstreamMergeResult, String> {
+    let cfg: TeamworkRunConfig = serde_json::from_str(&run.config_json).unwrap_or_default();
+    if !cfg.auto_merge_worktrees {
+        return Ok(UpstreamMergeResult::default());
+    }
+
+    let all_tasks = list_teamwork_tasks(db, &run.id).await?;
+    let to_merge: Vec<TeamworkTask> = all_tasks
+        .into_iter()
+        .filter(|t| {
+            t.status == "completed"
+                && !t.worktree_merged
+                && t.worktree_branch
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty())
+        })
+        .collect();
+
+    if to_merge.is_empty() {
+        return Ok(UpstreamMergeResult::default());
+    }
+
+    let working_dir = resolve_run_working_dir(db, run).await?;
+    let mut result = UpstreamMergeResult::default();
+
+    for up in to_merge {
+        let branch = up
+            .worktree_branch
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        if branch.is_empty() {
+            continue;
+        }
+
+        let _ = auto_commit_task_worktree(db, sink, &up.id).await;
+
+        let commit_msg = format!("Merge teamwork task {} ({})", up.task_key, branch);
+        let (outcome, resolved_conflicts) = merge_branch_with_optional_conflict_resolution(
+            &working_dir,
+            &run.id,
+            &up,
+            &branch,
+            &commit_msg,
+            resolver,
+            max_attempts,
+        )
+        .await?;
+
+        let now = Utc::now();
+        match outcome {
+            WorktreeMergeOutcome::Merged { already_merged } => {
+                query(
+                    "UPDATE teamwork_tasks SET worktree_merged = 1, worktree_merge_error = NULL, updated_at = ? WHERE id = ?",
+                )
+                .bind(&now)
+                .bind(&up.id)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+
+                cleanup_merged_teamwork_task_worktree(db, None, &working_dir, &up, &branch).await;
+
+                if let Ok(updated) = get_teamwork_task(db, &up.id).await {
+                    emit_task_updated(sink, &updated);
+                }
+
+                let note_msg = if already_merged {
+                    format!(
+                        "Worktree branch `{}` for {} was already merged into integration workspace.",
+                        branch, up.task_key
+                    )
+                } else if resolved_conflicts {
+                    format!(
+                        "Auto-resolved merge conflicts and merged worktree branch `{}` for {} into integration workspace before final synthesis.",
+                        branch, up.task_key
+                    )
+                } else {
+                    format!(
+                        "Auto-merged worktree branch `{}` for {} into integration workspace before final synthesis.",
+                        branch, up.task_key
+                    )
+                };
+                let _ = add_teamwork_note(
+                    db,
+                    sink,
+                    run.id.clone(),
+                    Some(up.id.clone()),
+                    "system".to_string(),
+                    "Orchestrator".to_string(),
+                    "status".to_string(),
+                    note_msg,
+                )
+                .await;
+
+                result.merged_task_keys.push(up.task_key);
+            }
+            WorktreeMergeOutcome::Conflict { message, .. } => {
+                query(
+                    "UPDATE teamwork_tasks SET worktree_merge_error = ?, updated_at = ? WHERE id = ?",
+                )
+                .bind(&message)
+                .bind(&now)
+                .bind(&up.id)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+
+                if let Ok(updated) = get_teamwork_task(db, &up.id).await {
+                    emit_task_updated(sink, &updated);
+                }
+
+                let _ = add_teamwork_note(
+                    db,
+                    sink,
+                    run.id.clone(),
+                    Some(up.id.clone()),
+                    "system".to_string(),
+                    "Orchestrator".to_string(),
+                    "status".to_string(),
+                    format!(
+                        "Merge conflict auto-merging worktree branch `{}` for {} before final synthesis: {}",
+                        branch, up.task_key, message
+                    ),
+                )
+                .await;
+
+                result.conflicts.push((up.task_key, message));
+                break;
+            }
+        }
+    }
+
+    Ok(result)
 }
 
 /// Auto-merges all completed, unmerged upstream dependency worktree branches for `downstream_task`

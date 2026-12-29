@@ -130,6 +130,10 @@ pub struct TeamworkRun {
     #[serde(default)]
     pub remote_session_id: Option<String>,
     #[serde(default)]
+    pub integration_worktree_path: Option<String>,
+    #[serde(default)]
+    pub integration_branch: Option<String>,
+    #[serde(default)]
     pub started_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub completed_at: Option<DateTime<Utc>>,

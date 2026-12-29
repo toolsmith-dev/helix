@@ -852,6 +852,8 @@ async fn teamwork_blocked_filters_running_needs_rework_surfaces_failed_runs_and_
         worker_node_id: None,
         remote_run_id: None,
         remote_session_id: None,
+        integration_worktree_path: None,
+        integration_branch: None,
         started_at: None,
         completed_at: None,
         created_at: now,

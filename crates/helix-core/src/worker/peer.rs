@@ -1242,6 +1242,14 @@ async fn run_remote_task(
 /// Resolve the git working directory for a Teamwork run on the coordinator.
 pub async fn resolve_run_working_dir(db: &Db, run_id: &str) -> Result<PathBuf, String> {
     let run = crate::teamwork::get_teamwork_run(db, run_id).await?;
+    if let Some(wt) = run
+        .integration_worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(PathBuf::from(wt));
+    }
     let session = service::get_session(db, run.session_id).await?;
     if let Some(wt) = session
         .worktree_path

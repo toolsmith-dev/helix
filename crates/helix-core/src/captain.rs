@@ -2554,12 +2554,70 @@ pub async fn notify_captain_teamwork_run_event(
         None => None,
     };
 
-    let event_kind = if status == "failed" {
+    let event_kind = if status == "failed" || status == "paused" {
         CaptainChildEventKind::Error
     } else {
         CaptainChildEventKind::TurnCompleted
     };
-    let text = summary.unwrap_or_else(|| format!("Teamwork run {} {}", run_id, status));
+
+    let text = if status == "failed" || status == "paused" {
+        let tasks = crate::teamwork::list_teamwork_tasks(db, run_id)
+            .await
+            .unwrap_or_default();
+        let primary_task = tasks
+            .iter()
+            .find(|t| {
+                t.worktree_merge_error
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+            })
+            .or_else(|| tasks.iter().find(|t| t.status == "failed"))
+            .or_else(|| tasks.iter().find(|t| t.status == "blocked"));
+
+        let detail = summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                primary_task.and_then(|t| {
+                    t.worktree_merge_error
+                        .as_deref()
+                        .or(t.rework_feedback.as_deref())
+                        .or(t.result_summary.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
+            })
+            .unwrap_or_else(|| "needs intervention".to_string());
+
+        match primary_task {
+            Some(task) => format!(
+                "Teamwork run {} (run_id={}, task_id={} [{}]): {}",
+                status, run_id, task.id, task.task_key, detail
+            ),
+            None => format!("Teamwork run {} (run_id={}): {}", status, run_id, detail),
+        }
+    } else {
+        summary.unwrap_or_else(|| format!("Teamwork run {} {}", run_id, status))
+    };
+
+    let now = Utc::now().to_rfc3339();
+    emit_captain_child_event(
+        sink,
+        CaptainChildEventPayload {
+            captain_session_id: parent_id.to_string(),
+            child_session_id: child.id.clone(),
+            child_title: child.title.clone(),
+            project_id: child.project_id.clone(),
+            project_name: project_name.clone(),
+            worktree_branch: child.worktree_branch.clone(),
+            event_kind: event_kind.ui_event_kind().to_string(),
+            summary: Some(text.clone()),
+            timestamp: now.clone(),
+        },
+    );
 
     acp_manager.captain_manager.enqueue_child_event(
         db.clone(),
@@ -2574,7 +2632,7 @@ pub async fn notify_captain_teamwork_run_event(
             worktree_branch: child.worktree_branch.clone(),
             event_kind,
             summary: Some(text),
-            timestamp: Utc::now().to_rfc3339(),
+            timestamp: now,
             requeue_on_loop_guard: false,
         },
     );
@@ -3592,6 +3650,63 @@ pub async fn dismiss_captain_workstream(
             &session,
         )
         .await;
+    }
+
+    // Best-effort safe cleanup of any per-run Teamwork integration worktrees owned by this session
+    // (when separate from `session.worktree_path`).
+    if let Ok(runs) =
+        crate::teamwork::list_teamwork_runs_for_session(db, session_id.to_string()).await
+    {
+        for run in runs {
+            let Some(wt_path) = run
+                .integration_worktree_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+            else {
+                continue;
+            };
+            if session
+                .worktree_path
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| s == wt_path)
+            {
+                continue;
+            }
+            if let Some(repo) = crate::worktree::resolve_main_repo_root_from_worktree(&wt_path) {
+                let wt_clone = wt_path.clone();
+                let br_clone = run.integration_branch.clone();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    crate::worktree::cleanup_worktree_if_safe(
+                        &repo,
+                        &wt_clone,
+                        br_clone.as_deref(),
+                        true,
+                        false,
+                    )
+                })
+                .await
+                .ok()
+                .and_then(Result::ok);
+                if matches!(
+                    outcome,
+                    Some(
+                        crate::worktree::SafeWorktreeCleanupOutcome::Removed { .. }
+                            | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { .. }
+                    )
+                ) {
+                    let _ = sqlx::query(
+                        "UPDATE teamwork_runs SET integration_worktree_path = NULL, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(Utc::now())
+                    .bind(&run.id)
+                    .execute(db)
+                    .await;
+                }
+            }
+        }
     }
     if let Some(ref pid) = session.project_id {
         crate::activity::emit_project_activity_updated(db, acp_manager, sink, pid).await;

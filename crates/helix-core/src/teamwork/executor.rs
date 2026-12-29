@@ -160,6 +160,111 @@ fn resolve_effective_config_options(
 // LocalWorkerExecutor
 // ---------------------------------------------------------------------------
 
+/// Configures the workspace for a local Teamwork worker session:
+/// - Editing tasks (`task.use_worktree == true`) create a task worktree branched off
+///   `run.integration_branch` (or repo `HEAD` if no integration branch exists).
+/// - Read-only / QA / Review tasks (`task.use_worktree == false`) run with
+///   `cwd = run.integration_worktree_path` via `session_working_dir_overrides` so they
+///   inspect the exact integrated state of this run without touching the main checkout.
+pub async fn prepare_local_worker_workspace(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    run: &TeamworkRun,
+    task: &TeamworkTask,
+    child_session_id: &str,
+) -> Option<String> {
+    let integration_wt = run
+        .integration_worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && std::path::Path::new(s).exists())
+        .map(String::from);
+
+    if task.use_worktree {
+        let branch = task
+            .worktree_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| {
+                let short_run = &run.id[..8.min(run.id.len())];
+                format!("helix/tw-{}-{}", short_run, task.task_key.to_lowercase())
+            });
+        let base_ref = run
+            .integration_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+
+        match service::create_or_reuse_session_worktree_from_ref_with_sink(
+            sink,
+            db,
+            acp_manager,
+            child_session_id.to_string(),
+            Some(branch),
+            base_ref,
+        )
+        .await
+        {
+            Ok(wt_sess) => {
+                let _ = query(
+                    "UPDATE teamwork_tasks SET worktree_branch = ?, updated_at = ? WHERE id = ?",
+                )
+                .bind(&wt_sess.worktree_branch)
+                .bind(&Utc::now())
+                .bind(&task.id)
+                .execute(db)
+                .await;
+                return wt_sess.worktree_path;
+            }
+            Err(e) => {
+                if let Some(ref int_wt) = integration_wt {
+                    acp_manager
+                        .session_working_dir_overrides
+                        .lock()
+                        .await
+                        .insert(child_session_id.to_string(), int_wt.clone());
+                }
+                let _ = add_teamwork_note(
+                    db,
+                    sink,
+                    run.id.clone(),
+                    Some(task.id.clone()),
+                    "system".to_string(),
+                    "Orchestrator".to_string(),
+                    "status".to_string(),
+                    format!(
+                        "Worktree requested for {} but fell back to {}: {}",
+                        task.task_key,
+                        if integration_wt.is_some() {
+                            "run integration worktree"
+                        } else {
+                            "shared workspace"
+                        },
+                        e
+                    ),
+                )
+                .await;
+                return integration_wt;
+            }
+        }
+    }
+
+    if let Some(int_wt) = integration_wt {
+        acp_manager
+            .session_working_dir_overrides
+            .lock()
+            .await
+            .insert(child_session_id.to_string(), int_wt.clone());
+        return Some(int_wt);
+    }
+
+    None
+}
+
 pub struct LocalWorkerExecutor;
 
 #[async_trait]
@@ -232,54 +337,15 @@ impl WorkerExecutor for LocalWorkerExecutor {
         .execute(&db)
         .await;
 
-        if task.use_worktree {
-            let branch = task
-                .worktree_branch
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .unwrap_or_else(|| {
-                    let short_run = &run.id[..6.min(run.id.len())];
-                    format!("helix-tw-{}-{}", short_run, task.task_key.to_lowercase())
-                });
-            match service::create_or_reuse_session_worktree_with_sink(
-                sink.as_ref(),
-                &db,
-                &acp_manager,
-                child_session.id.clone(),
-                Some(branch),
-            )
-            .await
-            {
-                Ok(wt_sess) => {
-                    let _ = query(
-                        "UPDATE teamwork_tasks SET worktree_branch = ?, updated_at = ? WHERE id = ?",
-                    )
-                    .bind(&wt_sess.worktree_branch)
-                    .bind(&Utc::now())
-                    .bind(&task.id)
-                    .execute(&db)
-                    .await;
-                }
-                Err(e) => {
-                    let _ = add_teamwork_note(
-                        &db,
-                        sink.as_ref(),
-                        run.id.clone(),
-                        Some(task.id.clone()),
-                        "system".to_string(),
-                        "Orchestrator".to_string(),
-                        "status".to_string(),
-                        format!(
-                            "Worktree requested for {} but fell back to shared workspace: {}",
-                            task.task_key, e
-                        ),
-                    )
-                    .await;
-                }
-            }
-        }
+        let _ = prepare_local_worker_workspace(
+            sink.as_ref(),
+            &db,
+            &acp_manager,
+            &run,
+            &task,
+            &child_session.id,
+        )
+        .await;
 
         if let Ok(updated) = get_teamwork_task(&db, &task.id).await {
             emit_task_updated(sink.as_ref(), &updated);
@@ -376,6 +442,12 @@ impl WorkerExecutor for LocalWorkerExecutor {
 
         acp_manager
             .teamwork_session_bindings
+            .lock()
+            .await
+            .remove(&child_session.id);
+
+        acp_manager
+            .session_working_dir_overrides
             .lock()
             .await
             .remove(&child_session.id);

@@ -113,6 +113,7 @@ mod teamwork_activity_rollup_tests;
 mod teamwork_and_queue_sync_tests;
 mod teamwork_db_tests;
 mod teamwork_engine_tests;
+mod teamwork_integration_worktree_tests;
 mod teamwork_queued_task_lifecycle_tests;
 mod teamwork_recovery_tests;
 mod teamwork_remote_executor_tests;

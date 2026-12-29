@@ -472,15 +472,50 @@ async fn remote_native_teamwork_dispatches_on_peer_streams_dag_and_survives_loca
     assert!(saw_run_event, "expected live teamwork:run_updated event on local");
     assert!(saw_task_event, "expected live teamwork:task_updated event on local");
 
-    // Verify the Planner actually ran natively on the peer in peer_repo's working dir
+    // Verify the Planner actually ran natively on the peer in the run's isolated integration
+    // worktree under `<peer_repo>/.helix-worktrees/helix-tw-<short_run_id>`
     let peer_run = helix_core::teamwork::get_teamwork_run(&peer_state.db, &started_run.id)
         .await
         .expect("run must exist natively on peer DB");
     assert_eq!(peer_run.status, "awaiting_approval");
+    let integration_wt_str = peer_run
+        .integration_worktree_path
+        .as_deref()
+        .expect("expected peer run to have an integration_worktree_path");
+    let integration_wt = Path::new(integration_wt_str);
+    let expected_worktrees_dir = peer_repo.path().join(".helix-worktrees");
+    let canonical_wt_parent = std::fs::canonicalize(
+        integration_wt
+            .parent()
+            .expect("integration worktree should have a parent directory"),
+    )
+    .unwrap_or_else(|_| integration_wt.parent().unwrap().to_path_buf());
+    let canonical_expected_dir = std::fs::canonicalize(&expected_worktrees_dir)
+        .unwrap_or_else(|_| expected_worktrees_dir.clone());
+    assert_eq!(
+        canonical_wt_parent, canonical_expected_dir,
+        "expected integration worktree under {:?}, got {:?}",
+        expected_worktrees_dir, integration_wt
+    );
+    let wt_dir_name = integration_wt
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    assert!(
+        wt_dir_name.starts_with("helix-tw-"),
+        "expected integration worktree dir name to start with 'helix-tw-', got {:?}",
+        wt_dir_name
+    );
+    let canonical_wt =
+        std::fs::canonicalize(integration_wt).unwrap_or_else(|_| integration_wt.to_path_buf());
     let cwds = recorder.observed_cwds.lock().unwrap().clone();
     assert!(
-        cwds.iter().any(|c| Path::new(c) == peer_repo.path()),
-        "expected peer planner cwd to match peer repo, got {:?}",
+        cwds.iter().any(|c| {
+            let p = Path::new(c);
+            std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) == canonical_wt
+        }),
+        "expected peer planner cwd to match peer run integration_worktree_path {:?}, got {:?}",
+        integration_wt,
         cwds
     );
 

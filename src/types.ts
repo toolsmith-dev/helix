@@ -1609,6 +1609,8 @@ export interface TeamworkRun {
   worker_node_id?: string | null;
   remote_run_id?: string | null;
   remote_session_id?: string | null;
+  integration_worktree_path?: string | null;
+  integration_branch?: string | null;
   execution_mode?: "local" | "remote_native" | "remote_fallback" | string | null;
   started_at?: string | null;
   completed_at?: string | null;

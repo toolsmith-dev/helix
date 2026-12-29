@@ -3735,7 +3735,7 @@ pub async fn delete_session_with_events(
     sink: Option<&Arc<dyn EventSink>>,
     id: String,
 ) -> Result<(), String> {
-    let worktree_targets: Vec<(Option<String>, Option<String>, Option<String>)> = query_as(
+    let mut worktree_targets: Vec<(Option<String>, Option<String>, Option<String>)> = query_as(
         "SELECT project_id, worktree_path, worktree_branch FROM sessions WHERE id = ? OR parent_session_id = ?",
     )
     .bind(&id)
@@ -3743,6 +3743,37 @@ pub async fn delete_session_with_events(
     .fetch_all(db)
     .await
     .unwrap_or_default();
+
+    // Also include any per-run Teamwork integration worktrees owned by the deleted session(s)
+    // (in case a session ran multiple Teamwork runs or already had a separate worktree_path).
+    let run_integration_worktrees: Vec<(Option<String>, Option<String>, Option<String>)> = query_as(
+        "SELECT s.project_id, r.integration_worktree_path, r.integration_branch \
+         FROM teamwork_runs r \
+         JOIN sessions s ON s.id = r.session_id \
+         WHERE (s.id = ? OR s.parent_session_id = ?) \
+           AND r.integration_worktree_path IS NOT NULL \
+           AND TRIM(r.integration_worktree_path) != ''",
+    )
+    .bind(&id)
+    .bind(&id)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    for (proj_id, int_wt, int_br) in run_integration_worktrees {
+        let Some(ref int_wt_str) = int_wt else {
+            continue;
+        };
+        let norm_int = normalize_worktree_path_for_compare(int_wt_str);
+        let already_listed = worktree_targets.iter().any(|(_, existing_wt, _)| {
+            existing_wt
+                .as_deref()
+                .map(normalize_worktree_path_for_compare)
+                .is_some_and(|n| n == norm_int)
+        });
+        if !already_listed {
+            worktree_targets.push((proj_id, int_wt, int_br));
+        }
+    }
 
     let child_ids: Vec<(String,)> =
         query_as("SELECT id FROM sessions WHERE parent_session_id = ?")
@@ -22441,6 +22472,7 @@ fn create_unique_suffixed_worktree(
     repo_root: &str,
     worktrees_parent: &std::path::Path,
     base_branch: &str,
+    start_point: Option<&str>,
 ) -> Result<(String, String), String> {
     let suffix_raw = Uuid::new_v4().simple().to_string();
     let suffix = &suffix_raw[..6];
@@ -22449,8 +22481,18 @@ fn create_unique_suffixed_worktree(
     let unique_wt_path = worktrees_parent.join(&unique_sanitized);
     let unique_wt_path_str = unique_wt_path.to_string_lossy().to_string();
 
+    let mut args = vec![
+        "worktree",
+        "add",
+        "-b",
+        &unique_branch,
+        &unique_wt_path_str,
+    ];
+    if let Some(sp) = start_point.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push(sp);
+    }
     let add_out = git_command(repo_root)
-        .args(["worktree", "add", "-b", &unique_branch, &unique_wt_path_str])
+        .args(&args)
         .output()
         .map_err(|e| format!("Failed to run git worktree add: {}", e))?;
     if !add_out.status.success() {
@@ -22470,6 +22512,17 @@ pub fn create_or_reuse_git_worktree(
     repo_dir: &str,
     branch_name: &str,
 ) -> Result<(String, String), String> {
+    create_or_reuse_git_worktree_from_ref(repo_dir, branch_name, None)
+}
+
+/// Creates a git worktree for `branch_name` under `<repo_root>/.helix-worktrees/` branched off
+/// `start_point` (or `HEAD` when `None`), or cleanly reuses / re-attaches an existing worktree
+/// or branch after a crash/retry.
+pub fn create_or_reuse_git_worktree_from_ref(
+    repo_dir: &str,
+    branch_name: &str,
+    start_point: Option<&str>,
+) -> Result<(String, String), String> {
     let trimmed_dir = repo_dir.trim();
     if trimmed_dir.is_empty() {
         return Err("Working directory is not configured".to_string());
@@ -22478,6 +22531,7 @@ pub fn create_or_reuse_git_worktree(
     if trimmed_branch.is_empty() {
         return Err("Branch name cannot be empty".to_string());
     }
+    let trimmed_start_point = start_point.map(str::trim).filter(|s| !s.is_empty());
 
     let root_out = git_command(trimmed_dir)
         .args(["rev-parse", "--show-toplevel"])
@@ -22516,7 +22570,12 @@ pub fn create_or_reuse_git_worktree(
 
     // Case C (non-worktree collision): wt_path exists on disk but is not a valid git worktree.
     if wt_path.exists() {
-        return create_unique_suffixed_worktree(&repo_root, &worktrees_parent, trimmed_branch);
+        return create_unique_suffixed_worktree(
+            &repo_root,
+            &worktrees_parent,
+            trimmed_branch,
+            trimmed_start_point,
+        );
     }
 
     // Case B: Branch already exists in git, but wt_path does not exist — attach without `-b`.
@@ -22529,12 +22588,21 @@ pub fn create_or_reuse_git_worktree(
             return Ok((wt_path_str, trimmed_branch.to_string()));
         }
         // Fallback if branch is already checked out elsewhere
-        return create_unique_suffixed_worktree(&repo_root, &worktrees_parent, trimmed_branch);
+        return create_unique_suffixed_worktree(
+            &repo_root,
+            &worktrees_parent,
+            trimmed_branch,
+            trimmed_start_point,
+        );
     }
 
     // Normal path: neither wt_path nor branch exists.
+    let mut args = vec!["worktree", "add", "-b", trimmed_branch, &wt_path_str];
+    if let Some(sp) = trimmed_start_point {
+        args.push(sp);
+    }
     let add_out = git_command(&repo_root)
-        .args(["worktree", "add", "-b", trimmed_branch, &wt_path_str])
+        .args(&args)
         .output()
         .map_err(|e| format!("Failed to run git worktree add: {}", e))?;
     if !add_out.status.success() {
@@ -22721,6 +22789,25 @@ pub async fn create_or_reuse_session_worktree_with_sink(
     session_id: String,
     branch_name: Option<String>,
 ) -> Result<Session, String> {
+    create_or_reuse_session_worktree_from_ref_with_sink(
+        sink,
+        db,
+        acp_manager,
+        session_id,
+        branch_name,
+        None,
+    )
+    .await
+}
+
+pub async fn create_or_reuse_session_worktree_from_ref_with_sink(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    branch_name: Option<String>,
+    start_point: Option<String>,
+) -> Result<Session, String> {
     let session = fetch_session(db, &session_id).await?;
     let project = match session.project_id.as_deref() {
         Some(pid) => Some(fetch_project(db, pid).await?),
@@ -22752,7 +22839,8 @@ pub async fn create_or_reuse_session_worktree_with_sink(
         .map(String::from)
         .unwrap_or_else(|| format!("helix/{}", short_id));
 
-    let (wt_path, wt_branch) = create_or_reuse_git_worktree(&base_dir, &branch)?;
+    let (wt_path, wt_branch) =
+        create_or_reuse_git_worktree_from_ref(&base_dir, &branch, start_point.as_deref())?;
     let now = Utc::now();
     query(
         "UPDATE sessions SET worktree_path = ?, worktree_branch = ?, acp_session_id = NULL, updated_at = ? WHERE id = ?",

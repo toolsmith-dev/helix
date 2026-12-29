@@ -524,6 +524,8 @@ async fn remote_snapshot_sync_preserves_and_updates_wall_clock_timestamps() {
         worker_node_id: None,
         remote_run_id: None,
         remote_session_id: None,
+        integration_worktree_path: None,
+        integration_branch: None,
         started_at: Some(run_started),
         completed_at: None,
         created_at: run_started,
