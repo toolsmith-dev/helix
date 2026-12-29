@@ -221,6 +221,7 @@ const CaptainMessageCard = memo(function CaptainMessageCard({
   onTriggerSuggestedAction,
   onResumeMonitoring,
   loopGuardPaused = false,
+  isCaptainRunning = false,
 }: CaptainMessageCardProps) {
   const { t } = useTranslation("captain");
   const metadata = useMemo(
@@ -537,6 +538,10 @@ const CaptainMessageCard = memo(function CaptainMessageCard({
             const isSendingThis = sendingActionIndex === idx;
             const isActionDisabled =
               !onTriggerSuggestedAction || sendingActionIndex !== null;
+            const plainPrompt = stripMarkdownToPlainText(action.prompt);
+            const actionTitle = isCaptainRunning
+              ? t("messageCard.queueActionTooltip", { prompt: plainPrompt })
+              : plainPrompt;
             return (
               <button
                 key={`${action.label}:${idx}`}
@@ -544,7 +549,7 @@ const CaptainMessageCard = memo(function CaptainMessageCard({
                 data-testid={`captain-suggested-action-${idx}`}
                 disabled={isActionDisabled}
                 aria-busy={isSendingThis || undefined}
-                title={stripMarkdownToPlainText(action.prompt)}
+                title={actionTitle}
                 onClick={(e) => {
                   void handleSuggestedActionClick(
                     e,

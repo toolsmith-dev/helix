@@ -172,6 +172,7 @@
     "selectedAction": "已选择：{{label}}",
     "replyToCardLabel": "回复：{{title}}",
     "jumpToCardTooltip": "跳转到 {{title}}",
+    "queueActionTooltip": "加入待发送队列：{{prompt}}",
     "referenceWorkstreamAria": "在 Captain 输入框中引用工作流 {{title}}",
     "referenceWorkstreamTitle": "在 Captain 输入框中引用"
   },
