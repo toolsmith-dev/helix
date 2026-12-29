@@ -906,7 +906,7 @@ export default function UnifiedModelPicker({
     <div
       ref={containerRef}
       className={cn(
-        "relative min-w-0",
+        "relative min-w-0 max-w-full",
         dimmed && "opacity-65 hover:opacity-100 transition-opacity",
       )}
     >
@@ -916,7 +916,7 @@ export default function UnifiedModelPicker({
         aria-expanded={open}
         disabled={disabled}
         onClick={() => onOpenChange(!open)}
-        className="inline-flex items-center gap-1.5 px-2 py-1 min-h-9 sm:min-h-0 rounded-lg hover:bg-accent text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 max-w-[195px] sm:max-w-[340px]"
+        className="inline-flex items-center gap-1.5 h-7 px-2 rounded-lg border border-border/70 bg-muted/40 hover:border-primary/40 hover:bg-accent/70 text-[11.5px] sm:text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 max-w-full sm:max-w-[360px] min-w-0"
         data-telemetry-tooltip={telemetryTooltip || undefined}
         title={(() => {
           const base = isRemoteWorkerMode
@@ -945,12 +945,12 @@ export default function UnifiedModelPicker({
         {roleBadge && (
           <span
             data-testid="captain-brain-role-tag"
-            className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide bg-primary/12 text-primary border border-primary/25 shrink-0 leading-none"
+            className="hidden sm:inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide bg-primary/12 text-primary border border-primary/25 shrink-0 leading-none"
           >
             {roleBadge}
           </span>
         )}
-        <span className="h-4 w-4 flex items-center justify-center shrink-0">
+        <span className="h-3.5 w-3.5 flex items-center justify-center shrink-0">
           {isBusy ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
           ) : isRemoteWorkerMode && !activeAgent ? (
@@ -959,7 +959,7 @@ export default function UnifiedModelPicker({
             <AgentIcon agent={activeAgent} className="h-3.5 w-3.5" />
           )}
         </span>
-        <span className="font-medium text-foreground truncate">
+        <span className="font-medium text-foreground truncate min-w-0">
           {isBusy
             ? isLoadingRemoteAgents
               ? "Probing…"

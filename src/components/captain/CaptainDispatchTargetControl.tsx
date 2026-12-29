@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Check,
-  ChevronDown,
   Cloud,
   FolderGit2,
   Laptop,
@@ -71,24 +70,78 @@ export interface CaptainDispatchTargetControlProps {
   disabled?: boolean;
 }
 
-const ACTIVE_CHIP_TONE_CLASSES: Record<DispatchTargetTone, string> = {
-  emerald:
-    "border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
-  sky: "border-sky-500/40 bg-sky-500/12 text-sky-700 dark:text-sky-300",
-  cyan: "border-cyan-500/40 bg-cyan-500/12 text-cyan-700 dark:text-cyan-300",
-  violet:
-    "border-violet-500/40 bg-violet-500/12 text-violet-700 dark:text-violet-300",
-  amber:
-    "border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300",
-};
+export interface CaptainDispatchTargetChipProps {
+  summary: string;
+  tone: DispatchTargetTone;
+  persistence: CaptainDispatchTargetDraft["persistence"];
+  open: boolean;
+  disabled?: boolean;
+  onOpenEdit: () => void;
+  onReset: () => void;
+}
 
-const ACTIVE_CHIP_DIVIDER_CLASSES: Record<DispatchTargetTone, string> = {
-  emerald: "border-emerald-500/30",
-  sky: "border-sky-500/30",
-  cyan: "border-cyan-500/30",
-  violet: "border-violet-500/30",
-  amber: "border-amber-500/30",
-};
+export function CaptainDispatchTargetChip({
+  summary,
+  tone,
+  persistence,
+  open,
+  disabled = false,
+  onOpenEdit,
+  onReset,
+}: CaptainDispatchTargetChipProps) {
+  const { t } = useTranslation("captain");
+  const scopeLabel =
+    persistence === "pinned"
+      ? t("dispatchTarget.scope.pinnedBadge")
+      : t("dispatchTarget.scope.nextBadge");
+
+  return (
+    <div
+      data-testid="captain-dispatch-target-active-chip"
+      data-dispatch-target-chip="true"
+      data-tone={tone}
+      data-persistence={persistence}
+      className={cn(
+        "inline-flex items-center h-6 rounded-lg border border-cyan-500/40 bg-cyan-500/12 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 text-[11px] font-semibold max-w-full min-w-0 overflow-hidden transition-colors",
+        disabled && "opacity-50",
+      )}
+    >
+      <button
+        type="button"
+        data-testid="captain-dispatch-target-chip-edit"
+        aria-label={t("dispatchTarget.triggerAriaActive", { summary })}
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenEdit();
+        }}
+        title={`${summary} · ${scopeLabel}`}
+        className="inline-flex items-center gap-1.5 h-full pl-2 pr-1.5 min-w-0 max-w-full hover:bg-cyan-500/15 dark:hover:bg-cyan-500/20 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-500/50"
+      >
+        <Server className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span className="truncate min-w-0">
+          <span className="font-semibold">{summary}</span>
+          <span className="font-normal opacity-80"> · {scopeLabel}</span>
+        </span>
+      </button>
+      <button
+        type="button"
+        data-testid="captain-dispatch-target-clear"
+        aria-label={t("dispatchTarget.clearAria")}
+        title={t("dispatchTarget.clearTitle")}
+        disabled={disabled}
+        onClick={(e) => {
+          e.stopPropagation();
+          onReset();
+        }}
+        className="inline-flex items-center justify-center h-full w-[22px] border-l border-cyan-500/25 text-current opacity-80 hover:opacity-100 hover:bg-cyan-500/20 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-500/50"
+      >
+        <X className="h-2.5 w-2.5" />
+      </button>
+    </div>
+  );
+}
 
 function formatPercent(val: number | null | undefined): string {
   if (typeof val !== "number" || !Number.isFinite(val)) return "0";
@@ -379,7 +432,10 @@ export default function CaptainDispatchTargetControl({
     if (!open) return;
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest?.('[data-searchable-select-popover="true"]')) {
+      if (
+        target?.closest?.('[data-searchable-select-popover="true"]') ||
+        target?.closest?.('[data-dispatch-target-chip="true"]')
+      ) {
         return;
       }
       if (
@@ -586,19 +642,10 @@ export default function CaptainDispatchTargetControl({
     [activeOverride, t],
   );
 
-  const activeIcon = useMemo(() => {
-    if (!activeOverride) return <Route className="h-3 w-3 shrink-0" />;
-    if (activeOverride.destination === "remote") {
-      return <Server className="h-3 w-3 shrink-0" />;
-    }
-    if (activeOverride.destination === "cloud_acp") {
-      return <Cloud className="h-3 w-3 shrink-0" />;
-    }
-    if (activeOverride.destination === "local") {
-      return <Laptop className="h-3 w-3 shrink-0" />;
-    }
-    return <FolderGit2 className="h-3 w-3 shrink-0" />;
-  }, [activeOverride]);
+  const scopeBadgeLabel =
+    draft.persistence === "pinned"
+      ? t("dispatchTarget.scope.pinnedBadge")
+      : t("dispatchTarget.scope.nextBadge");
 
   const resolvedCurrentProjectLabel =
     currentProjectName ??
@@ -609,88 +656,45 @@ export default function CaptainDispatchTargetControl({
   return (
     <div
       ref={containerRef}
-      className="relative inline-flex items-center min-w-0"
+      className="relative inline-flex items-center shrink-0"
       data-testid="captain-dispatch-target-control"
     >
-      {!isActive || !summaryInfo ? (
-        <button
-          type="button"
-          data-testid="captain-dispatch-target-trigger"
-          aria-label={t("dispatchTarget.triggerAria")}
-          aria-expanded={open}
-          disabled={disabled}
-          onClick={() => onOpenChange(!open)}
-          title={t("dispatchTarget.clarityNote")}
-          className={cn(
-            "inline-flex items-center gap-1.5 h-7 px-2 rounded-md border border-dashed border-border bg-muted/40 text-muted-foreground hover:border-solid hover:border-primary/50 hover:text-foreground hover:bg-accent/60 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0",
-            disabled && "opacity-50 cursor-not-allowed",
-          )}
-        >
-          <Route className="h-3 w-3 shrink-0 opacity-80" />
-          <span>{t("dispatchTarget.autoRoute")}</span>
-          <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
-        </button>
-      ) : (
-        <div
-          data-testid="captain-dispatch-target-active-chip"
-          data-tone={summaryInfo.tone}
-          data-persistence={draft.persistence}
-          className={cn(
-            "inline-flex items-center rounded-md border text-[11px] font-semibold overflow-hidden max-w-[260px] sm:max-w-[320px] shrink-0",
-            ACTIVE_CHIP_TONE_CLASSES[summaryInfo.tone],
-            disabled && "opacity-50",
-          )}
-        >
-          <button
-            type="button"
-            data-testid="captain-dispatch-target-trigger"
-            aria-label={t("dispatchTarget.triggerAria")}
-            aria-expanded={open}
-            disabled={disabled}
-            onClick={() => onOpenChange(!open)}
-            title={`${summaryInfo.summary} (${
-              draft.persistence === "pinned"
-                ? t("dispatchTarget.scope.pinUntilCleared")
-                : t("dispatchTarget.scope.nextMessageOnly")
-            })`}
-            className="inline-flex items-center gap-1.5 px-2 py-1 min-w-0 hover:bg-white/10 dark:hover:bg-white/5 transition-colors"
-          >
-            {activeIcon}
-            <span className="truncate">{summaryInfo.summary}</span>
-            {draft.persistence === "pinned" ? (
-              <Pin
-                data-testid="captain-dispatch-target-pinned-icon"
-                aria-label={t("dispatchTarget.scope.pinnedBadge")}
-                className="h-3 w-3 shrink-0 opacity-85"
-              />
-            ) : (
-              <span
-                data-testid="captain-dispatch-target-once-indicator"
-                className="hidden sm:inline-flex items-center rounded px-1 py-0.2 bg-background/50 text-[9.5px] font-medium opacity-85 shrink-0"
-              >
-                {t("dispatchTarget.scope.nextBadge")}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            data-testid="captain-dispatch-target-clear"
-            aria-label={t("dispatchTarget.clearAria")}
-            title={t("dispatchTarget.clearTitle")}
-            disabled={disabled}
-            onClick={(e) => {
-              e.stopPropagation();
-              handleReset();
-            }}
-            className={cn(
-              "inline-flex items-center justify-center px-1.5 py-1 border-l hover:bg-white/15 dark:hover:bg-white/10 transition-colors shrink-0",
-              ACTIVE_CHIP_DIVIDER_CLASSES[summaryInfo.tone],
-            )}
-          >
-            <X className="h-3 w-3" />
-          </button>
-        </div>
-      )}
+      <button
+        type="button"
+        data-testid="captain-dispatch-target-trigger"
+        data-active={isActive && summaryInfo ? "true" : "false"}
+        aria-label={
+          isActive && summaryInfo
+            ? t("dispatchTarget.triggerAriaActive", {
+                summary: summaryInfo.summary,
+              })
+            : t("dispatchTarget.triggerAriaAuto")
+        }
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => onOpenChange(!open)}
+        title={
+          isActive && summaryInfo
+            ? `${summaryInfo.summary} · ${scopeBadgeLabel}`
+            : `${t("dispatchTarget.triggerAriaAuto")} — ${t("dispatchTarget.clarityNote")}`
+        }
+        className={cn(
+          "relative h-7 w-7 inline-flex items-center justify-center rounded-lg border transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/50",
+          isActive && summaryInfo
+            ? "border-cyan-500/40 bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 hover:bg-cyan-500/20"
+            : "border-transparent text-muted-foreground hover:text-foreground hover:bg-accent",
+          disabled && "opacity-50 cursor-not-allowed",
+        )}
+      >
+        <Server className="h-3.5 w-3.5 shrink-0" />
+        {isActive && summaryInfo && (
+          <span
+            data-testid="captain-dispatch-target-active-dot"
+            aria-hidden="true"
+            className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-cyan-500 dark:bg-cyan-400 ring-[1.5px] ring-card pointer-events-none"
+          />
+        )}
+      </button>
 
       {open && (
         <>

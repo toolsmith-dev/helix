@@ -16,7 +16,9 @@
     "editAria": "编辑 {{name}}",
     "editTitle": "编辑 {{name}}",
     "editTeamAndGuardrails": "编辑团队与护栏…",
-    "createNewTeam": "新建团队"
+    "createNewTeam": "新建团队",
+    "disableAria": "关闭团队协作",
+    "disableTitle": "关闭团队协作"
   },
   "presetModal": {
     "titleCreate": "新建团队预设",

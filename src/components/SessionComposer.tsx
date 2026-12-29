@@ -162,6 +162,7 @@ export interface SessionComposerProps {
   /** Extension slots for SessionView-specific controls */
   beforeFormSlot?: ReactNode;
   topSlot?: ReactNode;
+  activeModifiersSlot?: ReactNode;
   middleChipsSlot?: ReactNode;
   inputRowRightSlot?: ReactNode;
   mcpControlSlot?: ReactNode;
@@ -253,6 +254,7 @@ export default function SessionComposer({
   modelPickerProps,
   beforeFormSlot,
   topSlot,
+  activeModifiersSlot,
   middleChipsSlot,
   inputRowRightSlot,
   mcpControlSlot,
@@ -594,6 +596,16 @@ export default function SessionComposer({
 
           {topSlot}
 
+          {!isInactiveTile && !isMobileCompactComposer && activeModifiersSlot && (
+            <div
+              data-testid="composer-active-modifiers-strip"
+              aria-label={t("composer.activeModifiersAria")}
+              className="flex flex-wrap items-center gap-1.5 px-2.5 sm:px-3 pt-2 pb-1.5 border-b border-border/60 min-w-0"
+            >
+              {activeModifiersSlot}
+            </div>
+          )}
+
           {(attachedSlashCommand !== null ||
             attachedSkill !== null ||
             attachedMacros.length > 0) && (
@@ -742,7 +754,7 @@ export default function SessionComposer({
               textareaRef.current?.focus();
             }}
             className={cn(
-              "flex gap-2 cursor-text",
+              "flex gap-1.5 sm:gap-2 cursor-text min-w-0",
               isInactiveTile || isMobileCompactComposer
                 ? "items-center"
                 : "items-start",
@@ -750,7 +762,9 @@ export default function SessionComposer({
                 ? "px-2.5 py-1.5"
                 : isMobileCompactComposer
                   ? "px-3.5 py-1.5"
-                  : "px-3.5 pt-3 pb-2 sm:px-4 sm:pt-4 sm:pb-5",
+                  : activeModifiersSlot
+                    ? "px-3 pt-2 pb-1.5 sm:px-3.5 sm:pt-2.5 sm:pb-3"
+                    : "px-3 pt-2.5 pb-1.5 sm:px-3.5 sm:pt-3 sm:pb-3",
             )}
           >
             <input
@@ -802,31 +816,39 @@ export default function SessionComposer({
               onKeyDown={onKeyDown}
               onPaste={handlePaste}
             />
-            {input.length > 0 && !disableClear && (
-              <button
-                type="button"
-                aria-label={t("composer.clearMessage")}
-                title={t("composer.clearMessage")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onClearInput();
-                }}
+            {((input.length > 0 && !disableClear) || inputRowRightSlot) && (
+              <div
+                data-testid="composer-corner-actions"
                 className={cn(
-                  "inline-flex items-center justify-center rounded-full shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/80 active:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 transition-colors",
-                  isInactiveTile
-                    ? "h-7 w-7"
-                    : "min-h-[32px] min-w-[32px] h-8 w-8 -mr-1 -my-1",
+                  "inline-flex items-center gap-0.5 shrink-0",
+                  !isInactiveTile && !isMobileCompactComposer && "-mr-1 -mt-0.5",
                 )}
               >
-                <X className="h-3.5 w-3.5" />
-              </button>
+                {input.length > 0 && !disableClear && (
+                  <button
+                    type="button"
+                    aria-label={t("composer.clearMessage")}
+                    title={t("composer.clearMessage")}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onClearInput();
+                    }}
+                    className="h-7 w-7 inline-flex items-center justify-center rounded-lg shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/80 active:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 transition-colors"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                {inputRowRightSlot}
+              </div>
             )}
-            {inputRowRightSlot}
           </div>
 
           {!isInactiveTile && !isMobileCompactComposer && (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-3 pb-2.5 pt-1 text-[11px] sm:text-xs">
-              <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
+            <div
+              data-testid="composer-bottom-toolbar"
+              className="flex flex-nowrap items-center gap-1 sm:gap-1.5 px-2 sm:px-3 pb-2 sm:pb-2.5 pt-1 text-[11px] sm:text-xs min-w-0"
+            >
+              <div className="inline-flex items-center gap-0.5 sm:gap-1 shrink-0">
                 <button
                   type="button"
                   data-testid={attachButtonTestId}
@@ -838,7 +860,7 @@ export default function SessionComposer({
                   }
                   disabled={disabled || isSubmitting}
                   onClick={() => effectiveFileInputRef.current?.click()}
-                  className="h-9 w-9 sm:h-auto sm:w-auto sm:p-1.5 inline-flex items-center justify-center rounded-md hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                  className="h-7 w-7 inline-flex items-center justify-center rounded-lg hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
                 >
                   <Paperclip className="h-3.5 w-3.5" />
                 </button>
@@ -848,11 +870,17 @@ export default function SessionComposer({
                 {dispatchTargetControlSlot}
               </div>
 
-              <div className="flex items-center gap-1.5 ml-auto">
+              <span
+                aria-hidden="true"
+                className="h-4 w-px bg-border/80 mx-0.5 shrink-0"
+              />
+
+              <div className="flex-1 min-w-0 flex items-center gap-1.5">
                 {rightToolbarPrefix}
-
                 <UnifiedModelPicker {...modelPickerProps} />
+              </div>
 
+              <div className="inline-flex items-center gap-1 sm:gap-1.5 ml-auto shrink-0">
                 {voiceSupported && (
                   <VoiceInputButton
                     ref={voiceInputRef}
@@ -862,6 +890,7 @@ export default function SessionComposer({
                     onTranscript={onVoiceTranscript}
                     onNotice={onVoiceNotice}
                     onVoiceStateChange={onVoiceStateChange}
+                    className="h-7 w-7"
                   />
                 )}
 

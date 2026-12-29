@@ -44,7 +44,8 @@
     "voiceDictation": "Voice dictation",
     "modeSwitched": "Mode: {{mode}}",
     "effortSwitched": "Thinking: {{level}}",
-    "pressEscAgainToStop": "Press Esc again to stop generation"
+    "pressEscAgainToStop": "Press Esc again to stop generation",
+    "activeModifiersAria": "Active dispatch modifiers"
   },
   "workingStatus": {
     "thinking": "Thinking…",

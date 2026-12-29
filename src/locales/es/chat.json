@@ -44,7 +44,8 @@
     "voiceDictation": "Dictado por voz",
     "modeSwitched": "Modo: {{mode}}",
     "effortSwitched": "Razonamiento: {{level}}",
-    "pressEscAgainToStop": "Pulsa Esc de nuevo para detener la generación"
+    "pressEscAgainToStop": "Pulsa Esc de nuevo para detener la generación",
+    "activeModifiersAria": "Modificadores de despacho activos"
   },
   "workingStatus": {
     "thinking": "Pensando…",

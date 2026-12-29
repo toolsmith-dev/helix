@@ -44,7 +44,8 @@
     "voiceDictation": "语音输入",
     "modeSwitched": "模式：{{mode}}",
     "effortSwitched": "思考深度：{{level}}",
-    "pressEscAgainToStop": "再按一次 Esc 以停止生成"
+    "pressEscAgainToStop": "再按一次 Esc 以停止生成",
+    "activeModifiersAria": "当前生效的调度修饰符"
   },
   "workingStatus": {
     "thinking": "正在思考…",

@@ -380,6 +380,8 @@
   "dispatchTarget": {
     "autoRoute": "Ruta automática",
     "triggerAria": "Configurar destino de despacho del flujo de trabajo",
+    "triggerAriaAuto": "Destino de despacho de workers: Ruta automática",
+    "triggerAriaActive": "Destino de despacho de workers: {{summary}}",
     "clearAria": "Restablecer destino de despacho a automático",
     "clearTitle": "Restablecer a enrutamiento automático",
     "dialogAria": "Anulación de destino de despacho",
@@ -434,7 +436,7 @@
       "groupAria": "Alcance de persistencia de la anulación",
       "nextMessageOnly": "Solo siguiente mensaje",
       "pinUntilCleared": "Fijar hasta limpiar",
-      "nextBadge": "Sig. msg",
+      "nextBadge": "Solo siguiente",
       "pinnedBadge": "Fijado"
     },
     "actions": {

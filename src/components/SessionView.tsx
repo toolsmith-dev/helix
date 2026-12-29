@@ -128,16 +128,19 @@ import type {
   ToolCallState,
 } from "../types";
 import TeamworkComposerControl, {
+  TeamworkActiveChip,
   buildDefaultTeamRoles,
   type TeamworkDraftConfig,
 } from "./teamwork/TeamworkComposerControl";
 import CaptainDispatchTargetControl, {
+  CaptainDispatchTargetChip,
   type CaptainDispatchResolvedContext,
 } from "./captain/CaptainDispatchTargetControl";
 import {
   buildDispatchTargetOverride,
   createDefaultDispatchTargetDraft,
   formatDispatchTargetSummary,
+  isDispatchOverrideActive,
   isDispatchOverrideTeamworkCompatible,
   isDispatchTargetTeamworkCompatible,
   type CaptainDispatchTargetDraft,
@@ -4834,6 +4837,32 @@ export default function SessionView({
       diffComments.length > 0,
   );
   const showDockedWorkingBar = isLoading && !isReadOnlyChildSession;
+  const captainDispatchSummary = useMemo(
+    () =>
+      isCaptainSession &&
+      isDispatchOverrideActive(captainDispatchTarget) &&
+      activeCaptainDispatchOverride
+        ? formatDispatchTargetSummary(activeCaptainDispatchOverride, {
+            local: t("captain:dispatchTarget.tabs.local"),
+            remote: t("captain:dispatchTarget.tabs.remote"),
+            cloudAcp: t("captain:dispatchTarget.tabs.cloudAcp"),
+          })
+        : null,
+    [isCaptainSession, captainDispatchTarget, activeCaptainDispatchOverride, t],
+  );
+  const isTeamworkControlVisible = !(
+    (!showFullControls && !isCaptainSession) ||
+    isPlanningDrawer ||
+    isPlanningSession
+  );
+  const isTeamworkActiveChipVisible = Boolean(
+    isTeamworkControlVisible &&
+      teamworkEnabled &&
+      !isCaptainDispatchIncompatibleWithTeamwork,
+  );
+  const hasActiveComposerModifier = Boolean(
+    captainDispatchSummary || isTeamworkActiveChipVisible,
+  );
   const isMobileCompactComposer =
     isMobileViewport &&
     !isInactiveTile &&
@@ -14574,7 +14603,7 @@ export default function SessionView({
             ) {
               return;
             }
-            if (!hasComposerDraft && openMenu === null) {
+            if (!hasComposerDraft && !hasActiveComposerModifier && openMenu === null) {
               setIsMobileComposerExpanded(false);
             }
           }}
@@ -15576,7 +15605,7 @@ export default function SessionView({
               isCaptainSession && activeCaptainDispatchOverride
                 ? t("captain:dispatchTarget.captainBrainTag")
                 : null,
-            align: "right",
+            align: "left",
             open:
               openMenu === "model-picker" ||
               (activeWorkerNode ? remoteConfigOptions : configOptions).some(
@@ -15883,7 +15912,117 @@ export default function SessionView({
                   )}
                 </div>
               )}
+              {(fallbackToast || effectiveFallbackState) &&
+                !isInactiveTile &&
+                !isMobileCompactComposer && (
+                  <div className="flex flex-wrap items-center gap-1.5 px-2.5 sm:px-3 pt-2">
+                    {fallbackToast && (
+                      <div
+                        role="status"
+                        data-testid="session-fallback-toast"
+                        className="flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-600 dark:text-amber-400 max-w-full"
+                      >
+                        <span className="truncate">
+                          {t("chat:fallback.switchedToast", {
+                            model: fallbackToast.activeModel,
+                            reason: formatFallbackReason(fallbackToast.reason),
+                          })}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setFallbackToast(null)}
+                          aria-label={t("actions.close")}
+                          className="shrink-0 opacity-70 hover:opacity-100 cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )}
+                    {effectiveFallbackState && (
+                      <span
+                        data-testid="session-fallback-indicator"
+                        title={
+                          effectiveFallbackState.originalModel
+                            ? t("chat:fallback.indicatorTooltipWithOriginal", {
+                                original: effectiveFallbackState.originalModel,
+                                model: effectiveFallbackState.activeModel,
+                                reason: formatFallbackReason(
+                                  effectiveFallbackState.reason,
+                                ),
+                              })
+                            : t("chat:fallback.indicatorTooltip", {
+                                model: effectiveFallbackState.activeModel,
+                                reason: formatFallbackReason(
+                                  effectiveFallbackState.reason,
+                                ),
+                              })
+                        }
+                        className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400 shrink-0 max-w-full"
+                      >
+                        <span className="truncate">
+                          {t("chat:fallback.indicatorChip", {
+                            model: effectiveFallbackState.activeModel,
+                            reason: formatFallbackReason(
+                              effectiveFallbackState.reason,
+                            ),
+                          })}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                )}
             </>
+          }
+          activeModifiersSlot={
+            hasActiveComposerModifier ? (
+              <>
+                {captainDispatchSummary && (
+                  <CaptainDispatchTargetChip
+                    summary={captainDispatchSummary.summary}
+                    tone={captainDispatchSummary.tone}
+                    persistence={captainDispatchTarget.persistence}
+                    open={openMenu === "dispatch-target"}
+                    disabled={isSwitchingContext}
+                    onOpenEdit={() =>
+                      setOpenMenu((prev) =>
+                        prev === "dispatch-target" ? null : "dispatch-target",
+                      )
+                    }
+                    onReset={() => {
+                      handleCaptainDispatchTargetChange(
+                        createDefaultDispatchTargetDraft(),
+                      );
+                      setOpenMenu((prev) =>
+                        prev === "dispatch-target" ? null : prev,
+                      );
+                    }}
+                  />
+                )}
+                {isTeamworkActiveChipVisible && (
+                  <TeamworkActiveChip
+                    config={teamworkConfig}
+                    presets={teamPresets}
+                    menuOpen={openMenu === "teamwork"}
+                    disabled={isCaptainDispatchIncompatibleWithTeamwork}
+                    onConfigure={() =>
+                      setOpenMenu((prev) =>
+                        prev === "teamwork" ? null : "teamwork",
+                      )
+                    }
+                    onDisable={() => {
+                      setOpenMenu((prev) =>
+                        prev === "teamwork" ? null : prev,
+                      );
+                      setTeamworkEnabled(false);
+                      setTeamPresetModalState(null);
+                      if (!isCaptainSession) {
+                        setTeamworkCanvasTab("chat");
+                      }
+                    }}
+                  />
+                )}
+              </>
+            ) : undefined
           }
           middleChipsSlot={
             <>
@@ -16011,6 +16150,30 @@ export default function SessionView({
                     <ChevronUp className="h-4 w-4" />
                   </Button>
                 ))}
+              {isMobileViewport &&
+                !isMobileCompactComposer &&
+                !isInactiveTile && (
+                  <button
+                    type="button"
+                    data-testid="composer-collapse-btn"
+                    aria-label={t("composer.collapseComposer")}
+                    title={
+                      hasComposerDraft
+                        ? t("composer.clearDraftToCollapse")
+                        : t("composer.collapseComposer")
+                    }
+                    disabled={hasComposerDraft}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setOpenMenu(null);
+                      setIsMobileComposerExpanded(false);
+                      composerInputRef.current?.blur();
+                    }}
+                    className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-accent/80 active:bg-accent disabled:opacity-35 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 transition-colors shrink-0"
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </button>
+                )}
               {isInactiveTile && hasComposerContent && (
                 <Button
                   type="submit"
@@ -16082,20 +16245,28 @@ export default function SessionView({
                     setOpenMenu((prev) => (prev === "mcp" ? null : "mcp"))
                   }
                   className={cn(
-                    "inline-flex items-center justify-center rounded-md transition-colors",
+                    "relative h-7 inline-flex items-center justify-center rounded-lg transition-colors shrink-0",
                     isMcpActive
-                      ? "gap-1 px-2 min-h-9 sm:min-h-0 sm:py-1 bg-accent/60 hover:bg-accent text-foreground"
-                      : "h-9 w-9 sm:h-auto sm:w-auto sm:p-1.5 hover:bg-accent text-muted-foreground hover:text-foreground",
+                      ? "w-7 sm:w-auto sm:gap-1 sm:px-2 bg-accent/60 hover:bg-accent text-foreground"
+                      : "w-7 hover:bg-accent text-muted-foreground hover:text-foreground",
                   )}
                 >
                   <Plug className="h-3.5 w-3.5 shrink-0" />
                   {isMcpActive && (
                     <>
-                      <span>MCP ({effectiveMcpIds.length})</span>
+                      <span
+                        aria-hidden="true"
+                        className="sm:hidden absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-primary ring-[1.5px] ring-card pointer-events-none"
+                      />
+                      <span className="hidden sm:inline">
+                        MCP ({effectiveMcpIds.length})
+                      </span>
                       {sessionMcpOverride !== null && (
-                        <span className="text-[10px] text-primary">•</span>
+                        <span className="hidden sm:inline text-[10px] text-primary">
+                          •
+                        </span>
                       )}
-                      <ChevronUp className="h-3 w-3 opacity-60" />
+                      <ChevronUp className="hidden sm:inline h-3 w-3 opacity-60" />
                     </>
                   )}
                 </button>
@@ -16245,89 +16416,14 @@ export default function SessionView({
             ) : undefined
           }
           rightToolbarPrefix={
-            <>
-              {isMobileViewport && (
-                <button
-                  type="button"
-                  aria-label={t("composer.collapseComposer")}
-                  title={
-                    hasComposerDraft
-                      ? t("composer.clearDraftToCollapse")
-                      : t("composer.collapseComposer")
-                  }
-                  disabled={hasComposerDraft}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    setIsMobileComposerExpanded(false);
-                    composerInputRef.current?.blur();
-                  }}
-                  className="h-9 w-9 md:h-7 md:w-7 inline-flex items-center justify-center rounded-md hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-35 disabled:cursor-not-allowed transition-colors shrink-0"
-                >
-                  <ChevronDown className="h-4 w-4" />
-                </button>
-              )}
-              {!isCaptainSession && teamworkEnabled && (
-                <span
-                  title="Used when a role is set to Inherit session model"
-                  className="text-[11px] text-muted-foreground shrink-0 max-sm:hidden"
-                >
-                  Role default:
-                </span>
-              )}
-              {fallbackToast && (
-                <div
-                  role="status"
-                  data-testid="session-fallback-toast"
-                  className="flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-600 dark:text-amber-400 max-w-full"
-                >
-                  <span className="truncate">
-                    {t("chat:fallback.switchedToast", {
-                      model: fallbackToast.activeModel,
-                      reason: formatFallbackReason(fallbackToast.reason),
-                    })}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setFallbackToast(null)}
-                    aria-label={t("actions.close")}
-                    className="shrink-0 opacity-70 hover:opacity-100 cursor-pointer"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              )}
-              {effectiveFallbackState && (
-                <span
-                  data-testid="session-fallback-indicator"
-                  title={
-                    effectiveFallbackState.originalModel
-                      ? t("chat:fallback.indicatorTooltipWithOriginal", {
-                          original: effectiveFallbackState.originalModel,
-                          model: effectiveFallbackState.activeModel,
-                          reason: formatFallbackReason(
-                            effectiveFallbackState.reason,
-                          ),
-                        })
-                      : t("chat:fallback.indicatorTooltip", {
-                          model: effectiveFallbackState.activeModel,
-                          reason: formatFallbackReason(
-                            effectiveFallbackState.reason,
-                          ),
-                        })
-                  }
-                  className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400 shrink-0 max-w-[240px]"
-                >
-                  <span className="truncate">
-                    {t("chat:fallback.indicatorChip", {
-                      model: effectiveFallbackState.activeModel,
-                      reason: formatFallbackReason(
-                        effectiveFallbackState.reason,
-                      ),
-                    })}
-                  </span>
-                </span>
-              )}
-            </>
+            !isCaptainSession && teamworkEnabled ? (
+              <span
+                title="Used when a role is set to Inherit session model"
+                className="text-[11px] text-muted-foreground shrink-0 max-sm:hidden"
+              >
+                Role default:
+              </span>
+            ) : undefined
           }
           submitSlot={(() => {
             if (isLoading) {

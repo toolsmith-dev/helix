@@ -16,7 +16,9 @@
     "editAria": "Editar {{name}}",
     "editTitle": "Editar {{name}}",
     "editTeamAndGuardrails": "Editar equipo y límites…",
-    "createNewTeam": "Crear nuevo equipo"
+    "createNewTeam": "Crear nuevo equipo",
+    "disableAria": "Desactivar Teamwork",
+    "disableTitle": "Desactivar Teamwork"
   },
   "presetModal": {
     "titleCreate": "Crear preset de equipo",

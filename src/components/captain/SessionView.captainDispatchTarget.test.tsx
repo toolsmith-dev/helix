@@ -321,9 +321,12 @@ describe("SessionView Captain Dispatch Target integration", () => {
       />,
     );
     await waitFor(() => {
-      expect(
-        screen.getByTestId("captain-dispatch-target-trigger"),
-      ).toHaveTextContent("Auto route");
+      const trigger = screen.getByTestId("captain-dispatch-target-trigger");
+      expect(trigger).toHaveAttribute(
+        "aria-label",
+        "Dispatch worker target: Auto route",
+      );
+      expect(trigger).toHaveAttribute("data-active", "false");
     });
   });
 
@@ -395,10 +398,16 @@ describe("SessionView Captain Dispatch Target integration", () => {
 
     // Auto-cleared after successful send in "Next message only" mode
     await waitFor(() => {
-      expect(
-        screen.getByTestId("captain-dispatch-target-trigger"),
-      ).toHaveTextContent("Auto route");
+      const trigger = screen.getByTestId("captain-dispatch-target-trigger");
+      expect(trigger).toHaveAttribute(
+        "aria-label",
+        "Dispatch worker target: Auto route",
+      );
+      expect(trigger).toHaveAttribute("data-active", "false");
     });
+    expect(
+      screen.queryByTestId("captain-dispatch-target-active-chip"),
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByTestId("captain-brain-role-tag"),
     ).not.toBeInTheDocument();

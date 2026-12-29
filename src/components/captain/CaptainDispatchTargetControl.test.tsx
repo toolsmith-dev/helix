@@ -1,9 +1,15 @@
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import CaptainDispatchTargetControl from "./CaptainDispatchTargetControl";
+import CaptainDispatchTargetControl, {
+  CaptainDispatchTargetChip,
+  type CaptainDispatchResolvedContext,
+} from "./CaptainDispatchTargetControl";
 import {
+  buildDispatchTargetOverride,
   createDefaultDispatchTargetDraft,
+  formatDispatchTargetSummary,
+  isDispatchOverrideActive,
   type CaptainDispatchTargetDraft,
 } from "../../utils/captainDispatchTarget";
 import type {
@@ -213,22 +219,56 @@ function Harness(props: {
     () => props.initialDraft ?? createDefaultDispatchTargetDraft(),
   );
   const [open, setOpen] = useState(false);
+  const [resolvedCtx, setResolvedCtx] = useState<CaptainDispatchResolvedContext>(
+    { remoteAgents: [], configOptions: [] },
+  );
+
+  const effectiveAgents = props.customAgents ?? agents;
+  const effectiveWorkers = props.customWorkers ?? workerNodes;
+  const activeOverride = buildDispatchTargetOverride(draft, {
+    projects,
+    agents: effectiveAgents,
+    workerNodes: effectiveWorkers.filter((n) => n.enabled !== false),
+    remoteAgents: resolvedCtx.remoteAgents,
+    configOptions: resolvedCtx.configOptions,
+    isProjectScopedCaptain: Boolean(props.isProjectScopedCaptain),
+  });
+  const summaryInfo =
+    isDispatchOverrideActive(draft) && activeOverride
+      ? formatDispatchTargetSummary(activeOverride)
+      : null;
 
   return (
-    <CaptainDispatchTargetControl
-      draft={draft}
-      onDraftChange={setDraft}
-      open={open}
-      onOpenChange={setOpen}
-      projects={projects}
-      currentProjectId={props.currentProjectId ?? null}
-      currentProjectName={props.currentProjectName ?? null}
-      isProjectScopedCaptain={Boolean(props.isProjectScopedCaptain)}
-      agents={props.customAgents ?? agents}
-      workerNodes={props.customWorkers ?? workerNodes}
-      teamworkEnabled={Boolean(props.teamworkEnabled)}
-      onManageAgents={vi.fn()}
-    />
+    <div>
+      {summaryInfo && (
+        <CaptainDispatchTargetChip
+          summary={summaryInfo.summary}
+          tone={summaryInfo.tone}
+          persistence={draft.persistence}
+          open={open}
+          onOpenEdit={() => setOpen((prev) => !prev)}
+          onReset={() => {
+            setDraft(createDefaultDispatchTargetDraft());
+            setOpen(false);
+          }}
+        />
+      )}
+      <CaptainDispatchTargetControl
+        draft={draft}
+        onDraftChange={setDraft}
+        onResolvedContextChange={setResolvedCtx}
+        open={open}
+        onOpenChange={setOpen}
+        projects={projects}
+        currentProjectId={props.currentProjectId ?? null}
+        currentProjectName={props.currentProjectName ?? null}
+        isProjectScopedCaptain={Boolean(props.isProjectScopedCaptain)}
+        agents={effectiveAgents}
+        workerNodes={effectiveWorkers}
+        teamworkEnabled={Boolean(props.teamworkEnabled)}
+        onManageAgents={vi.fn()}
+      />
+    </div>
   );
 }
 
@@ -275,7 +315,15 @@ describe("CaptainDispatchTargetControl", () => {
     render(<Harness />);
 
     const trigger = screen.getByTestId("captain-dispatch-target-trigger");
-    expect(trigger).toHaveTextContent("Auto route");
+    expect(trigger).toHaveAttribute(
+      "aria-label",
+      "Dispatch worker target: Auto route",
+    );
+    expect(trigger).toHaveAttribute("data-active", "false");
+    expect(trigger.querySelector("svg.lucide-server")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("captain-dispatch-target-active-dot"),
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByTestId("captain-dispatch-target-clear"),
     ).not.toBeInTheDocument();
@@ -309,14 +357,26 @@ describe("CaptainDispatchTargetControl", () => {
     fireEvent.click(screen.getByRole("button", { name: "High" }));
 
     const activeChip = screen.getByTestId("captain-dispatch-target-active-chip");
-    expect(activeChip).toHaveTextContent("Local · Claude Opus 5.5 (High)");
+    expect(activeChip).toHaveTextContent("Local · Claude Opus 5.5 (High) · Next only");
     expect(activeChip).toHaveAttribute("data-persistence", "once");
+    expect(
+      screen.getByTestId("captain-dispatch-target-trigger"),
+    ).toHaveAttribute("data-active", "true");
+    expect(
+      screen.getByTestId("captain-dispatch-target-active-dot"),
+    ).toBeInTheDocument();
 
     // 1-click clear resets back to idle Auto route
     fireEvent.click(screen.getByTestId("captain-dispatch-target-clear"));
     expect(
       screen.getByTestId("captain-dispatch-target-trigger"),
-    ).toHaveTextContent("Auto route");
+    ).toHaveAttribute("aria-label", "Dispatch worker target: Auto route");
+    expect(
+      screen.getByTestId("captain-dispatch-target-trigger"),
+    ).toHaveAttribute("data-active", "false");
+    expect(
+      screen.queryByTestId("captain-dispatch-target-active-chip"),
+    ).not.toBeInTheDocument();
   });
 
   it("supports Remote worker live telemetry, remote agent/model probing, Project override, and Pin scope", async () => {
@@ -356,11 +416,8 @@ describe("CaptainDispatchTargetControl", () => {
     fireEvent.click(screen.getByTestId("captain-dispatch-scope-pinned"));
 
     const activeChip = screen.getByTestId("captain-dispatch-target-active-chip");
-    expect(activeChip).toHaveTextContent("Linux · Gemini Neon · Helix");
+    expect(activeChip).toHaveTextContent("Linux · Gemini Neon · Helix · Pinned");
     expect(activeChip).toHaveAttribute("data-persistence", "pinned");
-    expect(
-      screen.getByTestId("captain-dispatch-target-pinned-icon"),
-    ).toBeInTheDocument();
   });
 
   it("supports Cloud ACP (Devin + Hermes) with provider options and handles empty states gracefully", async () => {
@@ -415,7 +472,7 @@ describe("CaptainDispatchTargetControl", () => {
     ).not.toBeInTheDocument();
     expect(
       screen.getByTestId("captain-dispatch-target-trigger"),
-    ).toHaveTextContent("Auto route");
+    ).toHaveAttribute("aria-label", "Dispatch worker target: Auto route");
 
     fireEvent.click(screen.getByTestId("captain-dispatch-tab-cloud_acp"));
     expect(
@@ -427,7 +484,7 @@ describe("CaptainDispatchTargetControl", () => {
     ).not.toBeInTheDocument();
     expect(
       screen.getByTestId("captain-dispatch-target-trigger"),
-    ).toHaveTextContent("Auto route");
+    ).toHaveAttribute("aria-label", "Dispatch worker target: Auto route");
   });
 
   it("closes the Dispatch Target popover when pressing Escape inside embedded Search models input", async () => {
