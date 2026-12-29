@@ -57,6 +57,8 @@ import {
   onNotificationUpdated,
   onProjectActivityUpdated,
   onSessionSnoozeUpdated,
+  onWorkflowGateAwaiting,
+  onWorkflowGateResolved,
   openSessionWindow,
   openWorkspaceWindow,
   removeTagFromSession,
@@ -4468,6 +4470,10 @@ function App() {
       return;
     }
     const nextActionWithSession = visibleActionNeededItems.find((item) => {
+      if (item.kind === "workflow_approval_gate") {
+        const p = item.payload as { sessionId?: string | null };
+        return Boolean(item.sessionId || p.sessionId);
+      }
       if (item.kind === "teamwork_blocked") {
         const p = item.payload as { workerSessionId?: string | null; sessionId?: string | null };
         return Boolean(p.workerSessionId || p.sessionId || item.sessionId);
@@ -4476,11 +4482,14 @@ function App() {
     });
     if (nextActionWithSession) {
       const targetSessionId =
-        nextActionWithSession.kind === "teamwork_blocked"
-          ? ((nextActionWithSession.payload as { workerSessionId?: string | null; sessionId?: string | null }).workerSessionId ||
-              (nextActionWithSession.payload as { sessionId?: string | null }).sessionId ||
-              nextActionWithSession.sessionId)
-          : nextActionWithSession.sessionId;
+        nextActionWithSession.kind === "workflow_approval_gate"
+          ? (nextActionWithSession.sessionId ||
+              (nextActionWithSession.payload as { sessionId?: string | null }).sessionId)
+          : nextActionWithSession.kind === "teamwork_blocked"
+            ? ((nextActionWithSession.payload as { workerSessionId?: string | null; sessionId?: string | null }).workerSessionId ||
+                (nextActionWithSession.payload as { sessionId?: string | null }).sessionId ||
+                nextActionWithSession.sessionId)
+            : nextActionWithSession.sessionId;
       if (targetSessionId) {
         void handleOpenSessionById(
           targetSessionId,
@@ -5227,7 +5236,28 @@ function App() {
         }),
       );
     }
+    if (typeof onWorkflowGateAwaiting === "function") {
+      register(
+        onWorkflowGateAwaiting(() => {
+          if (!active) return;
+          scheduleLoadSummary();
+        }),
+      );
+    }
+    if (typeof onWorkflowGateResolved === "function") {
+      register(
+        onWorkflowGateResolved(() => {
+          if (!active) return;
+          scheduleLoadSummary();
+        }),
+      );
+    }
     if (typeof backendListen === "function") {
+      register(
+        backendListen("teamwork:task_updated", () => {
+          scheduleLoadSummary();
+        }),
+      );
       register(
         backendListen("ws-reconnected", () => {
           scheduleLoadSummary();

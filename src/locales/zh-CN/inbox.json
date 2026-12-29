@@ -76,6 +76,7 @@
   "card": {
     "kinds": {
       "permission": "权限",
+      "workflowGate": "人工审批",
       "question": "提问",
       "error": "错误",
       "review": "评审",
@@ -126,6 +127,28 @@
       "agentPlaceholder": "快速回复智能体...",
       "ariaLabel": "回复 {{title}}",
       "submit": "回复"
+    },
+    "workflowGate": {
+      "headerBadge": "人工审批关卡",
+      "durablePause": "持久暂停",
+      "approve": "批准",
+      "requestChanges": "要求修改",
+      "abort": "中止",
+      "confirmAbort": "确认中止",
+      "cancelAbort": "取消",
+      "notePlaceholder": "可选的调整说明…",
+      "noteAriaLabel": "{{title}} 的可选调整说明",
+      "syncHint": "处理后将立即恢复工作流",
+      "outputsToggle": "输出 ({{count}})",
+      "previewTruncated": "已截断",
+      "artifactReady": "产物已就绪：{{name}}",
+      "artifactMissing": "未找到产物：{{name}}",
+      "pillKinds": {
+        "check": "脚本检查",
+        "review": "评审结论",
+        "loop": "评审循环",
+        "step": "步骤"
+      }
     }
   },
   "keyboardLegend": {

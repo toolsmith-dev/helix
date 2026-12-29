@@ -31,7 +31,10 @@ import {
   onNotificationCreated,
   onNotificationUpdated,
   onSessionSnoozeUpdated,
+  onWorkflowGateAwaiting,
+  onWorkflowGateResolved,
   replyToNotification,
+  resolveWorkflowGate,
   unsnoozeSession,
 } from "../api";
 import { backendListen } from "../backend";
@@ -46,6 +49,8 @@ import type {
   Session,
   TaskNeedsReviewActionPayload,
   TeamworkBlockedActionPayload,
+  WorkflowApprovalGateActionPayload,
+  WorkflowGateDecision,
 } from "../types";
 import { cn } from "../lib/utils";
 import { stripMarkdownToPlainText } from "../utils/stripMarkdown";
@@ -151,6 +156,9 @@ export default function UnifiedInboxView({
   const [dismissedActionIds, setDismissedActionIds] = useState<Set<string>>(
     () => loadDismissedActionItemIds(),
   );
+  const [optimisticallyResolvedIds, setOptimisticallyResolvedIds] = useState<
+    Set<string>
+  >(() => new Set());
   const loadSeqRef = useRef(0);
   const isMountedRef = useRef(true);
   const keyboardActionBusyRef = useRef(false);
@@ -237,6 +245,17 @@ export default function UnifiedInboxView({
       if (!isMountedRef.current || seq !== loadSeqRef.current) return;
       setSummary(nextSummary);
       syncDismissedActionItemIdsFromSummary(nextSummary);
+      const nextActiveIds = new Set(
+        (nextSummary.actionNeeded ?? []).map((it) => it.id),
+      );
+      setOptimisticallyResolvedIds((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set<string>();
+        for (const id of prev) {
+          if (nextActiveIds.has(id)) next.add(id);
+        }
+        return next.size === prev.size ? prev : next;
+      });
       onInboxSummaryChangeRef.current?.(nextSummary);
       setNotifications(Array.isArray(nextNotifications) ? nextNotifications : []);
       setNotificationsLoaded(true);
@@ -321,9 +340,33 @@ export default function UnifiedInboxView({
         }),
       );
     }
+    if (typeof onWorkflowGateAwaiting === "function") {
+      register(
+        onWorkflowGateAwaiting(() => {
+          scheduleRefresh();
+        }),
+      );
+    }
+    if (typeof onWorkflowGateResolved === "function") {
+      register(
+        onWorkflowGateResolved(() => {
+          scheduleRefresh();
+        }),
+      );
+    }
     if (typeof backendListen === "function") {
       register(
         backendListen("task-queue-updated", () => {
+          scheduleRefresh();
+        }),
+      );
+      register(
+        backendListen("teamwork:task_updated", () => {
+          scheduleRefresh();
+        }),
+      );
+      register(
+        backendListen("teamwork:run_updated", () => {
           scheduleRefresh();
         }),
       );
@@ -355,6 +398,7 @@ export default function UnifiedInboxView({
     const q = searchQuery.trim().toLowerCase();
     return raw.filter((item) => {
       if (dismissedActionIds.has(item.id)) return false;
+      if (optimisticallyResolvedIds.has(item.id)) return false;
       if (projectFilter !== "__all__" && item.projectId !== projectFilter) {
         return false;
       }
@@ -363,6 +407,10 @@ export default function UnifiedInboxView({
           item.kind === "agent_notification"
             ? (item.payload as AgentNotificationActionPayload).kind
             : "";
+        const gatePayload =
+          item.kind === "workflow_approval_gate"
+            ? (item.payload as WorkflowApprovalGateActionPayload)
+            : null;
         const hay = [
           item.title,
           item.subtitle ?? "",
@@ -371,6 +419,11 @@ export default function UnifiedInboxView({
           item.kind,
           notifKind,
           notifKind === "captain_milestone" ? "milestone" : "",
+          gatePayload ? "gate approval workflow" : "",
+          gatePayload?.workflowName ?? "",
+          gatePayload?.stageName ?? "",
+          gatePayload?.prompt ?? "",
+          gatePayload?.summary ?? "",
         ]
           .join(" ")
           .toLowerCase();
@@ -378,7 +431,13 @@ export default function UnifiedInboxView({
       }
       return true;
     });
-  }, [summary, projectFilter, searchQuery, dismissedActionIds]);
+  }, [
+    summary,
+    projectFilter,
+    searchQuery,
+    dismissedActionIds,
+    optimisticallyResolvedIds,
+  ]);
 
   const filteredNotifications = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -413,10 +472,11 @@ export default function UnifiedInboxView({
 
   const canInlineReplySelected = Boolean(
     selectedActionItem &&
-      ((selectedActionItem.kind === "pending_question" &&
-        countPendingQuestions(
-          selectedActionItem.payload as PendingQuestionActionPayload,
-        ) <= 1) ||
+      (selectedActionItem.kind === "workflow_approval_gate" ||
+        (selectedActionItem.kind === "pending_question" &&
+          countPendingQuestions(
+            selectedActionItem.payload as PendingQuestionActionPayload,
+          ) <= 1) ||
         (selectedActionItem.kind === "agent_notification" &&
           Boolean(
             selectedActionItem.sessionId ||
@@ -427,8 +487,54 @@ export default function UnifiedInboxView({
           ))),
   );
 
+  const handleResolveWorkflowGate = useCallback(
+    async (
+      item: ActionNeededItem,
+      decision: WorkflowGateDecision,
+      note?: string,
+      routeTo?: string | null,
+    ) => {
+      const payload = item.payload as WorkflowApprovalGateActionPayload;
+      setOptimisticallyResolvedIds((prev) => {
+        const next = new Set(prev);
+        next.add(item.id);
+        return next;
+      });
+      setError(null);
+      try {
+        await resolveWorkflowGate({
+          runId: payload.runId,
+          taskId: payload.taskId,
+          decision,
+          note: note?.trim() ? note.trim() : undefined,
+          routeTo: routeTo ?? undefined,
+        });
+        await loadInbox();
+      } catch (err) {
+        setOptimisticallyResolvedIds((prev) => {
+          if (!prev.has(item.id)) return prev;
+          const next = new Set(prev);
+          next.delete(item.id);
+          return next;
+        });
+        const msg = err instanceof Error ? err.message : String(err);
+        setError(msg);
+        throw err;
+      }
+    },
+    [loadInbox],
+  );
+
   const jumpToActionItem = useCallback(
     (item: ActionNeededItem) => {
+      if (item.kind === "workflow_approval_gate") {
+        const p = item.payload as WorkflowApprovalGateActionPayload;
+        const target = item.sessionId || p.sessionId;
+        if (target) {
+          onOpenSession(target, item.projectId);
+        }
+        return;
+      }
       if (item.kind === "teamwork_blocked") {
         const p = item.payload as TeamworkBlockedActionPayload;
         const target = p.workerSessionId || p.sessionId || item.sessionId;
@@ -484,6 +590,7 @@ export default function UnifiedInboxView({
     jumpToActionItem,
     loadInbox,
     handleDismissActionItem,
+    handleResolveWorkflowGate,
   });
   keyboardStateRef.current = {
     activeTab,
@@ -492,6 +599,7 @@ export default function UnifiedInboxView({
     jumpToActionItem,
     loadInbox,
     handleDismissActionItem,
+    handleResolveWorkflowGate,
   };
 
   // Keyboard navigation in Action Needed tab
@@ -504,6 +612,7 @@ export default function UnifiedInboxView({
         jumpToActionItem: currentJump,
         loadInbox: currentLoadInbox,
         handleDismissActionItem: currentDismiss,
+        handleResolveWorkflowGate: currentResolveGate,
       } = keyboardStateRef.current;
       if (currentTab !== "action_needed") return;
       if (isComposingEvent(e)) return;
@@ -540,7 +649,11 @@ export default function UnifiedInboxView({
         if (current && canQuickApproveActionNeededItem(current)) {
           e.preventDefault();
           keyboardActionBusyRef.current = true;
-          void quickApproveActionNeededItem(current)
+          const runPromise =
+            current.kind === "workflow_approval_gate"
+              ? currentResolveGate(current, "approve").then(() => false)
+              : quickApproveActionNeededItem(current);
+          void runPromise
             .then((handled) => {
               if (handled) void currentLoadInbox();
             })
@@ -575,7 +688,15 @@ export default function UnifiedInboxView({
         if (keyboardActionBusyRef.current) return;
         const current = currentItems[currentIndex];
         if (!current) return;
-        if (current.kind === "pending_permission") {
+        if (current.kind === "workflow_approval_gate") {
+          e.preventDefault();
+          const abortBtn = document.querySelector<HTMLButtonElement>(
+            '[data-selected="true"] [data-workflow-gate-abort-trigger="true"]',
+          );
+          if (abortBtn) {
+            abortBtn.click();
+          }
+        } else if (current.kind === "pending_permission") {
           e.preventDefault();
           keyboardActionBusyRef.current = true;
           void runPermissionResolution(
@@ -694,9 +815,11 @@ export default function UnifiedInboxView({
   const actionCount = useMemo(
     () =>
       (summary?.actionNeeded ?? []).filter(
-        (item) => !dismissedActionIds.has(item.id),
+        (item) =>
+          !dismissedActionIds.has(item.id) &&
+          !optimisticallyResolvedIds.has(item.id),
       ).length,
-    [summary, dismissedActionIds],
+    [summary, dismissedActionIds, optimisticallyResolvedIds],
   );
   const unreadNotifCount = summary?.unreadNotificationsCount ?? 0;
   const snoozedSessions = summary?.snoozedSessions ?? [];
@@ -1049,6 +1172,7 @@ export default function UnifiedInboxView({
                         onOpenMissionControlTaskQueue?.(pid)
                       }
                       onDismissItem={handleDismissActionItem}
+                      onResolveWorkflowGate={handleResolveWorkflowGate}
                       onResolved={loadInbox}
                       onError={setError}
                     />

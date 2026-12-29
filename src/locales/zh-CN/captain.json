@@ -113,6 +113,7 @@
       "running": "团队运行中",
       "synthesizing": "团队汇总中",
       "awaitingApproval": "团队待审批",
+      "awaitingGate": "等待人工审批",
       "failed": "团队失败",
       "blocked": "团队受阻",
       "paused": "团队已暂停",
@@ -363,6 +364,7 @@
     "dismissTooltip": "忽略",
     "kinds": {
       "permission": "权限",
+      "workflow_gate": "人工审批",
       "question": "问题",
       "teamwork_blocked": "已阻塞",
       "task_review": "审查",

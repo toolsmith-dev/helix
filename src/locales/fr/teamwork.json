@@ -155,6 +155,7 @@
     "status": {
       "planning": "planification",
       "awaiting_approval": "en attente d'approbation",
+      "awaiting_gate": "en attente de validation",
       "running": "en cours",
       "synthesizing": "synthèse",
       "completed": "terminé",

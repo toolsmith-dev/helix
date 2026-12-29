@@ -239,7 +239,9 @@ function resolveTeamworkFallbackState(
 ): CaptainWorkstreamState | null {
   const normalized = teamworkStatus?.trim().toLowerCase();
   if (!normalized) return null;
-  if (normalized === "awaiting_approval") return "needs_you";
+  if (normalized === "awaiting_approval" || normalized === "awaiting_gate") {
+    return "needs_you";
+  }
   if (
     normalized === "planning" ||
     normalized === "running" ||
@@ -441,6 +443,11 @@ function getTeamworkMeta(
       label = progress
         ? t("workstreams.teamwork.progress", { progress })
         : t("workstreams.teamwork.awaitingApproval");
+      break;
+    case "awaiting_gate":
+      label = progress
+        ? t("workstreams.teamwork.progress", { progress })
+        : t("workstreams.teamwork.awaitingGate");
       break;
     case "failed":
       label = progress
