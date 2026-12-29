@@ -139,6 +139,7 @@ mod worker_nodes_tests;
 mod worker_security_identity_tests;
 mod worker_settings_sync_and_skills_tests;
 mod worker_sync_and_tokens_tests;
+mod workflows_schema_discovery_tests;
 mod workspace_directory_tests;
 mod workspace_files_tests;
 mod workspace_media_tests;

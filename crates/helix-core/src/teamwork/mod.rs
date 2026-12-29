@@ -134,6 +134,16 @@ pub struct TeamworkRun {
     #[serde(default)]
     pub integration_branch: Option<String>,
     #[serde(default)]
+    pub workflow_id: Option<String>,
+    #[serde(default)]
+    pub workflow_slug: Option<String>,
+    #[serde(default)]
+    pub workflow_version: Option<i64>,
+    #[serde(default)]
+    pub workflow_inputs_json: Option<String>,
+    #[serde(default = "default_execution_mode")]
+    pub execution_mode: String,
+    #[serde(default)]
     pub started_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub completed_at: Option<DateTime<Utc>>,
@@ -172,6 +182,22 @@ pub struct TeamworkTask {
     pub remote_task_id: Option<String>,
     #[serde(default)]
     pub resolved_os: Option<String>,
+    #[serde(default = "default_node_kind")]
+    pub node_kind: String,
+    #[serde(default)]
+    pub node_config_json: Option<String>,
+    #[serde(default)]
+    pub outputs_json: Option<String>,
+    #[serde(default)]
+    pub output_schema_json: Option<String>,
+    #[serde(default)]
+    pub loop_group_id: Option<String>,
+    #[serde(default)]
+    pub loop_iteration: i64,
+    #[serde(default)]
+    pub loop_max_iterations: Option<i64>,
+    #[serde(default)]
+    pub gate_payload_json: Option<String>,
     #[serde(default)]
     pub started_at: Option<DateTime<Utc>>,
     #[serde(default)]
@@ -182,6 +208,14 @@ pub struct TeamworkTask {
 
 fn default_empty_json_object() -> String {
     "{}".to_string()
+}
+
+fn default_execution_mode() -> String {
+    "auto_dag".to_string()
+}
+
+fn default_node_kind() -> String {
+    "agent".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
