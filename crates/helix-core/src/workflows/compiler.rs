@@ -114,6 +114,7 @@ pub struct CompiledWorkflowPlan {
     pub execution_mode: String,
     pub goal_prompt: String,
     pub preset_id: Option<String>,
+    pub worker_node_id: Option<String>,
     pub resolved_inputs: BTreeMap<String, Value>,
     pub workflow_inputs_json: String,
     pub run_config: TeamworkRunConfig,
@@ -793,6 +794,12 @@ pub async fn compile_workflow_plan(
     let run_config_json = serde_json::to_string(&run_config)
         .map_err(|e| format!("Failed to serialize workflow run config: {}", e))?;
 
+    let run_worker_node_id = match &run_worker_override {
+        WorkerOverride::ForceLocal => None,
+        WorkerOverride::ForceNode(nid) => Some(nid.clone()),
+        WorkerOverride::Inherit => clean_opt_str(session.worker_node_id.as_deref()),
+    };
+
     Ok(CompiledWorkflowPlan {
         workflow_id: record.summary.workflow_id.clone(),
         workflow_slug: def.id.trim().to_string(),
@@ -801,6 +808,7 @@ pub async fn compile_workflow_plan(
         execution_mode,
         goal_prompt,
         preset_id: preset.map(|p| p.id),
+        worker_node_id: run_worker_node_id,
         resolved_inputs: resolved_inputs.clone(),
         workflow_inputs_json,
         run_config,
@@ -870,16 +878,17 @@ pub async fn persist_compiled_workflow_plan(
 
     query(
         "INSERT INTO teamwork_runs (
-            id, session_id, preset_id, goal_prompt, status, config_json,
+            id, session_id, preset_id, goal_prompt, status, config_json, worker_node_id,
             workflow_id, workflow_slug, workflow_version, workflow_inputs_json, execution_mode,
             started_at, completed_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+        ) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
     )
     .bind(&run_id)
     .bind(session_id)
     .bind(&plan.preset_id)
     .bind(&plan.goal_prompt)
     .bind(&plan.run_config_json)
+    .bind(&plan.worker_node_id)
     .bind(&plan.workflow_id)
     .bind(&plan.workflow_slug)
     .bind(plan.workflow_version)

@@ -14,7 +14,8 @@ use helix_core::secrets::{SecretKeySource, SecretStore};
 use helix_core::service::{self, AcpSessionManager};
 use helix_core::teamwork::engine::{
     build_worker_prompt_checked, evaluate_shell_check_expectation, execute_teamwork_dag,
-    run_shell_check_command, select_ready_tasks, teamwork_run_artifacts_dir,
+    handle_worker_rework_or_failure, match_output_pattern, run_shell_check_command,
+    select_ready_tasks, teamwork_run_artifacts_dir,
 };
 use helix_core::teamwork::mcp::{
     peek_output_validation_error, take_output_validation_error, TeamworkMcpServer,
@@ -26,10 +27,11 @@ use helix_core::teamwork::{
 use helix_core::worker_nodes::{create_worker_node, UpsertWorkerNodeInput};
 use helix_core::workflows::{
     compile_and_persist_workflow_run, evaluate_when_expr, interpolate_template,
-    parse_workflow_node_config, save_workflow, validate_and_resolve_inputs, validate_workflow,
-    CheckExpectation, SaveWorkflowInput, StartWorkflowRunInput, TemplateContext,
-    TemplateLoopContext, TemplateRunContext, WorkflowFormat, WorkflowTargetScope,
-    EXECUTION_MODE_GUIDED_WORKFLOW, EXECUTION_MODE_STRICT_WORKFLOW,
+    parse_workflow_node_config, save_workflow, validate_and_resolve_inputs, validate_step_outputs,
+    validate_workflow, CheckExpectation, SaveWorkflowInput, StartWorkflowRunInput,
+    TemplateContext, TemplateLoopContext, TemplateRunContext, WorkflowFormat, WorkflowOutputField,
+    WorkflowOutputType, WorkflowTargetScope, EXECUTION_MODE_GUIDED_WORKFLOW,
+    EXECUTION_MODE_STRICT_WORKFLOW,
 };
 
 struct TempDir {
@@ -2071,4 +2073,613 @@ stages:
     assert!(downstream_prompt.contains("Files: src/a.rs, src/b.rs"));
 
     let _ = fs::remove_dir_all(&run_art_dir);
+}
+
+// ---------------------------------------------------------------------------
+// 8. Regression Tests for PR #378 Code Review Blockers & Hardening
+// ---------------------------------------------------------------------------
+
+#[test]
+fn validate_step_outputs_enforces_root_containment_and_regular_files() {
+    let parent = TempDir::new("helix-wf-path-contain");
+    let workspace_root = parent.path.join("workspace");
+    let artifacts_root = parent.path.join("artifacts");
+    let outside_root = parent.path.join("outside");
+    fs::create_dir_all(workspace_root.join("docs")).unwrap();
+    fs::create_dir_all(&artifacts_root).unwrap();
+    fs::create_dir_all(&outside_root).unwrap();
+
+    let rel_spec = workspace_root.join("docs").join("spec.md");
+    fs::write(&rel_spec, "# Spec\n").unwrap();
+
+    let abs_artifact = artifacts_root.join("report.md");
+    fs::write(&abs_artifact, "# Report\n").unwrap();
+
+    let outside_secret = outside_root.join("secret.txt");
+    fs::write(&outside_secret, "top-secret\n").unwrap();
+
+    let search_roots = vec![workspace_root.clone(), artifacts_root.clone()];
+
+    let mut schema = BTreeMap::new();
+    schema.insert(
+        "spec_path".to_string(),
+        WorkflowOutputField {
+            output_type: WorkflowOutputType::FilePath,
+            required: true,
+            values: vec![],
+            description: None,
+        },
+    );
+    schema.insert(
+        "artifacts".to_string(),
+        WorkflowOutputField {
+            output_type: WorkflowOutputType::FilePathArray,
+            required: false,
+            values: vec![],
+            description: None,
+        },
+    );
+
+    // 1. Legitimate relative file inside root + legitimate absolute file inside artifacts root pass
+    let valid_outputs = json!({
+        "spec_path": "docs/spec.md",
+        "artifacts": [abs_artifact.to_string_lossy().to_string()]
+    });
+    assert!(
+        validate_step_outputs(&valid_outputs, &schema, &search_roots).is_ok(),
+        "valid in-root relative and absolute files must pass"
+    );
+
+    // 2. Relative `../` traversal must be rejected (both direct and nested)
+    let traversal_outputs = json!({
+        "spec_path": "../outside/secret.txt",
+        "artifacts": ["docs/../../outside/secret.txt"]
+    });
+    let traversal_errs = validate_step_outputs(&traversal_outputs, &schema, &search_roots)
+        .expect_err("relative parent-dir traversal must be rejected");
+    assert_eq!(traversal_errs.len(), 2);
+
+    // 3. Absolute path outside all search_roots must be rejected
+    let abs_outside_outputs = json!({
+        "spec_path": outside_secret.to_string_lossy().to_string()
+    });
+    assert!(
+        validate_step_outputs(&abs_outside_outputs, &schema, &search_roots).is_err(),
+        "absolute path outside search_roots must be rejected"
+    );
+
+    // 4. Directories (`.`, `docs`, and absolute root dir) must be rejected (regular files only)
+    for dir_candidate in [
+        ".".to_string(),
+        "docs".to_string(),
+        workspace_root.to_string_lossy().to_string(),
+    ] {
+        let dir_outputs = json!({ "spec_path": dir_candidate });
+        assert!(
+            validate_step_outputs(&dir_outputs, &schema, &search_roots).is_err(),
+            "directory '{}' must not satisfy file_path",
+            dir_candidate
+        );
+    }
+
+    // 5. Symlink inside root pointing outside root must be rejected
+    let escape_link = workspace_root.join("docs").join("escape_link.txt");
+    #[cfg(unix)]
+    let symlink_created = std::os::unix::fs::symlink(&outside_secret, &escape_link).is_ok();
+    #[cfg(windows)]
+    let symlink_created = std::os::windows::fs::symlink_file(&outside_secret, &escape_link).is_ok();
+    #[cfg(not(any(unix, windows)))]
+    let symlink_created = false;
+
+    if symlink_created {
+        let symlink_outputs = json!({ "spec_path": "docs/escape_link.txt" });
+        assert!(
+            validate_step_outputs(&symlink_outputs, &schema, &search_roots).is_err(),
+            "symlink escaping allowed search_roots must be rejected"
+        );
+    }
+}
+
+#[test]
+fn template_and_when_handle_escaped_multibyte_utf8_without_panicking() {
+    let ctx = TemplateContext::new(
+        BTreeMap::from([
+            ("accent".to_string(), json!("é")),
+            ("win_path".to_string(), json!("C:Üserfile")),
+            ("jp".to_string(), json!("日本")),
+            ("emoji".to_string(), json!("🚀")),
+        ]),
+        TemplateRunContext {
+            id: "run-utf8".to_string(),
+            ..Default::default()
+        },
+    );
+
+    // Single- and double-quoted escaped multi-byte UTF-8 scalars must never panic
+    assert!(evaluate_when_expr(r#"${{ inputs.accent == '\é' }}"#, &ctx).unwrap());
+    assert!(evaluate_when_expr(r#"${{ inputs.win_path == 'C:\Üser\file' }}"#, &ctx).unwrap());
+    assert!(evaluate_when_expr(r#"${{ inputs.jp == "\日\本" }}"#, &ctx).unwrap());
+    assert!(evaluate_when_expr(r#"${{ inputs.emoji == '\🚀' }}"#, &ctx).unwrap());
+    assert!(!evaluate_when_expr(r#"${{ inputs.accent == '\ö' }}"#, &ctx).unwrap());
+
+    // Also exercise `find_closing_template_braces` via `interpolate_template`
+    let rendered = interpolate_template(
+        r#"Match=${{ inputs.accent == '\é' }} Path=${{ 'C:\Üser\file' }}"#,
+        &ctx,
+    )
+    .expect("interpolate escaped UTF-8");
+    assert_eq!(rendered, "Match=true Path=C:Üserfile");
+}
+
+#[tokio::test]
+async fn template_context_handles_omitted_optional_outputs_and_skipped_steps() {
+    let db = init_memory_db().await.expect("init db");
+    let temp_proj = TempDir::new("helix-wf-skipped-outputs");
+    let agent_id = create_dummy_agent(&db, "Skipped Outputs Agent").await;
+
+    let project = service::create_project(
+        &db,
+        "Skipped Outputs Project".into(),
+        String::new(),
+        String::new(),
+        temp_proj.path.to_string_lossy().to_string(),
+        Some(agent_id.clone()),
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+
+    let session = service::create_session(
+        &db,
+        Some(project.id.clone()),
+        "Skipped Outputs Session".into(),
+        Some(agent_id.clone()),
+    )
+    .await
+    .expect("create session");
+
+    // 1. Unit check via TemplateContext::from_run_and_tasks for:
+    //    (a) completed agent step omitting optional `screenshots` (like feature-ship `impl_frontend`)
+    //    (b) skipped agent step declaring both required + optional outputs
+    //    (c) skipped check step referencing standard check output keys
+    let yaml_wf = format!(
+        r#"apiVersion: helix.workflow/v1
+id: skipped-and-optional-outputs
+name: Skipped And Optional Outputs
+version: 1
+mode: strict
+inputs:
+  include_ui:
+    type: boolean
+    default: false
+stages:
+  - id: stage1
+    name: Stage 1
+    steps:
+      - id: impl_frontend
+        kind: agent
+        title: Implement UI
+        role: frontend_engineer
+        when: "${{{{ inputs.include_ui == true }}}}"
+        prompt: "Build UI"
+        outputs:
+          changed_files:
+            type: string_array
+            required: true
+          screenshots:
+            type: file_path_array
+            required: false
+      - id: check_frontend
+        kind: check
+        title: Frontend Shell Check
+        when: "${{{{ inputs.include_ui == true }}}}"
+        command: "{echo_ui}"
+        expect: exit_0
+  - id: stage2
+    name: Stage 2
+    steps:
+      - id: check_after_skip
+        kind: check
+        title: Downstream After Skip
+        when: "${{{{ !steps.check_frontend.outputs.passed && steps.impl_frontend.outputs.changed_files == null }}}}"
+        command: "{echo_after}"
+        expect: exit_0
+"#,
+        echo_ui = cmd_echo_stdout("UI_CHECK"),
+        echo_after = cmd_echo_stdout("AFTER_SKIP_OK"),
+    );
+
+    let saved = save_workflow(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(project.id.clone()),
+            slug: None,
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: yaml_wf,
+        },
+    )
+    .await
+    .expect("save workflow");
+
+    let (run, tasks) = compile_and_persist_workflow_run(
+        None,
+        &db,
+        &StartWorkflowRunInput {
+            session_id: session.id.clone(),
+            workflow_id: saved.summary.workflow_id.clone(),
+            inputs: BTreeMap::from([("include_ui".to_string(), json!(false))]),
+            project_id: Some(project.id.clone()),
+            preset_id: None,
+            worker_node_id: None,
+            goal_override: None,
+            agent_connection_id: None,
+            config_options: None,
+        },
+    )
+    .await
+    .expect("compile workflow");
+
+    // First verify omitted optional outputs on a completed `impl_frontend` step
+    let mut completed_tasks = tasks.clone();
+    completed_tasks[0].status = "completed".to_string();
+    completed_tasks[0].outputs_json = Some(json!({ "changed_files": ["src/App.tsx"] }).to_string());
+    let ctx_completed = TemplateContext::from_run_and_tasks(&run, &completed_tasks, None);
+    assert_eq!(
+        interpolate_template(
+            "Shots=${{ steps.impl_frontend.outputs.screenshots }} Files=${{ steps.impl_frontend.outputs.changed_files }}",
+            &ctx_completed,
+        )
+        .expect("omitted optional output must interpolate cleanly"),
+        "Shots= Files=src/App.tsx"
+    );
+    assert!(evaluate_when_expr(
+        "${{ steps.impl_frontend.outputs.screenshots == null }}",
+        &ctx_completed
+    )
+    .unwrap());
+    assert!(!evaluate_when_expr(
+        "${{ steps.impl_frontend.outputs.screenshots }}",
+        &ctx_completed
+    )
+    .unwrap());
+
+    // Now verify skipped agent + skipped check steps expose null fields & aliases cleanly
+    let mut skipped_tasks = tasks.clone();
+    skipped_tasks[0].status = "skipped".to_string();
+    skipped_tasks[1].status = "skipped".to_string();
+    let ctx_skipped = TemplateContext::from_run_and_tasks(&run, &skipped_tasks, None);
+    assert!(evaluate_when_expr(
+        "${{ steps.impl_frontend.outputs.changed_files == null && steps.impl_frontend.outputs.screenshots == null }}",
+        &ctx_skipped
+    )
+    .unwrap());
+    assert!(evaluate_when_expr(
+        "${{ steps.check_frontend.outputs.passed == null && !steps.check_frontend.outputs.passed && steps.check_frontend.outputs.exitCode == null && steps.check_frontend.outputs.timedOut == null }}",
+        &ctx_skipped
+    )
+    .unwrap());
+
+    // End-to-end DAG execution: Stage 1 steps skip cleanly, Stage 2 `when:` evaluates
+    // against both skipped steps' outputs without error and executes `check_after_skip`!
+    let mgr = Arc::new(AcpSessionManager::with_secret_store(Arc::new(
+        SecretStore::ephemeral(),
+    )));
+    execute_teamwork_dag(None, db.clone(), mgr, run.id.clone()).await;
+
+    let snap = get_teamwork_run_snapshot(&db, run.id.clone())
+        .await
+        .expect("snapshot");
+    assert_eq!(snap.run.status, "completed");
+    let t_fe = snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "impl_frontend")
+        .unwrap();
+    let t_chk_fe = snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "check_frontend")
+        .unwrap();
+    let t_after = snap
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "check_after_skip")
+        .unwrap();
+    assert_eq!(t_fe.status, "skipped");
+    assert_eq!(t_chk_fe.status, "skipped");
+    assert_eq!(t_after.status, "completed");
+    let after_out: Value = serde_json::from_str(t_after.outputs_json.as_deref().unwrap()).unwrap();
+    assert!(after_out["stdout_tail"]
+        .as_str()
+        .unwrap_or("")
+        .contains("AFTER_SKIP_OK"));
+}
+
+#[cfg(windows)]
+fn is_pid_alive(pid: u32) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(out) = std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {}", pid), "/NH", "/FO", "CSV"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.contains(&format!("\"{}\"", pid))
+}
+
+#[cfg(unix)]
+fn is_pid_alive(pid: u32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    let Ok(p) = i32::try_from(pid) else {
+        return false;
+    };
+    if p <= 0 {
+        return false;
+    }
+    // `kill(pid, 0)` returns 0 if process exists (or -1 with EPERM); ESRCH means dead.
+    let rc = unsafe { kill(p, 0) };
+    if rc == 0 {
+        return true;
+    }
+    let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    // ESRCH is 3 on Linux & macOS
+    errno != 3
+}
+
+#[cfg(windows)]
+fn cmd_spawn_grandchild_sleep(pid_file: &std::path::Path) -> String {
+    let escaped = pid_file.to_string_lossy().replace('\'', "''");
+    format!(
+        "$p = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30' -WindowStyle Hidden -PassThru; Set-Content -Path '{}' -Value $p.Id; Start-Sleep -Seconds 30",
+        escaped
+    )
+}
+
+#[cfg(not(windows))]
+fn cmd_spawn_grandchild_sleep(pid_file: &std::path::Path) -> String {
+    let escaped = pid_file.to_string_lossy().replace('\'', "'\\''");
+    format!("sleep 30 & echo $! > '{}'; wait", escaped)
+}
+
+async fn wait_for_pid_file(pid_file: &std::path::Path, max_wait: Duration) -> u32 {
+    let deadline = Instant::now() + max_wait;
+    loop {
+        if let Ok(raw) = fs::read_to_string(pid_file) {
+            if let Ok(pid) = raw.trim().parse::<u32>() {
+                if pid > 0 {
+                    return pid;
+                }
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for grandchild PID file {}",
+            pid_file.display()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn assert_pid_terminated(pid: u32, context: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if !is_pid_alive(pid) {
+            return;
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "grandchild PID {} is still alive after {} (orphan process leak)",
+                pid, context
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test]
+async fn shell_check_terminates_grandchild_process_tree_on_timeout_and_abort() {
+    let temp = TempDir::new("helix-wf-proc-tree");
+
+    // Case A: Timeout kills both the shell AND its grandchild process
+    let timeout_pid_file = temp.path.join("grandchild-timeout.pid");
+    let timeout_cmd = cmd_spawn_grandchild_sleep(&timeout_pid_file);
+    let cwd_str = temp.path.to_string_lossy().to_string();
+    // Give the shell 2s so PowerShell has time to spawn the grandchild and write its PID before timeout
+    let timeout_res = run_shell_check_command(&timeout_cmd, Some(&cwd_str), 2).await;
+    assert!(timeout_res.timed_out, "expected shell check to time out");
+    if let Ok(raw) = fs::read_to_string(&timeout_pid_file) {
+        if let Ok(gc_pid) = raw.trim().parse::<u32>() {
+            assert_pid_terminated(gc_pid, "shell check timeout").await;
+        }
+    }
+
+    // Case B: Future abort/drop (simulating cancel_teamwork_run / retry_teamwork_task) kills grandchild
+    let abort_pid_file = temp.path.join("grandchild-abort.pid");
+    let abort_cmd = cmd_spawn_grandchild_sleep(&abort_pid_file);
+    let cwd_clone = cwd_str.clone();
+    let handle = tokio::spawn(async move {
+        run_shell_check_command(&abort_cmd, Some(&cwd_clone), 30).await
+    });
+    let gc_pid = wait_for_pid_file(&abort_pid_file, Duration::from_secs(10)).await;
+    handle.abort();
+    let _ = handle.await;
+    assert_pid_terminated(gc_pid, "shell check future abort/drop").await;
+}
+
+#[tokio::test]
+async fn rework_clears_downstream_outputs_persists_worker_node_id_and_caps_nfa() {
+    // 1. NFA instruction cap prevents exponential nested quantifier amplification
+    let started = Instant::now();
+    let hostile_pattern = "(((a{0,64}){0,64}){0,64})";
+    assert!(!match_output_pattern(hostile_pattern, "aaaaaaaaaa"));
+    assert!(
+        match_output_pattern(hostile_pattern, hostile_pattern),
+        "exceeded NFA cap should fall back cleanly to literal substring matching"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "NFA cap fallback must complete immediately, took {:?}",
+        started.elapsed()
+    );
+
+    // 2. worker_node_id is persisted on teamwork_runs & downstream rework reset clears outputs_json
+    let db = init_memory_db().await.expect("init db");
+    let temp_proj = TempDir::new("helix-wf-hardening");
+    let agent_id = create_dummy_agent(&db, "Hardening Agent").await;
+
+    let project = service::create_project(
+        &db,
+        "Hardening Project".into(),
+        String::new(),
+        String::new(),
+        temp_proj.path.to_string_lossy().to_string(),
+        Some(agent_id.clone()),
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+
+    let session = service::create_session(
+        &db,
+        Some(project.id.clone()),
+        "Hardening Session".into(),
+        Some(agent_id.clone()),
+    )
+    .await
+    .expect("create session");
+
+    let secret_store = SecretStore::with_master_key([9u8; 32], SecretKeySource::Ephemeral);
+    let worker = create_worker_node(
+        &db,
+        &secret_store,
+        UpsertWorkerNodeInput {
+            name: "Linux Hardening Node".into(),
+            kind: "remote_helix".into(),
+            url: "http://127.0.0.1:49999".into(),
+            auth_token: Some("tok".into()),
+            device_id: None,
+            pairing_code: None,
+            environment_id: None,
+            max_permission_mode: None,
+            labels: vec![],
+            default_agent_connection_id: None,
+            config_json: "{}".into(),
+            propagate_skills: false,
+            enabled: true,
+        },
+    )
+    .await
+    .expect("create worker node");
+
+    let yaml_wf = format!(
+        r#"apiVersion: helix.workflow/v1
+id: hardening-flow
+name: Hardening Flow
+version: 1
+mode: strict
+stages:
+  - id: s1
+    name: Step 1
+    steps:
+      - id: build
+        kind: agent
+        title: Build
+        role: implementer
+        prompt: "Build it"
+  - id: s2
+    name: Step 2
+    steps:
+      - id: verify
+        kind: check
+        title: Verify
+        command: "{echo_ok}"
+        expect: exit_0
+        onFail:
+          routeTo: build
+          maxIterations: 2
+"#,
+        echo_ok = cmd_echo_stdout("OK"),
+    );
+
+    let saved = save_workflow(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(project.id.clone()),
+            slug: None,
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: yaml_wf,
+        },
+    )
+    .await
+    .expect("save workflow");
+
+    let (run, tasks) = compile_and_persist_workflow_run(
+        None,
+        &db,
+        &StartWorkflowRunInput {
+            session_id: session.id.clone(),
+            workflow_id: saved.summary.workflow_id.clone(),
+            inputs: BTreeMap::new(),
+            project_id: Some(project.id.clone()),
+            preset_id: None,
+            worker_node_id: Some(worker.name.clone()),
+            goal_override: None,
+            agent_connection_id: None,
+            config_options: None,
+        },
+    )
+    .await
+    .expect("compile workflow");
+
+    // `worker_node_id` must be persisted on `teamwork_runs`
+    assert_eq!(
+        run.worker_node_id.as_deref(),
+        Some(worker.id.as_str()),
+        "teamwork_runs.worker_node_id must persist the resolved run-level worker node ID"
+    );
+
+    // Seed stale `outputs_json` on downstream `verify` task and trigger rework routing back to `build`
+    let build_task = tasks.iter().find(|t| t.task_key == "build").unwrap();
+    let verify_task = tasks.iter().find(|t| t.task_key == "verify").unwrap();
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed' WHERE id = ?")
+        .bind(&build_task.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE teamwork_tasks SET status = 'needs_rework', outputs_json = ?, rework_feedback = ? WHERE id = ?",
+    )
+    .bind(json!({ "passed": true, "exit_code": 0 }).to_string())
+    .bind(json!({ "targetTaskKey": "build", "feedback": "Fix build" }).to_string())
+    .bind(&verify_task.id)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let rerouted = handle_worker_rework_or_failure(&db, None, &verify_task.id)
+        .await
+        .expect("rework routing");
+    assert!(rerouted);
+
+    let snap = get_teamwork_run_snapshot(&db, run.id.clone())
+        .await
+        .expect("snapshot");
+    let reset_verify = snap.tasks.iter().find(|t| t.task_key == "verify").unwrap();
+    assert_eq!(reset_verify.status, "pending");
+    assert!(
+        reset_verify.outputs_json.is_none(),
+        "stale downstream outputs_json must be cleared to NULL on rework reset, got: {:?}",
+        reset_verify.outputs_json
+    );
 }

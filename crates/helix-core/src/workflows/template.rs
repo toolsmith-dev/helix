@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -122,28 +123,72 @@ impl TemplateContext {
         let mut ctx = Self::new(inputs, run_ctx);
 
         for task in tasks {
+            let parsed_schema = task
+                .output_schema_json
+                .as_deref()
+                .and_then(|raw| parse_output_schema_json(raw).ok());
+
+            if task.status == "skipped" {
+                // Seed all declared schema fields (both required and optional) as Null, and for
+                // skipped `check` steps seed standard check output keys as Null so downstream
+                // `when:` guards and prompts referencing skipped steps resolve cleanly to
+                // `null`/`false` instead of returning an unresolved-reference error.
+                let mut seeded = BTreeMap::new();
+                if let Some(schema) = parsed_schema {
+                    for field_name in schema.into_keys() {
+                        seeded.insert(field_name, Value::Null);
+                    }
+                }
+                if task.node_kind == "check" {
+                    for key in [
+                        "exit_code",
+                        "stdout_tail",
+                        "stderr_tail",
+                        "duration_ms",
+                        "passed",
+                        "timed_out",
+                    ] {
+                        seeded.entry(key.to_string()).or_insert(Value::Null);
+                    }
+                }
+                if !seeded.is_empty() {
+                    ctx.steps.insert(task.task_key.clone(), seeded);
+                }
+                continue;
+            }
+
             if let Some(raw_outputs) = task.outputs_json.as_deref() {
                 if let Ok(val) = serde_json::from_str::<Value>(raw_outputs) {
-                    ctx.insert_step_outputs_value(task.task_key.clone(), &val);
+                    let mut map: BTreeMap<String, Value> = val
+                        .as_object()
+                        .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                        .unwrap_or_default();
+                    if let Some(schema) = parsed_schema {
+                        for (field_name, field_spec) in schema {
+                            if !field_spec.required {
+                                map.entry(field_name).or_insert(Value::Null);
+                            }
+                        }
+                    }
+                    if !map.is_empty() || val.is_object() {
+                        ctx.steps.insert(task.task_key.clone(), map);
+                    }
                     continue;
                 }
             }
 
-            // If a step was skipped via `when:`, seed declared optional outputs as Null so
-            // downstream prompts referencing optional fields (e.g. UI screenshots when
-            // `include_ui == false`) interpolate cleanly without failing.
-            if task.status == "skipped" {
-                if let Some(raw_schema) = task.output_schema_json.as_deref() {
-                    if let Ok(schema) = parse_output_schema_json(raw_schema) {
-                        let mut optional_nulls = BTreeMap::new();
-                        for (field_name, field_spec) in schema {
-                            if !field_spec.required {
-                                optional_nulls.insert(field_name, Value::Null);
-                            }
+            // Completed steps whose schema only has optional fields (or omitted optional fields
+            // without an `outputs_json` blob) still expose those optional fields as Null.
+            if task.status == "completed" {
+                if let Some(schema) = parsed_schema {
+                    let mut optional_nulls = BTreeMap::new();
+                    for (field_name, field_spec) in schema {
+                        if !field_spec.required {
+                            optional_nulls.insert(field_name, Value::Null);
                         }
-                        if !optional_nulls.is_empty() {
-                            ctx.steps.insert(task.task_key.clone(), optional_nulls);
-                        }
+                    }
+                    if !optional_nulls.is_empty() {
+                        ctx.steps.insert(task.task_key.clone(), optional_nulls);
                     }
                 }
             }
@@ -508,13 +553,46 @@ pub fn validate_step_outputs(
 
 fn output_file_exists(raw_path: &str, search_roots: &[PathBuf]) -> bool {
     let path = Path::new(raw_path);
-    if path.is_absolute() {
-        return path.exists();
-    }
     if search_roots.is_empty() {
-        return path.exists();
+        if path.components().any(|c| matches!(c, Component::ParentDir)) {
+            return false;
+        }
+        return fs::canonicalize(path)
+            .map(|canon| canon.is_file())
+            .unwrap_or(false);
     }
-    search_roots.iter().any(|root| root.join(path).exists())
+
+    let resolved_roots: Vec<(&PathBuf, PathBuf)> = search_roots
+        .iter()
+        .filter_map(|root| fs::canonicalize(root).ok().map(|canon| (root, canon)))
+        .collect();
+    if resolved_roots.is_empty() {
+        return false;
+    }
+
+    if path.is_absolute() {
+        let Ok(canon_candidate) = fs::canonicalize(path) else {
+            return false;
+        };
+        return canon_candidate.is_file()
+            && resolved_roots
+                .iter()
+                .any(|(_, canon_root)| canon_candidate.starts_with(canon_root));
+    }
+
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
+    }
+
+    resolved_roots.iter().any(|(root, canon_root)| {
+        // Join onto the original (non-verbatim) root so Windows normalizes '/' separators
+        // before canonicalization, then enforce strict canonical containment and regular file.
+        let candidate = root.join(path);
+        let Ok(canon_candidate) = fs::canonicalize(&candidate) else {
+            return false;
+        };
+        canon_candidate.is_file() && canon_candidate.starts_with(canon_root)
+    })
 }
 
 fn output_type_label(ty: WorkflowOutputType) -> &'static str {
@@ -575,13 +653,16 @@ fn find_closing_template_braces(s: &str) -> Option<usize> {
         let b = bytes[i];
         if let Some(q) = in_quote {
             if b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
+                if let Some(next_ch) = s[i + 1..].chars().next() {
+                    i += 1 + next_ch.len_utf8();
+                    continue;
+                }
             }
             if b == q {
                 in_quote = None;
             }
-            i += 1;
+            let ch_len = s[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+            i += ch_len;
             continue;
         }
         if b == b'\'' || b == b'"' {
@@ -705,17 +786,17 @@ fn tokenize_expr(input: &str) -> Result<Vec<Token>, String> {
                 while i < bytes.len() {
                     let ch_byte = bytes[i];
                     if ch_byte == b'\\' && i + 1 < bytes.len() {
-                        let next = bytes[i + 1];
-                        match next {
-                            b'n' => s.push('\n'),
-                            b'r' => s.push('\r'),
-                            b't' => s.push('\t'),
-                            b'\\' => s.push('\\'),
-                            b'\'' => s.push('\''),
-                            b'"' => s.push('"'),
-                            other => s.push(other as char),
+                        let next_ch = input[i + 1..].chars().next().unwrap();
+                        match next_ch {
+                            'n' => s.push('\n'),
+                            'r' => s.push('\r'),
+                            't' => s.push('\t'),
+                            '\\' => s.push('\\'),
+                            '\'' => s.push('\''),
+                            '"' => s.push('"'),
+                            other => s.push(other),
                         }
-                        i += 2;
+                        i += 1 + next_ch.len_utf8();
                         continue;
                     }
                     if ch_byte == quote {
@@ -1068,6 +1149,8 @@ fn lookup_check_output_with_aliases<'a>(
         "stderr" => &["stderr_tail", "stderrTail"],
         "durationMs" => &["duration_ms"],
         "duration_ms" => &["durationMs"],
+        "timedOut" => &["timed_out"],
+        "timed_out" => &["timedOut"],
         _ => &[],
     };
     for alias in aliases {

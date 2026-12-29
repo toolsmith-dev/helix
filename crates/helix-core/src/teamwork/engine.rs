@@ -235,7 +235,7 @@ pub async fn handle_worker_rework_or_failure(
                         && (downstream.contains(&dt.task_key) || dt.id == reporting.id)
                     {
                         query(
-                            "UPDATE teamwork_tasks SET status = 'pending', result_summary = NULL, rework_feedback = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
+                            "UPDATE teamwork_tasks SET status = 'pending', result_summary = NULL, rework_feedback = NULL, outputs_json = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
                         )
                         .bind(&now)
                         .bind(&dt.id)
@@ -2415,9 +2415,90 @@ async fn read_bounded_stream<R: tokio::io::AsyncRead + Unpin>(
     buf.into_iter().collect()
 }
 
+#[cfg(target_os = "windows")]
+fn terminate_shell_check_process_tree(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+}
+
+#[cfg(unix)]
+fn terminate_shell_check_process_tree(pid: u32) {
+    const SIGKILL: i32 = 9;
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    if let Ok(pgid) = i32::try_from(pid) {
+        if pgid > 0 {
+            // Negative PGID kills the entire process group created via `process_group(0)`.
+            unsafe {
+                kill(-pgid, SIGKILL);
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "windows", unix)))]
+fn terminate_shell_check_process_tree(_pid: u32) {}
+
+/// RAII guard that tears down the full shell check process tree and pipe reader tasks if the
+/// `run_shell_check_command` future is dropped/aborted (e.g. via `cancel_teamwork_run` or
+/// `retry_teamwork_task`) before the child exits cleanly.
+struct ShellCheckProcessGuard {
+    pid: Option<u32>,
+    stdout_abort: Option<tokio::task::AbortHandle>,
+    stderr_abort: Option<tokio::task::AbortHandle>,
+}
+
+impl ShellCheckProcessGuard {
+    fn new(pid: Option<u32>) -> Self {
+        Self {
+            pid,
+            stdout_abort: None,
+            stderr_abort: None,
+        }
+    }
+
+    fn attach_stream_aborts(
+        &mut self,
+        stdout_abort: tokio::task::AbortHandle,
+        stderr_abort: tokio::task::AbortHandle,
+    ) {
+        self.stdout_abort = Some(stdout_abort);
+        self.stderr_abort = Some(stderr_abort);
+    }
+
+    fn disarm(&mut self) {
+        self.pid = None;
+        self.stdout_abort = None;
+        self.stderr_abort = None;
+    }
+}
+
+impl Drop for ShellCheckProcessGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid.take() {
+            terminate_shell_check_process_tree(pid);
+        }
+        if let Some(handle) = self.stdout_abort.take() {
+            handle.abort();
+        }
+        if let Some(handle) = self.stderr_abort.take() {
+            handle.abort();
+        }
+    }
+}
+
 /// Executes a Deterministic Shell Check command natively via the platform shell
 /// (`powershell.exe -NoProfile -NonInteractive -Command` with `CREATE_NO_WINDOW` on Windows,
-/// `sh -c` on Unix) with a strict timeout and bounded stdout/stderr capture.
+/// `sh -c` on Unix) with a strict timeout, full process-tree cleanup on timeout/abort, and
+/// bounded stdout/stderr capture.
 pub async fn run_shell_check_command(
     command: &str,
     cwd: Option<&str>,
@@ -2439,6 +2520,8 @@ pub async fn run_shell_check_command(
     let mut cmd = {
         let mut c = tokio::process::Command::new("sh");
         c.args(["-c", command]);
+        #[cfg(unix)]
+        c.process_group(0);
         c
     };
 
@@ -2470,6 +2553,11 @@ pub async fn run_shell_check_command(
         }
     };
 
+    // IMPORTANT: `proc_guard` MUST be declared after `child` so Rust drops `proc_guard` BEFORE
+    // `child` on future cancellation/abort — terminating grandchildren via `taskkill /T` (or
+    // Unix `-pgid`) while the parent shell PID is still alive.
+    let mut proc_guard = ShellCheckProcessGuard::new(child.id());
+
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
     let stdout_task = tokio::spawn(async move {
@@ -2484,9 +2572,11 @@ pub async fn run_shell_check_command(
             None => Vec::new(),
         }
     });
+    proc_guard.attach_stream_aborts(stdout_task.abort_handle(), stderr_task.abort_handle());
 
     match tokio::time::timeout(Duration::from_secs(effective_timeout), child.wait()).await {
         Ok(Ok(status)) => {
+            proc_guard.disarm();
             let raw_stdout = stdout_task.await.unwrap_or_default();
             let raw_stderr = stderr_task.await.unwrap_or_default();
             let stdout_full = String::from_utf8_lossy(&raw_stdout).to_string();
@@ -2505,7 +2595,14 @@ pub async fn run_shell_check_command(
             }
         }
         Ok(Err(err)) => {
+            if let Some(pid) = proc_guard.pid {
+                let _ =
+                    tokio::task::spawn_blocking(move || terminate_shell_check_process_tree(pid))
+                        .await;
+            }
+            proc_guard.disarm();
             let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
             stdout_task.abort();
             stderr_task.abort();
             let msg = format!("Shell check I/O error: {}", err);
@@ -2521,8 +2618,14 @@ pub async fn run_shell_check_command(
             }
         }
         Err(_) => {
+            if let Some(pid) = proc_guard.pid {
+                let _ =
+                    tokio::task::spawn_blocking(move || terminate_shell_check_process_tree(pid))
+                        .await;
+            }
+            proc_guard.disarm();
             let _ = child.kill().await;
-            let _ = tokio::time::timeout(Duration::from_millis(250), child.wait()).await;
+            let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
             stdout_task.abort();
             stderr_task.abort();
             let msg = format!("Shell Check timed out after {}s", effective_timeout);
@@ -2924,72 +3027,107 @@ enum NfaInst {
     Split(usize, usize),
 }
 
-fn compile_ast(ast: &RegexAst, prog: &mut Vec<NfaInst>) {
+const MAX_REGEX_NFA_INSTS: usize = 4096;
+
+fn push_nfa_inst(prog: &mut Vec<NfaInst>, inst: NfaInst, max_insts: usize) -> Result<usize, ()> {
+    if prog.len() >= max_insts {
+        return Err(());
+    }
+    let pc = prog.len();
+    prog.push(inst);
+    Ok(pc)
+}
+
+fn compile_ast(ast: &RegexAst, prog: &mut Vec<NfaInst>, max_insts: usize) -> Result<(), ()> {
+    if prog.len() >= max_insts {
+        return Err(());
+    }
     match ast {
-        RegexAst::Empty => {}
-        RegexAst::Char(c) => prog.push(NfaInst::Char(*c)),
-        RegexAst::Dot => prog.push(NfaInst::Dot),
-        RegexAst::Class { negated, items } => prog.push(NfaInst::Class {
-            negated: *negated,
-            items: items.clone(),
-        }),
-        RegexAst::StartAnchor => prog.push(NfaInst::StartAnchor),
-        RegexAst::EndAnchor => prog.push(NfaInst::EndAnchor),
-        RegexAst::WordBoundary(is_wb) => prog.push(NfaInst::WordBoundary(*is_wb)),
+        RegexAst::Empty => Ok(()),
+        RegexAst::Char(c) => {
+            push_nfa_inst(prog, NfaInst::Char(*c), max_insts)?;
+            Ok(())
+        }
+        RegexAst::Dot => {
+            push_nfa_inst(prog, NfaInst::Dot, max_insts)?;
+            Ok(())
+        }
+        RegexAst::Class { negated, items } => {
+            push_nfa_inst(
+                prog,
+                NfaInst::Class {
+                    negated: *negated,
+                    items: items.clone(),
+                },
+                max_insts,
+            )?;
+            Ok(())
+        }
+        RegexAst::StartAnchor => {
+            push_nfa_inst(prog, NfaInst::StartAnchor, max_insts)?;
+            Ok(())
+        }
+        RegexAst::EndAnchor => {
+            push_nfa_inst(prog, NfaInst::EndAnchor, max_insts)?;
+            Ok(())
+        }
+        RegexAst::WordBoundary(is_wb) => {
+            push_nfa_inst(prog, NfaInst::WordBoundary(*is_wb), max_insts)?;
+            Ok(())
+        }
         RegexAst::Seq(nodes) => {
             for n in nodes {
-                compile_ast(n, prog);
+                compile_ast(n, prog, max_insts)?;
             }
+            Ok(())
         }
         RegexAst::Alt(branches) => {
             if branches.is_empty() {
-                return;
+                return Ok(());
             }
             let mut jmp_patches = Vec::new();
             for (idx, branch) in branches.iter().enumerate() {
                 let is_last = idx + 1 == branches.len();
                 if !is_last {
-                    let split_pc = prog.len();
-                    prog.push(NfaInst::Split(split_pc + 1, 0));
-                    compile_ast(branch, prog);
-                    let jmp_pc = prog.len();
-                    prog.push(NfaInst::Jmp(0));
+                    let split_pc = push_nfa_inst(prog, NfaInst::Split(0, 0), max_insts)?;
+                    compile_ast(branch, prog, max_insts)?;
+                    let jmp_pc = push_nfa_inst(prog, NfaInst::Jmp(0), max_insts)?;
                     jmp_patches.push(jmp_pc);
                     let next_branch_pc = prog.len();
                     prog[split_pc] = NfaInst::Split(split_pc + 1, next_branch_pc);
                 } else {
-                    compile_ast(branch, prog);
+                    compile_ast(branch, prog, max_insts)?;
                 }
             }
             let end_pc = prog.len();
             for jp in jmp_patches {
                 prog[jp] = NfaInst::Jmp(end_pc);
             }
+            Ok(())
         }
         RegexAst::Repeat { inner, min, max } => {
             for _ in 0..*min {
-                compile_ast(inner, prog);
+                compile_ast(inner, prog, max_insts)?;
             }
             match max {
                 Some(max_count) => {
                     let optional = max_count.saturating_sub(*min);
                     for _ in 0..optional {
-                        let split_pc = prog.len();
-                        prog.push(NfaInst::Split(split_pc + 1, 0));
-                        compile_ast(inner, prog);
+                        let split_pc = push_nfa_inst(prog, NfaInst::Split(0, 0), max_insts)?;
+                        compile_ast(inner, prog, max_insts)?;
                         let after = prog.len();
                         prog[split_pc] = NfaInst::Split(split_pc + 1, after);
                     }
                 }
                 None => {
-                    let loop_start = prog.len();
-                    prog.push(NfaInst::Split(loop_start + 1, 0));
-                    compile_ast(inner, prog);
-                    prog.push(NfaInst::Jmp(loop_start));
+                    let loop_start = push_nfa_inst(prog, NfaInst::Split(0, 0), max_insts)?;
+                    compile_ast(inner, prog, max_insts)?;
+                    push_nfa_inst(prog, NfaInst::Jmp(loop_start), max_insts)?;
                     let after = prog.len();
                     prog[loop_start] = NfaInst::Split(loop_start + 1, after);
                 }
             }
+            Ok(())
         }
     }
 }
@@ -3070,8 +3208,11 @@ pub fn match_output_pattern(pattern: &str, text: &str) -> bool {
     }
 
     let mut prog = Vec::new();
-    compile_ast(&ast, &mut prog);
-    prog.push(NfaInst::Match);
+    if compile_ast(&ast, &mut prog, MAX_REGEX_NFA_INSTS).is_err()
+        || push_nfa_inst(&mut prog, NfaInst::Match, MAX_REGEX_NFA_INSTS).is_err()
+    {
+        return text.contains(pattern);
+    }
 
     let flags = parser.flags;
     let text_chars: Vec<char> = text.chars().collect();
