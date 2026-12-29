@@ -508,3 +508,46 @@ async fn planning_sessions_never_trigger_captain_event_batch_rollup() {
         "planning session must never enqueue Captain wakeup events"
     );
 }
+
+#[tokio::test]
+async fn list_project_workspace_files_lists_and_filters_target_project_files() {
+    let db = init_memory_db().await.expect("init memory db");
+    let temp_dir = std::env::temp_dir().join(format!(
+        "helix-plan-project-files-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(temp_dir.join("src/auth")).expect("mkdir src/auth");
+    std::fs::write(temp_dir.join("src/auth/login.ts"), "export {};").expect("write login.ts");
+    std::fs::write(temp_dir.join("README.md"), "# Test").expect("write README.md");
+
+    let project = service::create_project(
+        &db,
+        "Planner Target".to_string(),
+        String::new(),
+        String::new(),
+        temp_dir.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+
+    let all_files = service::list_project_workspace_files(&db, project.id.clone(), None)
+        .await
+        .expect("list all project files");
+    assert!(all_files.iter().any(|p| p.ends_with("src/auth/login.ts")));
+    assert!(all_files.iter().any(|p| p.ends_with("README.md")));
+
+    let filtered = service::list_project_workspace_files(
+        &db,
+        project.id.clone(),
+        Some("login".to_string()),
+    )
+    .await
+    .expect("list filtered project files");
+    assert_eq!(filtered.len(), 1);
+    assert!(filtered[0].ends_with("src/auth/login.ts"));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

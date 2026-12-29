@@ -2990,6 +2990,15 @@ async fn dispatch_command_core(
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_project_workspace_files" => {
+            let res = service::list_project_workspace_files(
+                db,
+                str_arg(args, "projectId")?,
+                opt_str_arg(args, "query"),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "list_directory_workspace_files" => {
             let dir = str_arg(args, "dir")?;
             let q = opt_str_arg(args, "query");

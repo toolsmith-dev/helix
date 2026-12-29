@@ -2597,12 +2597,24 @@ describe("SessionView Captain Mode integration", () => {
       screen.queryByTestId("captain-plan-count-badge"),
     ).not.toBeInTheDocument();
 
-    // Toggle open -> shows starter view since 0 drafts exist
+    // Toggle open -> shows starter view with the shared SessionComposer (no Teamwork/MCP)
     fireEvent.click(planToggle);
-    expect(await screen.findByTestId("captain-plan-drawer")).toBeInTheDocument();
+    const planDrawer = await screen.findByTestId("captain-plan-drawer");
+    expect(planDrawer).toBeInTheDocument();
     expect(
       screen.getByTestId("captain-plan-starter-view"),
     ).toBeInTheDocument();
+    const planComposer = within(planDrawer).getByTestId("captain-plan-composer");
+    expect(planComposer).toBeInTheDocument();
+    expect(
+      within(planComposer).getByRole("button", { name: /Select agent|Model/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(planComposer).queryByRole("button", { name: /Session MCP servers/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(planComposer).queryByText(/Teamwork/i),
+    ).not.toBeInTheDocument();
 
     // Toggle closed via close button
     fireEvent.click(screen.getByTestId("captain-plan-close-btn"));

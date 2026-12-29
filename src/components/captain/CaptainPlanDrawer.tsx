@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
@@ -11,13 +20,16 @@ import {
   FolderGit2,
   Loader2,
   MessageSquarePlus,
-  Paperclip,
   Plus,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 import type {
+  AgentConnection,
+  AgentSkill,
+  ChatMacro,
+  ConfigOptionChoice,
   Message,
   Project,
   PromptAttachment,
@@ -32,28 +44,46 @@ import {
   createSession,
   deleteSession,
   getVoiceStatus,
+  listAgentConnections,
+  listAgentSkills,
+  listChatMacros,
+  listProjectWorkspaceFiles,
+  listSessionWorkspaceFiles,
   probeAgentConfigOptions,
   setSessionConfigOption,
 } from "../../api";
 import { isTauriEnv } from "../../backend";
 import { cn } from "../../lib/utils";
-import {
-  extractClipboardFiles,
-  formatFileSize,
-  isImageAttachment,
-  processFilesToAttachments,
-} from "../../utils/attachments";
+import { processFilesToAttachments } from "../../utils/attachments";
 import { extractDroppedFiles, hasDraggedFiles } from "../../utils/fileDrop";
 import { hasBrowserMicrophoneSupport } from "../../utils/voiceRecorder";
-import AttachmentThumbnail from "../AttachmentThumbnail";
-import LiveTranscriptPreview from "../LiveTranscriptPreview";
+import {
+  composeMessageWithMacros,
+  filterChatMacros,
+  findActiveMacroToken,
+  stripActiveMacroToken,
+} from "../../utils/chatMacros";
+import {
+  filterAgentSkills,
+  findActiveSkillToken,
+  resolveSkillInvocation,
+  stripActiveSkillToken,
+} from "../../utils/chatSkills";
+import {
+  buildSlashCommands,
+  findActiveSlashToken,
+  parseSlashArgAutocomplete,
+  resolveAgentSlashCommandInvocation,
+  stripActiveSlashToken,
+  type SlashCommandItem,
+} from "../../utils/slashCommands";
+import { AGENT_SKILLS_CHANGED_EVENT } from "../AgentSkillsPanel";
+import { CHAT_MACROS_CHANGED_EVENT } from "../ChatMacrosSettingsPanel";
 import SearchableConfigSelect, {
   type SelectChoice,
 } from "../SearchableConfigSelect";
-import VoiceInputButton, {
-  type VoiceInputHandle,
-  type VoiceInputState,
-} from "../VoiceInputButton";
+import SessionComposer from "../SessionComposer";
+import type { VoiceInputHandle, VoiceInputState } from "../VoiceInputButton";
 
 export type PlanningStarterMode = "grill_me" | "draft_spec" | "freeform";
 
@@ -168,21 +198,24 @@ export function buildCaptainPlanHandoffPrompt(opts: {
   return lines.join("\n");
 }
 
-export function findModelConfigOption(
-  options: SessionConfigOption[],
-): SessionConfigOption | null {
+function isPrimaryPlanningConfigOption(opt: SessionConfigOption): boolean {
+  const cat = (opt.category ?? "").toLowerCase();
+  const id = opt.id.toLowerCase();
+  const name = opt.name.toLowerCase();
   return (
-    options.find((opt) => {
-      const cat = (opt.category ?? "").toLowerCase();
-      const id = opt.id.toLowerCase();
-      const name = opt.name.toLowerCase();
-      return (
-        cat === "model" ||
-        id === "model" ||
-        id === "devin_version" ||
-        name === "model"
-      );
-    }) ?? null
+    cat === "model" ||
+    id === "model" ||
+    id === "devin_version" ||
+    name === "model" ||
+    cat === "thought_level" ||
+    cat === "reasoning" ||
+    id === "thought_level" ||
+    id === "thinking" ||
+    id === "reasoning" ||
+    id === "reasoning_effort" ||
+    id === "effort" ||
+    name.includes("thinking") ||
+    name.includes("reasoning")
   );
 }
 
@@ -205,10 +238,12 @@ export interface CaptainPlanDrawerProps {
   loading?: boolean;
   projects?: Project[];
   currentProjectName?: string;
+  agents?: AgentConnection[];
   defaultAgentId?: string | null;
   configOptions?: SessionConfigOption[];
   voiceSupported?: boolean;
   voiceLiveStreaming?: boolean;
+  onOpenAgents?: () => void;
   onPlansChange: (nextPlans: Session[]) => void;
   onSendToCaptain: (handoffText: string) => void;
   onInsertIntoComposer: (handoffText: string) => void;
@@ -224,10 +259,12 @@ export default function CaptainPlanDrawer({
   loading = false,
   projects = [],
   currentProjectName,
+  agents,
   defaultAgentId = null,
   configOptions = [],
   voiceSupported,
   voiceLiveStreaming = false,
+  onOpenAgents,
   onPlansChange,
   onSendToCaptain,
   onInsertIntoComposer,
@@ -249,15 +286,52 @@ export default function CaptainPlanDrawer({
   const [selectedProjectId, setSelectedProjectId] = useState<string>(
     () => captainSession.project_id ?? "",
   );
+
+  // Composer draft state (shared SessionComposer)
   const [topic, setTopic] = useState("");
   const [topicCursor, setTopicCursor] = useState(0);
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+
+  // ACP agent & config options (model, thought_level/reasoning effort, etc.)
+  const [loadedAgents, setLoadedAgents] = useState<AgentConnection[]>([]);
+  const effectiveAgents = agents ?? loadedAgents;
+  const [manualAgentId, setManualAgentId] = useState<string | null>(null);
   const [probedConfigOptions, setProbedConfigOptions] = useState<
     SessionConfigOption[]
   >([]);
-  const [selectedModelValue, setSelectedModelValue] = useState<string>("");
-  const hasManualModelSelectionRef = useRef(false);
+  const [isProbingConfigOptions, setIsProbingConfigOptions] = useState(false);
+  const [configOverrides, setConfigOverrides] = useState<
+    Record<string, string>
+  >({});
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+
+  // Skills ($), Macros (!), Workspace Files (@), Slash Commands (/)
+  const [chatMacros, setChatMacros] = useState<ChatMacro[]>([]);
+  const [attachedMacros, setAttachedMacros] = useState<ChatMacro[]>([]);
+  const [macroDismissed, setMacroDismissed] = useState(false);
+  const [selectedMacroIndex, setSelectedMacroIndex] = useState(0);
+  const macroItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const [agentSkills, setAgentSkills] = useState<AgentSkill[]>([]);
+  const [attachedSkill, setAttachedSkill] = useState<AgentSkill | null>(null);
+  const [skillDismissed, setSkillDismissed] = useState(false);
+  const [selectedSkillIndex, setSelectedSkillIndex] = useState(0);
+  const skillItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const [attachedSlashCommand, setAttachedSlashCommand] =
+    useState<SlashCommandItem | null>(null);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [selectedSlashIndex, setSelectedSlashIndex] = useState(0);
+  const slashItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const [fileResults, setFileResults] = useState<string[]>([]);
+  const [fileSearchFilter, setFileSearchFilter] = useState("");
+  const [mentionDismissed, setMentionDismissed] = useState(false);
+  const [selectedFileIndex, setSelectedFileIndex] = useState(0);
+  const fileItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  // Voice dictation state
   const [detectedVoiceSupported, setDetectedVoiceSupported] = useState<boolean>(
     () => isTauriEnv(),
   );
@@ -279,6 +353,7 @@ export default function CaptainPlanDrawer({
     kind: "info" | "error";
     text: string;
   } | null>(null);
+
   const [creating, setCreating] = useState(false);
   const [deletingPlanId, setDeletingPlanId] = useState<string | null>(null);
   const [drawerError, setDrawerError] = useState<string | null>(null);
@@ -292,6 +367,7 @@ export default function CaptainPlanDrawer({
     attachments?: PromptAttachment[];
   } | null>(null);
 
+  const composerMenuRef = useRef<HTMLDivElement | null>(null);
   const topicInputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastAppliedPrefillIdRef = useRef<string | null>(null);
@@ -311,14 +387,33 @@ export default function CaptainPlanDrawer({
     }
   }, [plans, activePlanId, showNewPlanView]);
 
-  // Reset default project & manual model selection when switching Captain sessions
+  // Reset default project & manual agent/config selections when switching Captain sessions
   useEffect(() => {
     if (prevCaptainSessionIdRef.current !== captainSession.id) {
       prevCaptainSessionIdRef.current = captainSession.id;
       setSelectedProjectId(captainSession.project_id ?? "");
-      hasManualModelSelectionRef.current = false;
+      setManualAgentId(null);
+      setConfigOverrides({});
     }
   }, [captainSession.id, captainSession.project_id]);
+
+  // Fallback load of ACP agents when not passed via prop
+  useEffect(() => {
+    if (agents !== undefined) return;
+    let cancelled = false;
+    void listAgentConnections()
+      .then((rows) => {
+        if (!cancelled && Array.isArray(rows)) {
+          setLoadedAgents(rows);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLoadedAgents([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agents]);
 
   // Auto-detect remote voice support when voiceSupported prop is not explicitly provided
   useEffect(() => {
@@ -376,13 +471,23 @@ export default function CaptainPlanDrawer({
     setShowNewPlanView(true);
     setSelectedMode(resolvePrefillStarterMode(prefill.starterMode ?? "spec"));
     setTopic(prefill.topic);
+    setTopicCursor(prefill.topic.length);
     if (isWorkspaceCaptain) {
       setSelectedProjectId(prefill.projectId ?? "");
     }
     onPrefillConsumed?.();
   }, [prefill, isWorkspaceCaptain, onPrefillConsumed]);
 
-  // Focus topic textarea when opening the New Plan starter view
+  // Auto-resize starter textarea identically to SessionView
+  useLayoutEffect(() => {
+    if (!showNewPlanView) return;
+    const el = topicInputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [topic, showNewPlanView]);
+
+  // Focus textarea when opening the New Plan starter view
   useEffect(() => {
     if (!showNewPlanView) return;
     const id = window.requestAnimationFrame(() => {
@@ -390,28 +495,6 @@ export default function CaptainPlanDrawer({
     });
     return () => window.cancelAnimationFrame(id);
   }, [showNewPlanView]);
-
-  // Escape-to-close (respecting active voice recording, SearchableConfigSelect popovers, and already-handled events)
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (e.defaultPrevented) return;
-      if (voiceState.phase === "recording") {
-        e.preventDefault();
-        e.stopPropagation();
-        voiceInputRef.current?.discard();
-        return;
-      }
-      if (document.querySelector('[data-searchable-select-popover="true"]')) {
-        return;
-      }
-      e.preventDefault();
-      e.stopPropagation();
-      onClose();
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose, voiceState.phase]);
 
   const projectById = useMemo(
     () => new Map(projects.map((p) => [p.id, p])),
@@ -426,70 +509,493 @@ export default function CaptainPlanDrawer({
     ? (projectById.get(resolvedTargetProjectId) ?? null)
     : null;
 
-  const resolvedAgentId =
+  const inheritedAgentId =
     defaultAgentId ??
     captainSession.agent_connection_id ??
     resolvedTargetProject?.default_agent_connection_id ??
     null;
 
-  const propModelOption = useMemo(
-    () => findModelConfigOption(configOptions),
-    [configOptions],
-  );
+  const resolvedAgentId = manualAgentId ?? inheritedAgentId;
 
-  // Fallback probe when Captain configOptions don't already include a model option
+  const shouldUsePropConfigOptions =
+    manualAgentId === null &&
+    configOptions.length > 0 &&
+    (!resolvedAgentId ||
+      resolvedAgentId === (defaultAgentId ?? captainSession.agent_connection_id));
+
+  // Probe config options (model, thought_level/reasoning effort, etc.) whenever
+  // the user selects an ACP agent or when Captain didn't supply configOptions.
   useEffect(() => {
-    if (propModelOption || !resolvedAgentId) {
+    if (shouldUsePropConfigOptions || !resolvedAgentId) {
       setProbedConfigOptions([]);
+      setIsProbingConfigOptions(false);
       return;
     }
     let cancelled = false;
+    setIsProbingConfigOptions(true);
     void probeAgentConfigOptions(
       resolvedAgentId,
       resolvedTargetProject?.working_dir || undefined,
     )
       .then((opts) => {
-        if (!cancelled && Array.isArray(opts)) {
-          setProbedConfigOptions(opts);
+        if (!cancelled) {
+          setProbedConfigOptions(Array.isArray(opts) ? opts : []);
         }
       })
       .catch(() => {
         if (!cancelled) {
           setProbedConfigOptions([]);
         }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsProbingConfigOptions(false);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [propModelOption, resolvedAgentId, resolvedTargetProject?.working_dir]);
+  }, [
+    shouldUsePropConfigOptions,
+    resolvedAgentId,
+    resolvedTargetProject?.working_dir,
+  ]);
 
-  const modelOption = useMemo(
-    () => propModelOption ?? findModelConfigOption(probedConfigOptions),
-    [propModelOption, probedConfigOptions],
-  );
+  const baseConfigOptions = shouldUsePropConfigOptions
+    ? configOptions
+    : probedConfigOptions;
 
-  const modelChoices = useMemo<SelectChoice[]>(
+  const effectiveConfigOptions = useMemo<SessionConfigOption[]>(
     () =>
-      (modelOption?.options ?? []).map((opt) => ({
-        value: opt.value,
-        name: opt.name,
-        description: opt.description,
-      })),
-    [modelOption],
+      baseConfigOptions.map((opt) =>
+        Object.prototype.hasOwnProperty.call(configOverrides, opt.id)
+          ? { ...opt, currentValue: configOverrides[opt.id] }
+          : opt,
+      ),
+    [baseConfigOptions, configOverrides],
   );
 
-  // Sync default selected model to Captain's current model unless user explicitly picked one
+  // Load Chat Macros (!)
   useEffect(() => {
-    if (!modelOption) return;
-    if (
-      !hasManualModelSelectionRef.current ||
-      !modelOption.options.some((opt) => opt.value === selectedModelValue)
-    ) {
-      setSelectedModelValue(
-        modelOption.currentValue || modelOption.options[0]?.value || "",
-      );
+    let cancelled = false;
+    const loadMacros = () => {
+      const req = listChatMacros?.();
+      if (!req) return;
+      req
+        .then((rows) => {
+          if (!cancelled) setChatMacros(Array.isArray(rows) ? rows : []);
+        })
+        .catch(() => {
+          if (!cancelled) setChatMacros([]);
+        });
+    };
+    loadMacros();
+    window.addEventListener(CHAT_MACROS_CHANGED_EVENT, loadMacros);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(CHAT_MACROS_CHANGED_EVENT, loadMacros);
+    };
+  }, []);
+
+  // Load Agent Skills ($) scoped to the selected Target Project
+  useEffect(() => {
+    let cancelled = false;
+    const loadSkills = () => {
+      const req = listAgentSkills?.(resolvedTargetProjectId ?? null);
+      if (!req) return;
+      req
+        .then((rows) => {
+          if (!cancelled) setAgentSkills(Array.isArray(rows) ? rows : []);
+        })
+        .catch(() => {
+          if (!cancelled) setAgentSkills([]);
+        });
+    };
+    loadSkills();
+    window.addEventListener(AGENT_SKILLS_CHANGED_EVENT, loadSkills);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(AGENT_SKILLS_CHANGED_EVENT, loadSkills);
+    };
+  }, [resolvedTargetProjectId]);
+
+  const focusComposerInput = useCallback((cursorPos?: number) => {
+    window.requestAnimationFrame(() => {
+      const el = topicInputRef.current;
+      if (!el) return;
+      el.focus();
+      if (typeof cursorPos === "number") {
+        try {
+          el.setSelectionRange(cursorPos, cursorPos);
+        } catch {
+          // ignore selection errors on detached inputs
+        }
+      }
+    });
+  }, []);
+
+  // Slash commands (/) — config options + skills
+  const allSlashCommands = useMemo(
+    () =>
+      buildSlashCommands({
+        availableCommands: [],
+        configOptions: effectiveConfigOptions,
+        hasBtw: false,
+        hasNewSession: false,
+        agentSkills,
+      }),
+    [effectiveConfigOptions, agentSkills],
+  );
+
+  const slashArgMatch = useMemo(
+    () => parseSlashArgAutocomplete(topic, effectiveConfigOptions),
+    [topic, effectiveConfigOptions],
+  );
+  const activeSlashToken = useMemo(
+    () =>
+      slashArgMatch ? null : findActiveSlashToken(topic, topicCursor),
+    [slashArgMatch, topic, topicCursor],
+  );
+  const matchingSlashCommands = useMemo(() => {
+    if (!activeSlashToken) return [];
+    const q = activeSlashToken.query.trim().toLowerCase();
+    if (!q) return allSlashCommands;
+    return allSlashCommands.filter(
+      (cmd) =>
+        cmd.name.toLowerCase().includes(q) ||
+        (cmd.description ?? "").toLowerCase().includes(q),
+    );
+  }, [activeSlashToken, allSlashCommands]);
+  const isSlashArgOpen =
+    slashArgMatch !== null && !slashDismissed && slashArgMatch.choices.length > 0;
+  const isSlashCommandOpen =
+    activeSlashToken !== null &&
+    !slashDismissed &&
+    matchingSlashCommands.length > 0;
+  const isSlashOpen = isSlashArgOpen || isSlashCommandOpen;
+  const activeSlashCount = isSlashArgOpen
+    ? (slashArgMatch?.choices.length ?? 0)
+    : matchingSlashCommands.length;
+
+  useEffect(() => {
+    setSelectedSlashIndex(0);
+  }, [
+    activeSlashToken?.query,
+    matchingSlashCommands.length,
+    slashArgMatch?.query,
+    slashArgMatch?.choices.length,
+  ]);
+
+  useEffect(() => {
+    if (!isSlashOpen) return;
+    slashItemRefs.current[selectedSlashIndex]?.scrollIntoView?.({
+      block: "nearest",
+    });
+  }, [isSlashOpen, selectedSlashIndex]);
+
+  const handleChangeConfigOption = useCallback(
+    (configId: string, value: string) => {
+      setConfigOverrides((prev) => ({ ...prev, [configId]: value }));
+      focusComposerInput();
+    },
+    [focusComposerInput],
+  );
+
+  const selectSlashConfigChoice = useCallback(
+    (configOption: SessionConfigOption, choice: ConfigOptionChoice) => {
+      setTopic("");
+      setTopicCursor(0);
+      setSelectedSlashIndex(0);
+      setSlashDismissed(true);
+      handleChangeConfigOption(configOption.id, choice.value);
+    },
+    [handleChangeConfigOption],
+  );
+
+  const selectSlashCommand = useCallback(
+    (cmd: SlashCommandItem) => {
+      if (cmd.source === "config") {
+        const nextText = `/${cmd.name} `;
+        setTopic(nextText);
+        setTopicCursor(nextText.length);
+        setSelectedSlashIndex(0);
+        setSlashDismissed(false);
+        focusComposerInput(nextText.length);
+        return;
+      }
+      if (cmd.source === "skill") {
+        const matchedSkill = agentSkills.find(
+          (s) => s.name.toLowerCase() === cmd.name.toLowerCase(),
+        );
+        if (matchedSkill && activeSlashToken) {
+          const { nextInput, nextCursor } = stripActiveSlashToken(
+            topic,
+            activeSlashToken,
+          );
+          setTopic(nextInput);
+          setTopicCursor(nextCursor);
+          setAttachedSkill(matchedSkill);
+          setSelectedSlashIndex(0);
+          setSlashDismissed(true);
+          focusComposerInput(nextCursor);
+          return;
+        }
+      }
+      if (activeSlashToken) {
+        const { nextInput, nextCursor } = stripActiveSlashToken(
+          topic,
+          activeSlashToken,
+        );
+        setTopic(nextInput);
+        setTopicCursor(nextCursor);
+        setAttachedSlashCommand(cmd);
+        setSelectedSlashIndex(0);
+        setSlashDismissed(true);
+        focusComposerInput(nextCursor);
+      }
+    },
+    [agentSkills, activeSlashToken, topic, focusComposerInput],
+  );
+
+  // Workspace Files (@) mentions
+  const mentionMatch = topic.match(/(?:^|\s)@([^\s@]*)$/);
+  const mentionQuery = mentionMatch ? mentionMatch[1] : null;
+
+  useEffect(() => {
+    if (mentionQuery === null) {
+      setFileResults([]);
+      setFileSearchFilter("");
+      setSelectedFileIndex(0);
+      return;
     }
-  }, [modelOption, selectedModelValue]);
+    let cancelled = false;
+    const req = resolvedTargetProjectId
+      ? listProjectWorkspaceFiles?.(resolvedTargetProjectId, mentionQuery)
+      : listSessionWorkspaceFiles?.(captainSession.id, mentionQuery);
+    if (!req) return;
+    req
+      .then((files) => {
+        if (!cancelled) setFileResults(Array.isArray(files) ? files : []);
+      })
+      .catch(() => {
+        if (!cancelled) setFileResults([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [resolvedTargetProjectId, captainSession.id, mentionQuery]);
+
+  const displayedFiles = fileSearchFilter.trim()
+    ? fileResults.filter((p) =>
+        p.toLowerCase().includes(fileSearchFilter.trim().toLowerCase()),
+      )
+    : fileResults;
+
+  const isMentionOpen =
+    mentionQuery !== null && !mentionDismissed && fileResults.length > 0;
+
+  useEffect(() => {
+    setSelectedFileIndex(0);
+  }, [mentionQuery, fileSearchFilter, displayedFiles.length]);
+
+  useEffect(() => {
+    if (!isMentionOpen) return;
+    fileItemRefs.current[selectedFileIndex]?.scrollIntoView?.({
+      block: "nearest",
+    });
+  }, [isMentionOpen, selectedFileIndex]);
+
+  const selectMentionFile = useCallback(
+    (filePath: string) => {
+      const nextInput = topic.replace(/(^|\s)@[^\s@]*$/, `$1@${filePath} `);
+      setTopic(nextInput);
+      setTopicCursor(nextInput.length);
+      setFileResults([]);
+      setFileSearchFilter("");
+      setSelectedFileIndex(0);
+      setMentionDismissed(false);
+      focusComposerInput(nextInput.length);
+    },
+    [topic, focusComposerInput],
+  );
+
+  const handleMentionKeyDown = useCallback(
+    (e: ReactKeyboardEvent): boolean => {
+      if (!isMentionOpen) return false;
+      if (e.key === "ArrowDown") {
+        if (displayedFiles.length === 0) return false;
+        e.preventDefault();
+        setSelectedFileIndex((prev) => (prev + 1) % displayedFiles.length);
+        return true;
+      }
+      if (e.key === "ArrowUp") {
+        if (displayedFiles.length === 0) return false;
+        e.preventDefault();
+        setSelectedFileIndex(
+          (prev) => (prev - 1 + displayedFiles.length) % displayedFiles.length,
+        );
+        return true;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        const target = displayedFiles[selectedFileIndex] ?? displayedFiles[0];
+        if (!target) {
+          if (e.key === "Tab") {
+            e.preventDefault();
+            e.stopPropagation();
+            return true;
+          }
+          return false;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        selectMentionFile(target);
+        return true;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMentionDismissed(true);
+        focusComposerInput();
+        return true;
+      }
+      return false;
+    },
+    [isMentionOpen, displayedFiles, selectedFileIndex, selectMentionFile, focusComposerInput],
+  );
+
+  // Chat Macros (!)
+  const activeMacroToken =
+    !isSlashOpen && !isMentionOpen
+      ? findActiveMacroToken(topic, topicCursor)
+      : null;
+  const matchingMacros = activeMacroToken
+    ? filterChatMacros(chatMacros, activeMacroToken.query)
+    : [];
+  const isMacroOpen =
+    activeMacroToken !== null && !macroDismissed && matchingMacros.length > 0;
+
+  useEffect(() => {
+    setSelectedMacroIndex(0);
+  }, [activeMacroToken?.query, matchingMacros.length]);
+
+  useEffect(() => {
+    if (!isMacroOpen) return;
+    macroItemRefs.current[selectedMacroIndex]?.scrollIntoView?.({
+      block: "nearest",
+    });
+  }, [isMacroOpen, selectedMacroIndex]);
+
+  const selectMacroItem = useCallback(
+    (macro: ChatMacro) => {
+      if (!activeMacroToken) return;
+      const { nextInput, nextCursor } = stripActiveMacroToken(
+        topic,
+        activeMacroToken,
+      );
+      setTopic(nextInput);
+      setTopicCursor(nextCursor);
+      setAttachedMacros((prev) =>
+        prev.some((m) => m.id === macro.id) ? prev : [...prev, macro],
+      );
+      setSelectedMacroIndex(0);
+      setMacroDismissed(true);
+      focusComposerInput(nextCursor);
+    },
+    [activeMacroToken, topic, focusComposerInput],
+  );
+
+  // Agent Skills ($)
+  const activeSkillToken =
+    !isSlashOpen && !isMentionOpen && !isMacroOpen
+      ? findActiveSkillToken(topic, topicCursor)
+      : null;
+  const matchingSkills = activeSkillToken
+    ? filterAgentSkills(agentSkills, activeSkillToken.query)
+    : [];
+  const isSkillOpen =
+    activeSkillToken !== null && !skillDismissed && matchingSkills.length > 0;
+
+  useEffect(() => {
+    setSelectedSkillIndex(0);
+  }, [activeSkillToken?.query, matchingSkills.length]);
+
+  useEffect(() => {
+    if (!isSkillOpen) return;
+    skillItemRefs.current[selectedSkillIndex]?.scrollIntoView?.({
+      block: "nearest",
+    });
+  }, [isSkillOpen, selectedSkillIndex]);
+
+  const selectSkillItem = useCallback(
+    (skill: AgentSkill) => {
+      if (!activeSkillToken) return;
+      const { nextInput, nextCursor } = stripActiveSkillToken(
+        topic,
+        activeSkillToken,
+      );
+      setTopic(nextInput);
+      setTopicCursor(nextCursor);
+      setAttachedSkill(skill);
+      setSelectedSkillIndex(0);
+      setSkillDismissed(true);
+      focusComposerInput(nextCursor);
+    },
+    [activeSkillToken, topic, focusComposerInput],
+  );
+
+  // Close UnifiedModelPicker on outside click
+  useEffect(() => {
+    if (!modelPickerOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        composerMenuRef.current &&
+        !composerMenuRef.current.contains(e.target as Node)
+      ) {
+        setModelPickerOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, [modelPickerOpen]);
+
+  // Voice keyboard shortcut (Ctrl+Shift+D) + Escape-to-close drawer
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (
+        showNewPlanView &&
+        effectiveVoiceSupported &&
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === "d"
+      ) {
+        e.preventDefault();
+        voiceInputRef.current?.toggle();
+        return;
+      }
+      if (e.key !== "Escape") return;
+      if (e.defaultPrevented) return;
+      if (voiceState.phase === "recording") {
+        e.preventDefault();
+        e.stopPropagation();
+        voiceInputRef.current?.discard();
+        return;
+      }
+      if (modelPickerOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        setModelPickerOpen(false);
+        return;
+      }
+      if (document.querySelector('[data-searchable-select-popover="true"]')) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose, voiceState.phase, modelPickerOpen, showNewPlanView, effectiveVoiceSupported]);
 
   const showLiveTranscriptPreview =
     voiceState.phase === "recording" ||
@@ -524,7 +1030,7 @@ export default function CaptainPlanDrawer({
   );
 
   const handleStarterDragEnter = useCallback(
-    (e: React.DragEvent<HTMLDivElement>) => {
+    (e: DragEvent<HTMLDivElement>) => {
       if (!hasDraggedFiles(e.dataTransfer)) return;
       e.preventDefault();
       setIsDraggingFiles(true);
@@ -533,7 +1039,7 @@ export default function CaptainPlanDrawer({
   );
 
   const handleStarterDragOver = useCallback(
-    (e: React.DragEvent<HTMLDivElement>) => {
+    (e: DragEvent<HTMLDivElement>) => {
       if (!hasDraggedFiles(e.dataTransfer)) return;
       e.preventDefault();
       if (e.dataTransfer) {
@@ -545,7 +1051,7 @@ export default function CaptainPlanDrawer({
   );
 
   const handleStarterDragLeave = useCallback(
-    (e: React.DragEvent<HTMLDivElement>) => {
+    (e: DragEvent<HTMLDivElement>) => {
       if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
         setIsDraggingFiles(false);
       }
@@ -554,7 +1060,7 @@ export default function CaptainPlanDrawer({
   );
 
   const handleStarterDrop = useCallback(
-    (e: React.DragEvent<HTMLDivElement>) => {
+    (e: DragEvent<HTMLDivElement>) => {
       if (!hasDraggedFiles(e.dataTransfer)) return;
       e.preventDefault();
       e.stopPropagation();
@@ -660,38 +1166,98 @@ export default function CaptainPlanDrawer({
     [selectedMode],
   );
 
-  const canStartPlanning =
-    (topic.trim().length > 0 || attachments.length > 0) && !creating;
+  const hasComposerContent =
+    topic.trim().length > 0 ||
+    attachments.length > 0 ||
+    attachedSkill !== null ||
+    attachedMacros.length > 0 ||
+    attachedSlashCommand !== null;
+
+  const canStartPlanning = hasComposerContent && !creating;
 
   const handleStartPlanning = useCallback(async () => {
-    const trimmedTopic = topic.trim();
-    if ((!trimmedTopic && attachments.length === 0) || creating) return;
+    const rawText = topic.trim();
+    if (
+      (!rawText &&
+        attachments.length === 0 &&
+        attachedSkill === null &&
+        attachedMacros.length === 0 &&
+        attachedSlashCommand === null) ||
+      creating
+    ) {
+      return;
+    }
     setCreating(true);
     setDrawerError(null);
     try {
-      const targetProjectId = resolvedTargetProjectId;
-      const planTitle = derivePlanTitle(trimmedTopic, selectedMode);
+      // Compose final prompt using the exact same skill/macro/slash resolution as SessionView.send
+      const { command: resolvedCommand, remainingText: rawTextAfterCommand } =
+        resolveAgentSlashCommandInvocation(
+          attachedSlashCommand,
+          rawText,
+          allSlashCommands,
+        );
+      const { skill: resolvedSkill, remainingText: rawTextAfterSkill } =
+        resolveSkillInvocation(
+          attachedSkill,
+          rawTextAfterCommand,
+          agentSkills,
+        );
+      const expandedMacroText = composeMessageWithMacros(
+        attachedMacros,
+        rawTextAfterSkill,
+        chatMacros,
+      );
+      const textWithSkill = resolvedSkill
+        ? expandedMacroText
+          ? `/${resolvedSkill.name} ${expandedMacroText}`
+          : `/${resolvedSkill.name}`
+        : expandedMacroText;
+      const composedPrompt = resolvedCommand
+        ? textWithSkill
+          ? `/${resolvedCommand.name} ${textWithSkill}`
+          : `/${resolvedCommand.name}`
+        : textWithSkill;
+
+      const titleSource =
+        rawText ||
+        resolvedSkill?.name ||
+        attachedMacros[0]?.trigger ||
+        resolvedCommand?.name ||
+        "";
+      const planTitle = derivePlanTitle(titleSource, selectedMode);
       const created = await createSession(
-        targetProjectId,
+        resolvedTargetProjectId,
         planTitle,
         resolvedAgentId || undefined,
         undefined,
         "planning",
         captainSession.id,
       );
-      if (modelOption && selectedModelValue) {
-        try {
-          await setSessionConfigOption(
-            created.id,
-            modelOption.id,
-            selectedModelValue,
-          );
-        } catch {
-          // Non-fatal: proceed with agent's default model if applying option fails
+
+      // Apply all selected config options (model, thought_level/reasoning effort,
+      // and any other explicitly chosen config overrides) before auto-sending.
+      const optionsToApply = new Map<string, string>();
+      for (const opt of effectiveConfigOptions) {
+        if (isPrimaryPlanningConfigOption(opt) && opt.currentValue) {
+          optionsToApply.set(opt.id, opt.currentValue);
         }
       }
+      for (const [configId, value] of Object.entries(configOverrides)) {
+        if (value) {
+          optionsToApply.set(configId, value);
+        }
+      }
+      for (const [configId, value] of optionsToApply.entries()) {
+        try {
+          await setSessionConfigOption(created.id, configId, value);
+        } catch {
+          // Non-fatal: proceed with agent's default option if applying fails
+        }
+      }
+
       const starterPrompt = buildPlanningStarterPrompt({
-        topic: trimmedTopic,
+        topic: composedPrompt,
       });
       const pendingAttachments =
         attachments.length > 0 ? [...attachments] : undefined;
@@ -705,6 +1271,9 @@ export default function CaptainPlanDrawer({
       setTopic("");
       setTopicCursor(0);
       setAttachments([]);
+      setAttachedSkill(null);
+      setAttachedMacros([]);
+      setAttachedSlashCommand(null);
       setPendingAutoSend({
         sessionId: created.id,
         token: `${created.id}:${Date.now()}`,
@@ -719,16 +1288,159 @@ export default function CaptainPlanDrawer({
   }, [
     topic,
     attachments,
+    attachedSkill,
+    attachedMacros,
+    attachedSlashCommand,
+    allSlashCommands,
+    agentSkills,
+    chatMacros,
     creating,
     resolvedTargetProjectId,
     resolvedAgentId,
     captainSession.id,
-    modelOption,
-    selectedModelValue,
+    effectiveConfigOptions,
+    configOverrides,
     selectedMode,
     plans,
     onPlansChange,
   ]);
+
+  const handleComposerKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+      if (isSlashOpen) {
+        if (e.key === "ArrowDown" && activeSlashCount > 0) {
+          e.preventDefault();
+          setSelectedSlashIndex((prev) => (prev + 1) % activeSlashCount);
+          return;
+        }
+        if (e.key === "ArrowUp" && activeSlashCount > 0) {
+          e.preventDefault();
+          setSelectedSlashIndex(
+            (prev) => (prev - 1 + activeSlashCount) % activeSlashCount,
+          );
+          return;
+        }
+        if (e.key === "Enter" || e.key === "Tab") {
+          if (isSlashArgOpen && slashArgMatch) {
+            const targetChoice =
+              slashArgMatch.choices[selectedSlashIndex] ??
+              slashArgMatch.choices[0];
+            if (!targetChoice) return;
+            e.preventDefault();
+            e.stopPropagation();
+            selectSlashConfigChoice(slashArgMatch.configOption, targetChoice);
+            return;
+          }
+          const target =
+            matchingSlashCommands[selectedSlashIndex] ??
+            matchingSlashCommands[0];
+          if (!target) return;
+          e.preventDefault();
+          e.stopPropagation();
+          selectSlashCommand(target);
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setSlashDismissed(true);
+          focusComposerInput();
+          return;
+        }
+      }
+
+      if (isMacroOpen) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setSelectedMacroIndex((prev) => (prev + 1) % matchingMacros.length);
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setSelectedMacroIndex(
+            (prev) =>
+              (prev - 1 + matchingMacros.length) % matchingMacros.length,
+          );
+          return;
+        }
+        if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+          const target =
+            matchingMacros[selectedMacroIndex] ?? matchingMacros[0];
+          if (!target) return;
+          e.preventDefault();
+          e.stopPropagation();
+          selectMacroItem(target);
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setMacroDismissed(true);
+          focusComposerInput();
+          return;
+        }
+      }
+
+      if (isSkillOpen) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setSelectedSkillIndex((prev) => (prev + 1) % matchingSkills.length);
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setSelectedSkillIndex(
+            (prev) =>
+              (prev - 1 + matchingSkills.length) % matchingSkills.length,
+          );
+          return;
+        }
+        if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+          const target =
+            matchingSkills[selectedSkillIndex] ?? matchingSkills[0];
+          if (!target) return;
+          e.preventDefault();
+          e.stopPropagation();
+          selectSkillItem(target);
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setSkillDismissed(true);
+          focusComposerInput();
+          return;
+        }
+      }
+
+      if (handleMentionKeyDown(e)) {
+        return;
+      }
+
+      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+        e.preventDefault();
+        void handleStartPlanning();
+      }
+    },
+    [
+      isSlashOpen,
+      activeSlashCount,
+      isSlashArgOpen,
+      slashArgMatch,
+      selectedSlashIndex,
+      selectSlashConfigChoice,
+      matchingSlashCommands,
+      selectSlashCommand,
+      isMacroOpen,
+      matchingMacros,
+      selectedMacroIndex,
+      selectMacroItem,
+      isSkillOpen,
+      matchingSkills,
+      selectedSkillIndex,
+      selectSkillItem,
+      handleMentionKeyDown,
+      handleStartPlanning,
+      focusComposerInput,
+    ],
+  );
 
   const handleDeletePlan = useCallback(
     async (planId: string) => {
@@ -813,6 +1525,64 @@ export default function CaptainPlanDrawer({
     );
   }, [activePlan]);
 
+  // Slash arg autocomplete popover (for `/model <choice>`, `/thought_level <choice>`, etc.)
+  const slashArgPopover =
+    isSlashArgOpen && slashArgMatch ? (
+      <div className="absolute bottom-full left-3 right-3 mb-1.5 rounded-lg border border-border bg-card text-card-foreground shadow-lg z-50 overflow-hidden flex flex-col">
+        <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            /{slashArgMatch.commandName} — {slashArgMatch.configOption.name}
+          </span>
+          <span className="text-[10px] font-mono text-muted-foreground">
+            ({slashArgMatch.choices.length})
+          </span>
+        </div>
+        <div
+          role="listbox"
+          aria-label={`${slashArgMatch.configOption.name} options`}
+          className="max-h-56 overflow-y-auto p-1"
+        >
+          {slashArgMatch.choices.map((choice, idx) => {
+            const isSelected = idx === selectedSlashIndex;
+            const isCurrent =
+              choice.value === slashArgMatch.configOption.currentValue;
+            return (
+              <button
+                key={choice.value}
+                ref={(el) => {
+                  slashItemRefs.current[idx] = el;
+                }}
+                type="button"
+                role="option"
+                tabIndex={-1}
+                aria-selected={isSelected}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setSelectedSlashIndex(idx)}
+                onClick={() =>
+                  selectSlashConfigChoice(slashArgMatch.configOption, choice)
+                }
+                className={cn(
+                  "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs transition-colors",
+                  isSelected
+                    ? "bg-accent text-accent-foreground"
+                    : "hover:bg-accent/60",
+                )}
+              >
+                <span className="font-mono font-medium truncate">
+                  {choice.name}
+                </span>
+                {isCurrent && (
+                  <span className="text-[10px] text-primary shrink-0">
+                    Current
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    ) : undefined;
+
   const drawerContent = (
     <div
       className="fixed inset-0 z-[60] flex justify-end"
@@ -829,7 +1599,7 @@ export default function CaptainPlanDrawer({
         aria-modal="true"
         aria-label={t("planDrawer.ariaLabel")}
         data-testid="captain-plan-drawer"
-        className="relative z-10 w-full sm:w-[560px] lg:w-[640px] max-w-full h-full flex flex-col bg-card text-card-foreground border-l border-border shadow-2xl overflow-hidden"
+        className="relative z-10 w-full sm:w-[560px] lg:w-[640px] max-w-full h-full flex flex-col bg-card text-card-foreground border-l border-border shadow-2xl"
       >
         {/* Top Header + Draft Bar */}
         <div className="shrink-0 border-b border-border bg-card/95 backdrop-blur-sm">
@@ -977,134 +1747,130 @@ export default function CaptainPlanDrawer({
             onDragOver={handleStarterDragOver}
             onDragLeave={handleStarterDragLeave}
             onDrop={handleStarterDrop}
-            className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-4"
+            className="flex-1 min-h-0 flex flex-col"
           >
-            <div className="space-y-1">
-              <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-primary/10 text-primary text-[11px] font-medium">
-                <Sparkles className="h-3 w-3" />
-                <span>{t("planDrawer.isolatedBadge")}</span>
-              </div>
-              <h3 className="text-sm font-semibold text-foreground">
-                {t("planDrawer.startDraftTitle")}
-              </h3>
-              <p className="text-xs text-muted-foreground leading-relaxed">
-                {t("planDrawer.startDraftDescription")}
-              </p>
-            </div>
-
-            {/* Project Picker (Workspace Captain) or Current Project Pill (Project Captain) */}
-            {isWorkspaceCaptain ? (
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="captain-plan-project-select"
-                  className="text-xs font-medium text-foreground flex items-center gap-1.5"
-                >
-                  <FolderGit2 className="h-3.5 w-3.5 text-muted-foreground" />
-                  <span>{t("planDrawer.targetProject")}</span>
-                </label>
-                <SearchableConfigSelect
-                  id="captain-plan-project-select"
-                  ariaLabel={t("planDrawer.targetProjectAria")}
-                  optionName={t("planDrawer.projectOptionName")}
-                  choices={projectChoices}
-                  value={selectedProjectId}
-                  onChange={setSelectedProjectId}
-                  emptyOptionLabel={t("planDrawer.workspaceNoProject")}
-                  placeholder={t("planDrawer.selectProjectPlaceholder")}
-                  variant="form"
-                />
-                <p className="text-[11px] text-muted-foreground">
-                  {t("planDrawer.targetProjectHint")}
+            {/* Scrollable Starter Context & Mode Selection */}
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-4">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-primary/10 text-primary text-[11px] font-medium">
+                  <Sparkles className="h-3 w-3" />
+                  <span>{t("planDrawer.isolatedBadge")}</span>
+                </div>
+                <h3 className="text-sm font-semibold text-foreground">
+                  {t("planDrawer.startDraftTitle")}
+                </h3>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  {t("planDrawer.startDraftDescription")}
                 </p>
               </div>
-            ) : (
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span>{t("planDrawer.projectContext")}</span>
-                <span
-                  data-testid="captain-plan-locked-project"
-                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-border/80 bg-muted/50 text-foreground font-medium"
-                >
-                  <FolderGit2 className="h-3 w-3 text-primary shrink-0" />
-                  <span>
-                    {currentProjectName ??
-                      projectById.get(captainSession.project_id ?? "")?.name ??
-                      t("planDrawer.currentProject")}
-                  </span>
-                </span>
-              </div>
-            )}
 
-            {/* Starter Mode Cards */}
-            <div className="space-y-1.5">
-              <span className="text-xs font-medium text-foreground block">
-                {t("planDrawer.starterMode")}
-              </span>
-              <div
-                className="grid grid-cols-1 gap-2"
-                role="radiogroup"
-                aria-label={t("planDrawer.starterModeAria")}
-              >
-                {PLANNING_STARTER_MODES.map((mode) => {
-                  const isActive = selectedMode === mode.id;
-                  const ModeIcon =
-                    mode.id === "grill_me"
-                      ? Flame
-                      : mode.id === "draft_spec"
-                        ? ClipboardList
-                        : MessageSquarePlus;
-                  return (
-                    <button
-                      key={mode.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={isActive}
-                      data-testid={`captain-plan-mode-${mode.id}`}
-                      onClick={() => setSelectedMode(mode.id)}
-                      className={cn(
-                        "w-full text-left rounded-lg border p-3 transition-colors cursor-pointer",
-                        isActive
-                          ? "border-primary/50 bg-primary/[0.08] ring-1 ring-primary/25"
-                          : "border-border/80 bg-background/70 hover:border-primary/35 hover:bg-accent/40",
-                      )}
-                    >
-                      <div className="flex items-center gap-2">
-                        <ModeIcon
-                          className={cn(
-                            "h-4 w-4 shrink-0",
-                            isActive ? "text-primary" : "text-muted-foreground",
-                          )}
-                        />
-                        <span className="text-xs font-semibold text-foreground">
-                          {t(`planDrawer.modes.${mode.id}.label`, {
-                            defaultValue: mode.label,
+              {/* Project Picker (Workspace Captain) or Current Project Pill (Project Captain) */}
+              {isWorkspaceCaptain ? (
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="captain-plan-project-select"
+                    className="text-xs font-medium text-foreground flex items-center gap-1.5"
+                  >
+                    <FolderGit2 className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span>{t("planDrawer.targetProject")}</span>
+                  </label>
+                  <SearchableConfigSelect
+                    id="captain-plan-project-select"
+                    ariaLabel={t("planDrawer.targetProjectAria")}
+                    optionName={t("planDrawer.projectOptionName")}
+                    choices={projectChoices}
+                    value={selectedProjectId}
+                    onChange={setSelectedProjectId}
+                    emptyOptionLabel={t("planDrawer.workspaceNoProject")}
+                    placeholder={t("planDrawer.selectProjectPlaceholder")}
+                    variant="form"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("planDrawer.targetProjectHint")}
+                  </p>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <span>{t("planDrawer.projectContext")}</span>
+                  <span
+                    data-testid="captain-plan-locked-project"
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-border/80 bg-muted/50 text-foreground font-medium"
+                  >
+                    <FolderGit2 className="h-3 w-3 text-primary shrink-0" />
+                    <span>
+                      {currentProjectName ??
+                        projectById.get(captainSession.project_id ?? "")?.name ??
+                        t("planDrawer.currentProject")}
+                    </span>
+                  </span>
+                </div>
+              )}
+
+              {/* Starter Mode Cards */}
+              <div className="space-y-1.5">
+                <span className="text-xs font-medium text-foreground block">
+                  {t("planDrawer.starterMode")}
+                </span>
+                <div
+                  className="grid grid-cols-1 gap-2"
+                  role="radiogroup"
+                  aria-label={t("planDrawer.starterModeAria")}
+                >
+                  {PLANNING_STARTER_MODES.map((mode) => {
+                    const isActive = selectedMode === mode.id;
+                    const ModeIcon =
+                      mode.id === "grill_me"
+                        ? Flame
+                        : mode.id === "draft_spec"
+                          ? ClipboardList
+                          : MessageSquarePlus;
+                    return (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={isActive}
+                        data-testid={`captain-plan-mode-${mode.id}`}
+                        onClick={() => setSelectedMode(mode.id)}
+                        className={cn(
+                          "w-full text-left rounded-lg border p-3 transition-colors cursor-pointer",
+                          isActive
+                            ? "border-primary/50 bg-primary/[0.08] ring-1 ring-primary/25"
+                            : "border-border/80 bg-background/70 hover:border-primary/35 hover:bg-accent/40",
+                        )}
+                      >
+                        <div className="flex items-center gap-2">
+                          <ModeIcon
+                            className={cn(
+                              "h-4 w-4 shrink-0",
+                              isActive ? "text-primary" : "text-muted-foreground",
+                            )}
+                          />
+                          <span className="text-xs font-semibold text-foreground">
+                            {t(`planDrawer.modes.${mode.id}.label`, {
+                              defaultValue: mode.label,
+                            })}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">
+                          {t(`planDrawer.modes.${mode.id}.description`, {
+                            defaultValue: mode.description,
                           })}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">
-                        {t(`planDrawer.modes.${mode.id}.description`, {
-                          defaultValue: mode.description,
-                        })}
-                      </p>
-                    </button>
-                  );
-                })}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 
-            {/* Topic / Initial Prompt — Rich Composer */}
-            <div className="space-y-1.5">
-              <label
-                htmlFor="captain-plan-topic-input"
-                className="text-xs font-medium text-foreground block"
-              >
-                {t("planDrawer.topicLabel")}
-              </label>
-
+            {/* Real Shared Chat Composer (pinned at bottom so popovers open cleanly upward) */}
+            <div className="shrink-0 relative border-t border-border/60 bg-card/95 px-3 sm:px-4 pt-2.5 pb-3">
               {voiceNotice && (
                 <div
                   role="status"
                   className={cn(
-                    "px-2.5 py-1.5 rounded-md border text-[11px] flex items-center justify-between gap-2",
+                    "mb-2 px-2.5 py-1.5 rounded-md border text-[11px] flex items-center justify-between gap-2",
                     voiceNotice.kind === "error"
                       ? "border-destructive/30 bg-destructive/10 text-destructive"
                       : "border-border bg-muted/50 text-muted-foreground",
@@ -1122,256 +1888,146 @@ export default function CaptainPlanDrawer({
                 </div>
               )}
 
-              <div
-                data-testid="captain-plan-composer"
-                className={cn(
-                  "rounded-xl border bg-card helix-glass-surface shadow-sm focus-within:ring-2 focus-within:ring-ring transition-colors",
-                  isDraggingFiles
-                    ? "border-primary ring-2 ring-primary/40 bg-primary/[0.03]"
-                    : "border-input",
+              <SessionComposer
+                composerMenuRef={composerMenuRef}
+                textareaRef={topicInputRef}
+                fileInputRef={fileInputRef}
+                textareaId="captain-plan-topic-input"
+                textareaTestId="captain-plan-topic-input"
+                formTestId="captain-plan-composer"
+                fileInputTestId="captain-plan-file-input"
+                attachButtonTestId="captain-plan-attach-btn"
+                submitButtonTestId="captain-plan-start-btn"
+                input={topic}
+                placeholder={t(
+                  `planDrawer.modes.${selectedModeMeta.id}.placeholder`,
+                  {
+                    defaultValue: selectedModeMeta.placeholder,
+                  },
                 )}
-              >
-                {showLiveTranscriptPreview && (
-                  <LiveTranscriptPreview
-                    committed={voiceState.committedText}
-                    tentative={voiceState.tentativeText}
-                    levels={voiceState.levels}
-                    durationMs={voiceState.durationMs}
-                    phase={
-                      voiceState.phase === "transcribing"
-                        ? "transcribing"
-                        : "recording"
+                onInputChange={(next, selStart) => {
+                  setTopic(next);
+                  setTopicCursor(selStart);
+                  setMentionDismissed(false);
+                  setSlashDismissed(false);
+                  setMacroDismissed(false);
+                  setSkillDismissed(false);
+                }}
+                onCursorChange={setTopicCursor}
+                onKeyDown={handleComposerKeyDown}
+                onClearInput={() => {
+                  setTopic("");
+                  setTopicCursor(0);
+                  topicInputRef.current?.focus();
+                }}
+                onSubmit={() => {
+                  void handleStartPlanning();
+                }}
+                disabled={creating}
+                disableClear={creating}
+                isSubmitting={creating}
+                canSubmit={canStartPlanning}
+                submitAriaLabel={
+                  creating
+                    ? t("planDrawer.starting")
+                    : t("planDrawer.startPlanning")
+                }
+                submitTitle={
+                  creating
+                    ? t("planDrawer.starting")
+                    : t("planDrawer.startPlanning")
+                }
+                isDraggingFiles={isDraggingFiles}
+                hideMcp
+                hideTeamwork
+                attachments={attachments}
+                onAttachFiles={(files) => {
+                  void handleAttachFiles(files);
+                }}
+                onRemoveAttachment={(idx) =>
+                  setAttachments((prev) => prev.filter((_, i) => i !== idx))
+                }
+                attachedSlashCommand={attachedSlashCommand}
+                onRemoveSlashCommand={() => setAttachedSlashCommand(null)}
+                attachedSkill={attachedSkill}
+                onRemoveSkill={() => setAttachedSkill(null)}
+                attachedMacros={attachedMacros}
+                onRemoveMacro={(macroId) =>
+                  setAttachedMacros((prev) =>
+                    prev.filter((m) => m.id !== macroId),
+                  )
+                }
+                slashPopoverSlot={slashArgPopover}
+                isSlashOpen={isSlashCommandOpen}
+                matchingSlashCommands={matchingSlashCommands}
+                selectedSlashIndex={selectedSlashIndex}
+                slashItemRefs={slashItemRefs}
+                onSelectSlashCommand={selectSlashCommand}
+                onHoverSlashIndex={setSelectedSlashIndex}
+                isMacroOpen={isMacroOpen}
+                matchingMacros={matchingMacros}
+                selectedMacroIndex={selectedMacroIndex}
+                macroItemRefs={macroItemRefs}
+                onSelectMacro={selectMacroItem}
+                onHoverMacroIndex={setSelectedMacroIndex}
+                isSkillOpen={isSkillOpen}
+                matchingSkills={matchingSkills}
+                selectedSkillIndex={selectedSkillIndex}
+                skillItemRefs={skillItemRefs}
+                onSelectSkill={selectSkillItem}
+                onHoverSkillIndex={setSelectedSkillIndex}
+                isMentionOpen={isMentionOpen}
+                displayedFiles={displayedFiles}
+                fileSearchFilter={fileSearchFilter}
+                onFileSearchFilterChange={setFileSearchFilter}
+                onMentionKeyDown={handleMentionKeyDown}
+                selectedFileIndex={selectedFileIndex}
+                fileItemRefs={fileItemRefs}
+                onSelectMentionFile={selectMentionFile}
+                onHoverMentionIndex={setSelectedFileIndex}
+                voiceSupported={effectiveVoiceSupported}
+                voiceSessionId={captainSession.id}
+                voiceLiveStreaming={voiceLiveStreaming}
+                voiceInputRef={voiceInputRef}
+                voiceState={voiceState}
+                showLiveTranscriptPreview={showLiveTranscriptPreview}
+                onVoiceTranscript={handleVoiceTranscript}
+                onVoiceNotice={handleVoiceNotice}
+                onVoiceStateChange={setVoiceState}
+                modelPickerProps={{
+                  agents: effectiveAgents,
+                  selectedAgentId: resolvedAgentId ?? "",
+                  isConnectingAgent: isProbingConfigOptions,
+                  configOptions: effectiveConfigOptions,
+                  disabled: creating,
+                  align: "right",
+                  open: modelPickerOpen,
+                  onOpenChange: (nextOpen) => {
+                    setModelPickerOpen(nextOpen);
+                    if (!nextOpen) {
+                      focusComposerInput();
                     }
-                    onCancel={() => voiceInputRef.current?.discard()}
-                  />
-                )}
+                  },
+                  onSelectAgent: (id) => {
+                    setManualAgentId(id);
+                    setConfigOverrides({});
+                    focusComposerInput();
+                  },
+                  onChangeConfigOption: handleChangeConfigOption,
+                  onManageAgents: () => {
+                    setModelPickerOpen(false);
+                    onOpenAgents?.();
+                  },
+                }}
+              />
 
-                {attachments.length > 0 && (
-                  <div
-                    data-testid="captain-plan-attachments"
-                    className="flex flex-wrap gap-1.5 px-3 pt-2.5"
-                  >
-                    {attachments.map((att, idx) => {
-                      const isImg = isImageAttachment(att);
-                      const label = att.name ?? (isImg ? "image" : "file");
-                      const sizeText = formatFileSize(att.size);
-                      return (
-                        <div
-                          key={`${label}-${idx}`}
-                          data-testid="captain-plan-attachment-chip"
-                          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-border bg-muted/40 text-xs"
-                        >
-                          {isImg ? (
-                            <AttachmentThumbnail
-                              att={att}
-                              alt={label}
-                              className="h-5 w-5 rounded object-cover shrink-0"
-                            />
-                          ) : (
-                            <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
-                          )}
-                          <span className="max-w-[140px] truncate">{label}</span>
-                          {sizeText && (
-                            <span className="text-[10px] text-muted-foreground shrink-0">
-                              {sizeText}
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            aria-label={t("planDrawer.removeAttachmentAria", {
-                              name: label,
-                              defaultValue: `Remove ${label}`,
-                            })}
-                            onClick={() =>
-                              setAttachments((prev) =>
-                                prev.filter((_, i) => i !== idx),
-                              )
-                            }
-                            className="text-muted-foreground hover:text-foreground cursor-pointer"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                <div
-                  onClick={() => topicInputRef.current?.focus()}
-                  className="flex items-start gap-2 px-3.5 pt-3 pb-2 cursor-text"
-                >
-                  <input
-                    ref={fileInputRef}
-                    data-testid="captain-plan-file-input"
-                    type="file"
-                    multiple
-                    className="hidden"
-                    onChange={(e) => {
-                      if (e.target.files) {
-                        void handleAttachFiles(e.target.files);
-                        e.target.value = "";
-                      }
-                    }}
-                  />
-                  <textarea
-                    ref={topicInputRef}
-                    id="captain-plan-topic-input"
-                    data-testid="captain-plan-topic-input"
-                    rows={4}
-                    spellCheck={true}
-                    data-allow-native-context-menu="true"
-                    value={topic}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setTopic(next);
-                      setTopicCursor(e.target.selectionStart ?? next.length);
-                    }}
-                    onClick={(e) => {
-                      setTopicCursor(
-                        e.currentTarget.selectionStart ??
-                          e.currentTarget.value.length,
-                      );
-                    }}
-                    onKeyUp={(e) => {
-                      setTopicCursor(
-                        e.currentTarget.selectionStart ??
-                          e.currentTarget.value.length,
-                      );
-                    }}
-                    onKeyDown={(e) => {
-                      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                        e.preventDefault();
-                        void handleStartPlanning();
-                      }
-                    }}
-                    onPaste={(e) => {
-                      const files = extractClipboardFiles(e.clipboardData);
-                      if (files.length > 0) {
-                        e.preventDefault();
-                        void handleAttachFiles(files);
-                      }
-                    }}
-                    placeholder={t(
-                      `planDrawer.modes.${selectedModeMeta.id}.placeholder`,
-                      {
-                        defaultValue: selectedModeMeta.placeholder,
-                      },
-                    )}
-                    className="flex-1 min-w-0 bg-transparent text-sm sm:text-xs text-foreground placeholder:text-muted-foreground focus:outline-none resize-y min-h-[88px] max-h-[220px] leading-relaxed whitespace-pre-wrap break-words"
-                  />
-                  {topic.length > 0 && !creating && (
-                    <button
-                      type="button"
-                      aria-label={t("planDrawer.clearDraftAria", {
-                        defaultValue: "Clear message",
-                      })}
-                      title={t("planDrawer.clearDraftAria", {
-                        defaultValue: "Clear message",
-                      })}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setTopic("");
-                        setTopicCursor(0);
-                        topicInputRef.current?.focus();
-                      }}
-                      className="inline-flex items-center justify-center rounded-full shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/80 h-7 w-7 -mr-1 -my-0.5 transition-colors cursor-pointer"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  )}
+              {loading && (
+                <div className="mt-1.5 px-1">
+                  <span className="text-[11px] text-muted-foreground">
+                    {t("planDrawer.loadingDrafts")}
+                  </span>
                 </div>
-
-                {/* Focused Composer Toolbar (Attach · Model · Voice · Start Planning) */}
-                <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-3 pb-2.5 pt-1 text-[11px] sm:text-xs">
-                  <div className="flex items-center gap-1 min-w-0">
-                    <button
-                      type="button"
-                      data-testid="captain-plan-attach-btn"
-                      aria-label={t("planDrawer.attachFiles", {
-                        defaultValue: "Attach files or images",
-                      })}
-                      title={t("planDrawer.attachFiles", {
-                        defaultValue: "Attach files or images",
-                      })}
-                      disabled={creating}
-                      onClick={() => fileInputRef.current?.click()}
-                      className="h-8 w-8 sm:h-7 sm:w-7 inline-flex items-center justify-center rounded-md hover:bg-accent text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                    >
-                      <Paperclip className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 ml-auto">
-                    {modelOption && modelChoices.length > 0 && (
-                      <SearchableConfigSelect
-                        id="captain-plan-model-select"
-                        dataTestId="captain-plan-model-select"
-                        ariaLabel={t("planDrawer.modelAria", {
-                          defaultValue: "Select model",
-                        })}
-                        optionName={t("planDrawer.modelOptionName", {
-                          defaultValue: modelOption.name || "Model",
-                        })}
-                        optionId={modelOption.id}
-                        optionCategory={modelOption.category ?? "model"}
-                        choices={modelChoices}
-                        value={selectedModelValue}
-                        onChange={(val) => {
-                          hasManualModelSelectionRef.current = true;
-                          setSelectedModelValue(val);
-                        }}
-                        placeholder={t("planDrawer.modelPlaceholder", {
-                          defaultValue: "Model",
-                        })}
-                        variant="compact"
-                        triggerClassName="w-auto max-w-[180px] h-7 px-2 rounded-md border-border/70 bg-muted/40 hover:bg-accent/70 text-[11px] font-medium text-foreground"
-                        disabled={creating}
-                      />
-                    )}
-
-                    {effectiveVoiceSupported && (
-                      <VoiceInputButton
-                        ref={voiceInputRef}
-                        sessionId={captainSession.id}
-                        disabled={creating}
-                        liveStreaming={voiceLiveStreaming}
-                        onTranscript={handleVoiceTranscript}
-                        onNotice={handleVoiceNotice}
-                        onVoiceStateChange={setVoiceState}
-                        className="h-7 w-7 rounded-md"
-                      />
-                    )}
-
-                    <button
-                      type="button"
-                      data-testid="captain-plan-start-btn"
-                      disabled={!canStartPlanning}
-                      onClick={() => void handleStartPlanning()}
-                      className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
-                    >
-                      {creating ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="h-3.5 w-3.5" />
-                      )}
-                      <span>
-                        {creating
-                          ? t("planDrawer.starting")
-                          : t("planDrawer.startPlanning")}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 px-0.5">
-                <span className="text-[11px] text-muted-foreground">
-                  {loading
-                    ? t("planDrawer.loadingDrafts")
-                    : t("planDrawer.ctrlEnterHint")}
-                </span>
-              </div>
+              )}
             </div>
           </div>
         ) : (

@@ -2982,6 +2982,15 @@ pub async fn list_session_workspace_files(
 }
 
 #[tauri::command]
+pub async fn list_project_workspace_files(
+    db: State<'_, Db>,
+    project_id: String,
+    query: Option<String>,
+) -> Result<Vec<String>, String> {
+    service::list_project_workspace_files(&db, project_id, query).await
+}
+
+#[tauri::command]
 pub async fn list_session_workspace_directory(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,

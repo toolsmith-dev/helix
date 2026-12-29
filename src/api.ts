@@ -944,6 +944,15 @@ export const listSessionWorkspaceFiles = (
     query: query ?? null,
   });
 
+export const listProjectWorkspaceFiles = (
+  projectId: string,
+  query?: string,
+): Promise<string[]> =>
+  invoke("list_project_workspace_files", {
+    projectId,
+    query: query ?? null,
+  });
+
 export const listSessionWorkspaceDirectory = (
   sessionId: string,
   path?: string | null,
