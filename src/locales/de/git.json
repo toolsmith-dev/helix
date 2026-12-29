@@ -327,6 +327,34 @@
       "title": "Nur-Leerzeichen-Änderungen ignorieren. Beim Zurücksetzen einer Datei bleiben Leerzeichen erhalten; Hunk-Zurücksetzen ist deaktiviert, solange dies aktiv ist.",
       "emptyHint": "Nur-Leerzeichen-Änderungen sind ausgeblendet."
     },
+    "wordWrap": {
+      "label": "Zeilenumbruch",
+      "title": "Lange Zeilen in der vereinheitlichten und geteilten Ansicht umbrechen"
+    },
+    "sidebar": {
+      "toggleAriaLabel": "Seitenleiste für geänderte Dateien umschalten",
+      "showTitle": "Seitenleiste für geänderte Dateien anzeigen",
+      "hideTitle": "Seitenleiste für geänderte Dateien ausblenden",
+      "narrowHint": "Bereich verbreitern, um die Datei-Seitenleiste anzuzeigen",
+      "ariaLabel": "Seitenleiste geänderter Dateien",
+      "filterAriaLabel": "Dateien in der Seitenleiste filtern"
+    },
+    "fileSwitcher": {
+      "prevAriaLabel": "Vorherige Datei",
+      "prevTitle": "Vorherige Datei ([)",
+      "nextAriaLabel": "Nächste Datei",
+      "nextTitle": "Nächste Datei (])",
+      "prevLabel": "Zurück",
+      "nextLabel": "Weiter",
+      "triggerAriaLabel": "Datei wechseln: {{file}} ({{current}} von {{total}})"
+    },
+    "navMode": {
+      "ariaLabel": "Dateianzeigemodus",
+      "all": "Alle Dateien",
+      "single": "Einzeldatei",
+      "allTitle": "Alle geänderten Dateien in einer scrollbaren Liste anzeigen",
+      "singleTitle": "Auf eine geänderte Datei gleichzeitig fokussieren"
+    },
     "checkpoints": {
       "titleWithCount": "Worktree-Checkpoints ({{count}})",
       "ariaLabel": "Worktree-Checkpoints",
@@ -347,6 +375,8 @@
     },
     "omission": {
       "prunedBanner": "Der rohe Diff-Text dieses Snapshots wurde zum Sparen von Speicherplatz gekürzt. Dateipfade und +/- Zeilenzahlen bleiben erhalten.",
+      "loadAnyway": "Diff trotzdem laden",
+      "loadingDiff": "Diff wird geladen…",
       "badges": {
         "lockfileTitle": "Diff für Lockfile oder generierte Datei übersprungen",
         "lockfile": "Lockfile",
@@ -367,6 +397,7 @@
         "truncated": "Diff ausgelassen, da dieser Snapshot das Speicherlimit überschritten hat.",
         "binary": "Binärdatei — Text-Diff-Vorschau ist nicht verfügbar.",
         "tooLarge": "Datei zu groß — Diff-Vorschau übersprungen.",
+        "tooLargeHardLimit": "Datei überschreitet das 5-MB-Limit für Diff-Vorschauen.",
         "skipped": "Diff-Vorschau übersprungen.",
         "noPreview": "Keine Diff-Vorschau verfügbar.",
         "truncatedFooter": "Diff gekürzt, um im Speicherlimit zu bleiben — nur der Anfang dieses Datei-Diffs wurde gespeichert."

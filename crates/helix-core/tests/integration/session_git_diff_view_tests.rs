@@ -1323,3 +1323,85 @@ async fn branch_diff_hides_whitespace_only_committed_changes_and_keeps_real_hunk
     assert!(ws.diff.contains("-one two"));
     assert!(ws.diff.contains("+one   two"));
 }
+
+#[tokio::test]
+async fn get_session_git_file_diff_loads_large_skipped_file_and_caps_gigantic_files() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+    let tmp = TempDirGuard::new("helix-large-file-diff");
+    init_repo(tmp.path(), "main");
+
+    let base_lines = (0..6000)
+        .map(|i| format!("line-{:05}-abcdefghijklmnopqrstuvwxyz0123456789\n", i))
+        .collect::<String>();
+    assert!(base_lines.len() > 256 * 1024);
+    assert!(base_lines.len() < 5 * 1024 * 1024);
+    write_file(tmp.path(), "big.txt", &base_lines);
+    commit_all(tmp.path(), "initial");
+
+    run_git(tmp.path(), &["checkout", "-q", "-b", "feat/large-diff"]);
+    let updated_lines = format!("{}added-tail-line\n", base_lines);
+    write_file(tmp.path(), "big.txt", &updated_lines);
+    // Also create a truly gigantic (> 5 MB) untracked file to verify the hard upper bound.
+    let huge_content = "z".repeat(5 * 1024 * 1024 + 1024);
+    write_file(tmp.path(), "gigantic.log", &huge_content);
+
+    let (_project, session) = create_project_and_session(&db, tmp.path(), "Large diff").await;
+
+    // Default multi-file view skips both oversized files.
+    let view = service::get_session_git_diff_view(&db, &acp, session.id.clone(), None)
+        .await
+        .unwrap();
+    let skipped = file_in(&view, "big.txt").expect("big.txt listed in view");
+    assert_eq!(skipped.diff, "");
+    assert_eq!(
+        skipped.diff_omitted_reason.as_deref(),
+        Some("File too large")
+    );
+    let skipped_huge = file_in(&view, "gigantic.log").expect("gigantic.log listed in view");
+    assert_eq!(
+        skipped_huge.diff_omitted_reason.as_deref(),
+        Some("File too large")
+    );
+
+    // On-demand single-file load returns the diff for big.txt (> 256 KB, < 5 MB).
+    let loaded = service::get_session_git_file_diff(
+        &db,
+        &acp,
+        session.id.clone(),
+        "big.txt".to_string(),
+        Some("branch".to_string()),
+        true,
+    )
+    .await
+    .unwrap()
+    .expect("big.txt loaded on demand");
+    assert_eq!(loaded.path, "big.txt");
+    assert_eq!(loaded.status, "modified");
+    assert_eq!(loaded.added, 1);
+    assert_eq!(loaded.removed, 0);
+    assert!(loaded.diff_omitted_reason.is_none());
+    assert!(
+        loaded.diff.contains("+added-tail-line"),
+        "expected added tail line in diff, got len={}",
+        loaded.diff.len()
+    );
+
+    // Gigantic file (> 5 MB) still respects the safe 5 MB upper bound.
+    let huge_loaded = service::get_session_git_file_diff(
+        &db,
+        &acp,
+        session.id,
+        "gigantic.log".to_string(),
+        Some("branch".to_string()),
+        true,
+    )
+    .await
+    .unwrap()
+    .expect("gigantic.log entry returned");
+    assert_eq!(huge_loaded.diff, "");
+    assert_eq!(
+        huge_loaded.diff_omitted_reason.as_deref(),
+        Some("File too large (> 5 MB)")
+    );
+}

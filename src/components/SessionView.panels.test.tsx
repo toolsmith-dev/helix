@@ -2050,7 +2050,9 @@ describe("SessionView (panels, browser & git)", () => {
     expect(screen.getByTestId("diff-merge-base")).toHaveTextContent(
       "@ abcdef12",
     );
-    expect(screen.getByText("feature.ts")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("diff-scroll-body")).getByText("feature.ts"),
+    ).toBeInTheDocument();
     expect(screen.getByText("+export const a = 1;")).toBeInTheDocument();
     expect(screen.getByText("2 files changed")).toBeInTheDocument();
   });
@@ -2101,7 +2103,9 @@ describe("SessionView (panels, browser & git)", () => {
     await openReviewPanel(user);
 
     await waitFor(() => {
-      expect(screen.getByText("committed.ts")).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("diff-scroll-body")).getByText("committed.ts"),
+      ).toBeInTheDocument();
     });
     expect(screen.getByTestId("diff-scope-branch")).toHaveAttribute(
       "aria-pressed",
@@ -2114,7 +2118,9 @@ describe("SessionView (panels, browser & git)", () => {
         "s-scope",
         "workingTree",
       );
-      expect(screen.getByText("wip.ts")).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("diff-scroll-body")).getByText("wip.ts"),
+      ).toBeInTheDocument();
     });
     expect(screen.queryByText("committed.ts")).not.toBeInTheDocument();
     expect(screen.getByTestId("diff-branch-name")).toHaveTextContent(
@@ -2128,7 +2134,9 @@ describe("SessionView (panels, browser & git)", () => {
         "s-scope",
         "branch",
       );
-      expect(screen.getByText("committed.ts")).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("diff-scroll-body")).getByText("committed.ts"),
+      ).toBeInTheDocument();
     });
   });
 
@@ -2170,7 +2178,9 @@ describe("SessionView (panels, browser & git)", () => {
     render(<SessionView session={worktreeSession} onBack={vi.fn()} />);
     await openReviewPanel(user);
     await waitFor(() => {
-      expect(screen.getByText("first.ts")).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("diff-scroll-body")).getByText("first.ts"),
+      ).toBeInTheDocument();
     });
 
     await act(async () => {
@@ -2179,7 +2189,9 @@ describe("SessionView (panels, browser & git)", () => {
       });
     });
     await waitFor(() => {
-      expect(screen.getByText("second.ts")).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("diff-scroll-body")).getByText("second.ts"),
+      ).toBeInTheDocument();
     });
 
     await act(async () => {
@@ -2201,7 +2213,9 @@ describe("SessionView (panels, browser & git)", () => {
     });
     await waitFor(() => {
       expect(api.getSessionGitDiffView).toHaveBeenCalledTimes(3);
-      expect(screen.getByText("third.ts")).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("diff-scroll-body")).getByText("third.ts"),
+      ).toBeInTheDocument();
     });
   });
 
@@ -2259,7 +2273,9 @@ describe("SessionView (panels, browser & git)", () => {
 
     await user.click(screen.getByRole("button", { name: /Refresh diff/i }));
     await waitFor(() => {
-      expect(screen.getByText("recovered.ts")).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("diff-scroll-body")).getByText("recovered.ts"),
+      ).toBeInTheDocument();
     });
     expect(screen.queryByTestId("diff-error-banner")).not.toBeInTheDocument();
     expect(api.getSessionGitDiffView).toHaveBeenCalledTimes(2);
@@ -2304,7 +2320,9 @@ describe("SessionView (panels, browser & git)", () => {
 
     await openReviewPanel(user);
     await waitFor(() => {
-      expect(screen.getByText("plain.txt")).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("diff-scroll-body")).getByText("plain.txt"),
+      ).toBeInTheDocument();
       expect(screen.getByText("+plain")).toBeInTheDocument();
     });
     expect(screen.queryByTestId("diff-branch-context")).not.toBeInTheDocument();
@@ -2447,7 +2465,9 @@ describe("SessionView (panels, browser & git)", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText("clean-live.ts")).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("diff-scroll-body")).getByText("clean-live.ts"),
+      ).toBeInTheDocument();
       expect(screen.getByText("+live")).toBeInTheDocument();
     });
   });
@@ -2513,7 +2533,9 @@ describe("SessionView (panels, browser & git)", () => {
     render(<SessionView session={worktreeSession} onBack={vi.fn()} />);
     await openReviewPanel(user);
     await waitFor(() => {
-      expect(screen.getByText("wip.ts")).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("diff-scroll-body")).getByText("wip.ts"),
+      ).toBeInTheDocument();
     });
     expect(screen.getByRole("button", { name: "Revert file wip.ts" })).toBeInTheDocument();
 
@@ -2586,7 +2608,9 @@ describe("SessionView (panels, browser & git)", () => {
     render(<SessionView session={worktreeSession} onBack={vi.fn()} />);
     await openReviewPanel(user);
     await waitFor(() => {
-      expect(screen.getByText("wip.ts")).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("diff-scroll-body")).getByText("wip.ts"),
+      ).toBeInTheDocument();
     });
 
     await user.click(
@@ -2665,7 +2689,9 @@ describe("SessionView (panels, browser & git)", () => {
     });
     await openReviewPanel(user);
     await waitFor(() => {
-      expect(screen.getByText("new.ts")).toBeInTheDocument();
+      expect(
+      within(screen.getByTestId("diff-scroll-body")).getByText("new.ts"),
+    ).toBeInTheDocument();
     });
 
     await act(async () => {
@@ -2688,7 +2714,9 @@ describe("SessionView (panels, browser & git)", () => {
       });
     });
 
-    expect(screen.getByText("new.ts")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("diff-scroll-body")).getByText("new.ts"),
+    ).toBeInTheDocument();
     expect(screen.queryByText("old.ts")).not.toBeInTheDocument();
   });
 
@@ -2717,7 +2745,9 @@ describe("SessionView (panels, browser & git)", () => {
 
     await waitFor(() => {
       expect(api.getSessionGitDiffView).toHaveBeenCalledWith("s1", "auto");
-      expect(screen.getByText("wip.ts")).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("diff-scroll-body")).getByText("wip.ts"),
+      ).toBeInTheDocument();
     });
     expect(screen.getByTestId("diff-branch-name")).toHaveTextContent("main");
     expect(screen.queryByTestId("diff-base-branch")).not.toBeInTheDocument();
@@ -2772,7 +2802,9 @@ describe("SessionView (panels, browser & git)", () => {
         "auto",
         false,
       );
-      expect(screen.getByText("ws-only.txt")).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("diff-scroll-body")).getByText("ws-only.txt"),
+      ).toBeInTheDocument();
       expect(screen.getByText("-alpha beta")).toBeInTheDocument();
       expect(screen.getByText("+alpha beta")).toBeInTheDocument();
     });
@@ -2788,6 +2820,55 @@ describe("SessionView (panels, browser & git)", () => {
       expect(screen.getByText("No working-tree changes.")).toBeInTheDocument();
     });
     window.localStorage.removeItem("helix_diff_hide_whitespace");
+  });
+
+  it("loads a large skipped file diff inline via Load diff anyway", async () => {
+    window.localStorage.removeItem("helix_diff_hide_whitespace");
+    const user = userEvent.setup();
+    vi.mocked(api.getSessionGitDiffView).mockResolvedValue({
+      scope: "branch",
+      branch: "feat/large",
+      baseBranch: "main",
+      mergeBase: "1111222233334444",
+      hasWorktree: true,
+      isGit: true,
+      files: [
+        {
+          path: "data/large.json",
+          status: "modified",
+          added: 0,
+          removed: 0,
+          diff: "",
+          diffOmittedReason: "File too large",
+        },
+      ],
+    });
+    vi.mocked(api.getSessionGitFileDiff).mockResolvedValue({
+      path: "data/large.json",
+      status: "modified",
+      added: 1,
+      removed: 0,
+      diff: "@@ -1 +1,2 @@\n {}\n+{\"loaded\":true}",
+    });
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+    await openReviewPanel(user);
+
+    const loadBtn = await screen.findByTestId("diff-load-anyway-btn");
+    await user.click(loadBtn);
+
+    await waitFor(() => {
+      expect(api.getSessionGitFileDiff).toHaveBeenCalledWith(
+        "s1",
+        "data/large.json",
+        "auto",
+        true,
+      );
+      expect(screen.getByText('+{"loaded":true}')).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByTestId("diff-load-anyway-btn"),
+    ).not.toBeInTheDocument();
   });
 
   describe("ACP Console / ACP Log windowing and scroll-follow", () => {

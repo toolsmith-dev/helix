@@ -327,6 +327,34 @@
       "title": "忽略仅包含空白字符的更改。还原文件时仍会保留空白；开启此选项时，逐块还原功能将被禁用。",
       "emptyHint": "仅空白字符的更改已隐藏。"
     },
+    "wordWrap": {
+      "label": "自动换行",
+      "title": "在统一视图和并排视图中自动换行长代码行"
+    },
+    "sidebar": {
+      "toggleAriaLabel": "切换已更改文件侧边栏",
+      "showTitle": "显示已更改文件侧边栏",
+      "hideTitle": "隐藏已更改文件侧边栏",
+      "narrowHint": "加宽面板以显示文件侧边栏",
+      "ariaLabel": "已更改文件侧边栏",
+      "filterAriaLabel": "筛选侧边栏中的文件"
+    },
+    "fileSwitcher": {
+      "prevAriaLabel": "上一个文件",
+      "prevTitle": "上一个文件 ([)",
+      "nextAriaLabel": "下一个文件",
+      "nextTitle": "下一个文件 (])",
+      "prevLabel": "上一个",
+      "nextLabel": "下一个",
+      "triggerAriaLabel": "切换文件：{{file}}（第 {{current}} / {{total}} 个）"
+    },
+    "navMode": {
+      "ariaLabel": "文件显示模式",
+      "all": "全部文件",
+      "single": "单文件",
+      "allTitle": "在可滚动列表中显示所有已更改文件",
+      "singleTitle": "一次专注查看一个已更改文件"
+    },
     "checkpoints": {
       "titleWithCount": "工作树检查点 ({{count}})",
       "ariaLabel": "工作树检查点",
@@ -347,6 +375,8 @@
     },
     "omission": {
       "prunedBanner": "此快照的原始差异文本已裁剪以节省存储空间。文件路径与 +/- 行数统计已保留。",
+      "loadAnyway": "仍要加载差异",
+      "loadingDiff": "正在加载差异…",
       "badges": {
         "lockfileTitle": "已跳过锁文件或生成文件的差异",
         "lockfile": "锁文件",
@@ -367,6 +397,7 @@
         "truncated": "由于此快照超出存储大小限制，差异已省略。",
         "binary": "二进制文件 — 无法提供文本差异预览。",
         "tooLarge": "文件过大 — 已跳过差异预览。",
+        "tooLargeHardLimit": "文件超出 5 MB 差异预览限制。",
         "skipped": "已跳过差异预览。",
         "noPreview": "暂无差异预览。",
         "truncatedFooter": "差异已截断以符合存储大小限制 — 仅保存了此文件差异的开头部分。"

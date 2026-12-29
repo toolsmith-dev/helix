@@ -10,13 +10,19 @@ import {
 } from "../utils/diffComments";
 import {
   DIFF_HIDE_WHITESPACE_STORAGE_KEY,
+  DIFF_NAV_MODE_STORAGE_KEY,
+  DIFF_SIDEBAR_OPEN_STORAGE_KEY,
   DIFF_VIEW_MODE_STORAGE_KEY,
+  DIFF_WORD_WRAP_STORAGE_KEY,
 } from "../utils/diffView";
 
 describe("DiffReviewPanel", () => {
   afterEach(() => {
     window.localStorage.removeItem(DIFF_VIEW_MODE_STORAGE_KEY);
     window.localStorage.removeItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY);
+    window.localStorage.removeItem(DIFF_WORD_WRAP_STORAGE_KEY);
+    window.localStorage.removeItem(DIFF_SIDEBAR_OPEN_STORAGE_KEY);
+    window.localStorage.removeItem(DIFF_NAV_MODE_STORAGE_KEY);
   });
   it("renders empty state when there are no changes", () => {
     render(<DiffReviewPanel changes={[]} />);
@@ -55,13 +61,16 @@ describe("DiffReviewPanel", () => {
     expect(screen.getByText("+5")).toBeInTheDocument();
     expect(screen.getAllByText("-1")).toHaveLength(2);
 
-    expect(screen.getByText("App.tsx")).toBeInTheDocument();
-    expect(screen.getByText("src/components")).toBeInTheDocument();
-    expect(screen.getByText("-old line")).toBeInTheDocument();
-    expect(screen.getByText("+new line")).toBeInTheDocument();
+    const scrollBody = screen.getByTestId("diff-scroll-body");
+    expect(within(scrollBody).getByText("App.tsx")).toBeInTheDocument();
+    expect(within(scrollBody).getByText("src/components")).toBeInTheDocument();
+    expect(within(scrollBody).getByText("-old line")).toBeInTheDocument();
+    expect(within(scrollBody).getByText("+new line")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /App\.tsx/i }));
-    expect(screen.queryByText("-old line")).not.toBeInTheDocument();
+    await user.click(
+      within(scrollBody).getByRole("button", { name: /App\.tsx/i }),
+    );
+    expect(within(scrollBody).queryByText("-old line")).not.toBeInTheDocument();
 
     await user.type(
       screen.getByPlaceholderText("Commit message..."),
@@ -111,10 +120,11 @@ describe("DiffReviewPanel", () => {
         />,
       );
 
-      const appCard = screen
+      const scrollBody = screen.getByTestId("diff-scroll-body");
+      const appCard = within(scrollBody)
         .getByRole("button", { name: /App\.tsx/i })
         .closest("div")!;
-      const readmeCard = screen
+      const readmeCard = within(scrollBody)
         .getByRole("button", { name: /README\.md/i })
         .closest("div")!;
 
@@ -124,7 +134,9 @@ describe("DiffReviewPanel", () => {
       readmeCard.scrollIntoView = readmeScrollSpy;
 
       // Collapse README.md, then re-trigger with incremented focusRequestId
-      await user.click(screen.getByRole("button", { name: /README\.md/i }));
+      await user.click(
+        within(scrollBody).getByRole("button", { name: /README\.md/i }),
+      );
       expect(screen.queryByText("+# Helix")).not.toBeInTheDocument();
 
       rerender(
@@ -163,9 +175,12 @@ describe("DiffReviewPanel", () => {
       />,
     );
 
-    const fileBtn = screen.getByRole("button", { name: /VeryLongFileName\.tsx/i });
+    const scrollBody = screen.getByTestId("diff-scroll-body");
+    const fileBtn = within(scrollBody).getByRole("button", {
+      name: /VeryLongFileName\.tsx/i,
+    });
     expect(fileBtn.className).toContain("py-2.5");
-    const nameEl = screen.getByText("VeryLongFileName.tsx");
+    const nameEl = within(scrollBody).getByText("VeryLongFileName.tsx");
     expect(nameEl.parentElement?.className).toContain("flex-col");
     expect(nameEl.parentElement?.className).toContain("sm:flex-row");
 
@@ -209,8 +224,9 @@ describe("DiffReviewPanel", () => {
     ).toBeInTheDocument();
 
     // Preserved file paths and individual badges/notices
-    expect(screen.getByText("service.rs")).toBeInTheDocument();
-    expect(screen.getByText("Cargo.lock")).toBeInTheDocument();
+    const scrollBody = screen.getByTestId("diff-scroll-body");
+    expect(within(scrollBody).getByText("service.rs")).toBeInTheDocument();
+    expect(within(scrollBody).getByText("Cargo.lock")).toBeInTheDocument();
     expect(screen.getByText("Pruned")).toBeInTheDocument();
     expect(screen.getByText("Lockfile")).toBeInTheDocument();
     expect(
@@ -256,7 +272,8 @@ describe("DiffReviewPanel", () => {
       />,
     );
 
-    expect(screen.getByText("package-lock.json")).toBeInTheDocument();
+    const scrollBody = screen.getByTestId("diff-scroll-body");
+    expect(within(scrollBody).getByText("package-lock.json")).toBeInTheDocument();
     expect(screen.getByText("Lockfile")).toBeInTheDocument();
     expect(
       screen.getByText(/Diff skipped for lockfile or generated file/i),
@@ -379,10 +396,12 @@ describe("DiffReviewPanel", () => {
     expect(screen.queryByText("+line 0")).not.toBeInTheDocument();
     expect(screen.getByText("+small-change-0")).toBeInTheDocument();
 
-    // Jump to file index expands and lets user jump to Cargo.lock (which expands it)
-    await user.click(screen.getByRole("button", { name: /Jump to file/i }));
+    // Sticky File Switcher opens filterable index dropdown and jumps to Cargo.lock (which expands it)
+    await user.click(screen.getByTestId("diff-file-switcher-trigger"));
     const index = screen.getByLabelText("Changed files index");
     expect(index).toBeInTheDocument();
+    await user.click(within(index).getByTestId("diff-switcher-item-Cargo.lock"));
+    expect(screen.getByText("+lock-line")).toBeInTheDocument();
   });
 
   it("renders ADO binary, too-large, and renamed file entries without mislabeling them as storage-pruned", () => {
@@ -1130,13 +1149,26 @@ describe("DiffReviewPanel", () => {
       screen.getByText("Binary file — text diff preview is not available."),
     ).toBeInTheDocument();
 
-    // File filter still hides/shows split file entries
-    await user.type(screen.getByLabelText("Filter changed files"), "logo");
-    expect(screen.queryByText("@@ -1,2 +1,2 @@")).not.toBeInTheDocument();
-    await user.click(
-      screen.getByRole("button", { name: "Clear file filter" }),
+    // File switcher dropdown filters changed files and clears cleanly in split view
+    await user.click(screen.getByTestId("diff-file-switcher-trigger"));
+    const switcherDropdown = screen.getByTestId("diff-file-switcher-dropdown");
+    await user.type(
+      within(switcherDropdown).getByLabelText("Filter changed files"),
+      "logo",
     );
-    expect(screen.getByText("@@ -1,2 +1,2 @@")).toBeInTheDocument();
+    expect(
+      within(switcherDropdown).queryByTestId("diff-switcher-item-src/app.ts"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(switcherDropdown).getByTestId("diff-switcher-item-assets/logo.png"),
+    ).toBeInTheDocument();
+    await user.click(
+      within(switcherDropdown).getByRole("button", { name: "Clear file filter" }),
+    );
+    expect(
+      within(switcherDropdown).getByTestId("diff-switcher-item-src/app.ts"),
+    ).toBeInTheDocument();
+    await user.keyboard("{Escape}");
 
     // Hunk revert is disabled while Hide whitespace is on; turn it off first.
     expect(
@@ -1377,12 +1409,13 @@ describe("DiffReviewPanel", () => {
       />,
     );
 
+    const scrollBody = screen.getByTestId("diff-scroll-body");
     const hideBtn = screen.getByTestId("diff-hide-whitespace");
     expect(hideBtn).toHaveAttribute("aria-pressed", "true");
     expect(hideBtn).toHaveAttribute("title", expect.stringMatching(/whitespace/i));
     expect(screen.getByText("1 file changed")).toBeInTheDocument();
-    expect(screen.queryByText("ws.ts")).not.toBeInTheDocument();
-    expect(screen.getByText("real.ts")).toBeInTheDocument();
+    expect(within(scrollBody).queryByText("ws.ts")).not.toBeInTheDocument();
+    expect(within(scrollBody).getByText("real.ts")).toBeInTheDocument();
     expect(screen.getByText("-const value = 1;")).toBeInTheDocument();
 
     // Unified: toggle off shows the whitespace-only file and persists the preference.
@@ -1393,7 +1426,7 @@ describe("DiffReviewPanel", () => {
       "false",
     );
     expect(screen.getByText("2 files changed")).toBeInTheDocument();
-    expect(screen.getByText("ws.ts")).toBeInTheDocument();
+    expect(within(scrollBody).getByText("ws.ts")).toBeInTheDocument();
     expect(screen.getByText("+const legacy = 1;")).toBeInTheDocument();
 
     // Split: still visible when disabled, hidden when re-enabled.
@@ -1406,10 +1439,10 @@ describe("DiffReviewPanel", () => {
     expect(window.localStorage.getItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY)).toBe(
       "true",
     );
-    expect(screen.queryByText("ws.ts")).not.toBeInTheDocument();
+    expect(within(scrollBody).queryByText("ws.ts")).not.toBeInTheDocument();
     expect(screen.queryAllByText("const legacy = 1;")).toHaveLength(0);
     expect(screen.getByText("1 file changed")).toBeInTheDocument();
-    expect(screen.getByText("real.ts")).toBeInTheDocument();
+    expect(within(scrollBody).getByText("real.ts")).toBeInTheDocument();
     expect(screen.getByTestId("diff-split-view")).toBeInTheDocument();
   });
 
@@ -1436,7 +1469,9 @@ describe("DiffReviewPanel", () => {
     expect(window.localStorage.getItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY)).toBe(
       "false",
     );
-    expect(screen.getByText("ws.ts")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("diff-scroll-body")).getByText("ws.ts"),
+    ).toBeInTheDocument();
     first.unmount();
 
     const second = render(<DiffReviewPanel changes={changes} />);
@@ -1444,7 +1479,9 @@ describe("DiffReviewPanel", () => {
       "aria-pressed",
       "false",
     );
-    expect(screen.getByText("ws.ts")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("diff-scroll-body")).getByText("ws.ts"),
+    ).toBeInTheDocument();
     second.unmount();
 
     window.localStorage.setItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY, "0");
@@ -1453,7 +1490,9 @@ describe("DiffReviewPanel", () => {
       "aria-pressed",
       "false",
     );
-    expect(screen.getByText("ws.ts")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("diff-scroll-body")).getByText("ws.ts"),
+    ).toBeInTheDocument();
     third.unmount();
 
     window.localStorage.setItem(DIFF_HIDE_WHITESPACE_STORAGE_KEY, "true");
@@ -1531,5 +1570,259 @@ describe("DiffReviewPanel", () => {
     expect(newCell).toHaveAttribute("data-line-number", "4");
     expect(screen.queryByText("old ws")).not.toBeInTheDocument();
     expect(screen.queryByText("old  ws")).not.toBeInTheDocument();
+  });
+
+  it("pins toolbar above independently scrollable diff body, supports file switcher, single-file mode, and [ / ] keyboard shortcuts", async () => {
+    const user = userEvent.setup();
+    const changes = [
+      {
+        path: "src/alpha.ts",
+        status: "modified" as const,
+        added: 1,
+        removed: 0,
+        diff: "@@ -1 +1,2 @@\n const a = 1;\n+const a2 = 2;",
+      },
+      {
+        path: "src/beta.ts",
+        status: "added" as const,
+        added: 1,
+        removed: 0,
+        diff: "@@ -0,0 +1 @@\n+export const beta = true;",
+      },
+      {
+        path: "src/gamma.ts",
+        status: "deleted" as const,
+        added: 0,
+        removed: 1,
+        diff: "@@ -1 +0,0 @@\n-export const gamma = false;",
+      },
+    ];
+
+    render(
+      <DiffReviewPanel
+        changes={changes}
+        branch="feat/diff-ux"
+        baseBranch="main"
+        mergeBase="abcdef1234567890"
+        diffScope="branch"
+        onChangeDiffScope={vi.fn()}
+        onCommit={vi.fn()}
+      />,
+    );
+
+    const root = screen.getByTestId("diff-review-root");
+    expect(root.className).toContain("flex-col");
+    expect(root.className).toContain("overflow-hidden");
+    const toolbar = screen.getByTestId("diff-pinned-toolbar");
+    expect(toolbar.className).toContain("shrink-0");
+    const scrollBody = screen.getByTestId("diff-scroll-body");
+    expect(scrollBody.className).toContain("overflow-y-auto");
+    expect(scrollBody.className).toContain("flex-1");
+    expect(scrollBody.className).toContain("min-h-0");
+
+    // Sticky File Switcher shows 1/3 initially and Prev is disabled
+    const trigger = screen.getByTestId("diff-file-switcher-trigger");
+    expect(trigger).toHaveTextContent("alpha.ts");
+    expect(trigger).toHaveTextContent("(1/3)");
+    expect(screen.getByTestId("diff-file-prev")).toBeDisabled();
+    expect(screen.getByTestId("diff-file-next")).not.toBeDisabled();
+
+    // Next button advances to beta.ts (2/3)
+    await user.click(screen.getByTestId("diff-file-next"));
+    expect(trigger).toHaveTextContent("beta.ts");
+    expect(trigger).toHaveTextContent("(2/3)");
+
+    // Keyboard `]` advances to gamma.ts (3/3), `[` goes back to beta.ts (2/3)
+    await user.keyboard("]");
+    expect(trigger).toHaveTextContent("gamma.ts");
+    expect(trigger).toHaveTextContent("(3/3)");
+    expect(screen.getByTestId("diff-file-next")).toBeDisabled();
+
+    await user.keyboard("[[");
+    expect(trigger).toHaveTextContent("beta.ts");
+    expect(trigger).toHaveTextContent("(2/3)");
+
+    // Keyboard `[` / `]` are ignored while typing inside an <input>
+    const commitInput = screen.getByPlaceholderText("Commit message...");
+    await user.click(commitInput);
+    await user.keyboard("]");
+    expect(trigger).toHaveTextContent("beta.ts");
+    expect(commitInput).toHaveValue("]");
+
+    // Single-file mode renders only the active file card plus bottom prev/next footer
+    await user.click(screen.getByTestId("diff-nav-mode-single"));
+    expect(window.localStorage.getItem(DIFF_NAV_MODE_STORAGE_KEY)).toBe("single");
+    const singleCards = scrollBody.querySelectorAll("[data-diff-file-path]");
+    expect(singleCards).toHaveLength(1);
+    expect(singleCards[0]).toHaveAttribute("data-diff-file-path", "src/beta.ts");
+    expect(screen.getByTestId("diff-single-file-footer")).toBeInTheDocument();
+    expect(screen.getByTestId("diff-single-footer-prev")).toHaveTextContent(
+      "alpha.ts",
+    );
+    expect(screen.getByTestId("diff-single-footer-next")).toHaveTextContent(
+      "gamma.ts",
+    );
+
+    await user.click(screen.getByTestId("diff-single-footer-next"));
+    expect(trigger).toHaveTextContent("gamma.ts");
+    const nextCards = scrollBody.querySelectorAll("[data-diff-file-path]");
+    expect(nextCards).toHaveLength(1);
+    expect(nextCards[0]).toHaveAttribute("data-diff-file-path", "src/gamma.ts");
+  });
+
+  it("auto-hides left file sidebar in narrow panes (<720px) and toggles it in wide panes (>=720px)", async () => {
+    const user = userEvent.setup();
+    const originalResizeObserver = window.ResizeObserver;
+    let observerCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        observerCallback = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    window.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    try {
+      render(
+        <DiffReviewPanel
+          changes={[
+            {
+              path: "src/one.ts",
+              status: "modified",
+              added: 1,
+              removed: 0,
+              diff: "@@ -1 +1,2 @@\n a\n+b",
+            },
+            {
+              path: "src/two.ts",
+              status: "added",
+              added: 2,
+              removed: 0,
+              diff: "@@ -0,0 +1,2 @@\n+x\n+y",
+            },
+          ]}
+        />,
+      );
+
+      // Narrow by default (width 0 < 720): sidebar hidden & toggle disabled
+      expect(screen.queryByTestId("diff-file-sidebar")).not.toBeInTheDocument();
+      expect(screen.getByTestId("diff-sidebar-toggle")).toBeDisabled();
+
+      // Simulate widening pane to 900px
+      const root = screen.getByTestId("diff-review-root");
+      const { act } = await import("@testing-library/react");
+      act(() => {
+        observerCallback?.(
+          [
+            {
+              target: root,
+              contentRect: { width: 900 } as DOMRectReadOnly,
+            } as unknown as ResizeObserverEntry,
+          ],
+          {} as ResizeObserver,
+        );
+      });
+
+      expect(screen.getByTestId("diff-sidebar-toggle")).not.toBeDisabled();
+      expect(screen.getByTestId("diff-file-sidebar")).toBeInTheDocument();
+
+      // Toggle sidebar off and verify persistence
+      await user.click(screen.getByTestId("diff-sidebar-toggle"));
+      expect(screen.queryByTestId("diff-file-sidebar")).not.toBeInTheDocument();
+      expect(window.localStorage.getItem(DIFF_SIDEBAR_OPEN_STORAGE_KEY)).toBe(
+        "false",
+      );
+
+      // Toggle back on, then narrow pane below 720px to confirm auto-hide
+      await user.click(screen.getByTestId("diff-sidebar-toggle"));
+      expect(screen.getByTestId("diff-file-sidebar")).toBeInTheDocument();
+      act(() => {
+        observerCallback?.(
+          [
+            {
+              target: root,
+              contentRect: { width: 520 } as DOMRectReadOnly,
+            } as unknown as ResizeObserverEntry,
+          ],
+          {} as ResizeObserver,
+        );
+      });
+      expect(screen.queryByTestId("diff-file-sidebar")).not.toBeInTheDocument();
+    } finally {
+      window.ResizeObserver = originalResizeObserver;
+    }
+  });
+
+  it("persists Word wrap toggle (default OFF), wraps lines cleanly, and removes nested per-row horizontal scrollbars in Split view", async () => {
+    const user = userEvent.setup();
+    render(
+      <DiffReviewPanel
+        changes={[
+          {
+            path: "src/long.ts",
+            status: "modified",
+            added: 1,
+            removed: 1,
+            diff: "@@ -1 +1 @@\n-const a = 'old';\n+const a = 'a very long line that should wrap when word wrap is enabled';",
+          },
+        ]}
+      />,
+    );
+
+    const wrapBtn = screen.getByTestId("diff-word-wrap");
+    expect(wrapBtn).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(screen.getByTestId("diff-view-mode-split"));
+    const splitView = screen.getByTestId("diff-split-view");
+    expect(splitView.className).toContain("overflow-x-auto");
+
+    // Split cells must NOT have nested overflow-x-auto
+    const newCell = screen.getByTestId("diff-split-new-cell");
+    expect(newCell.querySelector(".overflow-x-auto")).toBeNull();
+    expect(newCell.querySelector(".whitespace-pre")).not.toBeNull();
+
+    // Enable Word wrap
+    await user.click(wrapBtn);
+    expect(wrapBtn).toHaveAttribute("aria-pressed", "true");
+    expect(window.localStorage.getItem(DIFF_WORD_WRAP_STORAGE_KEY)).toBe("true");
+    expect(newCell.querySelector(".whitespace-pre-wrap")).not.toBeNull();
+  });
+
+  it("renders Load diff anyway button for large skipped files and invokes onLoadLargeFileDiff", async () => {
+    const user = userEvent.setup();
+    const onLoadLargeFileDiff = vi.fn().mockResolvedValue({
+      path: "data/huge.json",
+      status: "modified",
+      added: 1,
+      removed: 0,
+      diff: "@@ -1 +1,2 @@\n {}\n+{\"loaded\":true}",
+    });
+
+    render(
+      <DiffReviewPanel
+        changes={[
+          {
+            path: "data/huge.json",
+            status: "modified",
+            added: 0,
+            removed: 0,
+            diff: "",
+            diffOmittedReason: "File too large",
+          },
+        ]}
+        onLoadLargeFileDiff={onLoadLargeFileDiff}
+      />,
+    );
+
+    expect(
+      screen.getByText("File too large — diff preview skipped."),
+    ).toBeInTheDocument();
+    const loadBtn = screen.getByTestId("diff-load-anyway-btn");
+    expect(loadBtn).toHaveTextContent("Load diff anyway");
+
+    await user.click(loadBtn);
+    expect(onLoadLargeFileDiff).toHaveBeenCalledWith("data/huge.json");
   });
 });

@@ -327,6 +327,34 @@
       "title": "Ignore whitespace-only changes. Reverting a file still restores its whitespace; per-hunk revert is disabled while this is on.",
       "emptyHint": "Whitespace-only changes are hidden."
     },
+    "wordWrap": {
+      "label": "Word wrap",
+      "title": "Wrap long lines in Unified and Split views"
+    },
+    "sidebar": {
+      "toggleAriaLabel": "Toggle changed files sidebar",
+      "showTitle": "Show changed files sidebar",
+      "hideTitle": "Hide changed files sidebar",
+      "narrowHint": "Widen the panel to show the file sidebar",
+      "ariaLabel": "Changed files sidebar",
+      "filterAriaLabel": "Filter files in sidebar"
+    },
+    "fileSwitcher": {
+      "prevAriaLabel": "Previous file",
+      "prevTitle": "Previous file ([)",
+      "nextAriaLabel": "Next file",
+      "nextTitle": "Next file (])",
+      "prevLabel": "Previous",
+      "nextLabel": "Next",
+      "triggerAriaLabel": "Switch file: {{file}} ({{current}} of {{total}})"
+    },
+    "navMode": {
+      "ariaLabel": "File display mode",
+      "all": "All files",
+      "single": "Single file",
+      "allTitle": "Show all changed files in a scrollable list",
+      "singleTitle": "Focus on one changed file at a time"
+    },
     "checkpoints": {
       "titleWithCount": "Worktree Checkpoints ({{count}})",
       "ariaLabel": "Worktree checkpoints",
@@ -347,6 +375,8 @@
     },
     "omission": {
       "prunedBanner": "Raw diff text for this snapshot was pruned to save storage space. File paths and +/- line counts are preserved.",
+      "loadAnyway": "Load diff anyway",
+      "loadingDiff": "Loading diff…",
       "badges": {
         "lockfileTitle": "Diff skipped for lockfile or generated file",
         "lockfile": "Lockfile",
@@ -367,6 +397,7 @@
         "truncated": "Diff omitted because this snapshot exceeded the storage size limit.",
         "binary": "Binary file — text diff preview is not available.",
         "tooLarge": "File too large — diff preview skipped.",
+        "tooLargeHardLimit": "File exceeds the 5 MB diff preview limit.",
         "skipped": "Diff preview skipped.",
         "noPreview": "No diff preview available.",
         "truncatedFooter": "Diff truncated to stay within storage size limits — only the beginning of this file diff was saved."

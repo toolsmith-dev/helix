@@ -2,13 +2,21 @@ import type { FileChangeEntry } from "../types";
 import { parseUnifiedDiff, type ParsedDiffLine } from "./diffComments";
 
 export type DiffViewMode = "unified" | "split";
+export type DiffNavMode = "all" | "single";
 
 export const DIFF_VIEW_MODE_STORAGE_KEY = "helix_diff_view_mode";
 export const DIFF_HIDE_WHITESPACE_STORAGE_KEY = "helix_diff_hide_whitespace";
+export const DIFF_WORD_WRAP_STORAGE_KEY = "helix_diff_word_wrap";
+export const DIFF_SIDEBAR_OPEN_STORAGE_KEY = "helix_diff_sidebar_open";
+export const DIFF_NAV_MODE_STORAGE_KEY = "helix_diff_nav_mode";
 export const DIFF_TRUNCATED_MARKER = "... [diff truncated]";
 
 export function isDiffViewMode(value: unknown): value is DiffViewMode {
   return value === "unified" || value === "split";
+}
+
+export function isDiffNavMode(value: unknown): value is DiffNavMode {
+  return value === "all" || value === "single";
 }
 
 export function loadDiffViewMode(): DiffViewMode {
@@ -48,6 +56,69 @@ export function saveHideWhitespace(hideWhitespace: boolean): void {
       DIFF_HIDE_WHITESPACE_STORAGE_KEY,
       hideWhitespace ? "true" : "false",
     );
+  } catch {
+    // ignore storage quota/security errors
+  }
+}
+
+export function loadDiffWordWrap(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const raw = window.localStorage.getItem(DIFF_WORD_WRAP_STORAGE_KEY);
+    return raw === "1" || raw === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function saveDiffWordWrap(wordWrap: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      DIFF_WORD_WRAP_STORAGE_KEY,
+      wordWrap ? "true" : "false",
+    );
+  } catch {
+    // ignore storage quota/security errors
+  }
+}
+
+export function loadDiffSidebarOpen(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    const raw = window.localStorage.getItem(DIFF_SIDEBAR_OPEN_STORAGE_KEY);
+    return !(raw === "0" || raw === "false");
+  } catch {
+    return true;
+  }
+}
+
+export function saveDiffSidebarOpen(open: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      DIFF_SIDEBAR_OPEN_STORAGE_KEY,
+      open ? "true" : "false",
+    );
+  } catch {
+    // ignore storage quota/security errors
+  }
+}
+
+export function loadDiffNavMode(): DiffNavMode {
+  if (typeof window === "undefined") return "all";
+  try {
+    const raw = window.localStorage.getItem(DIFF_NAV_MODE_STORAGE_KEY);
+    return isDiffNavMode(raw) ? raw : "all";
+  } catch {
+    return "all";
+  }
+}
+
+export function saveDiffNavMode(mode: DiffNavMode): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(DIFF_NAV_MODE_STORAGE_KEY, mode);
   } catch {
     // ignore storage quota/security errors
   }

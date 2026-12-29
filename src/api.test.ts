@@ -1459,6 +1459,14 @@ describe("api Tauri invoke wrappers", () => {
       scope: "branch",
       ignoreWhitespace: false,
     });
+
+    await api.getSessionGitFileDiff("s1", "data/big.json", "branch", true);
+    expect(mockedInvoke).toHaveBeenCalledWith("get_session_git_file_diff", {
+      sessionId: "s1",
+      filePath: "data/big.json",
+      scope: "branch",
+      ignoreWhitespace: true,
+    });
   });
 
   it("uses camelCase keys for Phase 1 Mission Control & project metadata commands", async () => {

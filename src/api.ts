@@ -450,6 +450,19 @@ export const getSessionGitDiffView = (
     ...(ignoreWhitespace !== undefined ? { ignoreWhitespace } : {}),
   });
 
+export const getSessionGitFileDiff = (
+  sessionId: string,
+  filePath: string,
+  scope?: SessionGitDiffScope,
+  ignoreWhitespace?: boolean,
+): Promise<FileChangeEntry | null> =>
+  invoke("get_session_git_file_diff", {
+    sessionId,
+    filePath,
+    ...(scope ? { scope } : {}),
+    ...(ignoreWhitespace !== undefined ? { ignoreWhitespace } : {}),
+  });
+
 export const listSessionsForProject = (projectId: string): Promise<Session[]> =>
   invoke("list_sessions_for_project", { projectId });
 
