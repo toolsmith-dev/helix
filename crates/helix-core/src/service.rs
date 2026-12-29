@@ -407,6 +407,7 @@ pub struct AcpSessionManager {
     pub mcp_oauth_proxy: TokioMutex<Option<Arc<crate::mcp_oauth_proxy::McpOAuthProxyServer>>>,
     pub notifications_mcp:
         TokioMutex<Option<Arc<crate::notifications::mcp::NotificationsMcpServer>>>,
+    pub wakeups_mcp: TokioMutex<Option<Arc<crate::wakeups_mcp::WakeupsMcpServer>>>,
     pub provider_quota: Arc<crate::provider_quota::ProviderQuotaService>,
     pub pending_messages: Arc<crate::pending_messages::PendingMessageStore>,
     pub connector_manager: Arc<crate::connectors::ConnectorManager>,
@@ -486,6 +487,7 @@ impl Default for AcpSessionManager {
             mcp_oauth: Arc::new(crate::mcp_oauth::McpOAuthManager::default()),
             mcp_oauth_proxy: TokioMutex::new(None),
             notifications_mcp: TokioMutex::new(None),
+            wakeups_mcp: TokioMutex::new(None),
             provider_quota: Arc::new(crate::provider_quota::ProviderQuotaService::default()),
             pending_messages: Arc::new(crate::pending_messages::PendingMessageStore::default()),
             connector_manager: Arc::new(crate::connectors::ConnectorManager::default()),
@@ -8054,6 +8056,13 @@ async fn ensure_acp_session_attempt(
             supports_mcp_http,
         )
         .await
+        {
+            mcp_servers.push(descriptor);
+        }
+
+        if let Some(descriptor) =
+            resolve_wakeups_mcp_descriptor(db, acp_manager, session_id, sink, supports_mcp_http)
+                .await
         {
             mcp_servers.push(descriptor);
         }
@@ -24745,6 +24754,45 @@ pub async fn resolve_secrets_mcp_descriptor(
         Some(crate::mcp_proxy::build_internal_mcp_descriptor(
             "helix-secrets",
             &srv.url_for_context(project_id, Some(session_id)),
+            supports_mcp_http,
+        ))
+    } else {
+        None
+    }
+}
+
+pub async fn resolve_wakeups_mcp_descriptor(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: &str,
+    sink: Option<&Arc<dyn EventSink>>,
+    supports_mcp_http: bool,
+) -> Option<Value> {
+    let is_captain = crate::captain::is_captain_session(db, session_id).await;
+    let is_planning = crate::captain::is_planning_session(db, session_id).await;
+    if is_captain || is_planning {
+        return None;
+    }
+    let app_ctrl_cfg = crate::app_control::load_app_control_config(db).await;
+    if app_ctrl_cfg.enabled && app_ctrl_cfg.workspace_actions_enabled {
+        // Wakeup tools are already exposed on `helix-app` for this session.
+        return None;
+    }
+
+    let mut wmcp_guard = acp_manager.wakeups_mcp.lock().await;
+    if wmcp_guard.is_none() {
+        if let Ok(srv) =
+            crate::wakeups_mcp::WakeupsMcpServer::start(db.clone(), sink.cloned()).await
+        {
+            *wmcp_guard = Some(srv);
+        }
+    }
+    if let Some(ref srv) = *wmcp_guard {
+        srv.set_event_sink(sink.cloned()).await;
+        Some(crate::mcp_proxy::build_internal_mcp_descriptor_with_bearer(
+            "helix-wakeups",
+            &srv.url_for_session(session_id),
+            Some(srv.bearer_token()),
             supports_mcp_http,
         ))
     } else {

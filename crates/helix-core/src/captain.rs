@@ -215,6 +215,8 @@ fn is_helix_mcp_server_name(low: &str) -> bool {
         || low.contains("helix-source-control")
         || low.contains("helix_notifications")
         || low.contains("helix-notifications")
+        || low.contains("helix_wakeups")
+        || low.contains("helix-wakeups")
         || low.contains("helix_workers")
         || low.contains("helix-workers")
         || low.contains("helix_secrets")
