@@ -3497,6 +3497,22 @@ pub async fn fork_workflow(
 }
 
 #[tauri::command]
+pub async fn start_workflow_run(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    input: helix_core::workflows::StartWorkflowRunInput,
+) -> Result<helix_core::teamwork::TeamworkRun, String> {
+    helix_core::workflows::start_workflow_run(
+        Some(sink_for(&app)),
+        db.inner().clone(),
+        acp_manager.inner().clone(),
+        input,
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn generate_team_preset(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,

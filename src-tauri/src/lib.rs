@@ -739,6 +739,7 @@ pub fn run() {
             commands::save_workflow,
             commands::delete_workflow,
             commands::fork_workflow,
+            commands::start_workflow_run,
             commands::generate_team_preset,
             commands::start_teamwork_run,
             commands::refine_teamwork_plan,
