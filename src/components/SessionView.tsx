@@ -12348,7 +12348,7 @@ export default function SessionView({
                       className={cn(
                         isCommentOnly
                           ? "max-w-full min-w-0 px-2 py-1 rounded-full bg-secondary helix-glass-bubble border-border/70"
-                          : "max-w-[75%] min-w-0 overflow-hidden px-4 py-2 rounded-2xl break-words [overflow-wrap:anywhere] rounded-br-none space-y-2 bg-secondary helix-glass-bubble text-secondary-foreground border-border/70",
+                          : "max-w-full sm:max-w-[75%] min-w-0 overflow-hidden px-3 sm:px-4 py-2 rounded-2xl break-words [overflow-wrap:anywhere] rounded-br-none space-y-2 bg-secondary helix-glass-bubble text-secondary-foreground border-border/70",
                         !isCommentOnly &&
                           !renderUserMarkdown &&
                           "whitespace-pre-wrap",

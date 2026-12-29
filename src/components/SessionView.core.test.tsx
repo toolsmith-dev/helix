@@ -1855,12 +1855,17 @@ describe("SessionView (core)", () => {
     const userBubble = userTextEl.parentElement;
     expect(userBubble).not.toBeNull();
     expect(userBubble).toHaveClass(
-      "max-w-[75%]",
+      "max-w-full",
+      "sm:max-w-[75%]",
+      "px-3",
+      "sm:px-4",
       "min-w-0",
+      "overflow-hidden",
       "whitespace-pre-wrap",
       "break-words",
       "[overflow-wrap:anywhere]",
     );
+    expect(userBubble).not.toHaveClass("max-w-[75%]");
     expect(userBubble?.parentElement).toHaveClass("flex", "min-w-0", "justify-end");
 
     const errorEl = await screen.findByText(longErrorMessage);

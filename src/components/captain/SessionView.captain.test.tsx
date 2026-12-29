@@ -4966,8 +4966,16 @@ describe("SessionView Captain Mode integration", () => {
       expect(badgeSection.className).toContain("max-w-full");
       expect(badgeSection.className).toContain("min-w-0");
       const bubble = badgeSection.parentElement as HTMLElement;
-      expect(bubble.className).toContain("min-w-0");
-      expect(bubble.className).toContain("overflow-hidden");
+      expect(bubble).toHaveClass(
+        "max-w-full",
+        "sm:max-w-[75%]",
+        "px-3",
+        "sm:px-4",
+        "min-w-0",
+        "overflow-hidden",
+      );
+      expect(bubble).not.toHaveClass("max-w-[75%]");
+      expect(bubble.parentElement).toHaveClass("flex", "min-w-0", "justify-end");
 
       // Attachment pills preserve desktop upper bounds while clamping to 100% on narrow viewports
       const imageAttBtn = screen.getByRole("button", {
