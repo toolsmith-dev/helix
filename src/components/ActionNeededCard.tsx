@@ -824,6 +824,11 @@ export default function ActionNeededCard({
   } | null>(null);
   const snoozeRef = useRef<HTMLDivElement>(null);
   const snoozeMenuRef = useRef<HTMLDivElement>(null);
+  const captainActionDispatchedRef = useRef(false);
+
+  useEffect(() => {
+    captainActionDispatchedRef.current = false;
+  }, [item.id]);
 
   useLayoutEffect(() => {
     if (!snoozeOpen) {
@@ -1821,15 +1826,28 @@ export default function ActionNeededCard({
                   disabled={isBusy}
                   title={stripMarkdownToPlainText(action.prompt)}
                   onClick={() => {
-                    void runAction(actionKey, async () => {
-                      const targetSessionId =
-                        milestoneMeta.captainSessionId ?? item.sessionId;
-                      if (
-                        onCaptainCardAction &&
-                        targetSessionId &&
-                        milestoneMeta.messageId
-                      ) {
-                        await onCaptainCardAction({
+                    const targetSessionId =
+                      milestoneMeta.captainSessionId ?? item.sessionId;
+                    if (
+                      onCaptainCardAction &&
+                      targetSessionId &&
+                      milestoneMeta.messageId
+                    ) {
+                      if (captainActionDispatchedRef.current) return;
+                      captainActionDispatchedRef.current = true;
+                      markActedCaptainCard(
+                        targetSessionId,
+                        milestoneMeta.messageId,
+                        action.label,
+                      );
+                      const handleDispatchError = (err: unknown) => {
+                        captainActionDispatchedRef.current = false;
+                        onError?.(
+                          err instanceof Error ? err.message : String(err),
+                        );
+                      };
+                      try {
+                        const res = onCaptainCardAction({
                           sessionId: targetSessionId,
                           messageId: milestoneMeta.messageId,
                           notificationId: notifPayload.notificationId,
@@ -1838,8 +1856,21 @@ export default function ActionNeededCard({
                           title: notifPayload.title,
                           kind: notifPayload.kind,
                         });
-                        return;
+                        if (
+                          res &&
+                          typeof (res as Promise<void>).catch === "function"
+                        ) {
+                          void (res as Promise<void>).catch(
+                            handleDispatchError,
+                          );
+                        }
+                      } catch (err) {
+                        handleDispatchError(err);
                       }
+                      void onResolved?.();
+                      return;
+                    }
+                    void runAction(actionKey, async () => {
                       if (targetSessionId && milestoneMeta.messageId) {
                         markActedCaptainCard(
                           targetSessionId,
@@ -1873,15 +1904,23 @@ export default function ActionNeededCard({
             e.preventDefault();
             const msg = inlineInput.trim();
             if (!msg) return;
-            void runAction("reply", async () => {
-              const targetSessionId =
-                milestoneMeta?.captainSessionId ?? item.sessionId;
-              if (
-                onCaptainCardAction &&
-                targetSessionId &&
-                milestoneMeta?.messageId
-              ) {
-                await onCaptainCardAction({
+            const targetSessionId =
+              milestoneMeta?.captainSessionId ?? item.sessionId;
+            if (
+              onCaptainCardAction &&
+              targetSessionId &&
+              milestoneMeta?.messageId
+            ) {
+              if (captainActionDispatchedRef.current) return;
+              captainActionDispatchedRef.current = true;
+              markActedCaptainCard(targetSessionId, milestoneMeta.messageId);
+              setInlineInput("");
+              const handleDispatchError = (err: unknown) => {
+                captainActionDispatchedRef.current = false;
+                onError?.(err instanceof Error ? err.message : String(err));
+              };
+              try {
+                const res = onCaptainCardAction({
                   sessionId: targetSessionId,
                   messageId: milestoneMeta.messageId,
                   notificationId: notifPayload.notificationId,
@@ -1889,9 +1928,16 @@ export default function ActionNeededCard({
                   title: notifPayload.title,
                   kind: notifPayload.kind,
                 });
-                setInlineInput("");
-                return;
+                if (res && typeof (res as Promise<void>).catch === "function") {
+                  void (res as Promise<void>).catch(handleDispatchError);
+                }
+              } catch (err) {
+                handleDispatchError(err);
               }
+              void onResolved?.();
+              return;
+            }
+            void runAction("reply", async () => {
               if (targetSessionId && milestoneMeta?.messageId) {
                 markActedCaptainCard(targetSessionId, milestoneMeta.messageId);
               }

@@ -4704,5 +4704,127 @@ describe("SessionView Captain Mode integration", () => {
         "Selected: Open PR",
       );
     });
+
+    it("rapid-fire triage in Focus Triage Deck immediately dismisses card 1, keeps card 2 enabled, and queues card 2 while card 1's turn is still running", async () => {
+      const card1: Message = {
+        id: "m-triage-1",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "PR #501 is ready for merge.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "PR #501 ready",
+          suggestedActions: [
+            { label: "Merge #501", prompt: "Merge PR #501 now." },
+            { label: "Hold #501", prompt: "Hold PR #501." },
+          ],
+        }),
+        created_at: "2026-12-25T00:00:02Z",
+      };
+      const card2: Message = {
+        id: "m-triage-2",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "PR #502 is ready for merge.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "PR #502 ready",
+          suggestedActions: [
+            { label: "Merge #502", prompt: "Merge PR #502 now." },
+            { label: "Hold #502", prompt: "Hold PR #502." },
+          ],
+        }),
+        created_at: "2026-12-25T00:00:01Z",
+      };
+      const threadMessages: Message[] = [card2, card1];
+      listMessagesMock.mockImplementation(async () => [...threadMessages]);
+      createMessageMock.mockImplementation(
+        async (sid: string, role: string, content: string) => {
+          const msg: Message = {
+            id: `m-user-${threadMessages.length + 1}`,
+            session_id: sid,
+            role: role as Message["role"],
+            content,
+            visibility: "visible",
+            created_at: new Date().toISOString(),
+          };
+          threadMessages.push(msg);
+          return msg;
+        },
+      );
+
+      // Keep sendPrompt pending to simulate a slow in-flight Captain LLM turn
+      let resolveFirstTurn: () => void = () => {};
+      sendPromptMock.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveFirstTurn = resolve;
+          }),
+      );
+
+      render(
+        <SessionView
+          session={{ ...captainSession, agent_connection_id: "agent-1" }}
+          projectName="Helix"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      // Focus Triage Deck shows 1 of 2 (LIFO newest first: PR #501)
+      const deck = await screen.findByTestId("captain-focus-triage-deck");
+      expect(within(deck).getByTestId("focus-deck-stepper")).toHaveTextContent(
+        "1 of 2",
+      );
+      expect(within(deck).getByTestId("focus-deck-title")).toHaveTextContent(
+        "PR #501 ready",
+      );
+
+      // Click action on card 1
+      fireEvent.click(within(deck).getByTestId("focus-deck-action-0"));
+
+      // Card 1 immediately dismisses and card 2 appears with ENABLED action buttons
+      // even though card 1's sendPrompt has NOT resolved!
+      expect(within(deck).getByTestId("focus-deck-title")).toHaveTextContent(
+        "PR #502 ready",
+      );
+      const card2Btn = within(deck).getByTestId("focus-deck-action-0");
+      expect(card2Btn).toBeEnabled();
+      expect(card2Btn).toHaveTextContent("Merge #502");
+
+      // Immediately click action on card 2 while card 1's turn is still in flight
+      fireEvent.click(card2Btn);
+
+      // Focus Triage Deck immediately clears to "All caught up"
+      expect(
+        await screen.findByTestId("focus-deck-all-caught-up"),
+      ).toBeInTheDocument();
+
+      // Card 1 was sent directly to sendPrompt; card 2 was cleanly queued in PendingMessagesBar
+      await waitFor(() => {
+        expect(sendPromptMock).toHaveBeenCalledTimes(1);
+        expect(sendPromptMock).toHaveBeenCalledWith(
+          "cap-1",
+          "Merge PR #501 now.",
+          undefined,
+        );
+      });
+      const pendingBar = await screen.findByTestId("pending-messages-bar");
+      expect(pendingBar).toHaveTextContent("Merge PR #502 now.");
+
+      // Both in-thread milestone cards show their chosen option pills
+      const selectedBadges = screen.getAllByTestId("captain-selected-action");
+      expect(selectedBadges).toHaveLength(2);
+      expect(selectedBadges.map((el) => el.textContent)).toEqual(
+        expect.arrayContaining([
+          "Selected: Merge #501",
+          "Selected: Merge #502",
+        ]),
+      );
+
+      resolveFirstTurn();
+    });
   });
 });

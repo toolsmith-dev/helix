@@ -9230,7 +9230,7 @@ export default function SessionView({
   }, [isCaptainSession, session.id, refreshCaptainWakeups]);
 
   const handleTriggerCaptainSuggestedAction = useCallback(
-    async (
+    (
       prompt: string,
       selectedLabel?: string,
       messageId?: string,
@@ -9244,10 +9244,14 @@ export default function SessionView({
         markCaptainCardActed(messageId, trimmedLabel);
       }
       if (notificationId) {
-        void handleAcknowledgeCaptainNotification(notificationId).catch(
-          () => {},
-        );
+        void handleAcknowledgeCaptainNotification(notificationId)
+          .catch(() => {})
+          .finally(() => {
+            onInboxSummaryNeedsRefresh?.();
+          });
       }
+      // Dispatch non-blocking so cards/triage deck dismiss immediately and
+      // rapid-fire follow-up clicks cleanly queue behind the in-flight turn.
       if (messageId) {
         const fallbackTitle = cardMeta?.fallbackContent
           ? stripMarkdownToPlainText(cardMeta.fallbackContent).slice(0, 80)
@@ -9264,19 +9268,26 @@ export default function SessionView({
           kind: toReplyToCardKind(cardMeta?.kind),
           ...(trimmedLabel ? { selectedLabel: trimmedLabel } : {}),
         };
-        await sendRef.current({
-          text: trimmed,
-          attachments: [],
-          quotedSnippets: [],
-          browserComments: [],
-          diffComments: [],
-          replyToCard,
-        });
+        void Promise.resolve(
+          sendRef.current({
+            text: trimmed,
+            attachments: [],
+            quotedSnippets: [],
+            browserComments: [],
+            diffComments: [],
+            replyToCard,
+          }),
+        ).catch(() => {});
         return;
       }
-      await sendRef.current(trimmed);
+      void Promise.resolve(sendRef.current(trimmed)).catch(() => {});
     },
-    [markCaptainCardActed, handleAcknowledgeCaptainNotification, t],
+    [
+      markCaptainCardActed,
+      handleAcknowledgeCaptainNotification,
+      onInboxSummaryNeedsRefresh,
+      t,
+    ],
   );
 
   const sendRef = useRef(send);
@@ -9579,7 +9590,7 @@ export default function SessionView({
         }>
       ).detail;
       if (!detail || detail.sessionId !== session.id) return;
-      void handleTriggerCaptainSuggestedAction(
+      handleTriggerCaptainSuggestedAction(
         detail.prompt,
         detail.label,
         detail.messageId,
@@ -9588,9 +9599,10 @@ export default function SessionView({
           title: detail.title,
           kind: detail.kind,
         },
-      ).finally(() => {
+      );
+      if (!detail.notificationId) {
         onInboxSummaryNeedsRefresh?.();
-      });
+      }
     };
     window.addEventListener(
       "helix-captain-drawer-card-action",
@@ -13199,8 +13211,11 @@ export default function SessionView({
                   handleJumpToLatest();
                 }
               }}
-              onTriggerSuggestedAction={async (item: PendingActionItem, prompt: string, label?: string) => {
-                await handleTriggerCaptainSuggestedAction(
+              onTriggerSuggestedAction={(item: PendingActionItem, prompt: string, label?: string) => {
+                if (item.actionNeededItem) {
+                  dismissActionItemAndSync(item.actionNeededItem.id);
+                }
+                handleTriggerCaptainSuggestedAction(
                   prompt,
                   label,
                   item.messageId ?? undefined,
@@ -13211,10 +13226,15 @@ export default function SessionView({
                     fallbackContent: item.summary,
                   },
                 );
-                onInboxSummaryNeedsRefresh?.();
+                if (!item.notificationId) {
+                  onInboxSummaryNeedsRefresh?.();
+                }
               }}
-              onReplyToItem={async (item: PendingActionItem, text: string) => {
-                await handleTriggerCaptainSuggestedAction(
+              onReplyToItem={(item: PendingActionItem, text: string) => {
+                if (item.actionNeededItem) {
+                  dismissActionItemAndSync(item.actionNeededItem.id);
+                }
+                handleTriggerCaptainSuggestedAction(
                   text,
                   undefined,
                   item.messageId ?? undefined,
@@ -13225,7 +13245,9 @@ export default function SessionView({
                     fallbackContent: item.summary,
                   },
                 );
-                onInboxSummaryNeedsRefresh?.();
+                if (!item.notificationId) {
+                  onInboxSummaryNeedsRefresh?.();
+                }
               }}
               onResolvePermission={async (item: PendingActionItem, decision) => {
                 if (item.permissionEvent) {
@@ -13255,19 +13277,22 @@ export default function SessionView({
                 }
                 onInboxSummaryNeedsRefresh?.();
               }}
-              onDismissItem={async (item: PendingActionItem) => {
-                if (item.notificationId) {
-                  await handleAcknowledgeCaptainNotification(
-                    item.notificationId,
-                  );
-                }
+              onDismissItem={(item: PendingActionItem) => {
                 if (item.messageId) {
                   markCaptainCardActed(item.messageId);
                 }
                 if (item.actionNeededItem) {
                   dismissActionItemAndSync(item.actionNeededItem.id);
                 }
-                onInboxSummaryNeedsRefresh?.();
+                if (item.notificationId) {
+                  void handleAcknowledgeCaptainNotification(item.notificationId)
+                    .catch(() => {})
+                    .finally(() => {
+                      onInboxSummaryNeedsRefresh?.();
+                    });
+                } else {
+                  onInboxSummaryNeedsRefresh?.();
+                }
               }}
             />
             {!isSimpleMode && (

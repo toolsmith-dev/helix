@@ -7,7 +7,6 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
-  Loader2,
   MessageSquare,
   Send,
   X,
@@ -117,11 +116,21 @@ export default function CaptainFocusTriageDeck({
   const [showClearedPill, setShowClearedPill] = useState(false);
   const [replyOpen, setReplyOpen] = useState(false);
   const [replyDraft, setReplyDraft] = useState("");
-  const [busyActionId, setBusyActionId] = useState<string | null>(null);
+  const [optimisticallyDismissedIds, setOptimisticallyDismissedIds] = useState<
+    Set<string>
+  >(() => new Set());
 
-  const prevCountRef = useRef(items.length);
+  const visibleItems = useMemo(
+    () =>
+      optimisticallyDismissedIds.size === 0
+        ? items
+        : items.filter((item) => !optimisticallyDismissedIds.has(item.id)),
+    [items, optimisticallyDismissedIds],
+  );
+
+  const prevCountRef = useRef(visibleItems.length);
   const clearedTimerRef = useRef<number | null>(null);
-  const busyRef = useRef(false);
+  const actedItemIdsRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
   const replyInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -147,21 +156,46 @@ export default function CaptainFocusTriageDeck({
     setReplyOpen(false);
     setReplyDraft("");
     setShowClearedPill(false);
+    actedItemIdsRef.current.clear();
+    setOptimisticallyDismissedIds(new Set());
     prevCountRef.current = items.length;
   }, [sessionId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Prune optimistically dismissed IDs once the parent removes them from `items`
+  useEffect(() => {
+    if (actedItemIdsRef.current.size === 0) return;
+    const activeIds = new Set(items.map((item) => item.id));
+    let changed = false;
+    for (const id of Array.from(actedItemIdsRef.current)) {
+      if (!activeIds.has(id)) {
+        actedItemIdsRef.current.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      setOptimisticallyDismissedIds((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set<string>();
+        for (const id of prev) {
+          if (activeIds.has(id)) next.add(id);
+        }
+        return next.size === prev.size ? prev : next;
+      });
+    }
+  }, [items]);
 
   // Track count transitions for auto-hide & "All caught up ✓" pill
   useEffect(() => {
     const prev = prevCountRef.current;
-    prevCountRef.current = items.length;
+    prevCountRef.current = visibleItems.length;
 
-    if (items.length > 0) {
+    if (visibleItems.length > 0) {
       if (clearedTimerRef.current !== null) {
         window.clearTimeout(clearedTimerRef.current);
         clearedTimerRef.current = null;
       }
       setShowClearedPill(false);
-      setActiveIndex((idx) => Math.min(idx, items.length - 1));
+      setActiveIndex((idx) => Math.min(idx, visibleItems.length - 1));
       return;
     }
 
@@ -183,21 +217,23 @@ export default function CaptainFocusTriageDeck({
         }
       }, ALL_CAUGHT_UP_MS);
     }
-  }, [items.length, sessionId]);
+  }, [visibleItems.length, sessionId]);
 
   const setMinimizedPersisted = useCallback(
     (next: boolean) => {
       setMinimized(next);
-      if (items.length > 0) {
+      if (visibleItems.length > 0) {
         minimizedBySession.set(sessionId, next);
       }
     },
-    [sessionId, items.length],
+    [sessionId, visibleItems.length],
   );
 
   const clampedIndex =
-    items.length > 0 ? Math.min(activeIndex, items.length - 1) : 0;
-  const currentItem = items[clampedIndex] ?? null;
+    visibleItems.length > 0
+      ? Math.min(activeIndex, visibleItems.length - 1)
+      : 0;
+  const currentItem = visibleItems[clampedIndex] ?? null;
 
   // Reset inline reply draft when active card changes
   const currentItemId = currentItem?.id ?? null;
@@ -212,18 +248,42 @@ export default function CaptainFocusTriageDeck({
     }
   }, [replyOpen]);
 
-  const runGuardedAction = useCallback(
-    async (actionId: string, fn: () => Promise<void> | void) => {
-      if (busyRef.current) return;
-      busyRef.current = true;
-      setBusyActionId(actionId);
+  /**
+   * Optimistically dismiss the acted card and dispatch its callback non-blocking
+   * so the deck immediately advances to the next card with all actions enabled
+   * (supporting rapid-fire clicks & keyboard triage while Captain is busy).
+   * Rolls back the optimistic dismissal if the callback throws or rejects so
+   * failed actions (e.g. permission RPC failures) reappear cleanly for retry.
+   */
+  const triggerItemAction = useCallback(
+    (itemId: string, fn: () => Promise<void> | void) => {
+      if (actedItemIdsRef.current.has(itemId)) return;
+      actedItemIdsRef.current.add(itemId);
+      setOptimisticallyDismissedIds((prev) => {
+        if (prev.has(itemId)) return prev;
+        const next = new Set(prev);
+        next.add(itemId);
+        return next;
+      });
+      const rollback = () => {
+        actedItemIdsRef.current.delete(itemId);
+        if (!mountedRef.current) return;
+        setOptimisticallyDismissedIds((prev) => {
+          if (!prev.has(itemId)) return prev;
+          const next = new Set(prev);
+          next.delete(itemId);
+          return next;
+        });
+      };
       try {
-        await fn();
-      } finally {
-        busyRef.current = false;
-        if (mountedRef.current) {
-          setBusyActionId(null);
+        const result = fn();
+        if (result && typeof (result as Promise<void>).catch === "function") {
+          void (result as Promise<void>).catch(() => {
+            rollback();
+          });
         }
+      } catch {
+        rollback();
       }
     },
     [],
@@ -231,13 +291,13 @@ export default function CaptainFocusTriageDeck({
 
   const stepCard = useCallback(
     (delta: number) => {
-      if (items.length <= 1) return;
+      if (visibleItems.length <= 1) return;
       setActiveIndex((prev) => {
-        const len = items.length;
+        const len = visibleItems.length;
         return ((prev + delta) % len + len) % len;
       });
     },
-    [items.length],
+    [visibleItems.length],
   );
 
   const actionButtons = useMemo<DeckActionButton[]>(() => {
@@ -355,7 +415,7 @@ export default function CaptainFocusTriageDeck({
         const btn = actionButtons[idx];
         if (btn) {
           e.preventDefault();
-          void runGuardedAction(btn.id, btn.run);
+          triggerItemAction(currentItem.id, btn.run);
         }
         return;
       }
@@ -381,13 +441,13 @@ export default function CaptainFocusTriageDeck({
     minimized,
     actionButtons,
     stepCard,
-    runGuardedAction,
+    triggerItemAction,
     handleJump,
     onJumpToMessage,
     setMinimizedPersisted,
   ]);
 
-  if (items.length === 0) {
+  if (visibleItems.length === 0) {
     if (!showClearedPill) return null;
     return (
       <div
@@ -401,8 +461,12 @@ export default function CaptainFocusTriageDeck({
     );
   }
 
-  const effectiveAllCount = Math.max(totalPendingCount ?? items.length, items.length);
-  const topItem = items[0];
+  const optimisticallyHiddenCount = items.length - visibleItems.length;
+  const effectiveAllCount = Math.max(
+    (totalPendingCount ?? items.length) - optimisticallyHiddenCount,
+    visibleItems.length,
+  );
+  const topItem = visibleItems[0];
   const topAccent = getUrgencyAccent(topItem.kind);
 
   // Minimized slim 1-line chip
@@ -424,7 +488,7 @@ export default function CaptainFocusTriageDeck({
             className={cn("h-2 w-2 rounded-full shrink-0", topAccent.dot)}
           />
           <span className="font-semibold text-foreground tabular-nums shrink-0">
-            {t("captain:focusDeck.needActionCount", { count: items.length })}
+            {t("captain:focusDeck.needActionCount", { count: visibleItems.length })}
           </span>
           <span className="text-muted-foreground/70 shrink-0">·</span>
           <span className="truncate text-muted-foreground group-hover:text-foreground transition-colors">
@@ -504,7 +568,7 @@ export default function CaptainFocusTriageDeck({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {items.length > 1 && (
+          {visibleItems.length > 1 && (
             <div className="inline-flex items-center gap-0.5 mr-0.5">
               <span
                 data-testid="focus-deck-stepper"
@@ -512,7 +576,7 @@ export default function CaptainFocusTriageDeck({
               >
                 {t("captain:focusDeck.stepper", {
                   current: clampedIndex + 1,
-                  total: items.length,
+                  total: visibleItems.length,
                 })}
               </span>
               <button
@@ -595,43 +659,33 @@ export default function CaptainFocusTriageDeck({
 
         {/* Action Pills Row */}
         <div className="flex flex-wrap items-center gap-1.5">
-          {actionButtons.map((btn, idx) => {
-            const isRunningThis = busyActionId === btn.id;
-            const isDisabled = busyActionId !== null;
-            return (
-              <button
-                key={btn.id}
-                type="button"
-                data-testid={`focus-deck-action-${idx}`}
-                disabled={isDisabled}
-                title={btn.title}
-                onClick={() => void runGuardedAction(btn.id, btn.run)}
-                className={cn(
-                  "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed",
-                  btn.destructive
-                    ? "border-destructive/35 bg-destructive/10 hover:bg-destructive/20 text-destructive"
-                    : btn.primary
-                      ? accent.primaryBtn
-                      : "border-border bg-background/80 hover:bg-accent text-foreground",
-                )}
-              >
-                {isRunningThis ? (
-                  <Loader2 className="h-3 w-3 animate-spin shrink-0" />
-                ) : (
-                  <kbd className="text-[10px] px-1 rounded border border-current/25 bg-background/50 font-mono leading-tight opacity-80">
-                    {idx + 1}
-                  </kbd>
-                )}
-                <span className="truncate max-w-[200px]">{btn.label}</span>
-              </button>
-            );
-          })}
+          {actionButtons.map((btn, idx) => (
+            <button
+              key={btn.id}
+              type="button"
+              data-testid={`focus-deck-action-${idx}`}
+              title={btn.title}
+              onClick={() => triggerItemAction(currentItem.id, btn.run)}
+              className={cn(
+                "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed",
+                btn.destructive
+                  ? "border-destructive/35 bg-destructive/10 hover:bg-destructive/20 text-destructive"
+                  : btn.primary
+                    ? accent.primaryBtn
+                    : "border-border bg-background/80 hover:bg-accent text-foreground",
+              )}
+            >
+              <kbd className="text-[10px] px-1 rounded border border-current/25 bg-background/50 font-mono leading-tight opacity-80">
+                {idx + 1}
+              </kbd>
+              <span className="truncate max-w-[200px]">{btn.label}</span>
+            </button>
+          ))}
 
           {canReply && !showInlineReplyForm && (
             <button
               type="button"
               data-testid="focus-deck-reply-toggle"
-              disabled={busyActionId !== null}
               onClick={() => setReplyOpen(true)}
               className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-border/80 bg-muted/35 hover:bg-accent text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
             >
@@ -644,21 +698,16 @@ export default function CaptainFocusTriageDeck({
             <button
               type="button"
               data-testid="focus-deck-dismiss"
-              disabled={busyActionId !== null}
               aria-label={t("captain:focusDeck.dismissAria")}
               title={t("captain:focusDeck.dismissTooltip")}
               onClick={() =>
-                void runGuardedAction("dismiss", () =>
+                triggerItemAction(currentItem.id, () =>
                   onDismissItem(currentItem),
                 )
               }
               className="inline-flex items-center justify-center h-7 w-7 rounded-lg text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer ml-auto"
             >
-              {busyActionId === "dismiss" ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <X className="h-3.5 w-3.5" />
-              )}
+              <X className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
@@ -671,13 +720,12 @@ export default function CaptainFocusTriageDeck({
               e.preventDefault();
               const text = replyDraft.trim();
               if (!text) return;
-              void runGuardedAction("reply", async () => {
-                await onReplyToItem(currentItem, text);
-                if (mountedRef.current) {
-                  setReplyDraft("");
-                  setReplyOpen(false);
-                }
-              });
+              const targetItem = currentItem;
+              setReplyDraft("");
+              setReplyOpen(false);
+              triggerItemAction(targetItem.id, () =>
+                onReplyToItem(targetItem, text),
+              );
             }}
             className="flex items-center gap-1.5"
           >
@@ -694,14 +742,10 @@ export default function CaptainFocusTriageDeck({
             <button
               type="submit"
               data-testid="focus-deck-reply-send"
-              disabled={busyActionId !== null || !replyDraft.trim()}
+              disabled={!replyDraft.trim()}
               className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-primary text-primary-foreground text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
             >
-              {busyActionId === "reply" ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <Send className="h-3 w-3" />
-              )}
+              <Send className="h-3 w-3" />
               <span>{t("captain:focusDeck.send")}</span>
             </button>
           </form>
