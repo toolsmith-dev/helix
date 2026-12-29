@@ -1599,7 +1599,7 @@ export default function CaptainPlanDrawer({
         aria-modal="true"
         aria-label={t("planDrawer.ariaLabel")}
         data-testid="captain-plan-drawer"
-        className="relative z-10 w-full sm:w-[560px] lg:w-[640px] max-w-full h-full flex flex-col bg-card text-card-foreground border-l border-border shadow-2xl"
+        className="relative z-10 w-full sm:w-[560px] lg:w-[640px] max-w-full h-dvh pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] flex flex-col bg-card text-card-foreground border-l border-border shadow-2xl"
       >
         {/* Top Header + Draft Bar */}
         <div className="shrink-0 border-b border-border bg-card/95 backdrop-blur-sm">
@@ -1641,7 +1641,7 @@ export default function CaptainPlanDrawer({
                 aria-label={t("planDrawer.closeAria")}
                 title={t("planDrawer.closeTitle")}
                 onClick={onClose}
-                className="p-1.5 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center h-9 w-9 sm:h-7 sm:w-7 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>

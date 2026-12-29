@@ -14,6 +14,7 @@ import {
 import type { Project, Session } from "../types";
 import { cn } from "../lib/utils";
 import { disambiguateCaptainTabTitles } from "../utils/captainTitle";
+import { useHistoryOverlay } from "../hooks/useBrowserNavigationHistory";
 import CaptainScopePicker from "./captain/CaptainScopePicker";
 
 export function formatCompactRelativeTime(
@@ -136,6 +137,8 @@ export default function SimpleModeBar({
     setSwitcherOpen(false);
     setPickerMode("threads");
   };
+
+  useHistoryOverlay("simple-bar:captain-switcher", switcherOpen, closeSwitcher);
 
   useEffect(() => {
     if (!switcherOpen) return;

@@ -1246,14 +1246,14 @@ export default function FirstRunWizardModal({
   const modalContent = (
     <div
       data-testid="first-run-wizard-backdrop"
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-6"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-xs px-3 sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]"
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="first-run-wizard-title"
         data-testid="first-run-wizard-modal"
-        className="w-full max-w-2xl max-h-[90vh] rounded-xl border border-border bg-card text-card-foreground shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-2xl max-h-[90dvh] rounded-xl border border-border bg-card text-card-foreground shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
         <div className="px-5 pt-4 pb-3 border-b border-border/70 flex items-start justify-between gap-3 shrink-0">

@@ -1,4 +1,11 @@
-import { startTransition, useCallback, useEffect, useRef, useState } from "react";
+import {
+  startTransition,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import {
@@ -232,6 +239,12 @@ import SimpleModeBar, {
 } from "./components/SimpleModeBar";
 import NeedsAttentionDrawer from "./components/NeedsAttentionDrawer";
 import { usePendingActions } from "./hooks/usePendingActions";
+import {
+  BrowserHistoryProvider,
+  useBrowserNavigationHistory,
+  useHistoryOverlay,
+  type HelixRouteSnapshot,
+} from "./hooks/useBrowserNavigationHistory";
 import AdvancedModeBottomNav, {
   MobileAdvancedMoreSheet,
   MobileTabSwitcherSheet,
@@ -5571,6 +5584,356 @@ function App() {
     activeProjectId: activeFocusedSessionForDrawer?.project_id ?? null,
   });
 
+  // Unconditional Browser History API routing & overlay stack (must run before
+  // the needsWebPairing early return to keep React hook order identical).
+  const currentHistoryRoute = useMemo<HelixRouteSnapshot>(() => {
+    if (isSimpleMode) {
+      if (simpleShowInbox) {
+        return { uiMode: "simple", view: "inbox" };
+      }
+      if (focusedPrTabId) {
+        return { uiMode: "simple", view: "prs", tabId: focusedPrTabId };
+      }
+      if (focusedIssueTabId) {
+        return { uiMode: "simple", view: "issues", tabId: focusedIssueTabId };
+      }
+      if (showMissionControl || isMissionControlActive) {
+        return { uiMode: "simple", view: "mission_control" };
+      }
+      return { uiMode: "simple", view: "chat", sessionId: focusedSessionId };
+    }
+
+    if (showInbox) {
+      return { uiMode: "advanced", view: "inbox" };
+    }
+    if (focusedPrTabId) {
+      return { uiMode: "advanced", view: "prs", tabId: focusedPrTabId };
+    }
+    if (focusedIssueTabId) {
+      return { uiMode: "advanced", view: "issues", tabId: focusedIssueTabId };
+    }
+    if (showProjectDetail && focusedProjectTabId) {
+      return {
+        uiMode: "advanced",
+        view: "project",
+        projectId: focusedProjectTabId,
+      };
+    }
+    if (showMissionControl || isMissionControlActive) {
+      return { uiMode: "advanced", view: "mission_control" };
+    }
+    return { uiMode: "advanced", view: "session", sessionId: focusedSessionId };
+  }, [
+    isSimpleMode,
+    simpleShowInbox,
+    focusedPrTabId,
+    focusedIssueTabId,
+    showMissionControl,
+    isMissionControlActive,
+    focusedSessionId,
+    showInbox,
+    showProjectDetail,
+    focusedProjectTabId,
+  ]);
+
+  const handleRestoreHistoryRoute = useCallback(
+    (target: HelixRouteSnapshot) => {
+      if (target.uiMode !== settings.uiMode) {
+        commitSettings((prev) => ({ ...prev, uiMode: target.uiMode }));
+      }
+
+      if (target.uiMode === "simple") {
+        switch (target.view) {
+          case "inbox":
+            setSimpleShowInbox(true);
+            setShowMissionControl(false);
+            setShowInbox(false);
+            setFocusedPrTabId(null);
+            setFocusedIssueTabId(null);
+            setFocusedProjectTabId(null);
+            return;
+          case "mission_control":
+            setSimpleShowInbox(false);
+            setFocusedPrTabId(null);
+            setFocusedIssueTabId(null);
+            setFocusedProjectTabId(null);
+            setShowInbox(false);
+            setOpenMissionControlTab(true);
+            setShowMissionControl(true);
+            return;
+          case "prs":
+            setSimpleShowInbox(false);
+            setShowMissionControl(false);
+            setShowInbox(false);
+            setFocusedIssueTabId(null);
+            setFocusedProjectTabId(null);
+            if (
+              target.tabId &&
+              openPrTabs.some((t) => t.id === target.tabId)
+            ) {
+              setFocusedPrTabId(target.tabId);
+            } else {
+              openPullRequestInboxTab();
+            }
+            return;
+          case "issues":
+            setSimpleShowInbox(false);
+            setShowMissionControl(false);
+            setShowInbox(false);
+            setFocusedPrTabId(null);
+            setFocusedProjectTabId(null);
+            if (
+              target.tabId &&
+              openIssueTabs.some((t) => t.id === target.tabId)
+            ) {
+              setFocusedIssueTabId(target.tabId);
+            } else {
+              openIssuesInboxTab();
+            }
+            return;
+          case "chat": {
+            setSimpleShowInbox(false);
+            setShowMissionControl(false);
+            setShowInbox(false);
+            setFocusedProjectTabId(null);
+            setFocusedPrTabId(null);
+            setFocusedIssueTabId(null);
+            if (target.sessionId) {
+              const match =
+                openSessions.find((s) => s.id === target.sessionId) ??
+                allSessions.find((s) => s.id === target.sessionId) ??
+                null;
+              if (match) {
+                openSession(match, "focus");
+              } else {
+                void handleOpenSessionById(target.sessionId);
+              }
+            } else {
+              const captain =
+                openSessions.find((s) => s.session_kind === "captain") ??
+                allSessions.find((s) => s.session_kind === "captain") ??
+                null;
+              if (captain) {
+                openSession(captain, "focus");
+              }
+            }
+            return;
+          }
+        }
+      }
+
+      setSimpleShowInbox(false);
+      switch (target.view) {
+        case "mission_control":
+          setFocusedPrTabId(null);
+          setFocusedIssueTabId(null);
+          setFocusedProjectTabId(null);
+          setShowInbox(false);
+          setOpenMissionControlTab(true);
+          setShowMissionControl(true);
+          return;
+        case "inbox":
+          setFocusedPrTabId(null);
+          setFocusedIssueTabId(null);
+          setFocusedProjectTabId(null);
+          setShowMissionControl(false);
+          setOpenInboxTab(true);
+          setShowInbox(true);
+          return;
+        case "project":
+          setSelectedProjectId(target.projectId);
+          setOpenProjectTabIds((prev) =>
+            prev.includes(target.projectId) ? prev : [...prev, target.projectId],
+          );
+          setFocusedProjectTabId(target.projectId);
+          setFocusedPrTabId(null);
+          setFocusedIssueTabId(null);
+          setShowMissionControl(false);
+          setShowInbox(false);
+          return;
+        case "prs":
+          setShowMissionControl(false);
+          setShowInbox(false);
+          setFocusedIssueTabId(null);
+          setFocusedProjectTabId(null);
+          if (openPrTabs.some((t) => t.id === target.tabId)) {
+            setFocusedPrTabId(target.tabId);
+          } else {
+            openPullRequestInboxTab();
+          }
+          return;
+        case "issues":
+          setShowMissionControl(false);
+          setShowInbox(false);
+          setFocusedPrTabId(null);
+          setFocusedProjectTabId(null);
+          if (openIssueTabs.some((t) => t.id === target.tabId)) {
+            setFocusedIssueTabId(target.tabId);
+          } else {
+            openIssuesInboxTab();
+          }
+          return;
+        case "session": {
+          setShowMissionControl(false);
+          setShowInbox(false);
+          setFocusedProjectTabId(null);
+          setFocusedPrTabId(null);
+          setFocusedIssueTabId(null);
+          if (target.sessionId) {
+            const match =
+              openSessions.find((s) => s.id === target.sessionId) ??
+              allSessions.find((s) => s.id === target.sessionId) ??
+              null;
+            if (match) {
+              openSession(match, "focus");
+            } else {
+              void handleOpenSessionById(target.sessionId);
+            }
+          }
+          return;
+        }
+      }
+    },
+    [
+      settings.uiMode,
+      commitSettings,
+      openPrTabs,
+      openPullRequestInboxTab,
+      openIssueTabs,
+      openIssuesInboxTab,
+      openSessions,
+      allSessions,
+    ],
+  );
+
+  const handleTrimSimpleOverlay = useCallback((targetDepth: number) => {
+    setSimpleOverlayStack((prev) =>
+      targetDepth <= 0 ? [] : prev.slice(0, targetDepth),
+    );
+  }, []);
+
+  const browserHistoryController = useBrowserNavigationHistory({
+    enabled: !needsWebPairing,
+    route: currentHistoryRoute,
+    simpleOverlayDepth: isSimpleMode ? simpleOverlayStack.length : 0,
+    onRestoreRoute: handleRestoreHistoryRoute,
+    onTrimSimpleOverlay: handleTrimSimpleOverlay,
+  });
+
+  const appHistoryOverlayOpts = useMemo(
+    () => ({
+      enabled: !needsWebPairing,
+      controller: browserHistoryController,
+    }),
+    [needsWebPairing, browserHistoryController],
+  );
+
+  useHistoryOverlay(
+    "app:mobile-sidebar",
+    isMobile && !isSimpleMode && sidebarOpen,
+    () => setSidebarOpen(false),
+    appHistoryOverlayOpts,
+  );
+  useHistoryOverlay(
+    "app:mobile-tab-switcher",
+    isMobile && !isSimpleMode && mobileTabSwitcherOpen,
+    () => setMobileTabSwitcherOpen(false),
+    appHistoryOverlayOpts,
+  );
+  useHistoryOverlay(
+    "app:mobile-more-sheet",
+    isMobile && !isSimpleMode && mobileMoreSheetOpen,
+    () => setMobileMoreSheetOpen(false),
+    appHistoryOverlayOpts,
+  );
+  useHistoryOverlay(
+    "app:backends",
+    showBackends,
+    () => setShowBackends(false),
+    appHistoryOverlayOpts,
+  );
+  useHistoryOverlay(
+    "app:mcp-servers",
+    showMcpServers,
+    () => setShowMcpServers(false),
+    appHistoryOverlayOpts,
+  );
+  useHistoryOverlay(
+    "app:usage-report",
+    showUsageReport,
+    () => setShowUsageReport(false),
+    appHistoryOverlayOpts,
+  );
+  useHistoryOverlay(
+    "app:memory",
+    showMemory,
+    () => setShowMemory(false),
+    appHistoryOverlayOpts,
+  );
+  useHistoryOverlay(
+    "app:import-sessions",
+    showImportSessions,
+    () => setShowImportSessions(false),
+    appHistoryOverlayOpts,
+  );
+  useHistoryOverlay(
+    "app:pull-remote-project",
+    showPullRemoteProject,
+    () => setShowPullRemoteProject(false),
+    appHistoryOverlayOpts,
+  );
+  useHistoryOverlay(
+    "app:worker-sync-project",
+    Boolean(workerSyncProject),
+    () => setWorkerSyncProject(null),
+    appHistoryOverlayOpts,
+  );
+  useHistoryOverlay(
+    "app:create-project",
+    showCreateProject,
+    () => {
+      setPendingNewProjectForSessionId(null);
+      setShowCreateProject(false);
+    },
+    appHistoryOverlayOpts,
+  );
+  useHistoryOverlay(
+    "app:shortcuts-modal",
+    showShortcutsModal,
+    () => setShowShortcutsModal(false),
+    appHistoryOverlayOpts,
+  );
+  useHistoryOverlay(
+    "app:command-palette",
+    showPalette,
+    () => setShowPalette(false),
+    appHistoryOverlayOpts,
+  );
+  useHistoryOverlay(
+    "app:settings",
+    showSettings,
+    () => setShowSettings(false),
+    appHistoryOverlayOpts,
+  );
+  useHistoryOverlay(
+    "app:onboarding-wizard",
+    showOnboardingWizard,
+    handleOnboardingSkip,
+    appHistoryOverlayOpts,
+  );
+  useHistoryOverlay(
+    "app:needs-attention-drawer",
+    needsAttentionDrawerOpen,
+    () => setNeedsAttentionDrawerOpen(false),
+    appHistoryOverlayOpts,
+  );
+  useHistoryOverlay(
+    "app:delete-running-session",
+    Boolean(pendingDeleteSession),
+    () => setPendingDeleteSession(null),
+    appHistoryOverlayOpts,
+  );
+
   if (needsWebPairing) {
     const hasSavedRemotes = listRemoteBackends().length > 0;
     return (
@@ -5818,6 +6181,7 @@ function App() {
   );
 
   return (
+    <BrowserHistoryProvider value={browserHistoryController}>
     <div className="fixed inset-0 flex flex-col h-dvh w-full overflow-hidden bg-background helix-glass-canvas text-foreground pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
       <AppTooltipLayer />
       <TitleBar
@@ -7191,19 +7555,19 @@ function App() {
                 className="flex-1 bg-black/35 backdrop-blur-[1px] cursor-default"
               />
               <div className="relative w-full max-w-3xl h-full bg-background border-l border-border shadow-2xl flex flex-col min-w-0">
-                <div className="px-3 py-2 border-b border-border/70 bg-muted/25 flex items-center justify-between gap-2 shrink-0">
+                <div className="px-2.5 sm:px-3 py-1.5 sm:py-2 border-b border-border/70 bg-muted/25 flex items-center justify-between gap-2 min-w-0 shrink-0">
                   <button
                     type="button"
                     data-testid="simple-workstream-back"
                     onClick={() =>
                       setSimpleOverlayStack((prev) => prev.slice(0, -1))
                     }
-                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-accent text-xs font-medium text-foreground transition-colors cursor-pointer shrink-0"
+                    className="inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-0 px-2 py-1 rounded-md hover:bg-accent text-xs font-medium text-foreground transition-colors cursor-pointer shrink-0"
                   >
                     <ArrowLeft className="h-3.5 w-3.5" />
                     <span>{topSimpleOverlay.backLabel}</span>
                   </button>
-                  <span className="text-xs text-muted-foreground truncate">
+                  <span className="text-xs text-muted-foreground truncate min-w-0">
                     {topSimpleOverlay.kind === "session"
                       ? topSimpleOverlay.session.title
                       : (projects.find((p) => p.id === topSimpleOverlay.projectId)
@@ -7213,6 +7577,7 @@ function App() {
                     <button
                       type="button"
                       data-testid="simple-overlay-open-advanced"
+                      aria-label={t("simpleDrawer.openInAdvancedTitle")}
                       title={t("simpleDrawer.openInAdvancedTitle")}
                       onClick={() => {
                         const entry = topSimpleOverlay;
@@ -7238,18 +7603,18 @@ function App() {
                           setShowInbox(false);
                         }
                       }}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-accent text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 px-2 py-1 rounded-md hover:bg-accent text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                     >
-                      <span>{t("simpleDrawer.openInAdvanced")}</span>
-                      <ArrowUpRight className="h-3 w-3" />
+                      <span className="hidden sm:inline">{t("simpleDrawer.openInAdvanced")}</span>
+                      <ArrowUpRight className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                     </button>
                     <button
                       type="button"
                       aria-label={t("simpleDrawer.closeDrawerAria")}
                       onClick={() => setSimpleOverlayStack([])}
-                      className="p-1 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                      className="inline-flex items-center justify-center h-9 w-9 sm:h-7 sm:w-7 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                     >
-                      <X className="h-3.5 w-3.5" />
+                      <X className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                     </button>
                   </div>
                 </div>
@@ -7979,6 +8344,7 @@ function App() {
       />
       <AppContextMenu />
     </div>
+    </BrowserHistoryProvider>
   );
 }
 
