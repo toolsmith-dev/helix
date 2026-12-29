@@ -632,4 +632,69 @@ describe("SimpleModeBar", () => {
       screen.queryByTestId("simple-needs-attention-count"),
     ).not.toBeInTheDocument();
   });
+
+  it("portals the Captain switcher menu to document.body above overlays with Escape and outside-click dismissal", async () => {
+    const user = userEvent.setup();
+    const onSelectCaptainSession = vi.fn();
+
+    render(
+      <SimpleModeBar
+        captainSessions={captainSessions}
+        activeCaptainSessionId="cap-1"
+        projects={projects}
+        inboxBadgeCount={0}
+        showingInbox={false}
+        onSelectCaptainSession={onSelectCaptainSession}
+        onNewCaptainSession={vi.fn()}
+        onToggleInbox={vi.fn()}
+      />,
+    );
+
+    const bar = screen.getByTestId("simple-mode-bar");
+    const trigger = screen.getByTestId("simple-captain-switcher");
+    vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue({
+      top: 48,
+      bottom: 76,
+      left: 10,
+      right: 170,
+      width: 160,
+      height: 28,
+      x: 10,
+      y: 48,
+      toJSON: () => ({}),
+    });
+
+    await user.click(trigger);
+    const menu = screen.getByTestId("simple-captain-switcher-menu");
+    // Escapes SimpleModeBar's z-20 stacking context into document.body at z-[90]
+    expect(bar.contains(menu)).toBe(false);
+    expect(menu.parentElement).toBe(document.body);
+    expect(menu.className).toContain("fixed");
+    expect(menu.className).toContain("z-[90]");
+    expect(menu.style.top).toBe("82px");
+    expect(menu.style.left).toBe("10px");
+
+    // Escape closes switcher and restores focus to trigger
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByTestId("simple-captain-switcher-menu"),
+    ).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(trigger);
+
+    // Outside click dismisses switcher
+    await user.click(trigger);
+    expect(screen.getByTestId("simple-captain-switcher-menu")).toBeInTheDocument();
+    await user.click(document.body);
+    expect(
+      screen.queryByTestId("simple-captain-switcher-menu"),
+    ).not.toBeInTheDocument();
+
+    // Clicking a Captain row inside the portaled menu selects it
+    await user.click(trigger);
+    await user.click(screen.getByRole("menuitem", { name: /helix-acp Captain/i }));
+    expect(onSelectCaptainSession).toHaveBeenCalledWith(captainSessions[1]);
+    expect(
+      screen.queryByTestId("simple-captain-switcher-menu"),
+    ).not.toBeInTheDocument();
+  });
 });

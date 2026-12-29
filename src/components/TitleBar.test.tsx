@@ -671,4 +671,67 @@ describe("TitleBar", () => {
       screen.queryByTestId("mobile-current-tab-trigger"),
     ).not.toBeInTheDocument();
   });
+
+  it("portals the Helix app menu to document.body above session overlays with Escape and outside-click dismissal", async () => {
+    const user = userEvent.setup();
+    const onOpenSettings = vi.fn();
+    const parentKeydownSpy = vi.fn();
+    window.addEventListener("keydown", parentKeydownSpy);
+
+    try {
+      render(
+        <TitleBar
+          uiMode="simple"
+          onOpenSettings={onOpenSettings}
+          onNewQuickChat={vi.fn()}
+        />,
+      );
+
+      const titleBar = screen.getByTestId("title-bar");
+      const logoMenuBtn = screen.getByRole("button", { name: "Helix menu" });
+      vi.spyOn(logoMenuBtn, "getBoundingClientRect").mockReturnValue({
+        top: 2,
+        bottom: 42,
+        left: 6,
+        right: 46,
+        width: 40,
+        height: 40,
+        x: 6,
+        y: 2,
+        toJSON: () => ({}),
+      });
+
+      await user.click(logoMenuBtn);
+      const menu = screen.getByTestId("helix-app-menu");
+      expect(menu).toHaveAttribute("role", "menu");
+      // Must escape TitleBar's sticky z-40 stacking context into document.body
+      expect(titleBar.contains(menu)).toBe(false);
+      expect(menu.parentElement).toBe(document.body);
+      expect(menu.className).toContain("fixed");
+      expect(menu.className).toContain("z-[90]");
+      expect(menu.style.position).toBe("fixed");
+      expect(menu.style.top).toBe("48px");
+      expect(menu.style.left).toBe("6px");
+
+      // Pressing Escape closes the menu without leaking to underlying bubble listeners
+      await user.keyboard("{Escape}");
+      expect(screen.queryByTestId("helix-app-menu")).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(logoMenuBtn);
+      expect(parentKeydownSpy).not.toHaveBeenCalled();
+
+      // Clicking outside dismisses the portaled menu
+      await user.click(logoMenuBtn);
+      expect(screen.getByTestId("helix-app-menu")).toBeInTheDocument();
+      await user.click(document.body);
+      expect(screen.queryByTestId("helix-app-menu")).not.toBeInTheDocument();
+
+      // Clicking an item inside the portaled menu triggers the action and closes
+      await user.click(logoMenuBtn);
+      await user.click(screen.getByRole("menuitem", { name: /Settings/i }));
+      expect(onOpenSettings).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("helix-app-menu")).not.toBeInTheDocument();
+    } finally {
+      window.removeEventListener("keydown", parentKeydownSpy);
+    }
+  });
 });

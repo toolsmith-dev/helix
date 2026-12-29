@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
   Bell,
@@ -14,6 +15,7 @@ import {
 import type { Project, Session } from "../types";
 import { cn } from "../lib/utils";
 import { disambiguateCaptainTabTitles } from "../utils/captainTitle";
+import { useAnchoredPopoverPosition } from "../utils/useAnchoredPopoverPosition";
 import { useHistoryOverlay } from "../hooks/useBrowserNavigationHistory";
 import CaptainScopePicker from "./captain/CaptainScopePicker";
 
@@ -96,6 +98,18 @@ export default function SimpleModeBar({
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [pickerMode, setPickerMode] = useState<"threads" | "new">("threads");
   const switcherRef = useRef<HTMLDivElement | null>(null);
+  const switcherTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const switcherMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const switcherPosition = useAnchoredPopoverPosition({
+    open: switcherOpen,
+    anchorRef: switcherTriggerRef,
+    popoverRef: switcherMenuRef,
+    preferredWidth: 288,
+    align: "start",
+    offset: 6,
+    margin: 10,
+  });
 
   const activeSession =
     captainSessions.find((s) => s.id === activeCaptainSessionId) ??
@@ -145,24 +159,31 @@ export default function SimpleModeBar({
 
   useEffect(() => {
     if (!switcherOpen) return;
-    const onMouseDown = (e: MouseEvent) => {
+    const onPointerOutside = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
       if (
-        switcherRef.current &&
-        !switcherRef.current.contains(e.target as Node)
+        target &&
+        !switcherRef.current?.contains(target) &&
+        !switcherMenuRef.current?.contains(target)
       ) {
         closeSwitcher();
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         closeSwitcher();
+        switcherTriggerRef.current?.focus();
       }
     };
-    window.addEventListener("mousedown", onMouseDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("mousedown", onPointerOutside);
+    window.addEventListener("touchstart", onPointerOutside, { passive: true });
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
-      window.removeEventListener("mousedown", onMouseDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("mousedown", onPointerOutside);
+      window.removeEventListener("touchstart", onPointerOutside);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [switcherOpen]);
 
@@ -239,6 +260,7 @@ export default function SimpleModeBar({
       <div className="col-start-1 row-start-1 flex items-center gap-2 min-w-0 max-w-full justify-self-start">
         <div ref={switcherRef} className="relative min-w-0 max-w-full">
           <button
+            ref={switcherTriggerRef}
             type="button"
             data-testid="simple-captain-switcher"
             aria-haspopup="menu"
@@ -278,17 +300,31 @@ export default function SimpleModeBar({
             />
           </button>
 
-          {switcherOpen && (
-            <div
-              role="menu"
-              aria-label={
-                pickerMode === "new"
-                  ? t("navigation:simpleMode.newCaptainScope")
-                  : t("navigation:simpleMode.captainThreadsAria")
-              }
-              data-testid="simple-captain-switcher-menu"
-              className="absolute left-0 top-full mt-1.5 w-72 max-w-[calc(100vw-1.25rem)] sm:max-w-[calc(100vw-1.5rem)] rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 z-50 text-xs"
-            >
+          {switcherOpen &&
+            (() => {
+              const menuContent = (
+                <div
+                  ref={switcherMenuRef}
+                  role="menu"
+                  aria-label={
+                    pickerMode === "new"
+                      ? t("navigation:simpleMode.newCaptainScope")
+                      : t("navigation:simpleMode.captainThreadsAria")
+                  }
+                  data-testid="simple-captain-switcher-menu"
+                  style={{
+                    position: "fixed",
+                    left: switcherPosition?.left ?? 10,
+                    width: switcherPosition?.width ?? 288,
+                    maxHeight: switcherPosition?.maxHeight,
+                    ...(switcherPosition?.top !== undefined
+                      ? { top: switcherPosition.top }
+                      : switcherPosition?.bottom !== undefined
+                        ? { bottom: switcherPosition.bottom }
+                        : { top: 88 }),
+                  }}
+                  className="fixed z-[90] max-w-[calc(100vw-1.25rem)] sm:max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 text-xs select-none"
+                >
               {pickerMode === "new" ? (
                 <CaptainScopePicker
                   projects={projects}
@@ -417,8 +453,12 @@ export default function SimpleModeBar({
                   )}
                 </>
               )}
-            </div>
-          )}
+                </div>
+              );
+              return typeof document !== "undefined"
+                ? createPortal(menuContent, document.body)
+                : menuContent;
+            })()}
         </div>
       </div>
 
