@@ -40,6 +40,21 @@ describe("workstreamTiming", () => {
       expect(formatWorkstreamDuration(90_000_000)).toBe("1d 01h");
     });
 
+    it("drops seconds over 1 minute when compact is true while keeping seconds under 1 minute", () => {
+      expect(formatWorkstreamDuration(25_000, { compact: true })).toBe("25s");
+      expect(formatWorkstreamDuration(59_000, { compact: true })).toBe("59s");
+      expect(formatWorkstreamDuration(60_000, { compact: true })).toBe("1m");
+      expect(formatWorkstreamDuration(63_000, { compact: true })).toBe("1m");
+      expect(formatWorkstreamDuration(730_000, { compact: true })).toBe("12m");
+      expect(formatWorkstreamDuration(3_599_000, { compact: true })).toBe("59m");
+      expect(formatWorkstreamDuration(3_930_000, { compact: true })).toBe(
+        "1h 05m",
+      );
+      expect(formatWorkstreamDuration(90_000_000, { compact: true })).toBe(
+        "1d 01h",
+      );
+    });
+
     it("omits 0s and negative durations by default, but allows 0s for live elapsed", () => {
       expect(formatWorkstreamDuration(0)).toBeNull();
       expect(formatWorkstreamDuration(999)).toBeNull();
@@ -105,10 +120,13 @@ describe("workstreamTiming", () => {
 
       expect(display).not.toBeNull();
       expect(display?.inlineText).toBe("2m 14s");
+      expect(display?.durationText).toBe("2m 14s");
+      expect(display?.exactDurationText).toBe("2m 14s");
+      expect(display?.relativeText).toBeNull();
       expect(display?.tooltip).toMatch(/^Started: .+ · Elapsed: 2m 14s$/);
     });
 
-    it("formats completed duration + relative finished time and tooltip", () => {
+    it("formats compact completed duration + relative finished time while keeping exact seconds in tooltip", () => {
       const started = new Date(2026, 2, 20, 10, 42, 0).toISOString();
       const completed = new Date(2026, 2, 20, 10, 46, 12).toISOString(); // 4m 12s duration, 3m ago
       const ws = makeWorkstream({
@@ -124,10 +142,34 @@ describe("workstreamTiming", () => {
       });
 
       expect(display).not.toBeNull();
-      expect(display?.inlineText).toBe("4m 12s · 3m ago");
+      expect(display?.inlineText).toBe("4m · 3m ago");
+      expect(display?.durationText).toBe("4m");
+      expect(display?.exactDurationText).toBe("4m 12s");
+      expect(display?.relativeText).toBe("3m ago");
       expect(display?.tooltip).toMatch(
         /^Started: .+ · Finished: .+ · Duration: 4m 12s$/,
       );
+    });
+
+    it("keeps seconds for completed durations under 1 minute", () => {
+      const started = new Date(2026, 2, 20, 10, 45, 47).toISOString();
+      const completed = new Date(2026, 2, 20, 10, 46, 12).toISOString(); // 25s duration, 3m ago
+      const ws = makeWorkstream({
+        startedAt: started,
+        completedAt: completed,
+      });
+
+      const display = getWorkstreamTimingDisplay(ws, {
+        isActiveLive: false,
+        nowMs: now,
+        locale: "en-US",
+      });
+
+      expect(display?.durationText).toBe("25s");
+      expect(display?.exactDurationText).toBe("25s");
+      expect(display?.relativeText).toBe("3m ago");
+      expect(display?.inlineText).toBe("25s · 3m ago");
+      expect(display?.tooltip).toMatch(/Duration: 25s$/);
     });
 
     it("falls back cleanly to createdAt/updatedAt when startedAt/completedAt are omitted", () => {
@@ -146,7 +188,9 @@ describe("workstreamTiming", () => {
         locale: "en-US",
       });
 
-      expect(display?.inlineText).toBe("4m 12s · 3m ago");
+      expect(display?.inlineText).toBe("4m · 3m ago");
+      expect(display?.durationText).toBe("4m");
+      expect(display?.exactDurationText).toBe("4m 12s");
     });
 
     it("omits duration gracefully when duration is 0s or negative", () => {
@@ -161,6 +205,8 @@ describe("workstreamTiming", () => {
         locale: "en-US",
       });
       expect(zeroDisplay?.inlineText).toBe("3m ago");
+      expect(zeroDisplay?.durationText).toBeNull();
+      expect(zeroDisplay?.relativeText).toBe("3m ago");
       expect(zeroDisplay?.tooltip).not.toContain("Duration:");
 
       const negativeWs = makeWorkstream({
@@ -173,6 +219,7 @@ describe("workstreamTiming", () => {
         locale: "en-US",
       });
       expect(negativeDisplay?.inlineText).toBe("3m ago");
+      expect(negativeDisplay?.durationText).toBeNull();
       expect(negativeDisplay?.tooltip).not.toContain("Duration:");
     });
 
@@ -190,7 +237,7 @@ describe("workstreamTiming", () => {
         locale: "en-US",
       });
 
-      expect(display?.inlineText).toBe("4m 12s · Mar 12");
+      expect(display?.inlineText).toBe("4m · Mar 12");
       expect(display?.tooltip).toContain("Mar 12");
       expect(display?.tooltip).toContain("Duration: 4m 12s");
     });
