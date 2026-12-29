@@ -47,6 +47,12 @@
     "startConversation": "开始对话",
     "askAnything": "输入任何问题或描述任务即可开始。"
   },
+  "loadingState": {
+    "loadingConversation": "正在加载对话...",
+    "loadFailed": "无法加载对话",
+    "loadFailedHint": "请检查网络连接后重试。",
+    "retry": "重试"
+  },
   "sidePanel": {
     "back": "返回",
     "backToChat": "返回对话",

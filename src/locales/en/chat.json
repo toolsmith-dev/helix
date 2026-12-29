@@ -47,6 +47,12 @@
     "startConversation": "Start a conversation",
     "askAnything": "Ask anything or describe a task to get started."
   },
+  "loadingState": {
+    "loadingConversation": "Loading conversation...",
+    "loadFailed": "Couldn't load conversation",
+    "loadFailedHint": "Check your connection and try again.",
+    "retry": "Retry"
+  },
   "sidePanel": {
     "back": "Back",
     "backToChat": "Back to Chat",

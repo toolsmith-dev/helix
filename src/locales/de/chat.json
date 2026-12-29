@@ -47,6 +47,12 @@
     "startConversation": "Unterhaltung starten",
     "askAnything": "Stelle eine Frage oder beschreibe eine Aufgabe, um loszulegen."
   },
+  "loadingState": {
+    "loadingConversation": "Unterhaltung wird geladen...",
+    "loadFailed": "Unterhaltung konnte nicht geladen werden",
+    "loadFailedHint": "Überprüfe deine Verbindung und versuche es erneut.",
+    "retry": "Erneut versuchen"
+  },
   "sidePanel": {
     "back": "Zurück",
     "backToChat": "Zurück zum Chat",

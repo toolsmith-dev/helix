@@ -11,6 +11,7 @@ import SessionView from "../SessionView";
 import { listTeamworkRunsForSession } from "../../api";
 import { DEFAULT_SETTINGS } from "../../settings";
 import { clearAllSessionSidePanelStates } from "../../utils/sessionSidePanelState";
+import { clearAllCachedSessionMessages } from "../../utils/sessionMessagesCache";
 import {
   getPendingQueueState,
   replacePendingQueueState,
@@ -256,6 +257,7 @@ describe("SessionView Captain Mode integration", () => {
   beforeEach(() => {
     listeners.clear();
     clearAllSessionSidePanelStates();
+    clearAllCachedSessionMessages();
     replacePendingQueueState("cap-1", null);
     localStorage.clear();
     vi.clearAllMocks();
@@ -1031,6 +1033,7 @@ describe("SessionView Captain Mode integration", () => {
   });
 
   it("hides turns/steps telemetry pill on 0-turn sessions with partial stats and hides CaptainStatusBar in Simple Mode", async () => {
+    listMessagesMock.mockResolvedValue([]);
     getSessionStatsMock.mockResolvedValueOnce({
       // Simulate partial backend payload with missing turns/steps
       contextSize: 200_000,

@@ -15,7 +15,11 @@ import { useTranslation } from "react-i18next";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { useAnchoredPopoverPosition } from "../utils/useAnchoredPopoverPosition";
 import { useHistoryOverlay } from "../hooks/useBrowserNavigationHistory";
-import { backendListen as listen, isTauriEnv } from "../backend";
+import {
+  backendListen as listen,
+  getActiveBackendId,
+  isTauriEnv,
+} from "../backend";
 import { AppControlActionError, type SessionControlHandle } from "../appControl";
 import {
   AlertTriangle,
@@ -365,6 +369,10 @@ import {
   type TeamworkCanvasTab,
 } from "../utils/sessionTeamworkViewState";
 import {
+  getCachedSessionMessages,
+  setCachedSessionMessages,
+} from "../utils/sessionMessagesCache";
+import {
   computeMessageDurationMs,
   formatElapsedDuration,
   formatResponseDuration,
@@ -597,6 +605,28 @@ import {
   updateTeamworkTask,
   upsertTeamworkTask,
 } from "../api";
+
+function resolveActiveBackendId(): string {
+  return typeof getActiveBackendId === "function"
+    ? getActiveBackendId()
+    : "local";
+}
+
+function formatMessagesLoadError(err: unknown): string | null {
+  if (err instanceof Error) {
+    const trimmed = err.message.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (typeof err === "string") {
+    const trimmed = err.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (err !== undefined && err !== null) {
+    const trimmed = String(err).trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  return null;
+}
 
 function isPendingQueueStateResponse(
   value: unknown,
@@ -1094,10 +1124,73 @@ export default function SessionView({
   autoOpenBrowserRef.current = activeSettings.autoOpenBrowserPanel;
   const isVisibleRef = useRef(isVisible);
   isVisibleRef.current = isVisible;
-  const [messages, setMessages] = useState<Message[]>([]);
+  const [messages, setMessages] = useState<Message[]>(() => {
+    const cached = getCachedSessionMessages(
+      resolveActiveBackendId(),
+      session.id,
+    );
+    return cached ? cached.messages : [];
+  });
+  const [messagesLoadState, setMessagesLoadState] = useState<{
+    sessionId: string;
+    backendId: string;
+    status: "loading" | "ready" | "error";
+    error: string | null;
+    fromCache: boolean;
+  }>(() => {
+    const backendId = resolveActiveBackendId();
+    const cached = getCachedSessionMessages(backendId, session.id);
+    return cached
+      ? {
+          sessionId: session.id,
+          backendId,
+          status: "ready",
+          error: null,
+          fromCache: true,
+        }
+      : {
+          sessionId: session.id,
+          backendId,
+          status: "loading",
+          error: null,
+          fromCache: false,
+        };
+  });
+  const isMountedRef = useRef(true);
+  const loadMessagesRequestSeqRef = useRef(0);
+  const initializedMessagesKeyRef = useRef<string>(
+    `${resolveActiveBackendId()}::${session.id}`,
+  );
   const [input, setInputState] = useState(() => getSessionDraft(session.id));
   const sessionIdRef = useRef(session.id);
   sessionIdRef.current = session.id;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (
+      messagesLoadState.sessionId !== session.id ||
+      messagesLoadState.status !== "ready"
+    ) {
+      return;
+    }
+    const activeBackendId = resolveActiveBackendId();
+    if (messagesLoadState.backendId !== activeBackendId) {
+      return;
+    }
+    setCachedSessionMessages(activeBackendId, session.id, messages);
+  }, [
+    messages,
+    messagesLoadState.sessionId,
+    messagesLoadState.backendId,
+    messagesLoadState.status,
+    session.id,
+  ]);
   const detachingWindowRef = useRef(false);
   const [isDetachingLocal, setIsDetachingLocal] = useState(false);
   const dockingWindowRef = useRef(false);
@@ -3411,7 +3504,18 @@ export default function SessionView({
     () => resolveConfigLabel(configOptions, "model"),
     [configOptions],
   );
+  const activeBackendIdForMessages = resolveActiveBackendId();
+  const isMessagesForCurrentContext =
+    messagesLoadState.sessionId === session.id &&
+    messagesLoadState.backendId === activeBackendIdForMessages;
+  const isMessagesReady =
+    isMessagesForCurrentContext && messagesLoadState.status === "ready";
+  const isMessagesError =
+    isMessagesForCurrentContext && messagesLoadState.status === "error";
+  const isMessagesLoading =
+    !isMessagesForCurrentContext || messagesLoadState.status === "loading";
   const isCenteredEmptyChat =
+    isMessagesReady &&
     messages.length === 0 &&
     !isLoading &&
     !activeTeamworkRun &&
@@ -4505,6 +4609,31 @@ export default function SessionView({
     backendDispatchedTurnRef.current = false;
     setLiveStateHydratedSessionId(null);
     setMessagesLoadedForSessionId(null);
+    const currentBackendId = resolveActiveBackendId();
+    const nextMessagesKey = `${currentBackendId}::${session.id}`;
+    if (initializedMessagesKeyRef.current !== nextMessagesKey) {
+      initializedMessagesKeyRef.current = nextMessagesKey;
+      const cached = getCachedSessionMessages(currentBackendId, session.id);
+      if (cached) {
+        setMessages(cached.messages);
+        setMessagesLoadState({
+          sessionId: session.id,
+          backendId: currentBackendId,
+          status: "ready",
+          error: null,
+          fromCache: true,
+        });
+      } else {
+        setMessages([]);
+        setMessagesLoadState({
+          sessionId: session.id,
+          backendId: currentBackendId,
+          status: "loading",
+          error: null,
+          fromCache: false,
+        });
+      }
+    }
     suppressedAutoScrollForTokenRef.current = null;
     setInputState(getSessionDraft(session.id));
     setAttachmentsState(getSessionDraftAttachments(session.id));
@@ -4668,21 +4797,41 @@ export default function SessionView({
 
     void Promise.all([
       loadMessages()
-        .then(() => getSessionLiveState?.(session.id))
-        .then((live) => {
-          if (
-            live?.isRunning ||
-            (live?.pendingPermissions?.length ?? 0) > 0 ||
-            (live?.consoleEntries?.length ?? 0) > 0 ||
-            (live?.acpLogs?.length ?? 0) > 0
-          ) {
-            applyHydratedLiveState(live);
-          }
+        .then(() => {
+          if (!active || sessionIdRef.current !== session.id) return;
+          return getSessionLiveState?.(session.id)
+            .then((live) => {
+              if (
+                live?.isRunning ||
+                (live?.pendingPermissions?.length ?? 0) > 0 ||
+                (live?.consoleEntries?.length ?? 0) > 0 ||
+                (live?.acpLogs?.length ?? 0) > 0
+              ) {
+                applyHydratedLiveState(live);
+              }
+            })
+            .catch(() => {});
         })
-        .catch(() => {
-          if (active && sessionIdRef.current === session.id) {
-            setMessagesLoadedForSessionId(session.id);
-          }
+        .catch((err) => {
+          if (!active || sessionIdRef.current !== session.id) return;
+          const errMsg = formatMessagesLoadError(err);
+          const backendId = resolveActiveBackendId();
+          setMessagesLoadState((prev) => {
+            if (
+              prev.sessionId === session.id &&
+              prev.backendId === backendId &&
+              prev.status === "ready"
+            ) {
+              return prev;
+            }
+            return {
+              sessionId: session.id,
+              backendId,
+              status: "error",
+              error: errMsg,
+              fromCache: false,
+            };
+          });
         }),
       hydratePendingMessages(),
     ]).finally(() => {
@@ -4772,23 +4921,45 @@ export default function SessionView({
       isLoadingRef.current = true;
       setIsLoading(true);
       setError(null);
-      void listMessagesForSession(session.id)
+      const requestedSessionId = session.id;
+      const requestedBackendId = resolveActiveBackendId();
+      void listMessagesForSession(requestedSessionId)
         .then((data) => {
-          if (!active) return;
+          if (
+            !active ||
+            sessionIdRef.current !== requestedSessionId ||
+            resolveActiveBackendId() !== requestedBackendId
+          ) {
+            return;
+          }
+          const safeData = Array.isArray(data) ? data : [];
+          setCachedSessionMessages(
+            requestedBackendId,
+            requestedSessionId,
+            safeData,
+          );
           setMessages((prev) => {
             const tail = prev[prev.length - 1];
             if (tail && tail.id.startsWith("streaming-")) {
-              const lastPersisted = data[data.length - 1];
+              const lastPersisted = safeData[safeData.length - 1];
               if (
                 lastPersisted &&
                 lastPersisted.role === "assistant" &&
                 lastPersisted.content === tail.content
               ) {
-                return data;
+                return safeData;
               }
-              return [...data, tail];
+              return [...safeData, tail];
             }
-            return data;
+            return safeData;
+          });
+          setMessagesLoadedForSessionId(requestedSessionId);
+          setMessagesLoadState({
+            sessionId: requestedSessionId,
+            backendId: requestedBackendId,
+            status: "ready",
+            error: null,
+            fromCache: false,
           });
         })
         .catch(() => {});
@@ -6040,13 +6211,59 @@ export default function SessionView({
 
   const loadMessages = async (): Promise<Message[]> => {
     const requestedSessionId = session.id;
+    const requestedBackendId = resolveActiveBackendId();
+    const requestSeq = ++loadMessagesRequestSeqRef.current;
     const data = await listMessagesForSession(requestedSessionId);
-    if (sessionIdRef.current !== requestedSessionId) {
-      return data;
+    const safeData = Array.isArray(data) ? data : [];
+    if (
+      !isMountedRef.current ||
+      sessionIdRef.current !== requestedSessionId ||
+      resolveActiveBackendId() !== requestedBackendId ||
+      requestSeq < loadMessagesRequestSeqRef.current
+    ) {
+      return safeData;
     }
-    setMessages(data);
+    setCachedSessionMessages(requestedBackendId, requestedSessionId, safeData);
+    setMessages(safeData);
     setMessagesLoadedForSessionId(requestedSessionId);
-    return data;
+    setMessagesLoadState({
+      sessionId: requestedSessionId,
+      backendId: requestedBackendId,
+      status: "ready",
+      error: null,
+      fromCache: false,
+    });
+    return safeData;
+  };
+
+  const retryLoadMessages = async (): Promise<void> => {
+    const requestedSessionId = session.id;
+    const requestedBackendId = resolveActiveBackendId();
+    setMessagesLoadState({
+      sessionId: requestedSessionId,
+      backendId: requestedBackendId,
+      status: "loading",
+      error: null,
+      fromCache: false,
+    });
+    try {
+      await loadMessages();
+    } catch (err) {
+      if (
+        !isMountedRef.current ||
+        sessionIdRef.current !== requestedSessionId ||
+        resolveActiveBackendId() !== requestedBackendId
+      ) {
+        return;
+      }
+      setMessagesLoadState({
+        sessionId: requestedSessionId,
+        backendId: requestedBackendId,
+        status: "error",
+        error: formatMessagesLoadError(err),
+        fromCache: false,
+      });
+    }
   };
 
   const loadAgents = async () => {
@@ -7386,8 +7603,25 @@ export default function SessionView({
             setLiveSubagents([]);
             setPlanEntries([]);
             const refreshed = await listMessagesForSession(turnSessionId);
-            setMessages(refreshed);
-            const last = refreshed[refreshed.length - 1];
+            const safeRefreshed = Array.isArray(refreshed) ? refreshed : [];
+            const activeBackendId = resolveActiveBackendId();
+            setCachedSessionMessages(
+              activeBackendId,
+              turnSessionId,
+              safeRefreshed,
+            );
+            if (isMountedRef.current && sessionIdRef.current === turnSessionId) {
+              setMessages(safeRefreshed);
+              setMessagesLoadedForSessionId(turnSessionId);
+              setMessagesLoadState({
+                sessionId: turnSessionId,
+                backendId: activeBackendId,
+                status: "ready",
+                error: null,
+                fromCache: false,
+              });
+            }
+            const last = safeRefreshed[safeRefreshed.length - 1];
             if (
               (last && (last.role === "error" || last.role === "assistant")) ||
               Boolean(getPendingQueueState(turnSessionId).priorityId)
@@ -11646,7 +11880,69 @@ export default function SessionView({
             toolCalls.length > 0 ||
             planEntries.length > 0
           ) &&
-          (isReadOnlyChildSession ? (
+          (isMessagesLoading ? (
+            <div
+              data-testid="messages-loading-state"
+              role="status"
+              aria-live="polite"
+              className={cn(
+                "flex flex-col items-center justify-center gap-5 px-6 text-center mx-auto w-full max-w-lg",
+                compact ? "py-10 min-h-[180px]" : "py-14 min-h-[280px]",
+              )}
+            >
+              <div
+                aria-hidden="true"
+                className="w-full space-y-3 opacity-80"
+              >
+                <div className="flex justify-end">
+                  <div className="h-9 w-2/5 max-w-[190px] rounded-2xl border border-border/50 bg-muted/55 animate-pulse" />
+                </div>
+                <div className="flex items-start gap-2.5">
+                  <div className="h-6 w-6 shrink-0 rounded-lg border border-border/50 bg-muted/60 animate-pulse" />
+                  <div className="flex-1 space-y-2 pt-0.5">
+                    <div className="h-3.5 w-3/4 rounded-md bg-muted/60 animate-pulse" />
+                    <div className="h-3.5 w-1/2 rounded-md bg-muted/45 animate-pulse" />
+                  </div>
+                </div>
+              </div>
+              <div className="inline-flex items-center gap-2 rounded-full border border-border/60 bg-card/70 px-3.5 py-1.5 text-xs text-muted-foreground shadow-xs">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-primary/80 shrink-0" />
+                <span>{t("chat:loadingState.loadingConversation")}</span>
+              </div>
+            </div>
+          ) : isMessagesError ? (
+            <div
+              data-testid="messages-load-error-state"
+              role="alert"
+              className={cn(
+                "flex flex-col items-center justify-center gap-3 px-6 text-center mx-auto max-w-md",
+                compact ? "py-10 min-h-[180px]" : "py-14 min-h-[260px]",
+              )}
+            >
+              <div className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-destructive/25 bg-destructive/10 text-destructive">
+                <AlertTriangle className="h-4 w-4" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-medium text-foreground">
+                  {t("chat:loadingState.loadFailed")}
+                </p>
+                <p className="text-xs text-muted-foreground break-words [overflow-wrap:anywhere]">
+                  {messagesLoadState.error ||
+                    t("chat:loadingState.loadFailedHint")}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void retryLoadMessages()}
+                className="gap-1.5"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                {t("chat:loadingState.retry")}
+              </Button>
+            </div>
+          ) : isReadOnlyChildSession ? (
             <div
               data-testid="readonly-child-empty-state"
               className="flex flex-col items-center gap-1.5 px-6 mt-10 text-center text-muted-foreground"
@@ -14643,6 +14939,7 @@ export default function SessionView({
                   </div>
                 )}
               {showFullControls &&
+                isMessagesReady &&
                 messages.length === 0 &&
                 !isInactiveTile &&
                 !isMobileCompactComposer &&

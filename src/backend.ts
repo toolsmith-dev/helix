@@ -1,6 +1,10 @@
 import { convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
 import { beginIpcTrace } from "./utils/perfMonitor";
+import {
+  clearAllCachedSessionMessages,
+  clearCachedSessionMessagesForBackend,
+} from "./utils/sessionMessagesCache";
 
 export interface RemoteBackend {
   id: string;
@@ -214,7 +218,11 @@ export function getActiveBackendId(): string {
 }
 
 export function setActiveBackendId(id: string) {
+  const prevId = getActiveBackendId();
   localStorage.setItem(ACTIVE_BACKEND_KEY, id);
+  if (prevId !== id) {
+    clearAllCachedSessionMessages();
+  }
   closeWs(true);
   syncConnectionStateWithActiveBackend(true);
 }
@@ -266,6 +274,7 @@ export function removeRemoteBackend(id: string) {
   const wasActive = getActiveBackendId() === id;
   const next = listRemoteBackends().filter((b) => b.id !== id);
   saveRemoteBackends(next);
+  clearCachedSessionMessagesForBackend(id);
   if (wasActive) {
     setActiveBackendId(isTauriEnv() ? "local" : next[0]?.id ?? "");
   }
@@ -312,6 +321,9 @@ export function updateRemoteBackend(
   };
   backends[idx] = updated;
   saveRemoteBackends(backends);
+  if (nextUrl !== existing.url) {
+    clearCachedSessionMessagesForBackend(id);
+  }
   if (getActiveBackendId() === id) {
     closeWs(true);
     syncConnectionStateWithActiveBackend(true, {

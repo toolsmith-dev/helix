@@ -764,7 +764,9 @@ describe("SessionView (composer)", () => {
     const composerWrapper = screen
       .getByTestId("composer-column")
       .closest("[data-centered]") as HTMLElement;
-    expect(composerWrapper).toHaveAttribute("data-centered", "true");
+    await waitFor(() => {
+      expect(composerWrapper).toHaveAttribute("data-centered", "true");
+    });
 
     await user.type(screen.getByPlaceholderText("Type a message..."), "Hello");
     await user.click(screen.getByRole("button", { name: "Send" }));
