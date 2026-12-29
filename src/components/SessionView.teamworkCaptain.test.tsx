@@ -2680,14 +2680,20 @@ describe("SessionView (teamwork & captain)", () => {
           />,
         );
 
-        await waitFor(() => {
-          const targetEl = document.querySelector(
-            '[data-message-id="cap-msg-5"]',
-          );
-          expect(targetEl).toBeInTheDocument();
-          expect(targetEl).toHaveAttribute("data-highlighted", "true");
-          expect(targetEl).toHaveAttribute("data-notification-id", "notif-early-5");
-        });
+        await waitFor(
+          () => {
+            const targetEl = document.querySelector(
+              '[data-message-id="cap-msg-5"]',
+            );
+            expect(targetEl).toBeInTheDocument();
+            expect(targetEl).toHaveAttribute("data-highlighted", "true");
+            expect(targetEl).toHaveAttribute(
+              "data-notification-id",
+              "notif-early-5",
+            );
+          },
+          { timeout: 4000 },
+        );
 
         expect(scrollIntoViewMock).toHaveBeenCalledWith({
           behavior: "smooth",

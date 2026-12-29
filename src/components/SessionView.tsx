@@ -116,6 +116,7 @@ import type {
   SessionConfigOption,
   SessionGitDiffScope,
   SessionGitDiffView,
+  StartWorkflowRunInput,
   SwarmMemberSnapshot,
   TeamPreset,
   TeamPresetInput,
@@ -126,6 +127,7 @@ import type {
   TeamworkRunStats,
   TeamworkTask,
   ToolCallState,
+  WorkflowSummary,
 } from "../types";
 import TeamworkComposerControl, {
   TeamworkActiveChip,
@@ -156,7 +158,17 @@ import {
   processFilesToAttachments,
   resolveAttachmentSrc,
 } from "../utils/attachments";
-import SessionComposer from "./SessionComposer";
+import SessionComposer, { WorkflowActiveChip } from "./SessionComposer";
+import WorkflowLaunchBar, {
+  type WorkflowLaunchBarHandle,
+} from "./workflows/WorkflowLaunchBar";
+import {
+  buildInitialWorkflowInputs,
+  collectWorkflowLaunchInputs,
+  findPrimaryWorkflowInput,
+  formatWorkflowPipelineSummary,
+  validateWorkflowInputs,
+} from "../utils/workflowComposer";
 import { hasBrowserMicrophoneSupport } from "../utils/voiceRecorder";
 import ProviderQuotaBadge from "./ProviderQuotaBadge";
 import { getCaptainHeaderDisplay } from "../utils/captainTitle";
@@ -474,6 +486,7 @@ import {
   parseSlashArgAutocomplete,
   parseSlashLinkAutocomplete,
   parseSlashResumeAutocomplete,
+  parseSlashWorkflowAutocomplete,
   parseSlashWorkstreamAutocomplete,
   resolveAgentSlashCommandInvocation,
   resolveConfigOptionForCommand,
@@ -592,6 +605,7 @@ import {
   readSessionWorkspaceFile,
   listTeamPresets,
   listTeamworkRunsForSession,
+  listWorkflows,
   listWorkerNodes,
   mergeTeamworkTaskWorktree,
   probeWorkerAgentConfigOptions,
@@ -612,6 +626,7 @@ import {
   switchSessionContext,
   updateTeamworkRunConfig,
   startTeamworkRun,
+  startWorkflowRun,
   updateSessionAgent,
   updateSessionMcpServers,
   updateSessionTitle,
@@ -1179,7 +1194,7 @@ export default function SessionView({
   onDraftActivity,
   onRegisterControlHandle,
 }: SessionViewProps) {
-  const { t } = useTranslation(["chat", "captain", "teamwork"]);
+  const { t } = useTranslation(["chat", "captain", "teamwork", "workflows"]);
   const activeSettings = settings ?? DEFAULT_SETTINGS;
   const autoOpenBrowserRef = useRef(activeSettings.autoOpenBrowserPanel);
   autoOpenBrowserRef.current = activeSettings.autoOpenBrowserPanel;
@@ -3508,6 +3523,60 @@ export default function SessionView({
   );
   const [teamworkEnabled, setTeamworkEnabled] = useState(false);
   const [teamPresets, setTeamPresets] = useState<TeamPreset[]>([]);
+  const [availableWorkflows, setAvailableWorkflows] = useState<WorkflowSummary[]>([]);
+  const [selectedWorkflow, setSelectedWorkflow] = useState<WorkflowSummary | null>(
+    null,
+  );
+  const [workflowInputs, setWorkflowInputs] = useState<Record<string, unknown>>(
+    {},
+  );
+  const [workflowPresetOverrideId, setWorkflowPresetOverrideId] = useState<
+    string | null
+  >(null);
+  const [workflowMissingKeys, setWorkflowMissingKeys] = useState<string[]>([]);
+  const [showWorkflowValidation, setShowWorkflowValidation] = useState(false);
+  const [isLaunchingWorkflow, setIsLaunchingWorkflow] = useState(false);
+  const workflowLaunchBarRef = useRef<WorkflowLaunchBarHandle | null>(null);
+  const selectedWorkflowPrimaryInput = useMemo(
+    () => findPrimaryWorkflowInput(selectedWorkflow),
+    [selectedWorkflow],
+  );
+  const activeWorkflowValidation = useMemo(
+    () =>
+      selectedWorkflow
+        ? validateWorkflowInputs(selectedWorkflow, workflowInputs, input)
+        : null,
+    [selectedWorkflow, workflowInputs, input],
+  );
+  const clearSelectedWorkflow = useCallback(() => {
+    setSelectedWorkflow((prev) => (prev === null ? prev : null));
+    setWorkflowInputs((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    setWorkflowPresetOverrideId((prev) => (prev === null ? prev : null));
+    setWorkflowMissingKeys((prev) => (prev.length === 0 ? prev : []));
+    setShowWorkflowValidation((prev) => (prev ? false : prev));
+  }, []);
+  const selectWorkflowForComposer = useCallback(
+    (wf: WorkflowSummary) => {
+      setSelectedWorkflow(wf);
+      setWorkflowInputs(buildInitialWorkflowInputs(wf));
+      setWorkflowPresetOverrideId(null);
+      setWorkflowMissingKeys([]);
+      setShowWorkflowValidation(false);
+      setTeamworkEnabled(false);
+      setTeamPresetModalState(null);
+      setOpenMenu((prev) => (prev === "teamwork" ? null : prev));
+      if (isMobileViewport && !isInactiveTile) {
+        setIsMobileComposerExpanded(true);
+      }
+    },
+    [isInactiveTile, isMobileViewport],
+  );
+  const handleWorkflowInputChange = useCallback(
+    (key: string, value: unknown) => {
+      setWorkflowInputs((prev) => ({ ...prev, [key]: value }));
+    },
+    [],
+  );
   const [captainDispatchTarget, setCaptainDispatchTarget] =
     useState<CaptainDispatchTargetDraft>(() =>
       createDefaultDispatchTargetDraft(),
@@ -3619,13 +3688,14 @@ export default function SessionView({
   useEffect(() => {
     if (!isCaptainDispatchIncompatibleWithTeamwork) return;
     setTeamworkEnabled(false);
+    clearSelectedWorkflow();
     setTeamworkConfig((prev) => ({
       ...prev,
       presetId: null,
       autoRoles: true,
     }));
     setTeamPresetModalState(null);
-  }, [isCaptainDispatchIncompatibleWithTeamwork]);
+  }, [isCaptainDispatchIncompatibleWithTeamwork, clearSelectedWorkflow]);
   const handleCaptainDispatchTargetChange = useCallback(
     (nextDraft: CaptainDispatchTargetDraft) => {
       setCaptainDispatchTarget(nextDraft);
@@ -3638,6 +3708,7 @@ export default function SessionView({
         )
       ) {
         setTeamworkEnabled(false);
+        clearSelectedWorkflow();
         setTeamworkConfig((prev) => ({
           ...prev,
           presetId: null,
@@ -3650,12 +3721,15 @@ export default function SessionView({
       isCaptainSession,
       agentConnections,
       captainDispatchResolvedCtx.remoteAgents,
+      clearSelectedWorkflow,
     ],
   );
   useEffect(() => {
     setCaptainDispatchTarget(createDefaultDispatchTargetDraft());
     setCaptainDispatchResolvedCtx({ remoteAgents: [], configOptions: [] });
-  }, [session.id]);
+    clearSelectedWorkflow();
+    setIsLaunchingWorkflow(false);
+  }, [session.id, clearSelectedWorkflow]);
   const [teamworkConfig, setTeamworkConfig] = useState<TeamworkDraftConfig>(() => ({
     presetId: null,
     roles: buildDefaultTeamRoles(session.agent_connection_id),
@@ -3709,6 +3783,7 @@ export default function SessionView({
       } catch {
         // keep default roles
       }
+      clearSelectedWorkflow();
       setTeamworkEnabled(true);
       setTeamworkConfig({
         presetId: preset.id,
@@ -3721,7 +3796,7 @@ export default function SessionView({
         autoRoles: false,
       });
     },
-    [selectedAgentId],
+    [selectedAgentId, clearSelectedWorkflow],
   );
 
   const openCreateTeamPresetModal = useCallback(
@@ -4855,13 +4930,21 @@ export default function SessionView({
     isPlanningDrawer ||
     isPlanningSession
   );
+  const isWorkflowActiveChipVisible = Boolean(
+    isTeamworkControlVisible &&
+      selectedWorkflow &&
+      !isCaptainDispatchIncompatibleWithTeamwork,
+  );
   const isTeamworkActiveChipVisible = Boolean(
     isTeamworkControlVisible &&
       teamworkEnabled &&
+      !selectedWorkflow &&
       !isCaptainDispatchIncompatibleWithTeamwork,
   );
   const hasActiveComposerModifier = Boolean(
-    captainDispatchSummary || isTeamworkActiveChipVisible,
+    captainDispatchSummary ||
+      isTeamworkActiveChipVisible ||
+      isWorkflowActiveChipVisible,
   );
   const isMobileCompactComposer =
     isMobileViewport &&
@@ -5818,6 +5901,20 @@ export default function SessionView({
         if (active && Array.isArray(list)) setTeamPresets(list);
       })
       .catch(() => {});
+
+    listWorkflows?.(session.project_id ?? null)
+      ?.then((list) => {
+        if (active && Array.isArray(list)) {
+          setAvailableWorkflows((prev) =>
+            prev.length === 0 && list.length === 0 ? prev : list,
+          );
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setAvailableWorkflows((prev) => (prev.length === 0 ? prev : []));
+        }
+      });
 
     listWorkerNodes?.()
       ?.then((list) => {
@@ -7368,6 +7465,193 @@ export default function SessionView({
       return;
     }
 
+    const wfCmdMatch =
+      isTeamworkControlVisible && !isCaptainDispatchIncompatibleWithTeamwork
+        ? text.match(
+            /^\/(helix:wf|helix:workflow|wf|workflow)(?:\s+([\s\S]+))?$/i,
+          )
+        : null;
+    if (wfCmdMatch) {
+      const cmdName = wfCmdMatch[1].toLowerCase();
+      const baseName = cmdName.replace(/^helix:/, "");
+      const agentHasWfCmd = availableCommands.some(
+        (c) => c.name.toLowerCase() === baseName,
+      );
+      if (cmdName.startsWith("helix:") || !agentHasWfCmd) {
+        const arg = (wfCmdMatch[2] ?? "").trim();
+        setError(null);
+        if (!arg) {
+          setInput(`/${cmdName} `);
+          setComposerCursor(cmdName.length + 2);
+          setSlashDismissed(false);
+          setSelectedSlashIndex(0);
+          composerInputRef.current?.focus();
+          return;
+        }
+        const matchedWf = parseSlashWorkflowAutocomplete(
+          `/${cmdName} ${arg}`,
+          availableWorkflows,
+        )?.workflows[0];
+        if (matchedWf) {
+          selectSlashWorkflow(matchedWf);
+        } else {
+          setError(t("workflows:slash.emptyQuery", { query: arg }));
+        }
+        return;
+      }
+    }
+
+    if (
+      !usingOverride &&
+      !fromQueue &&
+      isWorkflowActiveChipVisible &&
+      selectedWorkflow
+    ) {
+      if (isLaunchingWorkflow) return;
+      const trimmedPrimaryText = text.trim();
+      const validation = validateWorkflowInputs(
+        selectedWorkflow,
+        workflowInputs,
+        trimmedPrimaryText,
+      );
+      if (!validation.valid) {
+        setWorkflowMissingKeys(validation.missingKeys);
+        setShowWorkflowValidation(true);
+        if (validation.missingKeys.length > 0) {
+          const missingLabels = validation.missingKeys.map((key) => {
+            const spec = selectedWorkflow.inputs?.[key];
+            return spec?.label?.trim() || key;
+          });
+          setError(
+            t("workflows:composer.validationMissingFields", {
+              fields: missingLabels.join(", "),
+            }),
+          );
+          const focusedNow = workflowLaunchBarRef.current?.focusFirstMissing();
+          if (!focusedNow) {
+            window.requestAnimationFrame(() => {
+              workflowLaunchBarRef.current?.focusFirstMissing();
+            });
+          }
+        } else if (validation.missingPrimary) {
+          const primaryLabel =
+            selectedWorkflowPrimaryInput?.spec.label?.trim() ||
+            selectedWorkflowPrimaryInput?.key ||
+            selectedWorkflow.name;
+          setError(
+            t("workflows:composer.validationMissingPrimary", {
+              field: primaryLabel,
+            }),
+          );
+          composerInputRef.current?.focus();
+        }
+        return;
+      }
+
+      const primaryInput = findPrimaryWorkflowInput(selectedWorkflow);
+      const collectedInputs = collectWorkflowLaunchInputs(
+        selectedWorkflow,
+        workflowInputs,
+        trimmedPrimaryText,
+      );
+      const inheritedConfigOptions: Record<string, string> = {};
+      for (const opt of configOptions) {
+        if (opt.id && opt.currentValue) {
+          inheritedConfigOptions[opt.id] = opt.currentValue;
+        }
+      }
+      const effectiveWorkerNodeId =
+        pendingDispatchOverride?.workerNodeId ??
+        selectedWorkerNodeId ??
+        session.worker_node_id ??
+        null;
+
+      const launchPayload: StartWorkflowRunInput = {
+        sessionId: session.id,
+        workflowId: selectedWorkflow.workflowId,
+        inputs: collectedInputs,
+        projectId: session.project_id ?? null,
+        presetId:
+          workflowPresetOverrideId ?? selectedWorkflow.team?.preset ?? null,
+        workerNodeId: effectiveWorkerNodeId,
+        goalOverride: primaryInput ? null : trimmedPrimaryText || null,
+        agentConnectionId:
+          session.agent_connection_id ?? selectedAgentId ?? null,
+        configOptions:
+          Object.keys(inheritedConfigOptions).length > 0
+            ? inheritedConfigOptions
+            : null,
+      };
+
+      setError(null);
+      setIsLaunchingWorkflow(true);
+      try {
+        const run = await startWorkflowRun(launchPayload);
+        setActiveTeamworkRun(run);
+        setTeamworkTasks([]);
+        setTeamworkNotes([]);
+        setTeamworkStats(null);
+        setTeamworkArtifacts([]);
+        setTeamworkDrawerTab("board");
+        setShowTeamworkDrawer(true);
+        setComposerNotice({
+          message: t("workflows:composer.launchStarted", {
+            name: selectedWorkflow.name,
+          }),
+        });
+        setInput("");
+        setComposerCursor(0);
+        setAttachments([]);
+        setQuotedSnippets([]);
+        setAttachedMacros([]);
+        setAttachedSkill(null);
+        setAttachedSlashCommand(null);
+        setAttachedWorkstreams([]);
+        setBrowserComments([]);
+        setDiffComments([]);
+        setFileResults([]);
+        clearSelectedWorkflow();
+        if (
+          pendingDispatchOverride &&
+          pendingDispatchPersistence === "once"
+        ) {
+          setCaptainDispatchTarget(createDefaultDispatchTargetDraft());
+        }
+        if (isMobileViewport) {
+          setOpenMenu(null);
+          setIsMobileComposerExpanded(false);
+          composerInputRef.current?.blur();
+        } else if (openMenu === "dispatch-target" || openMenu === "teamwork") {
+          setOpenMenu(null);
+        }
+        onTeamworkStarted?.();
+        getTeamworkRunSnapshot?.(run.id)
+          ?.then((snap) => {
+            if (!mountedRef.current || sessionIdRef.current !== session.id) {
+              return;
+            }
+            setActiveTeamworkRun(snap.run);
+            setTeamworkTasks(snap.tasks);
+            setTeamworkNotes(snap.notes);
+            setTeamworkStats(snap.stats ?? null);
+            setTeamworkArtifacts(snap.artifacts ?? []);
+          })
+          .catch(() => {});
+        void loadMessages();
+      } catch (err) {
+        setError(
+          t("workflows:composer.launchFailed", {
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      } finally {
+        if (mountedRef.current) {
+          setIsLaunchingWorkflow(false);
+        }
+      }
+      return;
+    }
+
     if (
       !text &&
       pendingAttachments.length === 0 &&
@@ -7713,6 +7997,7 @@ export default function SessionView({
     };
 
     if (teamMatch) {
+      clearSelectedWorkflow();
       const goalArg = (teamMatch[2] ?? "").trim();
       if (isCaptainSession) {
         if (!goalArg) {
@@ -8834,6 +9119,7 @@ export default function SessionView({
     hasNewSession: Boolean(onNewSession),
     hasResume: Boolean(onResumeSession),
     hasSourceControl: Boolean(session.project_id),
+    hasWorkflows: isTeamworkControlVisible,
     isCaptain: isCaptainSession,
     agentSkills,
   });
@@ -8859,6 +9145,10 @@ export default function SessionView({
         excludeSessionIds: attachedWorkstreamIds,
       })
     : null;
+  const slashWorkflowMatch =
+    isTeamworkControlVisible && !isCaptainDispatchIncompatibleWithTeamwork
+      ? parseSlashWorkflowAutocomplete(input, availableWorkflows)
+      : null;
   const isSlashArgOpen =
     slashArgMatch !== null &&
     !slashDismissed &&
@@ -8873,6 +9163,8 @@ export default function SessionView({
     (linkableLoading || slashLinkMatch.items.length > 0);
   const isSlashWorkstreamOpen =
     slashWorkstreamMatch !== null && !slashDismissed;
+  const isSlashWorkflowOpen =
+    slashWorkflowMatch !== null && !slashDismissed;
   const isSlashCommandOpen =
     activeSlashToken !== null &&
     !slashDismissed &&
@@ -8882,7 +9174,8 @@ export default function SessionView({
     isSlashArgOpen ||
     isSlashResumeOpen ||
     isSlashLinkOpen ||
-    isSlashWorkstreamOpen;
+    isSlashWorkstreamOpen ||
+    isSlashWorkflowOpen;
   const activeSlashCount = isSlashArgOpen
     ? slashArgMatch.choices.length
     : isSlashResumeOpen
@@ -8891,7 +9184,9 @@ export default function SessionView({
         ? slashLinkMatch.items.length
         : isSlashWorkstreamOpen
           ? slashWorkstreamMatch.workstreams.length
-          : matchingSlashCommands.length;
+          : isSlashWorkflowOpen
+            ? slashWorkflowMatch.workflows.length
+            : matchingSlashCommands.length;
 
   useEffect(() => {
     setSelectedSlashIndex(0);
@@ -8907,6 +9202,8 @@ export default function SessionView({
     slashLinkMatch?.items.length,
     slashWorkstreamMatch?.query,
     slashWorkstreamMatch?.workstreams.length,
+    slashWorkflowMatch?.query,
+    slashWorkflowMatch?.workflows.length,
   ]);
 
   useEffect(() => {
@@ -9329,6 +9626,7 @@ export default function SessionView({
 
   const selectSlashCommand = (cmd: SlashCommandItem) => {
     if (cmd.localAction === "team") {
+      clearSelectedWorkflow();
       setTeamworkEnabled(true);
       openCurrentTeamModal();
       let nextCursor = 0;
@@ -9376,10 +9674,32 @@ export default function SessionView({
       cmd.source !== "config" &&
         cmd.localAction !== "resume" &&
         cmd.localAction !== "link" &&
-        cmd.localAction !== "workstream",
+        cmd.localAction !== "workstream" &&
+        cmd.localAction !== "workflow",
     );
     focusComposerInput(nextCursor);
   };
+
+  const selectSlashWorkflow = useCallback(
+    (wf: WorkflowSummary) => {
+      selectWorkflowForComposer(wf);
+      setInput("");
+      setComposerCursor(0);
+      setSelectedSlashIndex(0);
+      setSlashDismissed(true);
+      const primary = findPrimaryWorkflowInput(wf);
+      if (primary) {
+        focusComposerInput(0);
+      } else {
+        window.requestAnimationFrame(() => {
+          if (!workflowLaunchBarRef.current?.focusFirstMissing()) {
+            focusComposerInput(0);
+          }
+        });
+      }
+    },
+    [focusComposerInput, selectWorkflowForComposer, setInput],
+  );
 
   const selectSlashWorkstream = (ws: CaptainWorkstreamSummary) => {
     attachWorkstreamRef(ws);
@@ -9734,6 +10054,23 @@ export default function SessionView({
           e.preventDefault();
           e.stopPropagation();
           selectSlashWorkstream(target);
+          return;
+        }
+        if (isSlashWorkflowOpen && slashWorkflowMatch) {
+          const target =
+            slashWorkflowMatch.workflows[selectedSlashIndex] ??
+            slashWorkflowMatch.workflows[0];
+          if (!target) {
+            if (e.key === "Tab") {
+              return;
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          selectSlashWorkflow(target);
           return;
         }
         const target =
@@ -10133,7 +10470,11 @@ export default function SessionView({
     if (!openMenu) return;
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest?.('[data-searchable-select-popover="true"]')) {
+      if (
+        target?.closest?.('[data-searchable-select-popover="true"]') ||
+        target?.closest?.('[data-orchestration-popover="true"]') ||
+        target?.closest?.('[data-testid="workflow-launch-bar-mobile-sheet"]')
+      ) {
         return;
       }
       if (
@@ -10144,7 +10485,12 @@ export default function SessionView({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpenMenu(null);
+      if (e.key === "Escape") {
+        if (document.querySelector('[data-searchable-select-popover="true"]')) {
+          return;
+        }
+        setOpenMenu(null);
+      }
     };
     document.addEventListener("mousedown", onMouseDown);
     document.addEventListener("keydown", onKeyDown);
@@ -15157,6 +15503,91 @@ export default function SessionView({
                   )}
                 </div>
               </>
+            ) : isSlashWorkflowOpen && slashWorkflowMatch ? (
+              <>
+                <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+                    <Zap className="h-3 w-3 text-emerald-500" />
+                    {t("workflows:slash.headerTitle")}
+                  </span>
+                  <span className="text-[10px] text-muted-foreground truncate">
+                    {t("workflows:slash.headerHint")} (
+                    {slashWorkflowMatch.workflows.length})
+                  </span>
+                </div>
+                <div
+                  role="listbox"
+                  data-testid="slash-workflow-picker"
+                  aria-label={t("workflows:slash.headerTitle")}
+                  className="max-h-56 overflow-y-auto p-1"
+                >
+                  {slashWorkflowMatch.workflows.length === 0 ? (
+                    <div className="px-2.5 py-2 text-xs text-muted-foreground">
+                      {slashWorkflowMatch.query.trim()
+                        ? t("workflows:slash.emptyQuery", {
+                            query: slashWorkflowMatch.query.trim(),
+                          })
+                        : t("workflows:slash.emptyTitle")}
+                    </div>
+                  ) : (
+                    slashWorkflowMatch.workflows.map((wf, idx) => {
+                      const isSelected = idx === selectedSlashIndex;
+                      const pipelineSummary = formatWorkflowPipelineSummary(wf);
+                      return (
+                        <button
+                          key={wf.workflowId}
+                          ref={(el) => {
+                            slashItemRefs.current[idx] = el;
+                          }}
+                          type="button"
+                          role="option"
+                          tabIndex={-1}
+                          aria-selected={isSelected}
+                          data-testid={`slash-workflow-option-${wf.slug}`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onMouseEnter={() => setSelectedSlashIndex(idx)}
+                          onClick={() => selectSlashWorkflow(wf)}
+                          className={cn(
+                            "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs transition-colors",
+                            isSelected
+                              ? "bg-accent text-accent-foreground"
+                              : "hover:bg-accent/60",
+                          )}
+                        >
+                          <div className="min-w-0 flex flex-col gap-0.5 flex-1">
+                            <div className="min-w-0 flex items-center gap-1.5">
+                              <Zap className="h-3 w-3 text-emerald-500 shrink-0" />
+                              <span className="font-semibold truncate">
+                                {wf.name}
+                              </span>
+                              <span
+                                className={cn(
+                                  "px-1.5 py-0.5 rounded-full border text-[9px] font-semibold leading-none shrink-0",
+                                  wf.sourceKind === "repo"
+                                    ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                    : wf.sourceKind === "workspace"
+                                      ? "border-indigo-500/35 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
+                                      : "border-slate-500/35 bg-slate-500/15 text-slate-700 dark:text-slate-300",
+                                )}
+                              >
+                                {t(`workflows:picker.sources.${wf.sourceKind}`)}
+                              </span>
+                            </div>
+                            <span className="font-mono text-[10px] text-muted-foreground truncate">
+                              {pipelineSummary}
+                            </span>
+                          </div>
+                          <span className="text-[10px] text-muted-foreground whitespace-nowrap shrink-0">
+                            {t("workflows:chip.stagesMeta", {
+                              count: wf.stageCount,
+                            })}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </>
             ) : (
               <>
                 <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between">
@@ -15458,6 +15889,16 @@ export default function SessionView({
               ? isLoading
                 ? t("composer.placeholderWorking")
                 : t("composer.placeholderReplyTo", { title })
+              : isWorkflowActiveChipVisible && selectedWorkflow
+                ? selectedWorkflowPrimaryInput
+                  ? selectedWorkflowPrimaryInput.spec.placeholder ||
+                    selectedWorkflowPrimaryInput.spec.label ||
+                    t("workflows:composer.primaryPlaceholder", {
+                      name: selectedWorkflow.name,
+                    })
+                  : t("workflows:composer.optionalPromptPlaceholder", {
+                      name: selectedWorkflow.name,
+                    })
               : activeTeamworkRun &&
                   (activeTeamworkRun.status === "running" ||
                     activeTeamworkRun.status === "paused" ||
@@ -15977,6 +16418,26 @@ export default function SessionView({
           activeModifiersSlot={
             hasActiveComposerModifier ? (
               <>
+                {isWorkflowActiveChipVisible && selectedWorkflow && (
+                  <WorkflowActiveChip
+                    workflow={selectedWorkflow}
+                    menuOpen={openMenu === "teamwork"}
+                    compact={isMobileViewport}
+                    disabled={
+                      isCaptainDispatchIncompatibleWithTeamwork ||
+                      isLaunchingWorkflow
+                    }
+                    onConfigure={() =>
+                      setOpenMenu((prev) =>
+                        prev === "teamwork" ? null : "teamwork",
+                      )
+                    }
+                    onClear={() => {
+                      setOpenMenu((prev) => (prev === "teamwork" ? null : prev));
+                      clearSelectedWorkflow();
+                    }}
+                  />
+                )}
                 {captainDispatchSummary && (
                   <CaptainDispatchTargetChip
                     summary={captainDispatchSummary.summary}
@@ -16023,6 +16484,28 @@ export default function SessionView({
                   />
                 )}
               </>
+            ) : undefined
+          }
+          workflowLaunchSlot={
+            isWorkflowActiveChipVisible && selectedWorkflow ? (
+              <WorkflowLaunchBar
+                ref={workflowLaunchBarRef}
+                workflow={selectedWorkflow}
+                values={workflowInputs}
+                onChangeValue={handleWorkflowInputChange}
+                missingKeys={
+                  showWorkflowValidation
+                    ? (activeWorkflowValidation?.missingKeys ??
+                      workflowMissingKeys)
+                    : undefined
+                }
+                showValidationErrors={showWorkflowValidation}
+                presets={teamPresets}
+                presetOverrideId={workflowPresetOverrideId}
+                onChangePresetOverride={setWorkflowPresetOverrideId}
+                isMobile={isMobileViewport}
+                disabled={isLaunchingWorkflow || isConnectingAgent}
+              />
             ) : undefined
           }
           middleChipsSlot={
@@ -16336,9 +16819,44 @@ export default function SessionView({
             <TeamworkComposerControl
               enabled={teamworkEnabled && !isCaptainDispatchIncompatibleWithTeamwork}
               disabled={isCaptainDispatchIncompatibleWithTeamwork}
+              workflows={availableWorkflows}
+              selectedWorkflow={selectedWorkflow}
+              isMobile={isMobileViewport}
+              onSelectWorkflow={(wf) => {
+                if (isCaptainDispatchIncompatibleWithTeamwork) return;
+                selectWorkflowForComposer(wf);
+              }}
+              onClearWorkflow={() => {
+                clearSelectedWorkflow();
+              }}
+              onBrowseWorkflowLibrary={() => {
+                setOpenMenu(null);
+                window.dispatchEvent(
+                  new CustomEvent("helix:open-workflow-library", {
+                    detail: { projectId: session.project_id ?? null },
+                  }),
+                );
+                setComposerNotice({
+                  message: t("workflows:picker.empty.createHint"),
+                });
+              }}
+              onCreateNewWorkflow={() => {
+                setOpenMenu(null);
+                window.dispatchEvent(
+                  new CustomEvent("helix:create-workflow", {
+                    detail: { projectId: session.project_id ?? null },
+                  }),
+                );
+                setComposerNotice({
+                  message: t("workflows:picker.empty.createHint"),
+                });
+              }}
               onToggleEnabled={(next) => {
                 if (next && isCaptainDispatchIncompatibleWithTeamwork) {
                   return;
+                }
+                if (next) {
+                  clearSelectedWorkflow();
                 }
                 setTeamworkEnabled(next);
                 if (next && (isCaptainSession || !activeTeamworkRun)) {
@@ -16363,6 +16881,7 @@ export default function SessionView({
                 setOpenMenu(open ? "teamwork" : null)
               }
               onSelectAuto={() => {
+                clearSelectedWorkflow();
                 setTeamworkConfig((prev) => ({
                   ...prev,
                   presetId: null,
@@ -16370,6 +16889,7 @@ export default function SessionView({
                 }));
               }}
               onSelectPreset={(preset) => {
+                clearSelectedWorkflow();
                 applyTeamPresetToConfig(preset);
               }}
               onEditPreset={(preset) => {
@@ -16390,7 +16910,9 @@ export default function SessionView({
                 isCaptainSession
                   ? isCaptainDispatchIncompatibleWithTeamwork
                     ? t("captain:dispatchTarget.teamwork.unavailableForCloudAcp")
-                    : t("composer.captainTeamworkTooltip")
+                    : availableWorkflows.length > 0
+                      ? undefined
+                      : t("composer.captainTeamworkTooltip")
                   : undefined
               }
             />
@@ -16411,7 +16933,7 @@ export default function SessionView({
                 isProjectScopedCaptain={isProjectScopedCaptain}
                 agents={agentConnections}
                 workerNodes={workerNodes}
-                teamworkEnabled={teamworkEnabled}
+                teamworkEnabled={teamworkEnabled || Boolean(selectedWorkflow)}
                 onManageAgents={() => {
                   setOpenMenu(null);
                   if (onOpenAgents) {
@@ -16435,6 +16957,41 @@ export default function SessionView({
             ) : undefined
           }
           submitSlot={(() => {
+            if (
+              isWorkflowActiveChipVisible &&
+              selectedWorkflow &&
+              !isLocalBtwDraft
+            ) {
+              const launchAria = t("workflows:composer.launchAria", {
+                name: selectedWorkflow.name,
+              });
+              return (
+                <Button
+                  type="submit"
+                  size="xs"
+                  data-testid="composer-workflow-launch-btn"
+                  className="h-8 w-8 px-0 sm:w-auto sm:px-3 rounded-full shrink-0 gap-1.5 font-semibold bg-cyan-500 hover:bg-cyan-400 text-slate-950 dark:bg-cyan-400 dark:hover:bg-cyan-300 dark:text-slate-950 shadow-sm"
+                  aria-label={launchAria}
+                  title={
+                    isConnectingAgent
+                      ? t("composer.connectingToAgent")
+                      : launchAria
+                  }
+                  disabled={isConnectingAgent || isLaunchingWorkflow}
+                >
+                  {isLaunchingWorkflow ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <ArrowUp className="h-4 w-4 sm:h-3.5 sm:w-3.5 shrink-0 stroke-[2.5]" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {isLaunchingWorkflow
+                      ? t("workflows:composer.launchingButton")
+                      : t("workflows:composer.launchButton")}
+                  </span>
+                </Button>
+              );
+            }
             if (isLoading) {
               if (isLocalBtwDraft) {
                 return (
