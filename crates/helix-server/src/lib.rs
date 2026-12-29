@@ -146,6 +146,34 @@ pub fn read_runtime_info(data_dir: &std::path::Path) -> Result<LocalRuntimeInfo,
         .map_err(|e| format!("Invalid runtime info at {}: {e}", path.display()))
 }
 
+/// Bind the server TCP listener first so ephemeral ports (`--port 0`) resolve to their real
+/// OS-assigned port before writing `runtime.json` or logging the listening URL.
+pub async fn bind_listener_and_record_runtime(
+    host: &str,
+    requested_port: u16,
+    data_dir: &std::path::Path,
+    local_admin_token: &str,
+) -> Result<(tokio::net::TcpListener, std::net::SocketAddr, LocalRuntimeInfo), String> {
+    let addr: std::net::SocketAddr = format!("{host}:{requested_port}")
+        .parse()
+        .map_err(|e| format!("invalid host:port address ({host}:{requested_port}): {e}"))?;
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| format!("failed to bind TCP listener on {addr}: {e}"))?;
+    let bound_addr = listener
+        .local_addr()
+        .map_err(|e| format!("failed to inspect bound listener address: {e}"))?;
+    let runtime_info = LocalRuntimeInfo {
+        host: host.to_string(),
+        port: bound_addr.port(),
+        token: local_admin_token.to_string(),
+    };
+    if let Err(err) = write_runtime_info(data_dir, &runtime_info) {
+        eprintln!("[helix-server] Warning: failed to write runtime.json: {err}");
+    }
+    Ok((listener, bound_addr, runtime_info))
+}
+
 const WS_PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(25);
 const ASYNC_PROMPT_TURN_RETENTION: std::time::Duration = std::time::Duration::from_secs(3600);
 const ASYNC_PROMPT_TURN_MAX_COMPLETED: usize = 256;

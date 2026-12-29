@@ -1,0 +1,20 @@
+# cargo-nextest configuration for Helix ACP Harness
+# https://nexte.st/docs/configuration/
+
+[profile.default]
+# Warn on slow tests after 30s and terminate hung tests after 120s
+slow-timeout = { period = "30s", terminate-after = 4 }
+# Keep local runs concise while surfacing failures immediately
+status-level = "pass"
+final-status-level = "flaky"
+failure-output = "immediate-final"
+fail-fast = false
+
+[profile.ci]
+# CI-friendly output: print failing test logs immediately and at summary
+slow-timeout = { period = "60s", terminate-after = 3 }
+status-level = "retry"
+final-status-level = "slow"
+failure-output = "immediate-final"
+fail-fast = false
+retries = { backoff = "exponential", count = 1, delay = "1s" }

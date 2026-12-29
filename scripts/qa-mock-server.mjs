@@ -5,12 +5,31 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const portArgIdx = process.argv.indexOf("--port");
-const PORT = Number(
-  (portArgIdx !== -1 && process.argv[portArgIdx + 1]) ||
-    process.env.QA_PORT ||
-    4177,
-);
+function parseRequestedPort() {
+  const eqArg = process.argv.find((a) => a.startsWith("--port="));
+  const portArgIdx = process.argv.indexOf("--port");
+  const raw =
+    eqArg !== undefined
+      ? eqArg.slice("--port=".length)
+      : portArgIdx !== -1 && process.argv[portArgIdx + 1] !== undefined
+        ? process.argv[portArgIdx + 1]
+        : process.env.QA_PORT !== undefined && process.env.QA_PORT !== ""
+          ? process.env.QA_PORT
+          : process.env.PORT !== undefined && process.env.PORT !== ""
+            ? process.env.PORT
+            : "4177";
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+    console.error(
+      `Invalid port "${raw}". Expected an integer between 0 and 65535.`,
+    );
+    process.exit(1);
+  }
+  return parsed;
+}
+
+const REQUESTED_PORT = parseRequestedPort();
+let boundPort = REQUESTED_PORT;
 const DIST_DIR = fileURLToPath(new URL("../dist", import.meta.url));
 if (!fs.existsSync(path.join(DIST_DIR, "index.html"))) {
   console.error(
@@ -2162,7 +2181,7 @@ function handleRpc(cmd, args) {
     case "screen_get_ws_url": {
       const st = getMockScreenStatus(args.sessionId);
       return {
-        wsUrl: `ws://127.0.0.1:${PORT}${st.wsPath}?ticket=qa-ws-ticket-1`,
+        wsUrl: `ws://127.0.0.1:${boundPort}${st.wsPath}?ticket=qa-ws-ticket-1`,
         protocols: ["binary"],
         status: st,
       };
@@ -2374,14 +2393,15 @@ function handleMockScreenWs(socket) {
   });
 }
 
-const BOOTSTRAP_SCRIPT = `<script>
+function buildBootstrapScript(port) {
+  return `<script>
 (function() {
   try {
     if (!localStorage.getItem("helix_active_backend")) {
       var backend = {
         id: "qa-local-mock",
         name: "QA Mock Server",
-        url: "http://127.0.0.1:${PORT}",
+        url: "http://127.0.0.1:${port}",
         token: "qa-token",
         os: "windows",
         version: "0.1.104"
@@ -2392,9 +2412,10 @@ const BOOTSTRAP_SCRIPT = `<script>
   } catch (e) {}
 })();
 </script>`;
+}
 
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url || "/", `http://127.0.0.1:${PORT}`);
+  const url = new URL(req.url || "/", `http://127.0.0.1:${boundPort}`);
 
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Headers", "*");
@@ -2492,7 +2513,9 @@ const server = http.createServer((req, res) => {
   const mime = MIME[ext] || "application/octet-stream";
   let content = fs.readFileSync(filePath);
   if (filePath.endsWith("index.html")) {
-    const html = content.toString("utf-8").replace("</head>", `${BOOTSTRAP_SCRIPT}</head>`);
+    const html = content
+      .toString("utf-8")
+      .replace("</head>", `${buildBootstrapScript(boundPort)}</head>`);
     res.writeHead(200, { "Content-Type": mime });
     res.end(html);
     return;
@@ -2507,7 +2530,7 @@ server.on("upgrade", (req, socket) => {
     socket.destroy();
     return;
   }
-  const url = new URL(req.url || "/", `http://127.0.0.1:${PORT}`);
+  const url = new URL(req.url || "/", `http://127.0.0.1:${boundPort}`);
   const accept = crypto
     .createHash("sha1")
     .update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
@@ -2535,6 +2558,20 @@ server.on("upgrade", (req, socket) => {
   socket.on("error", () => wsClients.delete(socket));
 });
 
-server.listen(PORT, "127.0.0.1", () => {
-  console.log(`QA_SERVER_READY http://127.0.0.1:${PORT}`);
+server.listen(REQUESTED_PORT, "127.0.0.1", () => {
+  const addr = server.address();
+  boundPort = typeof addr === "object" && addr ? addr.port : REQUESTED_PORT;
+  console.log(`QA_SERVER_READY http://127.0.0.1:${boundPort}`);
 });
+
+for (const sig of ["SIGINT", "SIGTERM"]) {
+  process.on(sig, () => {
+    for (const sock of wsClients) {
+      try {
+        sock.destroy();
+      } catch {}
+    }
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1000).unref();
+  });
+}

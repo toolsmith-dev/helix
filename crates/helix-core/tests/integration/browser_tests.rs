@@ -40,7 +40,7 @@ impl EventSink for RecordingSink {
 
 #[test]
 fn detect_browser_from_candidates_finds_existing_file() {
-    let tmp = std::env::temp_dir().join(format!("helix-browser-detect-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("helix-browser-detect-{}", uuid::Uuid::new_v4()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
 
@@ -263,7 +263,7 @@ async fn browser_manager_and_mcp_server_work_with_mock_cdp_websocket() {
     });
 
     // 2. Init temp SQLite DB, BrowserManager, RecordingSink, and BrowserMcpServer
-    let tmp_dir = std::env::temp_dir().join(format!("helix-browser-mcp-{}", std::process::id()));
+    let tmp_dir = std::env::temp_dir().join(format!("helix-browser-mcp-{}", uuid::Uuid::new_v4()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let db = init_db_at(&tmp_dir.join("test.db")).await.unwrap();
@@ -471,7 +471,7 @@ fn parses_remote_debugging_port_from_cmdline_and_detects_profile_in_use() {
 
 #[test]
 fn reads_and_deduplicates_saved_cdp_ports() {
-    let tmp_dir = std::env::temp_dir().join(format!("helix-browser-ports-{}", std::process::id()));
+    let tmp_dir = std::env::temp_dir().join(format!("helix-browser-ports-{}", uuid::Uuid::new_v4()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
 
@@ -586,7 +586,7 @@ async fn browser_manager_uses_native_driver_for_open_snapshot_and_manual_login()
         }
     }
 
-    let tmp_dir = std::env::temp_dir().join(format!("helix-native-drv-{}", std::process::id()));
+    let tmp_dir = std::env::temp_dir().join(format!("helix-native-drv-{}", uuid::Uuid::new_v4()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let db = init_db_at(&tmp_dir.join("test.db")).await.unwrap();
@@ -696,7 +696,7 @@ async fn browser_pool_mark_headless_only_skips_native_driver_for_worker_sessions
     let worker_mgr = pool.for_session(Some("worker-sess")).await;
     let normal_mgr = pool.for_session(Some("parent-sess")).await;
 
-    let tmp_dir = std::env::temp_dir().join(format!("helix-pool-test-{}", std::process::id()));
+    let tmp_dir = std::env::temp_dir().join(format!("helix-pool-test-{}", uuid::Uuid::new_v4()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let db = helix_core::db::init_db_at(&tmp_dir.join("test.db"))
@@ -783,7 +783,7 @@ async fn browser_open_mcp_schema_and_visible_propagation_to_native_driver() {
 
     let tmp_dir = std::env::temp_dir().join(format!(
         "helix-browser-visible-mcp-{}",
-        std::process::id()
+        uuid::Uuid::new_v4()
     ));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
