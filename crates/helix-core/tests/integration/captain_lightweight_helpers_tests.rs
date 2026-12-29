@@ -106,6 +106,71 @@ async fn captain_system_prompt_enforces_thin_router_and_lightweight_helpers() {
     );
 }
 
+#[tokio::test]
+async fn captain_system_prompt_includes_non_blocking_research_and_context_hygiene_for_both_scopes() {
+    let db = init_memory_db().await.expect("init memory db");
+    let project = service::create_project(
+        &db,
+        "Helix Repo".to_string(),
+        String::new(),
+        String::new(),
+        "/tmp/helix-repo".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+
+    let workspace_captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Workspace Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .expect("create workspace captain");
+
+    let project_captain = service::create_session_with_worker_and_kind(
+        &db,
+        Some(project.id.clone()),
+        "Project Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .expect("create project captain");
+
+    let ws_prompt = build_captain_system_prompt(&workspace_captain, None);
+    let proj_prompt = build_captain_system_prompt(&project_captain, Some(&project));
+
+    for (label, prompt) in [("workspace", &ws_prompt), ("project", &proj_prompt)] {
+        assert!(
+            prompt.contains("Non-Blocking Research & Context Hygiene"),
+            "expected Non-Blocking Research & Context Hygiene rule in {label} Captain prompt"
+        );
+        assert!(
+            prompt.contains("NEVER read repository source files"),
+            "expected prohibition on reading repository source files directly in {label} Captain prompt"
+        );
+        assert!(
+            prompt.contains("app_create_session` with `lightweight: true"),
+            "expected lightweight helper delegation instruction in {label} Captain prompt"
+        );
+        assert!(
+            prompt.contains("Reserve Captain's own `read_file` strictly for small direct artifacts"),
+            "expected read_file artifact-only restriction in {label} Captain prompt"
+        );
+        assert!(
+            prompt.contains("rather than spawning duplicate Project Captains"),
+            "expected anti-duplicate Project Captain dispatch reminder in {label} Captain prompt"
+        );
+    }
+}
+
 #[test]
 fn app_create_session_schema_validates_lightweight_flag() {
     let ok = validate_tool_params(
