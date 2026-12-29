@@ -286,6 +286,7 @@ function saveActedCaptainCardIds(sessionId: string, ids: Set<string>): void {
 }
 import CaptainStatusBar from "./captain/CaptainStatusBar";
 import CaptainWakeupsPill from "./captain/CaptainWakeupsPill";
+import SessionWakeupBar from "./SessionWakeupBar";
 import CaptainWorkstreamsDrawer, {
   isActiveNonMergedWorkstream,
   resolveWorkstreamState,
@@ -1179,7 +1180,6 @@ export default function SessionView({
     }
   }, [isCaptainSession, isPlanningDrawer, session.id]);
   const refreshCaptainWakeups = useCallback(async () => {
-    if (!isCaptainSession) return;
     const targetSessionId = session.id;
     const requestSeq = ++captainWakeupsRequestSeqRef.current;
     try {
@@ -1195,7 +1195,7 @@ export default function SessionView({
     } catch {
       // ignore transient errors
     }
-  }, [isCaptainSession, session.id]);
+  }, [session.id]);
   const handleCancelCaptainWakeup = useCallback(
     async (wakeupId: string) => {
       captainWakeupsRequestSeqRef.current += 1;
@@ -1659,7 +1659,26 @@ export default function SessionView({
     setUndoingCaptainMemoryIds(new Set());
     if (!isCaptainSession) {
       setShowCaptainWorkstreams(false);
-      return;
+      let active = true;
+      let unlistenWakeups: (() => void) | null = null;
+      void refreshCaptainWakeups();
+      listen<CaptainWakeupsUpdatedEvent>("captain-wakeups-updated", (event) => {
+        if (!active || event.payload.sessionId !== session.id) return;
+        void refreshCaptainWakeups();
+      }).then((fn) => {
+        if (!active) fn();
+        else unlistenWakeups = fn;
+      });
+      return () => {
+        active = false;
+        if (unlistenWakeups) {
+          try {
+            unlistenWakeups();
+          } catch {
+            // ignore cleanup errors
+          }
+        }
+      };
     }
 
     let active = true;
@@ -13060,6 +13079,13 @@ export default function SessionView({
         )}
 
         <div ref={composerMenuRef}>
+        {!isCaptainSession && captainWakeups.length > 0 && (
+          <SessionWakeupBar
+            wakeups={captainWakeups}
+            onCancel={handleCancelCaptainWakeup}
+            compact={isInactiveTile}
+          />
+        )}
         {isReadOnlyChildSession ? (
           <div
             data-testid="readonly-child-session-footer"

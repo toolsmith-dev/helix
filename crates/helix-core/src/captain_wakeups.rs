@@ -52,6 +52,8 @@ pub const MAX_HEARTBEAT_COOLDOWN_SECONDS: i64 = 86_400;
 pub const MAX_CHECK_OUTPUT_BYTES: usize = 2048;
 pub const MAX_WAKEUP_LAST_STDERR_CHARS: usize = 200;
 pub const MAX_WAKEUP_PREVIEW_CHARS: usize = 400;
+/// Maximum number of concurrent active (pending) wakeups per non-Captain session.
+pub const MAX_NORMAL_SESSION_ACTIVE_WAKEUPS: usize = 5;
 
 const WAKEUP_SELECT_COLUMNS: &str = "id, session_id, dedupe_key, reason, fire_at, interval_seconds, max_fires, fire_count, status, created_at, updated_at, last_fired_at, check_command, check_cwd, wake_on, last_check_output_hash, check_count, max_checks, check_timeout_seconds, last_check_exit_code, last_check_stderr, stale_after_seconds, cooldown_seconds, heartbeat_snapshot, heartbeat_notified_key, heartbeat_notified_at";
 
@@ -724,7 +726,7 @@ pub async fn schedule_captain_wakeup_at_with_check(
     })
 }
 
-/// List all active `pending` wakeups for a Captain session, ordered soonest-first.
+/// List all active `pending` wakeups for a session, ordered soonest-first.
 pub async fn list_pending_captain_wakeups(
     db: &Db,
     session_id: &str,
@@ -741,6 +743,55 @@ pub async fn list_pending_captain_wakeups(
         .fetch_all(db)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Returns `true` if `session_id` currently has at least one `pending` wakeup armed.
+pub async fn has_pending_wakeup(db: &Db, session_id: &str) -> Result<bool, String> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(1) FROM captain_wakeups WHERE session_id = ? AND status = ?",
+    )
+    .bind(session_id)
+    .bind(CAPTAIN_WAKEUP_STATUS_PENDING)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(count > 0)
+}
+
+/// Cancel all `pending` wakeups belonging to any of `session_ids` (used on session deletion).
+pub async fn cancel_all_pending_wakeups_for_sessions(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_ids: &[String],
+) -> Result<u64, String> {
+    if session_ids.is_empty() {
+        return Ok(0);
+    }
+    let now = Utc::now();
+    let mut total_cancelled = 0u64;
+    for sid in session_ids {
+        let trimmed = sid.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let res = sqlx::query(
+            "UPDATE captain_wakeups
+             SET status = ?, updated_at = ?
+             WHERE session_id = ? AND status = ?",
+        )
+        .bind(CAPTAIN_WAKEUP_STATUS_CANCELLED)
+        .bind(now)
+        .bind(trimmed)
+        .bind(CAPTAIN_WAKEUP_STATUS_PENDING)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        if res.rows_affected() > 0 {
+            total_cancelled += res.rows_affected();
+            emit_captain_wakeups_updated(sink, trimmed);
+        }
+    }
+    Ok(total_cancelled)
 }
 
 /// Fetch a single wakeup by ID.
@@ -2155,13 +2206,28 @@ pub fn format_claimed_wakeup_summary(claimed: &ClaimedCaptainWakeup) -> String {
     summary
 }
 
-/// Process one scheduler tick: claim due Captain wakeups and enqueue them into each
-/// Captain session's existing `[Captain Event Batch]` / autonomous wakeup coalescer.
+/// Format the prompt dispatched to a normal (non-Captain) session when a scheduled
+/// wakeup fires.
+pub fn format_normal_session_wakeup_prompt(claimed: &ClaimedCaptainWakeup) -> String {
+    let header = match claimed.wakeup.dedupe_key.as_deref() {
+        Some(key) => format!("[Scheduled Wakeup ({})]", key),
+        None => "[Scheduled Wakeup]".to_string(),
+    };
+    let summary = format_claimed_wakeup_summary(claimed);
+    format!(
+        "{}\nFired at: {}\n{}\n\nResume your task based on this scheduled wakeup.",
+        header,
+        claimed.fired_at.to_rfc3339(),
+        summary
+    )
+}
+
+/// Process one scheduler tick: claim due wakeups and deliver them.
 ///
-/// Because `CaptainManager::enqueue_child_event` checks `is_in_turn` and
-/// `pending_messages.has_pending_unpaused_or_priority`, due wakeups never collide
-/// with an active direct user turn — they are buffered and automatically flushed
-/// via `flush_deferred_wakeups_if_any` as soon as the turn finishes.
+/// - Captain sessions receive wakeups through their existing `[Captain Event Batch]` /
+///   autonomous wakeup coalescer (which defers during active direct user turns).
+/// - Normal (non-Captain) sessions receive a `[Scheduled Wakeup]` prompt dispatched
+///   asynchronously via `service::send_prompt`.
 pub async fn process_due_captain_wakeups_tick(
     db: &Db,
     acp_manager: &Arc<AcpSessionManager>,
@@ -2177,34 +2243,59 @@ pub async fn process_due_captain_wakeups_tick(
         let session_id = &item.wakeup.session_id;
         emit_captain_wakeups_updated(sink, session_id);
 
-        if !is_captain_session(db, session_id).await {
+        if is_captain_session(db, session_id).await {
+            let title = match item.wakeup.dedupe_key.as_deref() {
+                Some(key) => format!("Scheduled Wakeup ({})", key),
+                None => "Scheduled Wakeup".to_string(),
+            };
+
+            let event = CaptainPendingChildEvent {
+                captain_session_id: session_id.clone(),
+                child_session_id: format!("wakeup:{}", item.wakeup.id),
+                child_title: title,
+                project_id: None,
+                project_name: None,
+                worktree_branch: None,
+                event_kind: CaptainChildEventKind::ScheduledWakeup,
+                summary: Some(format_claimed_wakeup_summary(item)),
+                timestamp: item.fired_at.to_rfc3339(),
+                requeue_on_loop_guard: item.heartbeat.is_some(),
+            };
+
+            acp_manager.captain_manager.enqueue_child_event(
+                db.clone(),
+                Arc::downgrade(acp_manager),
+                sink.cloned(),
+                event,
+            );
             continue;
         }
 
-        let title = match item.wakeup.dedupe_key.as_deref() {
-            Some(key) => format!("Scheduled Wakeup ({})", key),
-            None => "Scheduled Wakeup".to_string(),
-        };
-
-        let event = CaptainPendingChildEvent {
-            captain_session_id: session_id.clone(),
-            child_session_id: format!("wakeup:{}", item.wakeup.id),
-            child_title: title,
-            project_id: None,
-            project_name: None,
-            worktree_branch: None,
-            event_kind: CaptainChildEventKind::ScheduledWakeup,
-            summary: Some(format_claimed_wakeup_summary(item)),
-            timestamp: item.fired_at.to_rfc3339(),
-            requeue_on_loop_guard: item.heartbeat.is_some(),
-        };
-
-        acp_manager.captain_manager.enqueue_child_event(
-            db.clone(),
-            Arc::downgrade(acp_manager),
-            sink.cloned(),
-            event,
-        );
+        // Normal (non-Captain) session: verify session still exists, then dispatch
+        // a clear `[Scheduled Wakeup]` prompt asynchronously so we never block the
+        // wakeup scheduler loop.
+        if crate::service::get_session(db, session_id.clone())
+            .await
+            .is_err()
+        {
+            continue;
+        }
+        let prompt = format_normal_session_wakeup_prompt(item);
+        let db_clone = db.clone();
+        let acp_clone = Arc::clone(acp_manager);
+        let sink_clone = sink.cloned();
+        let session_id_clone = session_id.clone();
+        tokio::spawn(async move {
+            let _ = crate::service::send_prompt(
+                sink_clone,
+                &db_clone,
+                &acp_clone,
+                session_id_clone,
+                prompt,
+                None,
+            )
+            .await;
+        });
     }
 
     Ok(claimed)
@@ -2235,6 +2326,24 @@ pub async fn handle_captain_schedule_wakeup(
     db: &Db,
     sink: Option<&Arc<dyn EventSink>>,
     session_id: &str,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    handle_session_schedule_wakeup(db, sink, session_id, true, args).await
+}
+
+/// Shared MCP handler for `app_schedule_wakeup` (normal or Captain sessions) and
+/// `captain_schedule_wakeup` (Captain sessions).
+///
+/// For non-Captain sessions:
+/// - Rejects Captain-only heartbeat options (`wakeOn: "child_state_changed"`,
+///   `staleAfterSeconds`, `cooldownSeconds`).
+/// - Enforces [`MAX_NORMAL_SESSION_ACTIVE_WAKEUPS`] concurrent pending wakeups
+///   (replacing an existing pending wakeup with the same `dedupeKey` is allowed).
+pub async fn handle_session_schedule_wakeup(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+    is_captain: bool,
     args: &Map<String, Value>,
 ) -> Result<Value, AppControlError> {
     let delay_seconds = args
@@ -2279,6 +2388,34 @@ pub async fn handle_captain_schedule_wakeup(
     let stale_after_seconds = args.get("staleAfterSeconds").and_then(Value::as_i64);
     let cooldown_seconds = args.get("cooldownSeconds").and_then(Value::as_i64);
     let validate = args.get("validate").and_then(Value::as_bool);
+
+    if !is_captain {
+        if wake_on.as_deref() == Some(CAPTAIN_WAKEUP_WAKE_ON_CHILD_STATE_CHANGED) {
+            return Err(AppControlError::invalid_params(
+                "wakeOn 'child_state_changed' is only available in Captain sessions.",
+            ));
+        }
+        if stale_after_seconds.is_some() || cooldown_seconds.is_some() {
+            return Err(AppControlError::invalid_params(
+                "'staleAfterSeconds' and 'cooldownSeconds' are only available in Captain sessions.",
+            ));
+        }
+        let pending = list_pending_captain_wakeups(db, session_id)
+            .await
+            .map_err(AppControlError::internal)?;
+        let replacing_existing = dedupe_key.as_deref().is_some_and(|key| {
+            pending
+                .iter()
+                .any(|w| w.dedupe_key.as_deref() == Some(key))
+        });
+        if !replacing_existing && pending.len() >= MAX_NORMAL_SESSION_ACTIVE_WAKEUPS {
+            return Err(AppControlError::invalid_params(format!(
+                "Session already has {} active wakeups (maximum {}). Cancel an existing wakeup or reuse a dedupeKey to replace one.",
+                pending.len(),
+                MAX_NORMAL_SESSION_ACTIVE_WAKEUPS
+            )));
+        }
+    }
 
     let scheduled = schedule_captain_wakeup_with_validation(
         db,

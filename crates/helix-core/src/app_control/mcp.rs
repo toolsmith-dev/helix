@@ -53,6 +53,9 @@ pub const WORKSPACE_TOOL_NAMES: &[&str] = &[
     "app_list_team_presets",
     "app_manage_team_preset",
     "app_sync_project_worker",
+    "app_schedule_wakeup",
+    "app_list_wakeups",
+    "app_cancel_wakeup",
 ];
 
 pub fn is_workspace_tool(name: &str) -> bool {
@@ -1208,6 +1211,100 @@ pub fn app_control_extended_tool_definitions() -> Value {
                     "remoteWorkingDir": { "type": "string" }
                 },
                 "required": ["action"]
+            }
+        },
+        {
+            "name": "app_schedule_wakeup",
+            "description": "Schedule a Helix-native non-blocking wakeup for the current session and end your turn cleanly while waiting. When polling external state (PR CI checks, builds, deploys, file changes), ALWAYS prefer app_schedule_wakeup with checkCommand + wakeOn ('exit_0' | 'exit_nonzero' | 'output_changed') + intervalSeconds + maxChecks over repeated LLM polling timers: Helix evaluates checkCommand locally at 0 LLM token cost and only wakes this session when the condition flips or maxChecks is exhausted.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "delaySeconds": {
+                        "type": "integer",
+                        "minimum": 5,
+                        "maximum": 86400,
+                        "description": "Delay in seconds until the first check or wakeup (5 to 86400)."
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Short explanation of what to check or do when woken (max 2000 chars)."
+                    },
+                    "dedupeKey": {
+                        "type": "string",
+                        "description": "Optional deduplication key (max 128 chars). Replaces any existing pending wakeup for this session with the same key."
+                    },
+                    "intervalSeconds": {
+                        "type": "integer",
+                        "minimum": 5,
+                        "maximum": 86400,
+                        "description": "Optional recurring interval in seconds (5 to 86400). Used as the silent poll cadence when checkCommand is set, or to reschedule recurring unconditional wakeups."
+                    },
+                    "maxFires": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "description": "Optional maximum number of times a recurring wakeup may fire (1 to 100)."
+                    },
+                    "checkCommand": {
+                        "type": "string",
+                        "description": if cfg!(windows) {
+                            "Optional local shell command to evaluate before waking this session (max 2000 chars). Host shell on this machine: Windows PowerShell (`powershell.exe -NoProfile -NonInteractive -Command <checkCommand>`) — write valid PowerShell syntax (do not use POSIX `&&` chaining or bash-only syntax). Evaluates at 0 LLM token cost and only wakes you when wakeOn matches or maxChecks is exhausted."
+                        } else {
+                            "Optional local shell command to evaluate before waking this session (max 2000 chars). Host shell on this machine: POSIX `sh` (`sh -c <checkCommand>`). Evaluates at 0 LLM token cost and only wakes you when wakeOn matches or maxChecks is exhausted."
+                        }
+                    },
+                    "checkCwd": {
+                        "type": "string",
+                        "description": "Optional working directory for checkCommand (defaults to this session's worktree path or project working directory)."
+                    },
+                    "wakeOn": {
+                        "type": "string",
+                        "enum": ["exit_0", "exit_nonzero", "output_changed"],
+                        "description": "Condition that wakes this session when checkCommand is set: 'exit_0' (default, exit code 0), 'exit_nonzero' (non-zero exit or timeout), or 'output_changed' (stdout/stderr hash differs from baseline check)."
+                    },
+                    "maxChecks": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1000,
+                        "description": "Optional cap on silent pre-checks before waking with an exhausted notice (1 to 1000, default 60 when checkCommand is set)."
+                    },
+                    "checkTimeoutSeconds": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 30,
+                        "description": "Optional per-check command timeout in seconds (1 to 30, default 15)."
+                    },
+                    "validate": {
+                        "type": "boolean",
+                        "description": "When checkCommand is set, run a one-shot dry-run check immediately on schedule (default true) and return initialCheck ({ exitCode, timedOut, stdoutPreview, stderrPreview, matched }) so shell/syntax errors are caught right away. Set false to skip immediate validation."
+                    }
+                },
+                "required": ["delaySeconds", "reason"]
+            }
+        },
+        {
+            "name": "app_list_wakeups",
+            "description": "List all active pending scheduled wakeups for the current session, ordered soonest-first.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        },
+        {
+            "name": "app_cancel_wakeup",
+            "description": "Cancel pending scheduled wakeup(s) for the current session by wakeupId or dedupeKey.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "wakeupId": {
+                        "type": "string",
+                        "description": "ID of the pending wakeup to cancel (provide either wakeupId or dedupeKey)."
+                    },
+                    "dedupeKey": {
+                        "type": "string",
+                        "description": "Deduplication key of pending wakeup(s) to cancel (provide either wakeupId or dedupeKey)."
+                    }
+                }
             }
         }
         ])
@@ -3577,7 +3674,7 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             }
             Ok(Value::Object(obj.clone()))
         }
-        "captain_schedule_wakeup" => {
+        "captain_schedule_wakeup" | "app_schedule_wakeup" => {
             reject_unknown_keys(
                 obj,
                 &[
@@ -3716,11 +3813,11 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             }
             Ok(Value::Object(obj.clone()))
         }
-        "captain_list_wakeups" => {
+        "captain_list_wakeups" | "app_list_wakeups" => {
             reject_unknown_keys(obj, &[])?;
             Ok(Value::Object(obj.clone()))
         }
-        "captain_cancel_wakeup" => {
+        "captain_cancel_wakeup" | "app_cancel_wakeup" => {
             reject_unknown_keys(obj, &["wakeupId", "dedupeKey"])?;
             let wid = opt_non_empty_str(obj, "wakeupId")?;
             let dk = opt_non_empty_str(obj, "dedupeKey")?;

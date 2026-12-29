@@ -1788,6 +1788,16 @@ impl CaptainManager {
                 };
 
                 let now = Utc::now().to_rfc3339();
+                // If a child workstream armed a scheduled wakeup and yielded its turn,
+                // do not prematurely wake Captain or auto-dismiss a helper — the child
+                // is still waiting on its wakeup and will notify Captain once it finishes.
+                if event_kind == CaptainChildEventKind::TurnCompleted
+                    && crate::captain_wakeups::has_pending_wakeup(db, child_id)
+                        .await
+                        .unwrap_or(false)
+                {
+                    return;
+                }
                 if meta.is_helper && event_kind == CaptainChildEventKind::TurnCompleted {
                     let dismissed_now = Utc::now();
                     if sqlx::query(

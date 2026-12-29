@@ -108,5 +108,16 @@
       "providerUnavailable": "fournisseur indisponible",
       "auth": "authentification expirée"
     }
+  },
+  "wakeup": {
+    "waitingLabel": "En attente de réveil :",
+    "cancel": "Annuler",
+    "cancelling": "Annulation…",
+    "cancelAria": "Annuler le réveil : {{reason}}",
+    "moreCount": "+{{count}} autres",
+    "expandAria": "Afficher les {{count}} réveils programmés",
+    "collapseAria": "Masquer les réveils programmés supplémentaires",
+    "zeroTokenBadge": "Vérification 0 jeton",
+    "regionAria": "Réveils programmés de la session"
   }
 }

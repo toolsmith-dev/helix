@@ -108,5 +108,16 @@
       "providerUnavailable": "proveedor no disponible",
       "auth": "autenticación expirada"
     }
+  },
+  "wakeup": {
+    "waitingLabel": "Esperando reactivación:",
+    "cancel": "Cancelar",
+    "cancelling": "Cancelando…",
+    "cancelAria": "Cancelar reactivación: {{reason}}",
+    "moreCount": "+{{count}} más",
+    "expandAria": "Mostrar las {{count}} reactivaciones programadas",
+    "collapseAria": "Ocultar reactivaciones programadas adicionales",
+    "zeroTokenBadge": "Comprobación sin tokens",
+    "regionAria": "Reactivaciones programadas de la sesión"
   }
 }

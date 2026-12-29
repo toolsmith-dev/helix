@@ -108,5 +108,16 @@
       "providerUnavailable": "provider unavailable",
       "auth": "auth expired"
     }
+  },
+  "wakeup": {
+    "waitingLabel": "Waiting on wakeup:",
+    "cancel": "Cancel",
+    "cancelling": "Cancelling…",
+    "cancelAria": "Cancel wakeup: {{reason}}",
+    "moreCount": "+{{count}} more",
+    "expandAria": "Show all {{count}} scheduled wakeups",
+    "collapseAria": "Hide additional scheduled wakeups",
+    "zeroTokenBadge": "0-token check",
+    "regionAria": "Scheduled session wakeups"
   }
 }
