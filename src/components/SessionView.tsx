@@ -127,6 +127,14 @@ import VoiceInputButton, {
   type VoiceInputHandle,
   type VoiceInputState,
 } from "./VoiceInputButton";
+import AttachmentThumbnail from "./AttachmentThumbnail";
+import {
+  extractClipboardFiles,
+  formatFileSize,
+  isImageAttachment,
+  processFilesToAttachments,
+  resolveAttachmentSrc,
+} from "../utils/attachments";
 import LiveTranscriptPreview from "./LiveTranscriptPreview";
 import { hasBrowserMicrophoneSupport } from "../utils/voiceRecorder";
 import ProviderQuotaBadge from "./ProviderQuotaBadge";
@@ -168,7 +176,6 @@ import BrowserPanel, {
   markPendingBrowserTransferOpen,
   notifyNativeBrowserLayoutChanged,
 } from "./BrowserPanel";
-import { attachmentDataUrlCache } from "../utils/attachmentDataUrlCache";
 import DelegateModal, { type DelegateTaskOptions } from "./DelegateModal";
 import RemoteWorkersBadge from "./RemoteWorkersBadge";
 import SessionWorkerPill, {
@@ -194,7 +201,6 @@ import {
   dismissNotification,
   fetchRemoteAttachmentBlob,
   forgetMemory,
-  getAttachmentData,
   getAttachmentRemoteUrl,
   listDismissedInboxActionItems,
   listNotifications,
@@ -211,7 +217,6 @@ import {
   listPullRequests,
   listSessionSourceControlLinks,
   pushSessionGitBranch,
-  uploadAttachmentFile,
   voicePrewarm,
 } from "../api";
 import type {
@@ -730,7 +735,11 @@ interface SessionViewProps {
   isPlanningDrawer?: boolean;
   inDrawer?: boolean;
   readOnly?: boolean;
-  initialAutoSendPrompt?: { token: string; text: string } | null;
+  initialAutoSendPrompt?: {
+    token: string;
+    text: string;
+    attachments?: PromptAttachment[];
+  } | null;
   onConsumeInitialAutoSendPrompt?: () => void;
   planPrefill?: CaptainPlanPrefill | null;
   onConsumePlanPrefill?: () => void;
@@ -818,116 +827,6 @@ interface PromptUpdatePayload {
   activeModel?: string;
   reason?: string;
   failureCategory?: string;
-}
-
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = typeof reader.result === "string" ? reader.result : "";
-      const commaIdx = result.indexOf(",");
-      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
-    };
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}
-
-const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
-
-function isImageAttachment(att: PromptAttachment): boolean {
-  return att.kind === "image" || att.mimeType.startsWith("image/");
-}
-
-function formatFileSize(bytes?: number): string {
-  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) {
-    return "";
-  }
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function setCachedAttachmentDataUrl(key: string, value: string): void {
-  attachmentDataUrlCache.set(key, value);
-}
-
-async function resolveAttachmentSrc(
-  att: PromptAttachment,
-  variant: "thumb" | "full",
-): Promise<string | null> {
-  if (att.data) {
-    return `data:${att.mimeType || "application/octet-stream"};base64,${att.data}`;
-  }
-  if (!att.id) return null;
-  const remoteUrl = getAttachmentRemoteUrl(att.id, variant);
-  if (remoteUrl) return remoteUrl;
-  const cacheKey = `${att.id}:${variant}`;
-  if (variant === "thumb") {
-    const cached = attachmentDataUrlCache.get(cacheKey);
-    if (cached) {
-      return cached;
-    }
-  }
-  try {
-    const res = await getAttachmentData(att.id, variant);
-    if (res?.dataUrl) {
-      if (variant === "thumb") {
-        setCachedAttachmentDataUrl(cacheKey, res.dataUrl);
-      }
-      return res.dataUrl;
-    }
-  } catch {
-    // ignore fetch error
-  }
-  return null;
-}
-
-function AttachmentThumbnail({
-  att,
-  alt,
-  className,
-}: {
-  att: PromptAttachment;
-  alt: string;
-  className?: string;
-}) {
-  const inlineSrc = att.data
-    ? `data:${att.mimeType};base64,${att.data}`
-    : att.id
-      ? getAttachmentRemoteUrl(att.id, "thumb") ??
-        attachmentDataUrlCache.get(`${att.id}:thumb`) ??
-        null
-      : null;
-  const [src, setSrc] = useState<string | null>(inlineSrc);
-
-  useEffect(() => {
-    if (inlineSrc) {
-      setSrc(inlineSrc);
-      return;
-    }
-    if (!att.id) return;
-    let cancelled = false;
-    void resolveAttachmentSrc(att, "thumb").then((resolved) => {
-      if (!cancelled && resolved) setSrc(resolved);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [att, inlineSrc]);
-
-  if (!src) {
-    return (
-      <span
-        aria-label={alt}
-        className={cn(
-          "inline-block rounded bg-muted/60 animate-pulse shrink-0",
-          className,
-        )}
-      />
-    );
-  }
-  return <img src={src} alt={alt} loading="lazy" className={className} />;
 }
 
 async function downloadAttachment(att: PromptAttachment): Promise<void> {
@@ -7028,46 +6927,14 @@ export default function SessionView({
 
   const handleAttachFiles = async (files: FileList | File[]) => {
     const targetSessionId = session.id;
-    const list = Array.from(files);
-    if (list.length === 0) return;
-    const oversized = list.filter((f) => f.size > MAX_ATTACHMENT_BYTES);
-    const valid = list.filter((f) => f.size <= MAX_ATTACHMENT_BYTES);
-    if (oversized.length > 0) {
-      setError(
-        `File too large (max 20 MB): ${oversized.map((f) => f.name || "file").join(", ")}`,
-      );
+    const { loaded, oversizedNames, failedNames } =
+      await processFilesToAttachments(files, targetSessionId);
+    if (oversizedNames.length > 0 && sessionIdRef.current === targetSessionId) {
+      setError(`File too large (max 20 MB): ${oversizedNames.join(", ")}`);
     }
-    if (valid.length === 0) return;
-    const failedNames: string[] = [];
-    const results = await Promise.all(
-      valid.map(async (file): Promise<PromptAttachment | null> => {
-        const isImg = file.type.startsWith("image/");
-        try {
-          const uploaded = await uploadAttachmentFile(file, targetSessionId);
-          if (uploaded && (uploaded.id || uploaded.data)) {
-            return uploaded;
-          }
-        } catch {
-          // Fall back to inline base64 (e.g. mocked/legacy backends)
-        }
-        try {
-          return {
-            kind: (isImg ? "image" : "file") as "image" | "file",
-            data: await fileToBase64(file),
-            mimeType: file.type || "application/octet-stream",
-            name: file.name || (isImg ? "pasted-image.png" : "attachment"),
-            size: file.size,
-          };
-        } catch {
-          failedNames.push(file.name || "file");
-          return null;
-        }
-      }),
-    );
     if (failedNames.length > 0 && sessionIdRef.current === targetSessionId) {
       setError(`Failed to read file: ${failedNames.join(", ")}`);
     }
-    const loaded = results.filter((att): att is PromptAttachment => att !== null);
     if (loaded.length === 0) return;
     if (sessionIdRef.current === targetSessionId) {
       setAttachments((prev) => [...prev, ...loaded]);
@@ -8730,7 +8597,19 @@ export default function SessionView({
     }
     consumedAutoSendTokenRef.current = initialAutoSendPrompt.token;
     onConsumeInitialAutoSendPrompt?.();
-    void sendRef.current(initialAutoSendPrompt.text);
+    if (
+      initialAutoSendPrompt.attachments &&
+      initialAutoSendPrompt.attachments.length > 0
+    ) {
+      void sendRef.current({
+        text: initialAutoSendPrompt.text,
+        attachments: initialAutoSendPrompt.attachments,
+        quotedSnippets: [],
+        browserComments: [],
+      });
+    } else {
+      void sendRef.current(initialAutoSendPrompt.text);
+    }
   }, [initialAutoSendPrompt, onConsumeInitialAutoSendPrompt]);
 
   const focusComposerIfSafe = useCallback(() => {
@@ -10145,6 +10024,9 @@ export default function SessionView({
           projects={projects}
           currentProjectName={projectName}
           defaultAgentId={selectedAgentId}
+          configOptions={activeWorkerNode ? remoteConfigOptions : configOptions}
+          voiceSupported={voiceSupported}
+          voiceLiveStreaming={Boolean(activeSettings.voiceLiveStreaming)}
           onPlansChange={setCaptainPlans}
           onSendToCaptain={(handoffText) => {
             setShowCaptainPlanDrawer(false);
@@ -13791,18 +13673,10 @@ export default function SessionView({
               }}
               onKeyDown={handleComposerKeyDown}
               onPaste={(e) => {
-                const items = e.clipboardData?.items;
-                if (!items) return;
-                const files: File[] = [];
-                for (let i = 0; i < items.length; i++) {
-                  if (items[i].kind === "file") {
-                    const f = items[i].getAsFile();
-                    if (f) files.push(f);
-                  }
-                }
+                const files = extractClipboardFiles(e.clipboardData);
                 if (files.length > 0) {
                   e.preventDefault();
-                  handleAttachFiles(files);
+                  void handleAttachFiles(files);
                 }
               }}
             />
@@ -13950,7 +13824,7 @@ export default function SessionView({
                 <Paperclip className="h-3.5 w-3.5" />
               </button>
 
-            {showFullControls && (() => {
+            {showFullControls && !isPlanningDrawer && !isPlanningSession && (() => {
               const validIds = new Set(mcpServers.map((s) => s.id));
               const effectiveMcpIds =
                 sessionMcpOverride !== null
@@ -14074,7 +13948,7 @@ export default function SessionView({
               );
             })()}
 
-            {(showFullControls || isCaptainSession) && (
+            {(showFullControls || isCaptainSession) && !isPlanningDrawer && !isPlanningSession && (
             <TeamworkComposerControl
               enabled={teamworkEnabled}
               onToggleEnabled={(next) => {

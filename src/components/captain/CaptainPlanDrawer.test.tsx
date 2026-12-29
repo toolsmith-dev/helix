@@ -8,10 +8,26 @@ import CaptainPlanDrawer, {
   extractLatestSubstantiveAssistantMessage,
   type PlanningSessionRenderProps,
 } from "./CaptainPlanDrawer";
-import type { Message, Project, Session } from "../../types";
+import type {
+  Message,
+  Project,
+  Session,
+  SessionConfigOption,
+} from "../../types";
 
 const createSessionMock = vi.fn();
 const deleteSessionMock = vi.fn();
+const probeAgentConfigOptionsMock = vi.fn();
+const setSessionConfigOptionMock = vi.fn();
+const uploadAttachmentFileMock = vi.fn();
+
+vi.mock("../../backend", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../backend")>();
+  return {
+    ...actual,
+    backendListen: vi.fn(() => Promise.resolve(() => {})),
+  };
+});
 
 vi.mock("../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api")>();
@@ -19,8 +35,30 @@ vi.mock("../../api", async (importOriginal) => {
     ...actual,
     createSession: (...args: unknown[]) => createSessionMock(...args),
     deleteSession: (...args: unknown[]) => deleteSessionMock(...args),
+    probeAgentConfigOptions: (...args: unknown[]) =>
+      probeAgentConfigOptionsMock(...args),
+    setSessionConfigOption: (...args: unknown[]) =>
+      setSessionConfigOptionMock(...args),
+    uploadAttachmentFile: (...args: unknown[]) =>
+      uploadAttachmentFileMock(...args),
+    onVoiceTranscriptPartial: vi.fn(() => Promise.resolve(() => {})),
   };
 });
+
+const sampleConfigOptions: SessionConfigOption[] = [
+  {
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue: "claude-sonnet-4-5",
+    options: [
+      { value: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+      { value: "claude-opus-4-1", name: "Claude Opus 4.1" },
+      { value: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
+    ],
+  },
+];
 
 const sampleProjects: Project[] = [
   {
@@ -117,6 +155,14 @@ function StubPlanningChat({
           {props.initialAutoSendPrompt.text}
         </div>
       )}
+      {props.initialAutoSendPrompt?.attachments &&
+        props.initialAutoSendPrompt.attachments.length > 0 && (
+          <div data-testid="stub-auto-send-attachments">
+            {props.initialAutoSendPrompt.attachments
+              .map((a) => a.name ?? a.mimeType)
+              .join(",")}
+          </div>
+        )}
     </div>
   );
 }
@@ -182,6 +228,9 @@ describe("CaptainPlanDrawer component", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     deleteSessionMock.mockResolvedValue(undefined);
+    probeAgentConfigOptionsMock.mockResolvedValue([]);
+    setSessionConfigOptionMock.mockResolvedValue([]);
+    uploadAttachmentFileMock.mockRejectedValue(new Error("inline fallback"));
   });
 
   it("renders Workspace Captain project picker via SearchableConfigSelect (no native <select>) and creates a Grill Me plan", async () => {
@@ -697,5 +746,188 @@ describe("CaptainPlanDrawer component", () => {
       screen.getByRole("button", { name: /Target project/i }),
     ).toHaveTextContent("Alpha API");
     expect(onPrefillConsumed).toHaveBeenCalledTimes(2);
+  });
+
+  it("supports pasting images, attaching files, removing chips, selecting a model, and forwarding attachments + model on Start Planning", async () => {
+    const createdSession: Session = {
+      id: "plan-rich-1",
+      project_id: "proj-alpha",
+      parent_session_id: "cap-workspace",
+      title: "Grill Me: Review architecture diagram",
+      agent_connection_id: "agent-main",
+      acp_session_id: null,
+      session_kind: "planning",
+      created_at: "2026-12-28T12:00:00Z",
+      updated_at: "2026-12-28T12:00:00Z",
+    };
+    createSessionMock.mockResolvedValue(createdSession);
+    uploadAttachmentFileMock.mockImplementation(async (file: File) => ({
+      id: `att-${file.name}`,
+      kind: file.type.startsWith("image/") ? "image" : "file",
+      mimeType: file.type || "application/octet-stream",
+      name: file.name,
+      size: file.size,
+      data: "ZHVtbXk=",
+    }));
+
+    const { rerender } = render(
+      <CaptainPlanDrawer
+        captainSession={workspaceCaptain}
+        plans={[]}
+        projects={sampleProjects}
+        defaultAgentId="agent-main"
+        configOptions={sampleConfigOptions}
+        voiceSupported={true}
+        onPlansChange={(nextPlans) => {
+          rerender(
+            <CaptainPlanDrawer
+              captainSession={workspaceCaptain}
+              plans={nextPlans}
+              projects={sampleProjects}
+              defaultAgentId="agent-main"
+              configOptions={sampleConfigOptions}
+              voiceSupported={true}
+              onPlansChange={vi.fn()}
+              onSendToCaptain={vi.fn()}
+              onInsertIntoComposer={vi.fn()}
+              onClose={vi.fn()}
+              renderPlanningSession={(p) => (
+                <StubPlanningChat props={p} messages={EMPTY_MESSAGES} />
+              )}
+            />,
+          );
+        }}
+        onSendToCaptain={vi.fn()}
+        onInsertIntoComposer={vi.fn()}
+        onClose={vi.fn()}
+        renderPlanningSession={(p) => (
+          <StubPlanningChat props={p} messages={EMPTY_MESSAGES} />
+        )}
+      />,
+    );
+
+    const drawer = screen.getByTestId("captain-plan-drawer");
+    // No native <select> elements
+    expect(drawer.querySelector("select")).toBeNull();
+
+    // Teamwork & MCP controls must stay hidden in Plan & Brainstorm
+    expect(
+      screen.queryByRole("button", { name: /Session MCP servers/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/Teamwork/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/MCP \(/i)).not.toBeInTheDocument();
+
+    // Voice dictation button renders when supported
+    expect(
+      screen.getByRole("button", { name: /Voice input/i }),
+    ).toBeInTheDocument();
+
+    // Model selector defaults to Captain's current model and allows switching
+    const modelTrigger = screen.getByTestId("captain-plan-model-select");
+    expect(modelTrigger).toHaveTextContent("Claude Sonnet 4.5");
+    fireEvent.click(modelTrigger);
+    fireEvent.click(await screen.findByText("Claude Opus 4.1"));
+    expect(modelTrigger).toHaveTextContent("Claude Opus 4.1");
+
+    // Attach a file via file picker
+    const specFile = new File(["spec contents"], "spec.md", {
+      type: "text/markdown",
+    });
+    const fileInput = screen.getByTestId("captain-plan-file-input");
+    fireEvent.change(fileInput, { target: { files: [specFile] } });
+
+    // Paste an image via clipboard
+    const pastedImage = new File(["pngbytes"], "diagram.png", {
+      type: "image/png",
+    });
+    const topicInput = screen.getByTestId("captain-plan-topic-input");
+    fireEvent.paste(topicInput, {
+      clipboardData: {
+        items: [
+          {
+            kind: "file",
+            getAsFile: () => pastedImage,
+          },
+        ],
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId("captain-plan-attachment-chip")).toHaveLength(
+        2,
+      );
+    });
+    expect(screen.getByText("spec.md")).toBeInTheDocument();
+    expect(screen.getByText("diagram.png")).toBeInTheDocument();
+
+    // Remove the markdown chip, keeping diagram.png
+    fireEvent.click(screen.getByRole("button", { name: "Remove spec.md" }));
+    expect(screen.getAllByTestId("captain-plan-attachment-chip")).toHaveLength(
+      1,
+    );
+    expect(screen.queryByText("spec.md")).not.toBeInTheDocument();
+    expect(screen.getByText("diagram.png")).toBeInTheDocument();
+
+    // Enter topic and click Start Planning
+    fireEvent.change(topicInput, {
+      target: { value: "Review architecture diagram" },
+    });
+    fireEvent.click(screen.getByTestId("captain-plan-start-btn"));
+
+    await waitFor(() => {
+      expect(createSessionMock).toHaveBeenCalledWith(
+        null,
+        "Grill Me: Review architecture diagram",
+        "agent-main",
+        undefined,
+        "planning",
+        "cap-workspace",
+      );
+    });
+    expect(setSessionConfigOptionMock).toHaveBeenCalledWith(
+      "plan-rich-1",
+      "model",
+      "claude-opus-4-1",
+    );
+
+    // Embedded planning chat receives both starter prompt and attachments
+    expect(
+      await screen.findByTestId("stub-planning-chat-plan-rich-1"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("stub-auto-send-prompt")).toHaveTextContent(
+      "Review architecture diagram",
+    );
+    expect(screen.getByTestId("stub-auto-send-attachments")).toHaveTextContent(
+      "diagram.png",
+    );
+  });
+
+  it("probes agent model options when configOptions prop is omitted and hides voice mic when unsupported", async () => {
+    probeAgentConfigOptionsMock.mockResolvedValue(sampleConfigOptions);
+
+    render(
+      <CaptainPlanDrawer
+        captainSession={workspaceCaptain}
+        plans={[]}
+        projects={sampleProjects}
+        defaultAgentId="agent-main"
+        voiceSupported={false}
+        onPlansChange={vi.fn()}
+        onSendToCaptain={vi.fn()}
+        onInsertIntoComposer={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: /Voice input/i }),
+    ).not.toBeInTheDocument();
+
+    const modelTrigger = await screen.findByTestId("captain-plan-model-select");
+    expect(modelTrigger).toHaveTextContent("Claude Sonnet 4.5");
+    expect(probeAgentConfigOptionsMock).toHaveBeenCalledWith(
+      "agent-main",
+      undefined,
+    );
   });
 });
