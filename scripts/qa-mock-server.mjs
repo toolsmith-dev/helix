@@ -29,6 +29,23 @@ function parseRequestedPort() {
 }
 
 const REQUESTED_PORT = parseRequestedPort();
+
+function parseRequestedScenario() {
+  const eqArg = process.argv.find((a) => a.startsWith("--scenario="));
+  const idx = process.argv.indexOf("--scenario");
+  const raw =
+    eqArg !== undefined
+      ? eqArg.slice("--scenario=".length)
+      : idx !== -1 && process.argv[idx + 1] !== undefined
+        ? process.argv[idx + 1]
+        : process.env.QA_SCENARIO !== undefined && process.env.QA_SCENARIO !== ""
+          ? process.env.QA_SCENARIO
+          : "default";
+  return String(raw).trim().toLowerCase() || "default";
+}
+
+const SCENARIO = parseRequestedScenario();
+const IS_CAPTAIN_WORKFLOW = SCENARIO === "captain-workflow";
 let boundPort = REQUESTED_PORT;
 const DIST_DIR = fileURLToPath(new URL("../dist", import.meta.url));
 if (!fs.existsSync(path.join(DIST_DIR, "index.html"))) {
@@ -164,7 +181,7 @@ function buildMockWorktreeStorageSummary() {
   };
 }
 
-const projects = [
+let projects = [
   {
     id: "proj-1",
     name: "helix-acp",
@@ -479,7 +496,7 @@ let sessions = [
   },
 ];
 
-const messagesBySession = {
+let messagesBySession = {
   "cap-ws-active": [
     {
       id: "m1",
@@ -623,7 +640,7 @@ const messagesBySession = {
   ],
 };
 
-const wakeupsByCaptain = {
+let wakeupsByCaptain = {
   "cap-ws-active": [
     {
       id: "wakeup-pr-ci",
@@ -714,7 +731,7 @@ const wakeupsByCaptain = {
   ],
 };
 
-const workstreamsByCaptain = {
+let workstreamsByCaptain = {
   "cap-ws-active": [
     {
       sessionId: "ws-7",
@@ -915,7 +932,7 @@ const workstreamsByCaptain = {
   ],
 };
 
-const pendingPermissions = [
+let pendingPermissions = [
   {
     requestId: "perm-1",
     sessionId: "ws-3",
@@ -996,6 +1013,587 @@ let notifications = [
     createdAt: nowIso,
   },
 ];
+
+let mockPullRequests = [];
+let mockPullRequestDiffs = {};
+
+if (IS_CAPTAIN_WORKFLOW) {
+  uiSettings = {
+    ...uiSettings,
+    uiMode: "advanced",
+    onboardingCompleted: true,
+    maxConcurrentLocalWorkstreams: 3,
+  };
+
+  projects = [
+    {
+      id: "proj-1",
+      name: "helix-api",
+      description: "Core API gateway, auth, rate-limiting & response caching",
+      instructions: "",
+      working_dir: "C:\\dev\\helix-api",
+      default_agent_connection_id: "agent-claude",
+      default_config_options: "{}",
+      permission_policy: "ask",
+      lifecycle_status: "active",
+      accent_color: "#6366f1",
+      pinned: true,
+      sort_order: 0,
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      id: "proj-2",
+      name: "cloud-workers",
+      description: "Billing webhooks, telemetry & distributed workers",
+      instructions: "",
+      working_dir: "C:\\dev\\cloud-workers",
+      default_agent_connection_id: "agent-claude",
+      default_config_options: "{}",
+      permission_policy: "ask",
+      lifecycle_status: "active",
+      accent_color: "#10b981",
+      pinned: false,
+      sort_order: 1,
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+  ];
+
+  sessions = [
+    {
+      id: "cap-ws-active",
+      project_id: null,
+      title: "Workspace Captain",
+      agent_connection_id: "agent-claude",
+      acp_session_id: "acp-cap-cw",
+      session_kind: "captain",
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      id: "ws-oauth",
+      project_id: "proj-1",
+      title: "OAuth PKCE token refresh",
+      agent_connection_id: "agent-claude",
+      acp_session_id: "acp-ws-oauth",
+      session_kind: "chat",
+      parent_session_id: "cap-ws-active",
+      worktree_path: "C:\\dev\\helix-api\\.helix-worktrees\\oauth-pkce",
+      worktree_branch: "feat/oauth-pkce-refresh",
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      id: "ws-stripe",
+      project_id: "proj-2",
+      title: "Stripe webhook idempotency",
+      agent_connection_id: "agent-claude",
+      acp_session_id: "acp-ws-stripe",
+      session_kind: "chat",
+      parent_session_id: "cap-ws-active",
+      worktree_path: "C:\\dev\\cloud-workers\\.helix-worktrees\\stripe-idempotency",
+      worktree_branch: "fix/stripe-webhook-idempotency",
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      id: "ws-ratelimit",
+      project_id: "proj-1",
+      title: "Rate-limit middleware",
+      agent_connection_id: "agent-claude",
+      acp_session_id: "acp-ws-ratelimit",
+      session_kind: "chat",
+      parent_session_id: "cap-ws-active",
+      worktree_path: "C:\\dev\\helix-api\\.helix-worktrees\\rate-limit",
+      worktree_branch: "feat/rate-limit-middleware",
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      id: "ws-otel",
+      project_id: "proj-2",
+      title: "OpenTelemetry exporter",
+      agent_connection_id: "agent-claude",
+      acp_session_id: null,
+      session_kind: "chat",
+      parent_session_id: "cap-ws-active",
+      worktree_path: "C:\\dev\\cloud-workers\\.helix-worktrees\\otel-exporter",
+      worktree_branch: "feat/otel-exporter",
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      id: "ws-cache",
+      project_id: "proj-1",
+      title: "API caching PR #412",
+      agent_connection_id: "agent-claude",
+      acp_session_id: "acp-ws-cache",
+      session_kind: "chat",
+      parent_session_id: "cap-ws-active",
+      worktree_path: "C:\\dev\\helix-api\\.helix-worktrees\\api-cache-412",
+      worktree_branch: "feat/api-cache-pr-412",
+      workstream_status: "ready",
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+  ];
+
+  messagesBySession = {
+    "cap-ws-active": [
+      {
+        id: "m1",
+        session_id: "cap-ws-active",
+        role: "user",
+        content:
+          "Run our 5-workstream sprint: OAuth PKCE token refresh via Agent Teamwork, plus Standard worktrees for Stripe webhook idempotency, Rate-limit middleware, OpenTelemetry exporter, and API caching PR #412.",
+        created_at: twoHoursAgoIso,
+      },
+      {
+        id: "m2",
+        session_id: "cap-ws-active",
+        role: "assistant",
+        content:
+          "Dispatched **5 isolated workstreams** across `helix-api` and `cloud-workers`:\n\n- **OAuth PKCE token refresh** — **Agent Teamwork** squad active (`2/4` tasks complete).\n- **Stripe webhook idempotency** — paused for your replay-guard decision.\n- **Rate-limit middleware** — running sliding-window tests on `feat/rate-limit-middleware`.\n- **OpenTelemetry exporter** — queued for next local worker slot.\n- **API caching PR #412** — all 48 checks green; armed a **0-token wakeup** (`gh pr checks 412 · exit 0`).",
+        created_at: twoHoursAgoIso,
+      },
+      {
+        id: "m3",
+        session_id: "cap-ws-active",
+        role: "assistant",
+        visibility: "visible",
+        content:
+          "**Stripe webhook idempotency** (`fix/stripe-webhook-idempotency`) is waiting on your storage choice before generating the migration. Pick a strategy to unblock the agent:",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "alert",
+          title: "Stripe webhook idempotency — decision needed",
+          relatedSessionIds: ["ws-stripe"],
+          notificationId: "notif-cw-alert-stripe",
+          suggestedActions: [
+            {
+              label: "Postgres unique event_id (Recommended)",
+              prompt:
+                "Use a Postgres unique event_id table for Stripe webhook idempotency and resume.",
+            },
+            {
+              label: "Redis 24h TTL",
+              prompt:
+                "Use Redis with a 24h TTL for Stripe webhook idempotency and resume.",
+            },
+          ],
+        }),
+        created_at: nowIso,
+      },
+      {
+        id: "m4",
+        session_id: "cap-ws-active",
+        role: "assistant",
+        visibility: "visible",
+        content:
+          "**API caching PR #412** (`feat/api-cache-pr-412`) passed all 48 unit & integration checks (`gh pr checks 412 · exit 0`). Diff is clean (+184 / -22 across 4 files) and ready to merge.",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "PR #412 verified · Ready to merge",
+          relatedSessionIds: ["ws-cache"],
+          notificationId: "notif-cw-milestone-412",
+          suggestedActions: [
+            {
+              label: "Merge PR #412 into main",
+              prompt:
+                "Squash and merge PR #412 into main and clean up the worktree.",
+            },
+            {
+              label: "Inspect branch diff",
+              prompt: "Open the branch diff for PR #412 before merging.",
+            },
+          ],
+        }),
+        created_at: nowIso,
+      },
+    ],
+    "ws-oauth": [
+      {
+        id: "wo-m1",
+        session_id: "ws-oauth",
+        role: "user",
+        content:
+          "Implement OAuth PKCE token refresh with rotation & reuse detection using Agent Teamwork.",
+        created_at: twoHoursAgoIso,
+      },
+      {
+        id: "wo-m2",
+        session_id: "ws-oauth",
+        role: "assistant",
+        content:
+          "Teamwork run `2/4` complete: PKCE verifier schema and token rotation service merged; running security integration tests now.",
+        created_at: nowIso,
+      },
+    ],
+    "ws-stripe": [
+      {
+        id: "ws-m1",
+        session_id: "ws-stripe",
+        role: "assistant",
+        content:
+          "Paused before writing the idempotency migration: should we back replay guards with a Postgres unique `event_id` table or Redis 24h TTL?",
+        created_at: nowIso,
+      },
+    ],
+    "ws-ratelimit": [
+      {
+        id: "wr-m1",
+        session_id: "ws-ratelimit",
+        role: "assistant",
+        content:
+          "Implementing sliding-window token bucket middleware and burst-limit fixtures in `src/middleware/rateLimit.ts`.",
+        created_at: nowIso,
+      },
+    ],
+    "ws-otel": [
+      {
+        id: "wt-m1",
+        session_id: "ws-otel",
+        role: "assistant",
+        content:
+          "Queued for next local worker slot to wire OTLP trace batching and span attributes.",
+        created_at: nowIso,
+      },
+    ],
+    "ws-cache": [
+      {
+        id: "wc-m1",
+        session_id: "ws-cache",
+        role: "user",
+        content:
+          "Implement API response caching with ETag + stale-while-revalidate headers and verify PR #412.",
+        created_at: twoHoursAgoIso,
+      },
+      {
+        id: "wc-m2",
+        session_id: "ws-cache",
+        role: "assistant",
+        content:
+          "## PR #412 Verified · Ready to Merge\n\n- **48/48 tests passing** (`vitest run src/cache`)\n- **Cache hit-rate +64%**, p95 latency `-118ms`\n- `gh pr checks 412` exited `0` — open **Review** in the side panel to inspect the 4-file branch diff.",
+        created_at: nowIso,
+      },
+    ],
+  };
+
+  wakeupsByCaptain = {
+    "cap-ws-active": [
+      {
+        id: "wakeup-pr-412-ci",
+        sessionId: "cap-ws-active",
+        dedupeKey: "0 tokens",
+        reason: "Watch PR #412 CI checks until green",
+        fireAt: new Date(nowMs + 35 * 1000).toISOString(),
+        intervalSeconds: 30,
+        maxFires: 1,
+        fireCount: 0,
+        status: "pending",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        lastFiredAt: null,
+        checkCommand: "gh pr checks 412",
+        checkCwd: "C:\\dev\\helix-api",
+        wakeOn: "exit_0",
+        lastCheckOutputHash: null,
+        checkCount: 6,
+        maxChecks: 60,
+        checkTimeoutSeconds: 15,
+      },
+      {
+        id: "wakeup-oauth-teamwork",
+        sessionId: "cap-ws-active",
+        dedupeKey: "oauth-teamwork",
+        reason: "Wake when OAuth PKCE Teamwork squad reaches 4/4 tasks",
+        fireAt: new Date(nowMs + 4 * 60 * 1000).toISOString(),
+        intervalSeconds: 120,
+        maxFires: 1,
+        fireCount: 0,
+        status: "pending",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        lastFiredAt: null,
+        checkCommand: null,
+        checkCwd: null,
+        wakeOn: "child_state_changed",
+        lastCheckOutputHash: null,
+        checkCount: 0,
+        maxChecks: null,
+        checkTimeoutSeconds: null,
+      },
+    ],
+  };
+
+  workstreamsByCaptain = {
+    "cap-ws-active": [
+      {
+        sessionId: "ws-stripe",
+        title: "Stripe webhook idempotency",
+        projectId: "proj-2",
+        projectName: "cloud-workers",
+        projectAccentColor: "#10b981",
+        parentSessionId: "cap-ws-active",
+        agentConnectionId: "agent-claude",
+        worktreePath: "C:\\dev\\cloud-workers\\.helix-worktrees\\stripe-idempotency",
+        worktreeBranch: "fix/stripe-webhook-idempotency",
+        isRunning: false,
+        hasPendingPermission: false,
+        hasPendingQuestion: true,
+        state: "needs_you",
+        workstreamStatus: null,
+        dismissedAt: null,
+        lastMessagePreview:
+          "Needs decision: Postgres unique event_id table vs Redis 24h TTL for replay guard.",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        sessionId: "ws-oauth",
+        title: "OAuth PKCE token refresh",
+        projectId: "proj-1",
+        projectName: "helix-api",
+        projectAccentColor: "#6366f1",
+        parentSessionId: "cap-ws-active",
+        agentConnectionId: "agent-claude",
+        worktreePath: "C:\\dev\\helix-api\\.helix-worktrees\\oauth-pkce",
+        worktreeBranch: "feat/oauth-pkce-refresh",
+        isRunning: true,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "running",
+        workstreamStatus: null,
+        dismissedAt: null,
+        isTeamwork: true,
+        teamworkStatus: "running",
+        teamworkRunId: "tw-run-oauth",
+        teamworkRunStatus: "running",
+        teamworkCompletedTasks: 2,
+        teamworkTotalTasks: 4,
+        lastMessagePreview:
+          "Implementing PKCE verifier rotation and refresh token reuse detection across auth tests.",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        sessionId: "ws-ratelimit",
+        title: "Rate-limit middleware",
+        projectId: "proj-1",
+        projectName: "helix-api",
+        projectAccentColor: "#6366f1",
+        parentSessionId: "cap-ws-active",
+        agentConnectionId: "agent-claude",
+        worktreePath: "C:\\dev\\helix-api\\.helix-worktrees\\rate-limit",
+        worktreeBranch: "feat/rate-limit-middleware",
+        isRunning: true,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "running",
+        workstreamStatus: null,
+        dismissedAt: null,
+        lastMessagePreview:
+          "Running sliding-window token bucket tests across burst & steady-state fixtures.",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        sessionId: "ws-otel",
+        title: "OpenTelemetry exporter",
+        projectId: "proj-2",
+        projectName: "cloud-workers",
+        projectAccentColor: "#10b981",
+        parentSessionId: "cap-ws-active",
+        agentConnectionId: "agent-claude",
+        worktreePath: "C:\\dev\\cloud-workers\\.helix-worktrees\\otel-exporter",
+        worktreeBranch: "feat/otel-exporter",
+        isRunning: false,
+        isQueued: true,
+        queueItemId: "queue-ws-otel",
+        queuePosition: 1,
+        queueReason: "concurrency_limit",
+        queueReasonDetail: "3/3 local worker slots active — queued next",
+        queuedAt: nowIso,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "idle",
+        workstreamStatus: null,
+        dismissedAt: null,
+        lastMessagePreview:
+          "Queued for next worker slot to wire OTLP trace batching and span exporters.",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        sessionId: "ws-cache",
+        title: "API caching PR #412",
+        projectId: "proj-1",
+        projectName: "helix-api",
+        projectAccentColor: "#6366f1",
+        parentSessionId: "cap-ws-active",
+        agentConnectionId: "agent-claude",
+        worktreePath: "C:\\dev\\helix-api\\.helix-worktrees\\api-cache-412",
+        worktreeBranch: "feat/api-cache-pr-412",
+        isRunning: false,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "ready",
+        workstreamStatus: "ready",
+        dismissedAt: null,
+        prUrl: "https://github.com/toolsmith-dev/helix/pull/412",
+        lastMessagePreview:
+          "PR #412 verified · 48/48 tests green, cache hit-rate +64%, ready to merge.",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ],
+  };
+
+  pendingPermissions = [
+    {
+      requestId: "perm-cw-1",
+      sessionId: "ws-ratelimit",
+      toolCallId: "tc-cw-1",
+      title: "Run pnpm test -- rateLimit",
+      kind: "execute",
+      rawInput: { command: "pnpm test -- rateLimit" },
+      options: [
+        { optionId: "allow_once", name: "Allow Once", kind: "allow_once" },
+        { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+      ],
+      createdAt: nowIso,
+    },
+  ];
+
+  notifications = [
+    {
+      id: "notif-cw-alert-stripe",
+      projectId: "proj-2",
+      sessionId: "cap-ws-active",
+      kind: "error",
+      urgency: "action_needed",
+      title: "Stripe webhook idempotency — decision needed",
+      body: "Paused before writing the migration on `fix/stripe-webhook-idempotency`. Pick Postgres unique `event_id` table or Redis 24h TTL.",
+      actionPayloadJson: JSON.stringify({
+        captainSessionId: "cap-ws-active",
+        messageId: "m3",
+        captainMessageKind: "alert",
+        relatedSessionIds: ["ws-stripe"],
+        needsAttention: true,
+        suggestedActions: [
+          {
+            label: "Postgres unique event_id (Recommended)",
+            prompt:
+              "Use a Postgres unique event_id table for Stripe webhook idempotency and resume.",
+          },
+          {
+            label: "Redis 24h TTL",
+            prompt:
+              "Use Redis with a 24h TTL for Stripe webhook idempotency and resume.",
+          },
+        ],
+      }),
+      readAt: null,
+      dismissedAt: null,
+      createdAt: nowIso,
+    },
+    {
+      id: "notif-cw-milestone-412",
+      projectId: "proj-1",
+      sessionId: "cap-ws-active",
+      kind: "captain_milestone",
+      urgency: "action_needed",
+      title: "PR #412 verified · Ready to merge",
+      body: "**API caching PR #412** (`feat/api-cache-pr-412`) passed all 48 tests (`gh pr checks 412 · exit 0`). Diff reviewed (+184 / -22) and ready to merge.",
+      actionPayloadJson: JSON.stringify({
+        captainSessionId: "cap-ws-active",
+        messageId: "m4",
+        captainMessageKind: "milestone",
+        relatedSessionIds: ["ws-cache"],
+        workstreamStatus: "ready",
+        needsAttention: true,
+        suggestedActions: [
+          {
+            label: "Merge PR #412 into main",
+            prompt:
+              "Squash and merge PR #412 into main and clean up the worktree.",
+          },
+          {
+            label: "Inspect branch diff",
+            prompt: "Open the branch diff for PR #412 before merging.",
+          },
+        ],
+      }),
+      readAt: null,
+      dismissedAt: null,
+      createdAt: nowIso,
+    },
+  ];
+
+  mockPullRequests = [
+    {
+      provider: "github",
+      number: 412,
+      title: "feat(cache): ETag & stale-while-revalidate API response caching",
+      url: "https://github.com/toolsmith-dev/helix/pull/412",
+      state: "open",
+      isDraft: false,
+      headBranch: "feat/api-cache-pr-412",
+      baseBranch: "main",
+      author: { login: "helix-captain", displayName: "Helix Captain" },
+      labels: [
+        { name: "ready-to-merge", color: "10b981" },
+        { name: "performance", color: "6366f1" },
+      ],
+      checksState: "passing",
+      reviewDecision: "approved",
+      requestedReviewers: [],
+      isAuthoredByViewer: true,
+      isReviewRequested: false,
+      commentCount: 2,
+      changedFiles: 4,
+      additions: 184,
+      deletions: 22,
+      mergeable: true,
+      mergeStateStatus: "clean",
+      createdAt: twoHoursAgoIso,
+      updatedAt: nowIso,
+    },
+  ];
+
+  mockPullRequestDiffs = {
+    412: [
+      {
+        path: "src/cache/responseCache.ts",
+        status: "modified",
+        added: 86,
+        removed: 14,
+        diff: "@@ -18,9 +18,16 @@ export class ResponseCache {\n-  async get(key: string): Promise<CachedEntry | null> {\n-    return this.store.get(key) ?? null;\n+  async getWithSWR(key: string, revalidate: () => Promise<Response>): Promise<CachedEntry | null> {\n+    const entry = this.store.get(key);\n+    if (!entry) return null;\n+    if (entry.isStale && !this.inflight.has(key)) {\n+      this.inflight.set(key, revalidate().finally(() => this.inflight.delete(key)));\n+    }\n+    return entry;\n   }\n }",
+      },
+      {
+        path: "src/middleware/cacheHeaders.ts",
+        status: "added",
+        added: 48,
+        removed: 0,
+        diff: "@@ -0,0 +1,10 @@\n+import crypto from \"node:crypto\";\n+\n+export function applyCacheHeaders(res: Response, body: string, maxAgeSec = 60) {\n+  const etag = `W/\"${crypto.createHash(\"sha256\").update(body).digest(\"hex\").slice(0, 16)}\"`;\n+  res.headers.set(\"ETag\", etag);\n+  res.headers.set(\"Cache-Control\", `public, max-age=${maxAgeSec}, stale-while-revalidate=300`);\n+  return etag;\n+}",
+      },
+      {
+        path: "src/cache/responseCache.test.ts",
+        status: "modified",
+        added: 38,
+        removed: 6,
+        diff: "@@ -42,4 +42,9 @@ describe(\"ResponseCache\", () => {\n   it(\"serves stale entry while revalidating in background\", async () => {\n+    const revalidate = vi.fn().mockResolvedValue(freshResponse);\n+    const hit = await cache.getWithSWR(\"GET:/v1/projects\", revalidate);\n+    expect(hit?.status).toBe(200);\n+    expect(revalidate).toHaveBeenCalledTimes(1);\n   });\n });",
+      },
+      {
+        path: "docs/api-caching.md",
+        status: "modified",
+        added: 12,
+        removed: 2,
+        diff: "@@ -10,2 +10,5 @@\n ## Caching Strategy\n-Responses are cached for 60s without revalidation.\n+Responses emit weak `ETag` headers and `stale-while-revalidate=300`.\n+Verified in PR #412 (+64% cache hit rate, -118ms p95).",
+      },
+    ],
+  };
+}
 
 function buildActionNeededItems() {
   const items = [];
@@ -1327,6 +1925,28 @@ function handleRpc(cmd, args) {
       const queuedList = (workstreamsByCaptain["cap-ws-active"] ?? []).filter(
         (w) => w.isQueued,
       );
+      if (IS_CAPTAIN_WORKFLOW) {
+        return {
+          cpuUsagePercent: 38.0,
+          cpuCores: 16,
+          ramUsedBytes: 19.8 * 1024 ** 3,
+          ramAvailableBytes: 12.2 * 1024 ** 3,
+          ramTotalBytes: 32 * 1024 ** 3,
+          ramUsedGb: 19.8,
+          ramAvailableGb: 12.2,
+          ramTotalGb: 32.0,
+          ramUsedPercent: 61.9,
+          activeLocalWorkstreams: 3,
+          queuedLocalWorkstreams: queuedList.length,
+          maxConcurrentLocalWorkstreams:
+            uiSettings.maxConcurrentLocalWorkstreams ?? 3,
+          resourceGuardMaxRamPercent: uiSettings.resourceGuardMaxRamPercent ?? 85,
+          resourceGuardMaxCpuPercent: uiSettings.resourceGuardMaxCpuPercent ?? 90,
+          ramPressure: false,
+          cpuPressure: false,
+          sampledAt: new Date().toISOString(),
+        };
+      }
       return {
         cpuUsagePercent: 42.5,
         cpuCores: 16,
@@ -1425,12 +2045,50 @@ function handleRpc(cmd, args) {
     case "session_supports_images":
       return true;
     case "get_session_git_branch":
+      if (IS_CAPTAIN_WORKFLOW) {
+        const cwBranches = {
+          "ws-cache": "feat/api-cache-pr-412",
+          "ws-oauth": "feat/oauth-pkce-refresh",
+          "ws-stripe": "fix/stripe-webhook-idempotency",
+          "ws-ratelimit": "feat/rate-limit-middleware",
+          "ws-otel": "feat/otel-exporter",
+          "cap-ws-active": "feat/api-cache-pr-412",
+        };
+        return cwBranches[args?.sessionId] ?? "main";
+      }
       return args?.sessionId === "ws-1"
         ? "fix/pr-59-review"
         : args?.sessionId === "ws-2"
           ? "feat/contrast-polish"
           : "main";
     case "get_session_git_diff_view": {
+      if (IS_CAPTAIN_WORKFLOW) {
+        const cwBranches = {
+          "ws-cache": "feat/api-cache-pr-412",
+          "ws-oauth": "feat/oauth-pkce-refresh",
+          "ws-stripe": "fix/stripe-webhook-idempotency",
+          "ws-ratelimit": "feat/rate-limit-middleware",
+          "cap-ws-active": "feat/api-cache-pr-412",
+        };
+        const branch = cwBranches[args?.sessionId] ?? "feat/api-cache-pr-412";
+        const files = mockPullRequestDiffs[412] ?? [];
+        const resolvedScope = args?.scope === "workingTree" ? "workingTree" : "branch";
+        return {
+          scope: resolvedScope,
+          branch,
+          baseBranch: "main",
+          mergeBase: "a4f8c21d9e0b3f7123456789abcdef0123456789",
+          hasWorktree: true,
+          isGit: true,
+          fileMeta: {
+            "src/cache/responseCache.ts": { committed: true, uncommitted: false },
+            "src/middleware/cacheHeaders.ts": { committed: true, uncommitted: false },
+            "src/cache/responseCache.test.ts": { committed: true, uncommitted: false },
+            "docs/api-caching.md": { committed: true, uncommitted: false },
+          },
+          files,
+        };
+      }
       const branchBySession = {
         "ws-1": "fix/pr-59-review",
         "ws-2": "feat/contrast-polish",
@@ -1555,6 +2213,7 @@ function handleRpc(cmd, args) {
     case "browser_get_state":
       return { open: false, visible: false, url: null };
     case "check_session_agent_auth":
+      if (IS_CAPTAIN_WORKFLOW) return false;
       return { authenticated: true, needsAuth: false };
     case "list_captain_workstreams":
       return workstreamsByCaptain[args?.sessionId] ?? [];
@@ -1698,6 +2357,29 @@ function handleRpc(cmd, args) {
       };
     }
     case "get_captain_live_state":
+      if (IS_CAPTAIN_WORKFLOW) {
+        return {
+          sessionId: args?.sessionId,
+          state: "idle",
+          summary: "5 active workstreams",
+          activeChildCount: args?.sessionId === "cap-ws-active" ? 5 : 0,
+          activeTurnKind: null,
+          consecutiveWakeups: 0,
+          loopGuardPaused: false,
+          recentTraces: [
+            {
+              sessionId: args?.sessionId ?? "cap-ws-active",
+              turnId: "turn-cw-1",
+              turnKind: "wakeup",
+              traceType: "wakeup",
+              summary: "PR #412 checks exited 0 (0 tokens spent polling)",
+              payload: { workstreamId: "ws-cache", status: "ready", prNumber: 412 },
+              timestamp: nowIso,
+            },
+          ],
+          updatedAt: nowIso,
+        };
+      }
       return {
         sessionId: args?.sessionId,
         state: "idle",
@@ -1827,6 +2509,26 @@ function handleRpc(cmd, args) {
       };
     }
     case "get_session_live_state":
+      if (IS_CAPTAIN_WORKFLOW) {
+        const isRunning =
+          args?.sessionId === "ws-oauth" || args?.sessionId === "ws-ratelimit";
+        return {
+          sessionId: args?.sessionId,
+          isRunning,
+          startedAtMs: isRunning ? Date.now() - 45000 : 0,
+          streamingText: "",
+          streamingThought: "",
+          toolCalls: [],
+          plan: [],
+          subagents: [],
+          compactions: [],
+          pendingPermissions: pendingPermissions.filter(
+            (p) => p.sessionId === args?.sessionId,
+          ),
+          consoleEntries: [],
+          acpLogs: [],
+        };
+      }
       return {
         sessionId: args?.sessionId,
         isRunning: args?.sessionId === "ws-2",
@@ -1868,6 +2570,14 @@ function handleRpc(cmd, args) {
             estimatedCostUsd: 0,
           };
     case "list_active_sessions":
+      if (IS_CAPTAIN_WORKFLOW) {
+        return {
+          promptSessionIds: ["ws-oauth", "ws-ratelimit"],
+          teamworkSessionIds: ["ws-oauth"],
+          taskSessionIds: [],
+          pendingPermissionSessionIds: ["ws-ratelimit"],
+        };
+      }
       return {
         promptSessionIds: ["ws-2"],
         teamworkSessionIds: [],
@@ -1968,6 +2678,21 @@ function handleRpc(cmd, args) {
     case "list_project_tasks":
       return [];
     case "list_teamwork_runs_for_session": {
+      if (IS_CAPTAIN_WORKFLOW && args?.sessionId === "ws-oauth") {
+        return [
+          {
+            id: "tw-run-oauth",
+            session_id: "ws-oauth",
+            preset_id: "preset-fullstack",
+            goal_prompt: "Implement OAuth PKCE token refresh with rotation and reuse detection",
+            status: "running",
+            config_json: "{}",
+            started_at: twoHoursAgoIso,
+            created_at: twoHoursAgoIso,
+            updated_at: nowIso,
+          },
+        ];
+      }
       if (args?.sessionId === "ws-2") {
         return [
           {
@@ -1986,6 +2711,108 @@ function handleRpc(cmd, args) {
       return [];
     }
     case "get_teamwork_run_snapshot": {
+      if (IS_CAPTAIN_WORKFLOW && args?.runId === "tw-run-oauth") {
+        return {
+          run: {
+            id: "tw-run-oauth",
+            session_id: "ws-oauth",
+            preset_id: "preset-fullstack",
+            goal_prompt: "Implement OAuth PKCE token refresh with rotation and reuse detection",
+            status: "running",
+            config_json: "{}",
+            started_at: twoHoursAgoIso,
+            created_at: twoHoursAgoIso,
+            updated_at: nowIso,
+          },
+          tasks: [
+            {
+              id: "tw-oauth-t1",
+              run_id: "tw-run-oauth",
+              task_key: "T1",
+              title: "PKCE verifier & refresh schema",
+              description: "Add refresh_tokens table with family_id and reuse detection.",
+              acceptance_criteria: "Migration applies cleanly with unique token hash index.",
+              assigned_role: "planner",
+              status: "completed",
+              depends_on_json: "[]",
+              use_worktree: true,
+              worktree_branch: "feat/oauth-pkce-refresh",
+              worktree_merged: true,
+              retry_count: 0,
+              max_retries: 2,
+              position: 0,
+              started_at: twoHoursAgoIso,
+              completed_at: nowIso,
+              created_at: twoHoursAgoIso,
+              updated_at: nowIso,
+            },
+            {
+              id: "tw-oauth-t2",
+              run_id: "tw-run-oauth",
+              task_key: "T2",
+              title: "Token rotation service",
+              description: "Implement atomic refresh rotation and family revocation on reuse.",
+              acceptance_criteria: "Reused refresh token revokes entire session family.",
+              assigned_role: "implementer",
+              status: "completed",
+              depends_on_json: "[\"T1\"]",
+              use_worktree: true,
+              worktree_branch: "feat/oauth-pkce-refresh",
+              worktree_merged: true,
+              retry_count: 0,
+              max_retries: 2,
+              position: 1,
+              started_at: twoHoursAgoIso,
+              completed_at: nowIso,
+              created_at: twoHoursAgoIso,
+              updated_at: nowIso,
+            },
+            {
+              id: "tw-oauth-t3",
+              run_id: "tw-run-oauth",
+              task_key: "T3",
+              title: "Security integration tests",
+              description: "Verify PKCE S256 challenge and replay attack rejection.",
+              acceptance_criteria: "All auth integration tests pass.",
+              assigned_role: "tester",
+              status: "in_progress",
+              depends_on_json: "[\"T2\"]",
+              use_worktree: true,
+              worktree_branch: "feat/oauth-pkce-refresh",
+              worktree_merged: false,
+              retry_count: 0,
+              max_retries: 2,
+              position: 2,
+              started_at: nowIso,
+              completed_at: null,
+              created_at: twoHoursAgoIso,
+              updated_at: nowIso,
+            },
+            {
+              id: "tw-oauth-t4",
+              run_id: "tw-run-oauth",
+              task_key: "T4",
+              title: "Security & edge-case review",
+              description: "Audit timing attacks, clock skew, and error codes.",
+              acceptance_criteria: "Zero high-severity review findings.",
+              assigned_role: "reviewer",
+              status: "pending",
+              depends_on_json: "[\"T3\"]",
+              use_worktree: false,
+              worktree_branch: null,
+              worktree_merged: false,
+              retry_count: 0,
+              max_retries: 2,
+              position: 3,
+              started_at: null,
+              completed_at: null,
+              created_at: twoHoursAgoIso,
+              updated_at: nowIso,
+            },
+          ],
+          notes: [],
+        };
+      }
       if (args?.runId === "tw-run-qa-1") {
         return {
           run: {
@@ -2082,12 +2909,118 @@ function handleRpc(cmd, args) {
         errors: [],
       };
     }
+    case "get_pending_messages":
+      if (IS_CAPTAIN_WORKFLOW) {
+        return { items: [], paused: false, priorityId: null };
+      }
+      return [];
     case "list_teamwork_runs":
     case "list_session_worktrees":
-    case "get_pending_messages":
     case "get_session_git_diff":
     case "list_git_branches":
     case "list_pull_requests":
+      if (IS_CAPTAIN_WORKFLOW) {
+        return {
+          items: mockPullRequests,
+          hasMore: false,
+          nextCursor: null,
+          totalCount: mockPullRequests.length,
+          capabilities: {
+            create: true,
+            comment: true,
+            review: true,
+            merge: true,
+            diff: true,
+            checks: true,
+            draft: true,
+          },
+        };
+      }
+      return [];
+    case "list_all_pull_requests":
+      if (IS_CAPTAIN_WORKFLOW) {
+        return {
+          items: mockPullRequests.map((pr) => ({
+            projectId: "proj-1",
+            projectName: "helix-api",
+            repoPath: "toolsmith-dev/helix",
+            host: "github.com",
+            pr,
+            linkedSessionCount: 1,
+          })),
+          errors: [],
+          configuredProjectCount: 1,
+          linkedProjects: [
+            {
+              projectId: "proj-1",
+              projectName: "helix-api",
+              provider: "github",
+              host: "github.com",
+            },
+          ],
+          unlinkedProjects: [],
+        };
+      }
+      return { items: [], errors: [], configuredProjectCount: 0 };
+    case "get_pull_request":
+      if (IS_CAPTAIN_WORKFLOW) {
+        const pr =
+          mockPullRequests.find((p) => p.number === Number(args?.number)) ??
+          mockPullRequests[0];
+        if (!pr) return null;
+        return {
+          summary: pr,
+          body: "Adds weak `ETag` generation and `stale-while-revalidate=300` response caching across read endpoints.\n\n- 48/48 unit & integration tests passing\n- Cache hit-rate +64%, p95 latency -118ms\n- Ready to squash & merge into `main`",
+          mergeable: true,
+          mergeStateStatus: "clean",
+          unresolvedThreadCount: 0,
+          headSha: "b412e8f9a1c3d5e7",
+          reviewers: [
+            {
+              actor: { login: "security-reviewer", displayName: "Security Reviewer" },
+              status: "approved",
+            },
+          ],
+          checks: [
+            { name: "vitest / cache-suite", status: "passing", detail: "48/48 passed in 4.2s" },
+            { name: "typecheck & build", status: "passing", detail: "0 errors" },
+            { name: "cargo nextest", status: "passing", detail: "All checks green" },
+          ],
+          comments: [],
+          capabilities: {
+            create: true,
+            comment: true,
+            review: true,
+            merge: true,
+            diff: true,
+            checks: true,
+            draft: true,
+          },
+        };
+      }
+      return null;
+    case "get_pull_request_diff":
+      if (IS_CAPTAIN_WORKFLOW) {
+        return mockPullRequestDiffs[Number(args?.number) || 412] ?? [];
+      }
+      return [];
+    case "send_prompt": {
+      if (IS_CAPTAIN_WORKFLOW) {
+        return { ok: true };
+      }
+      return null;
+    }
+    case "snooze_session": {
+      if (IS_CAPTAIN_WORKFLOW) {
+        broadcastWsEvent("session:snooze_updated", {
+          sessionId: args?.sessionId,
+          snoozedUntil: args?.snoozedUntil,
+        });
+        broadcastWsEvent("inbox:updated", { reason: "session_snoozed" });
+        return { ok: true };
+      }
+      return null;
+    }
     case "list_issues":
     case "list_scheduled_tasks":
     case "list_custom_themes":
