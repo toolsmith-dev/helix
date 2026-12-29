@@ -448,7 +448,12 @@
     "autoCheckpointsLabel": "每轮对话自动创建工作树检查点",
     "autoCheckpointsDescription": "在工作树会话中每次发送提示词前自动捕获轻量级 Git 快照，便于随时预览和回滚工作区变更。",
     "defaultWorktreeLabel": "新对话默认使用 Git 工作树",
-    "defaultWorktreeDescription": "默认在隔离的 Git 工作树中启动新项目对话，可在项目设置中按项目覆盖。"
+    "defaultWorktreeDescription": "默认在隔离的 Git 工作树中启动新项目对话，可在项目设置中按项目覆盖。",
+    "baseBranchLabel": "工作树基础分支",
+    "baseBranchDescription": "留空将自动检测远程默认分支（origin/HEAD），或输入分支名，例如 main、develop、master 或 origin/develop。",
+    "baseBranchPlaceholder": "自动检测 (origin/HEAD)",
+    "baseBranchSave": "保存",
+    "baseBranchClear": "重置为自动"
   },
   "sourceControl": {
     "title": "源码管理与议题",

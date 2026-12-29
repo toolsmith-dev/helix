@@ -1976,7 +1976,7 @@ async fn dispatch_command_core(
 
     match command {
         "create_project" => {
-            let res = service::create_project(
+            let mut res = service::create_project(
                 db,
                 str_arg(args, "name")?,
                 str_arg(args, "description")?,
@@ -1987,6 +1987,14 @@ async fn dispatch_command_core(
                 opt_str_arg(args, "permissionPolicy"),
             )
             .await?;
+            if let Some(base_branch) = opt_str_arg(args, "worktreeBaseBranch") {
+                res = service::update_project_worktree_base_branch(
+                    db,
+                    res.id.clone(),
+                    Some(base_branch),
+                )
+                .await?;
+            }
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "list_projects" => {
@@ -2012,6 +2020,14 @@ async fn dispatch_command_core(
                 opt_str_arg(args, "permissionPolicy"),
             )
             .await?;
+            if args.get("worktreeBaseBranch").is_some() {
+                res = service::update_project_worktree_base_branch(
+                    db,
+                    id.clone(),
+                    opt_str_arg(args, "worktreeBaseBranch"),
+                )
+                .await?;
+            }
             let lifecycle_status = opt_str_arg(args, "lifecycleStatus");
             let pinned = opt_bool_arg(args, "pinned")?;
             let group_name = if args.get("groupName").is_some() {
@@ -3906,6 +3922,15 @@ async fn dispatch_command_extended(
                 db,
                 str_arg(args, "projectId")?,
                 opt_bool_arg(args, "defaultUseWorktree")?,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "update_project_worktree_base_branch" => {
+            let res = service::update_project_worktree_base_branch(
+                db,
+                str_arg(args, "projectId")?,
+                opt_str_arg(args, "worktreeBaseBranch"),
             )
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

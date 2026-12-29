@@ -1153,11 +1153,26 @@ pub async fn ensure_teamwork_run_integration_worktree(
         let dir_clone = trimmed_base.clone();
         let br_clone = desired_branch.clone();
         let sp_clone = start_point.clone();
+        let configured_base = project
+            .as_ref()
+            .and_then(|p| p.worktree_base_branch.clone());
         tokio::task::spawn_blocking(move || {
+            let resolved_sp = sp_clone.or_else(|| {
+                git_command(&dir_clone)
+                    .args(["rev-parse", "--show-toplevel"])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .map(|root| {
+                        service::resolve_worktree_base_ref(&root, configured_base.as_deref())
+                    })
+            });
             service::create_or_reuse_git_worktree_from_ref(
                 &dir_clone,
                 &br_clone,
-                sp_clone.as_deref(),
+                resolved_sp.as_deref(),
             )
         })
         .await

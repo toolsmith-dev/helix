@@ -890,6 +890,7 @@ fn serialize_project_summary(project: &Project, session_count: Option<usize>) ->
         "memoryEnabled": memory_enabled,
         "memoryProvider": project.memory_provider,
         "memoryBankId": project.memory_bank_id,
+        "worktreeBaseBranch": project.worktree_base_branch,
         "createdAt": project.created_at.to_rfc3339(),
         "updatedAt": project.updated_at.to_rfc3339(),
     });
@@ -2959,6 +2960,24 @@ async fn apply_project_config_updates(
         project = service::update_project_memory(db, project.id.clone(), next_provider, next_bank)
             .await
             .map_err(AppControlError::action_failed)?;
+    }
+
+    if args.contains_key("worktreeBaseBranch") {
+        let next_base_branch = match args.get("worktreeBaseBranch") {
+            Some(Value::Null) => None,
+            Some(Value::String(s)) => {
+                crate::models::normalize_worktree_base_branch(Some(s.as_str()))
+            }
+            _ => {
+                return Err(AppControlError::invalid_params(
+                    "'worktreeBaseBranch' must be a string or null.",
+                ));
+            }
+        };
+        project =
+            service::update_project_worktree_base_branch(db, project.id.clone(), next_base_branch)
+                .await
+                .map_err(AppControlError::action_failed)?;
     }
 
     Ok(project)

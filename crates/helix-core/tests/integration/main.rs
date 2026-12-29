@@ -77,6 +77,7 @@ mod pr_filter_preferences;
 mod project_default_worktree_tests;
 mod project_mission_control_tests;
 mod project_sync_tests;
+mod project_worktree_base_branch_tests;
 mod prompt_serialization_tests;
 mod provider_quota_tests;
 mod pty_terminal_tests;

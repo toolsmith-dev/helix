@@ -257,6 +257,7 @@ export const createProject = (
   defaultAgentConnectionId: string | null = null,
   defaultConfigOptions = "{}",
   permissionPolicy: PermissionPolicy = "ask",
+  worktreeBaseBranch?: string | null,
 ): Promise<Project> =>
   invoke("create_project", {
     name,
@@ -266,6 +267,7 @@ export const createProject = (
     defaultAgentConnectionId,
     defaultConfigOptions,
     permissionPolicy,
+    ...(worktreeBaseBranch !== undefined ? { worktreeBaseBranch } : {}),
   });
 
 export const listProjects = (): Promise<Project[]> => invoke("list_projects");
@@ -283,6 +285,7 @@ export const updateProject = (
   defaultConfigOptions?: string,
   permissionPolicy?: PermissionPolicy,
   metadata?: UpdateProjectMetadataInput,
+  worktreeBaseBranch?: string | null,
 ): Promise<Project> =>
   invoke("update_project", {
     id,
@@ -306,6 +309,7 @@ export const updateProject = (
     ...(metadata?.accentColor !== undefined
       ? { accentColor: metadata.accentColor }
       : {}),
+    ...(worktreeBaseBranch !== undefined ? { worktreeBaseBranch } : {}),
   });
 
 export const updateProjectMetadata = (
@@ -1462,6 +1466,15 @@ export const updateProjectDefaultWorktree = (
   defaultUseWorktree: boolean | null,
 ): Promise<Project> =>
   invoke("update_project_default_worktree", { projectId, defaultUseWorktree });
+
+export const updateProjectWorktreeBaseBranch = (
+  projectId: string,
+  worktreeBaseBranch: string | null,
+): Promise<Project> =>
+  invoke("update_project_worktree_base_branch", {
+    projectId,
+    worktreeBaseBranch,
+  });
 
 export const listSecretPermissionRules = (): Promise<PermissionRule[]> =>
   invoke("list_secret_permission_rules");

@@ -22397,7 +22397,206 @@ pub fn resolve_session_working_dir(
     extract_working_dir_opt(project, agent_config)
 }
 
+const WORKTREE_BASE_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
+
+fn git_ref_exists(repo_root: &str, rev: &str) -> bool {
+    let target = format!("{}^{{commit}}", rev);
+    git_command(repo_root)
+        .args(["rev-parse", "--verify", "--quiet", &target])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn git_list_remotes(repo_root: &str) -> Vec<String> {
+    git_command(repo_root)
+        .args(["remote"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Best-effort, non-fatal `git fetch --no-tags <remote> <branch>` with a short timeout
+/// so offline or slow remotes never hang or fail worktree creation.
+fn git_fetch_ref_with_timeout(
+    repo_root: &str,
+    remote: &str,
+    branch: &str,
+    timeout: std::time::Duration,
+) -> bool {
+    let mut cmd = git_command(repo_root);
+    cmd.args(["fetch", "--no-tags", remote, branch])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(err) => {
+            eprintln!(
+                "[helix][worktree] WARN: Non-fatal git fetch spawn failed while resolving worktree base branch (repo={}, remote={}, branch={}): {}",
+                repo_root, remote, branch, err
+            );
+            return false;
+        }
+    };
+
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    eprintln!(
+                        "[helix][worktree] WARN: Non-fatal git fetch timed out after {}s while resolving worktree base branch (repo={}, remote={}, branch={})",
+                        timeout.as_secs(),
+                        repo_root,
+                        remote,
+                        branch
+                    );
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+/// Resolves the Git base ref for creating a new worktree using a 4-tier strategy:
+/// 1. Explicit project `worktree_base_branch` (accepting `<branch>` or `<remote>/<branch>`),
+///    with non-fatal quick fetch and fallback to tiers 2-4 with a warning if not found.
+/// 2. Auto-detect remote default branch via `git symbolic-ref refs/remotes/origin/HEAD`
+///    (e.g. `origin/develop`, `origin/main`, `origin/master`) with non-fatal quick fetch.
+/// 3. Graceful remote fallback chain: `origin/main` -> `origin/master`.
+/// 4. Local `HEAD` fallback (for local-only or offline repos with no remote).
+pub fn resolve_worktree_base_ref(
+    repo_root: &str,
+    configured_base_branch: Option<&str>,
+) -> String {
+    let remotes = git_list_remotes(repo_root);
+    let has_origin = remotes.iter().any(|r| r == "origin");
+
+    // Tier 1: Explicit project setting
+    if let Some(configured) = crate::models::normalize_worktree_base_branch(configured_base_branch)
+    {
+        let matched_remote = remotes.iter().find_map(|remote| {
+            let prefix = format!("{}/", remote);
+            configured
+                .strip_prefix(&prefix)
+                .filter(|b| !b.is_empty())
+                .map(|branch| (remote.as_str(), branch))
+        });
+
+        if let Some((remote, branch)) = matched_remote {
+            let _ = git_fetch_ref_with_timeout(
+                repo_root,
+                remote,
+                branch,
+                WORKTREE_BASE_FETCH_TIMEOUT,
+            );
+            if git_ref_exists(repo_root, &configured) {
+                return configured;
+            }
+            if git_ref_exists(repo_root, branch) {
+                return branch.to_string();
+            }
+        } else {
+            if has_origin {
+                let _ = git_fetch_ref_with_timeout(
+                    repo_root,
+                    "origin",
+                    &configured,
+                    WORKTREE_BASE_FETCH_TIMEOUT,
+                );
+                let origin_ref = format!("origin/{}", configured);
+                if git_ref_exists(repo_root, &origin_ref) {
+                    return origin_ref;
+                }
+            }
+            if git_ref_exists(repo_root, &configured) {
+                return configured;
+            }
+        }
+
+        eprintln!(
+            "[helix][worktree] WARN: Configured worktree_base_branch '{}' was not found in '{}'; falling back to auto-detection",
+            configured, repo_root
+        );
+    }
+
+    // Tier 2: Auto-detect remote default branch via refs/remotes/origin/HEAD
+    if has_origin {
+        if let Ok(sym_out) = git_command(repo_root)
+            .args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+            .output()
+        {
+            if sym_out.status.success() {
+                let full_ref = String::from_utf8_lossy(&sym_out.stdout).trim().to_string();
+                if let Some(branch) = full_ref.strip_prefix("refs/remotes/origin/") {
+                    if !branch.is_empty() {
+                        let _ = git_fetch_ref_with_timeout(
+                            repo_root,
+                            "origin",
+                            branch,
+                            WORKTREE_BASE_FETCH_TIMEOUT,
+                        );
+                        let origin_ref = format!("origin/{}", branch);
+                        if git_ref_exists(repo_root, &origin_ref) {
+                            return origin_ref;
+                        }
+                        if git_ref_exists(repo_root, branch) {
+                            return branch.to_string();
+                        }
+                    }
+                }
+            }
+        }
+
+        // Tier 3: Graceful remote fallback chain: origin/main -> origin/master
+        for candidate in ["main", "master"] {
+            let origin_ref = format!("origin/{}", candidate);
+            if git_ref_exists(repo_root, &origin_ref) {
+                let _ = git_fetch_ref_with_timeout(
+                    repo_root,
+                    "origin",
+                    candidate,
+                    WORKTREE_BASE_FETCH_TIMEOUT,
+                );
+                return origin_ref;
+            }
+        }
+    }
+
+    // Tier 4: Local HEAD fallback
+    "HEAD".to_string()
+}
+
 pub fn create_git_worktree(repo_dir: &str, branch_name: &str) -> Result<(String, String), String> {
+    create_git_worktree_with_base(repo_dir, branch_name, None)
+}
+
+pub fn create_git_worktree_with_base(
+    repo_dir: &str,
+    branch_name: &str,
+    configured_base_branch: Option<&str>,
+) -> Result<(String, String), String> {
     let trimmed_dir = repo_dir.trim();
     if trimmed_dir.is_empty() {
         return Err("Working directory is not configured".to_string());
@@ -22418,6 +22617,8 @@ pub fn create_git_worktree(repo_dir: &str, branch_name: &str) -> Result<(String,
         .trim()
         .to_string();
 
+    let base_ref = resolve_worktree_base_ref(&repo_root, configured_base_branch);
+
     let sanitized: String = trimmed_branch
         .chars()
         .map(|c| {
@@ -22437,7 +22638,7 @@ pub fn create_git_worktree(repo_dir: &str, branch_name: &str) -> Result<(String,
     let wt_path_str = wt_path.to_string_lossy().to_string();
 
     let add_out = git_command(&repo_root)
-        .args(["worktree", "add", "-b", trimmed_branch, &wt_path_str])
+        .args(["worktree", "add", "-b", trimmed_branch, &wt_path_str, &base_ref])
         .output()
         .map_err(|e| format!("Failed to run git worktree add: {}", e))?;
     if !add_out.status.success() {
@@ -22857,8 +23058,30 @@ pub async fn create_or_reuse_session_worktree_from_ref_with_sink(
         .map(String::from)
         .unwrap_or_else(|| format!("helix/{}", short_id));
 
-    let (wt_path, wt_branch) =
-        create_or_reuse_git_worktree_from_ref(&base_dir, &branch, start_point.as_deref())?;
+    let configured_base = project
+        .as_ref()
+        .and_then(|p| p.worktree_base_branch.clone());
+    let base_dir_clone = base_dir.clone();
+    let branch_clone = branch.clone();
+    let (wt_path, wt_branch) = tokio::task::spawn_blocking(move || {
+        let resolved_start = match start_point
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(sp) => Some(sp.to_string()),
+            None => resolve_git_repo_root(&base_dir_clone)
+                .ok()
+                .map(|root| resolve_worktree_base_ref(&root, configured_base.as_deref())),
+        };
+        create_or_reuse_git_worktree_from_ref(
+            &base_dir_clone,
+            &branch_clone,
+            resolved_start.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Worktree creation task failed: {}", e))??;
     let now = Utc::now();
     query(
         "UPDATE sessions SET worktree_path = ?, worktree_branch = ?, acp_session_id = NULL, updated_at = ? WHERE id = ?",
@@ -22937,7 +23160,16 @@ pub async fn create_session_worktree_with_sink(
         .map(String::from)
         .unwrap_or_else(|| format!("helix/{}", short_id));
 
-    let (wt_path, wt_branch) = create_git_worktree(&base_dir, &branch)?;
+    let configured_base = project
+        .as_ref()
+        .and_then(|p| p.worktree_base_branch.clone());
+    let base_dir_clone = base_dir.clone();
+    let branch_clone = branch.clone();
+    let (wt_path, wt_branch) = tokio::task::spawn_blocking(move || {
+        create_git_worktree_with_base(&base_dir_clone, &branch_clone, configured_base.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Worktree creation task failed: {}", e))??;
     let now = Utc::now();
     query(
         "UPDATE sessions SET worktree_path = ?, worktree_branch = ?, acp_session_id = NULL, updated_at = ? WHERE id = ?",
@@ -23998,6 +24230,23 @@ pub async fn update_project_default_worktree(
     let now = chrono::Utc::now();
     sqlx::query("UPDATE projects SET default_use_worktree = ?, updated_at = ? WHERE id = ?")
         .bind(default_use_worktree)
+        .bind(now)
+        .bind(&project_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    get_project(db, project_id).await
+}
+
+pub async fn update_project_worktree_base_branch(
+    db: &Db,
+    project_id: String,
+    worktree_base_branch: Option<String>,
+) -> Result<crate::models::Project, String> {
+    let normalized = crate::models::normalize_worktree_base_branch(worktree_base_branch.as_deref());
+    let now = chrono::Utc::now();
+    sqlx::query("UPDATE projects SET worktree_base_branch = ?, updated_at = ? WHERE id = ?")
+        .bind(&normalized)
         .bind(now)
         .bind(&project_id)
         .execute(db)

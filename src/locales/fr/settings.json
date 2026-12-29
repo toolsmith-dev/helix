@@ -448,7 +448,12 @@
     "autoCheckpointsLabel": "Points de contrôle automatiques de worktree par tour",
     "autoCheckpointsDescription": "Capture un instantané Git léger avant chaque prompt dans une session worktree pour prévisualiser et annuler les modifications à tout moment.",
     "defaultWorktreeLabel": "Utiliser un Git worktree par défaut pour les nouveaux chats",
-    "defaultWorktreeDescription": "Démarre les nouveaux chats de projet dans un Git worktree isolé par défaut. Peut être surchargé par projet dans les paramètres du projet."
+    "defaultWorktreeDescription": "Démarre les nouveaux chats de projet dans un Git worktree isolé par défaut. Peut être surchargé par projet dans les paramètres du projet.",
+    "baseBranchLabel": "Branche de base du Worktree",
+    "baseBranchDescription": "Laissez vide pour détecter automatiquement la branche distante par défaut (origin/HEAD), ou saisissez une branche comme main, develop, master ou origin/develop.",
+    "baseBranchPlaceholder": "Détection automatique (origin/HEAD)",
+    "baseBranchSave": "Enregistrer",
+    "baseBranchClear": "Réinitialiser en Auto"
   },
   "sourceControl": {
     "title": "Contrôle de version et Issues",

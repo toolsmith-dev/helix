@@ -22,6 +22,7 @@ fn sample_project(instructions: &str, working_dir: &str) -> Project {
         enabled_mcp_server_ids: "[]".to_string(),
         secrets_access_mode: None,
         default_use_worktree: None,
+        worktree_base_branch: None,
         lifecycle_status: "active".to_string(),
         pinned: false,
         group_name: None,

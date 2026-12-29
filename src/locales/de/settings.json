@@ -448,7 +448,12 @@
     "autoCheckpointsLabel": "Automatische Worktree-Checkpoints pro Schritt",
     "autoCheckpointsDescription": "Erstellt vor jedem Prompt in einer Worktree-Sitzung einen leichtgewichtigen Git-Snapshot, damit du Änderungen jederzeit ansehen und zurücksetzen kannst.",
     "defaultWorktreeLabel": "Git-Worktree standardmäßig für neue Chats verwenden",
-    "defaultWorktreeDescription": "Startet neue Projekt-Chats standardmäßig in einem isolierten Git-Worktree. Kann pro Projekt in den Projekteinstellungen überschrieben werden."
+    "defaultWorktreeDescription": "Startet neue Projekt-Chats standardmäßig in einem isolierten Git-Worktree. Kann pro Projekt in den Projekteinstellungen überschrieben werden.",
+    "baseBranchLabel": "Worktree-Basis-Branch",
+    "baseBranchDescription": "Leer lassen für automatische Erkennung des Remote-Standard-Branch (origin/HEAD), oder einen Branch wie main, develop, master oder origin/develop eingeben.",
+    "baseBranchPlaceholder": "Automatisch (origin/HEAD)",
+    "baseBranchSave": "Speichern",
+    "baseBranchClear": "Auf Auto zurücksetzen"
   },
   "sourceControl": {
     "title": "Quellcodeverwaltung & Issues",

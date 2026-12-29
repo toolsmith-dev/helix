@@ -317,6 +317,7 @@ export interface Project {
   permission_policy: PermissionPolicy;
   secrets_access_mode?: SecretsAccessMode | null;
   default_use_worktree?: boolean | null;
+  worktreeBaseBranch?: string | null;
   memory_provider?: string | null;
   memory_bank_id?: string | null;
   enabled_mcp_server_ids?: string;

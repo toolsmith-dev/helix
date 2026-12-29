@@ -36,6 +36,13 @@ pub struct UpdateProjectMetadataInput {
     pub accent_color: Option<Option<String>>,
 }
 
+pub fn normalize_worktree_base_branch(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Project {
     pub id: String,
@@ -51,6 +58,8 @@ pub struct Project {
     pub memory_bank_id: Option<String>,
     pub enabled_mcp_server_ids: String,
     pub default_use_worktree: Option<bool>,
+    #[serde(default, rename = "worktreeBaseBranch", alias = "worktree_base_branch")]
+    pub worktree_base_branch: Option<String>,
     pub lifecycle_status: String,
     pub pinned: bool,
     pub group_name: Option<String>,
