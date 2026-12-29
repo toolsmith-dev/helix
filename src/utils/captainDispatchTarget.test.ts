@@ -5,6 +5,8 @@ import {
   createDefaultDispatchTargetDraft,
   formatDispatchTargetSummary,
   isDispatchOverrideActive,
+  isDispatchOverrideTeamworkCompatible,
+  isDispatchTargetTeamworkCompatible,
 } from "./captainDispatchTarget";
 import { buildCaptainExecutionPreferenceBlock } from "./captainExecutionPreference";
 import {
@@ -268,12 +270,24 @@ describe("captainDispatchTarget utilities", () => {
     expect(summary.tone).toBe("cyan");
     expect(summary.summary).toBe("Devin · Devin 2.1 · SKYWARD SALVAGE");
 
+    // Cloud ACP targets are mutually exclusive with Teamwork:
+    // buildCaptainExecutionPreferenceBlock defensively suppresses Teamwork <execution_preference>
+    expect(isDispatchTargetTeamworkCompatible(draft, sampleAgents)).toBe(false);
+    expect(isDispatchOverrideTeamworkCompatible(override)).toBe(false);
+    expect(
+      isDispatchTargetTeamworkCompatible(
+        createDefaultDispatchTargetDraft({ destination: "remote", workerNodeId: "worker-linux" }),
+        sampleAgents,
+      ),
+    ).toBe(true);
+
     const combined = buildCaptainExecutionPreferenceBlock({
       requestTeamwork: true,
       dispatchTargetOverride: override,
     });
-    expect(combined).toContain("<execution_preference>");
+    expect(combined).not.toContain("<execution_preference>");
     expect(combined).toContain("<dispatch_target_override>");
+    expect(combined).toContain("do NOT use `app_start_teamwork`");
     expect(combined).toContain('"max_acu_limit":"10"');
     expect(combined).toContain('"repos":"org/skyward-salvage"');
   });

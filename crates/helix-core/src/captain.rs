@@ -2363,6 +2363,28 @@ impl CaptainDispatchTargetOverride {
                 .iter()
                 .any(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
     }
+
+    pub fn is_teamwork_compatible(&self) -> bool {
+        if self
+            .destination
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|d| d.eq_ignore_ascii_case("cloud_acp"))
+        {
+            return false;
+        }
+        if self
+            .agent_transport
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|t| {
+                t.eq_ignore_ascii_case("devin-cloud") || t.eq_ignore_ascii_case("hermes-gateway")
+            })
+        {
+            return false;
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -2442,7 +2464,7 @@ pub fn build_captain_dispatch_target_block(override_cfg: &CaptainDispatchTargetO
         }
         Some("cloud_acp") => {
             lines.push(
-                "- destination: `cloud_acp` — MUST run on the selected Cloud ACP agent below; **omit** `workerNodeId` and `workerNodeName`.".to_string(),
+                "- destination: `cloud_acp` — MUST run on the selected Cloud ACP agent below via `app_create_session` (do NOT use `app_start_teamwork`, which is unsupported on Cloud ACP targets); **omit** `workerNodeId` and `workerNodeName`.".to_string(),
             );
         }
         _ => {
@@ -2555,8 +2577,15 @@ pub fn build_captain_execution_preference_block(pref: &PromptExecutionPreference
         .as_ref()
         .map(build_captain_dispatch_target_block)
         .unwrap_or_default();
+    let teamwork_allowed = pref
+        .dispatch_target_override
+        .as_ref()
+        .map(CaptainDispatchTargetOverride::is_teamwork_compatible)
+        .unwrap_or(true);
 
-    let exec_block = if !pref.request_teamwork {
+    let exec_block = if !teamwork_allowed {
+        String::new()
+    } else if !pref.request_teamwork {
         let delegation = pref
             .delegation_preference
             .as_deref()

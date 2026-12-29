@@ -117,10 +117,28 @@ fn dispatch_target_override_block_formats_local_remote_and_cloud_acp_cleanly() {
     };
     let cloud_block = build_captain_dispatch_target_block(&cloud_override);
     assert!(cloud_block.contains("destination: `cloud_acp`"));
+    assert!(cloud_block.contains("do NOT use `app_start_teamwork`"));
     assert!(cloud_block.contains("agentId: \"agent-devin\""));
     assert!(cloud_block.contains("configOptions:"));
     assert!(cloud_block.contains("\"max_acu_limit\":\"10\""));
     assert!(cloud_block.contains("\"repos\":\"org/skyward-salvage\""));
+
+    // 5. Cloud ACP override defensively suppresses Teamwork <execution_preference>
+    assert!(!cloud_override.is_teamwork_compatible());
+    let cloud_with_teamwork_pref = PromptExecutionPreference {
+        request_teamwork: true,
+        team_preset_id: None,
+        team_preset_name: None,
+        delegation_preference: Some("teamwork".to_string()),
+        dispatch_target_override: Some(cloud_override),
+    };
+    let suppressed = build_captain_execution_preference_block(&cloud_with_teamwork_pref);
+    assert!(
+        !suppressed.contains("<execution_preference>"),
+        "Cloud ACP dispatch target must suppress Teamwork <execution_preference>:\n{}",
+        suppressed
+    );
+    assert!(suppressed.contains("<dispatch_target_override>"));
 }
 
 #[tokio::test]

@@ -134,6 +134,8 @@ import {
   buildDispatchTargetOverride,
   createDefaultDispatchTargetDraft,
   formatDispatchTargetSummary,
+  isDispatchOverrideTeamworkCompatible,
+  isDispatchTargetTeamworkCompatible,
   type CaptainDispatchTargetDraft,
 } from "../utils/captainDispatchTarget";
 import type {
@@ -3174,6 +3176,33 @@ export default function SessionView({
     [workerNodes, effectiveWorkerNodeId],
   );
   const isProjectScopedCaptain = Boolean(isCaptainSession && session.project_id);
+  const isCaptainDispatchIncompatibleWithTeamwork = useMemo(
+    () =>
+      isCaptainSession &&
+      !isDispatchTargetTeamworkCompatible(
+        captainDispatchTarget,
+        agentConnections,
+      ),
+    [isCaptainSession, captainDispatchTarget, agentConnections],
+  );
+  const handleCaptainDispatchTargetChange = useCallback(
+    (nextDraft: CaptainDispatchTargetDraft) => {
+      setCaptainDispatchTarget(nextDraft);
+      if (
+        isCaptainSession &&
+        !isDispatchTargetTeamworkCompatible(nextDraft, agentConnections)
+      ) {
+        setTeamworkEnabled(false);
+        setTeamworkConfig((prev) => ({
+          ...prev,
+          presetId: null,
+          autoRoles: true,
+        }));
+        setTeamPresetModalState(null);
+      }
+    },
+    [isCaptainSession, agentConnections],
+  );
   const activeCaptainDispatchOverride = useMemo(
     () =>
       isCaptainSession
@@ -6782,13 +6811,18 @@ export default function SessionView({
           activeTeamworkRun.status === "synthesizing"),
     );
 
+    const isPendingDispatchTeamworkCompatible =
+      isDispatchOverrideTeamworkCompatible(pendingDispatchOverride);
+    const effectiveCaptainTeamworkEnabled =
+      isCaptainSession && teamworkEnabled && isPendingDispatchTeamworkCompatible;
+
     const activeCaptainTeamworkPreset =
-      isCaptainSession && teamworkEnabled && teamworkConfig.presetId
+      effectiveCaptainTeamworkEnabled && teamworkConfig.presetId
         ? (teamPresets.find((p) => p.id === teamworkConfig.presetId) ?? null)
         : null;
     let captainExecutionPreference: PromptExecutionPreference | undefined;
     if (isCaptainSession && !fromQueue) {
-      if (teamworkEnabled) {
+      if (effectiveCaptainTeamworkEnabled) {
         captainExecutionPreference = {
           requestTeamwork: true,
           teamPresetId:
@@ -6800,7 +6834,10 @@ export default function SessionView({
             ? { dispatchTargetOverride: pendingDispatchOverride }
             : {}),
         };
-      } else if (activeSettings.captainDelegationPreference !== "auto") {
+      } else if (
+        isPendingDispatchTeamworkCompatible &&
+        activeSettings.captainDelegationPreference !== "auto"
+      ) {
         captainExecutionPreference = {
           requestTeamwork: false,
           delegationPreference: activeSettings.captainDelegationPreference,
@@ -7005,6 +7042,10 @@ export default function SessionView({
     if (teamMatch) {
       const goalArg = (teamMatch[2] ?? "").trim();
       if (isCaptainSession) {
+        if (!isPendingDispatchTeamworkCompatible) {
+          setError(t("captain:dispatchTarget.teamwork.unavailableForCloudAcp"));
+          return;
+        }
         if (!goalArg) {
           setTeamworkEnabled(true);
           setTeamworkConfig((prev) => ({
@@ -14961,8 +15002,12 @@ export default function SessionView({
           })()}
           teamworkControlSlot={
             <TeamworkComposerControl
-              enabled={teamworkEnabled}
+              enabled={teamworkEnabled && !isCaptainDispatchIncompatibleWithTeamwork}
+              disabled={isCaptainDispatchIncompatibleWithTeamwork}
               onToggleEnabled={(next) => {
+                if (next && isCaptainDispatchIncompatibleWithTeamwork) {
+                  return;
+                }
                 setTeamworkEnabled(next);
                 if (next && (isCaptainSession || !activeTeamworkRun)) {
                   setTeamworkConfig((prev) => ({
@@ -15011,7 +15056,9 @@ export default function SessionView({
               }}
               tooltipText={
                 isCaptainSession
-                  ? t("composer.captainTeamworkTooltip")
+                  ? isCaptainDispatchIncompatibleWithTeamwork
+                    ? t("captain:dispatchTarget.teamwork.unavailableForCloudAcp")
+                    : t("composer.captainTeamworkTooltip")
                   : undefined
               }
             />
@@ -15020,7 +15067,7 @@ export default function SessionView({
             isCaptainSession ? (
               <CaptainDispatchTargetControl
                 draft={captainDispatchTarget}
-                onDraftChange={setCaptainDispatchTarget}
+                onDraftChange={handleCaptainDispatchTargetChange}
                 onResolvedContextChange={setCaptainDispatchResolvedCtx}
                 open={openMenu === "dispatch-target"}
                 onOpenChange={(nextOpen) =>
@@ -15032,6 +15079,7 @@ export default function SessionView({
                 isProjectScopedCaptain={isProjectScopedCaptain}
                 agents={agentConnections}
                 workerNodes={workerNodes}
+                teamworkEnabled={teamworkEnabled}
                 onManageAgents={() => {
                   setOpenMenu(null);
                   if (onOpenAgents) {

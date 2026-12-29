@@ -67,6 +67,29 @@ export function isCloudAcpTransport(transport?: string | null): boolean {
   return t === "devin-cloud" || t === "hermes-gateway";
 }
 
+export function isDispatchTargetTeamworkCompatible(
+  draft: CaptainDispatchTargetDraft,
+  agents: AgentConnection[] = [],
+): boolean {
+  if (draft.destination === "cloud_acp") return false;
+  if (draft.agentId) {
+    const matched = agents.find((a) => a.id === draft.agentId);
+    if (matched && isCloudAcpTransport(matched.transport)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isDispatchOverrideTeamworkCompatible(
+  override: CaptainDispatchTargetOverride | null | undefined,
+): boolean {
+  if (!override) return true;
+  if (override.destination?.trim().toLowerCase() === "cloud_acp") return false;
+  if (isCloudAcpTransport(override.agentTransport)) return false;
+  return true;
+}
+
 export function isDispatchOverrideActive(
   draft: CaptainDispatchTargetDraft,
 ): boolean {
@@ -386,7 +409,7 @@ export function buildCaptainDispatchTargetBlock(
     }
   } else if (dest === "cloud_acp") {
     lines.push(
-      "- destination: `cloud_acp` — MUST run on the selected Cloud ACP agent below; **omit** `workerNodeId` and `workerNodeName`.",
+      "- destination: `cloud_acp` — MUST run on the selected Cloud ACP agent below via `app_create_session` (do NOT use `app_start_teamwork`, which is unsupported on Cloud ACP targets); **omit** `workerNodeId` and `workerNodeName`.",
     );
   } else if (workerNodeId) {
     lines.push(

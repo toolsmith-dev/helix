@@ -431,6 +431,10 @@
       "done": "Listo",
       "close": "Cerrar selector de destino de despacho"
     },
+    "teamwork": {
+      "unavailableForCloudAcp": "Teamwork no está disponible para destinos Cloud ACP (Devin / Hermes).",
+      "cloudAcpDisabledHint": "Cloud ACP (Devin / Hermes) no está disponible mientras Teamwork está activado — desactiva Teamwork para usar Cloud ACP."
+    },
     "sentBadgePrefix": "Despacho:"
   }
 }

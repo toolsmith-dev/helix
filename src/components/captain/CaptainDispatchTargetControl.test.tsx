@@ -207,6 +207,7 @@ function Harness(props: {
   currentProjectName?: string | null;
   customAgents?: AgentConnection[];
   customWorkers?: WorkerNode[];
+  teamworkEnabled?: boolean;
 }) {
   const [draft, setDraft] = useState<CaptainDispatchTargetDraft>(
     () => props.initialDraft ?? createDefaultDispatchTargetDraft(),
@@ -225,6 +226,7 @@ function Harness(props: {
       isProjectScopedCaptain={Boolean(props.isProjectScopedCaptain)}
       agents={props.customAgents ?? agents}
       workerNodes={props.customWorkers ?? workerNodes}
+      teamworkEnabled={Boolean(props.teamworkEnabled)}
       onManageAgents={vi.fn()}
     />
   );
@@ -412,5 +414,26 @@ describe("CaptainDispatchTargetControl", () => {
     expect(
       screen.getByTestId("captain-dispatch-cloud-empty"),
     ).toBeInTheDocument();
+  });
+
+  it("disables Cloud ACP tab and displays hint when Teamwork is enabled", () => {
+    render(<Harness teamworkEnabled={true} />);
+
+    fireEvent.click(screen.getByTestId("captain-dispatch-target-trigger"));
+    const cloudTab = screen.getByTestId("captain-dispatch-tab-cloud_acp");
+    expect(cloudTab).toBeDisabled();
+    expect(cloudTab).toHaveAttribute("aria-disabled", "true");
+    expect(
+      screen.getByTestId("captain-dispatch-teamwork-cloud-hint"),
+    ).toHaveTextContent(
+      "Cloud ACP (Devin / Hermes) is unavailable while Teamwork is enabled",
+    );
+
+    // Clicking disabled Cloud ACP tab must not switch away from Auto
+    fireEvent.click(cloudTab);
+    expect(screen.getByTestId("captain-dispatch-tab-auto")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
   });
 });

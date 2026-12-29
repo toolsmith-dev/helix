@@ -973,10 +973,10 @@ pub async fn validate_teamwork_agents(
         if let Some(aid) = resolved_id {
             if checked.insert(aid.clone()) {
                 if let Ok(agent) = service::get_agent_connection(db, aid).await {
-                    if agent.transport == "hermes-gateway" {
+                    if agent.transport == "hermes-gateway" || agent.transport == "devin-cloud" {
                         return Err(format!(
-                            "Agent '{}' uses Hermes Remote HTTP Gateway, which does not support Teamwork MCP tools. Select a local or SSH ACP agent instead.",
-                            agent.name
+                            "Agent '{}' uses a Cloud ACP transport ({}), which does not support Teamwork MCP tools. Select a local or remote worker ACP agent instead.",
+                            agent.name, agent.transport
                         ));
                     }
                 }

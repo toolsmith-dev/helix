@@ -431,6 +431,10 @@
       "done": "完成",
       "close": "关闭派发目标选择器"
     },
+    "teamwork": {
+      "unavailableForCloudAcp": "云端 ACP 目标（Devin / Hermes）不支持 Teamwork 协作模式。",
+      "cloudAcpDisabledHint": "启用 Teamwork 时无法选择云端 ACP（Devin / Hermes）— 请先关闭 Teamwork 再使用云端 ACP。"
+    },
     "sentBadgePrefix": "派发："
   }
 }

@@ -155,6 +155,24 @@ const sampleAgents: AgentConnection[] = [
     default_config_options: "{}",
     created_at: "2026-01-01T00:00:00Z",
   },
+  {
+    id: "agent-devin",
+    name: "Devin",
+    transport: "devin-cloud",
+    config: "{}",
+    is_default: false,
+    default_config_options: "{}",
+    created_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: "agent-hermes",
+    name: "Hermes",
+    transport: "hermes-gateway",
+    config: "{}",
+    is_default: false,
+    default_config_options: "{}",
+    created_at: "2026-01-01T00:00:00Z",
+  },
 ];
 
 const sampleWorkers: WorkerNode[] = [
@@ -440,5 +458,83 @@ describe("SessionView Captain Dispatch Target integration", () => {
       screen.getByTestId("captain-dispatch-target-active-chip"),
     ).toHaveAttribute("data-persistence", "pinned");
     expect(screen.getByTestId("captain-brain-role-tag")).toBeInTheDocument();
+  });
+
+  it("enforces mutual exclusion between Cloud ACP (Devin/Hermes) and Teamwork in both directions", async () => {
+    render(
+      <SessionView
+        session={captainSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("captain-dispatch-target-trigger"),
+      ).toBeInTheDocument();
+    });
+
+    // 1. Enable Teamwork first -> Cloud ACP tab in Dispatch Target flyout is disabled with hint
+    const teamworkSwitch = screen.getByRole("switch", { name: /teamwork/i });
+    expect(teamworkSwitch).not.toBeDisabled();
+    fireEvent.click(teamworkSwitch);
+    expect(
+      screen.getByRole("switch", { name: /teamwork/i }),
+    ).toHaveAttribute("aria-checked", "true");
+
+    fireEvent.click(screen.getByTestId("captain-dispatch-target-trigger"));
+    const cloudTabWhenTeamworkOn = screen.getByTestId(
+      "captain-dispatch-tab-cloud_acp",
+    );
+    expect(cloudTabWhenTeamworkOn).toBeDisabled();
+    expect(
+      screen.getByTestId("captain-dispatch-teamwork-cloud-hint"),
+    ).toHaveTextContent(
+      "Cloud ACP (Devin / Hermes) is unavailable while Teamwork is enabled",
+    );
+
+    // 2. Turn off Teamwork -> Cloud ACP tab re-enables; select Devin Cloud
+    fireEvent.click(screen.getByTestId("captain-dispatch-done-btn"));
+    fireEvent.click(screen.getByRole("switch", { name: /teamwork/i }));
+    expect(
+      screen.getByRole("switch", { name: /teamwork/i }),
+    ).toHaveAttribute("aria-checked", "false");
+
+    fireEvent.click(screen.getByTestId("captain-dispatch-target-trigger"));
+    const cloudTab = screen.getByTestId("captain-dispatch-tab-cloud_acp");
+    expect(cloudTab).not.toBeDisabled();
+    fireEvent.click(cloudTab);
+    fireEvent.click(screen.getByTestId("captain-dispatch-done-btn"));
+
+    // Teamwork toggle is now disabled with explanatory tooltip
+    const disabledTeamworkSwitch = screen.getByRole("switch", {
+      name: /teamwork/i,
+    });
+    expect(disabledTeamworkSwitch).toBeDisabled();
+    expect(disabledTeamworkSwitch).toHaveAttribute(
+      "title",
+      "Teamwork is unavailable for Cloud ACP targets (Devin / Hermes).",
+    );
+
+    // Sending /team while Cloud ACP is active is defensively blocked
+    const textarea = screen.getByRole("textbox");
+    fireEvent.change(textarea, { target: { value: "/team Build auth" } });
+    fireEvent.submit(textarea.closest("form")!);
+    expect(sendPromptMock).not.toHaveBeenCalled();
+
+    // Switching to Hermes keeps Teamwork disabled; sending regular prompt sends requestTeamwork: false
+    fireEvent.click(screen.getByTestId("captain-dispatch-target-trigger"));
+    fireEvent.click(
+      screen.getByTestId("captain-dispatch-cloud-agent-agent-hermes"),
+    );
+    fireEvent.click(screen.getByTestId("captain-dispatch-done-btn"));
+    expect(screen.getByRole("switch", { name: /teamwork/i })).toBeDisabled();
+
+    // 3. Clearing Cloud ACP override immediately re-enables Teamwork toggle
+    fireEvent.click(screen.getByTestId("captain-dispatch-target-clear"));
+    expect(
+      screen.getByRole("switch", { name: /teamwork/i }),
+    ).not.toBeDisabled();
   });
 });

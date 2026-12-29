@@ -431,6 +431,10 @@
       "done": "Done",
       "close": "Close dispatch target selector"
     },
+    "teamwork": {
+      "unavailableForCloudAcp": "Teamwork is unavailable for Cloud ACP targets (Devin / Hermes).",
+      "cloudAcpDisabledHint": "Cloud ACP (Devin / Hermes) is unavailable while Teamwork is enabled — turn off Teamwork to use Cloud ACP."
+    },
     "sentBadgePrefix": "Dispatch:"
   }
 }

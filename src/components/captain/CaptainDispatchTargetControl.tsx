@@ -67,6 +67,7 @@ export interface CaptainDispatchTargetControlProps {
   agents: AgentConnection[];
   workerNodes: WorkerNode[];
   onManageAgents: () => void;
+  teamworkEnabled?: boolean;
   disabled?: boolean;
 }
 
@@ -107,6 +108,7 @@ export default function CaptainDispatchTargetControl({
   agents,
   workerNodes,
   onManageAgents,
+  teamworkEnabled = false,
   disabled = false,
 }: CaptainDispatchTargetControlProps) {
   const { t } = useTranslation("captain");
@@ -423,7 +425,10 @@ export default function CaptainDispatchTargetControl({
         });
         return;
       }
-      // cloud_acp
+      // cloud_acp — unavailable while Teamwork is enabled
+      if (teamworkEnabled) {
+        return;
+      }
       const nextCloudAgent = cloudAgents.some((a) => a.id === draft.agentId)
         ? draft.agentId
         : cloudAgents[0]?.id ?? "";
@@ -439,7 +444,7 @@ export default function CaptainDispatchTargetControl({
             : {},
       });
     },
-    [draft, onDraftChange, localAgents, enabledWorkerNodes, cloudAgents],
+    [draft, onDraftChange, localAgents, enabledWorkerNodes, cloudAgents, teamworkEnabled],
   );
 
   const handleSelectRemoteWorker = useCallback(
@@ -767,19 +772,33 @@ export default function CaptainDispatchTargetControl({
                   ] as const
                 ).map((tab) => {
                   const active = draft.destination === tab.id;
+                  const tabDisabled =
+                    tab.id === "cloud_acp" && teamworkEnabled;
                   return (
                     <button
                       key={tab.id}
                       type="button"
                       role="tab"
                       aria-selected={active}
+                      aria-disabled={tabDisabled}
+                      disabled={tabDisabled}
                       data-testid={`captain-dispatch-tab-${tab.id}`}
-                      onClick={() => handleSelectDestination(tab.id)}
+                      title={
+                        tabDisabled
+                          ? t("dispatchTarget.teamwork.cloudAcpDisabledHint")
+                          : undefined
+                      }
+                      onClick={() => {
+                        if (tabDisabled) return;
+                        handleSelectDestination(tab.id);
+                      }}
                       className={cn(
                         "inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] transition-colors",
-                        active
-                          ? "bg-accent text-foreground font-semibold shadow-sm"
-                          : "text-muted-foreground hover:text-foreground hover:bg-accent/50 font-medium",
+                        tabDisabled
+                          ? "opacity-45 cursor-not-allowed text-muted-foreground"
+                          : active
+                            ? "bg-accent text-foreground font-semibold shadow-sm"
+                            : "text-muted-foreground hover:text-foreground hover:bg-accent/50 font-medium",
                       )}
                     >
                       {tab.icon}
@@ -793,6 +812,16 @@ export default function CaptainDispatchTargetControl({
                   );
                 })}
               </div>
+
+              {teamworkEnabled && (
+                <div
+                  role="note"
+                  data-testid="captain-dispatch-teamwork-cloud-hint"
+                  className="px-2.5 py-1.5 rounded-md border border-violet-500/30 bg-violet-500/10 text-[11px] text-violet-700 dark:text-violet-300 leading-snug"
+                >
+                  {t("dispatchTarget.teamwork.cloudAcpDisabledHint")}
+                </div>
+              )}
 
               {/* Live Worker Telemetry Strip (Local / Remote / Cloud ACP) */}
               {draft.destination === "local" && (
