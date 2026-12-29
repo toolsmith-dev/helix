@@ -49,6 +49,20 @@
     "close": "关闭工作流抽屉",
     "clearCompleted": "清除已完成",
     "completed": "已完成 ({{count}})",
+    "showMore": "显示更多（剩余 {{remaining}} 项）",
+    "groups": {
+      "today": "今天",
+      "yesterday": "昨天",
+      "earlier": "更早"
+    },
+    "timing": {
+      "justNow": "刚刚",
+      "yesterday": "昨天",
+      "started": "开始：{{time}}",
+      "finished": "完成：{{time}}",
+      "duration": "耗时：{{duration}}",
+      "elapsed": "已运行：{{elapsed}}"
+    },
     "projectCaptain": "项目 Captain",
     "helper": "轻量助手",
     "helperTooltip": "轻量异步助手 — 无需独立 worktree，不占用编码工作流并发名额，完成后自动归档",

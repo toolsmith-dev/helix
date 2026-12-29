@@ -2148,3 +2148,110 @@ async fn captain_teamwork_session_creation_emits_captain_child_event_created() {
     );
     assert_eq!(created[0].1["childTitle"], json!("Captain Teamwork Run"));
 }
+
+#[tokio::test]
+async fn workstream_summary_populates_started_at_and_completed_at_accurately() {
+    let db = init_memory_db().await.unwrap();
+    let acp = AcpSessionManager::default();
+
+    let captain = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Timing Captain".to_string(),
+        None,
+        None,
+        Some(SESSION_KIND_CAPTAIN.to_string()),
+    )
+    .await
+    .unwrap();
+
+    // 1. Running child with an explicit active turn started_at_ms
+    let running_child = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Running workstream".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
+        .bind(&captain.id)
+        .bind(&running_child.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let turn_started_ms = 1_760_000_000_000_i64;
+    {
+        let mut turns = acp.active_turns.lock().unwrap();
+        let mut entry = make_active_turn_entry();
+        entry.started_at_ms = turn_started_ms;
+        turns.insert(running_child.id.clone(), entry);
+    }
+
+    // 2. Completed (ready + dismissed) child
+    let done_child = service::create_session_with_worker_and_kind(
+        &db,
+        None,
+        "Completed workstream".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
+        .bind(&captain.id)
+        .bind(&done_child.id)
+        .execute(&db)
+        .await
+        .unwrap();
+    set_captain_workstream_status(&db, &acp, None, &done_child.id, Some(WORKSTREAM_STATUS_READY))
+        .await
+        .unwrap();
+    dismiss_captain_workstream(&db, &acp, None, &done_child.id)
+        .await
+        .unwrap();
+
+    let workstreams = list_captain_workstreams(&db, &acp, &captain.id)
+        .await
+        .unwrap();
+
+    let running_ws = workstreams
+        .iter()
+        .find(|w| w.session_id == running_child.id)
+        .expect("running workstream present");
+    assert_eq!(running_ws.state, CaptainWorkstreamState::Running);
+    let expected_turn_started = chrono::DateTime::<Utc>::from_timestamp_millis(turn_started_ms)
+        .unwrap()
+        .to_rfc3339();
+    assert_eq!(
+        running_ws.started_at.as_deref(),
+        Some(expected_turn_started.as_str())
+    );
+    assert_eq!(running_ws.completed_at, None);
+
+    let done_ws = workstreams
+        .iter()
+        .find(|w| w.session_id == done_child.id)
+        .expect("completed workstream present");
+    assert_eq!(
+        done_ws.started_at.as_deref(),
+        Some(done_ws.created_at.as_str())
+    );
+    assert_eq!(
+        done_ws.completed_at.as_deref(),
+        Some(done_ws.updated_at.as_str())
+    );
+
+    // Backwards-compatible deserialization when startedAt / completedAt are absent
+    let mut val = serde_json::to_value(done_ws).unwrap();
+    let obj = val.as_object_mut().unwrap();
+    obj.remove("startedAt");
+    obj.remove("completedAt");
+    let decoded: helix_core::captain::CaptainWorkstreamSummary =
+        serde_json::from_value(val).expect("deserializes without optional timing fields");
+    assert_eq!(decoded.started_at, None);
+    assert_eq!(decoded.completed_at, None);
+}

@@ -554,6 +554,8 @@ export interface CaptainWorkstreamSummary {
   delegationStatus?: CaptainDelegationStatus | string | null;
   prUrl?: string | null;
   prState?: string | null;
+  startedAt?: string | null;
+  completedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }

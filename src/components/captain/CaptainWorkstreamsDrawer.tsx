@@ -36,6 +36,12 @@ import type {
 import { cn } from "../../lib/utils";
 import { formatWorkstreamClipboardRef } from "../../utils/captainWorkstreamRefs";
 import { stripMarkdown } from "../../utils/stripMarkdown";
+import {
+  getWorkstreamTimingDisplay,
+  groupCompletedWorkstreams,
+  sortCompletedWorkstreamsDesc,
+  type WorkstreamTimingLabels,
+} from "../../utils/workstreamTiming";
 import { Button } from "../ui/button";
 
 interface StopWorkstreamConfirmTarget {
@@ -530,6 +536,7 @@ function formatNestedWorkstreamLabel(
 
 const MENU_WIDTH_PX = 224;
 const ESTIMATED_MENU_HEIGHT_PX = 232;
+const COMPLETED_PAGE_SIZE = 20;
 
 export default function CaptainWorkstreamsDrawer({
   workstreams,
@@ -544,8 +551,12 @@ export default function CaptainWorkstreamsDrawer({
   onRefresh,
   onClose,
 }: CaptainWorkstreamsDrawerProps) {
-  const { t } = useTranslation("captain");
+  const { t, i18n } = useTranslation("captain");
   const [showCompleted, setShowCompleted] = useState(false);
+  const [visibleCompletedCount, setVisibleCompletedCount] = useState(
+    COMPLETED_PAGE_SIZE,
+  );
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [copiedSessionId, setCopiedSessionId] = useState<string | null>(null);
   const copyResetTimerRef = useRef<number | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -716,6 +727,81 @@ export default function CaptainWorkstreamsDrawer({
   const dismissedWorkstreams = useMemo(
     () => workstreams.filter((w) => Boolean(w.dismissedAt)),
     [workstreams],
+  );
+
+  const hasLiveActiveWorkstream = useMemo(
+    () =>
+      activeWorkstreams.some(
+        (ws) =>
+          Boolean(ws.isQueued) ||
+          resolveWorkstreamState(ws) === "running" ||
+          ws.isRunning,
+      ),
+    [activeWorkstreams],
+  );
+
+  const hasSettledTimingWorkstream = useMemo(
+    () =>
+      workstreams.some(
+        (ws) =>
+          Boolean(ws.dismissedAt) ||
+          (!ws.isQueued &&
+            resolveWorkstreamState(ws) !== "running" &&
+            !ws.isRunning),
+      ),
+    [workstreams],
+  );
+
+  // Tick every 1s only while the drawer is mounted and at least 1 active workstream is running/queued.
+  useEffect(() => {
+    if (!hasLiveActiveWorkstream) return;
+    setNowMs(Date.now());
+    const intervalId = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(intervalId);
+  }, [hasLiveActiveWorkstream]);
+
+  // Refresh completed/relative timestamps every 30s when no 1s timer is active.
+  useEffect(() => {
+    if (hasLiveActiveWorkstream || !hasSettledTimingWorkstream) return;
+    setNowMs(Date.now());
+    const intervalId = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 30_000);
+    return () => window.clearInterval(intervalId);
+  }, [hasLiveActiveWorkstream, hasSettledTimingWorkstream]);
+
+  const sortedCompletedWorkstreams = useMemo(
+    () => sortCompletedWorkstreamsDesc(dismissedWorkstreams),
+    [dismissedWorkstreams],
+  );
+
+  const paginatedCompletedWorkstreams = useMemo(
+    () => sortedCompletedWorkstreams.slice(0, visibleCompletedCount),
+    [sortedCompletedWorkstreams, visibleCompletedCount],
+  );
+
+  const remainingCompletedCount = Math.max(
+    0,
+    sortedCompletedWorkstreams.length - paginatedCompletedWorkstreams.length,
+  );
+
+  const groupedCompletedWorkstreams = useMemo(
+    () => groupCompletedWorkstreams(paginatedCompletedWorkstreams, nowMs),
+    [paginatedCompletedWorkstreams, nowMs],
+  );
+
+  const timingLabels = useMemo<WorkstreamTimingLabels>(
+    () => ({
+      justNow: t("workstreams.timing.justNow"),
+      yesterday: t("workstreams.timing.yesterday"),
+      started: (time) => t("workstreams.timing.started", { time }),
+      finished: (time) => t("workstreams.timing.finished", { time }),
+      duration: (duration) => t("workstreams.timing.duration", { duration }),
+      elapsed: (elapsed) => t("workstreams.timing.elapsed", { elapsed }),
+    }),
+    [t],
   );
 
   const filterCounts = useMemo(() => {
@@ -958,7 +1044,7 @@ export default function CaptainWorkstreamsDrawer({
         node: (
           <span
             data-testid={`captain-workstream-project-pill-${ws.sessionId}`}
-            className="truncate max-w-[130px]"
+            className="truncate min-w-0 max-w-[130px]"
             title={ws.projectName}
           >
             {ws.projectName}
@@ -972,7 +1058,7 @@ export default function CaptainWorkstreamsDrawer({
         key: "branch",
         node: (
           <span
-            className="font-mono text-[10.5px] text-muted-foreground/85 truncate max-w-[165px]"
+            className="font-mono text-[10.5px] text-muted-foreground/85 truncate min-w-0 max-w-[165px]"
             title={ws.worktreeBranch}
           >
             {ws.worktreeBranch}
@@ -1038,10 +1124,32 @@ export default function CaptainWorkstreamsDrawer({
         key: "worker",
         node: (
           <span
-            className="truncate max-w-[110px]"
+            className="truncate min-w-0 max-w-[110px]"
             title={ws.workerNodeId}
           >
             {ws.workerNodeId}
+          </span>
+        ),
+      });
+    }
+
+    const isActiveLive = !isDismissed && (isRunning || Boolean(ws.isQueued));
+    const timingDisplay = getWorkstreamTimingDisplay(ws, {
+      isActiveLive,
+      nowMs,
+      locale: i18n.language,
+      labels: timingLabels,
+    });
+    if (timingDisplay) {
+      metadataSegments.push({
+        key: "timing",
+        node: (
+          <span
+            data-testid={`captain-workstream-timing-${ws.sessionId}`}
+            title={timingDisplay.tooltip}
+            className="tabular-nums whitespace-nowrap shrink-0 text-muted-foreground/80"
+          >
+            {timingDisplay.inlineText}
           </span>
         ),
       });
@@ -1191,13 +1299,13 @@ export default function CaptainWorkstreamsDrawer({
 
         {/* Line 2: Subtle borderless inline metadata */}
         {metadataSegments.length > 0 && (
-          <div className="mt-0.5 pl-4 flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-[11px] leading-snug text-muted-foreground min-w-0">
+          <div className="mt-0.5 pl-4 flex items-center flex-nowrap overflow-hidden gap-x-1.5 text-[11px] leading-snug text-muted-foreground min-w-0">
             {metadataSegments.map((seg, idx) => (
               <Fragment key={seg.key}>
                 {idx > 0 && (
                   <span
                     aria-hidden="true"
-                    className="text-muted-foreground/40 select-none"
+                    className="text-muted-foreground/40 select-none shrink-0"
                   >
                     ·
                   </span>
@@ -1656,7 +1764,14 @@ export default function CaptainWorkstreamsDrawer({
             <div className="pt-2 border-t border-border/60">
               <button
                 type="button"
-                onClick={() => setShowCompleted((v) => !v)}
+                onClick={() =>
+                  setShowCompleted((v) => {
+                    if (v) {
+                      setVisibleCompletedCount(COMPLETED_PAGE_SIZE);
+                    }
+                    return !v;
+                  })
+                }
                 aria-expanded={showCompleted}
                 data-testid="captain-workstreams-completed-toggle"
                 className="w-full inline-flex items-center gap-1.5 py-1.5 px-1 rounded-md text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-accent/50 transition-colors cursor-pointer"
@@ -1675,9 +1790,36 @@ export default function CaptainWorkstreamsDrawer({
               {showCompleted && (
                 <div
                   data-testid="captain-workstreams-completed-list"
-                  className="flex flex-col gap-1.5 mt-1.5"
+                  className="flex flex-col gap-2 mt-1.5"
                 >
-                  {dismissedWorkstreams.map((ws) => renderCard(ws, true))}
+                  {groupedCompletedWorkstreams.map((group) => (
+                    <div
+                      key={group.key}
+                      data-testid={`captain-workstreams-completed-group-${group.key}`}
+                      className="flex flex-col gap-1.5"
+                    >
+                      <div className="px-1 pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/75 select-none">
+                        {t(`workstreams.groups.${group.key}`)}
+                      </div>
+                      {group.items.map((ws) => renderCard(ws, true))}
+                    </div>
+                  ))}
+                  {remainingCompletedCount > 0 && (
+                    <button
+                      type="button"
+                      data-testid="captain-workstreams-completed-show-more"
+                      onClick={() =>
+                        setVisibleCompletedCount(
+                          (prev) => prev + COMPLETED_PAGE_SIZE,
+                        )
+                      }
+                      className="w-full py-1.5 px-2 rounded-md border border-border/60 bg-muted/20 hover:bg-accent/50 text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer tabular-nums"
+                    >
+                      {t("workstreams.showMore", {
+                        remaining: remainingCompletedCount,
+                      })}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
