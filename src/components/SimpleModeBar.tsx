@@ -52,6 +52,7 @@ export interface SimpleModeBarProps {
   unreadCaptainSessions?: Readonly<Record<string, CaptainUnreadKind>>;
   inboxBadgeCount: number;
   showingInbox: boolean;
+  needsAttentionDrawerOpen?: boolean;
   activeView?: SimpleModeActiveView;
   prBadgeCount?: number;
   showMissionControl?: boolean;
@@ -63,6 +64,7 @@ export interface SimpleModeBarProps {
   onSelectCaptainSession: (session: Session) => void;
   onNewCaptainSession: (projectId: string | null) => void;
   onToggleInbox: () => void;
+  onToggleNeedsAttentionDrawer?: () => void;
 }
 
 export default function SimpleModeBar({
@@ -73,6 +75,7 @@ export default function SimpleModeBar({
   unreadCaptainSessions,
   inboxBadgeCount,
   showingInbox,
+  needsAttentionDrawerOpen = false,
   activeView = showingInbox ? "inbox" : "chat",
   prBadgeCount = 0,
   showMissionControl = true,
@@ -84,6 +87,7 @@ export default function SimpleModeBar({
   onSelectCaptainSession,
   onNewCaptainSession,
   onToggleInbox,
+  onToggleNeedsAttentionDrawer,
 }: SimpleModeBarProps) {
   const { t } = useTranslation(["navigation", "common"]);
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -489,23 +493,27 @@ export default function SimpleModeBar({
           hasNav && "lg:col-start-3",
         )}
       >
-        {(inboxBadgeCount > 0 || !onSelectView) && (
+        {(inboxBadgeCount > 0 || !onSelectView || Boolean(onToggleNeedsAttentionDrawer)) && (
           <button
             type="button"
             data-testid="simple-needs-attention-btn"
-            aria-pressed={showingInbox}
-            onClick={onToggleInbox}
+            aria-pressed={
+              onToggleNeedsAttentionDrawer ? needsAttentionDrawerOpen : showingInbox
+            }
+            onClick={onToggleNeedsAttentionDrawer ?? onToggleInbox}
             title={
               inboxBadgeCount > 0
                 ? t("navigation:simpleMode.itemsNeedingAttention", {
                     count: inboxBadgeCount,
                   })
-                : t("navigation:simpleMode.openInbox")
+                : onToggleNeedsAttentionDrawer
+                  ? t("navigation:simpleMode.needsAttentionShortcut")
+                  : t("navigation:simpleMode.openInbox")
             }
             className={cn(
               hasNav ? "hidden lg:inline-flex" : "inline-flex",
               "items-center gap-1.5 h-7 px-2.5 rounded-full border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0",
-              showingInbox
+              (onToggleNeedsAttentionDrawer ? needsAttentionDrawerOpen : showingInbox)
                 ? "border-primary/40 bg-primary/15 text-primary"
                 : inboxBadgeCount > 0
                   ? "border-amber-500/40 bg-amber-500/12 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20"
@@ -514,7 +522,7 @@ export default function SimpleModeBar({
           >
             <Bell className="h-3.5 w-3.5 shrink-0" />
             <span>
-              {inboxBadgeCount > 0
+              {inboxBadgeCount > 0 || Boolean(onToggleNeedsAttentionDrawer)
                 ? t("navigation:simpleMode.needsAttention")
                 : t("navigation:views.inbox")}
             </span>

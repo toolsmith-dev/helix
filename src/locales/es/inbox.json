@@ -135,5 +135,28 @@
     "dismiss": "Descartar",
     "reply": "Responder",
     "shortcuts": "Atajos"
+  },
+  "drawer": {
+    "ariaLabel": "Panel de Requiere atención",
+    "title": "Requiere atención",
+    "closeTooltip": "Cerrar (Esc)",
+    "scopeAriaLabel": "Ámbito de Requiere atención",
+    "scopeThisCaptain": "Este Captain",
+    "scopeCurrentChat": "Chat actual",
+    "scopeAllProjects": "Todos los proyectos",
+    "filtersAriaLabel": "Filtrar elementos pendientes por tipo",
+    "filters": {
+      "all": "Todos",
+      "questions": "Preguntas",
+      "permissions": "Permisos",
+      "milestones": "Hitos"
+    },
+    "emptyTitle": "Todo al día",
+    "emptyDescription": "No hay elementos pendientes que requieran tu atención ahora. Puedes seguir en tu chat.",
+    "emptyCurrentHasOther_one": "No hay pendientes en este chat, pero {{count}} elemento espera en otros proyectos.",
+    "emptyCurrentHasOther_other": "No hay pendientes en este chat, pero {{count}} elementos esperan en otros proyectos.",
+    "viewAllProjects": "Ver todos los proyectos ({{count}})",
+    "footerHint": "Resuelve sin salir del chat",
+    "openFullInbox": "Abrir bandeja completa"
   }
 }

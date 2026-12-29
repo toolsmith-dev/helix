@@ -1,0 +1,388 @@
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ActionNeededItem, PermissionRequestEvent } from "../types";
+import {
+  buildPendingActions,
+  filterPendingActionsByKind,
+  sortPendingActions,
+  usePendingActions,
+  type CaptainThreadCardInput,
+} from "./usePendingActions";
+import {
+  CAPTAIN_ACTED_CARDS_STORAGE_PREFIX,
+  markActedCaptainCard,
+} from "../utils/actedCaptainCards";
+import {
+  DISMISSED_ACTION_ITEMS_KEY,
+  saveDismissedActionItemIds,
+} from "../components/ActionNeededCard";
+
+function makeMilestoneActionItem(opts: {
+  id: string;
+  notificationId: string;
+  sessionId: string;
+  messageId?: string | null;
+  title: string;
+  createdAt: string;
+  kind?: string;
+  suggestedActions?: Array<{ label: string; prompt: string }>;
+}): ActionNeededItem {
+  return {
+    id: opts.id,
+    kind: "agent_notification",
+    projectId: "proj-1",
+    projectName: "helix-acp",
+    projectAccentColor: "#6366f1",
+    sessionId: opts.sessionId,
+    sessionTitle: "Workspace Captain",
+    title: opts.title,
+    subtitle: "Milestone body",
+    createdAt: opts.createdAt,
+    payload: {
+      notificationId: opts.notificationId,
+      kind: opts.kind ?? "captain_milestone",
+      urgency: "action_needed",
+      title: opts.title,
+      body: "Milestone body",
+      actionPayloadJson: JSON.stringify({
+        captainSessionId: opts.sessionId,
+        messageId: opts.messageId ?? null,
+        suggestedActions: opts.suggestedActions ?? [],
+      }),
+    },
+  };
+}
+
+describe("usePendingActions", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("sorts deterministically across Tiers 0-4 with FIFO for Tiers 0-1 and LIFO for Tiers 2-4", () => {
+    const permOld: ActionNeededItem = {
+      id: "perm:req-1",
+      kind: "pending_permission",
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      projectAccentColor: null,
+      sessionId: "cap-1",
+      sessionTitle: "Captain",
+      title: "Run cargo publish",
+      subtitle: "Tool permission",
+      createdAt: "2026-12-29T01:00:00Z",
+      payload: {
+        requestId: "req-1",
+        sessionId: "cap-1",
+        toolName: "Bash",
+      },
+    };
+    const permNew: ActionNeededItem = {
+      ...permOld,
+      id: "perm:req-2",
+      title: "Write file",
+      createdAt: "2026-12-29T01:05:00Z",
+      payload: {
+        requestId: "req-2",
+        sessionId: "cap-1",
+        toolName: "Edit",
+      },
+    };
+    const questionOld: ActionNeededItem = {
+      id: "question:cap-1:m-q1",
+      kind: "pending_question",
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      projectAccentColor: null,
+      sessionId: "cap-1",
+      sessionTitle: "Captain",
+      title: "Rotate refresh key?",
+      subtitle: "Needs answer",
+      createdAt: "2026-12-29T01:01:00Z",
+      payload: {
+        sessionId: "cap-1",
+        messageId: "m-q1",
+        questions: ["Rotate refresh key?"],
+      },
+    };
+    const teamworkNew: ActionNeededItem = {
+      id: "teamwork:tw-1",
+      kind: "teamwork_blocked",
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      projectAccentColor: null,
+      sessionId: "cap-1",
+      sessionTitle: "Captain",
+      title: "Worker blocked on rebase",
+      subtitle: "Conflict",
+      createdAt: "2026-12-29T01:10:00Z",
+      payload: {
+        runId: "run-1",
+        taskId: "tw-1",
+        canRetry: true,
+        canResume: false,
+      },
+    };
+    const prOld = makeMilestoneActionItem({
+      id: "notif:n-pr-old",
+      notificationId: "n-pr-old",
+      sessionId: "cap-1",
+      title: "PR #101 ready",
+      createdAt: "2026-12-29T01:02:00Z",
+      suggestedActions: [{ label: "Merge PR", prompt: "Merge PR #101" }],
+    });
+    const prNew = makeMilestoneActionItem({
+      id: "notif:n-pr-new",
+      notificationId: "n-pr-new",
+      sessionId: "cap-1",
+      title: "PR #102 ready",
+      createdAt: "2026-12-29T01:20:00Z",
+      suggestedActions: [
+        { label: "Merge PR", prompt: "Merge PR #102" },
+        { label: "Request changes", prompt: "Request changes on #102" },
+      ],
+    });
+    const decision = makeMilestoneActionItem({
+      id: "notif:n-decision",
+      notificationId: "n-decision",
+      sessionId: "cap-1",
+      title: "Pick caching architecture",
+      createdAt: "2026-12-29T01:30:00Z",
+      suggestedActions: [
+        { label: "Option A", prompt: "A" },
+        { label: "Option B", prompt: "B" },
+        { label: "Option C", prompt: "C" },
+      ],
+    });
+    const fyi = makeMilestoneActionItem({
+      id: "notif:n-fyi",
+      notificationId: "n-fyi",
+      sessionId: "cap-1",
+      title: "Nightly benchmark finished",
+      createdAt: "2026-12-29T01:40:00Z",
+      suggestedActions: [],
+    });
+
+    const result = buildPendingActions({
+      actionNeededItems: [
+        fyi,
+        decision,
+        prOld,
+        teamworkNew,
+        permNew,
+        prNew,
+        questionOld,
+        permOld,
+      ],
+      activeSessionId: "cap-1",
+    });
+
+    expect(result.allItems.map((i) => i.id)).toEqual([
+      "perm:req-1", // Tier 0 FIFO oldest
+      "perm:req-2", // Tier 0 FIFO newer
+      "question:cap-1:m-q1", // Tier 1 FIFO oldest
+      "teamwork:tw-1", // Tier 1 FIFO newer
+      "notif:n-pr-new", // Tier 2 LIFO newest
+      "notif:n-pr-old", // Tier 2 LIFO older
+      "notif:n-decision", // Tier 3
+      "notif:n-fyi", // Tier 4
+    ]);
+    // Verify sortPendingActions is idempotent
+    expect(sortPendingActions(result.allItems).map((i) => i.id)).toEqual(
+      result.allItems.map((i) => i.id),
+    );
+  });
+
+  it("deduplicates between in-thread Captain cards and inboxSummary notifications by notificationId and messageId", () => {
+    const inboxMilestone = makeMilestoneActionItem({
+      id: "notif:n-1",
+      notificationId: "n-1",
+      sessionId: "cap-1",
+      messageId: "msg-1",
+      title: "PR #412 ready",
+      createdAt: "2026-12-29T02:00:00Z",
+      suggestedActions: [{ label: "Merge", prompt: "Merge PR #412" }],
+    });
+
+    const captainCards: CaptainThreadCardInput[] = [
+      // Duplicate by both notificationId and messageId
+      {
+        messageId: "msg-1",
+        createdAt: "2026-12-29T02:00:00Z",
+        kind: "milestone",
+        title: "PR #412 ready",
+        content: "Ready to merge",
+        notificationId: "n-1",
+        notificationStatus: "active",
+        suggestedActions: [{ label: "Merge", prompt: "Merge PR #412" }],
+      },
+      // In-thread-only card (not yet in inboxSummary)
+      {
+        messageId: "msg-2",
+        createdAt: "2026-12-29T02:05:00Z",
+        kind: "question",
+        title: "Which DB migration strategy?",
+        content: "Choose online or offline migration.",
+        suggestedActions: [
+          { label: "Online", prompt: "Use online migration" },
+          { label: "Offline", prompt: "Use offline migration" },
+        ],
+      },
+      // Already acted card should be excluded
+      {
+        messageId: "msg-3",
+        createdAt: "2026-12-29T02:06:00Z",
+        kind: "milestone",
+        title: "Already acted",
+        content: "Done",
+        isActed: true,
+        suggestedActions: [{ label: "OK", prompt: "OK" }],
+      },
+    ];
+
+    const livePerm: PermissionRequestEvent = {
+      requestId: "req-1",
+      sessionId: "cap-1",
+      title: "Allow git push",
+      toolName: "Bash",
+      options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+    };
+
+    const inboxPerm: ActionNeededItem = {
+      id: "perm:req-1",
+      kind: "pending_permission",
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      projectAccentColor: null,
+      sessionId: "cap-1",
+      sessionTitle: "Captain",
+      title: "Allow git push",
+      subtitle: null,
+      createdAt: "2026-12-29T01:59:00Z",
+      payload: {
+        requestId: "req-1",
+        sessionId: "cap-1",
+        toolName: "Bash",
+      },
+    };
+
+    const result = buildPendingActions({
+      actionNeededItems: [inboxMilestone, inboxPerm],
+      activeSessionId: "cap-1",
+      pendingPermissions: [livePerm],
+      captainCards,
+    });
+
+    expect(result.sessionItems).toHaveLength(3);
+    expect(result.sessionItems.map((i) => i.id)).toEqual([
+      "perm:req-1",
+      "captain-card:msg-2",
+      "notif:n-1",
+    ]);
+    // Live permissionEvent should have enriched the inbox permission item
+    expect(result.sessionItems[0].permissionEvent?.requestId).toBe("req-1");
+  });
+
+  it("synchronizes immediately in usePendingActions when a Captain card is acted or an action item is dismissed", () => {
+    const itemA = makeMilestoneActionItem({
+      id: "notif:n-a",
+      notificationId: "n-a",
+      sessionId: "cap-1",
+      messageId: "msg-a",
+      title: "PR #501 ready",
+      createdAt: "2026-12-29T02:00:00Z",
+      suggestedActions: [{ label: "Approve", prompt: "Approve PR #501" }],
+    });
+    const itemB = makeMilestoneActionItem({
+      id: "notif:n-b",
+      notificationId: "n-b",
+      sessionId: "cap-2",
+      messageId: "msg-b",
+      title: "Other Captain PR #502",
+      createdAt: "2026-12-29T02:05:00Z",
+      suggestedActions: [{ label: "Merge", prompt: "Merge PR #502" }],
+    });
+
+    const { result } = renderHook(() =>
+      usePendingActions({
+        actionNeededItems: [itemA, itemB],
+        activeSessionId: "cap-1",
+      }),
+    );
+
+    expect(result.current.allItems).toHaveLength(2);
+    expect(result.current.sessionItems).toHaveLength(1);
+    expect(result.current.otherItems).toHaveLength(1);
+
+    // Acting on msg-a via shared store immediately removes it from both sessionItems & allItems
+    act(() => {
+      markActedCaptainCard("cap-1", "msg-a", "Approve");
+    });
+
+    expect(result.current.sessionItems).toHaveLength(0);
+    expect(result.current.allItems).toHaveLength(1);
+    expect(result.current.allItems[0].id).toBe("notif:n-b");
+    expect(
+      window.localStorage.getItem(`${CAPTAIN_ACTED_CARDS_STORAGE_PREFIX}cap-1`),
+    ).toContain("Approve");
+
+    // Dismissing itemB via shared dismissed store immediately clears allItems
+    act(() => {
+      saveDismissedActionItemIds(new Set(["notif:n-b"]));
+    });
+
+    expect(result.current.allItems).toHaveLength(0);
+    expect(window.localStorage.getItem(DISMISSED_ACTION_ITEMS_KEY)).toContain(
+      "notif:n-b",
+    );
+  });
+
+  it("filters pending actions cleanly by kind bucket", () => {
+    const items = buildPendingActions({
+      actionNeededItems: [
+        {
+          id: "perm:1",
+          kind: "pending_permission",
+          projectId: "p1",
+          projectName: "P1",
+          projectAccentColor: null,
+          sessionId: "s1",
+          sessionTitle: "S1",
+          title: "Run bash",
+          subtitle: null,
+          createdAt: "2026-12-29T01:00:00Z",
+          payload: { requestId: "1", sessionId: "s1", toolName: "Bash" },
+        },
+        {
+          id: "q:1",
+          kind: "pending_question",
+          projectId: "p1",
+          projectName: "P1",
+          projectAccentColor: null,
+          sessionId: "s1",
+          sessionTitle: "S1",
+          title: "Which port?",
+          subtitle: null,
+          createdAt: "2026-12-29T01:01:00Z",
+          payload: { sessionId: "s1", messageId: "m1", questions: ["Port?"] },
+        },
+        makeMilestoneActionItem({
+          id: "notif:m1",
+          notificationId: "m1",
+          sessionId: "s1",
+          title: "PR ready",
+          createdAt: "2026-12-29T01:02:00Z",
+          suggestedActions: [{ label: "Merge", prompt: "Merge" }],
+        }),
+      ],
+    }).allItems;
+
+    expect(filterPendingActionsByKind(items, "all")).toHaveLength(3);
+    expect(filterPendingActionsByKind(items, "permissions")).toHaveLength(1);
+    expect(filterPendingActionsByKind(items, "questions")).toHaveLength(1);
+    expect(filterPendingActionsByKind(items, "milestones")).toHaveLength(1);
+  });
+});

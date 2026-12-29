@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   ArrowLeftRight,
+  Bell,
   Check,
   ChevronDown,
   Columns2,
@@ -66,6 +67,9 @@ interface TitleBarProps {
   mobileActiveTabLabel?: string;
   mobileOpenTabCount?: number;
   onOpenMobileTabSwitcher?: () => void;
+  needsAttentionCount?: number;
+  needsAttentionDrawerOpen?: boolean;
+  onToggleNeedsAttentionDrawer?: () => void;
 }
 
 function SidebarToggleIcon({ open }: { open: boolean }) {
@@ -125,6 +129,9 @@ export default function TitleBar({
   mobileActiveTabLabel,
   mobileOpenTabCount,
   onOpenMobileTabSwitcher,
+  needsAttentionCount = 0,
+  needsAttentionDrawerOpen = false,
+  onToggleNeedsAttentionDrawer,
 }: TitleBarProps) {
   const { t } = useTranslation(["navigation", "common"]);
   const isTauri = isTauriEnv();
@@ -579,6 +586,48 @@ export default function TitleBar({
             </span>
           </button>
         )}
+        {showWorkspaceControls &&
+          uiMode !== "simple" &&
+          onToggleNeedsAttentionDrawer && (
+            <button
+              type="button"
+              data-testid="titlebar-needs-attention-btn"
+              aria-label={
+                needsAttentionCount > 0
+                  ? t("navigation:simpleMode.itemsNeedingAttention", {
+                      count: needsAttentionCount,
+                    })
+                  : t("navigation:simpleMode.needsAttention")
+              }
+              aria-pressed={needsAttentionDrawerOpen}
+              title={
+                needsAttentionCount > 0
+                  ? `${t("navigation:simpleMode.itemsNeedingAttention", { count: needsAttentionCount })} (Alt+A)`
+                  : t("navigation:simpleMode.needsAttentionShortcut")
+              }
+              onClick={onToggleNeedsAttentionDrawer}
+              className={`h-10 sm:h-7 px-2 rounded-full border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
+                needsAttentionDrawerOpen
+                  ? "border-primary/40 bg-primary/15 text-primary"
+                  : needsAttentionCount > 0
+                    ? "border-amber-500/40 bg-amber-500/12 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20"
+                    : "border-border/70 bg-muted/30 text-muted-foreground hover:bg-accent hover:text-foreground"
+              }`}
+            >
+              <Bell className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden xl:inline">
+                {t("navigation:simpleMode.needsAttention")}
+              </span>
+              {needsAttentionCount > 0 && (
+                <span
+                  data-testid="titlebar-needs-attention-count"
+                  className="tabular-nums text-[10.5px] px-1.5 py-0.25 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 font-semibold"
+                >
+                  {needsAttentionCount > 99 ? "99+" : needsAttentionCount}
+                </span>
+              )}
+            </button>
+          )}
         {showWorkspaceControls && onChangeUiMode && (
           <>
             <button

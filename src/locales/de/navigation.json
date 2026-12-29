@@ -275,7 +275,8 @@
     "unreadMilestone": "Ungelesener Meilenstein",
     "unreadUpdate": "Ungelesenes Update",
     "unreadCaptainMilestone": "Ungelesener Captain-Meilenstein",
-    "unreadCaptainUpdate": "Ungelesenes Captain-Update"
+    "unreadCaptainUpdate": "Ungelesenes Captain-Update",
+    "needsAttentionShortcut": "Handlungsbedarf (Alt+A)"
   },
   "tabBar": {
     "scrollLeft": "Tabs nach links scrollen",

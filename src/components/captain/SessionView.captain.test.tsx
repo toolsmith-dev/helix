@@ -631,7 +631,7 @@ describe("SessionView Captain Mode integration", () => {
 
     await waitFor(() => {
       expect(screen.getByText("Workstream: Auth Backend")).toBeTruthy();
-      expect(screen.getByTestId("captain-needs-attention-banner")).toBeTruthy();
+      expect(screen.getByTestId("captain-focus-triage-deck")).toBeTruthy();
     });
 
     // Open Active Workstreams Drawer
@@ -2182,7 +2182,10 @@ describe("SessionView Captain Mode integration", () => {
         "_blank",
         "noreferrer",
       );
-      const autoMergeBtn = screen.getByRole("button", { name: /Auto-merge/i });
+      const autoMergeBtn = screen
+        .getAllByRole("button", { name: /Auto-merge/i })
+        .find((el) => el.hasAttribute("aria-pressed"));
+      expect(autoMergeBtn).toBeTruthy();
       expect(autoMergeBtn).toHaveAttribute("aria-pressed", "false");
       expect(submitBtn).toBeDisabled();
     } finally {

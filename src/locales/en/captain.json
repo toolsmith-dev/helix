@@ -312,5 +312,44 @@
     "sentBadgeDeletedTitle": "Workstream session no longer available",
     "sentBadgeOpenTitle": "Open workstream {{title}}",
     "composerHintWorkstreams": "# for workstreams"
+  },
+  "focusDeck": {
+    "ariaLabel": "Focus Triage Deck",
+    "allCaughtUp": "All caught up",
+    "needActionCount_one": "{{count}} needs action",
+    "needActionCount_other": "{{count}} need action",
+    "expand": "Expand",
+    "allCount": "All ({{count}})",
+    "stepper": "{{current}} of {{total}}",
+    "previousAria": "Previous pending item",
+    "previousTooltip": "Previous card (Alt+[)",
+    "nextAria": "Next pending item",
+    "nextTooltip": "Next card (Alt+])",
+    "jump": "Jump",
+    "jumpTooltip": "Jump to card in thread (J)",
+    "openAllTooltip": "Open Needs Attention drawer (Alt+A)",
+    "minimizeAria": "Minimize Focus Triage Deck",
+    "minimizeTooltip": "Minimize (Esc)",
+    "reply": "Reply…",
+    "replyPlaceholder": "Type a quick reply to Captain…",
+    "replyAria": "Quick reply to Captain",
+    "send": "Send",
+    "dismissAria": "Dismiss item",
+    "dismissTooltip": "Dismiss",
+    "kinds": {
+      "permission": "Permission",
+      "question": "Question",
+      "teamwork_blocked": "Blocked",
+      "task_review": "Review",
+      "milestone": "PR Ready",
+      "decision": "Decision",
+      "alert": "Alert",
+      "fyi": "Milestone"
+    },
+    "actions": {
+      "allowOnce": "Allow Once",
+      "allowSession": "Allow Session",
+      "deny": "Deny"
+    }
   }
 }

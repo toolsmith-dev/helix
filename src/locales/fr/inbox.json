@@ -135,5 +135,28 @@
     "dismiss": "Ignorer",
     "reply": "Répondre",
     "shortcuts": "Raccourcis"
+  },
+  "drawer": {
+    "ariaLabel": "Panneau À traiter",
+    "title": "À traiter",
+    "closeTooltip": "Fermer (Échap)",
+    "scopeAriaLabel": "Portée du panneau À traiter",
+    "scopeThisCaptain": "Ce Captain",
+    "scopeCurrentChat": "Chat actuel",
+    "scopeAllProjects": "Tous les projets",
+    "filtersAriaLabel": "Filtrer les éléments en attente par type",
+    "filters": {
+      "all": "Tout",
+      "questions": "Questions",
+      "permissions": "Autorisations",
+      "milestones": "Jalons"
+    },
+    "emptyTitle": "Tout est à jour",
+    "emptyDescription": "Aucun élément en attente ne requiert votre attention. Vous pouvez rester dans votre discussion.",
+    "emptyCurrentHasOther_one": "Aucun élément en attente ici, mais {{count}} élément attend dans d’autres projets.",
+    "emptyCurrentHasOther_other": "Aucun élément en attente ici, mais {{count}} éléments attendent dans d’autres projets.",
+    "viewAllProjects": "Voir tous les projets ({{count}})",
+    "footerHint": "Traitez sans quitter votre chat",
+    "openFullInbox": "Ouvrir la boîte complète"
   }
 }

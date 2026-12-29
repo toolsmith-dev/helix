@@ -312,5 +312,44 @@
     "sentBadgeDeletedTitle": "La session du flux de travail n'est plus disponible",
     "sentBadgeOpenTitle": "Ouvrir le flux de travail {{title}}",
     "composerHintWorkstreams": "# pour les flux de travail"
+  },
+  "focusDeck": {
+    "ariaLabel": "Pile de triage rapide",
+    "allCaughtUp": "Tout est à jour",
+    "needActionCount_one": "{{count}} action requise",
+    "needActionCount_other": "{{count}} actions requises",
+    "expand": "Déplier",
+    "allCount": "Tout ({{count}})",
+    "stepper": "{{current}} sur {{total}}",
+    "previousAria": "Élément en attente précédent",
+    "previousTooltip": "Carte précédente (Alt+[)",
+    "nextAria": "Élément en attente suivant",
+    "nextTooltip": "Carte suivante (Alt+])",
+    "jump": "Aller",
+    "jumpTooltip": "Aller à la carte dans le fil (J)",
+    "openAllTooltip": "Ouvrir le panneau À traiter (Alt+A)",
+    "minimizeAria": "Réduire la pile de triage",
+    "minimizeTooltip": "Réduire (Échap)",
+    "reply": "Répondre…",
+    "replyPlaceholder": "Écrire une réponse rapide à Captain…",
+    "replyAria": "Réponse rapide à Captain",
+    "send": "Envoyer",
+    "dismissAria": "Ignorer l’élément",
+    "dismissTooltip": "Ignorer",
+    "kinds": {
+      "permission": "Autorisation",
+      "question": "Question",
+      "teamwork_blocked": "Bloqué",
+      "task_review": "Revue",
+      "milestone": "PR prêt",
+      "decision": "Décision",
+      "alert": "Alerte",
+      "fyi": "Jalon"
+    },
+    "actions": {
+      "allowOnce": "Autoriser une fois",
+      "allowSession": "Autoriser la session",
+      "deny": "Refuser"
+    }
   }
 }

@@ -135,5 +135,28 @@
     "dismiss": "Verwerfen",
     "reply": "Antworten",
     "shortcuts": "Tastenkürzel"
+  },
+  "drawer": {
+    "ariaLabel": "Seitenleiste „Handlungsbedarf“",
+    "title": "Handlungsbedarf",
+    "closeTooltip": "Schließen (Esc)",
+    "scopeAriaLabel": "Bereich für Handlungsbedarf",
+    "scopeThisCaptain": "Dieser Captain",
+    "scopeCurrentChat": "Aktueller Chat",
+    "scopeAllProjects": "Alle Projekte",
+    "filtersAriaLabel": "Ausstehende Elemente nach Typ filtern",
+    "filters": {
+      "all": "Alle",
+      "questions": "Fragen",
+      "permissions": "Berechtigungen",
+      "milestones": "Meilensteine"
+    },
+    "emptyTitle": "Alles erledigt",
+    "emptyDescription": "Derzeit erfordert nichts deine Aufmerksamkeit. Du kannst direkt im Chat bleiben.",
+    "emptyCurrentHasOther_one": "Keine ausstehenden Punkte in diesem Chat, aber {{count}} Punkt wartet in anderen Projekten.",
+    "emptyCurrentHasOther_other": "Keine ausstehenden Punkte in diesem Chat, aber {{count}} Punkte warten in anderen Projekten.",
+    "viewAllProjects": "Alle Projekte anzeigen ({{count}})",
+    "footerHint": "Ohne Chatwechsel bearbeiten",
+    "openFullInbox": "Vollständigen Posteingang öffnen"
   }
 }

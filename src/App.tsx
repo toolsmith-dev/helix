@@ -230,6 +230,8 @@ import SimpleModeBar, {
   type CaptainUnreadKind,
   type SimpleModeNavView,
 } from "./components/SimpleModeBar";
+import NeedsAttentionDrawer from "./components/NeedsAttentionDrawer";
+import { usePendingActions } from "./hooks/usePendingActions";
 import AdvancedModeBottomNav, {
   MobileAdvancedMoreSheet,
   MobileTabSwitcherSheet,
@@ -362,6 +364,8 @@ function App() {
   } | null>(null);
   const [openInboxTab, setOpenInboxTab] = useState<boolean>(false);
   const [showInbox, setShowInbox] = useState<boolean>(false);
+  const [needsAttentionDrawerOpen, setNeedsAttentionDrawerOpen] =
+    useState<boolean>(false);
   const [inboxSummary, setInboxSummary] = useState<InboxSummary | null>(null);
   const inboxSummarySeqRef = useRef(0);
   const [dismissedActionIds, setDismissedActionIds] = useState<Set<string>>(() =>
@@ -369,6 +373,39 @@ function App() {
   );
 
   useEffect(() => subscribeDismissedActionItemIds(setDismissedActionIds), []);
+
+  // Global Alt+A shortcut toggles the Needs Attention Slide-Over Drawer (Concept B)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isComposingEvent(e)) return;
+      if (
+        isEditableElement(e.target) ||
+        isEditableElement(document.activeElement)
+      ) {
+        return;
+      }
+      if (isTerminalFocused(e.target)) return;
+      if (isShortcutRecorderActive()) return;
+      if (
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.shiftKey &&
+        (e.key.toLowerCase() === "a" || e.code === "KeyA")
+      ) {
+        // Allow Alt+A to close our own drawer, but do not open over another modal
+        const isOurDrawerOpen = Boolean(
+          document.querySelector('[data-needs-attention-drawer="true"]'),
+        );
+        if (!isOurDrawerOpen && hasOpenModalDialog()) return;
+        e.preventDefault();
+        setNeedsAttentionDrawerOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   const [projectActivityById, setProjectActivityById] = useState<
     Record<string, ProjectActivitySummary>
   >({});
@@ -5494,6 +5531,46 @@ function App() {
     };
   }, [activeBackendId, needsWebPairing]);
 
+  const isMissionControlActive =
+    showMissionControl ||
+    (!showInbox &&
+      !focusedPrTab &&
+      !focusedIssueTab &&
+      !(showProjectDetail && focusedProjectTab) &&
+      visibleSessions.length === 0);
+
+  const activeFocusedSessionForDrawer = (() => {
+    if (needsWebPairing) return null;
+    if (isSimpleMode && topSimpleOverlay) {
+      return topSimpleOverlay.kind === "session"
+        ? topSimpleOverlay.session
+        : null;
+    }
+    if (!focusedSessionId) return null;
+    if (
+      (isSimpleMode && simpleShowInbox) ||
+      showInbox ||
+      showMissionControl ||
+      isMissionControlActive ||
+      Boolean(focusedPrTabId) ||
+      Boolean(focusedIssueTabId) ||
+      Boolean(focusedProjectTabId)
+    ) {
+      return null;
+    }
+    return visibleSessions.find((s) => s.id === focusedSessionId) ?? null;
+  })();
+
+  const globalPendingActions = usePendingActions({
+    actionNeededItems: needsWebPairing
+      ? null
+      : (inboxSummary?.actionNeeded ?? null),
+    dismissedActionItemIds: dismissedActionIds,
+    activeSessionId: activeFocusedSessionForDrawer?.id ?? null,
+    activeSessionTitle: activeFocusedSessionForDrawer?.title ?? null,
+    activeProjectId: activeFocusedSessionForDrawer?.project_id ?? null,
+  });
+
   if (needsWebPairing) {
     const hasSavedRemotes = listRemoteBackends().length > 0;
     return (
@@ -5600,13 +5677,6 @@ function App() {
               : sum,
           0,
         );
-  const isMissionControlActive =
-    showMissionControl ||
-    (!showInbox &&
-      !focusedPrTab &&
-      !focusedIssueTab &&
-      !(showProjectDetail && focusedProjectTab) &&
-      visibleSessions.length === 0);
 
   const sidebarNode = (
     <ProjectSidebar
@@ -5757,6 +5827,11 @@ function App() {
         onChangeLayoutMode={handleChangeLayoutMode}
         sidebarOpen={sidebarOpen}
         toggleSidebarShortcut={settings.workspaceShortcuts.toggleSidebar}
+        needsAttentionCount={inboxBadgeCount}
+        needsAttentionDrawerOpen={needsAttentionDrawerOpen}
+        onToggleNeedsAttentionDrawer={() =>
+          setNeedsAttentionDrawerOpen((v) => !v)
+        }
         onToggleSidebar={() => {
           setMobileTabSwitcherOpen(false);
           setMobileMoreSheetOpen(false);
@@ -6053,6 +6128,10 @@ function App() {
             unreadCaptainSessions={unreadCaptainSessions}
             inboxBadgeCount={inboxBadgeCount}
             showingInbox={simpleShowInbox}
+            needsAttentionDrawerOpen={needsAttentionDrawerOpen}
+            onToggleNeedsAttentionDrawer={() =>
+              setNeedsAttentionDrawerOpen((v) => !v)
+            }
             activeView={
               simpleShowInbox
                 ? "inbox"
@@ -6629,6 +6708,12 @@ function App() {
                         : 0
                     }
                     onScrollToMessageHandled={handleScrollToMessageHandled}
+                    inboxActionNeededItems={inboxSummary?.actionNeeded ?? null}
+                    totalPendingAttentionCount={inboxBadgeCount}
+                    onOpenNeedsAttentionDrawer={() =>
+                      setNeedsAttentionDrawerOpen(true)
+                    }
+                    onInboxSummaryNeedsRefresh={refreshInboxSummary}
                     onOpenSession={(sid) =>
                       isSimpleMode
                         ? void handleOpenSessionInSimpleOverlay(
@@ -7193,6 +7278,12 @@ function App() {
                           : 0
                       }
                       onScrollToMessageHandled={handleScrollToMessageHandled}
+                      inboxActionNeededItems={inboxSummary?.actionNeeded ?? null}
+                      totalPendingAttentionCount={inboxBadgeCount}
+                      onOpenNeedsAttentionDrawer={() =>
+                        setNeedsAttentionDrawerOpen(true)
+                      }
+                      onInboxSummaryNeedsRefresh={refreshInboxSummary}
                       projectName={
                         topSimpleOverlay.session.project_id
                           ? projects.find(
@@ -7836,6 +7927,55 @@ function App() {
         isDeleting={isDeletingPendingSession}
         onCancel={() => setPendingDeleteSession(null)}
         onConfirm={() => void handleConfirmDeleteRunningSession()}
+      />
+      <NeedsAttentionDrawer
+        open={needsAttentionDrawerOpen}
+        onClose={() => setNeedsAttentionDrawerOpen(false)}
+        allItems={globalPendingActions.allItems}
+        sessionItems={globalPendingActions.sessionItems}
+        activeSessionId={activeFocusedSessionForDrawer?.id ?? null}
+        activeSessionTitle={activeFocusedSessionForDrawer?.title ?? null}
+        activeSessionIsCaptain={
+          activeFocusedSessionForDrawer?.session_kind === "captain"
+        }
+        onOpenSession={(sid, pid, opts) => {
+          if (
+            isSimpleMode &&
+            sid !== activeFocusedSessionForDrawer?.id
+          ) {
+            const targetSess = allSessions.find((s) => s.id === sid);
+            if (targetSess && targetSess.session_kind !== "captain") {
+              void handleOpenSessionInSimpleOverlay(sid, pid, opts);
+              return;
+            }
+          }
+          void handleOpenSessionById(sid, pid, opts);
+        }}
+        onOpenFullInbox={() => {
+          if (isSimpleMode) {
+            setSimpleOverlayStack([]);
+            setSimpleShowInbox(true);
+          } else {
+            openInbox();
+          }
+        }}
+        onOpenTaskReview={(_taskId, projectId) => {
+          openMissionControlTaskQueue(projectId ?? undefined);
+        }}
+        onResolved={refreshInboxSummary}
+        onCaptainCardAction={
+          activeFocusedSessionForDrawer?.session_kind === "captain"
+            ? (args) => {
+                if (args.sessionId === activeFocusedSessionForDrawer.id) {
+                  window.dispatchEvent(
+                    new CustomEvent("helix-captain-drawer-card-action", {
+                      detail: args,
+                    }),
+                  );
+                }
+              }
+            : undefined
+        }
       />
       <AppContextMenu />
     </div>

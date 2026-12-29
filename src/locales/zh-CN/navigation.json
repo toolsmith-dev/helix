@@ -275,7 +275,8 @@
     "unreadMilestone": "未读里程碑",
     "unreadUpdate": "未读更新",
     "unreadCaptainMilestone": "未读领航员里程碑",
-    "unreadCaptainUpdate": "未读领航员更新"
+    "unreadCaptainUpdate": "未读领航员更新",
+    "needsAttentionShortcut": "需要关注 (Alt+A)"
   },
   "tabBar": {
     "scrollLeft": "向左滚动标签页",

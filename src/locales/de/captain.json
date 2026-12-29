@@ -312,5 +312,44 @@
     "sentBadgeDeletedTitle": "Workstream-Sitzung nicht mehr verfügbar",
     "sentBadgeOpenTitle": "Workstream {{title}} öffnen",
     "composerHintWorkstreams": "# für Workstreams"
+  },
+  "focusDeck": {
+    "ariaLabel": "Fokus-Triage-Deck",
+    "allCaughtUp": "Alles erledigt",
+    "needActionCount_one": "{{count}} erfordert Aktion",
+    "needActionCount_other": "{{count}} erfordern Aktion",
+    "expand": "Erweitern",
+    "allCount": "Alle ({{count}})",
+    "stepper": "{{current}} von {{total}}",
+    "previousAria": "Vorheriger ausstehender Punkt",
+    "previousTooltip": "Vorherige Karte (Alt+[)",
+    "nextAria": "Nächster ausstehender Punkt",
+    "nextTooltip": "Nächste Karte (Alt+])",
+    "jump": "Springen",
+    "jumpTooltip": "Zur Karte im Verlauf springen (J)",
+    "openAllTooltip": "Seitenleiste „Handlungsbedarf“ öffnen (Alt+A)",
+    "minimizeAria": "Fokus-Triage-Deck minimieren",
+    "minimizeTooltip": "Minimieren (Esc)",
+    "reply": "Antworten…",
+    "replyPlaceholder": "Schnelle Antwort an Captain eingeben…",
+    "replyAria": "Schnelle Antwort an Captain",
+    "send": "Senden",
+    "dismissAria": "Element verwerfen",
+    "dismissTooltip": "Verwerfen",
+    "kinds": {
+      "permission": "Berechtigung",
+      "question": "Frage",
+      "teamwork_blocked": "Blockiert",
+      "task_review": "Prüfung",
+      "milestone": "PR bereit",
+      "decision": "Entscheidung",
+      "alert": "Warnung",
+      "fyi": "Meilenstein"
+    },
+    "actions": {
+      "allowOnce": "Einmal erlauben",
+      "allowSession": "Für Sitzung erlauben",
+      "deny": "Ablehnen"
+    }
   }
 }
