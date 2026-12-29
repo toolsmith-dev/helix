@@ -42,6 +42,7 @@ mod connector_captain_mode_tests;
 mod connector_captain_ux_tests;
 mod connectors_framework_tests;
 mod connectors_plumbing_tests;
+mod connectors_workflow_gate_tests;
 mod context_transfer_tests;
 mod custom_themes_tests;
 mod desktop_mcp_tests;
