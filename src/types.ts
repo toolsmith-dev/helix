@@ -617,6 +617,8 @@ export interface CaptainWakeup {
   createdAt: string;
   updatedAt: string;
   lastFiredAt?: string | null;
+  lastCheckedAt?: string | null;
+  expiresAt?: string | null;
   checkCommand?: string | null;
   checkCwd?: string | null;
   wakeOn?: CaptainWakeupWakeOn | string | null;
