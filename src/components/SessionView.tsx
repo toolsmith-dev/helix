@@ -1239,7 +1239,118 @@ export default function SessionView({
   const [copiedOptimisticId, setCopiedOptimisticId] = useState<string | null>(
     null,
   );
-  const inFlightEnqueueCountRef = useRef<Record<string, number>>({});
+  const inFlightOptimisticPendingIdsRef = useRef<Record<string, Set<string>>>(
+    {},
+  );
+  const [
+    inFlightOptimisticPendingIdsBySession,
+    setInFlightOptimisticPendingIdsBySession,
+  ] = useState<Record<string, string[]>>({});
+  const syncingPendingIds = useMemo(
+    () => new Set(inFlightOptimisticPendingIdsBySession[session.id] ?? []),
+    [inFlightOptimisticPendingIdsBySession, session.id],
+  );
+
+  const trackInFlightOptimisticPendingId = useCallback(
+    (targetSessionId: string, optimisticId: string) => {
+      let set = inFlightOptimisticPendingIdsRef.current[targetSessionId];
+      if (!set) {
+        set = new Set();
+        inFlightOptimisticPendingIdsRef.current[targetSessionId] = set;
+      }
+      set.add(optimisticId);
+      setInFlightOptimisticPendingIdsBySession((prev) => {
+        const list = prev[targetSessionId] ?? [];
+        if (list.includes(optimisticId)) return prev;
+        return { ...prev, [targetSessionId]: [...list, optimisticId] };
+      });
+    },
+    [],
+  );
+
+  const untrackInFlightOptimisticPendingId = useCallback(
+    (targetSessionId: string, optimisticId: string) => {
+      const set = inFlightOptimisticPendingIdsRef.current[targetSessionId];
+      if (set) {
+        set.delete(optimisticId);
+        if (set.size === 0) {
+          delete inFlightOptimisticPendingIdsRef.current[targetSessionId];
+        }
+      }
+      setInFlightOptimisticPendingIdsBySession((prev) => {
+        const list = prev[targetSessionId];
+        if (!list || !list.includes(optimisticId)) return prev;
+        const nextList = list.filter((id) => id !== optimisticId);
+        if (nextList.length === 0) {
+          const copy = { ...prev };
+          delete copy[targetSessionId];
+          return copy;
+        }
+        return { ...prev, [targetSessionId]: nextList };
+      });
+    },
+    [],
+  );
+
+  const applyBackendPendingQueueState = useCallback(
+    (targetSessionId: string, backendState: PendingQueueState) => {
+      const inFlightSet =
+        inFlightOptimisticPendingIdsRef.current[targetSessionId];
+      if (!inFlightSet || inFlightSet.size === 0) {
+        replacePendingQueueState(targetSessionId, backendState);
+        return;
+      }
+      const currentLocal = getPendingQueueState(targetSessionId).items;
+      const stillInFlight = currentLocal.filter(
+        (item) =>
+          inFlightSet.has(item.id) &&
+          !backendState.items.some((srv) => srv.id === item.id),
+      );
+      if (stillInFlight.length === 0) {
+        replacePendingQueueState(targetSessionId, backendState);
+        return;
+      }
+      replacePendingQueueState(targetSessionId, {
+        ...backendState,
+        items: [...backendState.items, ...stillInFlight],
+      });
+    },
+    [],
+  );
+
+  const enqueuePendingWithOptimisticFeedback = useCallback(
+    async (queueSessionId: string, queueInput: PendingMessageInput) => {
+      const optimisticQueued = enqueuePendingMessage(
+        queueSessionId,
+        queueInput,
+        { optimistic: true },
+      );
+      trackInFlightOptimisticPendingId(queueSessionId, optimisticQueued.id);
+      let rpcResolvedState: PendingQueueState | null = null;
+      try {
+        const nextState = await apiEnqueuePendingMessage?.(
+          queueSessionId,
+          queueInput,
+        );
+        if (isPendingQueueStateResponse(nextState)) {
+          rpcResolvedState = nextState;
+        }
+      } catch {
+        // Already enqueued locally above; fall back cleanly without duplicating
+      } finally {
+        untrackInFlightOptimisticPendingId(queueSessionId, optimisticQueued.id);
+        if (rpcResolvedState) {
+          backendPendingQueueActiveRef.current = true;
+          applyBackendPendingQueueState(queueSessionId, rpcResolvedState);
+        }
+      }
+    },
+    [
+      applyBackendPendingQueueState,
+      trackInFlightOptimisticPendingId,
+      untrackInFlightOptimisticPendingId,
+    ],
+  );
   const sessionOptimisticMessages = useMemo(
     () => optimisticMessagesBySession[session.id] ?? [],
     [optimisticMessagesBySession, session.id],
@@ -4781,6 +4892,8 @@ export default function SessionView({
     let liveStatsUpdated = false;
     backendPendingQueueActiveRef.current = false;
     backendDispatchedTurnRef.current = false;
+    isLocalSendInFlightRef.current = false;
+    setIsLocalSendInFlight(false);
     setLiveStateHydratedSessionId(null);
     setMessagesLoadedForSessionId(null);
     const currentBackendId = resolveActiveBackendId();
@@ -4936,7 +5049,7 @@ export default function SessionView({
         if (!active) return;
         if (isPendingQueueStateResponse(pendingState)) {
           backendPendingQueueActiveRef.current = true;
-          replacePendingQueueState(session.id, pendingState);
+          applyBackendPendingQueueState(session.id, pendingState);
           const hydratedPriorityId = getPendingQueueState(session.id).priorityId;
           if (hydratedPriorityId) {
             armBackendSendNowWatchdogRef.current(session.id, hydratedPriorityId);
@@ -5505,7 +5618,7 @@ export default function SessionView({
       const payload = event.payload;
       if (!payload || payload.sessionId !== session.id) return;
       backendPendingQueueActiveRef.current = true;
-      replacePendingQueueState(session.id, {
+      applyBackendPendingQueueState(session.id, {
         items: payload.items,
         paused: payload.paused,
         priorityId: payload.priorityId,
@@ -7443,45 +7556,7 @@ export default function SessionView({
         setWorkstreamDismissed(false);
       }
       setError(null);
-      const optimisticQueued = enqueuePendingMessage(queueSessionId, queueInput);
-      inFlightEnqueueCountRef.current[queueSessionId] =
-        (inFlightEnqueueCountRef.current[queueSessionId] ?? 0) + 1;
-      let rpcResolvedState: PendingQueueState | null = null;
-      try {
-        const nextState = await apiEnqueuePendingMessage?.(
-          queueSessionId,
-          queueInput,
-        );
-        if (isPendingQueueStateResponse(nextState)) {
-          rpcResolvedState = nextState;
-        }
-      } catch {
-        // Already enqueued locally above; fall back cleanly without duplicating
-      } finally {
-        const remaining = Math.max(
-          0,
-          (inFlightEnqueueCountRef.current[queueSessionId] ?? 1) - 1,
-        );
-        inFlightEnqueueCountRef.current[queueSessionId] = remaining;
-        if (rpcResolvedState) {
-          backendPendingQueueActiveRef.current = true;
-          if (remaining === 0) {
-            replacePendingQueueState(queueSessionId, rpcResolvedState);
-          } else {
-            const currentLocal = getPendingQueueState(queueSessionId).items;
-            const stillInFlight = currentLocal.filter(
-              (item) =>
-                item.id !== optimisticQueued.id &&
-                item.id.startsWith("pending-") &&
-                !rpcResolvedState!.items.some((srv) => srv.id === item.id),
-            );
-            replacePendingQueueState(queueSessionId, {
-              ...rpcResolvedState,
-              items: [...rpcResolvedState.items, ...stillInFlight],
-            });
-          }
-        }
-      }
+      await enqueuePendingWithOptimisticFeedback(queueSessionId, queueInput);
       return;
     }
 
@@ -7742,12 +7817,13 @@ export default function SessionView({
     entry: OptimisticUserMessage,
   ) => {
     const payload = entry.payload;
+    const isSameSession = () =>
+      mountedRef.current && sessionIdRef.current === turnSessionId;
     const restorePendingWorkstreams = () => {
       if (
         payload.usingOverride ||
         payload.pendingWorkstreams.length === 0 ||
-        !mountedRef.current ||
-        sessionIdRef.current !== turnSessionId
+        !isSameSession()
       ) {
         return;
       }
@@ -7760,17 +7836,15 @@ export default function SessionView({
       });
     };
     const clearOneShotDispatchIfNeeded = () => {
-      if (
-        !payload.clearOneShotDispatchTargetOnSuccess ||
-        !mountedRef.current ||
-        sessionIdRef.current !== turnSessionId
-      ) {
+      if (!payload.clearOneShotDispatchTargetOnSuccess || !isSameSession()) {
         return;
       }
       setCaptainDispatchTarget(createDefaultDispatchTargetDraft());
     };
-    isLocalSendInFlightRef.current = true;
-    setIsLocalSendInFlight(true);
+    if (isSameSession()) {
+      isLocalSendInFlightRef.current = true;
+      setIsLocalSendInFlight(true);
+    }
     let startedPromptTurn = false;
     let keepLoadingAfterDrop = false;
     let turnErrored = false;
@@ -7802,7 +7876,9 @@ export default function SessionView({
         ) {
           const wtSession = await createSessionWorktree(turnSessionId);
           onSessionUpdated?.(wtSession);
-          setPendingWorktree(false);
+          if (isSameSession()) {
+            setPendingWorktree(false);
+          }
           void refreshSessionGitBranch(wtSession.id);
         }
         if (payload.attachments.length > 0) {
@@ -7832,7 +7908,7 @@ export default function SessionView({
           createdMsg &&
           createdMsg.id &&
           createdMsg.content &&
-          sessionIdRef.current === turnSessionId
+          isSameSession()
         ) {
           const persistedCopy = createdMsg;
           setMessages((prev) =>
@@ -7856,26 +7932,30 @@ export default function SessionView({
 
       removeOptimisticMessage(turnSessionId, entry.clientId);
       startedPromptTurn = true;
-      backendDispatchedTurnRef.current = false;
-      isLoadingRef.current = true;
-      setIsLoading(true);
-      setToolCalls([]);
-      setLiveSubagents([]);
-      setLiveCompactions([]);
-      setPlanEntries([]);
-      setExpandedToolCalls({});
-      setExpandedToolCallGroups({});
-      turnTimingRef.current = {
-        turnStartMs: Date.now(),
-        firstTokenRecorded: false,
-        turnTtftMs: null,
-        turnSteps: 0,
-        turnToolMs: 0,
-        activeToolStarts: new Map(),
-        seenToolIds: new Set(),
-      };
+      if (isSameSession()) {
+        backendDispatchedTurnRef.current = false;
+        isLoadingRef.current = true;
+        setIsLoading(true);
+        setToolCalls([]);
+        setLiveSubagents([]);
+        setLiveCompactions([]);
+        setPlanEntries([]);
+        setExpandedToolCalls({});
+        setExpandedToolCallGroups({});
+        turnTimingRef.current = {
+          turnStartMs: Date.now(),
+          firstTokenRecorded: false,
+          turnTtftMs: null,
+          turnSteps: 0,
+          turnToolMs: 0,
+          activeToolStarts: new Map(),
+          seenToolIds: new Set(),
+        };
+      }
       try {
-        setPendingContextMode(null);
+        if (isSameSession()) {
+          setPendingContextMode(null);
+        }
         if (payload.captainExecutionPreference) {
           await sendPrompt(
             turnSessionId,
@@ -7894,34 +7974,41 @@ export default function SessionView({
         removeOptimisticMessage(turnSessionId, entry.clientId);
         // Streaming updates append live; once stopped we persist happened on the backend.
         const refreshed = await loadMessages();
-        if (turnStartedAtRef.current !== null) {
-          const duration = Date.now() - turnStartedAtRef.current;
-          const lastAssistant = [...refreshed]
-            .reverse()
-            .find((m) => m.role === "assistant");
-          if (lastAssistant) {
-            setResponseDurations((prev) => ({
-              ...prev,
-              [lastAssistant.id]: duration,
-            }));
+        if (isSameSession()) {
+          if (turnStartedAtRef.current !== null) {
+            const duration = Date.now() - turnStartedAtRef.current;
+            const lastAssistant = [...refreshed]
+              .reverse()
+              .find((m) => m.role === "assistant");
+            if (lastAssistant) {
+              setResponseDurations((prev) => ({
+                ...prev,
+                [lastAssistant.id]: duration,
+              }));
+            }
           }
+          setToolCalls([]);
+          setLiveSubagents([]);
+          setLiveCompactions([]);
+          setPlanEntries([]);
         }
-        setToolCalls([]);
-        setLiveSubagents([]);
-        setLiveCompactions([]);
-        setPlanEntries([]);
       } catch (e) {
         const markOptimisticFailed = () => {
           upsertOptimisticMessage(turnSessionId, {
             ...entry,
             status: "failed",
-            errorMessage: formatOptimisticSendError(e),
+            errorMessage: formatOptimisticSendError(
+              e,
+              t("optimistic.requestFailed"),
+            ),
             payload: {
               ...payload,
               persistedMessageId,
             },
           });
-          setError(null);
+          if (isSameSession()) {
+            setError(null);
+          }
         };
         try {
           const live = await getSessionLiveState?.(turnSessionId).catch(
@@ -7930,40 +8017,43 @@ export default function SessionView({
           if (live?.isRunning) {
             clearOneShotDispatchIfNeeded();
             keepLoadingAfterDrop = true;
-            setStreamingThought(live.streamingThought ?? "");
-            setToolCalls((live.toolCalls ?? []).map(capLiveToolCall));
-            setPlanEntries(live.plan ?? []);
-            setLiveSubagents(normalizeLiveSubagents(live.subagents ?? []));
-            setLiveCompactions(live.compactions ?? []);
-            setPendingPermissions(live.pendingPermissions ?? []);
-            if (live.streamingText) {
-              setMessages((prev) => {
-                const last = prev[prev.length - 1];
-                if (last && last.id.startsWith("streaming-")) {
+            if (isSameSession()) {
+              setStreamingThought(live.streamingThought ?? "");
+              setToolCalls((live.toolCalls ?? []).map(capLiveToolCall));
+              setPlanEntries(live.plan ?? []);
+              setLiveSubagents(normalizeLiveSubagents(live.subagents ?? []));
+              setLiveCompactions(live.compactions ?? []);
+              setPendingPermissions(live.pendingPermissions ?? []);
+              if (live.streamingText) {
+                setMessages((prev) => {
+                  const last = prev[prev.length - 1];
+                  if (last && last.id.startsWith("streaming-")) {
+                    return [
+                      ...prev.slice(0, -1),
+                      { ...last, content: live.streamingText },
+                    ];
+                  }
                   return [
-                    ...prev.slice(0, -1),
-                    { ...last, content: live.streamingText },
+                    ...prev,
+                    {
+                      id: "streaming-hydrated",
+                      session_id: turnSessionId,
+                      role: "assistant",
+                      content: live.streamingText,
+                      created_at: new Date().toISOString(),
+                    },
                   ];
-                }
-                return [
-                  ...prev,
-                  {
-                    id: "streaming-hydrated",
-                    session_id: turnSessionId,
-                    role: "assistant",
-                    content: live.streamingText,
-                    created_at: new Date().toISOString(),
-                  },
-                ];
-              });
+                });
+              }
+              setError(null);
             }
-            setError(null);
           } else {
             turnErrored = true;
-            restorePendingWorkstreams();
-            setToolCalls([]);
-            setLiveSubagents([]);
-            setPlanEntries([]);
+            if (isSameSession()) {
+              setToolCalls([]);
+              setLiveSubagents([]);
+              setPlanEntries([]);
+            }
             const backendIdForLoad = resolveActiveBackendId();
             const requestSeq = ++loadMessagesRequestSeqRef.current;
             const refreshed = await listMessagesForSession(turnSessionId);
@@ -7996,23 +8086,31 @@ export default function SessionView({
               });
             }
             const last = safeRefreshed[safeRefreshed.length - 1];
-            if (
+            const hasBackendOutcome =
               (last && (last.role === "error" || last.role === "assistant")) ||
-              Boolean(getPendingQueueState(turnSessionId).priorityId)
-            ) {
-              setError(null);
+              Boolean(getPendingQueueState(turnSessionId).priorityId);
+            if (hasBackendOutcome) {
+              if (last?.role === "error") {
+                restorePendingWorkstreams();
+              }
+              if (isSameSession()) {
+                setError(null);
+              }
             } else {
               markOptimisticFailed();
             }
           }
         } catch {
           turnErrored = true;
-          restorePendingWorkstreams();
-          setToolCalls([]);
-          setLiveSubagents([]);
-          setPlanEntries([]);
+          if (isSameSession()) {
+            setToolCalls([]);
+            setLiveSubagents([]);
+            setPlanEntries([]);
+          }
           if (getPendingQueueState(turnSessionId).priorityId) {
-            setError(null);
+            if (isSameSession()) {
+              setError(null);
+            }
           } else {
             markOptimisticFailed();
           }
@@ -8020,26 +8118,33 @@ export default function SessionView({
       }
     } catch (outerErr) {
       turnErrored = true;
-      restorePendingWorkstreams();
       upsertOptimisticMessage(turnSessionId, {
         ...entry,
         status: "failed",
-        errorMessage: formatOptimisticSendError(outerErr),
+        errorMessage: formatOptimisticSendError(
+          outerErr,
+          t("optimistic.requestFailed"),
+        ),
         payload: {
           ...payload,
           persistedMessageId,
         },
       });
-      setError(null);
+      if (isSameSession()) {
+        setError(null);
+      }
     } finally {
-      isLocalSendInFlightRef.current = false;
-      setIsLocalSendInFlight(false);
+      if (isSameSession()) {
+        isLocalSendInFlightRef.current = false;
+        setIsLocalSendInFlight(false);
+      }
       if (startedPromptTurn && !keepLoadingAfterDrop) {
         const handedOffToBackendTurn =
-          backendDispatchedTurnRef.current ||
-          (isCaptainSession &&
-            Boolean(captainLiveStateRef.current?.activeTurnKind));
-        if (!handedOffToBackendTurn) {
+          isSameSession() &&
+          (backendDispatchedTurnRef.current ||
+            (isCaptainSession &&
+              Boolean(captainLiveStateRef.current?.activeTurnKind)));
+        if (!handedOffToBackendTurn && isSameSession()) {
           isLoadingRef.current = false;
           setIsLoading(false);
           setPendingPermissions([]);
@@ -8052,7 +8157,7 @@ export default function SessionView({
               setPendingQueuePaused(turnSessionId, true);
             }
           }
-          if (mountedRef.current && sessionIdRef.current === turnSessionId) {
+          if (isSameSession()) {
             const allowAutoDrain = !turnErrored;
             queueMicrotask(() => {
               if (mountedRef.current && sessionIdRef.current === turnSessionId) {
@@ -8078,28 +8183,31 @@ export default function SessionView({
       (isCaptainSession && Boolean(captainLiveStateRef.current?.activeTurnKind))
     ) {
       removeOptimisticMessage(targetSessionId, clientId);
+      const retryCaptainPrefBlock = target.payload.captainExecutionPreference
+        ? buildCaptainExecutionPreferenceBlock(
+            target.payload.captainExecutionPreference,
+          )
+        : "";
+      const retryPromptText = retryCaptainPrefBlock
+        ? `${retryCaptainPrefBlock}${target.payload.promptTextForAgent}`
+        : target.payload.promptTextForAgent;
       const queueInput: PendingMessageInput = {
         text: target.payload.rawText,
         persistedUserContent: target.payload.persistedUserContent,
-        promptText: target.payload.promptTextForAgent,
+        promptText: retryPromptText,
         attachments: target.payload.attachments,
         quotedSnippets: target.payload.quotedSnippets,
         browserComments: target.payload.browserComments,
         diffComments: target.payload.diffComments,
       };
-      enqueuePendingMessage(targetSessionId, queueInput);
-      try {
-        const nextState = await apiEnqueuePendingMessage?.(
-          targetSessionId,
-          queueInput,
-        );
-        if (isPendingQueueStateResponse(nextState)) {
-          backendPendingQueueActiveRef.current = true;
-          replacePendingQueueState(targetSessionId, nextState);
-        }
-      } catch {
-        // Already enqueued locally
+      if (
+        target.payload.clearOneShotDispatchTargetOnSuccess &&
+        mountedRef.current &&
+        sessionIdRef.current === targetSessionId
+      ) {
+        setCaptainDispatchTarget(createDefaultDispatchTargetDraft());
       }
+      await enqueuePendingWithOptimisticFeedback(targetSessionId, queueInput);
       return;
     }
 
@@ -8233,11 +8341,14 @@ export default function SessionView({
 
   const handleRemovePending = async (id: string) => {
     const removeSessionId = session.id;
+    if (inFlightOptimisticPendingIdsRef.current[removeSessionId]?.has(id)) {
+      return;
+    }
     try {
       const nextState = await apiRemovePendingMessage?.(removeSessionId, id);
       if (isPendingQueueStateResponse(nextState)) {
         backendPendingQueueActiveRef.current = true;
-        replacePendingQueueState(removeSessionId, nextState);
+        applyBackendPendingQueueState(removeSessionId, nextState);
         if (getPendingQueueState(removeSessionId).priorityId === null) {
           clearSendNowWatchdog();
         }
@@ -8355,6 +8466,9 @@ export default function SessionView({
   const handleSendNow = async (id: string) => {
     if (isConnectingAgent) return;
     const sendNowSessionId = session.id;
+    if (inFlightOptimisticPendingIdsRef.current[sendNowSessionId]?.has(id)) {
+      return;
+    }
     clearSendNowWatchdog();
     setError(null);
     setPendingCancelError(null);
@@ -8362,7 +8476,7 @@ export default function SessionView({
       const nextState = await apiSendPendingMessageNow?.(sendNowSessionId, id);
       if (isPendingQueueStateResponse(nextState)) {
         backendPendingQueueActiveRef.current = true;
-        replacePendingQueueState(sendNowSessionId, nextState);
+        applyBackendPendingQueueState(sendNowSessionId, nextState);
         if (getPendingQueueState(sendNowSessionId).priorityId === id) {
           armBackendSendNowWatchdogRef.current(sendNowSessionId, id);
         }
@@ -13161,6 +13275,10 @@ export default function SessionView({
                     input.trim().length === 0 &&
                     attachments.length === 0 &&
                     quotedSnippets.length === 0 &&
+                    attachedMacros.length === 0 &&
+                    attachedSkill === null &&
+                    attachedSlashCommand === null &&
+                    attachedWorkstreams.length === 0 &&
                     browserComments.length === 0 &&
                     diffComments.length === 0;
                   const optimisticStatusFooter = optimisticMeta ? (
@@ -13322,8 +13440,16 @@ export default function SessionView({
                     <div
                       className={cn(
                         isCommentOnly
-                          ? "max-w-full min-w-0 px-2 py-1 rounded-full bg-secondary helix-glass-bubble border-border/70"
-                          : "max-w-full sm:max-w-[75%] min-w-0 overflow-hidden px-3 sm:px-4 py-2 rounded-2xl break-words [overflow-wrap:anywhere] rounded-br-none space-y-2 bg-secondary helix-glass-bubble text-secondary-foreground border-border/70",
+                          ? cn(
+                              "max-w-full min-w-0 px-2 py-1 rounded-full border-border/70",
+                              !isOptimisticFailed &&
+                                "bg-secondary helix-glass-bubble",
+                            )
+                          : cn(
+                              "max-w-full sm:max-w-[75%] min-w-0 overflow-hidden px-3 sm:px-4 py-2 rounded-2xl break-words [overflow-wrap:anywhere] rounded-br-none space-y-2 border-border/70",
+                              !isOptimisticFailed &&
+                                "bg-secondary helix-glass-bubble text-secondary-foreground",
+                            ),
                         !isCommentOnly &&
                           !renderUserMarkdown &&
                           "whitespace-pre-wrap",
@@ -15235,6 +15361,7 @@ export default function SessionView({
           messages={pendingQueue.items}
           paused={pendingQueue.paused}
           priorityId={pendingQueue.priorityId}
+          syncingIds={syncingPendingIds}
           compact={isInactiveTile}
           isBusy={isLoading}
           error={pendingCancelError}

@@ -17,6 +17,8 @@ export interface PendingMessagesBarProps {
   messages: PendingMessage[];
   paused?: boolean;
   priorityId?: string | null;
+  /** Client-only optimistic pending IDs whose enqueue RPC is still in flight. */
+  syncingIds?: ReadonlySet<string>;
   compact?: boolean;
   isBusy?: boolean;
   error?: string | null;
@@ -52,6 +54,7 @@ export default function PendingMessagesBar({
   messages,
   paused = false,
   priorityId = null,
+  syncingIds,
   compact = false,
   isBusy = false,
   error = null,
@@ -121,10 +124,12 @@ export default function PendingMessagesBar({
         {messages.map((msg) => {
           const preview = getPreviewText(msg);
           const isPromoting = priorityId === msg.id;
+          const isSyncing = Boolean(syncingIds?.has(msg.id));
           return (
             <li
               key={msg.id}
               data-testid="pending-message-item"
+              data-syncing={isSyncing ? "true" : undefined}
               className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs hover:bg-accent/35 transition-colors"
             >
               <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -176,17 +181,20 @@ export default function PendingMessagesBar({
                 <button
                   type="button"
                   data-testid="pending-send-now-btn"
-                  disabled={isPromoting}
+                  disabled={isPromoting || isSyncing}
+                  aria-busy={isPromoting || isSyncing || undefined}
                   onClick={() => onSendNow(msg.id)}
                   title={
-                    isBusy
-                      ? "Interrupt current turn and send now"
-                      : "Send now"
+                    isSyncing
+                      ? "Queueing message…"
+                      : isBusy
+                        ? "Interrupt current turn and send now"
+                        : "Send now"
                   }
                   className={cn(
                     "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
-                    isPromoting
-                      ? "bg-primary/15 text-primary cursor-wait"
+                    isPromoting || isSyncing
+                      ? "bg-primary/15 text-primary cursor-wait opacity-80"
                       : "bg-secondary/80 text-secondary-foreground hover:bg-primary hover:text-primary-foreground",
                   )}
                 >
@@ -194,6 +202,11 @@ export default function PendingMessagesBar({
                     <>
                       <Loader2 className="h-3 w-3 animate-spin" />
                       <span>Sending…</span>
+                    </>
+                  ) : isSyncing ? (
+                    <>
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      <span>Queuing…</span>
                     </>
                   ) : (
                     <>
@@ -204,10 +217,11 @@ export default function PendingMessagesBar({
                 </button>
                 <button
                   type="button"
+                  disabled={isSyncing}
                   onClick={() => onRemove(msg.id)}
                   aria-label="Remove pending message"
                   title="Remove"
-                  className="p-1 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
+                  className="p-1 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 disabled:opacity-40 disabled:pointer-events-none transition-colors"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>

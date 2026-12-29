@@ -55,7 +55,10 @@ export function createOptimisticClientId(): string {
   return id;
 }
 
-export function formatOptimisticSendError(err: unknown): string {
+export function formatOptimisticSendError(
+  err: unknown,
+  fallback = "Request failed",
+): string {
   const raw =
     err instanceof Error
       ? err.message
@@ -63,7 +66,7 @@ export function formatOptimisticSendError(err: unknown): string {
         ? err
         : String(err ?? "");
   const cleaned = raw.replace(/^Error:\s*/i, "").trim();
-  return cleaned || "Request failed";
+  return cleaned || fallback;
 }
 
 export function createOptimisticUserMessage(params: {
@@ -119,12 +122,15 @@ function parseTimestampMs(iso: string | undefined): number | null {
 /**
  * Finds the persisted server message index that corresponds to an optimistic entry.
  *
- * Matching order:
- * 1. Exact `persistedMessageId` match (deterministic once `createMessage` returns).
- * 2. New `role === "user"` message NOT in `baselineServerMessageIds` with identical
- *    encoded content (handles concurrent WebSocket echoes / reloads arriving before
- *    `createMessage` settles), within the dedupe time window (or if server timestamp
- *    is older/mocked in tests, still matched because it's absent from the baseline).
+ * Matching rules:
+ * 1. If `persistedMessageId` is set, strictly match that exact server message ID
+ *    (or return `-1` if absent — never fall through to content matching).
+ * 2. If `persistedMessageId` is null and `status !== "sending"`, return `-1` so
+ *    a failed unpersisted bubble can NEVER hijack a later identical succeeded send.
+ * 3. For in-flight unpersisted `"sending"` entries, match a new `role === "user"`
+ *    message NOT in `baselineServerMessageIds` with identical encoded content
+ *    (handles concurrent WebSocket echoes / reloads arriving before `createMessage`
+ *    settles).
  */
 export function findMatchingServerMessageIndex(
   serverMessages: ReadonlyArray<Message>,
@@ -133,12 +139,13 @@ export function findMatchingServerMessageIndex(
 ): number {
   const persistedId = optimistic.payload.persistedMessageId;
   if (persistedId) {
-    const exactIdx = serverMessages.findIndex(
+    return serverMessages.findIndex(
       (m) => m.id === persistedId && !claimedServerIds.has(m.id),
     );
-    if (exactIdx !== -1) {
-      return exactIdx;
-    }
+  }
+
+  if (optimistic.status !== "sending") {
+    return -1;
   }
 
   for (let i = serverMessages.length - 1; i >= 0; i -= 1) {

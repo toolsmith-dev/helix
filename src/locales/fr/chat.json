@@ -133,6 +133,7 @@
     "edit": "Modifier",
     "copy": "Copier",
     "dismiss": "Ignorer",
-    "dismissAria": "Ignorer le message échoué"
+    "dismissAria": "Ignorer le message échoué",
+    "requestFailed": "Échec de la requête"
   }
 }

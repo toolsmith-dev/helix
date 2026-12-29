@@ -511,4 +511,358 @@ describe("SessionView (optimistic send feedback)", () => {
 
     resolvePrompt();
   });
+
+  it("keeps a failed unpersisted message separate from a later identical succeeded send", async () => {
+    const user = userEvent.setup();
+    const serverMessages: Message[] = [];
+    vi.mocked(api.listMessagesForSession).mockImplementation(async () => [
+      ...serverMessages,
+    ]);
+    vi.mocked(api.createMessage)
+      .mockRejectedValueOnce(new Error("Offline"))
+      .mockImplementationOnce(async () => {
+        const msg: Message = {
+          id: "m-ok-2",
+          session_id: "s1",
+          role: "user",
+          content: "ok",
+          created_at: new Date().toISOString(),
+        };
+        serverMessages.push(msg);
+        return msg;
+      });
+    vi.mocked(api.sendPrompt).mockResolvedValue(undefined);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const textarea = await screen.findByPlaceholderText("Type a message...");
+    // First "ok" fails before persisting
+    await user.type(textarea, "ok");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByTestId("optimistic-message-status-failed");
+
+    // User retypes and sends "ok" again -> succeeds
+    await user.type(textarea, "ok");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(api.sendPrompt).toHaveBeenCalledTimes(1);
+    });
+
+    // Succeeded message (m-ok-2) has NO failed status; old failed optimistic bubble remains separate
+    const succeededEl = document.querySelector('[data-message-id="m-ok-2"]');
+    expect(succeededEl).toBeTruthy();
+    expect(succeededEl).not.toHaveAttribute("data-optimistic-status", "failed");
+    expect(
+      screen.getAllByTestId("optimistic-message-status-failed"),
+    ).toHaveLength(1);
+    expect(screen.getAllByText("ok")).toHaveLength(2);
+  });
+
+  it("handles backend pending-<ms>-<seq> IDs, WS pending-messages-updated during in-flight enqueue, and guards mid-flight controls", async () => {
+    const user = userEvent.setup();
+    let pendingUpdatedCb:
+      | ((e: { payload: Record<string, unknown> }) => void)
+      | undefined;
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      if (eventName === "pending-messages-updated") {
+        pendingUpdatedCb = cb as unknown as (e: {
+          payload: Record<string, unknown>;
+        }) => void;
+      }
+      return () => {};
+    });
+
+    const backendItem1 = {
+      id: "pending-1700000000001-1",
+      text: "Existing backend queued item",
+      attachments: [] as [],
+      quotedSnippets: [] as [],
+      browserComments: [] as [],
+      diffComments: [] as [],
+      createdAt: 1700000000001,
+    };
+    const backendItem2 = {
+      id: "pending-1700000000002-2",
+      text: "Second queued item",
+      attachments: [] as [],
+      quotedSnippets: [] as [],
+      browserComments: [] as [],
+      diffComments: [] as [],
+      createdAt: 1700000000002,
+    };
+
+    vi.mocked(api.getPendingMessages).mockResolvedValue({
+      items: [backendItem1],
+      paused: false,
+      priorityId: null,
+    });
+    vi.mocked(api.getSessionLiveState).mockResolvedValue({
+      sessionId: "s1",
+      isRunning: true,
+      startedAtMs: Date.now(),
+      streamingText: "",
+      streamingThought: "",
+      toolCalls: [],
+      subagents: [],
+      plan: [],
+      compactions: [],
+    });
+
+    let resolveEnqueue!: (state: {
+      items: typeof backendItem1[];
+      paused: boolean;
+      priorityId: null;
+    }) => void;
+    vi.mocked(api.enqueuePendingMessage).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveEnqueue = resolve;
+        }),
+    );
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    const bar = await screen.findByTestId("pending-messages-bar");
+    expect(
+      within(bar).getByText("Existing backend queued item"),
+    ).toBeInTheDocument();
+
+    // Queue a second message while backend enqueue RPC is still pending
+    const busyInput = screen.getByPlaceholderText(/Working…/i);
+    fireEvent.change(busyInput, { target: { value: "Second queued item" } });
+    await user.click(screen.getByTestId("composer-queue-submit-btn"));
+
+    const itemsMidFlight = within(
+      screen.getByTestId("pending-messages-bar"),
+    ).getAllByTestId("pending-message-item");
+    expect(itemsMidFlight).toHaveLength(2);
+    const optimisticRow = itemsMidFlight[1];
+    expect(optimisticRow).toHaveAttribute("data-syncing", "true");
+
+    // Mid-flight optimistic row disables Send now & Remove so client-only ID cannot hit backend
+    expect(
+      within(optimisticRow).getByTestId("pending-send-now-btn"),
+    ).toBeDisabled();
+    expect(
+      within(optimisticRow).getByRole("button", {
+        name: "Remove pending message",
+      }),
+    ).toBeDisabled();
+    expect(api.removePendingMessage).not.toHaveBeenCalled();
+    expect(api.sendPendingMessageNow).not.toHaveBeenCalled();
+
+    // WS pending-messages-updated fires while enqueue is still in flight:
+    // backendItem1 was dispatched (removed from backend), MUST NOT be resurrected,
+    // AND our in-flight optimistic item MUST NOT be wiped out!
+    act(() => {
+      pendingUpdatedCb?.({
+        payload: {
+          sessionId: "s1",
+          items: [],
+          paused: false,
+          priorityId: null,
+          dispatched: true,
+          dispatchedMessageId: backendItem1.id,
+        },
+      });
+    });
+
+    const barAfterWs = screen.getByTestId("pending-messages-bar");
+    expect(
+      within(barAfterWs).queryByText("Existing backend queued item"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(barAfterWs).getByText("Second queued item"),
+    ).toBeInTheDocument();
+
+    // Enqueue RPC resolves with authoritative backend state -> backendItem1 stays gone,
+    // backendItem2 replaces the optimistic item cleanly and controls become enabled
+    await act(async () => {
+      resolveEnqueue({
+        items: [backendItem2],
+        paused: false,
+        priorityId: null,
+      });
+    });
+
+    const finalRows = within(
+      screen.getByTestId("pending-messages-bar"),
+    ).getAllByTestId("pending-message-item");
+    expect(finalRows).toHaveLength(1);
+    expect(
+      within(finalRows[0]).getByText("Second queued item"),
+    ).toBeInTheDocument();
+    expect(finalRows[0]).not.toHaveAttribute("data-syncing");
+    expect(
+      within(finalRows[0]).getByTestId("pending-send-now-btn"),
+    ).toBeEnabled();
+  });
+
+  it("preserves captainExecutionPreference when retrying a failed message while Captain is busy", async () => {
+    const user = userEvent.setup();
+    let captainStatusCb:
+      | ((e: { payload: Record<string, unknown> }) => void)
+      | undefined;
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      if (eventName === "captain-status") {
+        captainStatusCb = cb as unknown as (e: {
+          payload: Record<string, unknown>;
+        }) => void;
+      }
+      return () => {};
+    });
+
+    vi.mocked(api.createMessage).mockRejectedValueOnce(new Error("Offline"));
+    let resolveEnqueue!: (state: {
+      items: Array<{
+        id: string;
+        text: string;
+        attachments: [];
+        quotedSnippets: [];
+        browserComments: [];
+        diffComments: [];
+        createdAt: number;
+      }>;
+      paused: boolean;
+      priorityId: null;
+    }) => void;
+    vi.mocked(api.enqueuePendingMessage).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveEnqueue = resolve;
+        }),
+    );
+
+    render(
+      <SessionView
+        session={captainSession}
+        onBack={vi.fn()}
+        settings={{
+          ...(await import("../settings")).DEFAULT_SETTINGS,
+          captainDelegationPreference: "teamwork",
+        }}
+      />,
+    );
+
+    const textarea = await screen.findByPlaceholderText("Type a message...");
+    await user.type(textarea, "Coordinate full release");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await screen.findByTestId("optimistic-message-status-failed");
+
+    // Captain becomes busy (e.g. wakeup turn starts) before user clicks Retry
+    act(() => {
+      captainStatusCb?.({
+        payload: {
+          sessionId: captainSession.id,
+          state: "working",
+          summary: "Reviewing updates",
+          activeChildCount: 1,
+          activeTurnKind: "wakeup",
+          consecutiveWakeups: 1,
+          loopGuardPaused: false,
+          updatedAt: new Date().toISOString(),
+        },
+      });
+    });
+
+    await user.click(screen.getByTestId("optimistic-retry-btn"));
+
+    // Queued immediately in PendingMessagesBar while enqueue RPC is pending
+    const bar = screen.getByTestId("pending-messages-bar");
+    expect(
+      within(bar).getByText("Coordinate full release"),
+    ).toBeInTheDocument();
+    expect(
+      within(bar).getByTestId("pending-message-item"),
+    ).toHaveAttribute("data-syncing", "true");
+
+    expect(api.enqueuePendingMessage).toHaveBeenCalledWith(
+      captainSession.id,
+      expect.objectContaining({
+        text: "Coordinate full release",
+        promptText: expect.stringContaining("<execution_preference>"),
+      }),
+    );
+
+    await act(async () => {
+      resolveEnqueue({
+        items: [
+          {
+            id: "pending-cap-retry-1",
+            text: "Coordinate full release",
+            attachments: [],
+            quotedSnippets: [],
+            browserComments: [],
+            diffComments: [],
+            createdAt: Date.now(),
+          },
+        ],
+        paused: false,
+        priorityId: null,
+      });
+    });
+
+    expect(
+      within(screen.getByTestId("pending-messages-bar")).getByTestId(
+        "pending-message-item",
+      ),
+    ).not.toHaveAttribute("data-syncing");
+  });
+
+  it("keeps Captain workstreams off the composer on failed send until Edit is clicked", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listCaptainWorkstreams).mockResolvedValue([
+      {
+        sessionId: "ws-auth",
+        title: "Auth refactor",
+        projectId: "p1",
+        projectName: "helix-api",
+        agentConnectionId: "a1",
+        worktreeBranch: "feat/auth",
+        worktreePath: "/tmp/wt-auth",
+        isRunning: true,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        dismissedAt: null,
+        lastMessagePreview: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    ]);
+    vi.mocked(api.createMessage).mockRejectedValueOnce(
+      new Error("Temporary network error"),
+    );
+
+    render(<SessionView session={captainSession} onBack={vi.fn()} />);
+
+    const textarea = await screen.findByPlaceholderText("Type a message...");
+    fireEvent.change(textarea, { target: { value: "#auth", selectionStart: 5 } });
+    await screen.findByTestId("hash-workstream-picker");
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(
+      screen.getByTestId("composer-workstream-chip-ws-auth"),
+    ).toBeInTheDocument();
+
+    fireEvent.change(textarea, {
+      target: { value: "Check auth status", selectionStart: 17 },
+    });
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    await screen.findByTestId("optimistic-message-status-failed");
+
+    // Composer MUST stay clean (no stale workstream chip leaked!)
+    expect(
+      screen.queryByTestId("composer-workstream-chip-ws-auth"),
+    ).not.toBeInTheDocument();
+    // Since composer is empty, Edit button is shown
+    await user.click(screen.getByTestId("optimistic-restore-btn"));
+
+    // Clicking Edit restores both text and the workstream chip!
+    expect(textarea).toHaveValue("Check auth status");
+    expect(
+      screen.getByTestId("composer-workstream-chip-ws-auth"),
+    ).toBeInTheDocument();
+  });
 });

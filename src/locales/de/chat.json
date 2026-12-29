@@ -133,6 +133,7 @@
     "edit": "Bearbeiten",
     "copy": "Kopieren",
     "dismiss": "Verwerfen",
-    "dismissAria": "Fehlgeschlagene Nachricht verwerfen"
+    "dismissAria": "Fehlgeschlagene Nachricht verwerfen",
+    "requestFailed": "Anfrage fehlgeschlagen"
   }
 }

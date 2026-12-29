@@ -133,6 +133,7 @@
     "edit": "Edit",
     "copy": "Copy",
     "dismiss": "Dismiss",
-    "dismissAria": "Dismiss failed message"
+    "dismissAria": "Dismiss failed message",
+    "requestFailed": "Request failed"
   }
 }

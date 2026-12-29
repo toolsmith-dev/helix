@@ -161,7 +161,72 @@ describe("optimisticMessages", () => {
     expect(pruned[0].status).toBe("failed");
   });
 
-  it("formats send errors cleanly", () => {
+  it("never lets a failed unpersisted message hijack a later identical succeeded message", () => {
+    const failedOpt = {
+      ...createOptimisticUserMessage({
+        sessionId: "s1",
+        payload: makePayload({
+          rawText: "ok",
+          persistedUserContent: "ok",
+          persistedMessageId: null,
+        }),
+        baselineServerMessages: [],
+        clientId: "optimistic-failed-ok",
+      }),
+      status: "failed" as const,
+      errorMessage: "Offline",
+    };
+    const laterSucceededMsg: Message = {
+      id: "m-new-ok",
+      session_id: "s1",
+      role: "user",
+      content: "ok",
+      created_at: new Date().toISOString(),
+    };
+
+    const merged = mergeMessagesWithOptimistic([laterSucceededMsg], [failedOpt]);
+    expect(merged.messages.map((m) => m.id)).toEqual([
+      "m-new-ok",
+      "optimistic-failed-ok",
+    ]);
+    // The succeeded message must NOT inherit the failed state
+    expect(merged.optimisticByMessageId.has("m-new-ok")).toBe(false);
+    expect(
+      merged.optimisticByMessageId.get("optimistic-failed-ok")?.status,
+    ).toBe("failed");
+  });
+
+  it("never falls through to content matching when persistedMessageId is set but absent from serverMessages", () => {
+    const otherIdenticalMsg: Message = {
+      id: "m-other",
+      session_id: "s1",
+      role: "user",
+      content: "ok",
+      created_at: new Date().toISOString(),
+    };
+    const optWithPersistedId = createOptimisticUserMessage({
+      sessionId: "s1",
+      payload: makePayload({
+        rawText: "ok",
+        persistedUserContent: "ok",
+        persistedMessageId: "m-missing",
+      }),
+      baselineServerMessages: [],
+      clientId: "optimistic-persisted-missing",
+    });
+
+    const merged = mergeMessagesWithOptimistic(
+      [otherIdenticalMsg],
+      [optWithPersistedId],
+    );
+    expect(merged.messages.map((m) => m.id)).toEqual([
+      "m-other",
+      "optimistic-persisted-missing",
+    ]);
+    expect(merged.optimisticByMessageId.has("m-other")).toBe(false);
+  });
+
+  it("formats send errors cleanly with optional localized fallback", () => {
     expect(formatOptimisticSendError(new Error("Network offline"))).toBe(
       "Network offline",
     );
@@ -169,5 +234,8 @@ describe("optimisticMessages", () => {
       "503 Unavailable",
     );
     expect(formatOptimisticSendError("")).toBe("Request failed");
+    expect(formatOptimisticSendError("", "Anfrage fehlgeschlagen")).toBe(
+      "Anfrage fehlgeschlagen",
+    );
   });
 });

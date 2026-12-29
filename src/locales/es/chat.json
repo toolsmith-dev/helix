@@ -133,6 +133,7 @@
     "edit": "Editar",
     "copy": "Copiar",
     "dismiss": "Descartar",
-    "dismissAria": "Descartar mensaje fallido"
+    "dismissAria": "Descartar mensaje fallido",
+    "requestFailed": "Error en la solicitud"
   }
 }
