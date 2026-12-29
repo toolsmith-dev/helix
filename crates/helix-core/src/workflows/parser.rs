@@ -9,6 +9,7 @@ use super::schema::{
     LoopExhaustedPolicy, WorkflowDefinition, WorkflowDiagnosticSeverity, WorkflowFormat,
     WorkflowInputSpec, WorkflowMode, WorkflowOutputField, WorkflowStage, WorkflowStep,
     WorkflowStepKind, WorkflowTeamDefaults, WorkflowTrigger, WorkflowValidationDiagnostic,
+    MAX_LOOP_ITERATIONS, MIN_LOOP_ITERATIONS,
 };
 
 #[derive(Debug, Clone)]
@@ -307,6 +308,49 @@ fn inspect_raw_yaml_schema(
                                 code: "INVALID_CHECK_EXPECT".to_string(),
                                 message: "Check 'expect' must be 'exit_0', 'exit_nonzero', or 'output_matches'".to_string(),
                             }),
+                        }
+                    }
+
+                    if let Some(max_iter_val) = yaml_get(step_val, "maxIterations") {
+                        if let Some(n) = max_iter_val.as_i64() {
+                            if n < 0 {
+                                diags.push(WorkflowValidationDiagnostic {
+                                    path: format!("{}.maxIterations", step_path),
+                                    line: line_map
+                                        .get(&format!("{}.maxIterations", step_path))
+                                        .or_else(|| line_map.get(&step_path))
+                                        .copied(),
+                                    severity: WorkflowDiagnosticSeverity::Error,
+                                    code: "INVALID_LOOP_MAX_ITERATIONS".to_string(),
+                                    message: format!(
+                                        "Loop maxIterations must be between {} and {} (got {})",
+                                        MIN_LOOP_ITERATIONS, MAX_LOOP_ITERATIONS, n
+                                    ),
+                                });
+                            }
+                        }
+                    }
+
+                    if let Some(on_fail_val) = yaml_get(step_val, "onFail") {
+                        if let Some(max_iter_val) = yaml_get(on_fail_val, "maxIterations") {
+                            if let Some(n) = max_iter_val.as_i64() {
+                                if n < 0 {
+                                    diags.push(WorkflowValidationDiagnostic {
+                                        path: format!("{}.onFail.maxIterations", step_path),
+                                        line: line_map
+                                            .get(&format!("{}.onFail.maxIterations", step_path))
+                                            .or_else(|| line_map.get(&format!("{}.onFail", step_path)))
+                                            .or_else(|| line_map.get(&step_path))
+                                            .copied(),
+                                        severity: WorkflowDiagnosticSeverity::Error,
+                                        code: "INVALID_LOOP_MAX_ITERATIONS".to_string(),
+                                        message: format!(
+                                            "Step onFail.maxIterations must be between {} and {} (got {})",
+                                            MIN_LOOP_ITERATIONS, MAX_LOOP_ITERATIONS, n
+                                        ),
+                                    });
+                                }
+                            }
                         }
                     }
 
@@ -1133,9 +1177,18 @@ fn parse_markdown_step(
     let mut meta_prompt: Option<String> = None;
 
     if !meta_yaml_lines.is_empty() {
+        let mut current_parent: Option<String> = None;
         for (ln, text) in &meta_yaml_lines {
+            let indent = text.bytes().take_while(|&b| b == b' ').count();
             if let Some((k, _)) = split_yaml_kv(text.trim()) {
-                line_map.insert(format!("{}.{}", step_path, k), *ln);
+                if indent == 0 {
+                    line_map.insert(format!("{}.{}", step_path, k), *ln);
+                    current_parent = Some(k.to_string());
+                } else if let Some(ref parent) = current_parent {
+                    line_map
+                        .entry(format!("{}.{}.{}", step_path, parent, k))
+                        .or_insert(*ln);
+                }
             }
         }
         let first_meta_line = meta_yaml_lines[0].0;
@@ -1255,6 +1308,7 @@ fn parse_markdown_step(
         if let Some(v) = yaml_get(&val, "pattern")
             .or_else(|| yaml_get(&val, "outputPattern"))
             .or_else(|| yaml_get(&val, "output_pattern"))
+            .or_else(|| yaml_get(&val, "matchPattern"))
         {
             pattern = v.as_str().map(str::to_string);
         }
@@ -1290,6 +1344,20 @@ fn parse_markdown_step(
             timeout_hours = v.as_u64().and_then(|n| u32::try_from(n).ok());
         }
         if let Some(v) = yaml_get(&val, "maxIterations") {
+            if let Some(n) = v.as_i64() {
+                if n < 0 {
+                    return Err(vec![WorkflowValidationDiagnostic {
+                        path: format!("{}.maxIterations", step_path),
+                        line: line_map.get(&format!("{}.maxIterations", step_path)).copied(),
+                        severity: WorkflowDiagnosticSeverity::Error,
+                        code: "INVALID_LOOP_MAX_ITERATIONS".to_string(),
+                        message: format!(
+                            "Loop step '{}' maxIterations must be between {} and {} (got {})",
+                            id, MIN_LOOP_ITERATIONS, MAX_LOOP_ITERATIONS, n
+                        ),
+                    }]);
+                }
+            }
             max_iterations = v.as_u64().and_then(|n| u32::try_from(n).ok());
         }
         if let Some(v) = yaml_get(&val, "onExhausted") {
@@ -1422,6 +1490,7 @@ fn is_known_step_meta_key(key: &str) -> bool {
             | "pattern"
             | "outputPattern"
             | "output_pattern"
+            | "matchPattern"
             | "timeoutSeconds"
             | "onFail"
             | "previewArtifacts"

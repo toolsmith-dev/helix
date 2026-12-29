@@ -124,7 +124,7 @@ pub fn detect_dirty_repo_workflow_paths(working_dir: &Path) -> HashSet<String> {
         return dirty;
     };
     let output = crate::worktree::git_cmd(dir_str)
-        .args(["status", "--porcelain", "--", ".helix/workflows"])
+        .args(["status", "--porcelain", "-uall", "--", ".helix/workflows"])
         .output();
     let Ok(out) = output else {
         return dirty;
@@ -364,26 +364,24 @@ pub async fn discover_workflows(
 
             for (stem, ext, path, byte_len) in files {
                 let format = detect_workflow_format("", Some(&path));
-                let base_id = make_repo_workflow_id(&stem);
-                let workflow_id = if seen_repo_ids.insert(base_id.clone()) {
-                    base_id
-                } else {
-                    format!("repo:{}.{}", stem, ext)
-                };
-
                 let rel_path = format!(".helix/workflows/{}.{}", stem, ext);
                 let is_dirty = dirty_paths.contains(&rel_path);
                 let file_path_str = path.to_string_lossy().to_string();
                 let updated_at = file_updated_at(&path);
 
-                let shadowed_by = if let Some(winner) = seen_slugs.get(&stem) {
-                    Some(winner.clone())
-                } else {
-                    seen_slugs.insert(stem.clone(), workflow_id.clone());
-                    None
-                };
-
                 if byte_len > MAX_WORKFLOW_FILE_BYTES {
+                    let base_id = make_repo_workflow_id(&stem);
+                    let workflow_id = if seen_repo_ids.insert(base_id.clone()) {
+                        base_id
+                    } else {
+                        format!("repo:{}.{}", stem, ext)
+                    };
+                    let shadowed_by = if let Some(winner) = seen_slugs.get(&stem) {
+                        Some(winner.clone())
+                    } else {
+                        seen_slugs.insert(stem.clone(), workflow_id.clone());
+                        None
+                    };
                     records.push(oversized_file_record(
                         workflow_id,
                         stem,
@@ -402,8 +400,15 @@ pub async fn discover_workflows(
                     continue;
                 };
 
-                records.push(build_record_from_raw(
-                    workflow_id,
+                let base_id = make_repo_workflow_id(&stem);
+                let workflow_id = if seen_repo_ids.insert(base_id.clone()) {
+                    base_id
+                } else {
+                    format!("repo:{}.{}", stem, ext)
+                };
+
+                let mut rec = build_record_from_raw(
+                    workflow_id.clone(),
                     stem,
                     raw,
                     format,
@@ -414,8 +419,15 @@ pub async fn discover_workflows(
                     Some(rel_path),
                     is_dirty,
                     updated_at,
-                    shadowed_by,
-                ));
+                    None,
+                );
+                let effective_slug = rec.summary.slug.clone();
+                if let Some(winner) = seen_slugs.get(&effective_slug) {
+                    rec.summary.shadowed_by = Some(winner.clone());
+                } else {
+                    seen_slugs.insert(effective_slug, workflow_id);
+                }
+                records.push(rec);
             }
         }
     }
@@ -488,24 +500,23 @@ pub async fn discover_workflows(
         let home_wf_dir = home.join(".helix").join("workflows");
         for (stem, ext, path, byte_len) in scan_workflow_dir(&home_wf_dir) {
             let format = detect_workflow_format("", Some(&path));
-            let base_id = make_workspace_file_workflow_id(&stem);
-            let workflow_id = if seen_home_ids.insert(base_id.clone()) {
-                base_id
-            } else {
-                format!("workspace-file:{}.{}", stem, ext)
-            };
             let file_path_str = path.to_string_lossy().to_string();
             let rel_path = format!("~/.helix/workflows/{}.{}", stem, ext);
             let updated_at = file_updated_at(&path);
 
-            let shadowed_by = if let Some(winner) = seen_slugs.get(&stem) {
-                Some(winner.clone())
-            } else {
-                seen_slugs.insert(stem.clone(), workflow_id.clone());
-                None
-            };
-
             if byte_len > MAX_WORKFLOW_FILE_BYTES {
+                let base_id = make_workspace_file_workflow_id(&stem);
+                let workflow_id = if seen_home_ids.insert(base_id.clone()) {
+                    base_id
+                } else {
+                    format!("workspace-file:{}.{}", stem, ext)
+                };
+                let shadowed_by = if let Some(winner) = seen_slugs.get(&stem) {
+                    Some(winner.clone())
+                } else {
+                    seen_slugs.insert(stem.clone(), workflow_id.clone());
+                    None
+                };
                 records.push(oversized_file_record(
                     workflow_id,
                     stem,
@@ -524,8 +535,15 @@ pub async fn discover_workflows(
                 continue;
             };
 
-            records.push(build_record_from_raw(
-                workflow_id,
+            let base_id = make_workspace_file_workflow_id(&stem);
+            let workflow_id = if seen_home_ids.insert(base_id.clone()) {
+                base_id
+            } else {
+                format!("workspace-file:{}.{}", stem, ext)
+            };
+
+            let mut rec = build_record_from_raw(
+                workflow_id.clone(),
                 stem,
                 raw,
                 format,
@@ -536,8 +554,15 @@ pub async fn discover_workflows(
                 Some(rel_path),
                 false,
                 updated_at,
-                shadowed_by,
-            ));
+                None,
+            );
+            let effective_slug = rec.summary.slug.clone();
+            if let Some(winner) = seen_slugs.get(&effective_slug) {
+                rec.summary.shadowed_by = Some(winner.clone());
+            } else {
+                seen_slugs.insert(effective_slug, workflow_id);
+            }
+            records.push(rec);
         }
     }
 
