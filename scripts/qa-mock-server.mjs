@@ -299,6 +299,341 @@ let teamPresets = [
   },
 ];
 
+let seededWorkflows = [
+  {
+    workflowId: "repo:feature-ship",
+    slug: "feature-ship",
+    name: "Feature Ship Pipeline",
+    description:
+      "Spec -> Human Approval -> Parallel Implementation -> Automated Checks -> Review-Fix Loop -> PR",
+    category: "shipping",
+    version: 1,
+    mode: "strict",
+    sourceKind: "repo",
+    format: "yaml",
+    isReadOnly: false,
+    projectId: "proj-1",
+    filePath: "C:\\dev\\helix-acp\\.helix\\workflows\\feature-ship.yaml",
+    relativePath: ".helix/workflows/feature-ship.yaml",
+    shadowedBy: null,
+    hasUncommittedChanges: false,
+    stageCount: 6,
+    stepCount: 8,
+    agentCount: 4,
+    checkCount: 2,
+    gateCount: 1,
+    loopCount: 1,
+    valid: true,
+    diagnostics: [],
+    team: {
+      preset: "preset-fullstack",
+      maxParallelWorkers: 3,
+      autoMergeWorktrees: true,
+      autoApproveWorkers: true,
+    },
+    inputs: {
+      issue: {
+        type: "string",
+        label: "issue",
+        placeholder: "#364 or URL",
+        default: "#364",
+        required: true,
+      },
+      branch: {
+        type: "enum",
+        label: "branch",
+        default: "main",
+        required: true,
+        values: ["main", "release/v0.2", "develop"],
+      },
+      gate: {
+        type: "enum",
+        label: "gate",
+        default: "Before PR",
+        required: false,
+        values: ["Before PR", "After Spec", "None"],
+      },
+      include_ui: {
+        type: "boolean",
+        label: "UI Changes",
+        default: true,
+        required: false,
+      },
+      goal: {
+        type: "text",
+        label: "Feature Requirements",
+        placeholder:
+          "Describe the feature requirements, constraints, and acceptance criteria...",
+        required: true,
+        primary: true,
+      },
+    },
+    stages: [
+      { id: "design", name: "Spec", stepCount: 1, stepKinds: ["agent"] },
+      { id: "spec_gate", name: "Gate", stepCount: 1, stepKinds: ["human_gate"] },
+      {
+        id: "implement",
+        name: "Parallel Impl",
+        stepCount: 2,
+        stepKinds: ["agent", "agent"],
+      },
+      {
+        id: "verify",
+        name: "Check",
+        stepCount: 2,
+        stepKinds: ["check", "check"],
+      },
+      { id: "quality_loop", name: "Loop(3)", stepCount: 1, stepKinds: ["loop"] },
+      { id: "ship", name: "PR", stepCount: 1, stepKinds: ["agent"] },
+    ],
+    updatedAt: nowIso,
+  },
+  {
+    workflowId: "repo:pr-review-fix",
+    slug: "pr-review-fix",
+    name: "PR Review & Fix Loop",
+    description:
+      "Fetch PR diff and comments, run parallel review lenses, iterate fixes up to 3 passes, and push verified updates.",
+    category: "review",
+    version: 1,
+    mode: "strict",
+    sourceKind: "repo",
+    format: "yaml",
+    isReadOnly: false,
+    projectId: "proj-1",
+    filePath: "C:\\dev\\helix-acp\\.helix\\workflows\\pr-review-fix.yaml",
+    relativePath: ".helix/workflows/pr-review-fix.yaml",
+    shadowedBy: null,
+    hasUncommittedChanges: false,
+    stageCount: 4,
+    stepCount: 6,
+    agentCount: 4,
+    checkCount: 1,
+    gateCount: 0,
+    loopCount: 1,
+    valid: true,
+    diagnostics: [],
+    team: {
+      preset: "preset-security",
+      maxParallelWorkers: 3,
+      autoMergeWorktrees: true,
+      autoApproveWorkers: true,
+    },
+    inputs: {
+      pr_number: {
+        type: "string",
+        label: "PR",
+        placeholder: "PR #368",
+        default: "PR #368",
+        required: true,
+      },
+      branch: {
+        type: "enum",
+        label: "branch",
+        default: "feat/wf",
+        required: false,
+        values: ["feat/wf", "main", "develop"],
+      },
+      max_passes: {
+        type: "number",
+        label: "passes",
+        default: 3,
+        required: false,
+      },
+      auto_push: {
+        type: "boolean",
+        label: "Auto Push",
+        default: false,
+        required: false,
+      },
+      focus: {
+        type: "text",
+        label: "Review Focus",
+        placeholder: "Optional areas or review comments to prioritize...",
+        required: false,
+        primary: true,
+      },
+    },
+    stages: [
+      { id: "fetch_context", name: "Diff", stepCount: 1, stepKinds: ["check"] },
+      {
+        id: "parallel_review",
+        name: "Parallel Review",
+        stepCount: 3,
+        stepKinds: ["agent", "agent", "agent"],
+      },
+      {
+        id: "fix_loop",
+        name: "Fix Loop(3)",
+        stepCount: 1,
+        stepKinds: ["loop"],
+      },
+      { id: "push_reply", name: "Push", stepCount: 1, stepKinds: ["agent"] },
+    ],
+    updatedAt: nowIso,
+  },
+  {
+    workflowId: "repo:bug-repro-fix",
+    slug: "bug-repro-fix",
+    name: "Bug Repro → Fix → Verify",
+    description:
+      "Triage root cause, write a failing reproduction test verified by shell check, implement the fix, and verify the full test suite.",
+    category: "debugging",
+    version: 1,
+    mode: "strict",
+    sourceKind: "repo",
+    format: "yaml",
+    isReadOnly: false,
+    projectId: "proj-1",
+    filePath: "C:\\dev\\helix-acp\\.helix\\workflows\\bug-repro-fix.yaml",
+    relativePath: ".helix/workflows/bug-repro-fix.yaml",
+    shadowedBy: null,
+    hasUncommittedChanges: false,
+    stageCount: 5,
+    stepCount: 5,
+    agentCount: 3,
+    checkCount: 2,
+    gateCount: 0,
+    loopCount: 0,
+    valid: true,
+    diagnostics: [],
+    team: {
+      preset: "preset-fullstack",
+      maxParallelWorkers: 2,
+      autoMergeWorktrees: true,
+      autoApproveWorkers: true,
+    },
+    inputs: {
+      issue: {
+        type: "string",
+        label: "issue",
+        placeholder: "#359 or bug link",
+        default: "#359",
+        required: true,
+      },
+      branch: {
+        type: "enum",
+        label: "branch",
+        default: "main",
+        required: false,
+        values: ["main", "release/v0.2"],
+      },
+      symptom: {
+        type: "text",
+        label: "Bug Symptom",
+        placeholder:
+          "Describe reproduction steps and expected vs. actual behavior...",
+        required: true,
+        primary: true,
+      },
+    },
+    stages: [
+      { id: "triage", name: "Triage", stepCount: 1, stepKinds: ["agent"] },
+      {
+        id: "repro_test",
+        name: "Failing Test",
+        stepCount: 1,
+        stepKinds: ["agent"],
+      },
+      {
+        id: "repro_check",
+        name: "Repro Check",
+        stepCount: 1,
+        stepKinds: ["check"],
+      },
+      { id: "patch", name: "Patch", stepCount: 1, stepKinds: ["agent"] },
+      {
+        id: "verify_suite",
+        name: "Suite Check",
+        stepCount: 1,
+        stepKinds: ["check"],
+      },
+    ],
+    updatedAt: nowIso,
+  },
+  {
+    workflowId: "workspace:release-cut",
+    slug: "release-cut",
+    name: "Release Cut & Smoke Test",
+    description:
+      "Generate changelog, run parallel 3-OS builds, pause at Go/No-Go release sign-off gate, and publish tagged artifacts.",
+    category: "release",
+    version: 1,
+    mode: "strict",
+    sourceKind: "workspace",
+    format: "yaml",
+    isReadOnly: false,
+    projectId: null,
+    filePath: null,
+    relativePath: null,
+    shadowedBy: null,
+    hasUncommittedChanges: false,
+    stageCount: 4,
+    stepCount: 6,
+    agentCount: 4,
+    checkCount: 1,
+    gateCount: 1,
+    loopCount: 0,
+    valid: true,
+    diagnostics: [],
+    team: {
+      preset: "preset-fullstack",
+      maxParallelWorkers: 3,
+      autoMergeWorktrees: true,
+      autoApproveWorkers: false,
+    },
+    inputs: {
+      version: {
+        type: "string",
+        label: "version",
+        placeholder: "v0.9.4",
+        default: "v0.9.4",
+        required: true,
+      },
+      branch: {
+        type: "enum",
+        label: "branch",
+        default: "release",
+        required: true,
+        values: ["release", "main"],
+      },
+      gate: {
+        type: "enum",
+        label: "gate",
+        default: "Go / No-Go",
+        required: false,
+        values: ["Go / No-Go", "Auto Tag"],
+      },
+      notes: {
+        type: "text",
+        label: "Release Notes Context",
+        placeholder: "Highlight key features or migration notes...",
+        required: false,
+        primary: true,
+      },
+    },
+    stages: [
+      { id: "changelog", name: "Changelog", stepCount: 1, stepKinds: ["agent"] },
+      {
+        id: "build_matrix",
+        name: "3-OS Build",
+        stepCount: 3,
+        stepKinds: ["agent", "agent", "agent"],
+      },
+      {
+        id: "go_no_go",
+        name: "Go/No-Go Gate",
+        stepCount: 1,
+        stepKinds: ["human_gate"],
+      },
+      { id: "tag_publish", name: "Tag", stepCount: 1, stepKinds: ["agent"] },
+    ],
+    updatedAt: nowIso,
+  },
+];
+
+let mockWorkflowRuns = [];
+
 let agents = [
   {
     id: "agent-claude",
@@ -2704,8 +3039,12 @@ function handleRpc(cmd, args) {
     case "list_project_tasks":
       return [];
     case "list_teamwork_runs_for_session": {
+      const createdRuns = mockWorkflowRuns.filter(
+        (r) => r.session_id === args?.sessionId,
+      );
       if (IS_CAPTAIN_WORKFLOW && args?.sessionId === "ws-oauth") {
         return [
+          ...createdRuns,
           {
             id: "tw-run-oauth",
             session_id: "ws-oauth",
@@ -2721,6 +3060,7 @@ function handleRpc(cmd, args) {
       }
       if (args?.sessionId === "ws-2") {
         return [
+          ...createdRuns,
           {
             id: "tw-run-qa-1",
             session_id: "ws-2",
@@ -2734,9 +3074,17 @@ function handleRpc(cmd, args) {
           },
         ];
       }
-      return [];
+      return createdRuns;
     }
     case "get_teamwork_run_snapshot": {
+      const dynamicRun = mockWorkflowRuns.find((r) => r.id === args?.runId);
+      if (dynamicRun) {
+        return {
+          run: dynamicRun,
+          tasks: [],
+          notes: [],
+        };
+      }
       if (IS_CAPTAIN_WORKFLOW && args?.runId === "tw-run-oauth") {
         return {
           run: {
@@ -3150,6 +3498,85 @@ function handleRpc(cmd, args) {
       const id = args?.id;
       teamPresets = teamPresets.filter((p) => p.id !== id);
       return null;
+    }
+    case "list_workflows": {
+      const projectId = args?.projectId ?? null;
+      return seededWorkflows.filter(
+        (wf) =>
+          !projectId ||
+          wf.sourceKind !== "repo" ||
+          !wf.projectId ||
+          wf.projectId === projectId,
+      );
+    }
+    case "get_workflow": {
+      const targetId = args?.workflowId;
+      const summary =
+        seededWorkflows.find(
+          (wf) => wf.workflowId === targetId || wf.slug === targetId,
+        ) ?? seededWorkflows[0];
+      if (!summary) return null;
+      const rawContent = [
+        "apiVersion: helix.workflow/v1",
+        `id: ${summary.slug}`,
+        `name: ${summary.name}`,
+        `description: ${summary.description}`,
+        `version: ${summary.version}`,
+        `category: ${summary.category}`,
+        `mode: ${summary.mode}`,
+      ].join("\n");
+      return {
+        summary,
+        rawContent,
+        definition: null,
+      };
+    }
+    case "start_workflow_run": {
+      const inp = args?.input ?? {};
+      const wf =
+        seededWorkflows.find(
+          (item) =>
+            item.workflowId === inp.workflowId || item.slug === inp.workflowId,
+        ) ?? seededWorkflows[0];
+      const ts = new Date().toISOString();
+      const inputMap = inp.inputs && typeof inp.inputs === "object" ? inp.inputs : {};
+      const primaryEntry = wf?.inputs
+        ? Object.entries(wf.inputs).find(([, spec]) => spec && spec.primary)
+        : null;
+      const primaryText =
+        primaryEntry && typeof inputMap[primaryEntry[0]] === "string"
+          ? inputMap[primaryEntry[0]].trim()
+          : "";
+      const run = {
+        id: `tw-wf-${Date.now()}`,
+        session_id: inp.sessionId || "cap-ws-active",
+        preset_id: inp.presetId ?? wf?.team?.preset ?? null,
+        goal_prompt: inp.goalOverride || primaryText || wf?.name || "Workflow run",
+        status: "running",
+        config_json: JSON.stringify({
+          configOptions: inp.configOptions ?? {},
+          agentConnectionId: inp.agentConnectionId ?? null,
+        }),
+        error: null,
+        worker_node_id: inp.workerNodeId ?? null,
+        workflow_id: wf?.workflowId ?? inp.workflowId ?? null,
+        workflow_slug: wf?.slug ?? null,
+        workflow_version: wf?.version ?? 1,
+        workflow_inputs_json: JSON.stringify(inputMap),
+        execution_mode:
+          wf?.mode === "guided" ? "guided_workflow" : "strict_workflow",
+        started_at: ts,
+        completed_at: null,
+        created_at: ts,
+        updated_at: ts,
+      };
+      mockWorkflowRuns.unshift(run);
+      broadcastWsEvent("teamwork:updated", {
+        runId: run.id,
+        sessionId: run.session_id,
+        status: run.status,
+      });
+      return run;
     }
     case "screen_start":
       return setMockScreenActive(args.sessionId, true, args.resolution);
