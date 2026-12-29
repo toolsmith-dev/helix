@@ -8,6 +8,7 @@ import type {
   PendingPermissionActionPayload,
   PendingQuestionActionPayload,
   PermissionRequestEvent,
+  WorkflowApprovalGateActionPayload,
 } from "../types";
 import {
   loadDismissedActionItemIds,
@@ -27,6 +28,7 @@ export type PendingActionTier = 0 | 1 | 2 | 3 | 4;
 
 export type PendingActionKind =
   | "permission"
+  | "workflow_gate"
   | "question"
   | "teamwork_blocked"
   | "task_review"
@@ -77,6 +79,7 @@ export interface PendingActionItem {
   suggestedActions: CaptainSuggestedAction[];
   captainMessageKind: CaptainMessageKind | null;
   permissionEvent?: PermissionRequestEvent;
+  workflowGatePayload?: WorkflowApprovalGateActionPayload;
   extractedQuestions?: ParsedQuestion[];
   actionNeededItem?: ActionNeededItem;
 }
@@ -239,6 +242,37 @@ function convertActionNeededItem(
       suggestedActions: [],
       captainMessageKind: null,
       permissionEvent: evt,
+      actionNeededItem: item,
+    };
+  }
+
+  if (item.kind === "workflow_approval_gate") {
+    const payload = item.payload as WorkflowApprovalGateActionPayload;
+    const targetSessionId = item.sessionId ?? payload.sessionId ?? null;
+    const rawTitle = payload.title?.trim() || item.title;
+    const rawSummary =
+      payload.summary?.trim() ||
+      payload.prompt?.trim() ||
+      item.subtitle?.trim() ||
+      "";
+    return {
+      id: item.id,
+      tier: 0,
+      kind: "workflow_gate",
+      filterBucket: "permissions",
+      title: stripMarkdownToPlainText(rawTitle) || rawTitle,
+      summary: stripMarkdownToPlainText(rawSummary),
+      createdAt: item.createdAt || payload.createdAt,
+      sessionId: targetSessionId,
+      sessionTitle: item.sessionTitle,
+      projectId: item.projectId,
+      projectName: item.projectName,
+      projectAccentColor: item.projectAccentColor,
+      messageId: null,
+      notificationId: null,
+      suggestedActions: [],
+      captainMessageKind: null,
+      workflowGatePayload: payload,
       actionNeededItem: item,
     };
   }

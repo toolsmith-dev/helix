@@ -1047,6 +1047,8 @@ pub fn chunk_telegram_text(text: &str, max_chars: usize) -> Vec<String> {
     chunks
 }
 
+const TELEGRAM_WORKFLOW_GATE_HTML_MAX_CHARS: usize = 3600;
+
 fn clamp_telegram_text(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_string();
@@ -1054,6 +1056,57 @@ fn clamp_telegram_text(text: &str, max_chars: usize) -> String {
     let keep = max_chars.saturating_sub(3);
     let prefix: String = text.chars().take(keep).collect();
     format!("{}...", prefix)
+}
+
+/// Clamp raw plain text BEFORE passing it through an HTML renderer (`escape_telegram_html` or
+/// `markdown_to_telegram_html`) so the resulting HTML string never exceeds `max_rendered_chars`
+/// and is never sliced mid-tag or mid-entity.
+fn render_plain_within_html_budget<F>(
+    raw: &str,
+    max_plain_chars: usize,
+    max_rendered_chars: usize,
+    render: F,
+) -> String
+where
+    F: Fn(&str) -> String,
+{
+    if max_rendered_chars == 0 {
+        return String::new();
+    }
+    let initial_plain = clamp_telegram_text(raw, max_plain_chars);
+    let initial_rendered = render(&initial_plain);
+    if initial_rendered.chars().count() <= max_rendered_chars {
+        return initial_rendered;
+    }
+
+    let plain_len = initial_plain.chars().count();
+    let mut lo: usize = 0;
+    let mut hi: usize = plain_len;
+    let mut best = String::new();
+
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let candidate_plain = if mid == 0 {
+            String::new()
+        } else {
+            clamp_telegram_text(&initial_plain, mid)
+        };
+        let rendered = if candidate_plain.is_empty() {
+            String::new()
+        } else {
+            render(&candidate_plain)
+        };
+        if rendered.chars().count() <= max_rendered_chars {
+            best = rendered;
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+
+    best
 }
 
 pub fn build_inline_keyboard(rows: &[Vec<OutboundActionButton>]) -> Value {
@@ -1072,6 +1125,252 @@ pub fn build_inline_keyboard(rows: &[Vec<OutboundActionButton>]) -> Value {
         })
         .collect();
     json!({ "inline_keyboard": keyboard })
+}
+
+/// Format a paused workflow `human_gate` approval card as crisp, HTML-escaped Telegram HTML
+/// containing workflow/stage context, gate title/prompt, check/review summary pills, and artifacts.
+/// Every plain-text field is clamped before escaping/wrapping, and total length is enforced strictly
+/// at complete block/line boundaries (never slicing rendered HTML mid-tag or mid-entity).
+pub fn format_workflow_gate_html(payload: &crate::teamwork::WorkflowGatePayload) -> String {
+    let mut header_blocks: Vec<String> = Vec::new();
+    header_blocks.push("🛡️ <b>Approval Needed</b>".to_string());
+
+    let workflow_label = payload
+        .workflow_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            payload
+                .workflow_slug
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+    let stage_label = payload
+        .stage_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            payload
+                .stage_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+
+    match (workflow_label, stage_label) {
+        (Some(wf), Some(st)) => {
+            let wf_html = render_plain_within_html_budget(wf, 120, 180, escape_telegram_html);
+            let st_html = render_plain_within_html_budget(st, 80, 120, escape_telegram_html);
+            if !wf_html.is_empty() && !st_html.is_empty() {
+                header_blocks.push(format!("<b>{}</b> · <i>{}</i>", wf_html, st_html));
+            } else if !wf_html.is_empty() {
+                header_blocks.push(format!("<b>{}</b>", wf_html));
+            } else if !st_html.is_empty() {
+                header_blocks.push(format!("<i>Stage: {}</i>", st_html));
+            }
+        }
+        (Some(wf), None) => {
+            let wf_html = render_plain_within_html_budget(wf, 120, 220, escape_telegram_html);
+            if !wf_html.is_empty() {
+                header_blocks.push(format!("<b>{}</b>", wf_html));
+            }
+        }
+        (None, Some(st)) => {
+            let st_html = render_plain_within_html_budget(st, 80, 160, escape_telegram_html);
+            if !st_html.is_empty() {
+                header_blocks.push(format!("<i>Stage: {}</i>", st_html));
+            }
+        }
+        (None, None) => {}
+    }
+
+    let title = payload.title.trim();
+    if !title.is_empty() {
+        let title_html = render_plain_within_html_budget(title, 200, 320, escape_telegram_html);
+        if !title_html.is_empty() {
+            header_blocks.push(format!("<b>{}</b>", title_html));
+        }
+    }
+
+    let mut footer_blocks: Vec<String> = Vec::new();
+    if !payload.summary_pills.is_empty() {
+        let mut pill_lines: Vec<String> = Vec::new();
+        for pill in payload.summary_pills.iter().take(6) {
+            let raw_label = pill.label.trim();
+            if raw_label.is_empty() {
+                continue;
+            }
+            let icon = match pill.tone.as_str() {
+                "passed" => "✅",
+                "failed" => "❌",
+                "warning" => "⚠️",
+                _ => "ℹ️",
+            };
+            let label_html =
+                render_plain_within_html_budget(raw_label, 120, 160, escape_telegram_html);
+            if !label_html.is_empty() {
+                pill_lines.push(format!("{} <code>{}</code>", icon, label_html));
+            }
+        }
+        if payload.summary_pills.len() > 6 {
+            pill_lines.push(format!(
+                "<i>…and {} more check(s)</i>",
+                payload.summary_pills.len() - 6
+            ));
+        }
+        if !pill_lines.is_empty() {
+            footer_blocks.push(String::new());
+            footer_blocks.extend(pill_lines);
+        }
+    }
+
+    let existing_artifacts: Vec<&str> = payload
+        .preview_artifacts
+        .iter()
+        .filter(|a| a.exists && !a.name.trim().is_empty())
+        .map(|a| a.name.trim())
+        .take(5)
+        .collect();
+    if !existing_artifacts.is_empty() {
+        let formatted_names = existing_artifacts
+            .into_iter()
+            .filter_map(|n| {
+                let escaped = render_plain_within_html_budget(n, 80, 110, escape_telegram_html);
+                if escaped.is_empty() {
+                    None
+                } else {
+                    Some(format!("<code>{}</code>", escaped))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !formatted_names.is_empty() {
+            footer_blocks.push(format!("📎 <i>Artifacts:</i> {}", formatted_names));
+        }
+    }
+
+    let blocks_char_len = |blocks: &[String]| -> usize {
+        if blocks.is_empty() {
+            0
+        } else {
+            blocks.iter().map(|b| b.chars().count()).sum::<usize>() + (blocks.len() - 1)
+        }
+    };
+
+    let header_len = blocks_char_len(&header_blocks);
+    let footer_len = blocks_char_len(&footer_blocks);
+    // Reserve space for header + footer + joining newlines (2 newlines around prompt body).
+    let fixed_len = header_len
+        + if footer_blocks.is_empty() {
+            0
+        } else {
+            1 + footer_len
+        };
+    let prompt_budget = TELEGRAM_WORKFLOW_GATE_HTML_MAX_CHARS
+        .saturating_sub(fixed_len)
+        .saturating_sub(2)
+        .min(1800);
+
+    let prompt_body = if !payload.prompt.trim().is_empty() {
+        Some(payload.prompt.trim())
+    } else {
+        payload
+            .summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+
+    let mut all_blocks = header_blocks;
+    if let Some(body) = prompt_body {
+        if prompt_budget > 0 {
+            let rendered_body =
+                render_plain_within_html_budget(body, 1200, prompt_budget, markdown_to_telegram_html);
+            if !rendered_body.is_empty() {
+                all_blocks.push(String::new());
+                all_blocks.push(rendered_body);
+            }
+        }
+    }
+    all_blocks.extend(footer_blocks);
+
+    // Enforce the 3600-char limit strictly at complete block/line boundaries (never slicing inside HTML).
+    let mut assembled: Vec<String> = Vec::with_capacity(all_blocks.len());
+    let mut total_chars: usize = 0;
+    for block in all_blocks {
+        let sep = usize::from(!assembled.is_empty());
+        let block_chars = block.chars().count();
+        if total_chars + sep + block_chars > TELEGRAM_WORKFLOW_GATE_HTML_MAX_CHARS {
+            break;
+        }
+        total_chars += sep + block_chars;
+        assembled.push(block);
+    }
+
+    // Drop trailing blank separator line if overflow occurred right before a section.
+    while assembled.last().is_some_and(|s| s.is_empty()) {
+        assembled.pop();
+    }
+
+    assembled.join("\n")
+}
+
+/// Format the final resolution footer appended to a workflow gate card when resolved
+/// from Telegram or synced from Desktop/Web/Mobile.
+pub fn format_workflow_gate_resolution_badge(
+    decision: &str,
+    note: Option<&str>,
+    routed_to_task_key: Option<&str>,
+    resolved_by: &str,
+) -> String {
+    let source = resolved_by.trim();
+    let source_label = if source.eq_ignore_ascii_case("telegram") {
+        "via Telegram".to_string()
+    } else if source.is_empty() {
+        "resolved in Helix".to_string()
+    } else {
+        format!(
+            "resolved in {}",
+            render_plain_within_html_budget(source, 32, 48, escape_telegram_html)
+        )
+    };
+
+    let mut out = match decision.trim().to_ascii_lowercase().as_str() {
+        "approve" | "approved" => format!("✅ <b>Approved</b> ({})", source_label),
+        "request_changes" | "request-changes" | "rework" | "steer" => {
+            if let Some(target) = routed_to_task_key
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                format!(
+                    "✎ <b>Changes Requested</b> → <code>{}</code> ({})",
+                    render_plain_within_html_budget(target, 48, 64, escape_telegram_html),
+                    source_label
+                )
+            } else {
+                format!("✎ <b>Changes Requested</b> ({})", source_label)
+            }
+        }
+        "abort" | "reject" | "rejected" | "cancel" | "cancelled" | "canceled" => {
+            format!("❌ <b>Aborted</b> ({})", source_label)
+        }
+        other => format!(
+            "ℹ️ <b>Resolved ({})</b> ({})",
+            render_plain_within_html_budget(other, 32, 48, escape_telegram_html),
+            source_label
+        ),
+    };
+
+    if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {
+        let escaped_note = render_plain_within_html_budget(n, 240, 280, escape_telegram_html);
+        if !escaped_note.is_empty() {
+            out.push_str(&format!("\n💬 <i>{}</i>", escaped_note));
+        }
+    }
+    out
 }
 
 fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {

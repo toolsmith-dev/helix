@@ -18,7 +18,10 @@ use crate::db::Db;
 use crate::events::EventSink;
 
 pub use audio::{ParakeetVoiceTranscriber, VoiceTranscribeError, VoiceTranscriber};
-pub use manager::{ConnectorContext, ConnectorFactory, ConnectorManager, ConnectorStatusReporter};
+pub use manager::{
+    ConnectorContext, ConnectorFactory, ConnectorManager, ConnectorStatusReporter,
+    PendingPermissionMessage, PendingWorkflowGateMessage, PendingWorkflowGateNotePrompt,
+};
 pub use router::{ConnectorRouter, PromptExecutionOutcome, PromptExecutor, ServicePromptExecutor};
 pub use telegram::TelegramConnector;
 
@@ -341,6 +344,11 @@ pub enum ConnectorCallbackAction {
         #[serde(default)]
         thread_id: Option<String>,
     },
+    ResolveWorkflowGate {
+        run_id: String,
+        task_id: String,
+        decision: String,
+    },
     Custom {
         action: String,
         payload: Value,
@@ -569,6 +577,106 @@ pub fn build_captain_ask_user_buttons(
     }
     if !current_row.is_empty() {
         rows.push(current_row);
+    }
+    rows
+}
+
+fn format_gate_button_label(prefix: &str, raw_label: &str, fallback: &str) -> String {
+    let trimmed = raw_label.trim();
+    let base = if trimmed.is_empty() {
+        fallback
+    } else {
+        trimmed
+    };
+    let already_prefixed = base.starts_with('✓')
+        || base.starts_with('✅')
+        || base.starts_with('✎')
+        || base.starts_with('✏')
+        || base.starts_with('✕')
+        || base.starts_with('❌');
+    let full = if already_prefixed {
+        base.to_string()
+    } else {
+        format!("{} {}", prefix, base)
+    };
+    if full.chars().count() > 36 {
+        let clipped: String = full.chars().take(35).collect();
+        format!("{}…", clipped)
+    } else {
+        full
+    }
+}
+
+/// Build Telegram inline keyboard button rows for a paused workflow `human_gate`,
+/// encoding each decision as a compact `cb:<hex>` token (`<= 64` bytes) in `callback_tokens`.
+pub fn build_workflow_gate_buttons(
+    callback_tokens: &CallbackTokenStore,
+    connector_id: &str,
+    payload: &crate::teamwork::WorkflowGatePayload,
+) -> Vec<Vec<OutboundActionButton>> {
+    let mut primary_row: Vec<OutboundActionButton> = Vec::new();
+    let mut secondary_row: Vec<OutboundActionButton> = Vec::new();
+
+    if payload.available_actions.approve.enabled {
+        let token = callback_tokens.register(
+            connector_id,
+            ConnectorCallbackAction::ResolveWorkflowGate {
+                run_id: payload.run_id.clone(),
+                task_id: payload.task_id.clone(),
+                decision: "approve".to_string(),
+            },
+        );
+        primary_row.push(OutboundActionButton {
+            label: format_gate_button_label("✓", &payload.available_actions.approve.label, "Approve"),
+            callback_data: token,
+        });
+    }
+
+    if payload.available_actions.request_changes.enabled {
+        let token = callback_tokens.register(
+            connector_id,
+            ConnectorCallbackAction::ResolveWorkflowGate {
+                run_id: payload.run_id.clone(),
+                task_id: payload.task_id.clone(),
+                decision: "request_changes".to_string(),
+            },
+        );
+        primary_row.push(OutboundActionButton {
+            label: format_gate_button_label(
+                "✎",
+                &payload.available_actions.request_changes.label,
+                "Request Changes",
+            ),
+            callback_data: token,
+        });
+    }
+
+    if payload.available_actions.abort.enabled {
+        let token = callback_tokens.register(
+            connector_id,
+            ConnectorCallbackAction::ResolveWorkflowGate {
+                run_id: payload.run_id.clone(),
+                task_id: payload.task_id.clone(),
+                decision: "abort".to_string(),
+            },
+        );
+        let btn = OutboundActionButton {
+            label: format_gate_button_label("✕", &payload.available_actions.abort.label, "Abort"),
+            callback_data: token,
+        };
+        if primary_row.len() >= 2 {
+            secondary_row.push(btn);
+        } else {
+            primary_row.push(btn);
+        }
+    }
+
+    let mut rows = Vec::new();
+    if !primary_row.is_empty() {
+        rows.push(primary_row);
+    }
+    if !secondary_row.is_empty() {
+        rows.push(secondary_row);
     }
     rows
 }

@@ -93,6 +93,7 @@ export interface ProjectActivitySummary {
   queuedWorkstreamsCount?: number;
   needsReviewTasksCount: number;
   pendingPermissionsCount: number;
+  workflowGatesCount?: number;
   pendingQuestionsCount?: number;
   blockedTeamworkCount?: number;
   actionNotificationsCount?: number;
@@ -157,10 +158,109 @@ export interface CreateNotificationInput {
 
 export type ActionNeededKind =
   | "pending_permission"
+  | "workflow_approval_gate"
   | "pending_question"
   | "teamwork_blocked"
   | "task_needs_review"
   | "agent_notification";
+
+export interface WorkflowGateArtifactPreview {
+  path: string;
+  name: string;
+  kind: "markdown" | "text" | "image" | "binary" | "missing" | string;
+  sizeBytes?: number | null;
+  snippet?: string | null;
+  truncated?: boolean;
+  exists: boolean;
+}
+
+export interface WorkflowGateSummaryPill {
+  stepId: string;
+  kind: "check" | "review" | "loop" | "agent" | string;
+  label: string;
+  tone: "passed" | "failed" | "warning" | "info" | string;
+  detail?: string | null;
+  exitCode?: number | null;
+  verdict?: string | null;
+  iteration?: number | null;
+  maxIterations?: number | null;
+}
+
+export interface WorkflowGateActionOption {
+  enabled: boolean;
+  label: string;
+  routeTo?: string | null;
+}
+
+export interface WorkflowGateAvailableActions {
+  approve: WorkflowGateActionOption;
+  requestChanges: WorkflowGateActionOption;
+  abort: WorkflowGateActionOption;
+}
+
+export interface WorkflowApprovalGateActionPayload {
+  runId: string;
+  taskId: string;
+  taskKey: string;
+  sessionId?: string | null;
+  workflowId?: string | null;
+  workflowSlug?: string | null;
+  workflowName?: string | null;
+  stageId?: string | null;
+  stageName?: string | null;
+  title: string;
+  prompt: string;
+  summary?: string | null;
+  previewArtifacts: WorkflowGateArtifactPreview[];
+  upstreamOutputs: Record<string, unknown>;
+  summaryPills: WorkflowGateSummaryPill[];
+  availableActions: WorkflowGateAvailableActions;
+  timeoutHours?: number | null;
+  createdAt: string;
+}
+
+export type WorkflowGateDecision = "approve" | "request_changes" | "abort";
+
+export interface ResolveWorkflowGateInput {
+  runId: string;
+  taskId: string;
+  decision: WorkflowGateDecision | "rework" | "reject" | "cancel" | string;
+  note?: string | null;
+  routeTo?: string | null;
+}
+
+export interface ResolveWorkflowGateResult {
+  runId: string;
+  taskId: string;
+  taskKey: string;
+  decision: WorkflowGateDecision | string;
+  note?: string | null;
+  routedToTaskKey?: string | null;
+  resetTaskKeys: string[];
+  alreadyResolved: boolean;
+  taskStatus: TeamworkTaskStatus | string;
+  runStatus: TeamworkRunStatus | string;
+  run: TeamworkRun;
+  task: TeamworkTask;
+}
+
+export interface WorkflowGateAwaitingEvent
+  extends WorkflowApprovalGateActionPayload {
+  projectId?: string | null;
+}
+
+export interface WorkflowGateResolvedEvent {
+  runId: string;
+  taskId: string;
+  taskKey: string;
+  decision: WorkflowGateDecision | string;
+  note?: string | null;
+  routedToTaskKey?: string | null;
+  taskStatus: TeamworkTaskStatus | string;
+  runStatus: TeamworkRunStatus | string;
+  sessionId?: string | null;
+  projectId?: string | null;
+}
 
 export interface PendingPermissionActionPayload {
   requestId: string;
@@ -246,6 +346,7 @@ export interface ActionNeededItem {
   createdAt: string;
   payload:
     | PendingPermissionActionPayload
+    | WorkflowApprovalGateActionPayload
     | PendingQuestionActionPayload
     | TeamworkBlockedActionPayload
     | TaskNeedsReviewActionPayload
@@ -1606,6 +1707,7 @@ export interface TeamworkRunConfig {
 export type TeamworkRunStatus =
   | "planning"
   | "awaiting_approval"
+  | "awaiting_gate"
   | "running"
   | "synthesizing"
   | "completed"
@@ -1648,6 +1750,7 @@ export interface TeamworkRun {
 export type TeamworkTaskStatus =
   | "pending"
   | "in_progress"
+  | "awaiting_gate"
   | "rework"
   | "needs_rework"
   | "completed"

@@ -76,6 +76,7 @@
   "card": {
     "kinds": {
       "permission": "Autorisation",
+      "workflowGate": "Validation",
       "question": "Question",
       "error": "Erreur",
       "review": "Revue",
@@ -126,6 +127,28 @@
       "agentPlaceholder": "Réponse rapide à l'agent...",
       "ariaLabel": "Répondre à {{title}}",
       "submit": "Répondre"
+    },
+    "workflowGate": {
+      "headerBadge": "Validation humaine requise",
+      "durablePause": "Pause durable",
+      "approve": "Approuver",
+      "requestChanges": "Demander des modifications",
+      "abort": "Interrompre",
+      "confirmAbort": "Confirmer l'arrêt",
+      "cancelAbort": "Annuler",
+      "notePlaceholder": "Note d'orientation facultative…",
+      "noteAriaLabel": "Note d'orientation facultative pour {{title}}",
+      "syncHint": "La résolution reprend le workflow immédiatement",
+      "outputsToggle": "Sorties ({{count}})",
+      "previewTruncated": "Tronqué",
+      "artifactReady": "Artefact prêt : {{name}}",
+      "artifactMissing": "Artefact introuvable : {{name}}",
+      "pillKinds": {
+        "check": "Vérification shell",
+        "review": "Verdict de revue",
+        "loop": "Boucle de revue",
+        "step": "Étape"
+      }
     }
   },
   "keyboardLegend": {

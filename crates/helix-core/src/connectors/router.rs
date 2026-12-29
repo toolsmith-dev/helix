@@ -19,12 +19,16 @@ use crate::task_queue::{
     self, CreateQueuedTaskInput, QueuedTask, TASK_STATUS_CANCELLED, TASK_STATUS_DONE,
     TASK_STATUS_FAILED, TASK_STATUS_NEEDS_REVIEW, TASK_STATUS_QUEUED, TASK_STATUS_RUNNING,
 };
+use crate::teamwork::{self, ResolveWorkflowGateInput, WorkflowGatePayload};
 
 use super::audio::{
     decode_audio_to_pcm16_16khz, ParakeetVoiceTranscriber, VoiceTranscribeError, VoiceTranscriber,
     TARGET_SAMPLE_RATE_HZ,
 };
-use super::telegram::{escape_telegram_html, markdown_to_telegram_html, TELEGRAM_MAX_MESSAGE_LEN};
+use super::telegram::{
+    escape_telegram_html, format_workflow_gate_resolution_badge, markdown_to_telegram_html,
+    TELEGRAM_MAX_MESSAGE_LEN,
+};
 use super::{
     build_captain_ask_user_buttons, clear_connector_default_config_options_in_config_json,
     consume_pairing_code, create_message_link, emit_connector_updated,
@@ -36,10 +40,11 @@ use super::{
     update_connector_with_sink, upsert_thread_binding, CallbackTokenStore, ConnectorCallbackAction,
     CreateMessageLinkInput, InboundAttachment, InboundCallbackAction, InboundHandler,
     InboundMessage, MessagingConnector, MessagingConnectorRecord, OutboundActionButton,
-    OutboundMessage, UpdateMessagingConnectorInput, UpsertThreadBindingInput, BINDING_KIND_CAPTAIN,
-    BINDING_KIND_SESSION, CONNECTOR_MODE_CAPTAIN, CONNECTOR_MODE_DIRECT, CONNECTOR_MODE_TASK_QUEUE,
-    MESSAGE_DIRECTION_INBOUND, MESSAGE_DIRECTION_OUTBOUND, PERMISSION_POLICY_ALLOW_ALL,
-    PERMISSION_POLICY_DENY_ALL, PERMISSION_POLICY_INTERACTIVE, PERMISSION_POLICY_SAFE,
+    OutboundMessage, PendingWorkflowGateNotePrompt, UpdateMessagingConnectorInput,
+    UpsertThreadBindingInput, BINDING_KIND_CAPTAIN, BINDING_KIND_SESSION, CONNECTOR_MODE_CAPTAIN,
+    CONNECTOR_MODE_DIRECT, CONNECTOR_MODE_TASK_QUEUE, MESSAGE_DIRECTION_INBOUND,
+    MESSAGE_DIRECTION_OUTBOUND, PERMISSION_POLICY_ALLOW_ALL, PERMISSION_POLICY_DENY_ALL,
+    PERMISSION_POLICY_INTERACTIVE, PERMISSION_POLICY_SAFE,
 };
 
 const DEFAULT_TYPING_INTERVAL_MS: u64 = 4_000;
@@ -3780,6 +3785,67 @@ impl InboundHandler for ConnectorRouter {
 
         let _ = touch_allowed_sender(&self.db, &record.id, &msg.sender_id).await;
 
+        // 2.5. Intercept `/cancel` or `/skip` when the user is replying to a workflow gate
+        // `Request Changes` steering-note prompt.
+        if let Some((cmd, args)) = parsed_cmd {
+            if let Ok(acp_manager) = self.acp_manager() {
+                if let Some(pending) = acp_manager
+                    .connector_manager
+                    .peek_pending_workflow_gate_note(
+                        &msg.connector_id,
+                        &msg.external_chat_id,
+                        &msg.sender_id,
+                    )
+                    .await
+                {
+                    if matches_pending_note_thread(
+                        pending.external_thread_id.as_deref(),
+                        msg.external_thread_id.as_deref(),
+                    ) {
+                        if cmd == "cancel" && args.trim().is_empty() {
+                            let _ = acp_manager
+                                .connector_manager
+                                .take_pending_workflow_gate_note(
+                                    &msg.connector_id,
+                                    &msg.external_chat_id,
+                                    &msg.sender_id,
+                                )
+                                .await;
+                            let _ = self
+                                .send_reply(
+                                    &connector,
+                                    &msg,
+                                    "Cancelled steering note input. The approval gate is still waiting for your decision.".to_string(),
+                                    vec![],
+                                )
+                                .await;
+                            return Ok(());
+                        }
+                        if cmd == "skip" {
+                            if let Some(taken) = acp_manager
+                                .connector_manager
+                                .take_pending_workflow_gate_note(
+                                    &msg.connector_id,
+                                    &msg.external_chat_id,
+                                    &msg.sender_id,
+                                )
+                                .await
+                            {
+                                return self
+                                    .complete_pending_workflow_gate_note(
+                                        &connector,
+                                        &msg,
+                                        taken,
+                                        None,
+                                    )
+                                    .await;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 3. Slash command dispatch
         if let Some((cmd, args)) = parsed_cmd {
             return match cmd {
@@ -3845,6 +3911,55 @@ impl InboundHandler for ConnectorRouter {
         else {
             return Ok(());
         };
+
+        // 4.5. Pending workflow gate `Request Changes` steering-note capture
+        if let Ok(acp_manager) = self.acp_manager() {
+            if let Some(pending) = acp_manager
+                .connector_manager
+                .peek_pending_workflow_gate_note(
+                    &effective_msg.connector_id,
+                    &effective_msg.external_chat_id,
+                    &effective_msg.sender_id,
+                )
+                .await
+            {
+                if matches_pending_note_thread(
+                    pending.external_thread_id.as_deref(),
+                    effective_msg.external_thread_id.as_deref(),
+                ) {
+                    let note_text = effective_msg.text.trim();
+                    if note_text.is_empty() {
+                        let _ = self
+                            .send_reply(
+                                &connector,
+                                &effective_msg,
+                                "Please reply with text feedback for the approval gate, send <code>/skip</code> to submit without a note, or <code>/cancel</code> to keep waiting.".to_string(),
+                                vec![],
+                            )
+                            .await;
+                        return Ok(());
+                    }
+                    if let Some(taken) = acp_manager
+                        .connector_manager
+                        .take_pending_workflow_gate_note(
+                            &effective_msg.connector_id,
+                            &effective_msg.external_chat_id,
+                            &effective_msg.sender_id,
+                        )
+                        .await
+                    {
+                        return self
+                            .complete_pending_workflow_gate_note(
+                                &connector,
+                                &effective_msg,
+                                taken,
+                                Some(note_text.to_string()),
+                            )
+                            .await;
+                    }
+                }
+            }
+        }
 
         // 5. Normal chat message routing (reply-to, Forum Topic binding, or Execution Mode)
         self.route_chat_message(&connector, &record, &effective_msg)
@@ -4635,6 +4750,20 @@ impl ConnectorRouter {
                 self.execute_interactive_turn(connector, &record, &synthetic_msg, &session)
                     .await
             }
+            ConnectorCallbackAction::ResolveWorkflowGate {
+                run_id,
+                task_id,
+                decision,
+            } => {
+                self.handle_resolve_workflow_gate_callback(
+                    connector,
+                    callback,
+                    &run_id,
+                    &task_id,
+                    &decision,
+                )
+                .await
+            }
             other => {
                 let _ = record_connector_event(
                     &self.db,
@@ -4657,11 +4786,387 @@ impl ConnectorRouter {
             }
         }
     }
+
+    async fn resolve_workflow_gate_and_edit_cards(
+        &self,
+        connector: &Arc<dyn MessagingConnector>,
+        connector_id: &str,
+        chat_id: &str,
+        sender_id: &str,
+        fallback_message_id: Option<&str>,
+        run_id: &str,
+        task_id: &str,
+        decision: &str,
+        note: Option<String>,
+    ) -> Result<teamwork::ResolveWorkflowGateResult, String> {
+        let acp_manager = self.acp_manager()?;
+        acp_manager
+            .connector_manager
+            .clear_pending_workflow_gate_notes_for_gate(run_id, task_id)
+            .await;
+        // Take tracked messages before resolving so EventHub's async `workflow-gate-resolved`
+        // listener doesn't overwrite our "(via Telegram)" edit with "(resolved in Helix)".
+        let tracked = acp_manager
+            .connector_manager
+            .take_pending_workflow_gate_messages(run_id, task_id)
+            .await;
+
+        let res = match teamwork::engine::resolve_workflow_gate(
+            self.event_sink.clone(),
+            self.db.clone(),
+            acp_manager.clone(),
+            ResolveWorkflowGateInput {
+                run_id: run_id.to_string(),
+                task_id: task_id.to_string(),
+                decision: decision.to_string(),
+                note,
+                route_to: None,
+            },
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                acp_manager
+                    .connector_manager
+                    .restore_pending_workflow_gate_messages(run_id, task_id, tracked)
+                    .await;
+                return Err(err);
+            }
+        };
+
+        let resolved_by = if res.already_resolved {
+            "Helix"
+        } else {
+            "Telegram"
+        };
+        let badge = format_workflow_gate_resolution_badge(
+            &res.decision,
+            res.note.as_deref(),
+            res.routed_to_task_key.as_deref(),
+            resolved_by,
+        );
+
+        let mut edited_fallback = false;
+        for info in &tracked {
+            if fallback_message_id == Some(info.external_message_id.as_str())
+                && info.connector_id == connector_id
+                && info.external_chat_id == chat_id
+            {
+                edited_fallback = true;
+            }
+            let target_conn = if info.connector_id == connector_id {
+                Some(Arc::clone(connector))
+            } else {
+                acp_manager
+                    .connector_manager
+                    .get_active_connector(&info.connector_id)
+                    .await
+            };
+            if let Some(conn) = target_conn {
+                let updated_html = format!("{}\n\n{}", info.original_html, badge);
+                let _ = conn
+                    .edit_message(
+                        &info.external_chat_id,
+                        &info.external_message_id,
+                        &updated_html,
+                        Some(vec![]),
+                    )
+                    .await;
+            }
+        }
+
+        // If this wasn't already resolved and wasn't among tracked cards (e.g. direct callback),
+        // still update the callback message to strip inline buttons.
+        if !res.already_resolved && !edited_fallback {
+            if let Some(mid) = fallback_message_id {
+                let _ = connector
+                    .edit_message(chat_id, mid, &badge, Some(vec![]))
+                    .await;
+            }
+        }
+
+        if !res.already_resolved {
+            let _ = record_connector_event(
+                &self.db,
+                self.event_sink.as_ref(),
+                connector_id,
+                "workflow_gate_resolved",
+                "info",
+                &format!(
+                    "Workflow gate '{}' resolved via Telegram ({})",
+                    res.task_key, res.decision
+                ),
+                json!({
+                    "runId": res.run_id,
+                    "taskId": res.task_id,
+                    "taskKey": res.task_key,
+                    "decision": res.decision,
+                    "note": res.note,
+                    "routedToTaskKey": res.routed_to_task_key,
+                    "senderId": sender_id,
+                    "chatId": chat_id,
+                }),
+            )
+            .await;
+        }
+
+        Ok(res)
+    }
+
+    async fn handle_resolve_workflow_gate_callback(
+        &self,
+        connector: &Arc<dyn MessagingConnector>,
+        callback: &InboundCallbackAction,
+        run_id: &str,
+        task_id: &str,
+        raw_decision: &str,
+    ) -> Result<(), String> {
+        let canonical = match raw_decision.trim().to_ascii_lowercase().as_str() {
+            "approve" | "approved" => "approve",
+            "request_changes" | "request-changes" | "rework" | "steer" => "request_changes",
+            "abort" | "reject" | "rejected" | "cancel" | "cancelled" | "canceled" => "abort",
+            _ => {
+                let _ = connector
+                    .answer_callback(&callback.callback_id, Some("Unknown workflow gate action"))
+                    .await;
+                return Ok(());
+            }
+        };
+
+        if canonical == "request_changes" {
+            let task = match teamwork::get_teamwork_task(&self.db, task_id).await {
+                Ok(t) => t,
+                Err(err) => {
+                    let _ = connector
+                        .answer_callback(&callback.callback_id, Some(&err))
+                        .await;
+                    return Ok(());
+                }
+            };
+            if task.run_id != run_id {
+                let _ = connector
+                    .answer_callback(&callback.callback_id, Some("Workflow gate mismatch"))
+                    .await;
+                return Ok(());
+            }
+            if task.status != "awaiting_gate" {
+                let _ = self
+                    .resolve_workflow_gate_and_edit_cards(
+                        connector,
+                        &callback.connector_id,
+                        &callback.external_chat_id,
+                        &callback.sender_id,
+                        callback.external_message_id.as_deref(),
+                        run_id,
+                        task_id,
+                        "request_changes",
+                        None,
+                    )
+                    .await;
+                let _ = connector
+                    .answer_callback(&callback.callback_id, Some("Already resolved"))
+                    .await;
+                return Ok(());
+            }
+
+            let persisted_payload: Option<WorkflowGatePayload> = task
+                .gate_payload_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<WorkflowGatePayload>(raw).ok());
+            let gate_title = persisted_payload
+                .as_ref()
+                .map(|p| p.title.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| task.title.trim())
+                .to_string();
+            let route_to = persisted_payload
+                .as_ref()
+                .and_then(|p| p.available_actions.request_changes.route_to.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+
+            let acp_manager = self.acp_manager()?;
+            let tracked_match = acp_manager
+                .connector_manager
+                .get_pending_workflow_gate_messages(run_id, task_id)
+                .await
+                .into_iter()
+                .find(|m| {
+                    m.connector_id == callback.connector_id
+                        && m.external_chat_id == callback.external_chat_id
+                });
+
+            let external_thread_id = tracked_match
+                .as_ref()
+                .and_then(|m| m.external_thread_id.clone());
+            let gate_message_id = callback
+                .external_message_id
+                .clone()
+                .or_else(|| tracked_match.as_ref().map(|m| m.external_message_id.clone()));
+
+            let route_hint = match route_to.as_deref() {
+                Some(target) => format!(
+                    " (routes back to <code>{}</code>)",
+                    escape_telegram_html(target)
+                ),
+                None => String::new(),
+            };
+            let prompt_html = format!(
+                "✎ <b>Request Changes</b> — <i>{}</i>\nReply with your steering feedback{}.\nSend <code>/skip</code> to submit without a note, or <code>/cancel</code> to keep waiting.",
+                escape_telegram_html(&gate_title),
+                route_hint
+            );
+
+            let prompt_message_id = connector
+                .send_message(OutboundMessage {
+                    external_chat_id: callback.external_chat_id.clone(),
+                    external_thread_id: external_thread_id.clone(),
+                    reply_to_message_id: gate_message_id.clone(),
+                    text: prompt_html,
+                    parse_mode: Some("HTML".to_string()),
+                    buttons: vec![],
+                })
+                .await
+                .ok()
+                .map(|r| r.external_message_id);
+
+            acp_manager
+                .connector_manager
+                .set_pending_workflow_gate_note(PendingWorkflowGateNotePrompt {
+                    connector_id: callback.connector_id.clone(),
+                    external_chat_id: callback.external_chat_id.clone(),
+                    external_thread_id,
+                    sender_id: callback.sender_id.clone(),
+                    run_id: run_id.to_string(),
+                    task_id: task_id.to_string(),
+                    gate_title: Some(gate_title),
+                    gate_message_id,
+                    prompt_message_id,
+                })
+                .await;
+
+            let _ = connector
+                .answer_callback(
+                    &callback.callback_id,
+                    Some("Reply with your feedback (or /cancel)"),
+                )
+                .await;
+            return Ok(());
+        }
+
+        match self
+            .resolve_workflow_gate_and_edit_cards(
+                connector,
+                &callback.connector_id,
+                &callback.external_chat_id,
+                &callback.sender_id,
+                callback.external_message_id.as_deref(),
+                run_id,
+                task_id,
+                canonical,
+                None,
+            )
+            .await
+        {
+            Ok(res) => {
+                let toast = if res.already_resolved {
+                    "Already resolved"
+                } else if res.decision == "approve" {
+                    "Approved"
+                } else {
+                    "Aborted"
+                };
+                let _ = connector
+                    .answer_callback(&callback.callback_id, Some(toast))
+                    .await;
+            }
+            Err(err) => {
+                let _ = connector
+                    .answer_callback(&callback.callback_id, Some(&err))
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn complete_pending_workflow_gate_note(
+        &self,
+        connector: &Arc<dyn MessagingConnector>,
+        msg: &InboundMessage,
+        pending: PendingWorkflowGateNotePrompt,
+        note: Option<String>,
+    ) -> Result<(), String> {
+        match self
+            .resolve_workflow_gate_and_edit_cards(
+                connector,
+                &msg.connector_id,
+                &msg.external_chat_id,
+                &msg.sender_id,
+                pending.gate_message_id.as_deref(),
+                &pending.run_id,
+                &pending.task_id,
+                "request_changes",
+                note.clone(),
+            )
+            .await
+        {
+            Ok(res) => {
+                let ack = if res.already_resolved {
+                    format!(
+                        "This approval gate was already resolved (<code>{}</code>).",
+                        escape_telegram_html(&res.decision)
+                    )
+                } else {
+                    let route_suffix = res
+                        .routed_to_task_key
+                        .as_deref()
+                        .map(|k| format!(" — routed back to <code>{}</code>", escape_telegram_html(k)))
+                        .unwrap_or_default();
+                    let note_suffix = note
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|n| format!("\n💬 <i>{}</i>", escape_telegram_html(n)))
+                        .unwrap_or_default();
+                    format!(
+                        "✎ <b>Changes Requested</b>{}.{}",
+                        route_suffix, note_suffix
+                    )
+                };
+                let _ = self.send_reply(connector, msg, ack, vec![]).await;
+            }
+            Err(err) => {
+                let _ = self
+                    .send_reply(
+                        connector,
+                        msg,
+                        format!(
+                            "<b>Could not request changes:</b> {}",
+                            escape_telegram_html(&err)
+                        ),
+                        vec![],
+                    )
+                    .await;
+            }
+        }
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Parsing & Resolution Helpers
 // ---------------------------------------------------------------------------
+
+fn matches_pending_note_thread(expected: Option<&str>, actual: Option<&str>) -> bool {
+    let exp = expected.map(str::trim).filter(|s| !s.is_empty());
+    let act = actual.map(str::trim).filter(|s| !s.is_empty());
+    match (exp, act) {
+        (Some(e), Some(a)) => e == a,
+        _ => true,
+    }
+}
 
 /// Parse a slash command like `"/task@helix_bot myproj fix bug"` into
 /// `Some(("task", "myproj fix bug"))`.
@@ -4710,6 +5215,8 @@ fn normalize_known_cmd(cmd: &str) -> &str {
         "status"
     } else if cmd.eq_ignore_ascii_case("cancel") {
         "cancel"
+    } else if cmd.eq_ignore_ascii_case("skip") {
+        "skip"
     } else if cmd.eq_ignore_ascii_case("model") {
         "model"
     } else if cmd.eq_ignore_ascii_case("agent") {

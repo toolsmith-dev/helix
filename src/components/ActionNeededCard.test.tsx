@@ -26,6 +26,7 @@ import type {
 
 vi.mock("../api", () => ({
   resolvePermissionAction: vi.fn(),
+  resolveWorkflowGate: vi.fn(),
   respondPermission: vi.fn(),
   answerSessionQuestion: vi.fn(),
   replyToNotification: vi.fn(),
@@ -43,6 +44,16 @@ describe("ActionNeededCard helpers & component", () => {
     vi.clearAllMocks();
     localStorage.removeItem(DISMISSED_ACTION_ITEMS_KEY);
     vi.mocked(api.resolvePermissionAction).mockResolvedValue(undefined);
+    vi.mocked(api.resolveWorkflowGate).mockResolvedValue({
+      runId: "run-368",
+      taskId: "gate-task-1",
+      taskKey: "merge_gate",
+      decision: "approve",
+      resetTaskKeys: [],
+      alreadyResolved: false,
+      taskStatus: "completed",
+      runStatus: "running",
+    } as never);
     vi.mocked(api.approveQueuedTask).mockResolvedValue({} as never);
     vi.mocked(api.cancelQueuedTask).mockResolvedValue({} as never);
     vi.mocked(api.retryTeamworkTask).mockResolvedValue({} as never);
@@ -1051,5 +1062,243 @@ describe("ActionNeededCard helpers & component", () => {
       "PR #345 ready to merge — Lean Captain MCP params",
     );
     expect(matches).toHaveLength(1);
+  });
+
+  it("renders amber WorkflowApprovalGate card with summary pills, expandable artifact/output previews, steering note, Approve/Request Changes/Abort confirmation, and double-click guard", async () => {
+    const user = userEvent.setup();
+    const onResolved = vi.fn();
+    const gateItem: ActionNeededItem = {
+      id: "workflow_gate:gate-task-1",
+      kind: "workflow_approval_gate",
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      projectAccentColor: "#6366f1",
+      sessionId: "cap-1",
+      sessionTitle: "Workspace Captain",
+      title: "Ready to Merge PR #368?",
+      subtitle: "Feature Ship Pipeline · Merge PR #368",
+      createdAt: "2026-12-29T10:00:00Z",
+      payload: {
+        runId: "run-368",
+        taskId: "gate-task-1",
+        taskKey: "merge_gate",
+        sessionId: "cap-1",
+        workflowName: "Feature Ship Pipeline",
+        stageName: "Merge PR #368",
+        title: "Ready to Merge PR #368?",
+        summary: "feat(workflows): add durable gate sync · +412 / -38",
+        prompt: "Review checks and previews before merging.",
+        previewArtifacts: [
+          {
+            path: "previews/dark-ui.png",
+            name: "dark-ui.png",
+            kind: "image",
+            sizeBytes: 12000,
+            exists: true,
+          },
+          {
+            path: "artifacts/diff.md",
+            name: "diff.md",
+            kind: "markdown",
+            sizeBytes: 2048,
+            snippet: "### Diff Summary\n- Added durable gate UI",
+            truncated: false,
+            exists: true,
+          },
+        ],
+        upstreamOutputs: {
+          verify: { tests_passed: 180 },
+          review: { verdict: "APPROVE" },
+        },
+        summaryPills: [
+          {
+            stepId: "verify",
+            kind: "check",
+            label: "✓ tsc + 180 tests passed",
+            tone: "passed",
+            detail: "tsc ✓ · vitest 142 ✓",
+            exitCode: 0,
+          },
+          {
+            stepId: "review",
+            kind: "review",
+            label: "✓ APPROVE",
+            tone: "passed",
+            detail: "0 blocking issues",
+            verdict: "APPROVE",
+            iteration: 2,
+            maxIterations: 3,
+          },
+        ],
+        availableActions: {
+          approve: { enabled: true, label: "Approve & Merge" },
+          requestChanges: {
+            enabled: true,
+            label: "Request Changes",
+            routeTo: "implement",
+          },
+          abort: { enabled: true, label: "Abort" },
+        },
+        createdAt: "2026-12-29T10:00:00Z",
+      },
+    };
+
+    expect(canQuickApproveActionNeededItem(gateItem)).toBe(true);
+
+    render(
+      <ActionNeededCard
+        item={gateItem}
+        onOpenSession={vi.fn()}
+        onResolved={onResolved}
+      />,
+    );
+
+    // Amber badge, workflow/stage pill, summary pills
+    expect(
+      screen.getByTestId("workflow-gate-badge-workflow_gate:gate-task-1"),
+    ).toHaveTextContent("Human Approval Gate");
+    expect(
+      screen.getByTestId("workflow-gate-stage-workflow_gate:gate-task-1"),
+    ).toHaveTextContent("Feature Ship Pipeline · Merge PR #368");
+    expect(screen.getByTestId("workflow-gate-pill-verify")).toHaveTextContent(
+      "EXIT 0",
+    );
+    expect(screen.getByTestId("workflow-gate-pill-review")).toHaveTextContent(
+      "PASS 2/3",
+    );
+
+    // Expand inline artifact preview and outputs
+    await user.click(screen.getByTestId("workflow-gate-artifact-chip-diff.md"));
+    expect(
+      screen.getByTestId(
+        "workflow-gate-artifact-preview-workflow_gate:gate-task-1",
+      ),
+    ).toHaveTextContent("Added durable gate UI");
+
+    await user.click(
+      screen.getByTestId(
+        "workflow-gate-outputs-toggle-workflow_gate:gate-task-1",
+      ),
+    );
+    expect(
+      screen.getByTestId("workflow-gate-outputs-workflow_gate:gate-task-1"),
+    ).toHaveTextContent("verify.tests_passed");
+
+    // Enter steering note and submit Request Changes
+    await user.type(
+      screen.getByTestId("workflow-gate-note-workflow_gate:gate-task-1"),
+      "Please tighten light theme border contrast",
+    );
+    await user.click(
+      screen.getByTestId("workflow-gate-rework-workflow_gate:gate-task-1"),
+    );
+    expect(api.resolveWorkflowGate).toHaveBeenCalledWith({
+      runId: "run-368",
+      taskId: "gate-task-1",
+      decision: "request_changes",
+      note: "Please tighten light theme border contrast",
+      routeTo: "implement",
+    });
+
+    // Abort requires 2-step confirmation (cancel does not call RPC)
+    vi.mocked(api.resolveWorkflowGate).mockClear();
+    await user.click(
+      screen.getByTestId("workflow-gate-abort-workflow_gate:gate-task-1"),
+    );
+    expect(api.resolveWorkflowGate).not.toHaveBeenCalled();
+    expect(
+      screen.getByTestId(
+        "workflow-gate-abort-confirm-bar-workflow_gate:gate-task-1",
+      ),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByTestId(
+        "workflow-gate-abort-cancel-workflow_gate:gate-task-1",
+      ),
+    );
+    expect(
+      screen.queryByTestId(
+        "workflow-gate-abort-confirm-bar-workflow_gate:gate-task-1",
+      ),
+    ).not.toBeInTheDocument();
+
+    // Confirming Abort resolves with decision "abort"
+    await user.click(
+      screen.getByTestId("workflow-gate-abort-workflow_gate:gate-task-1"),
+    );
+    await user.click(
+      screen.getByTestId(
+        "workflow-gate-abort-confirm-workflow_gate:gate-task-1",
+      ),
+    );
+    expect(api.resolveWorkflowGate).toHaveBeenCalledWith({
+      runId: "run-368",
+      taskId: "gate-task-1",
+      decision: "abort",
+      note: undefined,
+      routeTo: undefined,
+    });
+
+    // Double-click guard prevents duplicate in-flight Approve calls
+    vi.mocked(api.resolveWorkflowGate).mockClear();
+    let resolvePending!: (val: unknown) => void;
+    vi.mocked(api.resolveWorkflowGate).mockReturnValueOnce(
+      new Promise((res) => {
+        resolvePending = res;
+      }) as never,
+    );
+    const approveBtn = screen.getByTestId(
+      "workflow-gate-approve-workflow_gate:gate-task-1",
+    );
+    await user.click(approveBtn);
+    await user.click(approveBtn);
+    expect(api.resolveWorkflowGate).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolvePending({ alreadyResolved: false });
+      await Promise.resolve();
+    });
+
+    // quickApproveActionNeededItem resolves workflow_approval_gate
+    vi.mocked(api.resolveWorkflowGate).mockClear();
+    const handled = await quickApproveActionNeededItem(gateItem);
+    expect(handled).toBe(true);
+    expect(api.resolveWorkflowGate).toHaveBeenCalledWith({
+      runId: "run-368",
+      taskId: "gate-task-1",
+      decision: "approve",
+    });
+
+    // reconcileProjectActivitySummary accounts for workflowGatesCount
+    const summary: ProjectActivitySummary = {
+      projectId: "proj-1",
+      lifecycleStatus: "active",
+      pinned: false,
+      groupName: null,
+      sortOrder: 0,
+      accentColor: null,
+      runningSessionsCount: 0,
+      runningTasksCount: 0,
+      queuedTasksCount: 0,
+      needsReviewTasksCount: 0,
+      pendingPermissionsCount: 0,
+      workflowGatesCount: 1,
+      needsAttentionCount: 1,
+      lastActivityAt: "2026-12-29T10:00:00Z",
+      autoStart: true,
+      maxConcurrency: 2,
+      healthState: "needs_you",
+      activeSessions: [],
+      runningTasks: [],
+      needsReviewTasks: [],
+      pendingPermissions: [],
+    };
+    const reconciled = reconcileProjectActivitySummary(
+      summary,
+      [gateItem],
+      new Set([gateItem.id]),
+    );
+    expect(reconciled.workflowGatesCount).toBe(0);
+    expect(reconciled.needsAttentionCount).toBe(0);
+    expect(reconciled.healthState).toBe("idle");
   });
 });

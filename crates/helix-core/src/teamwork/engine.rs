@@ -1,5 +1,6 @@
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::io::Read as _;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -21,7 +22,7 @@ use crate::service::{
     self, AcpSessionManager,
 };
 use crate::workflows::{
-    evaluate_when_expr, interpolate_template, parse_output_schema_json,
+    evaluate_template_value, evaluate_when_expr, interpolate_template, parse_output_schema_json,
     parse_workflow_node_config, CheckExpectation, TemplateContext, WorkflowOutputType,
     EXECUTION_MODE_GUIDED_WORKFLOW, EXECUTION_MODE_STRICT_WORKFLOW,
 };
@@ -38,13 +39,15 @@ pub use super::executor::{
 use super::{
     add_teamwork_note, apply_auto_generated_roles, build_team_generator_prompt_with_current,
     default_team_roles, dependency_would_cycle, emit_run_updated, emit_stats_updated,
-    emit_task_updated, get_team_preset,
+    emit_task_updated, emit_workflow_gate_awaiting, emit_workflow_gate_resolved, get_team_preset,
     get_teamwork_run, get_teamwork_run_stats, get_teamwork_task, list_teamwork_notes,
     list_teamwork_tasks, normalize_max_retries, parse_generated_team_preset,
     parse_json_plan_with_roles_fallback, preserve_existing_role_bindings, upsert_teamwork_tasks,
-    validate_task_dag, GenerateTeamPresetInput, GeneratedTeamPreset, StartTeamworkRunInput,
-    TeamRoleConfig, TeamworkRun, TeamworkRunConfig, TeamworkSessionBinding, TeamworkTask,
-    UpsertTeamworkTaskInput,
+    validate_task_dag, GenerateTeamPresetInput, GeneratedTeamPreset, ResolveWorkflowGateInput,
+    ResolveWorkflowGateResult, StartTeamworkRunInput, TeamRoleConfig, TeamworkRun,
+    TeamworkRunConfig, TeamworkSessionBinding, TeamworkTask, UpsertTeamworkTaskInput,
+    WorkflowGateActionOption, WorkflowGateArtifactPreview, WorkflowGateAvailableActions,
+    WorkflowGatePayload, WorkflowGateSummaryPill,
 };
 
 // ---------------------------------------------------------------------------
@@ -386,14 +389,15 @@ pub struct TeamworkReconcileSummary {
 
 /// Reconciles teamwork runs left in active states (`planning`, `running`, `synthesizing`)
 /// or with orphaned `in_progress` tasks after an abrupt app close or PC restart.
-/// Never modifies `awaiting_approval`, `completed`, `cancelled`, or `failed` runs,
-/// and never burns task `retry_count` when resetting orphaned `in_progress` tasks.
+/// Never modifies `awaiting_approval`, `awaiting_gate`, `completed`, `cancelled`, or `failed` runs,
+/// never touches `awaiting_gate` tasks, and never burns task `retry_count` when resetting orphaned
+/// `in_progress` tasks.
 pub async fn reconcile_interrupted_teamwork_runs(
     db: &Db,
     sink: Option<&Arc<dyn EventSink>>,
 ) -> Result<TeamworkReconcileSummary, String> {
     let candidates: Vec<TeamworkRun> = query_as(
-        "SELECT * FROM teamwork_runs WHERE status IN ('planning', 'running', 'synthesizing', 'paused') AND remote_run_id IS NULL ORDER BY created_at ASC",
+        "SELECT * FROM teamwork_runs WHERE status IN ('planning', 'running', 'synthesizing', 'paused') AND status != 'awaiting_gate' AND remote_run_id IS NULL ORDER BY created_at ASC",
     )
     .fetch_all(db)
     .await
@@ -403,12 +407,18 @@ pub async fn reconcile_interrupted_teamwork_runs(
     let now = Utc::now();
 
     for run in candidates {
+        if run.status == "awaiting_gate" {
+            continue;
+        }
         let tasks = list_teamwork_tasks(db, &run.id).await?;
         let all_pending_before_reset =
             !tasks.is_empty() && tasks.iter().all(|t| t.status == "pending");
 
         let mut reset_keys: Vec<String> = Vec::new();
         for task in &tasks {
+            if task.status == "awaiting_gate" {
+                continue;
+            }
             if task.status == "in_progress" {
                 query(
                     "UPDATE teamwork_tasks SET status = 'pending', remote_task_id = NULL, completed_at = NULL, updated_at = ? WHERE id = ?",
@@ -597,6 +607,16 @@ pub fn is_terminal_run_status(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "cancelled")
 }
 
+async fn resolve_session_project_id(db: &Db, session_id: &str) -> Option<String> {
+    sqlx::query_scalar::<_, Option<String>>("SELECT project_id FROM sessions WHERE id = ?")
+        .bind(session_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+}
+
 async fn emit_project_activity_for_session(
     db: &Db,
     acp_manager: &AcpSessionManager,
@@ -606,15 +626,7 @@ async fn emit_project_activity_for_session(
     if sink.is_none() {
         return;
     }
-    let project_id: Option<String> =
-        sqlx::query_scalar::<_, Option<String>>("SELECT project_id FROM sessions WHERE id = ?")
-            .bind(session_id)
-            .fetch_optional(db)
-            .await
-            .ok()
-            .flatten()
-            .flatten();
-    if let Some(pid) = project_id {
+    if let Some(pid) = resolve_session_project_id(db, session_id).await {
         crate::activity::emit_project_activity_updated(db, acp_manager, sink, &pid).await;
     }
 }
@@ -666,6 +678,46 @@ async fn set_run_status(
         }
     }
     Ok(run)
+}
+
+/// Conditionally transition a non-terminal run to `awaiting_gate` ONLY while at least one
+/// task in that run is still `awaiting_gate`. Prevents a racing `resolve_workflow_gate`
+/// transition back to `running` from being overwritten by a stale `awaiting_gate` update.
+async fn set_run_status_if_awaiting_gate(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    run_id: &str,
+) -> Result<bool, String> {
+    let now = Utc::now();
+    let res = query(
+        "UPDATE teamwork_runs
+         SET status = 'awaiting_gate',
+             error = NULL,
+             started_at = COALESCE(started_at, ?),
+             completed_at = NULL,
+             updated_at = ?
+         WHERE id = ?
+           AND status NOT IN ('completed', 'failed', 'cancelled')
+           AND EXISTS (
+               SELECT 1 FROM teamwork_tasks
+               WHERE run_id = ? AND status = 'awaiting_gate'
+           )",
+    )
+    .bind(&now)
+    .bind(&now)
+    .bind(run_id)
+    .bind(run_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if res.rows_affected() == 0 {
+        return Ok(false);
+    }
+
+    let run = get_teamwork_run(db, run_id).await?;
+    emit_run_updated(sink, &run);
+    Ok(true)
 }
 
 async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<TeamworkRunConfig, String> {
@@ -944,7 +996,13 @@ pub async fn ensure_teamwork_mcp_attached_for_session(
         if let Some(latest) = runs.first() {
             if matches!(
                 latest.status.as_str(),
-                "planning" | "awaiting_approval" | "running" | "paused" | "failed" | "synthesizing"
+                "planning"
+                    | "awaiting_approval"
+                    | "awaiting_gate"
+                    | "running"
+                    | "paused"
+                    | "failed"
+                    | "synthesizing"
             ) {
                 ensure_teamwork_mcp_attached(db, sink, acp_manager).await;
             }
@@ -4253,11 +4311,10 @@ async fn execute_teamwork_dag_inner(
                 }
             }
 
-            // Gracefully handle Wave 3 node kinds (`human_gate`, `loop`) instead of running them as blank agent tasks.
-            if !matches!(task.node_kind.as_str(), "agent" | "check" | "") {
+            // Gracefully handle Wave 3B `loop` (and any unknown future node kinds) instead of running them as blank agent tasks.
+            if !matches!(task.node_kind.as_str(), "agent" | "check" | "human_gate" | "") {
                 let now = Utc::now();
                 let kind_label = match task.node_kind.as_str() {
-                    "human_gate" => "Human approval gate",
                     "loop" => "Bounded review-fix loop",
                     other => other,
                 };
@@ -4346,6 +4403,50 @@ async fn execute_teamwork_dag_inner(
                     Ok(_) => {}
                 }
             }
+
+            // Durable Human Approval Gate: persist resolved gate payload, mark task `awaiting_gate`,
+            // emit realtime events, and do not spawn any worker or consume LLM/CPU resources.
+            if task.node_kind == "human_gate" {
+                match pause_human_gate_task(
+                    sink.as_ref(),
+                    &db,
+                    &acp_manager,
+                    &run,
+                    &tasks,
+                    &task,
+                    run_working_dir.as_deref(),
+                )
+                .await
+                {
+                    Ok(_) => {
+                        // Refresh local task status snapshot so subsequent checks in this wave see `awaiting_gate`.
+                        if let Some(t) = tasks.iter_mut().find(|t| t.id == task.id) {
+                            t.status = "awaiting_gate".to_string();
+                        }
+                        continue;
+                    }
+                    Err(err) => {
+                        let msg = format!(
+                            "Human gate '{}' failed to prepare approval payload: {}",
+                            task.task_key, err
+                        );
+                        let _ = mark_task_failed(&db, sink.as_ref(), &task.id, msg.clone()).await;
+                        let _ = add_teamwork_note(
+                            &db,
+                            sink.as_ref(),
+                            run_id.clone(),
+                            Some(task.id.clone()),
+                            "system".to_string(),
+                            "Orchestrator".to_string(),
+                            "status".to_string(),
+                            msg,
+                        )
+                        .await;
+                        rescan_dag = true;
+                        break;
+                    }
+                }
+            }
             let now = Utc::now();
             let _ = query(
                 "UPDATE teamwork_tasks SET status = 'in_progress', started_at = COALESCE(started_at, ?), completed_at = NULL, updated_at = ? WHERE id = ?",
@@ -4392,15 +4493,15 @@ async fn execute_teamwork_dag_inner(
 
         if join_set.is_empty() {
             active_task_runs.clear();
-            {
-                let mut notifiers = acp_manager.teamwork_run_notifiers.lock().await;
-                if notifiers
-                    .get(&run_id)
-                    .is_some_and(|existing| Arc::ptr_eq(existing, &run_notify))
-                {
-                    notifiers.remove(&run_id);
-                }
-            }
+
+            // Drain any stale permit on `run_notify` BEFORE reading DB state so any
+            // `resume_or_notify_workflow_dag` notification that arrives after this point
+            // will be observed atomically while holding `(notifiers, cancels)` below.
+            let _ = tokio::select! {
+                biased;
+                _ = run_notify.notified() => true,
+                _ = std::future::ready(()) => false,
+            };
 
             let tasks_after = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
             let all_done = tasks_after
@@ -4411,10 +4512,13 @@ async fn execute_teamwork_dag_inner(
                     .is_empty();
 
             if all_done || has_ready {
-                let mut notifiers = acp_manager.teamwork_run_notifiers.lock().await;
-                if !notifiers.contains_key(&run_id) {
-                    notifiers.insert(run_id.clone(), run_notify.clone());
-                    drop(notifiers);
+                let is_still_owner = acp_manager
+                    .teamwork_run_notifiers
+                    .lock()
+                    .await
+                    .get(&run_id)
+                    .is_some_and(|existing| Arc::ptr_eq(existing, &run_notify));
+                if is_still_owner {
                     continue;
                 }
                 break;
@@ -4424,7 +4528,8 @@ async fn execute_teamwork_dag_inner(
                 .teamwork_run_notifiers
                 .lock()
                 .await
-                .contains_key(&run_id);
+                .get(&run_id)
+                .is_some_and(|existing| !Arc::ptr_eq(existing, &run_notify));
             if newer_loop_active {
                 break;
             }
@@ -4474,6 +4579,19 @@ async fn execute_teamwork_dag_inner(
                     pause_err,
                 )
                 .await;
+            } else if tasks_after.iter().any(|t| t.status == "awaiting_gate") {
+                if set_run_status_if_awaiting_gate(&db, sink.as_ref(), &run_id)
+                    .await
+                    .unwrap_or(false)
+                {
+                    emit_project_activity_for_session(
+                        &db,
+                        &acp_manager,
+                        sink.as_ref(),
+                        &run.session_id,
+                    )
+                    .await;
+                }
             } else {
                 let deadlock_err =
                     "No runnable tasks remaining (dependency deadlock).".to_string();
@@ -4496,6 +4614,61 @@ async fn execute_teamwork_dag_inner(
                 )
                 .await;
             }
+
+            // Re-check DB state before releasing locks: if a fast `resolve_workflow_gate`
+            // or retry landed while we awaited above, immediately resume instead of exiting.
+            let latest_run = get_teamwork_run(&db, &run_id).await.ok();
+            let latest_tasks = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
+            let latest_all_done = !latest_tasks.is_empty()
+                && latest_tasks
+                    .iter()
+                    .all(|t| t.status == "completed" || t.status == "skipped");
+            let latest_has_ready =
+                !select_ready_tasks(&latest_tasks, cfg.max_parallel_workers.max(1) as usize)
+                    .is_empty();
+            if latest_run
+                .as_ref()
+                .is_some_and(|r| !is_terminal_run_status(&r.status))
+                && (latest_all_done || latest_has_ready)
+            {
+                if latest_run
+                    .as_ref()
+                    .is_some_and(|r| r.status == "awaiting_gate")
+                {
+                    let _ = set_run_status(&db, sink.as_ref(), &run_id, "running", None).await;
+                }
+                continue;
+            }
+
+            // Atomically check for an in-flight wakeup permit and release both maps together.
+            let should_continue = {
+                let mut notifiers = acp_manager.teamwork_run_notifiers.lock().await;
+                let mut cancels = acp_manager.teamwork_cancel_tokens.lock().await;
+                let is_owner = notifiers
+                    .get(&run_id)
+                    .is_some_and(|existing| Arc::ptr_eq(existing, &run_notify));
+                if !is_owner {
+                    false
+                } else {
+                    let woken_in_flight = tokio::select! {
+                        biased;
+                        _ = run_notify.notified() => true,
+                        _ = std::future::ready(()) => false,
+                    };
+                    if woken_in_flight {
+                        true
+                    } else {
+                        notifiers.remove(&run_id);
+                        cancels.remove(&run_id);
+                        false
+                    }
+                }
+            };
+
+            if should_continue {
+                continue;
+            }
+
             acp_manager.workstream_governor.trigger_drain(
                 sink.clone(),
                 db.clone(),
@@ -4565,25 +4738,7 @@ async fn execute_teamwork_dag_inner(
         }
     }
 
-    let removed_own_notifier = {
-        let mut notifiers = acp_manager.teamwork_run_notifiers.lock().await;
-        if notifiers
-            .get(&run_id)
-            .is_some_and(|existing| Arc::ptr_eq(existing, &run_notify))
-        {
-            notifiers.remove(&run_id);
-            true
-        } else {
-            !notifiers.contains_key(&run_id)
-        }
-    };
-    if removed_own_notifier {
-        acp_manager
-            .teamwork_cancel_tokens
-            .lock()
-            .await
-            .remove(&run_id);
-    }
+    release_active_run(&acp_manager, &run_id, &run_notify).await;
 }
 
 async fn run_final_synthesis(
@@ -4802,6 +4957,7 @@ pub async fn cancel_teamwork_run(
             .await;
     }
 
+    let mut cancelled_gates: Vec<TeamworkTask> = Vec::new();
     let tasks = list_teamwork_tasks(&db, &run_id).await?;
     for t in &tasks {
         if t.status == "in_progress" {
@@ -4819,11 +4975,48 @@ pub async fn cancel_teamwork_run(
             if let Ok(updated) = get_teamwork_task(&db, &t.id).await {
                 emit_task_updated(sink.as_ref(), &updated);
             }
+        } else if t.status == "awaiting_gate" {
+            let now = Utc::now();
+            let outputs_json = json!({
+                "decision": "abort",
+                "note": "Run cancelled",
+                "resolvedAt": now.to_rfc3339(),
+            })
+            .to_string();
+            let _ = query(
+                "UPDATE teamwork_tasks SET status = 'cancelled', outputs_json = ?, result_summary = 'Cancelled with teamwork run', completed_at = ?, updated_at = ? WHERE id = ? AND status = 'awaiting_gate'",
+            )
+            .bind(&outputs_json)
+            .bind(&now)
+            .bind(&now)
+            .bind(&t.id)
+            .execute(&db)
+            .await;
+            if let Ok(updated) = get_teamwork_task(&db, &t.id).await {
+                emit_task_updated(sink.as_ref(), &updated);
+                cancelled_gates.push(updated);
+            }
         }
     }
     acp_manager.task_tokens.revoke_for_run(&run_id).await;
 
     let run = set_run_status(&db, sink.as_ref(), &run_id, "cancelled", None).await?;
+    let project_id = resolve_session_project_id(&db, &run.session_id).await;
+    for gate in &cancelled_gates {
+        emit_workflow_gate_resolved(
+            sink.as_ref(),
+            &run.id,
+            &gate.id,
+            &gate.task_key,
+            "abort",
+            Some("Run cancelled"),
+            None,
+            &gate.status,
+            &run.status,
+            Some(&run.session_id),
+            project_id.as_deref(),
+        );
+    }
     acp_manager
         .teamwork_session_bindings
         .lock()
@@ -4847,6 +5040,7 @@ pub async fn cancel_teamwork_run_db_only(
     if is_terminal_run_status(&existing.status) {
         return Ok(existing);
     }
+    let mut cancelled_gates: Vec<TeamworkTask> = Vec::new();
     let tasks = list_teamwork_tasks(db, run_id).await?;
     let now = Utc::now();
     for t in &tasks {
@@ -4863,9 +5057,46 @@ pub async fn cancel_teamwork_run_db_only(
             if let Ok(updated) = get_teamwork_task(db, &t.id).await {
                 emit_task_updated(sink, &updated);
             }
+        } else if t.status == "awaiting_gate" {
+            let outputs_json = json!({
+                "decision": "abort",
+                "note": "Run cancelled",
+                "resolvedAt": now.to_rfc3339(),
+            })
+            .to_string();
+            let _ = query(
+                "UPDATE teamwork_tasks SET status = 'cancelled', outputs_json = ?, result_summary = 'Cancelled with teamwork run', completed_at = ?, updated_at = ? WHERE id = ? AND status = 'awaiting_gate'",
+            )
+            .bind(&outputs_json)
+            .bind(&now)
+            .bind(&now)
+            .bind(&t.id)
+            .execute(db)
+            .await;
+            if let Ok(updated) = get_teamwork_task(db, &t.id).await {
+                emit_task_updated(sink, &updated);
+                cancelled_gates.push(updated);
+            }
         }
     }
-    set_run_status(db, sink, run_id, "cancelled", None).await
+    let run = set_run_status(db, sink, run_id, "cancelled", None).await?;
+    let project_id = resolve_session_project_id(db, &run.session_id).await;
+    for gate in &cancelled_gates {
+        emit_workflow_gate_resolved(
+            sink,
+            &run.id,
+            &gate.id,
+            &gate.task_key,
+            "abort",
+            Some("Run cancelled"),
+            None,
+            &gate.status,
+            &run.status,
+            Some(&run.session_id),
+            project_id.as_deref(),
+        );
+    }
+    Ok(run)
 }
 
 pub async fn retry_teamwork_task(
@@ -5209,6 +5440,7 @@ pub async fn skip_teamwork_task(
         }
     }
 
+    let was_awaiting_gate = existing.status == "awaiting_gate";
     let now = Utc::now();
     query("UPDATE teamwork_tasks SET status = 'skipped', completed_at = ?, updated_at = ? WHERE id = ?")
         .bind(&now)
@@ -5220,6 +5452,22 @@ pub async fn skip_teamwork_task(
     let updated = get_teamwork_task(&db, &task_id).await?;
     emit_task_updated(sink.as_ref(), &updated);
     if let Ok(run) = get_teamwork_run(&db, &updated.run_id).await {
+        if was_awaiting_gate {
+            let project_id = resolve_session_project_id(&db, &run.session_id).await;
+            emit_workflow_gate_resolved(
+                sink.as_ref(),
+                &run.id,
+                &updated.id,
+                &updated.task_key,
+                "approve",
+                Some("Skipped human gate"),
+                None,
+                &updated.status,
+                &run.status,
+                Some(&run.session_id),
+                project_id.as_deref(),
+            );
+        }
         emit_project_activity_for_session(&db, &acp_manager, sink.as_ref(), &run.session_id).await;
     }
 
@@ -5246,7 +5494,7 @@ pub async fn skip_teamwork_task(
     }
 
     let run = get_teamwork_run(&db, &updated.run_id).await?;
-    if run.status == "paused" || run.status == "failed" {
+    if run.status == "paused" || run.status == "failed" || run.status == "awaiting_gate" {
         let _ = set_run_status(&db, sink.as_ref(), &run.id, "running", None).await;
         let run_id = run.id.clone();
         tokio::spawn(async move {
@@ -5270,6 +5518,1421 @@ pub async fn skip_teamwork_task(
     }
 
     Ok(updated)
+}
+
+// ---------------------------------------------------------------------------
+// Durable Workflow `human_gate` pause, preview & atomic idempotent resolution
+// ---------------------------------------------------------------------------
+
+const MAX_GATE_ARTIFACT_PREVIEW_BYTES: usize = 4096;
+const MAX_GATE_UPSTREAM_STRING_CHARS: usize = 2000;
+const MAX_GATE_SUMMARY_CHARS: usize = 200;
+
+fn truncate_chars_with_ellipsis(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let truncated: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{}…", truncated.trim_end())
+}
+
+fn bound_json_value_for_gate(val: &Value) -> Value {
+    match val {
+        Value::String(s) => {
+            if s.chars().count() > MAX_GATE_UPSTREAM_STRING_CHARS {
+                Value::String(truncate_chars_with_ellipsis(s, MAX_GATE_UPSTREAM_STRING_CHARS))
+            } else {
+                Value::String(s.clone())
+            }
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .take(50)
+                .map(bound_json_value_for_gate)
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), bound_json_value_for_gate(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn humanize_workflow_slug(slug: &str) -> String {
+    slug.split(['-', '_'])
+        .filter(|s| !s.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn build_gate_search_roots(run: &TeamworkRun, working_dir: Option<&str>) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let artifacts_dir = teamwork_run_artifacts_dir(&run.id);
+    if artifacts_dir.is_dir() {
+        roots.push(artifacts_dir);
+    }
+    if let Some(wt) = run
+        .integration_worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let p = PathBuf::from(wt);
+        if p.is_dir() {
+            roots.push(p);
+        }
+    }
+    if let Some(wd) = working_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(wd);
+        if p.is_dir() && !roots.iter().any(|existing| existing == &p) {
+            roots.push(p);
+        }
+    }
+    roots
+}
+
+fn resolve_contained_gate_artifact_file(raw_path: &str, search_roots: &[PathBuf]) -> Option<PathBuf> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || search_roots.is_empty() {
+        return None;
+    }
+
+    let resolved_roots: Vec<(&PathBuf, PathBuf)> = search_roots
+        .iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok().map(|canon| (root, canon)))
+        .collect();
+    if resolved_roots.is_empty() {
+        return None;
+    }
+
+    let path = Path::new(trimmed);
+    if path.is_absolute() {
+        let canon_candidate = std::fs::canonicalize(path).ok()?;
+        if canon_candidate.is_file()
+            && resolved_roots
+                .iter()
+                .any(|(_, canon_root)| canon_candidate.starts_with(canon_root))
+        {
+            return Some(canon_candidate);
+        }
+        return None;
+    }
+
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return None;
+    }
+
+    for (root, canon_root) in &resolved_roots {
+        let candidate = root.join(path);
+        if let Ok(canon_candidate) = std::fs::canonicalize(&candidate) {
+            if canon_candidate.is_file() && canon_candidate.starts_with(canon_root) {
+                return Some(canon_candidate);
+            }
+        }
+    }
+
+    None
+}
+
+fn classify_artifact_extension(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
+    match ext.as_str() {
+        "md" | "markdown" | "mdx" => Some("markdown"),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" => Some("image"),
+        "txt" | "log" | "json" | "yaml" | "yml" | "toml" | "diff" | "patch" | "rs" | "ts"
+        | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "html" | "htm" | "css" | "sql"
+        | "sh" | "ps1" | "xml" | "csv" => Some("text"),
+        _ => None,
+    }
+}
+
+/// Builds a safe, path-contained artifact preview entry for a `human_gate` step.
+/// Files outside `search_roots` (or containing `..` traversal segments) are never read.
+pub fn build_safe_gate_artifact_preview(
+    raw_path: &str,
+    search_roots: &[PathBuf],
+) -> WorkflowGateArtifactPreview {
+    let display_path = raw_path.trim().to_string();
+    let name = Path::new(&display_path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| display_path.clone());
+
+    let Some(contained) = resolve_contained_gate_artifact_file(&display_path, search_roots) else {
+        return WorkflowGateArtifactPreview {
+            path: display_path,
+            name,
+            kind: "missing".to_string(),
+            size_bytes: None,
+            snippet: None,
+            truncated: false,
+            exists: false,
+        };
+    };
+
+    let size_bytes = std::fs::metadata(&contained).ok().map(|m| m.len());
+    let ext_kind = classify_artifact_extension(&contained);
+
+    if ext_kind == Some("image") {
+        return WorkflowGateArtifactPreview {
+            path: display_path,
+            name,
+            kind: "image".to_string(),
+            size_bytes,
+            snippet: None,
+            truncated: false,
+            exists: true,
+        };
+    }
+
+    let mut raw_buf = Vec::new();
+    let read_ok = std::fs::File::open(&contained)
+        .and_then(|file| {
+            file.take((MAX_GATE_ARTIFACT_PREVIEW_BYTES + 1) as u64)
+                .read_to_end(&mut raw_buf)
+        })
+        .is_ok();
+
+    if !read_ok {
+        return WorkflowGateArtifactPreview {
+            path: display_path,
+            name,
+            kind: ext_kind.unwrap_or("binary").to_string(),
+            size_bytes,
+            snippet: None,
+            truncated: false,
+            exists: true,
+        };
+    }
+
+    let truncated = raw_buf.len() > MAX_GATE_ARTIFACT_PREVIEW_BYTES;
+    if truncated {
+        raw_buf.truncate(MAX_GATE_ARTIFACT_PREVIEW_BYTES);
+    }
+
+    let has_nul = raw_buf.contains(&0);
+    let kind = match ext_kind {
+        Some(k) if !has_nul => k,
+        _ if !has_nul && std::str::from_utf8(&raw_buf).is_ok() => "text",
+        _ => "binary",
+    };
+
+    let snippet = if matches!(kind, "markdown" | "text") {
+        // Trim any trailing incomplete UTF-8 multi-byte sequence when truncated.
+        let mut valid_len = raw_buf.len();
+        while valid_len > 0 && std::str::from_utf8(&raw_buf[..valid_len]).is_err() {
+            valid_len -= 1;
+        }
+        let text = String::from_utf8_lossy(&raw_buf[..valid_len]).to_string();
+        Some(text)
+    } else {
+        None
+    };
+
+    let is_truncated = snippet.is_some() && truncated;
+
+    WorkflowGateArtifactPreview {
+        path: display_path,
+        name,
+        kind: kind.to_string(),
+        size_bytes,
+        snippet,
+        truncated: is_truncated,
+        exists: true,
+    }
+}
+
+fn build_gate_upstream_context(
+    gate_task: &TeamworkTask,
+    all_tasks: &[TeamworkTask],
+) -> (BTreeMap<String, Value>, Vec<WorkflowGateSummaryPill>) {
+    let downstream = collect_downstream_keys(&gate_task.task_key, all_tasks);
+    let mut upstream_outputs: BTreeMap<String, Value> = BTreeMap::new();
+    let mut summary_pills: Vec<WorkflowGateSummaryPill> = Vec::new();
+
+    for t in all_tasks {
+        if t.id == gate_task.id || downstream.contains(&t.task_key) {
+            continue;
+        }
+        if t.status != "completed" {
+            continue;
+        }
+
+        let parsed_outputs: Option<Value> = t
+            .outputs_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+
+        if let Some(ref val) = parsed_outputs {
+            upstream_outputs.insert(t.task_key.clone(), bound_json_value_for_gate(val));
+        }
+
+        if t.node_kind == "check" {
+            let exit_code = parsed_outputs
+                .as_ref()
+                .and_then(|v| v.get("exit_code").or_else(|| v.get("exitCode")))
+                .and_then(|n| n.as_i64())
+                .map(|n| n as i32);
+            let passed = parsed_outputs
+                .as_ref()
+                .and_then(|v| v.get("passed"))
+                .and_then(|b| b.as_bool())
+                .unwrap_or(exit_code == Some(0));
+            let exit_label = exit_code
+                .map(|c| format!("Exit {}", c))
+                .unwrap_or_else(|| if passed { "Passed".to_string() } else { "Failed".to_string() });
+            let label = format!("{} · {}", t.title.trim(), exit_label);
+            let detail = t
+                .result_summary
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| truncate_chars_with_ellipsis(s, MAX_GATE_SUMMARY_CHARS));
+
+            summary_pills.push(WorkflowGateSummaryPill {
+                step_id: t.task_key.clone(),
+                kind: "check".to_string(),
+                label,
+                tone: if passed {
+                    "passed".to_string()
+                } else {
+                    "failed".to_string()
+                },
+                detail,
+                exit_code,
+                verdict: None,
+                iteration: None,
+                max_iterations: None,
+            });
+            continue;
+        }
+
+        let verdict = parsed_outputs
+            .as_ref()
+            .and_then(|v| v.get("verdict"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        if t.node_kind == "loop" || verdict.is_some() {
+            let iteration = if t.loop_iteration > 0 {
+                Some(t.loop_iteration)
+            } else {
+                None
+            };
+            let max_iterations = t.loop_max_iterations;
+            let tone = match verdict.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                Some("pass" | "passed" | "approve" | "approved") => "passed",
+                Some("needs_rework" | "rework" | "fail" | "failed" | "reject" | "rejected") => {
+                    "warning"
+                }
+                _ => "info",
+            };
+            let label = match (&verdict, iteration, max_iterations) {
+                (Some(v), Some(it), Some(max)) => {
+                    format!("Review: {} ({}/{})", v.to_ascii_uppercase(), it, max)
+                }
+                (Some(v), _, _) => format!("Review: {}", v.to_ascii_uppercase()),
+                (None, Some(it), Some(max)) => format!("{} ({}/{})", t.title.trim(), it, max),
+                _ => t.title.trim().to_string(),
+            };
+            let detail = t
+                .result_summary
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| truncate_chars_with_ellipsis(s, MAX_GATE_SUMMARY_CHARS));
+
+            summary_pills.push(WorkflowGateSummaryPill {
+                step_id: t.task_key.clone(),
+                kind: if t.node_kind == "loop" {
+                    "loop".to_string()
+                } else {
+                    "review".to_string()
+                },
+                label,
+                tone: tone.to_string(),
+                detail,
+                exit_code: None,
+                verdict,
+                iteration,
+                max_iterations,
+            });
+        }
+    }
+
+    (upstream_outputs, summary_pills)
+}
+
+fn build_gate_available_actions(
+    gate_task: &TeamworkTask,
+    all_tasks: &[TeamworkTask],
+    node_cfg: Option<&crate::workflows::WorkflowNodeConfig>,
+) -> WorkflowGateAvailableActions {
+    let actions = node_cfg.and_then(|c| c.actions.as_ref());
+
+    let approve_label = actions
+        .and_then(|a| a.approve.as_ref())
+        .and_then(|a| a.label.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Approve")
+        .to_string();
+
+    let configured_route_to = actions
+        .and_then(|a| a.rework.as_ref())
+        .and_then(|r| r.route_to.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let fallback_route_to = configured_route_to.or_else(|| {
+        find_default_rework_target(gate_task, all_tasks).map(|t| t.task_key.clone())
+    });
+
+    let rework_label = actions
+        .and_then(|a| a.rework.as_ref())
+        .and_then(|r| r.label.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Request Changes")
+        .to_string();
+
+    let abort_label = actions
+        .and_then(|a| a.reject.as_ref())
+        .and_then(|r| r.label.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Abort")
+        .to_string();
+
+    WorkflowGateAvailableActions {
+        approve: WorkflowGateActionOption {
+            enabled: true,
+            label: approve_label,
+            route_to: None,
+        },
+        request_changes: WorkflowGateActionOption {
+            enabled: fallback_route_to.is_some(),
+            label: rework_label,
+            route_to: fallback_route_to,
+        },
+        abort: WorkflowGateActionOption {
+            enabled: true,
+            label: abort_label,
+            route_to: None,
+        },
+    }
+}
+
+fn derive_gate_summary(prompt: &str, stage_name: Option<&str>) -> Option<String> {
+    if let Some(first_line) = prompt.lines().map(str::trim).find(|l| !l.is_empty()) {
+        return Some(truncate_chars_with_ellipsis(
+            first_line,
+            MAX_GATE_SUMMARY_CHARS,
+        ));
+    }
+    stage_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("Waiting for approval at {}", s))
+}
+
+fn is_single_template_expr(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with("${{") || !trimmed.ends_with("}}") {
+        return false;
+    }
+    let inner = &trimmed[3..trimmed.len() - 2];
+    !inner.contains("${{") && !inner.contains("}}")
+}
+
+fn resolve_preview_artifact_paths(
+    raw_entries: &[String],
+    ctx: &TemplateContext,
+) -> Result<Vec<String>, String> {
+    let mut paths = Vec::new();
+    for entry in raw_entries {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if is_single_template_expr(trimmed) {
+            let val = evaluate_template_value(trimmed, ctx)?;
+            match val {
+                Value::Null => {}
+                Value::String(s) => {
+                    let s = s.trim();
+                    if !s.is_empty() {
+                        paths.push(s.to_string());
+                    }
+                }
+                Value::Array(items) => {
+                    for item in items {
+                        if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                            paths.push(s.to_string());
+                        }
+                    }
+                }
+                other => {
+                    let s = other.to_string();
+                    if !s.trim().is_empty() {
+                        paths.push(s);
+                    }
+                }
+            }
+        } else if trimmed.contains("${{") {
+            let rendered = interpolate_template(trimmed, ctx)?;
+            let rendered = rendered.trim();
+            if !rendered.is_empty() {
+                paths.push(rendered.to_string());
+            }
+        } else {
+            paths.push(trimmed.to_string());
+        }
+    }
+    Ok(paths)
+}
+
+/// Builds a fallback `WorkflowGatePayload` directly from persisted `TeamworkRun` / `TeamworkTask`
+/// rows when `teamwork_tasks.gate_payload_json` is absent or unreadable.
+pub fn build_workflow_gate_payload_fallback(
+    run: &TeamworkRun,
+    task: &TeamworkTask,
+    all_tasks: &[TeamworkTask],
+    working_dir: Option<&str>,
+) -> WorkflowGatePayload {
+    let node_cfg = parse_workflow_node_config(task.node_config_json.as_deref());
+    let workflow_name = node_cfg
+        .as_ref()
+        .and_then(|c| c.workflow_name.clone())
+        .or_else(|| {
+            run.workflow_slug
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(humanize_workflow_slug)
+        })
+        .or_else(|| {
+            let goal = run.goal_prompt.trim();
+            if goal.is_empty() {
+                None
+            } else {
+                Some(truncate_chars_with_ellipsis(goal, 80))
+            }
+        });
+    let stage_id = node_cfg
+        .as_ref()
+        .map(|c| c.stage_id.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let stage_name = node_cfg
+        .as_ref()
+        .map(|c| c.stage_name.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let search_roots = build_gate_search_roots(run, working_dir);
+    let preview_artifacts = node_cfg
+        .as_ref()
+        .map(|cfg| {
+            cfg.preview_artifacts
+                .iter()
+                .filter(|p| !p.trim().is_empty() && !p.contains("${{"))
+                .map(|p| build_safe_gate_artifact_preview(p, &search_roots))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let (upstream_outputs, summary_pills) = build_gate_upstream_context(task, all_tasks);
+    let available_actions = build_gate_available_actions(task, all_tasks, node_cfg.as_ref());
+    let summary = derive_gate_summary(&task.description, stage_name.as_deref());
+
+    WorkflowGatePayload {
+        run_id: run.id.clone(),
+        task_id: task.id.clone(),
+        task_key: task.task_key.clone(),
+        session_id: Some(run.session_id.clone()),
+        workflow_id: run.workflow_id.clone(),
+        workflow_slug: run.workflow_slug.clone(),
+        workflow_name,
+        stage_id,
+        stage_name,
+        title: task.title.clone(),
+        prompt: task.description.clone(),
+        summary,
+        preview_artifacts,
+        upstream_outputs,
+        summary_pills,
+        available_actions,
+        timeout_hours: node_cfg.as_ref().and_then(|c| c.timeout_hours),
+        created_at: task.updated_at,
+    }
+}
+
+async fn pause_human_gate_task(
+    sink: Option<&Arc<dyn EventSink>>,
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    run: &TeamworkRun,
+    all_tasks: &[TeamworkTask],
+    task: &TeamworkTask,
+    working_dir: Option<&str>,
+) -> Result<WorkflowGatePayload, String> {
+    let node_cfg = parse_workflow_node_config(task.node_config_json.as_deref());
+    let template_ctx = TemplateContext::from_run_and_tasks(run, all_tasks, working_dir);
+
+    let interpolated_title = if task.title.contains("${{") {
+        interpolate_template(&task.title, &template_ctx)?
+    } else {
+        task.title.clone()
+    };
+    let interpolated_prompt = if task.description.contains("${{") {
+        interpolate_template(&task.description, &template_ctx)?
+    } else {
+        task.description.clone()
+    };
+
+    let raw_artifact_entries: Vec<String> = node_cfg
+        .as_ref()
+        .map(|c| c.preview_artifacts.clone())
+        .unwrap_or_default();
+    let interpolated_artifact_paths =
+        resolve_preview_artifact_paths(&raw_artifact_entries, &template_ctx)?;
+    let search_roots = build_gate_search_roots(run, working_dir);
+    let preview_artifacts: Vec<WorkflowGateArtifactPreview> = interpolated_artifact_paths
+        .iter()
+        .map(|p| build_safe_gate_artifact_preview(p, &search_roots))
+        .collect();
+
+    let (upstream_outputs, summary_pills) = build_gate_upstream_context(task, all_tasks);
+    let available_actions = build_gate_available_actions(task, all_tasks, node_cfg.as_ref());
+
+    let workflow_name = node_cfg
+        .as_ref()
+        .and_then(|c| c.workflow_name.clone())
+        .or_else(|| {
+            run.workflow_slug
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(humanize_workflow_slug)
+        })
+        .or_else(|| {
+            let goal = run.goal_prompt.trim();
+            if goal.is_empty() {
+                None
+            } else {
+                Some(truncate_chars_with_ellipsis(goal, 80))
+            }
+        });
+    let stage_id = node_cfg
+        .as_ref()
+        .map(|c| c.stage_id.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let stage_name = node_cfg
+        .as_ref()
+        .map(|c| c.stage_name.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let summary = derive_gate_summary(&interpolated_prompt, stage_name.as_deref());
+    let now = Utc::now();
+
+    let payload = WorkflowGatePayload {
+        run_id: run.id.clone(),
+        task_id: task.id.clone(),
+        task_key: task.task_key.clone(),
+        session_id: Some(run.session_id.clone()),
+        workflow_id: run.workflow_id.clone(),
+        workflow_slug: run.workflow_slug.clone(),
+        workflow_name,
+        stage_id,
+        stage_name,
+        title: interpolated_title.trim().to_string(),
+        prompt: interpolated_prompt,
+        summary,
+        preview_artifacts,
+        upstream_outputs,
+        summary_pills,
+        available_actions,
+        timeout_hours: node_cfg.as_ref().and_then(|c| c.timeout_hours),
+        created_at: now,
+    };
+
+    let payload_json = serde_json::to_string(&payload)
+        .map_err(|e| format!("Failed to serialize human_gate payload: {}", e))?;
+
+    query(
+        "UPDATE teamwork_tasks
+         SET status = 'awaiting_gate',
+             gate_payload_json = ?,
+             rework_feedback = NULL,
+             started_at = COALESCE(started_at, ?),
+             completed_at = NULL,
+             updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(&payload_json)
+    .bind(&now)
+    .bind(&now)
+    .bind(&task.id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Ok(updated_task) = get_teamwork_task(db, &task.id).await {
+        emit_task_updated(sink, &updated_task);
+    }
+
+    let _ = add_teamwork_note(
+        db,
+        sink,
+        run.id.clone(),
+        Some(task.id.clone()),
+        "system".to_string(),
+        "Orchestrator".to_string(),
+        "status".to_string(),
+        format!(
+            "Paused at human approval gate '{}' ({}). Waiting for human decision.",
+            task.task_key, payload.title
+        ),
+    )
+    .await;
+
+    let project_id = resolve_session_project_id(db, &run.session_id).await;
+    emit_workflow_gate_awaiting(sink, &payload, project_id.as_deref());
+    crate::notifications::emit_inbox_updated(
+        sink,
+        "workflow_gate_awaiting",
+        project_id.as_deref(),
+        Some(&run.session_id),
+    );
+    emit_project_activity_for_session(db, acp_manager, sink, &run.session_id).await;
+
+    Ok(payload)
+}
+
+fn normalize_gate_decision(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "approve" | "approved" => Ok("approve"),
+        "request_changes" | "request-changes" | "rework" | "steer" => Ok("request_changes"),
+        "abort" | "reject" | "rejected" | "cancel" | "cancelled" | "canceled" => Ok("abort"),
+        other => Err(format!(
+            "Invalid workflow gate decision '{}'. Expected 'approve', 'request_changes' (or 'rework'), or 'abort'.",
+            other
+        )),
+    }
+}
+
+fn extract_existing_gate_resolution(task: &TeamworkTask) -> (String, Option<String>) {
+    if let Some(raw_out) = task.outputs_json.as_deref() {
+        if let Ok(val) = serde_json::from_str::<Value>(raw_out) {
+            let decision = val
+                .get("decision")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let note = val
+                .get("note")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if let Some(dec) = decision {
+                return (dec, note);
+            }
+        }
+    }
+    let fallback_decision = match task.status.as_str() {
+        "completed" | "skipped" => "approve",
+        "cancelled" | "failed" => "abort",
+        "pending" | "rework" | "in_progress" => "request_changes",
+        other => other,
+    };
+    (fallback_decision.to_string(), None)
+}
+
+async fn resume_or_notify_workflow_dag(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    run_id: String,
+) {
+    let claimed = {
+        let mut notifiers = acp_manager.teamwork_run_notifiers.lock().await;
+        let mut cancels = acp_manager.teamwork_cancel_tokens.lock().await;
+        if let Some(existing) = notifiers.get(&run_id) {
+            existing.notify_one();
+            None
+        } else if !cancels.contains_key(&run_id) {
+            let run_notify = Arc::new(tokio::sync::Notify::new());
+            let (cancel_tx, cancel_rx) = watch::channel(false);
+            notifiers.insert(run_id.clone(), run_notify.clone());
+            cancels.insert(run_id.clone(), cancel_tx);
+            Some((run_notify, cancel_rx))
+        } else {
+            None
+        }
+    };
+
+    if let Some((run_notify, cancel_rx)) = claimed {
+        tokio::spawn(async move {
+            execute_teamwork_dag_inner(sink, db, acp_manager, run_id, run_notify, cancel_rx).await;
+        });
+    }
+}
+
+/// Atomically and idempotently resolves a paused `human_gate` workflow task.
+/// Guarded by `WHERE id = ? AND run_id = ? AND status = 'awaiting_gate'` so concurrent or
+/// duplicate clicks/taps across Desktop Inbox, Mobile, Focus Deck, or Telegram safely return
+/// `alreadyResolved: true` without error or duplicate DAG resumption.
+pub async fn resolve_workflow_gate(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    input: ResolveWorkflowGateInput,
+) -> Result<ResolveWorkflowGateResult, String> {
+    let run_id = input.run_id.trim().to_string();
+    let task_id = input.task_id.trim().to_string();
+    if run_id.is_empty() {
+        return Err("runId cannot be empty".to_string());
+    }
+    if task_id.is_empty() {
+        return Err("taskId cannot be empty".to_string());
+    }
+    let decision = normalize_gate_decision(&input.decision)?;
+    let note = input
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let route_to_override = input
+        .route_to
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let run = get_teamwork_run(&db, &run_id).await?;
+    let task = get_teamwork_task(&db, &task_id).await?;
+    if task.run_id != run.id {
+        return Err(format!(
+            "Task '{}' does not belong to run '{}'",
+            task.id, run.id
+        ));
+    }
+    if task.node_kind != "human_gate" {
+        return Err(format!(
+            "Task '{}' ({}) is not a human_gate step (node_kind='{}')",
+            task.task_key, task.id, task.node_kind
+        ));
+    }
+
+    // Unreached pending gate: fail explicitly rather than falsely reporting `alreadyResolved`.
+    if task.status == "pending" && task.started_at.is_none() {
+        return Err(format!(
+            "Human gate '{}' ({}) is still pending and has not been reached yet.",
+            task.task_key, task.id
+        ));
+    }
+
+    // Fast-path idempotency: gate was already resolved by another surface or earlier click.
+    if task.status != "awaiting_gate" {
+        let (existing_decision, existing_note) = extract_existing_gate_resolution(&task);
+        return Ok(ResolveWorkflowGateResult {
+            run_id: run.id.clone(),
+            task_id: task.id.clone(),
+            task_key: task.task_key.clone(),
+            decision: existing_decision,
+            note: existing_note,
+            routed_to_task_key: None,
+            reset_task_keys: Vec::new(),
+            already_resolved: true,
+            task_status: task.status.clone(),
+            run_status: run.status.clone(),
+            run,
+            task,
+        });
+    }
+
+    let now = Utc::now();
+    let project_id = resolve_session_project_id(&db, &run.session_id).await;
+
+    match decision {
+        "approve" => {
+            let outputs_json = json!({
+                "decision": "approve",
+                "note": note.clone().map(Value::String).unwrap_or(Value::Null),
+                "resolvedAt": now.to_rfc3339(),
+            })
+            .to_string();
+            let result_summary = match note.as_deref() {
+                Some(n) => format!("Approved: {}", truncate_chars_with_ellipsis(n, 240)),
+                None => "Approved by user".to_string(),
+            };
+
+            let res = query(
+                "UPDATE teamwork_tasks
+                 SET status = 'completed',
+                     outputs_json = ?,
+                     result_summary = ?,
+                     rework_feedback = NULL,
+                     completed_at = ?,
+                     updated_at = ?
+                 WHERE id = ? AND run_id = ? AND status = 'awaiting_gate'",
+            )
+            .bind(&outputs_json)
+            .bind(&result_summary)
+            .bind(&now)
+            .bind(&now)
+            .bind(&task.id)
+            .bind(&run.id)
+            .execute(&db)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            if res.rows_affected() == 0 {
+                let latest_run = get_teamwork_run(&db, &run.id).await?;
+                let latest_task = get_teamwork_task(&db, &task.id).await?;
+                let (existing_decision, existing_note) =
+                    extract_existing_gate_resolution(&latest_task);
+                return Ok(ResolveWorkflowGateResult {
+                    run_id: latest_run.id.clone(),
+                    task_id: latest_task.id.clone(),
+                    task_key: latest_task.task_key.clone(),
+                    decision: existing_decision,
+                    note: existing_note,
+                    routed_to_task_key: None,
+                    reset_task_keys: Vec::new(),
+                    already_resolved: true,
+                    task_status: latest_task.status.clone(),
+                    run_status: latest_run.status.clone(),
+                    run: latest_run,
+                    task: latest_task,
+                });
+            }
+
+            let updated_task = get_teamwork_task(&db, &task.id).await?;
+            emit_task_updated(sink.as_ref(), &updated_task);
+
+            let note_msg = match note.as_deref() {
+                Some(n) => format!(
+                    "Approved human gate '{}' ({}). Steering note: {}",
+                    updated_task.task_key, updated_task.title, n
+                ),
+                None => format!(
+                    "Approved human gate '{}' ({}). Resuming workflow.",
+                    updated_task.task_key, updated_task.title
+                ),
+            };
+            let _ = add_teamwork_note(
+                &db,
+                sink.as_ref(),
+                run.id.clone(),
+                Some(updated_task.id.clone()),
+                "user".to_string(),
+                "User".to_string(),
+                "status".to_string(),
+                note_msg,
+            )
+            .await;
+
+            let current_run = get_teamwork_run(&db, &run.id).await?;
+            let updated_run = if matches!(current_run.status.as_str(), "awaiting_gate" | "paused") {
+                set_run_status(&db, sink.as_ref(), &run.id, "running", None).await?
+            } else {
+                current_run
+            };
+
+            emit_workflow_gate_resolved(
+                sink.as_ref(),
+                &updated_run.id,
+                &updated_task.id,
+                &updated_task.task_key,
+                "approve",
+                note.as_deref(),
+                None,
+                &updated_task.status,
+                &updated_run.status,
+                Some(&updated_run.session_id),
+                project_id.as_deref(),
+            );
+            crate::notifications::emit_inbox_updated(
+                sink.as_ref(),
+                "workflow_gate_resolved",
+                project_id.as_deref(),
+                Some(&updated_run.session_id),
+            );
+            emit_project_activity_for_session(
+                &db,
+                &acp_manager,
+                sink.as_ref(),
+                &updated_run.session_id,
+            )
+            .await;
+
+            if updated_run.status == "running" {
+                resume_or_notify_workflow_dag(
+                    sink,
+                    db,
+                    acp_manager,
+                    updated_run.id.clone(),
+                )
+                .await;
+            }
+
+            Ok(ResolveWorkflowGateResult {
+                run_id: updated_run.id.clone(),
+                task_id: updated_task.id.clone(),
+                task_key: updated_task.task_key.clone(),
+                decision: "approve".to_string(),
+                note,
+                routed_to_task_key: None,
+                reset_task_keys: Vec::new(),
+                already_resolved: false,
+                task_status: updated_task.status.clone(),
+                run_status: updated_run.status.clone(),
+                run: updated_run,
+                task: updated_task,
+            })
+        }
+
+        "request_changes" => {
+            let all_tasks = list_teamwork_tasks(&db, &run.id).await?;
+            let node_cfg = parse_workflow_node_config(task.node_config_json.as_deref());
+            let persisted_payload: Option<WorkflowGatePayload> = task
+                .gate_payload_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<WorkflowGatePayload>(raw).ok());
+
+            let target_key = route_to_override
+                .or_else(|| {
+                    node_cfg
+                        .as_ref()
+                        .and_then(|c| c.actions.as_ref())
+                        .and_then(|a| a.rework.as_ref())
+                        .and_then(|r| r.route_to.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .or_else(|| {
+                    persisted_payload
+                        .as_ref()
+                        .and_then(|p| p.available_actions.request_changes.route_to.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .or_else(|| {
+                    find_default_rework_target(&task, &all_tasks).map(|t| t.task_key.clone())
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "Cannot request changes at human gate '{}': no upstream routeTo step is configured or available.",
+                        task.task_key
+                    )
+                })?;
+
+            let target_task = all_tasks
+                .iter()
+                .find(|t| t.task_key == target_key)
+                .ok_or_else(|| {
+                    format!(
+                        "Cannot route human gate '{}' rework to unknown step '{}'.",
+                        task.task_key, target_key
+                    )
+                })?
+                .clone();
+
+            if target_task.id == task.id {
+                return Err(format!(
+                    "Human gate '{}' cannot route changes back to itself.",
+                    task.task_key
+                ));
+            }
+            if dependency_would_cycle(&task.task_key, &target_task.task_key, &all_tasks) {
+                return Err(format!(
+                    "Cannot route human gate '{}' rework to downstream step '{}' (would create a cycle).",
+                    task.task_key, target_task.task_key
+                ));
+            }
+
+            let downstream = collect_downstream_keys(&target_task.task_key, &all_tasks);
+            let feedback = note.clone().unwrap_or_else(|| {
+                format!(
+                    "Changes requested at human gate '{}' ({}).",
+                    task.task_key, task.title
+                )
+            });
+
+            // Ensure gate task depends on target_task if target was on a sibling branch so the
+            // gate waits for target_task to complete before pausing again.
+            let updated_gate_deps_json: Option<String> = if !downstream.contains(&task.task_key) {
+                let mut gate_deps: Vec<String> =
+                    serde_json::from_str(&task.depends_on_json).unwrap_or_default();
+                if !gate_deps.iter().any(|d| d == &target_task.task_key) {
+                    gate_deps.push(target_task.task_key.clone());
+                    serde_json::to_string(&gate_deps).ok()
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let mut reset_task_ids: Vec<String> = Vec::new();
+            let mut reset_task_keys: Vec<String> = Vec::new();
+
+            let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+
+            // Atomic guard on the gate task itself (also resets it cleanly to pending).
+            let guard_res = if let Some(ref deps_json) = updated_gate_deps_json {
+                query(
+                    "UPDATE teamwork_tasks
+                     SET status = 'pending',
+                         depends_on_json = ?,
+                         result_summary = NULL,
+                         rework_feedback = NULL,
+                         outputs_json = NULL,
+                         gate_payload_json = NULL,
+                         completed_at = NULL,
+                         updated_at = ?
+                     WHERE id = ? AND run_id = ? AND status = 'awaiting_gate'",
+                )
+                .bind(deps_json)
+                .bind(&now)
+                .bind(&task.id)
+                .bind(&run.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?
+            } else {
+                query(
+                    "UPDATE teamwork_tasks
+                     SET status = 'pending',
+                         result_summary = NULL,
+                         rework_feedback = NULL,
+                         outputs_json = NULL,
+                         gate_payload_json = NULL,
+                         completed_at = NULL,
+                         updated_at = ?
+                     WHERE id = ? AND run_id = ? AND status = 'awaiting_gate'",
+                )
+                .bind(&now)
+                .bind(&task.id)
+                .bind(&run.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?
+            };
+
+            if guard_res.rows_affected() == 0 {
+                drop(tx);
+                let latest_run = get_teamwork_run(&db, &run.id).await?;
+                let latest_task = get_teamwork_task(&db, &task.id).await?;
+                let (existing_decision, existing_note) =
+                    extract_existing_gate_resolution(&latest_task);
+                return Ok(ResolveWorkflowGateResult {
+                    run_id: latest_run.id.clone(),
+                    task_id: latest_task.id.clone(),
+                    task_key: latest_task.task_key.clone(),
+                    decision: existing_decision,
+                    note: existing_note,
+                    routed_to_task_key: None,
+                    reset_task_keys: Vec::new(),
+                    already_resolved: true,
+                    task_status: latest_task.status.clone(),
+                    run_status: latest_run.status.clone(),
+                    run: latest_run,
+                    task: latest_task,
+                });
+            }
+
+            // Reset target step to pending with the human's steering feedback injected.
+            query(
+                "UPDATE teamwork_tasks
+                 SET status = 'pending',
+                     rework_feedback = ?,
+                     result_summary = NULL,
+                     outputs_json = NULL,
+                     gate_payload_json = NULL,
+                     worktree_merged = 0,
+                     worktree_merge_error = NULL,
+                     loop_iteration = 0,
+                     completed_at = NULL,
+                     updated_at = ?
+                 WHERE id = ?",
+            )
+            .bind(&feedback)
+            .bind(&now)
+            .bind(&target_task.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            // Reset all other transitive downstream dependents of target_task to pending.
+            for t in &all_tasks {
+                if t.id == target_task.id {
+                    reset_task_ids.push(t.id.clone());
+                    reset_task_keys.push(t.task_key.clone());
+                    continue;
+                }
+                if t.id == task.id {
+                    reset_task_ids.push(t.id.clone());
+                    reset_task_keys.push(t.task_key.clone());
+                    continue;
+                }
+                if downstream.contains(&t.task_key) {
+                    query(
+                        "UPDATE teamwork_tasks
+                         SET status = 'pending',
+                             rework_feedback = NULL,
+                             result_summary = NULL,
+                             outputs_json = NULL,
+                             gate_payload_json = NULL,
+                             worktree_merged = 0,
+                             worktree_merge_error = NULL,
+                             loop_iteration = 0,
+                             completed_at = NULL,
+                             updated_at = ?
+                         WHERE id = ?",
+                    )
+                    .bind(&now)
+                    .bind(&t.id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    reset_task_ids.push(t.id.clone());
+                    reset_task_keys.push(t.task_key.clone());
+                }
+            }
+
+            tx.commit().await.map_err(|e| e.to_string())?;
+
+            // Emit task updates for every reset task.
+            for tid in &reset_task_ids {
+                if let Ok(updated) = get_teamwork_task(&db, tid).await {
+                    emit_task_updated(sink.as_ref(), &updated);
+                }
+            }
+
+            let _ = add_teamwork_note(
+                &db,
+                sink.as_ref(),
+                run.id.clone(),
+                Some(target_task.id.clone()),
+                "user".to_string(),
+                "User".to_string(),
+                "rework_request".to_string(),
+                format!(
+                    "Human gate '{}' routed changes back to '{}' (reset: {}): {}",
+                    task.task_key,
+                    target_task.task_key,
+                    reset_task_keys.join(", "),
+                    feedback
+                ),
+            )
+            .await;
+
+            let updated_task = get_teamwork_task(&db, &task.id).await?;
+            let current_run = get_teamwork_run(&db, &run.id).await?;
+            let updated_run = if matches!(current_run.status.as_str(), "awaiting_gate" | "paused") {
+                set_run_status(&db, sink.as_ref(), &run.id, "running", None).await?
+            } else {
+                current_run
+            };
+
+            emit_workflow_gate_resolved(
+                sink.as_ref(),
+                &updated_run.id,
+                &updated_task.id,
+                &updated_task.task_key,
+                "request_changes",
+                Some(&feedback),
+                Some(&target_task.task_key),
+                &updated_task.status,
+                &updated_run.status,
+                Some(&updated_run.session_id),
+                project_id.as_deref(),
+            );
+            crate::notifications::emit_inbox_updated(
+                sink.as_ref(),
+                "workflow_gate_resolved",
+                project_id.as_deref(),
+                Some(&updated_run.session_id),
+            );
+            emit_project_activity_for_session(
+                &db,
+                &acp_manager,
+                sink.as_ref(),
+                &updated_run.session_id,
+            )
+            .await;
+
+            if updated_run.status == "running" {
+                resume_or_notify_workflow_dag(
+                    sink,
+                    db,
+                    acp_manager,
+                    updated_run.id.clone(),
+                )
+                .await;
+            }
+
+            Ok(ResolveWorkflowGateResult {
+                run_id: updated_run.id.clone(),
+                task_id: updated_task.id.clone(),
+                task_key: updated_task.task_key.clone(),
+                decision: "request_changes".to_string(),
+                note: Some(feedback),
+                routed_to_task_key: Some(target_task.task_key),
+                reset_task_keys,
+                already_resolved: false,
+                task_status: updated_task.status.clone(),
+                run_status: updated_run.status.clone(),
+                run: updated_run,
+                task: updated_task,
+            })
+        }
+
+        "abort" => {
+            let outputs_json = json!({
+                "decision": "abort",
+                "note": note.clone().map(Value::String).unwrap_or(Value::Null),
+                "resolvedAt": now.to_rfc3339(),
+            })
+            .to_string();
+            let result_summary = match note.as_deref() {
+                Some(n) => format!("Aborted: {}", truncate_chars_with_ellipsis(n, 240)),
+                None => "Aborted by user at human gate".to_string(),
+            };
+
+            let res = query(
+                "UPDATE teamwork_tasks
+                 SET status = 'cancelled',
+                     outputs_json = ?,
+                     result_summary = ?,
+                     completed_at = ?,
+                     updated_at = ?
+                 WHERE id = ? AND run_id = ? AND status = 'awaiting_gate'",
+            )
+            .bind(&outputs_json)
+            .bind(&result_summary)
+            .bind(&now)
+            .bind(&now)
+            .bind(&task.id)
+            .bind(&run.id)
+            .execute(&db)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            if res.rows_affected() == 0 {
+                let latest_run = get_teamwork_run(&db, &run.id).await?;
+                let latest_task = get_teamwork_task(&db, &task.id).await?;
+                let (existing_decision, existing_note) =
+                    extract_existing_gate_resolution(&latest_task);
+                return Ok(ResolveWorkflowGateResult {
+                    run_id: latest_run.id.clone(),
+                    task_id: latest_task.id.clone(),
+                    task_key: latest_task.task_key.clone(),
+                    decision: existing_decision,
+                    note: existing_note,
+                    routed_to_task_key: None,
+                    reset_task_keys: Vec::new(),
+                    already_resolved: true,
+                    task_status: latest_task.status.clone(),
+                    run_status: latest_run.status.clone(),
+                    run: latest_run,
+                    task: latest_task,
+                });
+            }
+
+            let updated_task = get_teamwork_task(&db, &task.id).await?;
+            emit_task_updated(sink.as_ref(), &updated_task);
+
+            let note_msg = match note.as_deref() {
+                Some(n) => format!(
+                    "Aborted workflow at human gate '{}' ({}): {}",
+                    updated_task.task_key, updated_task.title, n
+                ),
+                None => format!(
+                    "Aborted workflow at human gate '{}' ({}).",
+                    updated_task.task_key, updated_task.title
+                ),
+            };
+            let _ = add_teamwork_note(
+                &db,
+                sink.as_ref(),
+                run.id.clone(),
+                Some(updated_task.id.clone()),
+                "user".to_string(),
+                "User".to_string(),
+                "status".to_string(),
+                note_msg,
+            )
+            .await;
+
+            // Cancel any remaining active tasks & transition run cleanly to `cancelled`.
+            let updated_run =
+                cancel_teamwork_run(sink.clone(), db.clone(), acp_manager.clone(), run.id.clone())
+                    .await?;
+
+            emit_workflow_gate_resolved(
+                sink.as_ref(),
+                &updated_run.id,
+                &updated_task.id,
+                &updated_task.task_key,
+                "abort",
+                note.as_deref(),
+                None,
+                &updated_task.status,
+                &updated_run.status,
+                Some(&updated_run.session_id),
+                project_id.as_deref(),
+            );
+            crate::notifications::emit_inbox_updated(
+                sink.as_ref(),
+                "workflow_gate_resolved",
+                project_id.as_deref(),
+                Some(&updated_run.session_id),
+            );
+            emit_project_activity_for_session(
+                &db,
+                &acp_manager,
+                sink.as_ref(),
+                &updated_run.session_id,
+            )
+            .await;
+
+            Ok(ResolveWorkflowGateResult {
+                run_id: updated_run.id.clone(),
+                task_id: updated_task.id.clone(),
+                task_key: updated_task.task_key.clone(),
+                decision: "abort".to_string(),
+                note,
+                routed_to_task_key: None,
+                reset_task_keys: Vec::new(),
+                already_resolved: false,
+                task_status: updated_task.status.clone(),
+                run_status: updated_run.status.clone(),
+                run: updated_run,
+                task: updated_task,
+            })
+        }
+
+        _ => unreachable!(),
+    }
 }
 
 // ---------------------------------------------------------------------------
