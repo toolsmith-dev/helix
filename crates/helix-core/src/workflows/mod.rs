@@ -39,7 +39,7 @@ pub use store::{
     save_workflow_with_dirs, validate_workflow,
 };
 pub use template::{
-    evaluate_when_expr, interpolate_template, parse_output_schema_json,
+    evaluate_template_value, evaluate_when_expr, interpolate_template, parse_output_schema_json,
     validate_and_resolve_inputs, validate_step_outputs, TemplateContext, TemplateLoopContext,
     TemplateRunContext,
 };

@@ -76,6 +76,7 @@
   "card": {
     "kinds": {
       "permission": "Permission",
+      "workflowGate": "Human Gate",
       "question": "Question",
       "error": "Error",
       "review": "Review",
@@ -126,6 +127,28 @@
       "agentPlaceholder": "Quick reply to agent...",
       "ariaLabel": "Reply to {{title}}",
       "submit": "Reply"
+    },
+    "workflowGate": {
+      "headerBadge": "Human Approval Gate",
+      "durablePause": "Durable Pause",
+      "approve": "Approve",
+      "requestChanges": "Request Changes",
+      "abort": "Abort",
+      "confirmAbort": "Confirm Abort",
+      "cancelAbort": "Cancel",
+      "notePlaceholder": "Optional steering note…",
+      "noteAriaLabel": "Optional steering note for {{title}}",
+      "syncHint": "Resolving resumes the workflow immediately",
+      "outputsToggle": "Outputs ({{count}})",
+      "previewTruncated": "Truncated",
+      "artifactReady": "Artifact ready: {{name}}",
+      "artifactMissing": "Artifact not found: {{name}}",
+      "pillKinds": {
+        "check": "Shell Check",
+        "review": "Review Verdict",
+        "loop": "Review Loop",
+        "step": "Step"
+      }
     }
   },
   "keyboardLegend": {

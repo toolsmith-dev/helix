@@ -3,7 +3,7 @@ pub mod executor;
 pub mod mcp;
 pub mod remote_run;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -266,6 +266,131 @@ pub struct TeamworkArtifactFile {
     pub name: String,
     pub path: String,
     pub size_bytes: u64,
+}
+
+pub const EVENT_WORKFLOW_GATE_AWAITING: &str = "workflow-gate-awaiting";
+pub const EVENT_WORKFLOW_GATE_RESOLVED: &str = "workflow-gate-resolved";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowGateArtifactPreview {
+    pub path: String,
+    pub name: String,
+    /// "markdown" | "text" | "image" | "binary" | "missing"
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+    #[serde(default)]
+    pub truncated: bool,
+    pub exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowGateSummaryPill {
+    pub step_id: String,
+    /// "check" | "review" | "loop" | "agent"
+    pub kind: String,
+    pub label: String,
+    /// "passed" | "failed" | "warning" | "info"
+    pub tone: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iteration: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_iterations: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowGateActionOption {
+    pub enabled: bool,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_to: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowGateAvailableActions {
+    pub approve: WorkflowGateActionOption,
+    pub request_changes: WorkflowGateActionOption,
+    pub abort: WorkflowGateActionOption,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowGatePayload {
+    pub run_id: String,
+    pub task_id: String,
+    pub task_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_name: Option<String>,
+    pub title: String,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub preview_artifacts: Vec<WorkflowGateArtifactPreview>,
+    #[serde(default)]
+    pub upstream_outputs: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub summary_pills: Vec<WorkflowGateSummaryPill>,
+    pub available_actions: WorkflowGateAvailableActions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_hours: Option<u32>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveWorkflowGateInput {
+    pub run_id: String,
+    pub task_id: String,
+    /// "approve" | "request_changes" | "rework" | "abort" | "reject" | "cancel"
+    pub decision: String,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub route_to: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveWorkflowGateResult {
+    pub run_id: String,
+    pub task_id: String,
+    pub task_key: String,
+    /// Canonical normalized decision: "approve" | "request_changes" | "abort"
+    pub decision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routed_to_task_key: Option<String>,
+    #[serde(default)]
+    pub reset_task_keys: Vec<String>,
+    pub already_resolved: bool,
+    pub task_status: String,
+    pub run_status: String,
+    pub run: TeamworkRun,
+    pub task: TeamworkTask,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1389,6 +1514,54 @@ pub fn emit_task_updated(sink: Option<&Arc<dyn EventSink>>, task: &TeamworkTask)
             "teamwork_task_updated",
             None,
             task.worker_session_id.as_deref(),
+        );
+    }
+}
+
+pub fn emit_workflow_gate_awaiting(
+    sink: Option<&Arc<dyn EventSink>>,
+    payload: &WorkflowGatePayload,
+    project_id: Option<&str>,
+) {
+    if let Some(s) = sink {
+        let mut val = serde_json::to_value(payload).unwrap_or_else(|_| json!({}));
+        if let Some(obj) = val.as_object_mut() {
+            if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+                obj.insert("projectId".to_string(), Value::String(pid.to_string()));
+            }
+        }
+        s.emit(EVENT_WORKFLOW_GATE_AWAITING, val);
+    }
+}
+
+pub fn emit_workflow_gate_resolved(
+    sink: Option<&Arc<dyn EventSink>>,
+    run_id: &str,
+    task_id: &str,
+    task_key: &str,
+    decision: &str,
+    note: Option<&str>,
+    routed_to_task_key: Option<&str>,
+    task_status: &str,
+    run_status: &str,
+    session_id: Option<&str>,
+    project_id: Option<&str>,
+) {
+    if let Some(s) = sink {
+        s.emit(
+            EVENT_WORKFLOW_GATE_RESOLVED,
+            json!({
+                "runId": run_id,
+                "taskId": task_id,
+                "taskKey": task_key,
+                "decision": decision,
+                "note": note,
+                "routedToTaskKey": routed_to_task_key,
+                "taskStatus": task_status,
+                "runStatus": run_status,
+                "sessionId": session_id,
+                "projectId": project_id,
+            }),
         );
     }
 }

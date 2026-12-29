@@ -3696,8 +3696,9 @@ pub(crate) async fn derive_workstreams_for_sessions(
             });
 
         let latest_tw = latest_tw_run_by_session.get(&child.id);
-        let latest_tw_awaiting_approval =
-            latest_tw.is_some_and(|(_, status, _, _)| status == "awaiting_approval");
+        let latest_tw_awaiting_approval = latest_tw.is_some_and(|(_, status, _, _)| {
+            matches!(status.as_str(), "awaiting_approval" | "awaiting_gate")
+        });
         let latest_tw_failed_or_blocked = latest_tw.is_some_and(|(rid, status, _, _)| {
             matches!(status.as_str(), "failed" | "blocked")
                 || (!matches!(status.as_str(), "completed" | "cancelled")
@@ -5842,7 +5843,7 @@ pub async fn build_captain_live_workspace_state(
 
         if let Some((_run_id, st, tasks)) = latest_tw_info {
             tw_is_active = matches!(st, "planning" | "running" | "synthesizing");
-            tw_awaiting_approval = st == "awaiting_approval";
+            tw_awaiting_approval = matches!(st, "awaiting_approval" | "awaiting_gate");
             let has_blocked_task = tasks.iter().any(|(s, _)| s == "blocked");
             let has_failed_task = tasks.iter().any(|(s, _)| s == "failed");
             tw_failed_or_blocked = matches!(st, "failed" | "blocked")

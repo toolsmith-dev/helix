@@ -127,6 +127,7 @@ import type {
   TeamworkRunStats,
   TeamworkTask,
   ToolCallState,
+  WorkflowApprovalGateActionPayload,
   WorkflowSummary,
 } from "../types";
 import TeamworkComposerControl, {
@@ -613,6 +614,7 @@ import {
   refineTeamworkPlan,
   removePendingMessage as apiRemovePendingMessage,
   respondPermission,
+  resolveWorkflowGate,
   resumeTeamworkRun,
   retainMemory,
   retryTeamworkTask,
@@ -15100,6 +15102,28 @@ export default function SessionView({
                     decision,
                   );
                 }
+                onInboxSummaryNeedsRefresh?.();
+              }}
+              onResolveWorkflowGate={async (
+                item: PendingActionItem,
+                decision,
+                note,
+                routeTo,
+              ) => {
+                const gatePayload =
+                  item.workflowGatePayload ??
+                  (item.actionNeededItem?.kind === "workflow_approval_gate"
+                    ? (item.actionNeededItem
+                        .payload as WorkflowApprovalGateActionPayload)
+                    : undefined);
+                if (!gatePayload) return;
+                await resolveWorkflowGate({
+                  runId: gatePayload.runId,
+                  taskId: gatePayload.taskId,
+                  decision,
+                  note: note?.trim() ? note.trim() : undefined,
+                  routeTo: routeTo ?? undefined,
+                });
                 onInboxSummaryNeedsRefresh?.();
               }}
               onDismissItem={(item: PendingActionItem) => {

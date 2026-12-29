@@ -759,4 +759,92 @@ describe("usePendingActions", () => {
     expect(untitled?.title.length).toBeLessThanOrEqual(80);
     expect(untitled?.summary.startsWith(`${untitled?.title} `)).toBe(true);
   });
+
+  it("maps workflow_approval_gate to Tier 0 workflow_gate with typed payload and permissions bucket", () => {
+    const gateItem: ActionNeededItem = {
+      id: "workflow_gate:gate-task-1",
+      kind: "workflow_approval_gate",
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      projectAccentColor: "#6366f1",
+      sessionId: "cap-1",
+      sessionTitle: "Workspace Captain",
+      title: "Ready to Merge PR #368?",
+      subtitle: "Feature Ship Pipeline · Merge PR",
+      createdAt: "2026-12-29T01:00:00Z",
+      payload: {
+        runId: "run-368",
+        taskId: "gate-task-1",
+        taskKey: "merge_gate",
+        sessionId: "cap-1",
+        workflowName: "Feature Ship Pipeline",
+        stageName: "Merge PR",
+        title: "Ready to Merge PR #368?",
+        prompt: "Review checks and approve merge.",
+        summary: "+412 / -38 across 6 files",
+        previewArtifacts: [],
+        upstreamOutputs: { pr_number: 368 },
+        summaryPills: [
+          {
+            stepId: "verify",
+            kind: "check",
+            label: "tsc + 180 tests passed",
+            tone: "passed",
+            exitCode: 0,
+          },
+        ],
+        availableActions: {
+          approve: { enabled: true, label: "Approve & Merge" },
+          requestChanges: {
+            enabled: true,
+            label: "Request Changes",
+            routeTo: "implement",
+          },
+          abort: { enabled: true, label: "Abort" },
+        },
+        createdAt: "2026-12-29T01:00:00Z",
+      },
+    };
+    const questionItem: ActionNeededItem = {
+      id: "question:cap-1:m-q2",
+      kind: "pending_question",
+      projectId: "proj-1",
+      projectName: "helix-acp",
+      projectAccentColor: null,
+      sessionId: "cap-1",
+      sessionTitle: "Workspace Captain",
+      title: "Which branch?",
+      subtitle: null,
+      createdAt: "2026-12-29T00:50:00Z",
+      payload: {
+        sessionId: "cap-1",
+        messageId: "m-q2",
+        questions: ["Which branch?"],
+      },
+    };
+
+    const result = buildPendingActions({
+      actionNeededItems: [questionItem, gateItem],
+      activeSessionId: "cap-1",
+    });
+
+    // Workflow gate sorts at Tier 0 ahead of Tier 1 questions even when newer
+    expect(result.sessionItems.map((i) => i.id)).toEqual([
+      "workflow_gate:gate-task-1",
+      "question:cap-1:m-q2",
+    ]);
+    const mappedGate = result.sessionItems[0];
+    expect(mappedGate.tier).toBe(0);
+    expect(mappedGate.kind).toBe("workflow_gate");
+    expect(mappedGate.filterBucket).toBe("permissions");
+    expect(mappedGate.actionNeededItem).toBe(gateItem);
+    expect(mappedGate.workflowGatePayload?.runId).toBe("run-368");
+    expect(mappedGate.workflowGatePayload?.taskId).toBe("gate-task-1");
+
+    expect(
+      filterPendingActionsByKind(result.allItems, "permissions").map(
+        (i) => i.id,
+      ),
+    ).toEqual(["workflow_gate:gate-task-1"]);
+  });
 });

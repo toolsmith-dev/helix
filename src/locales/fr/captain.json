@@ -113,6 +113,7 @@
       "running": "Teamwork en cours",
       "synthesizing": "Teamwork en synthèse",
       "awaitingApproval": "Teamwork en attente d'approbation",
+      "awaitingGate": "En attente de validation",
       "failed": "Teamwork échoué",
       "blocked": "Teamwork bloqué",
       "paused": "Teamwork en pause",
@@ -363,6 +364,7 @@
     "dismissTooltip": "Ignorer",
     "kinds": {
       "permission": "Autorisation",
+      "workflow_gate": "Validation",
       "question": "Question",
       "teamwork_blocked": "Bloqué",
       "task_review": "Revue",

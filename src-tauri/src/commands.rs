@@ -3513,6 +3513,32 @@ pub async fn start_workflow_run(
 }
 
 #[tauri::command]
+pub async fn resolve_workflow_gate(
+    app: AppHandle,
+    db: State<'_, Db>,
+    acp_manager: State<'_, Arc<AcpSessionManager>>,
+    run_id: String,
+    task_id: String,
+    decision: String,
+    note: Option<String>,
+    route_to: Option<String>,
+) -> Result<helix_core::teamwork::ResolveWorkflowGateResult, String> {
+    helix_core::teamwork::engine::resolve_workflow_gate(
+        Some(sink_for(&app)),
+        db.inner().clone(),
+        acp_manager.inner().clone(),
+        helix_core::teamwork::ResolveWorkflowGateInput {
+            run_id,
+            task_id,
+            decision,
+            note,
+            route_to,
+        },
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn generate_team_preset(
     db: State<'_, Db>,
     acp_manager: State<'_, Arc<AcpSessionManager>>,

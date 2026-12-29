@@ -740,6 +740,7 @@ pub fn run() {
             commands::delete_workflow,
             commands::fork_workflow,
             commands::start_workflow_run,
+            commands::resolve_workflow_gate,
             commands::generate_team_preset,
             commands::start_teamwork_run,
             commands::refine_teamwork_plan,

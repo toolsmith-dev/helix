@@ -45,6 +45,8 @@ pub fn clamp_loop_max_iterations(raw: Option<u32>) -> u32 {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowNodeConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_name: Option<String>,
     pub stage_id: String,
     pub stage_name: String,
     #[serde(default)]
@@ -861,6 +863,7 @@ pub async fn compile_workflow_plan(
             };
 
             let node_config = WorkflowNodeConfig {
+                workflow_name: clean_opt_str(Some(def.name.as_str())),
                 stage_id: stage.id.trim().to_string(),
                 stage_name: stage.name.trim().to_string(),
                 stage_index: stage_idx,

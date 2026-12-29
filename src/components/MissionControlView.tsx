@@ -739,6 +739,14 @@ export default function MissionControlView({
       scheduleActionAndRollupRefresh(true, true);
     });
 
+    registerBackendListener("workflow-gate-awaiting", () => {
+      scheduleActionAndRollupRefresh(true, true);
+    });
+
+    registerBackendListener("workflow-gate-resolved", () => {
+      scheduleActionAndRollupRefresh(true, true);
+    });
+
     registerBackendListener("workstream-queue-updated", () => {
       scheduleActionAndRollupRefresh(false);
     });
@@ -2025,15 +2033,17 @@ export default function MissionControlView({
                 (item.payload as AgentNotificationActionPayload).kind ===
                   "captain_milestone";
               const badgeLabel =
-                item.kind === "pending_question"
-                  ? "Question"
-                  : item.kind === "teamwork_blocked"
-                    ? "Teamwork"
-                    : isMilestoneNotif
-                      ? "Milestone"
-                      : item.kind === "agent_notification"
-                        ? "Alert"
-                        : "Approve";
+                item.kind === "workflow_approval_gate"
+                  ? "Gate"
+                  : item.kind === "pending_question"
+                    ? "Question"
+                    : item.kind === "teamwork_blocked"
+                      ? "Teamwork"
+                      : isMilestoneNotif
+                        ? "Milestone"
+                        : item.kind === "agent_notification"
+                          ? "Alert"
+                          : "Approve";
               return (
                 <button
                   key={item.id}

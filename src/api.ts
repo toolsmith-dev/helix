@@ -189,6 +189,10 @@ import type {
   StartTeamworkRunInput,
   StartWorkflowRunInput,
   StartWorkflowRunResponse,
+  ResolveWorkflowGateInput,
+  ResolveWorkflowGateResult,
+  WorkflowGateAwaitingEvent,
+  WorkflowGateResolvedEvent,
   SaveWorkflowInput,
   ForkWorkflowInput,
   WorkflowFormat,
@@ -1941,6 +1945,44 @@ export const startWorkflowRun = (
   input: StartWorkflowRunInput,
 ): Promise<StartWorkflowRunResponse> =>
   invoke("start_workflow_run", { input });
+
+export const WORKFLOW_GATE_AWAITING_EVENT = "workflow-gate-awaiting";
+export const WORKFLOW_GATE_RESOLVED_EVENT = "workflow-gate-resolved";
+
+export const resolveWorkflowGate = (
+  input: ResolveWorkflowGateInput,
+): Promise<ResolveWorkflowGateResult> =>
+  invoke("resolve_workflow_gate", {
+    runId: input.runId,
+    taskId: input.taskId,
+    decision: input.decision,
+    ...(input.note !== undefined ? { note: input.note } : {}),
+    ...(input.routeTo !== undefined ? { routeTo: input.routeTo } : {}),
+  });
+
+export const onWorkflowGateAwaiting = (
+  handler: (event: WorkflowGateAwaitingEvent) => void,
+): Promise<() => void> =>
+  backendListen<WorkflowGateAwaitingEvent>(
+    WORKFLOW_GATE_AWAITING_EVENT,
+    (event) => {
+      if (event.payload) {
+        handler(event.payload);
+      }
+    },
+  );
+
+export const onWorkflowGateResolved = (
+  handler: (event: WorkflowGateResolvedEvent) => void,
+): Promise<() => void> =>
+  backendListen<WorkflowGateResolvedEvent>(
+    WORKFLOW_GATE_RESOLVED_EVENT,
+    (event) => {
+      if (event.payload) {
+        handler(event.payload);
+      }
+    },
+  );
 
 export const generateTeamPreset = (
   input: GenerateTeamPresetInput,

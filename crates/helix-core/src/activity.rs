@@ -24,6 +24,11 @@ pub const EVENT_PROJECT_ACTIVITY_UPDATED: &str = "project:activity_updated";
 pub const EVENT_TASK_QUEUE_GLOBAL_STATE_UPDATED: &str = "task-queue-global-state-updated";
 pub const EVENT_CAPTAIN_CARD_ACTED: &str = "captain-card-acted";
 
+pub use crate::teamwork::{
+    WorkflowGateActionOption, WorkflowGateArtifactPreview, WorkflowGateAvailableActions,
+    WorkflowGatePayload as WorkflowApprovalGateActionPayload, WorkflowGateSummaryPill,
+};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct ActedCaptainCardRecord {
@@ -48,6 +53,7 @@ pub enum ProjectHealthState {
 #[serde(rename_all = "snake_case")]
 pub enum ActionNeededKind {
     PendingPermission,
+    WorkflowApprovalGate,
     PendingQuestion,
     TeamworkBlocked,
     TaskNeedsReview,
@@ -58,10 +64,11 @@ impl ActionNeededKind {
     fn sort_priority(self) -> u8 {
         match self {
             ActionNeededKind::PendingPermission => 0,
-            ActionNeededKind::PendingQuestion => 1,
-            ActionNeededKind::TeamworkBlocked => 2,
-            ActionNeededKind::AgentNotification => 3,
-            ActionNeededKind::TaskNeedsReview => 4,
+            ActionNeededKind::WorkflowApprovalGate => 1,
+            ActionNeededKind::PendingQuestion => 2,
+            ActionNeededKind::TeamworkBlocked => 3,
+            ActionNeededKind::AgentNotification => 4,
+            ActionNeededKind::TaskNeedsReview => 5,
         }
     }
 }
@@ -200,6 +207,8 @@ pub struct ProjectActivitySummary {
     pub queued_tasks_count: usize,
     pub needs_review_tasks_count: usize,
     pub pending_permissions_count: usize,
+    #[serde(default)]
+    pub workflow_gates_count: usize,
     pub pending_questions_count: usize,
     pub blocked_teamwork_count: usize,
     pub action_notifications_count: usize,
@@ -581,6 +590,99 @@ pub async fn get_inbox_summary(
                 "toolName": perm.tool_name,
                 "eventPayload": perm.event_payload,
             }),
+        });
+    }
+
+    // 1b. Durable Workflow Human Approval Gates (`node_kind IN ('human_gate', 'loop') AND status = 'awaiting_gate'`)
+    let awaiting_gate_tasks = query_as::<_, crate::teamwork::TeamworkTask>(
+        "SELECT t.*
+         FROM teamwork_tasks t
+         INNER JOIN teamwork_runs r ON r.id = t.run_id
+         WHERE t.node_kind IN ('human_gate', 'loop')
+           AND t.status = 'awaiting_gate'
+           AND r.status NOT IN ('completed', 'cancelled', 'failed')
+         ORDER BY t.updated_at DESC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    for gate_task in awaiting_gate_tasks {
+        let Ok(run) = crate::teamwork::get_teamwork_run(db, &gate_task.run_id).await else {
+            continue;
+        };
+        if snoozed_session_ids.contains(&run.session_id) {
+            continue;
+        }
+        let (pid, session_title) = session_map
+            .get(&run.session_id)
+            .map(|(p, t, _)| (p.clone(), Some(t.clone())))
+            .unwrap_or((None, None));
+        if pid
+            .as_deref()
+            .is_some_and(|id| archived_project_ids.contains(id))
+        {
+            continue;
+        }
+        let proj = pid.as_deref().and_then(|id| project_map.get(id));
+
+        let mut gate_payload: WorkflowApprovalGateActionPayload = gate_task
+            .gate_payload_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<WorkflowApprovalGateActionPayload>(raw).ok())
+            .unwrap_or_else(|| {
+                let working_dir = proj
+                    .map(|p| p.working_dir.as_str())
+                    .filter(|s| !s.trim().is_empty());
+                crate::teamwork::engine::build_workflow_gate_payload_fallback(
+                    &run,
+                    &gate_task,
+                    std::slice::from_ref(&gate_task),
+                    working_dir,
+                )
+            });
+        if gate_payload.session_id.is_none() {
+            gate_payload.session_id = Some(run.session_id.clone());
+        }
+
+        let subtitle = gate_payload
+            .summary
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                gate_payload
+                    .stage_name
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                gate_payload
+                    .workflow_name
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| Some("Waiting for your approval".to_string()));
+
+        let created_at = gate_payload.created_at;
+        let item_title = if gate_payload.title.trim().is_empty() {
+            gate_task.title.clone()
+        } else {
+            gate_payload.title.clone()
+        };
+        let payload_val = serde_json::to_value(&gate_payload).unwrap_or_else(|_| json!({}));
+
+        items.push(ActionNeededItem {
+            id: format!("workflow_gate:{}", gate_task.id),
+            kind: ActionNeededKind::WorkflowApprovalGate,
+            project_id: pid,
+            project_name: proj.map(|p| p.name.clone()),
+            project_accent_color: proj.and_then(|p| p.accent_color.clone()),
+            session_id: Some(run.session_id.clone()),
+            session_title,
+            title: item_title,
+            subtitle,
+            created_at,
+            payload: payload_val,
         });
     }
 
@@ -1691,6 +1793,7 @@ async fn compute_rollup_for_projects(
     let global_queue_paused = is_global_task_queue_paused(db).await;
     let inbox = get_inbox_summary(db, acp_manager).await?;
 
+    let mut workflow_gates_by_proj: HashMap<String, usize> = HashMap::new();
     let mut questions_by_proj: HashMap<String, usize> = HashMap::new();
     let mut blocked_tw_by_proj: HashMap<String, usize> = HashMap::new();
     let mut action_notifs_by_proj: HashMap<String, usize> = HashMap::new();
@@ -1708,6 +1811,9 @@ async fn compute_rollup_for_projects(
     for item in &inbox.action_needed {
         if let Some(ref pid) = item.project_id {
             match item.kind {
+                ActionNeededKind::WorkflowApprovalGate => {
+                    *workflow_gates_by_proj.entry(pid.clone()).or_insert(0) += 1;
+                }
                 ActionNeededKind::PendingQuestion => {
                     *questions_by_proj.entry(pid.clone()).or_insert(0) += 1;
                 }
@@ -2250,6 +2356,11 @@ async fn compute_rollup_for_projects(
         };
         let needs_review_tasks_count = needs_review_tasks.len();
         let pending_permissions_count = pending_permissions.len();
+        let workflow_gates_count = if is_suppressed {
+            0
+        } else {
+            workflow_gates_by_proj.get(&proj.id).copied().unwrap_or(0)
+        };
         let pending_questions_count = if is_suppressed {
             0
         } else {
@@ -2266,6 +2377,7 @@ async fn compute_rollup_for_projects(
             action_notifs_by_proj.get(&proj.id).copied().unwrap_or(0)
         };
         let needs_attention_count = pending_permissions_count
+            + workflow_gates_count
             + pending_questions_count
             + blocked_teamwork_count
             + needs_review_tasks_count
@@ -2300,6 +2412,7 @@ async fn compute_rollup_for_projects(
             queued_tasks_count,
             needs_review_tasks_count,
             pending_permissions_count,
+            workflow_gates_count,
             pending_questions_count,
             blocked_teamwork_count,
             action_notifications_count,

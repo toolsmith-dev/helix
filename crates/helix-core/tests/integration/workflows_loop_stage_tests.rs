@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 
+use helix_core::activity::{get_inbox_summary, list_action_needed_items, ActionNeededKind};
 use helix_core::db::init_memory_db;
 use helix_core::events::EventSink;
 use helix_core::secrets::SecretStore;
@@ -19,12 +20,13 @@ use helix_core::teamwork::engine::{
     cancel_teamwork_run, execute_loop_task_with_runner, execute_teamwork_dag_with_loop_runner,
     handle_worker_rework_or_failure, parse_loop_verdict_pass,
     reconcile_interrupted_teamwork_runs, resolve_effective_loop_max_iterations,
-    LoopIterationRecord, LoopPostFixCheckRecord, LoopSubstepPhase, LoopSubstepRequest,
-    LoopSubstepResult, LoopSubstepRunner, LoopSubstepTelemetry,
+    resolve_workflow_gate, LoopIterationRecord, LoopPostFixCheckRecord, LoopSubstepPhase,
+    LoopSubstepRequest, LoopSubstepResult, LoopSubstepRunner, LoopSubstepTelemetry,
 };
 use helix_core::teamwork::{
     get_teamwork_run, get_teamwork_run_snapshot, get_teamwork_run_stats, get_teamwork_task,
-    TeamworkRunConfig,
+    ResolveWorkflowGateInput, TeamworkRunConfig, WorkflowGatePayload, EVENT_WORKFLOW_GATE_AWAITING,
+    EVENT_WORKFLOW_GATE_RESOLVED,
 };
 use helix_core::workflows::{
     compile_and_persist_workflow_run, parse_workflow_node_config, save_workflow, validate_workflow,
@@ -2151,7 +2153,7 @@ impl LoopSubstepRunner for BlockingCancelLoopRunner {
         }
 
         if req.phase == self.block_on_phase {
-            self.started_notify.notify_waiters();
+            self.started_notify.notify_one();
             // Simulate a slow in-flight agent turn that must be interrupted promptly on cancel.
             tokio::time::sleep(Duration::from_secs(30)).await;
         }
@@ -2167,7 +2169,7 @@ impl LoopSubstepRunner for BlockingCancelLoopRunner {
                 5,
             )),
             LoopSubstepPhase::Optimizer => {
-                self.started_notify.notify_waiters();
+                self.started_notify.notify_one();
                 Ok(ok_substep_result(
                     "Applied fix before long postFixCheck",
                     None,
@@ -2329,7 +2331,7 @@ stages:
         }
         LoopSubstepPhase::Optimizer => {
             opt_count_b_clone.fetch_add(1, Ordering::SeqCst);
-            opt_done_b_clone.notify_waiters();
+            opt_done_b_clone.notify_one();
             Ok(ok_substep_result(
                 "Applied fix",
                 None,
@@ -2429,4 +2431,328 @@ stages:
         "expected valid workflow with inputs.expected_token in postFixCheck.pattern, got: {:?}",
         good_res.diagnostics
     );
+}
+
+// ---------------------------------------------------------------------------
+// 9. Exhausted Loop Gate Interop with #368 Inbox & `resolve_workflow_gate`
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn loop_exhausted_human_gate_surfaces_in_inbox_and_resolves_via_approve_and_abort() {
+    let db = init_memory_db().await.expect("init db");
+    let temp_dir = TempDir::new("helix-loop-gate-interop");
+    let (project_id, session_id, _) =
+        setup_project_and_session(&db, &temp_dir.path, "GateInterop").await;
+
+    let make_yaml = |slug: &str| {
+        format!(
+            r#"apiVersion: helix.workflow/v1
+id: {slug}
+name: Loop Gate Interop Pipeline
+version: 1
+mode: strict
+stages:
+  - id: quality
+    name: Review Loop
+    steps:
+      - id: review_fix
+        kind: loop
+        title: Review and Fix Cycle
+        maxIterations: 2
+        onExhausted: human_gate
+        evaluator:
+          role: reviewer
+          useWorktree: false
+          prompt: "Review iter ${{{{ loop.iteration }}}}/${{{{ loop.maxIterations }}}}"
+          outputs:
+            verdict:
+              type: enum
+              values: [APPROVE, NEEDS_FIX]
+              required: true
+            findings:
+              type: string_array
+              required: false
+        fixer:
+          role: implementer
+          useWorktree: false
+          prompt: "Fix ${{{{ loop.previousFindings }}}}"
+  - id: ship
+    name: Ship
+    steps:
+      - id: finalize_check
+        kind: check
+        title: Downstream Check After Approved Loop
+        command: |
+          {downstream_cmd}
+        expect: exit_0
+"#,
+            slug = slug,
+            downstream_cmd = cmd_echo_stdout(
+                "DOWNSTREAM_VERDICT=${{ steps.review_fix.outputs.verdict }} ITERS=${{ steps.review_fix.outputs.iterationsUsed }}"
+            )
+        )
+    };
+
+    // 9A. Exhaust -> Inbox surfaces WorkflowApprovalGate -> resolve_workflow_gate("approve") -> downstream runs & completes
+    let (run_approve, _) = save_and_compile_yaml(
+        &db,
+        &project_id,
+        &session_id,
+        &make_yaml("loop-gate-approve"),
+        BTreeMap::new(),
+    )
+    .await;
+
+    let always_needs_fix = ScriptedLoopRunner::new(|req| match req.phase {
+        LoopSubstepPhase::Evaluator => Ok(ok_substep_result(
+            "Still needs work",
+            Some(json!({
+                "verdict": "NEEDS_FIX",
+                "findings": [format!("finding-{}", req.iteration)]
+            })),
+            LoopSubstepTelemetry::default(),
+            4,
+        )),
+        LoopSubstepPhase::Optimizer => Ok(ok_substep_result(
+            "Partial fix",
+            None,
+            LoopSubstepTelemetry::default(),
+            4,
+        )),
+    });
+
+    let sink = RecordingSink::new();
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    let acp = new_ephemeral_acp_manager();
+    execute_teamwork_dag_with_loop_runner(
+        Some(sink_dyn.clone()),
+        db.clone(),
+        acp.clone(),
+        run_approve.id.clone(),
+        always_needs_fix.clone(),
+    )
+    .await;
+
+    let snap_paused = get_teamwork_run_snapshot(&db, run_approve.id.clone())
+        .await
+        .expect("paused snapshot");
+    assert_eq!(snap_paused.run.status, "awaiting_gate");
+    let loop_task = snap_paused
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "review_fix")
+        .expect("loop task");
+    assert_eq!(loop_task.status, "awaiting_gate");
+
+    // Verify realtime EVENT_WORKFLOW_GATE_AWAITING & inbox:updated were emitted immediately
+    {
+        let events = sink.events.lock().unwrap();
+        assert!(
+            events.iter().any(|(name, p)| {
+                name == EVENT_WORKFLOW_GATE_AWAITING
+                    && p["taskId"] == loop_task.id
+                    && p["taskKey"] == "review_fix"
+                    && p["projectId"] == project_id
+            }),
+            "expected EVENT_WORKFLOW_GATE_AWAITING for exhausted loop gate"
+        );
+        assert!(
+            events.iter().any(|(name, _)| name == "inbox:updated"),
+            "expected inbox:updated event"
+        );
+    }
+
+    // Verify activity.rs surfaces the exhausted loop gate in Unified Inbox / Focus Deck / Mobile
+    let action_items = list_action_needed_items(&db, &acp, None)
+        .await
+        .expect("list_action_needed_items");
+    let gate_item = action_items
+        .iter()
+        .find(|item| {
+            item.kind == ActionNeededKind::WorkflowApprovalGate
+                && item.id == format!("workflow_gate:{}", loop_task.id)
+        })
+        .expect("exhausted loop gate must appear in action_needed");
+    let parsed_gate: WorkflowGatePayload =
+        serde_json::from_value(gate_item.payload.clone()).expect("deserialize WorkflowGatePayload");
+    assert_eq!(parsed_gate.run_id, run_approve.id);
+    assert_eq!(parsed_gate.task_id, loop_task.id);
+    assert_eq!(parsed_gate.task_key, "review_fix");
+    assert_eq!(
+        parsed_gate.workflow_name.as_deref(),
+        Some("Loop Gate Interop Pipeline")
+    );
+    assert_eq!(parsed_gate.stage_name.as_deref(), Some("Review Loop"));
+    assert!(parsed_gate.available_actions.approve.enabled);
+    assert!(!parsed_gate.available_actions.request_changes.enabled);
+    assert!(parsed_gate.available_actions.abort.enabled);
+    assert!(parsed_gate
+        .summary_pills
+        .iter()
+        .any(|p| p.kind == "loop" && p.iteration == Some(2) && p.max_iterations == Some(2)));
+
+    let inbox_before = get_inbox_summary(&db, &acp)
+        .await
+        .expect("get_inbox_summary before");
+    assert!(inbox_before.action_needed.iter().any(|i| {
+        i.kind == ActionNeededKind::WorkflowApprovalGate
+            && i.id == format!("workflow_gate:{}", loop_task.id)
+    }));
+
+    // Request Changes without explicit routeTo is rejected cleanly when disabled on loop gate
+    let rework_err = resolve_workflow_gate(
+        Some(sink_dyn.clone()),
+        db.clone(),
+        acp.clone(),
+        ResolveWorkflowGateInput {
+            run_id: run_approve.id.clone(),
+            task_id: loop_task.id.clone(),
+            decision: "request_changes".to_string(),
+            note: Some("Please retry".to_string()),
+            route_to: None,
+        },
+    )
+    .await
+    .expect_err("request_changes should be rejected when disabled on loop gate");
+    assert!(rework_err.contains("approve") && rework_err.contains("abort"));
+
+    // Resolve via "approve" -> loop completes preserving loop outputs + downstream check runs & completes run!
+    let approve_res = resolve_workflow_gate(
+        Some(sink_dyn.clone()),
+        db.clone(),
+        acp.clone(),
+        ResolveWorkflowGateInput {
+            run_id: run_approve.id.clone(),
+            task_id: loop_task.id.clone(),
+            decision: "approve".to_string(),
+            note: Some("Ship as-is and follow up".to_string()),
+            route_to: None,
+        },
+    )
+    .await
+    .expect("resolve_workflow_gate approve");
+    assert!(!approve_res.already_resolved);
+    assert_eq!(approve_res.decision, "approve");
+    assert_eq!(approve_res.task_status, "completed");
+    assert_eq!(approve_res.run_status, "running");
+
+    // Wait for resumed DAG to finish downstream `finalize_check` step
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let cur = get_teamwork_run(&db, &run_approve.id).await.unwrap();
+        if cur.status == "completed" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for approved loop run to complete (status={})",
+            cur.status
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let snap_done = get_teamwork_run_snapshot(&db, run_approve.id.clone())
+        .await
+        .expect("completed snapshot");
+    assert_eq!(snap_done.run.status, "completed");
+    let approved_loop_task = snap_done
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "review_fix")
+        .unwrap();
+    let approved_outputs: Value =
+        serde_json::from_str(approved_loop_task.outputs_json.as_deref().unwrap()).unwrap();
+    assert_eq!(approved_outputs["decision"], "approve");
+    assert_eq!(approved_outputs["approvedByHuman"], true);
+    assert_eq!(approved_outputs["verdict"], "NEEDS_FIX");
+    assert_eq!(approved_outputs["iterationsUsed"], 2);
+    assert_eq!(approved_outputs["history"].as_array().unwrap().len(), 2);
+
+    let downstream_task = snap_done
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "finalize_check")
+        .unwrap();
+    assert_eq!(downstream_task.status, "completed");
+    let downstream_out: Value =
+        serde_json::from_str(downstream_task.outputs_json.as_deref().unwrap()).unwrap();
+    let stdout = downstream_out["stdout_tail"].as_str().unwrap_or_default();
+    assert!(
+        stdout.contains("DOWNSTREAM_VERDICT=NEEDS_FIX") && stdout.contains("ITERS=2"),
+        "expected downstream check to interpolate preserved loop outputs, got: {}",
+        stdout
+    );
+
+    {
+        let events = sink.events.lock().unwrap();
+        assert!(events.iter().any(|(name, p)| {
+            name == EVENT_WORKFLOW_GATE_RESOLVED
+                && p["taskId"] == loop_task.id
+                && p["decision"] == "approve"
+        }));
+    }
+
+    // Inbox no longer shows the resolved loop gate
+    let inbox_after = get_inbox_summary(&db, &acp)
+        .await
+        .expect("get_inbox_summary after approve");
+    assert!(!inbox_after.action_needed.iter().any(|i| {
+        i.kind == ActionNeededKind::WorkflowApprovalGate
+            && i.id == format!("workflow_gate:{}", loop_task.id)
+    }));
+
+    // 9B. Exhaust -> resolve_workflow_gate("abort") cancels task & run cleanly
+    let (run_abort, _) = save_and_compile_yaml(
+        &db,
+        &project_id,
+        &session_id,
+        &make_yaml("loop-gate-abort"),
+        BTreeMap::new(),
+    )
+    .await;
+    execute_teamwork_dag_with_loop_runner(
+        Some(sink_dyn.clone()),
+        db.clone(),
+        acp.clone(),
+        run_abort.id.clone(),
+        always_needs_fix.clone(),
+    )
+    .await;
+
+    let snap_abort_paused = get_teamwork_run_snapshot(&db, run_abort.id.clone())
+        .await
+        .expect("abort paused snapshot");
+    let abort_loop_task = snap_abort_paused
+        .tasks
+        .iter()
+        .find(|t| t.task_key == "review_fix")
+        .unwrap();
+    assert_eq!(abort_loop_task.status, "awaiting_gate");
+
+    let abort_res = resolve_workflow_gate(
+        Some(sink_dyn),
+        db.clone(),
+        acp.clone(),
+        ResolveWorkflowGateInput {
+            run_id: run_abort.id.clone(),
+            task_id: abort_loop_task.id.clone(),
+            decision: "abort".to_string(),
+            note: Some("Too risky to proceed".to_string()),
+            route_to: None,
+        },
+    )
+    .await
+    .expect("resolve_workflow_gate abort");
+    assert!(!abort_res.already_resolved);
+    assert_eq!(abort_res.decision, "abort");
+    assert_eq!(abort_res.task_status, "cancelled");
+    assert_eq!(abort_res.run_status, "cancelled");
+
+    let inbox_final = get_inbox_summary(&db, &acp)
+        .await
+        .expect("get_inbox_summary after abort");
+    assert!(!inbox_final.action_needed.iter().any(|i| {
+        i.kind == ActionNeededKind::WorkflowApprovalGate
+            && i.id == format!("workflow_gate:{}", abort_loop_task.id)
+    }));
 }
