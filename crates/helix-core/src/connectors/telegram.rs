@@ -1074,6 +1074,166 @@ pub fn build_inline_keyboard(rows: &[Vec<OutboundActionButton>]) -> Value {
     json!({ "inline_keyboard": keyboard })
 }
 
+/// Format a paused workflow `human_gate` approval card as crisp, HTML-escaped Telegram HTML
+/// containing workflow/stage context, gate title/prompt, check/review summary pills, and artifacts.
+pub fn format_workflow_gate_html(payload: &crate::teamwork::WorkflowGatePayload) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push("🛡️ <b>Approval Needed</b>".to_string());
+
+    let workflow_label = payload
+        .workflow_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            payload
+                .workflow_slug
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+    let stage_label = payload
+        .stage_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            payload
+                .stage_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+
+    match (workflow_label, stage_label) {
+        (Some(wf), Some(st)) => {
+            lines.push(format!(
+                "<b>{}</b> · <i>{}</i>",
+                escape_telegram_html(wf),
+                escape_telegram_html(st)
+            ));
+        }
+        (Some(wf), None) => {
+            lines.push(format!("<b>{}</b>", escape_telegram_html(wf)));
+        }
+        (None, Some(st)) => {
+            lines.push(format!("<i>Stage: {}</i>", escape_telegram_html(st)));
+        }
+        (None, None) => {}
+    }
+
+    let title = payload.title.trim();
+    if !title.is_empty() {
+        lines.push(format!("<b>{}</b>", escape_telegram_html(title)));
+    }
+
+    let prompt_body = if !payload.prompt.trim().is_empty() {
+        Some(payload.prompt.trim())
+    } else {
+        payload
+            .summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(body) = prompt_body {
+        let clamped_body = clamp_telegram_text(body, 1200);
+        lines.push(String::new());
+        lines.push(markdown_to_telegram_html(&clamped_body));
+    }
+
+    if !payload.summary_pills.is_empty() {
+        lines.push(String::new());
+        for pill in payload.summary_pills.iter().take(6) {
+            let icon = match pill.tone.as_str() {
+                "passed" => "✅",
+                "failed" => "❌",
+                "warning" => "⚠️",
+                _ => "ℹ️",
+            };
+            lines.push(format!(
+                "{} <code>{}</code>",
+                icon,
+                escape_telegram_html(pill.label.trim())
+            ));
+        }
+        if payload.summary_pills.len() > 6 {
+            lines.push(format!(
+                "<i>…and {} more check(s)</i>",
+                payload.summary_pills.len() - 6
+            ));
+        }
+    }
+
+    let existing_artifacts: Vec<&str> = payload
+        .preview_artifacts
+        .iter()
+        .filter(|a| a.exists && !a.name.trim().is_empty())
+        .map(|a| a.name.trim())
+        .take(5)
+        .collect();
+    if !existing_artifacts.is_empty() {
+        let formatted_names = existing_artifacts
+            .into_iter()
+            .map(|n| format!("<code>{}</code>", escape_telegram_html(n)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!("📎 <i>Artifacts:</i> {}", formatted_names));
+    }
+
+    clamp_telegram_text(&lines.join("\n"), 3600)
+}
+
+/// Format the final resolution footer appended to a workflow gate card when resolved
+/// from Telegram or synced from Desktop/Web/Mobile.
+pub fn format_workflow_gate_resolution_badge(
+    decision: &str,
+    note: Option<&str>,
+    routed_to_task_key: Option<&str>,
+    resolved_by: &str,
+) -> String {
+    let source = resolved_by.trim();
+    let source_label = if source.eq_ignore_ascii_case("telegram") {
+        "via Telegram".to_string()
+    } else if source.is_empty() {
+        "resolved in Helix".to_string()
+    } else {
+        format!("resolved in {}", escape_telegram_html(source))
+    };
+
+    let mut out = match decision.trim().to_ascii_lowercase().as_str() {
+        "approve" | "approved" => format!("✅ <b>Approved</b> ({})", source_label),
+        "request_changes" | "request-changes" | "rework" | "steer" => {
+            if let Some(target) = routed_to_task_key
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                format!(
+                    "✎ <b>Changes Requested</b> → <code>{}</code> ({})",
+                    escape_telegram_html(target),
+                    source_label
+                )
+            } else {
+                format!("✎ <b>Changes Requested</b> ({})", source_label)
+            }
+        }
+        "abort" | "reject" | "rejected" | "cancel" | "cancelled" | "canceled" => {
+            format!("❌ <b>Aborted</b> ({})", source_label)
+        }
+        other => format!(
+            "ℹ️ <b>Resolved ({})</b> ({})",
+            escape_telegram_html(other),
+            source_label
+        ),
+    };
+
+    if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {
+        let clamped_note = clamp_telegram_text(n, 300);
+        out.push_str(&format!("\n💬 <i>{}</i>", escape_telegram_html(&clamped_note)));
+    }
+    out
+}
+
 fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_string();

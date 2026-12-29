@@ -15,16 +15,22 @@ use crate::notifications::{
     NOTIFICATION_KIND_ERROR, NOTIFICATION_KIND_NOTIFY_USER, NOTIFICATION_URGENCY_ACTION_NEEDED,
 };
 use crate::secrets::SecretStore;
+use crate::teamwork::{
+    WorkflowGatePayload, EVENT_WORKFLOW_GATE_AWAITING, EVENT_WORKFLOW_GATE_RESOLVED,
+};
 
-use super::telegram::{escape_telegram_html, markdown_to_telegram_html};
+use super::telegram::{
+    escape_telegram_html, format_workflow_gate_html, format_workflow_gate_resolution_badge,
+    markdown_to_telegram_html,
+};
 use super::{
-    build_captain_ask_user_buttons, create_message_link, get_connector,
-    get_thread_binding_by_session, has_message_link_for_message_id, list_allowed_senders,
-    list_connectors, list_thread_bindings_for_connector, record_connector_event,
-    CallbackTokenStore, ConnectorRuntimeState, ConnectorStatus, ConnectorTestResult,
-    CreateMessageLinkInput, InboundHandler, MessagingConnector, MessagingConnectorRecord,
-    OutboundActionButton, OutboundMessage, CONNECTOR_STATUS_CHANGED_EVENT,
-    MESSAGE_DIRECTION_OUTBOUND,
+    build_captain_ask_user_buttons, build_workflow_gate_buttons, create_message_link,
+    get_connector, get_thread_binding_by_session, has_message_link_for_message_id,
+    list_allowed_senders, list_connectors, list_thread_bindings_for_connector,
+    record_connector_event, CallbackTokenStore, ConnectorRuntimeState, ConnectorStatus,
+    ConnectorTestResult, CreateMessageLinkInput, InboundHandler, MessagingConnector,
+    MessagingConnectorRecord, OutboundActionButton, OutboundMessage,
+    CONNECTOR_STATUS_CHANGED_EVENT, MESSAGE_DIRECTION_OUTBOUND,
 };
 
 pub const ACP_PERMISSION_REQUEST_EVENT: &str = "acp-permission-request";
@@ -39,6 +45,35 @@ pub struct PendingPermissionMessage {
     pub external_chat_id: String,
     pub external_message_id: String,
     pub original_html: String,
+}
+
+/// Tracks a Telegram (or other connector) message representing an active paused
+/// workflow `human_gate` approval card so it can be edited with the final decision
+/// and stripped of buttons whether Telegram or Desktop/Web/Mobile resolves it first.
+#[derive(Debug, Clone)]
+pub struct PendingWorkflowGateMessage {
+    pub connector_id: String,
+    pub run_id: String,
+    pub task_id: String,
+    pub external_chat_id: String,
+    pub external_thread_id: Option<String>,
+    pub external_message_id: String,
+    pub original_html: String,
+}
+
+/// Tracks an active follow-up prompt waiting for a Telegram user's steering note
+/// after tapping `Request Changes` on a workflow `human_gate` approval card.
+#[derive(Debug, Clone)]
+pub struct PendingWorkflowGateNotePrompt {
+    pub connector_id: String,
+    pub external_chat_id: String,
+    pub external_thread_id: Option<String>,
+    pub sender_id: String,
+    pub run_id: String,
+    pub task_id: String,
+    pub gate_title: Option<String>,
+    pub gate_message_id: Option<String>,
+    pub prompt_message_id: Option<String>,
 }
 
 /// Lightweight status reporter passed to platform adapters so background loops
@@ -119,6 +154,10 @@ pub struct ConnectorManager {
     inbound_handler: RwLock<Option<Arc<dyn InboundHandler>>>,
     active_connector_turns: RwLock<HashMap<String, usize>>,
     pending_permission_messages: RwLock<HashMap<String, PendingPermissionMessage>>,
+    pending_workflow_gate_messages:
+        RwLock<HashMap<(String, String), Vec<PendingWorkflowGateMessage>>>,
+    pending_workflow_gate_notes:
+        RwLock<HashMap<(String, String, String), PendingWorkflowGateNotePrompt>>,
     callback_tokens: Arc<CallbackTokenStore>,
     answered_captain_questions: RwLock<HashSet<String>>,
     event_listener_handle: TokioMutex<Option<JoinHandle<()>>>,
@@ -248,6 +287,181 @@ impl ConnectorManager {
             .await;
     }
 
+    pub async fn register_pending_workflow_gate_message(&self, msg: PendingWorkflowGateMessage) {
+        let key = (msg.run_id.clone(), msg.task_id.clone());
+        let mut guard = self.pending_workflow_gate_messages.write().await;
+        let list = guard.entry(key).or_default();
+        if let Some(existing) = list.iter_mut().find(|m| {
+            m.connector_id == msg.connector_id && m.external_chat_id == msg.external_chat_id
+        }) {
+            *existing = msg;
+        } else {
+            list.push(msg);
+        }
+    }
+
+    pub async fn has_pending_workflow_gate_message(
+        &self,
+        run_id: &str,
+        task_id: &str,
+        connector_id: &str,
+        external_chat_id: &str,
+    ) -> bool {
+        let guard = self.pending_workflow_gate_messages.read().await;
+        guard
+            .get(&(run_id.to_string(), task_id.to_string()))
+            .map(|list| {
+                list.iter().any(|m| {
+                    m.connector_id == connector_id && m.external_chat_id == external_chat_id
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    pub async fn get_pending_workflow_gate_messages(
+        &self,
+        run_id: &str,
+        task_id: &str,
+    ) -> Vec<PendingWorkflowGateMessage> {
+        self.pending_workflow_gate_messages
+            .read()
+            .await
+            .get(&(run_id.to_string(), task_id.to_string()))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub async fn take_pending_workflow_gate_messages(
+        &self,
+        run_id: &str,
+        task_id: &str,
+    ) -> Vec<PendingWorkflowGateMessage> {
+        self.pending_workflow_gate_messages
+            .write()
+            .await
+            .remove(&(run_id.to_string(), task_id.to_string()))
+            .unwrap_or_default()
+    }
+
+    pub async fn restore_pending_workflow_gate_messages(
+        &self,
+        run_id: &str,
+        task_id: &str,
+        msgs: Vec<PendingWorkflowGateMessage>,
+    ) {
+        if msgs.is_empty() {
+            return;
+        }
+        let mut guard = self.pending_workflow_gate_messages.write().await;
+        let entry = guard
+            .entry((run_id.to_string(), task_id.to_string()))
+            .or_default();
+        for msg in msgs {
+            if !entry.iter().any(|m| {
+                m.connector_id == msg.connector_id
+                    && m.external_chat_id == msg.external_chat_id
+                    && m.external_message_id == msg.external_message_id
+            }) {
+                entry.push(msg);
+            }
+        }
+    }
+
+    pub async fn set_pending_workflow_gate_note(&self, prompt: PendingWorkflowGateNotePrompt) {
+        let key = (
+            prompt.connector_id.clone(),
+            prompt.external_chat_id.clone(),
+            prompt.sender_id.clone(),
+        );
+        self.pending_workflow_gate_notes
+            .write()
+            .await
+            .insert(key, prompt);
+    }
+
+    pub async fn peek_pending_workflow_gate_note(
+        &self,
+        connector_id: &str,
+        external_chat_id: &str,
+        sender_id: &str,
+    ) -> Option<PendingWorkflowGateNotePrompt> {
+        self.pending_workflow_gate_notes
+            .read()
+            .await
+            .get(&(
+                connector_id.to_string(),
+                external_chat_id.to_string(),
+                sender_id.to_string(),
+            ))
+            .cloned()
+    }
+
+    pub async fn take_pending_workflow_gate_note(
+        &self,
+        connector_id: &str,
+        external_chat_id: &str,
+        sender_id: &str,
+    ) -> Option<PendingWorkflowGateNotePrompt> {
+        self.pending_workflow_gate_notes
+            .write()
+            .await
+            .remove(&(
+                connector_id.to_string(),
+                external_chat_id.to_string(),
+                sender_id.to_string(),
+            ))
+    }
+
+    pub async fn clear_pending_workflow_gate_notes_for_gate(&self, run_id: &str, task_id: &str) {
+        self.pending_workflow_gate_notes
+            .write()
+            .await
+            .retain(|_, p| !(p.run_id == run_id && p.task_id == task_id));
+    }
+
+    /// Update any tracked Telegram/connector workflow gate cards for `(run_id, task_id)` after
+    /// Desktop/Web/Mobile resolves the gate first (idempotent if Telegram already resolved and
+    /// removed the tracked entries).
+    pub async fn on_workflow_gate_resolved(
+        &self,
+        run_id: &str,
+        task_id: &str,
+        decision: &str,
+        note: Option<&str>,
+        routed_to_task_key: Option<&str>,
+        resolved_by: &str,
+    ) {
+        self.clear_pending_workflow_gate_notes_for_gate(run_id, task_id)
+            .await;
+        let tracked_list = self
+            .take_pending_workflow_gate_messages(run_id, task_id)
+            .await;
+        if tracked_list.is_empty() {
+            return;
+        }
+
+        let badge = format_workflow_gate_resolution_badge(
+            decision,
+            note,
+            routed_to_task_key,
+            resolved_by,
+        );
+        for tracked in tracked_list {
+            let Some(connector) = self.get_active_connector(&tracked.connector_id).await else {
+                continue;
+            };
+            let updated_html = format!("{}\n\n{}", tracked.original_html, badge);
+            let _ = connector
+                .edit_message(
+                    &tracked.external_chat_id,
+                    &tracked.external_message_id,
+                    &updated_html,
+                    Some(vec![]),
+                )
+                .await;
+        }
+    }
+
     /// Start the background [`EventHub`](crate::events::EventHub) subscriber that handles:
     /// - Dual-surface interactive permission prompts (`acp-permission-request` / `acp-permission-resolved`)
     /// - Proactive notification forwarding (`notification:created`)
@@ -323,6 +537,13 @@ impl ConnectorManager {
             EVENT_NOTIFICATION_CREATED => {
                 self.handle_notification_created_event(db, event_sink, payload)
                     .await;
+            }
+            EVENT_WORKFLOW_GATE_AWAITING => {
+                self.handle_workflow_gate_awaiting_event(db, event_sink, payload)
+                    .await;
+            }
+            EVENT_WORKFLOW_GATE_RESOLVED => {
+                self.handle_workflow_gate_resolved_event(payload).await;
             }
             "captain-message" => {
                 self.handle_captain_message_event(db, event_sink, payload)
@@ -502,6 +723,178 @@ impl ConnectorManager {
             )
             .await;
         }
+    }
+
+    async fn handle_workflow_gate_awaiting_event(
+        &self,
+        db: &Db,
+        event_sink: Option<&Arc<dyn EventSink>>,
+        payload: &Value,
+    ) {
+        let Ok(gate) = serde_json::from_value::<WorkflowGatePayload>(payload.clone()) else {
+            return;
+        };
+        if gate.run_id.trim().is_empty() || gate.task_id.trim().is_empty() {
+            return;
+        }
+
+        // Collect target (connector_id -> (chat_id, thread_id)) entries, deduped by connector_id.
+        let mut targets: HashMap<String, (String, Option<String>)> = HashMap::new();
+
+        // 1. Bound session target (or parent session target, e.g. Captain session bound to Telegram)
+        if let Some(session_id) = gate
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let target = match self.resolve_session_target(db, session_id).await {
+                Some(t) => Some(t),
+                None => {
+                    let parent_sid = query_scalar::<_, Option<String>>(
+                        "SELECT parent_session_id FROM sessions WHERE id = ? LIMIT 1",
+                    )
+                    .bind(session_id)
+                    .fetch_optional(db)
+                    .await
+                    .ok()
+                    .flatten()
+                    .flatten()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                    match parent_sid.as_deref() {
+                        Some(pid) => self.resolve_session_target(db, pid).await,
+                        None => None,
+                    }
+                }
+            };
+            if let Some((cid, chat_id, thread_id)) = target {
+                targets.insert(cid, (chat_id, thread_id));
+            }
+        }
+
+        // 2. Any active enabled connector with `forward_all_notifications = true`
+        let active_ids: HashSet<String> = self.active.read().await.keys().cloned().collect();
+        if let Ok(connectors) = list_connectors(db).await {
+            for rec in connectors {
+                if !rec.enabled || !rec.forward_all_notifications || !active_ids.contains(&rec.id) {
+                    continue;
+                }
+                if !targets.contains_key(&rec.id) {
+                    if let Some((chat_id, thread_id)) =
+                        self.resolve_default_chat_for_connector(db, &rec.id).await
+                    {
+                        targets.insert(rec.id, (chat_id, thread_id));
+                    }
+                }
+            }
+        }
+
+        if targets.is_empty() {
+            return;
+        }
+
+        let html = format_workflow_gate_html(&gate);
+
+        for (connector_id, (chat_id, thread_id)) in targets {
+            let Some(connector) = self.get_active_connector(&connector_id).await else {
+                continue;
+            };
+            if self
+                .has_pending_workflow_gate_message(&gate.run_id, &gate.task_id, &connector_id, &chat_id)
+                .await
+            {
+                continue;
+            }
+
+            let buttons = build_workflow_gate_buttons(&self.callback_tokens, &connector_id, &gate);
+            if let Ok(sent) = connector
+                .send_message(OutboundMessage {
+                    external_chat_id: chat_id.clone(),
+                    external_thread_id: thread_id.clone(),
+                    reply_to_message_id: None,
+                    text: html.clone(),
+                    parse_mode: Some("HTML".to_string()),
+                    buttons,
+                })
+                .await
+            {
+                self.register_pending_workflow_gate_message(PendingWorkflowGateMessage {
+                    connector_id: connector_id.clone(),
+                    run_id: gate.run_id.clone(),
+                    task_id: gate.task_id.clone(),
+                    external_chat_id: chat_id.clone(),
+                    external_thread_id: thread_id.clone(),
+                    external_message_id: sent.external_message_id.clone(),
+                    original_html: html.clone(),
+                })
+                .await;
+                let _ = record_connector_event(
+                    db,
+                    event_sink,
+                    &connector_id,
+                    "workflow_gate_sent",
+                    "info",
+                    &format!("Sent workflow approval gate '{}'", gate.title),
+                    json!({
+                        "runId": gate.run_id,
+                        "taskId": gate.task_id,
+                        "taskKey": gate.task_key,
+                        "workflowName": gate.workflow_name,
+                        "stageName": gate.stage_name,
+                        "title": gate.title,
+                        "chatId": chat_id,
+                        "externalMessageId": sent.external_message_id,
+                    }),
+                )
+                .await;
+            }
+        }
+    }
+
+    async fn handle_workflow_gate_resolved_event(&self, payload: &Value) {
+        let Some(run_id) = payload
+            .get("runId")
+            .or_else(|| payload.get("run_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let Some(task_id) = payload
+            .get("taskId")
+            .or_else(|| payload.get("task_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let decision = payload
+            .get("decision")
+            .and_then(|v| v.as_str())
+            .unwrap_or("resolved");
+        let note = payload.get("note").and_then(|v| v.as_str());
+        let routed_to_task_key = payload
+            .get("routedToTaskKey")
+            .or_else(|| payload.get("routed_to_task_key"))
+            .and_then(|v| v.as_str());
+        let resolved_by = payload
+            .get("resolvedBy")
+            .or_else(|| payload.get("resolved_by"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("Helix");
+
+        self.on_workflow_gate_resolved(
+            run_id,
+            task_id,
+            decision,
+            note,
+            routed_to_task_key,
+            resolved_by,
+        )
+        .await;
     }
 
     async fn handle_notification_created_event(
