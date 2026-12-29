@@ -396,4 +396,44 @@ describe("UnifiedModelPicker", () => {
     fireEvent.click(screen.getByRole("button", { name: "Worker default" }));
     expect(onSelectAgent).toHaveBeenCalledWith("");
   });
+
+  it("renders embedded mode with non-collapsing mobile layout and horizontally scrollable agent strip", () => {
+    const onOpenChange = vi.fn();
+    const onChangeConfigOption = vi.fn();
+
+    render(
+      <UnifiedModelPicker
+        embedded={true}
+        agents={agents}
+        selectedAgentId="ag-1"
+        configOptions={configOptions}
+        open={true}
+        onOpenChange={onOpenChange}
+        onSelectAgent={vi.fn()}
+        onChangeConfigOption={onChangeConfigOption}
+        onManageAgents={vi.fn()}
+      />,
+    );
+
+    const embeddedRoot = screen.getByTestId("unified-model-picker-embedded");
+    const agentStrip = screen.getByTestId("model-picker-agent-strip");
+    const modelsPane = screen.getByTestId("model-picker-models-pane");
+    const modelsList = screen.getByTestId("model-picker-models-list");
+
+    expect(embeddedRoot.className).toContain("shrink-0");
+    expect(embeddedRoot.className).not.toContain("overflow-hidden");
+    expect(agentStrip.className).toContain("flex-nowrap");
+    expect(agentStrip.className).toContain("overflow-x-auto");
+    expect(agentStrip.className).toContain("sm:flex-wrap");
+    expect(modelsPane.className).toContain("shrink-0");
+    expect(modelsPane.className).toContain("min-h-[220px]");
+    expect(modelsList.className).toContain("min-h-[168px]");
+
+    // Selecting model & reasoning in embedded mode does not close the host dialog
+    fireEvent.click(screen.getByRole("button", { name: "Opus 5.5" }));
+    fireEvent.click(screen.getByRole("button", { name: "High" }));
+    expect(onChangeConfigOption).toHaveBeenCalledWith("model", "claude-opus-5-5");
+    expect(onChangeConfigOption).toHaveBeenCalledWith("thought_level", "high");
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
 });

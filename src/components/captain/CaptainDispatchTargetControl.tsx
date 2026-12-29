@@ -391,6 +391,9 @@ export default function CaptainDispatchTargetControl({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (document.querySelector('[data-searchable-select-popover="true"]')) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         onOpenChange(false);
@@ -702,342 +705,344 @@ export default function CaptainDispatchTargetControl({
             data-testid="captain-dispatch-target-popover"
             aria-label={t("dispatchTarget.dialogAria")}
             className={cn(
-              "fixed inset-x-2 bottom-2 z-[60] max-h-[84dvh] rounded-2xl border border-border bg-card text-card-foreground shadow-2xl overflow-hidden flex flex-col",
+              "fixed inset-x-2 bottom-2 z-[60] max-h-[min(88dvh,720px)] rounded-2xl border border-border bg-card text-card-foreground shadow-2xl overflow-hidden flex flex-col",
               "md:absolute md:inset-x-auto md:bottom-full md:left-0 md:mb-2 md:z-[60] md:rounded-xl md:w-[min(650px,calc(100vw-2rem))] md:max-h-[min(600px,calc(100dvh-5rem))]",
             )}
           >
-            {/* Flyout Top Header + Project + Destination Tabs */}
-            <div className="px-3 py-2.5 border-b border-border/75 bg-muted/25 flex flex-col gap-2.5 shrink-0">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="min-w-0 space-y-0.5 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground min-w-0">
-                      <Route className="h-3.5 w-3.5 text-primary shrink-0" />
-                      <span className="truncate">
-                        {t("dispatchTarget.title")}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      aria-label={t("dispatchTarget.actions.close")}
-                      onClick={() => onOpenChange(false)}
-                      className="sm:hidden h-7 w-7 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent shrink-0"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
-                  <p
-                    data-testid="captain-dispatch-clarity-note"
-                    className="text-[11px] text-muted-foreground leading-snug"
-                  >
-                    {t("dispatchTarget.clarityNote")}
-                  </p>
+            {/* Pinned Header */}
+            <div
+              data-testid="captain-dispatch-target-header"
+              className="px-3 py-2 border-b border-border/75 bg-muted/25 flex flex-col gap-0.5 shrink-0"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground min-w-0">
+                  <Route className="h-3.5 w-3.5 text-primary shrink-0" />
+                  <span className="truncate">
+                    {t("dispatchTarget.title")}
+                  </span>
                 </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {!isProjectScopedCaptain && projects.length > 0 && (
-                    <div className="w-full sm:w-[190px]">
-                      <SearchableConfigSelect
-                        dataTestId="captain-dispatch-project-select"
-                        ariaLabel={t("dispatchTarget.project.aria")}
-                        optionName={t("dispatchTarget.project.label")}
-                        choices={projectChoices}
-                        value={draft.projectId ?? ""}
-                        emptyOptionLabel={t("dispatchTarget.project.autoOption")}
-                        placeholder={t("dispatchTarget.project.autoOption")}
-                        alwaysShowSearch={projects.length > 5}
-                        stopPropagation={true}
-                        variant="compact"
-                        triggerClassName="w-full h-7 text-[11px]"
-                        onChange={handleSelectProject}
-                      />
-                    </div>
-                  )}
-                  {isProjectScopedCaptain && resolvedCurrentProjectLabel && (
-                    <span
-                      data-testid="captain-dispatch-fixed-project"
-                      title={t("dispatchTarget.project.fixedProjectTitle")}
-                      className="inline-flex items-center gap-1 rounded-md border border-border bg-background/70 px-2 py-1 text-[11px] text-muted-foreground max-w-full sm:max-w-[180px]"
-                    >
-                      <FolderGit2 className="h-3 w-3 shrink-0" />
-                      <span className="truncate">
-                        {resolvedCurrentProjectLabel}
-                      </span>
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    aria-label={t("dispatchTarget.actions.close")}
-                    onClick={() => onOpenChange(false)}
-                    className="hidden sm:inline-flex md:hidden h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  aria-label={t("dispatchTarget.actions.close")}
+                  onClick={() => onOpenChange(false)}
+                  className="md:hidden h-7 w-7 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-accent shrink-0"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-
-              {/* Segmented Destination Tabs */}
-              <div
-                role="tablist"
-                aria-label={t("dispatchTarget.title")}
-                className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-lg bg-background border border-border"
+              <p
+                data-testid="captain-dispatch-clarity-note"
+                className="text-[11px] text-muted-foreground leading-snug"
               >
-                {(
-                  [
-                    {
-                      id: "auto" as const,
-                      label: t("dispatchTarget.tabs.auto"),
-                      icon: <Sparkles className="h-3.5 w-3.5 shrink-0" />,
-                      count: null,
-                    },
-                    {
-                      id: "local" as const,
-                      label: t("dispatchTarget.tabs.local"),
-                      icon: <Laptop className="h-3.5 w-3.5 shrink-0" />,
-                      count: null,
-                    },
-                    {
-                      id: "remote" as const,
-                      label: t("dispatchTarget.tabs.remote"),
-                      icon: <Server className="h-3.5 w-3.5 shrink-0" />,
-                      count: enabledWorkerNodes.length,
-                    },
-                    {
-                      id: "cloud_acp" as const,
-                      label: t("dispatchTarget.tabs.cloudAcp"),
-                      icon: <Cloud className="h-3.5 w-3.5 shrink-0" />,
-                      count: cloudAgents.length,
-                    },
-                  ] as const
-                ).map((tab) => {
-                  const active = viewedTab === tab.id;
-                  const tabDisabled =
-                    tab.id === "cloud_acp" && teamworkEnabled;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      aria-disabled={tabDisabled}
-                      disabled={tabDisabled}
-                      data-testid={`captain-dispatch-tab-${tab.id}`}
-                      title={
-                        tabDisabled
-                          ? t("dispatchTarget.teamwork.cloudAcpDisabledHint")
-                          : undefined
-                      }
-                      onClick={() => {
-                        if (tabDisabled) return;
-                        handleSelectDestination(tab.id);
-                      }}
-                      className={cn(
-                        "inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-[11px] transition-colors",
-                        tabDisabled
-                          ? "opacity-45 cursor-not-allowed text-muted-foreground"
-                          : active
-                            ? "bg-accent text-foreground font-semibold shadow-sm"
-                            : "text-muted-foreground hover:text-foreground hover:bg-accent/50 font-medium",
-                      )}
-                    >
-                      {tab.icon}
-                      <span className="truncate">{tab.label}</span>
-                      {tab.count !== null && (
-                        <span className="text-[10px] font-mono opacity-75">
-                          ({tab.count})
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {teamworkEnabled && (
-                <div
-                  role="note"
-                  data-testid="captain-dispatch-teamwork-cloud-hint"
-                  className="px-2.5 py-1.5 rounded-md border border-violet-500/30 bg-violet-500/10 text-[11px] text-violet-700 dark:text-violet-300 leading-snug"
-                >
-                  {t("dispatchTarget.teamwork.cloudAcpDisabledHint")}
-                </div>
-              )}
-
-              {/* Live Worker Telemetry Strip (Local / Remote / Cloud ACP) */}
-              {viewedTab === "local" && (
-                <div
-                  data-testid="captain-dispatch-local-telemetry"
-                  className="flex items-center justify-between gap-2 flex-wrap px-2.5 py-1.5 rounded-lg border border-border/80 bg-background text-[11px]"
-                >
-                  <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-300">
-                    <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
-                    <Laptop className="h-3 w-3 shrink-0" />
-                    <span>{t("dispatchTarget.local.hostLabel")}</span>
-                  </span>
-                  <span className="font-mono text-[10.5px] text-muted-foreground flex items-center gap-2 flex-wrap">
-                    {isLoadingHostTelemetry && !hostSnapshot ? (
-                      <span className="inline-flex items-center gap-1">
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                        {t("dispatchTarget.local.loadingTelemetry")}
-                      </span>
-                    ) : hostSnapshot ? (
-                      <>
-                        <span>
-                          {t("dispatchTarget.local.slots", {
-                            active: hostSnapshot.activeLocalWorkstreams,
-                            max: hostSnapshot.maxConcurrentLocalWorkstreams,
-                          })}
-                        </span>
-                        {hostSnapshot.queuedLocalWorkstreams > 0 && (
-                          <span className="text-amber-600 dark:text-amber-400">
-                            ·{" "}
-                            {t("dispatchTarget.local.queued", {
-                              count: hostSnapshot.queuedLocalWorkstreams,
-                            })}
-                          </span>
-                        )}
-                        <span>
-                          ·{" "}
-                          {t("dispatchTarget.local.cpuRam", {
-                            cpu: formatPercent(hostSnapshot.cpuUsagePercent),
-                            ram: formatPercent(hostSnapshot.ramUsedPercent),
-                          })}
-                        </span>
-                      </>
-                    ) : (
-                      <span>{t("dispatchTarget.local.telemetryUnavailable")}</span>
-                    )}
-                  </span>
-                </div>
-              )}
-
-              {viewedTab === "remote" && enabledWorkerNodes.length > 0 && (
-                <div
-                  data-testid="captain-dispatch-remote-workers-list"
-                  className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-[120px] overflow-y-auto"
-                >
-                  {enabledWorkerNodes.map((node) => {
-                    const selected = draft.workerNodeId === node.id;
-                    const status = workerTelemetryById[node.id];
-                    const online = status ? status.online : null;
-                    const tel = status?.telemetry ?? null;
-                    const activeCount =
-                      status?.activeWorkstreams ?? tel?.activeWorkstreams ?? 0;
-                    const queuedCount =
-                      status?.queuedWorkstreams ?? tel?.queuedWorkstreams ?? 0;
-                    const osLabel = [node.os, node.arch]
-                      .filter(Boolean)
-                      .join("/");
-
-                    return (
-                      <button
-                        key={node.id}
-                        type="button"
-                        data-testid={`captain-dispatch-worker-card-${node.id}`}
-                        aria-pressed={selected}
-                        onClick={() => handleSelectRemoteWorker(node.id)}
-                        className={cn(
-                          "flex flex-col gap-0.5 px-2.5 py-1.5 rounded-lg border text-left transition-colors min-w-0",
-                          selected
-                            ? "border-sky-500/60 bg-sky-500/10 ring-1 ring-sky-500/25"
-                            : "border-border/80 bg-background hover:border-primary/40 hover:bg-accent/40",
-                        )}
-                      >
-                        <div className="flex items-center justify-between gap-1.5 text-[11px] font-semibold">
-                          <span className="inline-flex items-center gap-1.5 min-w-0">
-                            <span
-                              className={cn(
-                                "h-2 w-2 rounded-full shrink-0",
-                                online === true
-                                  ? "bg-emerald-500"
-                                  : online === false
-                                    ? "bg-rose-500"
-                                    : "bg-muted-foreground/50",
-                              )}
-                              title={
-                                online === true
-                                  ? t("dispatchTarget.remote.online")
-                                  : online === false
-                                    ? t("dispatchTarget.remote.offline")
-                                    : undefined
-                              }
-                            />
-                            <Server className="h-3 w-3 text-sky-500 shrink-0" />
-                            <span className="truncate">{node.name}</span>
-                          </span>
-                          {osLabel && (
-                            <span className="font-mono text-[9.5px] text-muted-foreground shrink-0">
-                              {osLabel}
-                            </span>
-                          )}
-                        </div>
-                        <div className="font-mono text-[10px] text-muted-foreground truncate">
-                          {isLoadingWorkerTelemetry && !status ? (
-                            t("dispatchTarget.remote.telemetryUnavailable")
-                          ) : tel ? (
-                            <>
-                              {t("dispatchTarget.remote.activeCount", {
-                                count: activeCount,
-                              })}
-                              {queuedCount > 0
-                                ? ` · ${t("dispatchTarget.remote.queuedCount", {
-                                    count: queuedCount,
-                                  })}`
-                                : ""}
-                              {" · "}
-                              {t("dispatchTarget.remote.cpuRam", {
-                                cpu: formatPercent(tel.cpuUsagePercent),
-                                ram: formatPercent(tel.ramUsedPercent),
-                              })}
-                            </>
-                          ) : status && !status.online ? (
-                            <span className="text-rose-500">
-                              {t("dispatchTarget.remote.offline")}
-                            </span>
-                          ) : (
-                            t("dispatchTarget.remote.telemetryUnavailable")
-                          )}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {viewedTab === "cloud_acp" && cloudAgents.length > 0 && (
-                <div
-                  data-testid="captain-dispatch-cloud-agents-strip"
-                  className="flex items-center gap-1.5 flex-wrap"
-                >
-                  {cloudAgents.map((agent) => {
-                    const selected = draft.agentId === agent.id;
-                    const isHermes = agent.transport === "hermes-gateway";
-                    return (
-                      <button
-                        key={agent.id}
-                        type="button"
-                        data-testid={`captain-dispatch-cloud-agent-${agent.id}`}
-                        aria-pressed={selected}
-                        onClick={() => handleSelectAgent(agent.id)}
-                        className={cn(
-                          "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors",
-                          selected
-                            ? isHermes
-                              ? "border-violet-500/50 bg-violet-500/15 text-violet-700 dark:text-violet-300"
-                              : "border-cyan-500/50 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300"
-                            : "border-border bg-background text-muted-foreground hover:text-foreground hover:bg-accent/50",
-                        )}
-                      >
-                        <Cloud className="h-3 w-3 shrink-0" />
-                        <span>{agent.name}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+                {t("dispatchTarget.clarityNote")}
+              </p>
             </div>
 
-            {/* Flyout Body */}
-            <div className="flex-1 min-h-0 overflow-y-auto flex flex-col">
+            {/* Single Smooth Scrollable Body */}
+            <div
+              data-testid="captain-dispatch-target-body"
+              className="flex-1 min-h-0 overflow-y-auto overscroll-contain flex flex-col"
+            >
+              {/* Project, Destination Tabs & Worker Telemetry Controls */}
+              <div className="px-3 py-2 border-b border-border/75 bg-muted/15 flex flex-col gap-1.5 sm:gap-2 shrink-0">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-2">
+                  {/* Segmented Destination Tabs */}
+                  <div
+                    role="tablist"
+                    aria-label={t("dispatchTarget.title")}
+                    className="grid grid-cols-2 sm:flex sm:flex-1 gap-1 p-0.5 sm:p-1 rounded-lg bg-background border border-border min-w-0"
+                  >
+                    {(
+                      [
+                        {
+                          id: "auto" as const,
+                          label: t("dispatchTarget.tabs.auto"),
+                          icon: <Sparkles className="h-3.5 w-3.5 shrink-0" />,
+                          count: null,
+                        },
+                        {
+                          id: "local" as const,
+                          label: t("dispatchTarget.tabs.local"),
+                          icon: <Laptop className="h-3.5 w-3.5 shrink-0" />,
+                          count: null,
+                        },
+                        {
+                          id: "remote" as const,
+                          label: t("dispatchTarget.tabs.remote"),
+                          icon: <Server className="h-3.5 w-3.5 shrink-0" />,
+                          count: enabledWorkerNodes.length,
+                        },
+                        {
+                          id: "cloud_acp" as const,
+                          label: t("dispatchTarget.tabs.cloudAcp"),
+                          icon: <Cloud className="h-3.5 w-3.5 shrink-0" />,
+                          count: cloudAgents.length,
+                        },
+                      ] as const
+                    ).map((tab) => {
+                      const active = viewedTab === tab.id;
+                      const tabDisabled =
+                        tab.id === "cloud_acp" && teamworkEnabled;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          aria-disabled={tabDisabled}
+                          disabled={tabDisabled}
+                          data-testid={`captain-dispatch-tab-${tab.id}`}
+                          title={
+                            tabDisabled
+                              ? t("dispatchTarget.teamwork.cloudAcpDisabledHint")
+                              : undefined
+                          }
+                          onClick={() => {
+                            if (tabDisabled) return;
+                            handleSelectDestination(tab.id);
+                          }}
+                          className={cn(
+                            "sm:flex-auto min-w-0 inline-flex items-center justify-center gap-1.5 px-2 py-1 sm:py-1.5 rounded-md text-[11px] transition-colors",
+                            tabDisabled
+                              ? "opacity-45 cursor-not-allowed text-muted-foreground"
+                              : active
+                                ? "bg-accent text-foreground font-semibold shadow-sm"
+                                : "text-muted-foreground hover:text-foreground hover:bg-accent/50 font-medium",
+                          )}
+                        >
+                          {tab.icon}
+                          <span className="truncate">{tab.label}</span>
+                          {tab.count !== null && (
+                            <span className="text-[10px] font-mono opacity-75 shrink-0">
+                              ({tab.count})
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {((!isProjectScopedCaptain && projects.length > 0) ||
+                    (isProjectScopedCaptain && resolvedCurrentProjectLabel)) && (
+                    <div className="order-first sm:order-last flex items-center shrink-0">
+                      {!isProjectScopedCaptain && projects.length > 0 && (
+                        <div className="w-full sm:w-[175px]">
+                          <SearchableConfigSelect
+                            dataTestId="captain-dispatch-project-select"
+                            ariaLabel={t("dispatchTarget.project.aria")}
+                            optionName={t("dispatchTarget.project.label")}
+                            choices={projectChoices}
+                            value={draft.projectId ?? ""}
+                            emptyOptionLabel={t("dispatchTarget.project.autoOption")}
+                            placeholder={t("dispatchTarget.project.autoOption")}
+                            alwaysShowSearch={projects.length > 5}
+                            stopPropagation={true}
+                            variant="compact"
+                            triggerClassName="w-full h-7 text-[11px]"
+                            onChange={handleSelectProject}
+                          />
+                        </div>
+                      )}
+                      {isProjectScopedCaptain && resolvedCurrentProjectLabel && (
+                        <span
+                          data-testid="captain-dispatch-fixed-project"
+                          title={t("dispatchTarget.project.fixedProjectTitle")}
+                          className="inline-flex items-center gap-1 rounded-md border border-border bg-background/70 px-2 py-1 text-[11px] text-muted-foreground max-w-full sm:max-w-[175px]"
+                        >
+                          <FolderGit2 className="h-3 w-3 shrink-0" />
+                          <span className="truncate">
+                            {resolvedCurrentProjectLabel}
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {teamworkEnabled && (
+                  <div
+                    role="note"
+                    data-testid="captain-dispatch-teamwork-cloud-hint"
+                    className="px-2.5 py-1.5 rounded-md border border-violet-500/30 bg-violet-500/10 text-[11px] text-violet-700 dark:text-violet-300 leading-snug"
+                  >
+                    {t("dispatchTarget.teamwork.cloudAcpDisabledHint")}
+                  </div>
+                )}
+
+                {/* Live Worker Telemetry Strip (Local / Remote / Cloud ACP) */}
+                {viewedTab === "local" && (
+                  <div
+                    data-testid="captain-dispatch-local-telemetry"
+                    className="flex items-center justify-between gap-2 flex-wrap px-2.5 py-1 sm:py-1.5 rounded-lg border border-border/80 bg-background text-[11px]"
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-300">
+                      <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
+                      <Laptop className="h-3 w-3 shrink-0" />
+                      <span>{t("dispatchTarget.local.hostLabel")}</span>
+                    </span>
+                    <span className="font-mono text-[10.5px] text-muted-foreground flex items-center gap-2 flex-wrap">
+                      {isLoadingHostTelemetry && !hostSnapshot ? (
+                        <span className="inline-flex items-center gap-1">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          {t("dispatchTarget.local.loadingTelemetry")}
+                        </span>
+                      ) : hostSnapshot ? (
+                        <>
+                          <span>
+                            {t("dispatchTarget.local.slots", {
+                              active: hostSnapshot.activeLocalWorkstreams,
+                              max: hostSnapshot.maxConcurrentLocalWorkstreams,
+                            })}
+                          </span>
+                          {hostSnapshot.queuedLocalWorkstreams > 0 && (
+                            <span className="text-amber-600 dark:text-amber-400">
+                              ·{" "}
+                              {t("dispatchTarget.local.queued", {
+                                count: hostSnapshot.queuedLocalWorkstreams,
+                              })}
+                            </span>
+                          )}
+                          <span>
+                            ·{" "}
+                            {t("dispatchTarget.local.cpuRam", {
+                              cpu: formatPercent(hostSnapshot.cpuUsagePercent),
+                              ram: formatPercent(hostSnapshot.ramUsedPercent),
+                            })}
+                          </span>
+                        </>
+                      ) : (
+                        <span>{t("dispatchTarget.local.telemetryUnavailable")}</span>
+                      )}
+                    </span>
+                  </div>
+                )}
+
+                {viewedTab === "remote" && enabledWorkerNodes.length > 0 && (
+                  <div
+                    data-testid="captain-dispatch-remote-workers-list"
+                    className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-[112px] overflow-y-auto"
+                  >
+                    {enabledWorkerNodes.map((node) => {
+                      const selected = draft.workerNodeId === node.id;
+                      const status = workerTelemetryById[node.id];
+                      const online = status ? status.online : null;
+                      const tel = status?.telemetry ?? null;
+                      const activeCount =
+                        status?.activeWorkstreams ?? tel?.activeWorkstreams ?? 0;
+                      const queuedCount =
+                        status?.queuedWorkstreams ?? tel?.queuedWorkstreams ?? 0;
+                      const osLabel = [node.os, node.arch]
+                        .filter(Boolean)
+                        .join("/");
+
+                      return (
+                        <button
+                          key={node.id}
+                          type="button"
+                          data-testid={`captain-dispatch-worker-card-${node.id}`}
+                          aria-pressed={selected}
+                          onClick={() => handleSelectRemoteWorker(node.id)}
+                          className={cn(
+                            "flex flex-col gap-0.5 px-2.5 py-1.5 rounded-lg border text-left transition-colors min-w-0",
+                            selected
+                              ? "border-sky-500/60 bg-sky-500/10 ring-1 ring-sky-500/25"
+                              : "border-border/80 bg-background hover:border-primary/40 hover:bg-accent/40",
+                          )}
+                        >
+                          <div className="flex items-center justify-between gap-1.5 text-[11px] font-semibold">
+                            <span className="inline-flex items-center gap-1.5 min-w-0">
+                              <span
+                                className={cn(
+                                  "h-2 w-2 rounded-full shrink-0",
+                                  online === true
+                                    ? "bg-emerald-500"
+                                    : online === false
+                                      ? "bg-rose-500"
+                                      : "bg-muted-foreground/50",
+                                )}
+                                title={
+                                  online === true
+                                    ? t("dispatchTarget.remote.online")
+                                    : online === false
+                                      ? t("dispatchTarget.remote.offline")
+                                      : undefined
+                                }
+                              />
+                              <Server className="h-3 w-3 text-sky-500 shrink-0" />
+                              <span className="truncate">{node.name}</span>
+                            </span>
+                            {osLabel && (
+                              <span className="font-mono text-[9.5px] text-muted-foreground shrink-0">
+                                {osLabel}
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-mono text-[10px] text-muted-foreground truncate">
+                            {isLoadingWorkerTelemetry && !status ? (
+                              t("dispatchTarget.remote.telemetryUnavailable")
+                            ) : tel ? (
+                              <>
+                                {t("dispatchTarget.remote.activeCount", {
+                                  count: activeCount,
+                                })}
+                                {queuedCount > 0
+                                  ? ` · ${t("dispatchTarget.remote.queuedCount", {
+                                      count: queuedCount,
+                                    })}`
+                                  : ""}
+                                {" · "}
+                                {t("dispatchTarget.remote.cpuRam", {
+                                  cpu: formatPercent(tel.cpuUsagePercent),
+                                  ram: formatPercent(tel.ramUsedPercent),
+                                })}
+                              </>
+                            ) : status && !status.online ? (
+                              <span className="text-rose-500">
+                                {t("dispatchTarget.remote.offline")}
+                              </span>
+                            ) : (
+                              t("dispatchTarget.remote.telemetryUnavailable")
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {viewedTab === "cloud_acp" && cloudAgents.length > 0 && (
+                  <div
+                    data-testid="captain-dispatch-cloud-agents-strip"
+                    className="flex items-center gap-1.5 flex-nowrap overflow-x-auto sm:flex-wrap sm:overflow-x-visible [scrollbar-width:thin]"
+                  >
+                    {cloudAgents.map((agent) => {
+                      const selected = draft.agentId === agent.id;
+                      const isHermes = agent.transport === "hermes-gateway";
+                      return (
+                        <button
+                          key={agent.id}
+                          type="button"
+                          data-testid={`captain-dispatch-cloud-agent-${agent.id}`}
+                          aria-pressed={selected}
+                          onClick={() => handleSelectAgent(agent.id)}
+                          className={cn(
+                            "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0",
+                            selected
+                              ? isHermes
+                                ? "border-violet-500/50 bg-violet-500/15 text-violet-700 dark:text-violet-300"
+                                : "border-cyan-500/50 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300"
+                              : "border-border bg-background text-muted-foreground hover:text-foreground hover:bg-accent/50",
+                          )}
+                        >
+                          <Cloud className="h-3 w-3 shrink-0" />
+                          <span>{agent.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               {viewedTab === "auto" ? (
                 <div className="px-5 py-6 text-center space-y-1.5">
                   <div className="text-xs font-semibold text-foreground">
@@ -1143,7 +1148,10 @@ export default function CaptainDispatchTargetControl({
             </div>
 
             {/* Flyout Footer: Persistence Scope + Reset / Done */}
-            <div className="px-3 py-2 border-t border-border/80 bg-card flex items-center justify-between gap-2 flex-wrap shrink-0">
+            <div
+              data-testid="captain-dispatch-target-footer"
+              className="px-3 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:pb-2 border-t border-border/80 bg-card flex items-center justify-between gap-2 flex-wrap shrink-0"
+            >
               <div
                 role="group"
                 aria-label={t("dispatchTarget.scope.groupAria")}

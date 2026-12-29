@@ -317,12 +317,22 @@ export default function UnifiedModelPicker({
 
       <div
         className={cn(
-          "flex flex-col md:flex-row flex-1 min-h-0 overflow-hidden",
-          embedded ? "md:h-[268px]" : "md:flex-none md:h-[320px]",
+          "flex flex-col md:flex-row",
+          embedded
+            ? "shrink-0 md:h-[268px] md:overflow-hidden"
+            : "flex-1 min-h-0 overflow-hidden md:flex-none md:h-[320px]",
         )}
       >
         {/* Left Rail (desktop) / Top Agent Pills (mobile): Favorites + ACP Agents + Manage */}
-        <div className="w-full max-h-[124px] overflow-y-auto md:max-h-none md:overflow-y-visible md:w-44 shrink-0 border-b md:border-b-0 md:border-r border-border/70 bg-muted/25 flex flex-wrap md:flex-col md:flex-nowrap items-center md:items-stretch p-2 md:py-2 md:px-1.5 gap-1.5 md:gap-1">
+        <div
+          data-testid="model-picker-agent-strip"
+          className={cn(
+            "w-full shrink-0 border-b md:border-b-0 md:border-r border-border/70 bg-muted/25 flex items-center md:items-stretch",
+            "flex-nowrap overflow-x-auto overscroll-x-contain py-1.5 px-2 gap-1.5 [scrollbar-width:thin]",
+            "sm:flex-wrap sm:overflow-x-visible sm:max-h-[104px] sm:overflow-y-auto sm:p-2",
+            "md:max-h-none md:overflow-y-visible md:w-44 md:h-full md:flex-col md:flex-nowrap md:py-2 md:px-1.5 md:gap-1",
+          )}
+        >
           <button
             type="button"
             aria-label="Filter favorite models"
@@ -330,7 +340,7 @@ export default function UnifiedModelPicker({
             title="Starred models"
             onClick={() => setFavoritesOnly((v) => !v)}
             className={cn(
-              "shrink-0 w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-xs transition-colors",
+              "shrink-0 whitespace-nowrap w-auto md:w-full h-8 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-xs transition-colors",
               favoritesOnly
                 ? "bg-amber-500/15 text-amber-400 font-medium ring-1 ring-amber-500/35 md:ring-0"
                 : "bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent",
@@ -347,7 +357,7 @@ export default function UnifiedModelPicker({
 
           <div className="hidden md:block h-px bg-border/60 my-0.5 mx-1 shrink-0" />
 
-          <div className="contents md:flex md:flex-col md:flex-1 md:overflow-y-auto md:gap-0.5">
+          <div className="contents md:flex md:flex-col md:flex-1 md:min-h-0 md:overflow-y-auto md:gap-0.5">
             {isRemoteWorkerMode && (
               <div className="hidden md:flex items-center gap-1.5 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-sky-400/90">
                 <Server className="h-3 w-3 shrink-0" />
@@ -364,7 +374,7 @@ export default function UnifiedModelPicker({
                   onSelectAgent("");
                 }}
                 className={cn(
-                  "relative w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
+                  "relative whitespace-nowrap w-auto md:w-full h-8 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
                   !selectedAgentId
                     ? "bg-primary/15 text-foreground font-medium ring-1 ring-primary/40 md:bg-accent md:ring-0"
                     : "bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent/60",
@@ -397,7 +407,7 @@ export default function UnifiedModelPicker({
                     onSelectAgent(conn.id);
                   }}
                   className={cn(
-                    "relative w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
+                    "relative whitespace-nowrap w-auto md:w-full h-8 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
                     isActive
                       ? "bg-primary/15 text-foreground font-medium ring-1 ring-primary/40 md:bg-accent md:ring-0"
                       : "bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent/60",
@@ -423,7 +433,7 @@ export default function UnifiedModelPicker({
             {isRemoteWorkerMode &&
               isLoadingRemoteAgents &&
               effectiveAgents.length === 0 && (
-                <div className="flex items-center gap-1.5 px-2 py-1.5 text-[11px] text-muted-foreground">
+                <div className="flex items-center gap-1.5 px-2 py-1.5 text-[11px] text-muted-foreground whitespace-nowrap shrink-0">
                   <Loader2 className="h-3 w-3 animate-spin shrink-0" />
                   <span className="truncate">Probing agents…</span>
                 </div>
@@ -435,7 +445,7 @@ export default function UnifiedModelPicker({
                 title={emptyAgentFallbackLabel}
                 onClick={() => onSelectAgent("")}
                 className={cn(
-                  "relative w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
+                  "relative whitespace-nowrap w-auto md:w-full h-8 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-left text-xs transition-colors shrink-0",
                   !selectedAgentId
                     ? "bg-primary/15 text-foreground font-medium ring-1 ring-primary/40 md:bg-accent md:ring-0"
                     : "bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent/60",
@@ -462,7 +472,7 @@ export default function UnifiedModelPicker({
                   if (!embedded) onOpenChange(false);
                   onManageAgents();
                 }}
-                className="shrink-0 w-auto md:w-full min-h-9 md:min-h-0 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-xs bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+                className="shrink-0 whitespace-nowrap w-auto md:w-full h-8 md:h-7 px-2.5 md:px-2 rounded-lg md:rounded-md flex items-center gap-1.5 text-xs bg-background/60 md:bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
               >
                 <Plus className="h-3.5 w-3.5 md:h-3 md:w-3 shrink-0" />
                 <span className="truncate">Manage agents</span>
@@ -472,8 +482,16 @@ export default function UnifiedModelPicker({
         </div>
 
         {/* Middle Pane: Searchable Models */}
-        <div className="w-full flex flex-col flex-1 min-w-0 min-h-0">
-          <div className="p-2 border-b border-border/60 shrink-0">
+        <div
+          data-testid="model-picker-models-pane"
+          className={cn(
+            "w-full flex flex-col min-w-0",
+            embedded
+              ? "shrink-0 min-h-[220px] md:shrink md:flex-1 md:min-h-0 md:h-full"
+              : "flex-1 min-h-0",
+          )}
+        >
+          <div className="p-1.5 sm:p-2 border-b border-border/60 shrink-0">
             <div className="relative">
               <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 md:left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
@@ -505,7 +523,15 @@ export default function UnifiedModelPicker({
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto p-1.5 space-y-0.5">
+          <div
+            data-testid="model-picker-models-list"
+            className={cn(
+              "overflow-y-auto p-1.5 space-y-0.5",
+              embedded
+                ? "min-h-[168px] max-h-[260px] md:flex-1 md:min-h-0 md:max-h-none"
+                : "flex-1 min-h-0",
+            )}
+          >
             {!selectedAgentId ? (
               <div className="px-2.5 py-4 text-xs text-muted-foreground">
                 {emptyAgentDescription ??
@@ -576,7 +602,7 @@ export default function UnifiedModelPicker({
                             onOpenChange(false);
                           }
                         }}
-                        className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 md:px-2 py-2.5 md:py-1.5 text-left text-sm md:text-xs"
+                        className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 md:px-2 py-2 md:py-1.5 text-left text-sm md:text-xs"
                       >
                         <div className="min-w-0">
                           <div className="truncate font-medium">
@@ -642,7 +668,7 @@ export default function UnifiedModelPicker({
 
         {/* Right Pane: Reasoning / Thinking Level */}
         {reasoningOpt && reasoningOpt.options.length > 0 && (
-          <div className="w-full md:w-44 border-t md:border-t-0 md:border-l border-border/70 flex flex-col min-w-0 shrink-0">
+          <div className="w-full md:w-44 md:h-full md:overflow-hidden border-t md:border-t-0 md:border-l border-border/70 flex flex-col min-w-0 shrink-0">
             <div className="px-3 py-1.5 md:py-2 border-b border-border/60 flex items-center justify-between gap-1.5 shrink-0">
               <span className="text-xs font-medium text-foreground truncate">
                 {reasoningOpt.name}
@@ -653,7 +679,7 @@ export default function UnifiedModelPicker({
                 </span>
               )}
             </div>
-            <div className="flex flex-row flex-wrap md:flex-col gap-1.5 md:gap-0 md:space-y-0.5 p-2 md:p-1.5 md:flex-1 md:overflow-y-auto">
+            <div className="flex flex-row flex-wrap md:flex-col gap-1.5 md:gap-0 md:space-y-0.5 p-2 md:p-1.5 md:flex-1 md:min-h-0 md:overflow-y-auto">
               {reasoningOpt.options.map((choice) => {
                 const isSelected = reasoningOpt.currentValue === choice.value;
                 return (
@@ -685,7 +711,14 @@ export default function UnifiedModelPicker({
 
       {/* Footer: Active agent & extra config options (e.g. Mode, Devin Cloud options) */}
       {otherOpts.length >= 2 ? (
-        <div className="border-t border-border/70 bg-muted/20 px-3 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] md:py-2.5 space-y-2 shrink-0">
+        <div
+          className={cn(
+            "border-t border-border/70 bg-muted/20 px-3 space-y-2 shrink-0",
+            embedded
+              ? "py-2"
+              : "pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] md:py-2.5",
+          )}
+        >
           <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
             <span className="font-medium uppercase tracking-wider">
               Session Options
@@ -770,7 +803,14 @@ export default function UnifiedModelPicker({
           </div>
         </div>
       ) : (
-        <div className="border-t border-border/70 bg-muted/20 px-3 md:px-2.5 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
+        <div
+          className={cn(
+            "border-t border-border/70 bg-muted/20 px-3 md:px-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0",
+            embedded
+              ? "py-1.5"
+              : "pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:py-1.5",
+          )}
+        >
           <span className="text-muted-foreground truncate">
             {isRemoteWorkerMode
               ? `${activeAgent ? `${activeAgent.name} (${activeAgent.transport})` : emptyAgentFallbackLabel} · ${workerNodeName}`
@@ -853,7 +893,10 @@ export default function UnifiedModelPicker({
 
   if (embedded) {
     return (
-      <div className="flex flex-col min-h-0 flex-1 overflow-hidden">
+      <div
+        data-testid="unified-model-picker-embedded"
+        className="flex flex-col shrink-0"
+      >
         {pickerBody}
       </div>
     );
