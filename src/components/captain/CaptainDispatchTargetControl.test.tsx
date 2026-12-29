@@ -494,4 +494,139 @@ describe("CaptainDispatchTargetControl", () => {
       "true",
     );
   });
+
+  it("keeps header and footer pinned around a scrollable body with a non-collapsing embedded model picker and 6+ agents on mobile", async () => {
+    const sixRemoteAgents = [
+      { id: "rem-codex", name: "Codex", transport: "stdio", isDefault: false },
+      { id: "rem-devin", name: "Devin CLI", transport: "stdio", isDefault: false },
+      { id: "rem-gemini", name: "Gemini CLI", transport: "stdio", isDefault: true },
+      { id: "rem-hermes", name: "Hermes (Local)", transport: "stdio", isDefault: false },
+      { id: "rem-omp", name: "Oh My Pi (OMP)", transport: "stdio", isDefault: false },
+      { id: "rem-opencode", name: "OpenCode", transport: "stdio", isDefault: false },
+    ];
+    probeWorkerNodeMock.mockResolvedValue({
+      node: workerNodes[0],
+      online: true,
+      capabilities: {
+        os: "linux",
+        arch: "x86_64",
+        version: "0.1.140",
+        gitAvailable: true,
+        agents: sixRemoteAgents,
+      },
+      telemetry: remoteTelemetry[0].telemetry,
+    });
+    probeWorkerAgentConfigOptionsMock.mockResolvedValue([
+      {
+        id: "model",
+        name: "Model",
+        type: "select",
+        category: "model",
+        currentValue: "gpt-5.4",
+        options: [
+          { value: "gpt-5.4", name: "GPT-5.4", description: "Flagship coding model" },
+          { value: "gpt-5.4-mini", name: "GPT-5.4 Mini", description: "Fast everyday edits" },
+          { value: "o4-mini", name: "o4-mini", description: "Compact reasoning" },
+          { value: "claude-opus-4-6", name: "Claude Opus 4.6", description: "Deep architecture" },
+          { value: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", description: "Balanced speed" },
+        ],
+      },
+      {
+        id: "reasoning_effort",
+        name: "Reasoning",
+        type: "select",
+        category: "reasoning",
+        currentValue: "medium",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ]);
+
+    render(<Harness />);
+
+    fireEvent.click(screen.getByTestId("captain-dispatch-target-trigger"));
+    fireEvent.click(screen.getByTestId("captain-dispatch-tab-remote"));
+
+    const popover = screen.getByTestId("captain-dispatch-target-popover");
+    const header = screen.getByTestId("captain-dispatch-target-header");
+    const body = screen.getByTestId("captain-dispatch-target-body");
+    const footer = screen.getByTestId("captain-dispatch-target-footer");
+
+    // Adaptive dvh height + pinned header/footer + single smooth scrollable body
+    expect(popover.className).toContain("max-h-[min(88dvh,720px)]");
+    expect(header.className).toContain("shrink-0");
+    expect(footer.className).toContain("shrink-0");
+    expect(body.className).toContain("flex-1");
+    expect(body.className).toContain("min-h-0");
+    expect(body.className).toContain("overflow-y-auto");
+    expect(body.className).toContain("overscroll-contain");
+
+    // Wait for all 6 remote agents to render in compact single-row mobile horizontal strip
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Agent OpenCode" })).toBeInTheDocument();
+    });
+    for (const ag of sixRemoteAgents) {
+      expect(screen.getByRole("button", { name: `Agent ${ag.name}` })).toBeInTheDocument();
+    }
+
+    const agentStrip = screen.getByTestId("model-picker-agent-strip");
+    expect(agentStrip.className).toContain("flex-nowrap");
+    expect(agentStrip.className).toContain("overflow-x-auto");
+    expect(agentStrip.className).toContain("sm:flex-wrap");
+
+    // Embedded picker & models pane must never collapse/shrink to a slit on mobile
+    const embeddedRoot = screen.getByTestId("unified-model-picker-embedded");
+    const modelsPane = screen.getByTestId("model-picker-models-pane");
+    const modelsList = screen.getByTestId("model-picker-models-list");
+    expect(embeddedRoot.className).toContain("shrink-0");
+    expect(embeddedRoot.className).not.toContain("overflow-hidden");
+    expect(modelsPane.className).toContain("shrink-0");
+    expect(modelsPane.className).toContain("min-h-[220px]");
+    expect(modelsList.className).toContain("min-h-[168px]");
+    expect(modelsList.className).toContain("overflow-y-auto");
+
+    // Select Codex -> search & filter models -> pick GPT-5.4 Mini + High reasoning -> Done
+    fireEvent.click(screen.getByRole("button", { name: "Agent Codex" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /^GPT-5\.4 Mini/ })).toBeInTheDocument();
+    });
+
+    const searchInput = screen.getByLabelText("Search models");
+    fireEvent.change(searchInput, { target: { value: "Mini" } });
+    expect(screen.getByRole("button", { name: /^GPT-5\.4 Mini/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^o4-mini/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Claude Opus 4\.6/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^GPT-5\.4 Mini/ }));
+    fireEvent.click(screen.getByRole("button", { name: "High" }));
+
+    expect(screen.getByTestId("captain-dispatch-target-active-chip")).toHaveTextContent(
+      "Linux · GPT-5.4 Mini (High)",
+    );
+
+    fireEvent.click(screen.getByTestId("captain-dispatch-done-btn"));
+    expect(screen.queryByTestId("captain-dispatch-target-popover")).not.toBeInTheDocument();
+  });
+
+  it("closes an open Project dropdown on Escape without dismissing the Dispatch Target modal underneath", () => {
+    render(<Harness />);
+
+    fireEvent.click(screen.getByTestId("captain-dispatch-target-trigger"));
+    fireEvent.click(screen.getByTestId("captain-dispatch-project-select"));
+    expect(screen.getByRole("option", { name: /Helix/i })).toBeInTheDocument();
+
+    // First Escape closes only the portaled SearchableConfigSelect popover
+    const projectOption = screen.getByRole("option", { name: /Helix/i });
+    fireEvent.keyDown(projectOption, { key: "Escape" });
+
+    expect(screen.queryByRole("option", { name: /Helix/i })).not.toBeInTheDocument();
+    expect(screen.getByTestId("captain-dispatch-target-popover")).toBeInTheDocument();
+
+    // Second Escape closes the Dispatch Target modal itself
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("captain-dispatch-target-popover")).not.toBeInTheDocument();
+  });
 });
