@@ -9,7 +9,7 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
-import { CheckCircle2, Clock, GitBranch, GitMerge, Loader2 } from "lucide-react";
+import { CheckCircle2, Clock, GitMerge, Loader2 } from "lucide-react";
 import {
   BRAND,
   CAPTAIN_WORKFLOW_CUES,
@@ -35,10 +35,10 @@ import {
   CaptainWorkflowViewKey,
   getCaptainWorkflowTargetRect,
   getCaptainWorkflowTransformOrigin,
-  getCaptainWorkflowTypingSrc,
+  isWakeupsPillCoveredByDrawer,
 } from "./components/CaptainWorkflowFrame";
 
-export const CAPTAIN_WORKFLOW_FRAMES = CAPTAIN_WORKFLOW_DURATION_FRAMES; // 840f / 28.0s
+export const CAPTAIN_WORKFLOW_FRAMES = CAPTAIN_WORKFLOW_DURATION_FRAMES; // 930f / 31.0s
 
 export interface HelixCaptainWorkflowProps {
   format?: PromoFormat;
@@ -103,50 +103,41 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
 
   const { cues } = CAPTAIN_WORKFLOW_CUES;
 
-  // Section boundaries driven directly by cues.json via getCaptainWorkflowSection
-  const secHook = getCaptainWorkflowSection("hook"); // 0 - 96f (0.0s - 3.2s)
-  const secDispatch = getCaptainWorkflowSection("dispatch"); // 96 - 195f (3.2s - 6.5s)
-  const secWorkstreams = getCaptainWorkflowSection("workstreamsWakeups"); // 195 - 375f (6.5s - 12.5s)
-  const secInbox = getCaptainWorkflowSection("inboxAlert"); // 375 - 555f (12.5s - 18.5s)
-  const secMilestone = getCaptainWorkflowSection("milestoneDiff"); // 555 - 750f (18.5s - 25.0s)
-  const secOutro = getCaptainWorkflowSection("outro"); // 750 - 840f (25.0s - 28.0s)
+  // 5-Act linear section boundaries driven directly from cues.json
+  const secHook = getCaptainWorkflowSection("hook"); // 0 - 135f (0.0s - 4.5s)
+  const secDecision = getCaptainWorkflowSection("decision"); // 135 - 345f (4.5s - 11.5s)
+  const secWorkstreams = getCaptainWorkflowSection("workstreamsWakeups"); // 345 - 555f (11.5s - 18.5s)
+  const secMilestone = getCaptainWorkflowSection("milestoneMerge"); // 555 - 825f (18.5s - 27.5s)
+  const secOutro = getCaptainWorkflowSection("outro"); // 825 - 930f (27.5s - 31.0s)
 
-  // Act 1: Hook (Chaos -> Exhale)
-  const CHAOS_ALERT_1 = cues.chaosAlert1.frame; // 15
-  const CHAOS_ALERT_2 = cues.chaosAlert2.frame; // 36
-  const CURSOR_TO_SIMPLE = cues.cursorToSimple.frame; // 54
+  // Act 1: Chaos -> Calm
+  const CHAOS_ALERT_1 = cues.chaosAlert1.frame; // 18
+  const CHAOS_ALERT_2 = cues.chaosAlert2.frame; // 42
+  const CURSOR_TO_SIMPLE = cues.cursorToSimple.frame; // 57
   const BREATH_MUTE = cues.breathMute.frame; // 78
-  const SIMPLE_TOGGLE_CLICK = cues.simpleToggleClick.frame; // 87
+  const SIMPLE_TOGGLE_CLICK = cues.simpleToggleClick.frame; // 90
+  const BLISS_BLOOM = cues.blissBloom.frame; // 99
 
-  // Act 2: Fast Captain Dispatch
-  const BLISS_BLOOM = cues.blissBloom.frame; // 96
-  const PROMPT_TYPE_START = cues.promptTypeStart.frame; // 105
-  const PROMPT_DISPATCH = cues.promptDispatch.frame; // 153
-  const CAPTAIN_REPLY = cues.captainReply.frame; // 168
+  // Act 2: One Decision, 1 Click + Payoff Hold
+  const DECISION_FOCUS = cues.decisionFocusReveal.frame; // 174
+  const ALERT_DECISION_CLICK = cues.alertDecisionClick.frame; // 222
+  const ALERT_RESOLVED = cues.alertResolvedChime.frame; // 228
 
-  // Act 3: Workstreams + 0-Token Wakeup
-  const WORKSTREAMS_CLICK = cues.workstreamsClick.frame; // 204
-  const WORKSTREAMS_OPEN = cues.workstreamsDrawerOpen.frame; // 210
-  const WAKEUPS_CLICK = cues.wakeupsClick.frame; // 282
-  const WAKEUPS_OPEN = cues.wakeupsPopoverOpen.frame; // 288
+  // Act 3: Workstreams + 0-Token Wakeups
+  const WORKSTREAMS_CLICK = cues.workstreamsClick.frame; // 357
+  const WORKSTREAMS_OPEN = cues.workstreamsDrawerOpen.frame; // 363
+  const WAKEUPS_CLICK = cues.wakeupsClick.frame; // 444
+  const WAKEUPS_OPEN = cues.wakeupsPopoverOpen.frame; // 450
 
-  // Act 4: Unified Inbox -> Jump -> Cause-and-Effect Resolution
-  const NEEDS_ATTENTION_CLICK = cues.needsAttentionClick.frame; // 384
-  const INBOX_OPEN = cues.inboxOpen.frame; // 390
-  const INBOX_JUMP_CLICK = cues.inboxJumpClick.frame; // 444
-  const ALERT_HIGHLIGHT = cues.alertHighlightRing.frame; // 450
-  const ALERT_DECISION_CLICK = cues.alertDecisionClick.frame; // 504
-  const ALERT_RESOLVED = cues.alertResolvedChime.frame; // 510
-
-  // Act 5: CI Flip-to-Green -> Diff -> 1-Click PR Merge
+  // Act 4: Green CI -> Diff -> 1-Click PR Merge + Payoff Hold
   const CI_CHECKS_GREEN = cues.ciChecksGreen.frame; // 588
   const DIFF_VIEWER_OPEN = cues.diffViewerOpen.frame; // 636
-  const PR_MERGE_REVEAL = cues.prMergeReveal.frame; // 681
-  const PR_MERGE_CLICK = cues.prMergeClick.frame; // 708
-  const PR_MERGED_CHIME = cues.prMergedChime.frame; // 714
+  const PR_MERGE_REVEAL = cues.prMergeReveal.frame; // 690
+  const PR_MERGE_CLICK = cues.prMergeClick.frame; // 738
+  const PR_MERGED_CHIME = cues.prMergedChime.frame; // 744
 
-  // Act 6: Sharpened Brand Outro (full 3.0s clean hold with zero blank transition gap)
-  const OUTRO_SCALE_OUT = secOutro.startFrame; // 750
+  // Act 5: Sharpened Brand Outro (full 3.5s clean hold with smooth overlap)
+  const OUTRO_SCALE_OUT = secOutro.startFrame; // 825
   const APP_EXIT_FRAMES = 9;
 
   const appExitProgress = interpolate(
@@ -161,42 +152,26 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
   );
   const appOpacity = 1 - appExitProgress;
   const appExitScale = 1 - 0.05 * appExitProgress;
-  const outroStartFrame = OUTRO_SCALE_OUT + 4; // 754f — smooth overlap so zero black/blank frames
+  const outroStartFrame = OUTRO_SCALE_OUT + 4; // 829f — zero blank frames
   const showOutro = frame >= outroStartFrame;
 
   // -------------------------------------------------------------------------
-  // Active UI Screenshot & Smooth Cause-and-Effect Crossfade State Machine
+  // Active UI Screenshot & Smooth Cause-and-Effect State Machine
   // -------------------------------------------------------------------------
   const isChaos = frame < SIMPLE_TOGGLE_CLICK;
   const isSimpleMode =
     !isChaos && (frame < DIFF_VIEWER_OPEN || frame >= PR_MERGE_REVEAL);
+  const wakeupsHiddenOnDrawer = isWakeupsPillCoveredByDrawer(variant);
 
   let view: CaptainWorkflowViewKey = "advancedTiled";
   let overlayView: CaptainWorkflowViewKey | undefined;
   let overlayOpacity = 0;
-  let customSrc: string | undefined;
 
   if (frame < SIMPLE_TOGGLE_CLICK) {
     view = "advancedTiled";
-  } else if (frame < WORKSTREAMS_OPEN) {
-    view = "simpleCaptainClean";
-    if (frame >= PROMPT_TYPE_START && frame < PROMPT_DISPATCH) {
-      const typingProgress = interpolate(
-        frame,
-        [PROMPT_TYPE_START, PROMPT_DISPATCH - 3],
-        [0, 15],
-        { extrapolateLeft: "clamp", extrapolateRight: "clamp" },
-      );
-      customSrc = getCaptainWorkflowTypingSrc(variant, typingProgress);
-    }
-  } else if (frame < WAKEUPS_OPEN) {
-    view = "workstreamsDrawer";
-  } else if (frame < INBOX_OPEN) {
-    view = "wakeupsPopover";
-  } else if (frame < ALERT_HIGHLIGHT) {
-    view = "unifiedInbox";
   } else if (frame < ALERT_RESOLVED) {
-    view = "alertJumpHighlight";
+    // Same exact settled DOM screenshot where alertCard & alertDecisionPill were measured (0px drift!)
+    view = "simpleCaptainClean";
     if (frame >= ALERT_DECISION_CLICK) {
       overlayView = "alertResolved";
       overlayOpacity = interpolate(
@@ -210,8 +185,19 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
         },
       );
     }
-  } else if (frame < secMilestone.startFrame) {
+  } else if (frame < WORKSTREAMS_OPEN) {
+    // Generous breathing room on resolved emerald state, then cursor glides to Workstreams
     view = "alertResolved";
+  } else if (frame < WAKEUPS_OPEN) {
+    // On narrow vertical viewports where the drawer sheet covers the header wakeups pill,
+    // cleanly dismiss the sheet right as the cursor approaches wakeupsPill so the click lands visibly on the button.
+    if (wakeupsHiddenOnDrawer && frame >= WAKEUPS_CLICK - 18) {
+      view = "alertResolved";
+    } else {
+      view = "workstreamsDrawer";
+    }
+  } else if (frame < secMilestone.startFrame) {
+    view = "wakeupsPopover";
   } else if (frame < DIFF_VIEWER_OPEN) {
     view = "milestoneCard";
     if (frame >= CI_CHECKS_GREEN) {
@@ -230,6 +216,7 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
   } else if (frame < PR_MERGE_REVEAL) {
     view = "diffViewer";
   } else if (frame < PR_MERGED_CHIME) {
+    // Exact settled DOM screenshot where prMergeBtn was measured (0px drift!)
     view = "prReadyToMerge";
     if (frame >= PR_MERGE_CLICK) {
       overlayView = "prMerged";
@@ -245,6 +232,7 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
       );
     }
   } else {
+    // Generous 2.7s payoff hold on vibrant Merged confirmation state
     view = "prMerged";
   }
 
@@ -256,7 +244,6 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
     "workstreamsBtn",
     true,
   );
-  const wakeupsRect = getCaptainWorkflowTargetRect(variant, "wakeupsPill", true);
   const prMergeBtnRect = getCaptainWorkflowTargetRect(variant, "prMergeBtn", true);
   const mergeClickTarget: CaptainWorkflowTargetKey = prMergeBtnRect
     ? "prMergeBtn"
@@ -274,17 +261,27 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
       highlightColor: BRAND.cyan,
     },
     {
+      startFrame: ALERT_DECISION_CLICK - 22,
+      clickFrame: ALERT_DECISION_CLICK,
+      endFrame: ALERT_RESOLVED + 8,
+      target: "alertDecisionPill",
+      from: { x: 0.58, y: 0.64 },
+      rippleColor: BRAND.emerald,
+      rippleDiameter: 480,
+      highlightColor: BRAND.amber,
+    },
+    {
       startFrame: WORKSTREAMS_CLICK - 14,
       clickFrame: WORKSTREAMS_CLICK,
       endFrame: WORKSTREAMS_OPEN + 8,
       target: "workstreamsBtn",
-      from: { x: 0.54, y: 0.36 },
+      from: { x: 0.52, y: 0.38 },
       rippleColor: BRAND.electricCyan,
       rippleDiameter: 380,
       highlightColor: BRAND.electricCyan,
     },
     {
-      startFrame: WAKEUPS_CLICK - 14,
+      startFrame: WAKEUPS_CLICK - 16,
       clickFrame: WAKEUPS_CLICK,
       endFrame: WAKEUPS_OPEN + 8,
       target: "wakeupsPill",
@@ -296,43 +293,11 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
       highlightColor: BRAND.electricCyan,
     },
     {
-      startFrame: NEEDS_ATTENTION_CLICK - 14,
-      clickFrame: NEEDS_ATTENTION_CLICK,
-      endFrame: INBOX_OPEN + 8,
-      target: "needsAttentionBtn",
-      from: wakeupsRect
-        ? { x: wakeupsRect.cx, y: wakeupsRect.cy + 0.1 }
-        : { x: 0.68, y: 0.24 },
-      rippleColor: BRAND.amber,
-      rippleDiameter: 420,
-      highlightColor: BRAND.amber,
-    },
-    {
-      startFrame: INBOX_JUMP_CLICK - 18,
-      clickFrame: INBOX_JUMP_CLICK,
-      endFrame: ALERT_HIGHLIGHT + 6,
-      target: "inboxJumpBtn",
-      from: { x: 0.48, y: 0.48 },
-      rippleColor: BRAND.electricCyan,
-      rippleDiameter: 460,
-      highlightColor: BRAND.electricCyan,
-    },
-    {
-      startFrame: ALERT_DECISION_CLICK - 18,
-      clickFrame: ALERT_DECISION_CLICK,
-      endFrame: ALERT_RESOLVED + 8,
-      target: "alertDecisionPill",
-      from: { x: 0.58, y: 0.64 },
-      rippleColor: BRAND.emerald,
-      rippleDiameter: 480,
-      highlightColor: BRAND.emerald,
-    },
-    {
-      startFrame: PR_MERGE_CLICK - 18,
+      startFrame: PR_MERGE_CLICK - 20,
       clickFrame: PR_MERGE_CLICK,
       endFrame: PR_MERGED_CHIME + 10,
       target: mergeClickTarget,
-      from: { x: 0.54, y: 0.56 },
+      from: { x: 0.52, y: 0.54 },
       rippleColor: BRAND.emerald,
       rippleDiameter: 540,
       highlightColor: BRAND.emerald,
@@ -402,65 +367,54 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
     : 0;
 
   // -------------------------------------------------------------------------
-  // Persistent Luminous Callout Glow Rings (0-token wakeups, Jump, PR Merge)
+  // Persistent Luminous Callout Glow Rings (0px aligned to exact targets)
   // -------------------------------------------------------------------------
-  const glowPulse = 0.78 + 0.22 * Math.sin(frame * 0.24);
+  const glowPulse = 0.8 + 0.2 * Math.sin(frame * 0.22);
   let glowTarget: CaptainWorkflowTargetKey | null = null;
   let glowIntensity = 0;
   let glowColor: string = BRAND.electricCyan;
 
-  if (frame >= WAKEUPS_OPEN && frame < NEEDS_ATTENTION_CLICK - 2) {
+  if (frame >= DECISION_FOCUS && frame < ALERT_RESOLVED) {
+    glowTarget = "alertDecisionPill";
+    glowIntensity =
+      computeFocusEnvelope(
+        frame,
+        DECISION_FOCUS,
+        DECISION_FOCUS + 12,
+        ALERT_DECISION_CLICK + 2,
+        ALERT_RESOLVED,
+      ) * glowPulse;
+    glowColor = BRAND.amber;
+  } else if (frame >= WAKEUPS_OPEN && frame < secMilestone.startFrame - 2) {
     glowTarget = "wakeupsPopover";
     glowIntensity =
       computeFocusEnvelope(
         frame,
         WAKEUPS_OPEN,
-        WAKEUPS_OPEN + 10,
-        NEEDS_ATTENTION_CLICK - 10,
-        NEEDS_ATTENTION_CLICK - 2,
+        WAKEUPS_OPEN + 12,
+        secMilestone.startFrame - 12,
+        secMilestone.startFrame - 2,
       ) * glowPulse;
     glowColor = BRAND.electricCyan;
-  } else if (frame >= INBOX_OPEN + 4 && frame < ALERT_HIGHLIGHT) {
-    glowTarget = "inboxJumpBtn";
-    glowIntensity =
-      computeFocusEnvelope(
-        frame,
-        INBOX_OPEN + 4,
-        INBOX_OPEN + 14,
-        INBOX_JUMP_CLICK + 2,
-        ALERT_HIGHLIGHT,
-      ) * glowPulse;
-    glowColor = BRAND.electricCyan;
-  } else if (frame >= ALERT_HIGHLIGHT && frame < ALERT_RESOLVED) {
-    glowTarget = "alertDecisionPill";
-    glowIntensity =
-      computeFocusEnvelope(
-        frame,
-        ALERT_HIGHLIGHT,
-        ALERT_HIGHLIGHT + 10,
-        ALERT_DECISION_CLICK + 2,
-        ALERT_RESOLVED,
-      ) * glowPulse;
-    glowColor = BRAND.amber;
-  } else if (frame >= PR_MERGE_REVEAL && frame < PR_MERGED_CHIME + 12) {
+  } else if (frame >= PR_MERGE_REVEAL && frame < PR_MERGED_CHIME + 8) {
     glowTarget = mergeClickTarget;
     glowIntensity =
       computeFocusEnvelope(
         frame,
         PR_MERGE_REVEAL,
-        PR_MERGE_REVEAL + 10,
-        PR_MERGE_CLICK + 4,
-        PR_MERGED_CHIME + 12,
+        PR_MERGE_REVEAL + 12,
+        PR_MERGE_CLICK + 2,
+        PR_MERGED_CHIME + 8,
       ) * glowPulse;
     glowColor = BRAND.emerald;
   }
 
   // -------------------------------------------------------------------------
-  // Dynamic Camera Zooms & Continuous Ken Burns Motion (Zero Static Holds!)
+  // Dynamic Camera Zooms (1.35x-1.46x) + Subtle Periphery Dim
   // -------------------------------------------------------------------------
   const hookDrift =
     frame < CURSOR_TO_SIMPLE
-      ? interpolate(frame, [0, CURSOR_TO_SIMPLE], [0.0, 0.045], {
+      ? interpolate(frame, [0, CURSOR_TO_SIMPLE], [0.0, 0.04], {
           extrapolateLeft: "clamp",
           extrapolateRight: "clamp",
         })
@@ -471,69 +425,58 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
     CURSOR_TO_SIMPLE,
     SIMPLE_TOGGLE_CLICK,
     SIMPLE_TOGGLE_CLICK + 2,
-    BLISS_BLOOM + 14,
+    BLISS_BLOOM + 18,
   );
-  const composerFocus = computeFocusEnvelope(
+  const decisionFocus = computeFocusEnvelope(
     frame,
-    PROMPT_TYPE_START - 4,
-    PROMPT_TYPE_START + 12,
-    PROMPT_DISPATCH - 2,
-    secWorkstreams.startFrame - 2,
+    secDecision.startFrame + 6,
+    DECISION_FOCUS + 4,
+    secWorkstreams.startFrame - 24,
+    secWorkstreams.startFrame - 4,
   );
   const workstreamsFocus = computeFocusEnvelope(
     frame,
     WORKSTREAMS_OPEN,
-    WORKSTREAMS_OPEN + 14,
-    WAKEUPS_CLICK - 8,
-    WAKEUPS_CLICK + 2,
+    WORKSTREAMS_OPEN + 16,
+    WAKEUPS_CLICK - 18,
+    WAKEUPS_CLICK - 2,
   );
   const wakeupsFocus = computeFocusEnvelope(
     frame,
     WAKEUPS_OPEN,
-    WAKEUPS_OPEN + 14,
-    NEEDS_ATTENTION_CLICK - 10,
-    NEEDS_ATTENTION_CLICK,
-  );
-  const inboxJumpFocus = computeFocusEnvelope(
-    frame,
-    INBOX_OPEN + 2,
-    INBOX_OPEN + 16,
-    INBOX_JUMP_CLICK + 2,
-    ALERT_HIGHLIGHT + 2,
-  );
-  const alertFocus = computeFocusEnvelope(
-    frame,
-    ALERT_HIGHLIGHT,
-    ALERT_HIGHLIGHT + 14,
-    ALERT_RESOLVED + 16,
+    WAKEUPS_OPEN + 16,
+    secMilestone.startFrame - 16,
     secMilestone.startFrame - 2,
   );
   const ciFlipFocus = computeFocusEnvelope(
     frame,
     secMilestone.startFrame,
-    secMilestone.startFrame + 14,
-    DIFF_VIEWER_OPEN - 8,
+    secMilestone.startFrame + 16,
+    DIFF_VIEWER_OPEN - 10,
     DIFF_VIEWER_OPEN,
   );
   const diffFocus = computeFocusEnvelope(
     frame,
     DIFF_VIEWER_OPEN,
-    DIFF_VIEWER_OPEN + 12,
-    PR_MERGE_REVEAL - 6,
+    DIFF_VIEWER_OPEN + 14,
+    PR_MERGE_REVEAL - 8,
     PR_MERGE_REVEAL,
   );
   const prMergeFocus = computeFocusEnvelope(
     frame,
     PR_MERGE_REVEAL,
-    PR_MERGE_REVEAL + 14,
-    OUTRO_SCALE_OUT - 4,
+    PR_MERGE_REVEAL + 16,
+    OUTRO_SCALE_OUT - 6,
     OUTRO_SCALE_OUT + 4,
   );
 
-  // Subtle continuous Ken Burns breathing so no frame is ever frozen
-  const kenBurnsWave = 0.014 * Math.sin(frame * 0.055);
+  // Gentle continuous breathing so no frame is ever frozen
+  const kenBurnsWave = 0.012 * Math.sin(frame * 0.05);
   let transformOrigin = "50% 50%";
   let zoomAmount = hookDrift;
+  let dimTarget: CaptainWorkflowTargetKey | null = null;
+  let dimIntensity = 0;
+  let dimRadius = { rx: 40, ry: 36 };
 
   if (toggleFocus > 0.001) {
     transformOrigin = getCaptainWorkflowTransformOrigin(
@@ -541,19 +484,39 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
       "simpleToggle",
       !isChaos,
     );
-    zoomAmount = toggleFocus * (layout.isVertical ? 0.36 : 0.46);
-  } else if (composerFocus > 0.001) {
+    zoomAmount = toggleFocus * (layout.isVertical ? 0.36 : 0.42);
+    dimTarget = "simpleToggle";
+    dimIntensity = toggleFocus * (isChaos ? 0.85 : 0.25);
+    dimRadius = { rx: 28, ry: 22 };
+  } else if (decisionFocus > 0.001) {
+    const decisionOriginTarget: CaptainWorkflowTargetKey =
+      getCaptainWorkflowTargetRect(variant, "alertCard", true)
+        ? "alertCard"
+        : "alertDecisionPill";
     transformOrigin = getCaptainWorkflowTransformOrigin(
       variant,
-      "composer",
+      decisionOriginTarget,
       true,
     );
     zoomAmount =
-      composerFocus * (layout.isVertical ? 0.16 : 0.28) + kenBurnsWave * 0.5;
+      decisionFocus * (layout.isVertical ? 0.26 : 0.42) + kenBurnsWave;
+    dimTarget = decisionOriginTarget;
+    dimIntensity = decisionFocus * 0.85;
+    dimRadius = layout.isVertical ? { rx: 56, ry: 32 } : { rx: 46, ry: 34 };
   } else if (workstreamsFocus > 0.001) {
-    transformOrigin = layout.isVertical ? "74% 34%" : "86% 36%";
+    const wsTarget: CaptainWorkflowTargetKey = getCaptainWorkflowTargetRect(
+      variant,
+      "workstreamsDrawer",
+      true,
+    )
+      ? "workstreamsDrawer"
+      : "workstreamsBtn";
+    transformOrigin = getCaptainWorkflowTransformOrigin(variant, wsTarget, true);
     zoomAmount =
-      workstreamsFocus * (layout.isVertical ? 0.16 : 0.30) + kenBurnsWave;
+      workstreamsFocus * (layout.isVertical ? 0.16 : 0.35) + kenBurnsWave;
+    dimTarget = wsTarget;
+    dimIntensity = workstreamsFocus * 0.72;
+    dimRadius = layout.isVertical ? { rx: 64, ry: 52 } : { rx: 34, ry: 54 };
   } else if (wakeupsFocus > 0.001) {
     transformOrigin = getCaptainWorkflowTransformOrigin(
       variant,
@@ -561,23 +524,10 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
       true,
     );
     zoomAmount =
-      wakeupsFocus * (layout.isVertical ? 0.26 : 0.40) + kenBurnsWave;
-  } else if (inboxJumpFocus > 0.001) {
-    transformOrigin = getCaptainWorkflowTransformOrigin(
-      variant,
-      "inboxJumpBtn",
-      true,
-    );
-    zoomAmount =
-      inboxJumpFocus * (layout.isVertical ? 0.24 : 0.38) + kenBurnsWave;
-  } else if (alertFocus > 0.001) {
-    transformOrigin = getCaptainWorkflowTransformOrigin(
-      variant,
-      "alertDecisionPill",
-      true,
-    );
-    zoomAmount =
-      alertFocus * (layout.isVertical ? 0.22 : 0.34) + kenBurnsWave;
+      wakeupsFocus * (layout.isVertical ? 0.26 : 0.42) + kenBurnsWave;
+    dimTarget = "wakeupsPopover";
+    dimIntensity = wakeupsFocus * 0.82;
+    dimRadius = layout.isVertical ? { rx: 56, ry: 36 } : { rx: 36, ry: 38 };
   } else if (ciFlipFocus > 0.001) {
     transformOrigin = getCaptainWorkflowTransformOrigin(
       variant,
@@ -585,11 +535,14 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
       true,
     );
     zoomAmount =
-      ciFlipFocus * (layout.isVertical ? 0.20 : 0.30) + kenBurnsWave;
+      ciFlipFocus * (layout.isVertical ? 0.20 : 0.32) + kenBurnsWave;
+    dimTarget = "milestoneCta";
+    dimIntensity = ciFlipFocus * 0.55;
+    dimRadius = { rx: 48, ry: 38 };
   } else if (diffFocus > 0.001) {
     transformOrigin = layout.isVertical ? "50% 44%" : "72% 48%";
     zoomAmount =
-      diffFocus * (layout.isVertical ? 0.14 : 0.24) +
+      diffFocus * (layout.isVertical ? 0.16 : 0.26) +
       interpolate(frame, [DIFF_VIEWER_OPEN, PR_MERGE_REVEAL], [0, 0.05], {
         extrapolateLeft: "clamp",
         extrapolateRight: "clamp",
@@ -601,12 +554,15 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
       true,
     );
     zoomAmount =
-      prMergeFocus * (layout.isVertical ? 0.28 : 0.42) + kenBurnsWave;
+      prMergeFocus * (layout.isVertical ? 0.30 : 0.45) + kenBurnsWave;
+    dimTarget = mergeClickTarget;
+    dimIntensity = prMergeFocus * 0.86;
+    dimRadius = layout.isVertical ? { rx: 54, ry: 36 } : { rx: 42, ry: 34 };
   }
 
   const stageScale = Math.max(1, 1 + zoomAmount) * appExitScale;
   const stageRotateX =
-    !isChaos && frame < OUTRO_SCALE_OUT ? 0.85 * (1 - toggleFocus) : 0;
+    !isChaos && frame < OUTRO_SCALE_OUT ? 0.8 * (1 - toggleFocus) : 0;
 
   // Chaos micro-shake on alert hits before breath mute
   let shakeX = 0;
@@ -614,13 +570,13 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
     for (const af of [CHAOS_ALERT_1, CHAOS_ALERT_2]) {
       const d = frame - af;
       if (d >= 0 && d < 6) {
-        shakeX += Math.sin(d * 2.5) * (1 - d / 6) * 2.8;
+        shakeX += Math.sin(d * 2.5) * (1 - d / 6) * 2.6;
       }
     }
   }
 
   // -------------------------------------------------------------------------
-  // Mood, Backdrop Colors & Locked Editorial Captions per Act (from cues.json)
+  // Mood, Backdrop Colors & Locked Editorial Captions per Act (5 Linear Acts)
   // -------------------------------------------------------------------------
   let mood: CaptainWorkflowMood = "bliss";
   let primaryGlow: string = BRAND.emerald;
@@ -630,26 +586,34 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
   let kickerColor: string = BRAND.amber;
   let sectionStartFrame = secHook.startFrame;
 
-  if (frame < secDispatch.startFrame) {
-    mood = "chaos";
-    primaryGlow = BRAND.amber;
-    secondaryGlow = BRAND.rose;
-    kicker =
-      frame >= BREATH_MUTE
+  if (frame < secDecision.startFrame) {
+    mood = isChaos ? "chaos" : "bliss";
+    primaryGlow = isChaos ? BRAND.amber : BRAND.emerald;
+    secondaryGlow = isChaos ? BRAND.rose : BRAND.electricCyan;
+    kicker = !isChaos
+      ? "CALM CAPTAIN MODE"
+      : frame >= BREATH_MUTE
         ? "ONE CLICK TO SIMPLE MODE"
         : "ADVANCED MODE · 4 TILED PANES + ALERTS";
     headline = "Running 5 agents shouldn't feel like babysitting tabs.";
-    kickerColor = frame >= BREATH_MUTE ? BRAND.electricCyan : BRAND.amber;
+    kickerColor = !isChaos
+      ? BRAND.emerald
+      : frame >= BREATH_MUTE
+        ? BRAND.electricCyan
+        : BRAND.amber;
     sectionStartFrame = secHook.startFrame;
   } else if (frame < secWorkstreams.startFrame) {
-    mood = "bliss";
-    primaryGlow = BRAND.emerald;
+    mood = frame >= ALERT_RESOLVED ? "milestone" : "alert";
+    primaryGlow = frame >= ALERT_RESOLVED ? BRAND.emerald : BRAND.amber;
     secondaryGlow = BRAND.electricCyan;
-    kicker = "CAPTAIN MODE · ONE COORDINATOR";
-    headline = "Don't chase agent threads — give them a Captain.";
-    kickerColor = BRAND.emerald;
-    sectionStartFrame = secDispatch.startFrame;
-  } else if (frame < secInbox.startFrame) {
+    kicker =
+      frame >= ALERT_RESOLVED
+        ? "✓ RESOLVED IN ONE CLICK"
+        : "DECISION NEEDED · CAPTAIN CONTEXT";
+    headline = "Only surface what needs you — unblock in one click.";
+    kickerColor = frame >= ALERT_RESOLVED ? BRAND.emerald : BRAND.amber;
+    sectionStartFrame = secDecision.startFrame;
+  } else if (frame < secMilestone.startFrame) {
     mood = "bliss";
     primaryGlow = BRAND.electricCyan;
     secondaryGlow = frame >= WAKEUPS_OPEN ? BRAND.emerald : BRAND.cobaltStrong;
@@ -657,28 +621,16 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
       frame >= WAKEUPS_OPEN
         ? "0-TOKEN WAKEUPS · ZERO POLLING WASTE"
         : "ACTIVE WORKSTREAMS · STANDARD & TEAMWORK";
-    headline = "5 workstreams tracked in one glance. 0-token wakeups watch CI.";
+    headline = "5 workstreams in one glance. 0-token wakeups watch CI.";
     kickerColor = BRAND.electricCyan;
     sectionStartFrame = secWorkstreams.startFrame;
-  } else if (frame < secMilestone.startFrame) {
-    mood = frame >= ALERT_RESOLVED ? "milestone" : "alert";
-    primaryGlow = frame >= ALERT_RESOLVED ? BRAND.emerald : BRAND.amber;
-    secondaryGlow = BRAND.electricCyan;
-    kicker =
-      frame >= ALERT_RESOLVED
-        ? "✓ RESOLVED IN ONE CLICK"
-        : "UNIFIED INBOX · JUMP TO EXACT MESSAGE";
-    headline =
-      "Only surface what needs you. Jump straight to context and resolve in 1 click.";
-    kickerColor = frame >= ALERT_RESOLVED ? BRAND.emerald : BRAND.amber;
-    sectionStartFrame = secInbox.startFrame;
   } else {
     mood = frame >= CI_CHECKS_GREEN ? "milestone" : "alert";
     primaryGlow = frame >= CI_CHECKS_GREEN ? BRAND.emerald : BRAND.amber;
     secondaryGlow = BRAND.electricCyan;
     kicker =
       frame >= PR_MERGED_CHIME
-        ? "PR #412 · MERGED INTO MAIN"
+        ? "✓ PR #412 · MERGED INTO MAIN"
         : frame >= PR_MERGE_REVEAL
           ? "1-CLICK PR MERGE"
           : frame >= DIFF_VIEWER_OPEN
@@ -692,23 +644,21 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
   }
 
   // -------------------------------------------------------------------------
-  // Hero Cause-and-Effect Animated Overlays
+  // Hero Cause-and-Effect Animated Overlays (with generous payoff breathing room)
   // -------------------------------------------------------------------------
-  const showDispatchPill = frame >= CAPTAIN_REPLY && frame < WORKSTREAMS_OPEN;
-  const showWakeupPill = frame >= WAKEUPS_OPEN && frame < NEEDS_ATTENTION_CLICK;
-
-  // Act 4: Animated Emerald "✓ Selected / Resolved" Pill springing in on decision click
   const showAlertResolvedBadge =
-    frame >= ALERT_RESOLVED && frame < secMilestone.startFrame;
+    frame >= ALERT_RESOLVED && frame < secWorkstreams.startFrame;
   const alertResolvedSpring = showAlertResolvedBadge
     ? spring({
         frame: Math.max(0, frame - ALERT_RESOLVED),
         fps,
-        config: { damping: 14, stiffness: 210, mass: 0.7 },
+        config: { damping: 14, stiffness: 200, mass: 0.7 },
       })
     : 0;
 
-  // Act 5a: Animated CI Status Flip Badge (amber Checking CI... -> green ✓ 5/5 checks passed)
+  const showWakeupPill =
+    frame >= WAKEUPS_OPEN && frame < secMilestone.startFrame;
+
   const showCiFlipBadge =
     frame >= secMilestone.startFrame && frame < DIFF_VIEWER_OPEN;
   const ciFlipped = frame >= CI_CHECKS_GREEN;
@@ -721,14 +671,13 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
     : 0;
   const ciSpinnerDeg = (frame * 14) % 360;
 
-  // Act 5c: Animated Emerald "✓ PR #412 Merged into main" Confirmation Badge
   const showPrMergedBadge =
     frame >= PR_MERGED_CHIME && frame < OUTRO_SCALE_OUT;
   const prMergedSpring = showPrMergedBadge
     ? spring({
         frame: Math.max(0, frame - PR_MERGED_CHIME),
         fps,
-        config: { damping: 13, stiffness: 210, mass: 0.68 },
+        config: { damping: 13, stiffness: 200, mass: 0.68 },
       })
     : 0;
 
@@ -776,7 +725,6 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
             <CaptainWorkflowFrame
               variant={variant}
               view={view}
-              customSrc={customSrc}
               overlayView={overlayView}
               overlayOpacity={overlayOpacity}
               isSimpleMode={isSimpleMode}
@@ -787,6 +735,9 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
               glowTarget={glowTarget}
               glowIntensity={glowIntensity}
               glowColor={glowColor}
+              dimTarget={dimTarget}
+              dimIntensity={dimIntensity}
+              dimRadius={dimRadius}
               cursorOpacity={cursorOpacity}
               cursorProgress={cursorProgress}
               cursorFrom={cursorFrom}
@@ -797,34 +748,37 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
               rippleColor={activeAction?.rippleColor ?? BRAND.electricCyan}
               rippleMaxDiameter={activeAction?.rippleDiameter ?? 420}
             >
-              {/* Act 2: Captain dispatched 5 workstreams pill */}
-              {showDispatchPill && (
+              {/* Act 2: Cause-and-effect ✓ Selected / Resolved emerald pill */}
+              {showAlertResolvedBadge && (
                 <div
                   style={{
                     position: "absolute",
-                    bottom: layout.isVertical ? 16 : 20,
-                    left: layout.isVertical ? 14 : 20,
+                    bottom: layout.isVertical ? 16 : 22,
+                    left: layout.isVertical ? 14 : 22,
                     display: "inline-flex",
                     alignItems: "center",
                     gap: 8,
-                    padding: "7px 14px",
+                    padding: "8px 16px",
                     borderRadius: 999,
-                    backgroundColor: "rgba(6, 18, 28, 0.94)",
-                    border: "1.5px solid rgba(52, 211, 153, 0.62)",
-                    boxShadow: "0 12px 32px rgba(0, 0, 0, 0.65)",
-                    zIndex: 12,
+                    backgroundColor: "rgba(4, 28, 20, 0.96)",
+                    border: "1.5px solid rgba(16, 185, 129, 0.9)",
+                    boxShadow:
+                      "0 14px 36px rgba(0, 0, 0, 0.72), 0 0 26px rgba(16, 185, 129, 0.48)",
+                    transform: `scale(${0.84 + 0.16 * alertResolvedSpring}) translateY(${interpolate(alertResolvedSpring, [0, 1], [12, 0])}px)`,
+                    opacity: alertResolvedSpring,
+                    zIndex: 13,
                   }}
                 >
-                  <GitBranch size={13} color={BRAND.emerald} />
+                  <CheckCircle2 size={15} color={BRAND.emerald} />
                   <span
                     style={{
                       fontFamily: FONTS.sans,
-                      fontSize: layout.isVertical ? 11 : 12.5,
+                      fontSize: layout.isVertical ? 11.5 : 13,
                       fontWeight: 700,
-                      color: "#d1fae5",
+                      color: "#ecfdf5",
                     }}
                   >
-                    1 Captain → 5 workstreams (Teamwork + Standard)
+                    ✓ Selected · Postgres unique event_id · Agent unblocked
                   </span>
                 </div>
               )}
@@ -862,42 +816,7 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
                 </div>
               )}
 
-              {/* Act 4: Cause-and-effect ✓ Selected / Resolved emerald pill */}
-              {showAlertResolvedBadge && (
-                <div
-                  style={{
-                    position: "absolute",
-                    bottom: layout.isVertical ? 16 : 22,
-                    left: layout.isVertical ? 14 : 22,
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 8,
-                    padding: "8px 16px",
-                    borderRadius: 999,
-                    backgroundColor: "rgba(4, 28, 20, 0.96)",
-                    border: "1.5px solid rgba(16, 185, 129, 0.88)",
-                    boxShadow:
-                      "0 14px 36px rgba(0, 0, 0, 0.7), 0 0 26px rgba(16, 185, 129, 0.45)",
-                    transform: `scale(${0.84 + 0.16 * alertResolvedSpring}) translateY(${interpolate(alertResolvedSpring, [0, 1], [12, 0])}px)`,
-                    opacity: alertResolvedSpring,
-                    zIndex: 13,
-                  }}
-                >
-                  <CheckCircle2 size={15} color={BRAND.emerald} />
-                  <span
-                    style={{
-                      fontFamily: FONTS.sans,
-                      fontSize: layout.isVertical ? 11.5 : 13,
-                      fontWeight: 700,
-                      color: "#ecfdf5",
-                    }}
-                  >
-                    ✓ Selected · Postgres unique event_id · Agent unblocked
-                  </span>
-                </div>
-              )}
-
-              {/* Act 5a: Hero CI Flip-to-Green Badge (Checking CI... -> ✓ 5/5 checks passed) */}
+              {/* Act 4a: Hero CI Flip-to-Green Badge (Checking CI... -> ✓ 5/5 checks passed) */}
               {showCiFlipBadge && (
                 <div
                   style={{
@@ -952,7 +871,7 @@ export const HelixCaptainWorkflow: React.FC<HelixCaptainWorkflowProps> = ({
                 </div>
               )}
 
-              {/* Act 5c: Hero 1-Click PR Merged Confirmation Badge */}
+              {/* Act 4c: Hero 1-Click PR Merged Confirmation Badge */}
               {showPrMergedBadge && (
                 <div
                   style={{

@@ -23,7 +23,9 @@ export type CaptainWorkflowTargetKey =
   | "simpleToggle"
   | "advancedToggle"
   | "composer"
+  | "alertCard"
   | "workstreamsBtn"
+  | "workstreamsDrawer"
   | "wakeupsPill"
   | "wakeupsPopover"
   | "needsAttentionBtn"
@@ -58,7 +60,11 @@ export function getCaptainWorkflowSrc(
     string,
     string | undefined
   >;
-  const file = captures[view] ?? captures.prReadyToMerge ?? captures.simpleCaptainClean ?? "";
+  const file =
+    captures[view] ??
+    captures.prReadyToMerge ??
+    captures.simpleCaptainClean ??
+    "";
   return staticFile(`media/captain-workflow/${file}`);
 }
 
@@ -69,6 +75,13 @@ export function getCaptainWorkflowTypingSrc(
   const frames = CAPTAIN_WORKFLOW_MANIFEST[variant].typingFrames;
   const clamped = Math.max(0, Math.min(frames.length - 1, Math.round(index)));
   return staticFile(`media/captain-workflow/${frames[clamped]}`);
+}
+
+export function isWakeupsPillCoveredByDrawer(
+  variant: CaptainWorkflowVariant,
+): boolean {
+  const spec = CAPTAIN_WORKFLOW_MANIFEST[variant] as Record<string, unknown>;
+  return Boolean(spec.wakeupsPillCoveredByDrawer);
 }
 
 export function getCaptainWorkflowTargetRect(
@@ -87,7 +100,10 @@ export function getCaptainWorkflowTargetRect(
       ? spec.simpleModeToggleRects.advanced
       : spec.toggleRects.advanced;
   }
-  const targets = spec.targets as Record<string, NormalizedRect | null | undefined>;
+  const targets = spec.targets as Record<
+    string,
+    NormalizedRect | null | undefined
+  >;
   const rect = targets[target];
   return rect ?? null;
 }
@@ -115,14 +131,18 @@ export interface CaptainWorkflowFrameProps {
   isSimpleMode?: boolean;
   /** Accent border mood (chaos amber, bliss cyan, alert amber-cyan, milestone emerald). */
   mood?: CaptainWorkflowMood;
-  /** Highlight focus ring around a specific manifest target. */
+  /** Highlight focus ring around the active click target. */
   highlightTarget?: CaptainWorkflowTargetKey | null;
   highlightIntensity?: number;
   highlightColor?: string;
-  /** Optional persistent luminous glow frame (e.g., around 0-token wakeups popover or Merge PR button). */
+  /** Optional persistent luminous glow frame around a hero UI element. */
   glowTarget?: CaptainWorkflowTargetKey | null;
   glowIntensity?: number;
   glowColor?: string;
+  /** Optional subtle periphery dim spotlight centered on a focused target/region. */
+  dimTarget?: CaptainWorkflowTargetKey | null;
+  dimIntensity?: number;
+  dimRadius?: { rx: number; ry: number };
   /** Animated cursor gliding from `cursorFrom` to `cursorTarget`. */
   cursorOpacity?: number;
   cursorProgress?: number;
@@ -140,8 +160,9 @@ export interface CaptainWorkflowFrameProps {
 
 /**
  * Renders 2x Retina screenshots captured from the live Helix app under
- * `--scenario captain-workflow` inside an exact aspect-ratio frame so every
- * normalized bounding box in `manifest.json` aligns pixel-for-pixel.
+ * `--scenario captain-workflow` inside a borderless, padding-free aspect-ratio
+ * box (`objectFit: "fill"`) so every normalized bounding box in `manifest.json`
+ * aligns pixel-for-pixel (0.0px error) with zero cropping or CSS border shift.
  */
 export const CaptainWorkflowFrame: React.FC<CaptainWorkflowFrameProps> = ({
   variant,
@@ -157,6 +178,9 @@ export const CaptainWorkflowFrame: React.FC<CaptainWorkflowFrameProps> = ({
   glowTarget = null,
   glowIntensity = 0,
   glowColor = "#00d9ff",
+  dimTarget = null,
+  dimIntensity = 0,
+  dimRadius = { rx: 38, ry: 34 },
   cursorOpacity = 0,
   cursorProgress = 0,
   cursorFrom = { x: 0.62, y: 0.36 },
@@ -180,6 +204,9 @@ export const CaptainWorkflowFrame: React.FC<CaptainWorkflowFrameProps> = ({
   const glowRect = glowTarget
     ? getCaptainWorkflowTargetRect(variant, glowTarget, isSimpleMode)
     : null;
+  const dimRect = dimTarget
+    ? getCaptainWorkflowTargetRect(variant, dimTarget, isSimpleMode)
+    : null;
   const rippleRect = rippleTarget
     ? getCaptainWorkflowTargetRect(variant, rippleTarget, isSimpleMode)
     : null;
@@ -188,10 +215,10 @@ export const CaptainWorkflowFrame: React.FC<CaptainWorkflowFrameProps> = ({
     mood === "chaos"
       ? "rgba(245, 158, 11, 0.44)"
       : mood === "alert"
-        ? "rgba(245, 158, 11, 0.46)"
+        ? "rgba(245, 158, 11, 0.48)"
         : mood === "milestone"
-          ? "rgba(16, 185, 129, 0.46)"
-          : "rgba(56, 189, 248, 0.36)";
+          ? "rgba(16, 185, 129, 0.48)"
+          : "rgba(56, 189, 248, 0.38)";
 
   const shadow =
     mood === "chaos"
@@ -215,6 +242,11 @@ export const CaptainWorkflowFrame: React.FC<CaptainWorkflowFrameProps> = ({
       })
     : cursorFrom.y;
 
+  const cursorSize = variant === "vertical" ? 26 : 30;
+  // In Lucide MousePointer2 (viewBox 0 0 24 24), the exact arrow tip sits at (4, 4)
+  const tipOffsetPx = Number(((4 / 24) * cursorSize).toFixed(2));
+  const frameRadius = variant === "vertical" ? 22 : 18;
+
   return (
     <div
       style={{
@@ -235,14 +267,14 @@ export const CaptainWorkflowFrame: React.FC<CaptainWorkflowFrameProps> = ({
           width: "auto",
           maxWidth: "100%",
           maxHeight: "100%",
-          borderRadius: variant === "vertical" ? 22 : 18,
+          borderRadius: frameRadius,
           overflow: "hidden",
-          border: `1.5px solid ${borderColor}`,
           backgroundColor: "#060a13",
           boxShadow: shadow,
+          boxSizing: "border-box",
         }}
       >
-        {/* Base Real Helix Screenshot */}
+        {/* Base Real Helix Screenshot — 1:1 exact fill of the aspect-locked coordinate box */}
         <Img
           src={customSrc ?? getCaptainWorkflowSrc(variant, view)}
           style={{
@@ -250,7 +282,7 @@ export const CaptainWorkflowFrame: React.FC<CaptainWorkflowFrameProps> = ({
             inset: 0,
             width: "100%",
             height: "100%",
-            objectFit: "cover",
+            objectFit: "fill",
             display: "block",
           }}
         />
@@ -264,25 +296,39 @@ export const CaptainWorkflowFrame: React.FC<CaptainWorkflowFrameProps> = ({
               inset: 0,
               width: "100%",
               height: "100%",
-              objectFit: "cover",
+              objectFit: "fill",
               display: "block",
               opacity: overlayOpacity,
             }}
           />
         )}
 
-        {/* Persistent Luminous Callout Glow Ring (0-token wakeups, Jump, PR merge CTA) */}
+        {/* Subtle Periphery Dim / Soft Vignette centered on active hero focus region */}
+        {dimRect && dimIntensity > 0.01 && (
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              background: `radial-gradient(ellipse ${dimRadius.rx}% ${dimRadius.ry}% at ${(dimRect.cx * 100).toFixed(2)}% ${(dimRect.cy * 100).toFixed(2)}%, transparent 0%, transparent 56%, rgba(2, 6, 14, ${(0.46 * dimIntensity).toFixed(3)}) 100%)`,
+              pointerEvents: "none",
+              zIndex: 6,
+            }}
+          />
+        )}
+
+        {/* Persistent Luminous Callout Glow Ring (0px drift, border-box centered) */}
         {glowRect && glowIntensity > 0.02 && (
           <div
             style={{
               position: "absolute",
-              left: `${(glowRect.x - 0.006) * 100}%`,
-              top: `${(glowRect.y - 0.007) * 100}%`,
-              width: `${(glowRect.w + 0.012) * 100}%`,
-              height: `${(glowRect.h + 0.014) * 100}%`,
-              borderRadius: 14,
+              left: `${(glowRect.x - 0.003) * 100}%`,
+              top: `${(glowRect.y - 0.004) * 100}%`,
+              width: `${(glowRect.w + 0.006) * 100}%`,
+              height: `${(glowRect.h + 0.008) * 100}%`,
+              boxSizing: "border-box",
+              borderRadius: 10,
               border: `2.5px solid ${glowColor}`,
-              boxShadow: `0 0 ${20 + glowIntensity * 24}px ${glowColor}aa, 0 0 ${8 + glowIntensity * 10}px ${glowColor}cc, inset 0 0 14px ${glowColor}38`,
+              boxShadow: `0 0 ${18 + glowIntensity * 22}px ${glowColor}aa, 0 0 ${6 + glowIntensity * 8}px ${glowColor}cc, inset 0 0 12px ${glowColor}34`,
               opacity: glowIntensity,
               pointerEvents: "none",
               zIndex: 7,
@@ -290,20 +336,21 @@ export const CaptainWorkflowFrame: React.FC<CaptainWorkflowFrameProps> = ({
           />
         )}
 
-        {/* Luminous Focus Ring over Active Cursor Target */}
+        {/* Luminous Focus Ring over Active Cursor Target (0px drift, border-box centered) */}
         {highlightRect && highlightIntensity > 0.02 && (
           <div
             style={{
               position: "absolute",
-              left: `${(highlightRect.x - 0.004) * 100}%`,
-              top: `${(highlightRect.y - 0.005) * 100}%`,
-              width: `${(highlightRect.w + 0.008) * 100}%`,
-              height: `${(highlightRect.h + 0.01) * 100}%`,
-              borderRadius: 12,
+              left: `${(highlightRect.x - 0.0025) * 100}%`,
+              top: `${(highlightRect.y - 0.0035) * 100}%`,
+              width: `${(highlightRect.w + 0.005) * 100}%`,
+              height: `${(highlightRect.h + 0.007) * 100}%`,
+              boxSizing: "border-box",
+              borderRadius: 10,
               border: `2.5px solid ${highlightColor}`,
               backgroundColor:
-                cursorPressScale < 0.96 ? `${highlightColor}28` : "transparent",
-              boxShadow: `0 0 ${16 + highlightIntensity * 20}px ${highlightColor}99, inset 0 0 12px ${highlightColor}44`,
+                cursorPressScale < 0.96 ? `${highlightColor}2a` : "transparent",
+              boxShadow: `0 0 ${14 + highlightIntensity * 18}px ${highlightColor}99, inset 0 0 10px ${highlightColor}40`,
               opacity: highlightIntensity,
               transform: `scale(${cursorPressScale})`,
               pointerEvents: "none",
@@ -312,15 +359,15 @@ export const CaptainWorkflowFrame: React.FC<CaptainWorkflowFrameProps> = ({
           />
         )}
 
-        {/* Tactile Click Ripple expanding from exact manifest target coordinates */}
+        {/* Tactile Click Ripple expanding from exact manifest target center */}
         {rippleRect && rippleProgress > 0 && rippleProgress < 1 && (
           <div
             style={{
               position: "absolute",
               left: `${rippleRect.cx * 100}%`,
               top: `${rippleRect.cy * 100}%`,
-              width: 56 + rippleProgress * rippleMaxDiameter,
-              height: 56 + rippleProgress * rippleMaxDiameter,
+              width: 52 + rippleProgress * rippleMaxDiameter,
+              height: 52 + rippleProgress * rippleMaxDiameter,
               borderRadius: "50%",
               transform: "translate(-50%, -50%)",
               border: `2px solid ${rippleColor}cc`,
@@ -332,7 +379,7 @@ export const CaptainWorkflowFrame: React.FC<CaptainWorkflowFrameProps> = ({
           />
         )}
 
-        {/* Animated Cursor gliding to exact manifest target */}
+        {/* Animated Cursor with arrow tip pinned dead-center on exact target (cx, cy) */}
         {targetRect && cursorOpacity > 0.01 && (
           <div
             style={{
@@ -340,14 +387,15 @@ export const CaptainWorkflowFrame: React.FC<CaptainWorkflowFrameProps> = ({
               left: `${cursorX * 100}%`,
               top: `${cursorY * 100}%`,
               opacity: cursorOpacity,
-              transform: `translate(-4px, -3px) scale(${cursorPressScale})`,
+              transformOrigin: `${tipOffsetPx}px ${tipOffsetPx}px`,
+              transform: `translate(-${tipOffsetPx}px, -${tipOffsetPx}px) scale(${cursorPressScale})`,
               pointerEvents: "none",
               filter: "drop-shadow(0 8px 18px rgba(0,0,0,0.85))",
               zIndex: 14,
             }}
           >
             <MousePointer2
-              size={variant === "vertical" ? 26 : 30}
+              size={cursorSize}
               fill="#ffffff"
               color="#0f172a"
               strokeWidth={1.75}
@@ -356,6 +404,19 @@ export const CaptainWorkflowFrame: React.FC<CaptainWorkflowFrameProps> = ({
         )}
 
         {children}
+
+        {/* Decorative Frame Border overlay (zero effect on inner image/overlay coordinate math) */}
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            borderRadius: frameRadius,
+            border: `1.5px solid ${borderColor}`,
+            boxSizing: "border-box",
+            pointerEvents: "none",
+            zIndex: 20,
+          }}
+        />
       </div>
     </div>
   );

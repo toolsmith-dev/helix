@@ -259,6 +259,8 @@ function renderChillwaveBed(dryL, dryR, delayInL, delayInR, wetInL, wetInR, {
   outroStartSec,
   durationSeconds,
   bpmBliss,
+  flowingStartSec,
+  confidentStartSec,
   focusedRanges = [],
   confidentRanges = [],
   flowingRanges = [],
@@ -267,7 +269,7 @@ function renderChillwaveBed(dryL, dryR, delayInL, delayInR, wetInL, wetInR, {
   const beatSec = 60 / bpmBliss; // ~0.7317s
   const barSec = beatSec * 4;    // ~2.9268s
 
-  // Warm 8-bar chillwave progression in F major / D minor (resolves home to Fmaj9 in Act 6)
+  // Warm 8-bar chillwave progression in F major / D minor (resolves home to Fmaj9 in Outro)
   const progression = [
     { name: "Fmaj9",  root: 29, pad: [41, 48, 52, 55, 57, 60], arp: [65, 69, 72, 76, 79, 76, 72, 69] },
     { name: "Cmaj9",  root: 36, pad: [36, 43, 47, 50, 52, 55], arp: [64, 67, 71, 74, 76, 74, 71, 67] },
@@ -285,19 +287,24 @@ function renderChillwaveBed(dryL, dryR, delayInL, delayInR, wetInL, wetInR, {
     return progression[barIdx % progression.length];
   };
 
-  // 1. Warm Polyphonic Analog Pads across Acts 2-6
+  // 1. Warm Polyphonic Analog Pads across Acts 2-5
   let chordIndex = 0;
   for (let ct = blissStartSec; ct < durationSeconds - 0.6; ct += barSec) {
     const chord = getChordAtTime(ct);
     const isOutroChord = ct >= outroStartSec - 0.12;
-    const sustainEnd = Math.min(durationSeconds - 0.55, ct + (isOutroChord ? barSec * 1.15 : barSec));
-    const brightness = ct >= 18.5 && ct < outroStartSec ? 1220 : ct >= 6.5 && ct < outroStartSec ? 1100 : 1020;
+    const sustainEnd = Math.min(durationSeconds - 0.55, ct + (isOutroChord ? barSec * 1.25 : barSec));
+    const brightness =
+      ct >= confidentStartSec && ct < outroStartSec
+        ? 1220
+        : ct >= flowingStartSec && ct < outroStartSec
+          ? 1110
+          : 1030;
 
     renderWarmAnalogPadChord(dryL, dryR, wetInL, wetInR, {
       startSec: ct,
       sustainEndSec: sustainEnd,
       attackSec: chordIndex === 0 ? 0.72 : 0.58,
-      releaseSec: isOutroChord ? 1.85 : 1.35,
+      releaseSec: isOutroChord ? 2.1 : 1.35,
       midiNotes: chord.pad,
       amp: isOutroChord ? 0.20 : 0.23,
       baseCutoff: brightness,
@@ -323,8 +330,8 @@ function renderChillwaveBed(dryL, dryR, delayInL, delayInR, wetInL, wetInR, {
     subPhase += (TWO_PI * smoothFreq) / SAMPLE_RATE;
 
     const fadeIn = Math.min(1, bt / 0.85);
-    const outroFade = t >= outroStartSec ? clamp(1 - (t - outroStartSec) / 2.6, 0, 1) ** 1.35 : 1.0;
-    const fadeOut = rem < 1.8 ? clamp(rem / 1.8, 0, 1) ** 1.4 : 1.0;
+    const outroFade = t >= outroStartSec ? clamp(1 - (t - outroStartSec) / 3.0, 0, 1) ** 1.35 : 1.0;
+    const fadeOut = rem < 2.0 ? clamp(rem / 2.0, 0, 1) ** 1.4 : 1.0;
 
     const twoBeatPos = (bt % (beatSec * 2)) / (beatSec * 2);
     const sidechain = t < outroStartSec ? 1.0 - 0.30 * Math.exp(-twoBeatPos * 10.0) : 1.0;
@@ -336,7 +343,7 @@ function renderChillwaveBed(dryL, dryR, delayInL, delayInR, wetInL, wetInR, {
     dryR[i] += val;
   }
 
-  // 3. Soft Muted Felt Kick Groove (82 BPM, drops out cleanly at Act 6 Outro)
+  // 3. Soft Muted Felt Kick Groove (82 BPM, drops out cleanly at Outro)
   const kickEndSec = outroStartSec - 0.2;
   const totalBlissBeats = Math.floor((kickEndSec - blissStartSec) / beatSec);
   for (let b = 0; b < totalBlissBeats; b++) {
@@ -344,7 +351,7 @@ function renderChillwaveBed(dryL, dryR, delayInL, delayInR, wetInL, wetInR, {
     if (b % 2 !== 0) continue;
     const kStart = Math.round(kt0 * SAMPLE_RATE);
     const kLen = Math.round(0.24 * SAMPLE_RATE);
-    const kAmp = b === 0 ? 0.14 : kt0 >= 18.5 ? 0.22 : 0.19;
+    const kAmp = b === 0 ? 0.14 : kt0 >= confidentStartSec ? 0.22 : 0.19;
     let kPhase = 0;
 
     for (let j = 0; j < kLen; j++) {
@@ -480,13 +487,13 @@ export function generateCaptainWorkflowTrack(contract = loadCuesContract(), seed
   const totalSamples = Math.round(totalSeconds * SAMPLE_RATE);
   const outPath = path.join(AUDIO_DIR, path.basename(comp.audioFile));
 
-  const chaosEndSec = comp.cues.breathMute.sec;    // 2.6s
-  const blissStartSec = comp.cues.blissBloom.sec;  // 3.2s
-  const outroStartSec = comp.cues.outroScaleOut.sec; // 25.0s
+  const chaosEndSec = comp.cues.breathMute.sec;      // 2.6s
+  const blissStartSec = comp.cues.blissBloom.sec;    // 3.3s
+  const outroStartSec = comp.cues.outroScaleOut.sec; // 27.5s
   const bpmChaos = comp.bpmChaos;
   const bpmBliss = comp.bpmBliss;
 
-  // Group section ranges by mood for musical arrangement transitions
+  // Group section ranges by mood directly from comp.sections
   const flowingRanges = [];
   const focusedRanges = [];
   const confidentRanges = [];
@@ -495,6 +502,8 @@ export function generateCaptainWorkflowTrack(contract = loadCuesContract(), seed
     if (sec.mood === "focused") focusedRanges.push([sec.startSec, sec.endSec]);
     if (sec.mood === "confident") confidentRanges.push([sec.startSec, sec.endSec]);
   }
+  const flowingStartSec = flowingRanges[0]?.[0] ?? blissStartSec + 8.0;
+  const confidentStartSec = confidentRanges[0]?.[0] ?? outroStartSec - 9.0;
 
   // Synthesize crisp, restrained cue-locked micro-SFX bus
   const sfxDryL = new Float32Array(totalSamples);
@@ -552,6 +561,8 @@ export function generateCaptainWorkflowTrack(contract = loadCuesContract(), seed
       outroStartSec,
       durationSeconds: totalSeconds,
       bpmBliss,
+      flowingStartSec,
+      confidentStartSec,
       flowingRanges,
       focusedRanges,
       confidentRanges,
@@ -581,9 +592,9 @@ export function generateCaptainWorkflowTrack(contract = loadCuesContract(), seed
 
     const chaosEndIdx = Math.round(chaosEndSec * SAMPLE_RATE);
     const blissStartIdx = Math.round(blissStartSec * SAMPLE_RATE);
-    const alertJumpSec = comp.cues.inboxJumpClick?.sec ?? 14.8;
-    const alertResolvedSec = comp.cues.alertResolvedChime?.sec ?? 17.0;
-    const ciGreenSec = comp.cues.ciChecksGreen?.sec ?? 19.6;
+    const decisionFocusSec = comp.cues.decisionFocusReveal?.sec ?? focusedRanges[0]?.[0] ?? 5.8;
+    const alertResolvedSec = comp.cues.alertResolvedChime?.sec ?? 7.6;
+    const ciGreenSec = comp.cues.ciChecksGreen?.sec ?? confidentStartSec + 1.1;
 
     for (let i = 0; i < totalSamples; i++) {
       const t = i / SAMPLE_RATE;
@@ -591,18 +602,18 @@ export function generateCaptainWorkflowTrack(contract = loadCuesContract(), seed
       const revFb = i < chaosEndIdx ? 0.42 : i < blissStartIdx ? 0.58 : 0.75;
       const [rL, rR] = reverb.process(wetInL[i] + dL * 0.30, wetInR[i] + dR * 0.30, revFb);
 
-      // Expressive 6-act macro-dynamics contour (healthy LRA ~5-7.5 LU)
+      // Expressive 5-act macro-dynamics contour (healthy LRA ~5-7.5 LU)
       let macroGain = 1.0;
       if (t < chaosEndSec) {
         macroGain = 1.12;
-      } else if (t >= blissStartSec && t < blissStartSec + 3.3) {
-        const bp = (t - blissStartSec) / 3.3;
-        macroGain = 0.54 + 0.32 * (bp * bp);
-      } else if (t >= blissStartSec + 3.3 && t < alertJumpSec) {
-        macroGain = 0.86;
-      } else if (t >= alertJumpSec && t < alertResolvedSec) {
+      } else if (t >= blissStartSec && t < decisionFocusSec) {
+        const bp = clamp((t - blissStartSec) / Math.max(0.5, decisionFocusSec - blissStartSec), 0, 1);
+        macroGain = 0.54 + 0.28 * (bp * bp);
+      } else if (t >= decisionFocusSec && t < alertResolvedSec) {
         macroGain = 0.78;
-      } else if (t >= alertResolvedSec && t < ciGreenSec) {
+      } else if (t >= alertResolvedSec && t < flowingStartSec) {
+        macroGain = 0.87;
+      } else if (t >= flowingStartSec && t < ciGreenSec) {
         macroGain = 0.88;
       } else if (t >= ciGreenSec && t < outroStartSec) {
         macroGain = 0.94;

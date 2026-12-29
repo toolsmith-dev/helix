@@ -10,6 +10,7 @@
     "audio:captain-workflow": "node scripts/generate-captain-workflow-audio.mjs",
     "capture-ui": "node scripts/capture-real-ui.mjs",
     "capture-ui:captain-workflow": "node scripts/capture-captain-workflow-ui.mjs",
+    "qa:click-checks:captain-workflow": "node scripts/render-click-checks.mjs",
     "sync-assets": "node scripts/sync-assets.mjs",
     "studio": "remotion studio src/index.ts",
     "produce": "node scripts/pipeline.mjs --target all",

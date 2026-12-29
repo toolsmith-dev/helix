@@ -574,80 +574,154 @@ async function captureSuite(cdp, baseUrl, { width, height, prefix }) {
   await capturePng(cdp, act1AdvancedTiled);
 
   // =========================================================================
-  // ACT 2: Dispatch to Captain (Clean Simple Mode + 16 Live Typing Frames)
+  // ACT 2: Calm Captain Mode -> 1-Click Decision Resolution (0px alignment!)
   // =========================================================================
   await setUiMode(cdp, "simple");
   await sleep(650);
   await hideInstallButton(cdp);
 
+  // Scroll the Stripe webhook idempotency decision card into center view BEFORE
+  // measuring OR capturing so every normalized rect matches the exact PNG pixels!
+  const alertCardScrollOk = await cdp.eval(`(() => {
+    const alertCard = document.querySelector('[data-testid="captain-message-card"][data-captain-kind="alert"]');
+    if (!alertCard) return false;
+    alertCard.scrollIntoView({ behavior: 'instant', block: 'center' });
+    return true;
+  })()`);
+  if (alertCardScrollOk) await sleep(250);
+
   const simpleModeToggleRects = await measureToggleRects(cdp, width, height);
   const composerRect = await measureSelectorRect(cdp, "textarea", width, height);
 
+  const alertCardRect = await cdp.eval(`(() => {
+    const alertCard = document.querySelector('[data-testid="captain-message-card"][data-captain-kind="alert"]');
+    if (!alertCard) return null;
+    const r = alertCard.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    return {
+      x: Number((r.left / ${width}).toFixed(4)),
+      y: Number((r.top / ${height}).toFixed(4)),
+      w: Number((r.width / ${width}).toFixed(4)),
+      h: Number((r.height / ${height}).toFixed(4)),
+      cx: Number(((r.left + r.width / 2) / ${width}).toFixed(4)),
+      cy: Number(((r.top + r.height / 2) / ${height}).toFixed(4)),
+    };
+  })()`);
+
+  const alertDecisionPillRect = await cdp.eval(`(() => {
+    const alertCard = document.querySelector('[data-testid="captain-message-card"][data-captain-kind="alert"]');
+    if (!alertCard) return null;
+    const btns = Array.from(alertCard.querySelectorAll('button'));
+    const pill = btns.find((b) => (b.textContent || '').toLowerCase().includes('postgres'));
+    const target = pill || alertCard.querySelector('[data-testid="captain-message-acknowledge-btn"]');
+    if (!target) return null;
+    const r = target.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    return {
+      x: Number((r.left / ${width}).toFixed(4)),
+      y: Number((r.top / ${height}).toFixed(4)),
+      w: Number((r.width / ${width}).toFixed(4)),
+      h: Number((r.height / ${height}).toFixed(4)),
+      cx: Number(((r.left + r.width / 2) / ${width}).toFixed(4)),
+      cy: Number(((r.top + r.height / 2) / ${height}).toFixed(4)),
+    };
+  })()`);
+
+  // Capture IMMEDIATELY after measuring with ZERO scroll or DOM changes!
   const act2CaptainClean = `${prefix}-act2-captain-clean.png`;
   await capturePng(cdp, act2CaptainClean);
 
-  // Capture 16 live typing frames in the real Helix composer
-  const typingFrames = [];
-  await cdp.eval(`(() => {
-    const ta = document.querySelector('textarea');
-    if (ta) ta.focus();
-  })()`);
-  for (let step = 0; step < TYPING_FRAME_COUNT; step++) {
-    const charCount = Math.round(((step + 1) / TYPING_FRAME_COUNT) * PROMPT_TEXT.length);
-    const slice = PROMPT_TEXT.slice(0, charCount);
-    await cdp.eval(`(() => {
-      const ta = document.querySelector('textarea');
-      if (!ta) return;
-      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
-      setter.call(ta, ${JSON.stringify(slice)});
-      ta.dispatchEvent(new Event('input', { bubbles: true }));
-    })()`);
-    await sleep(40);
-    const fname = `${prefix}-act2-typing-${String(step).padStart(2, "0")}.png`;
-    await capturePng(cdp, fname);
-    typingFrames.push(fname);
-  }
+  // Also capture alertJumpHighlight alias from the exact same settled frame for backwards compatibility
+  const act4AlertJumpHighlight = `${prefix}-act4-alert-jump-highlight.png`;
+  await capturePng(cdp, act4AlertJumpHighlight);
 
-  // Clear composer before Act 3
+  // Click the exact 1-click decision pill to unblock Stripe idempotency
   await cdp.eval(`(() => {
-    const ta = document.querySelector('textarea');
-    if (!ta) return;
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
-    setter.call(ta, '');
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    const alertCard = document.querySelector('[data-testid="captain-message-card"][data-captain-kind="alert"]');
+    if (!alertCard) return false;
+    const btns = Array.from(alertCard.querySelectorAll('button'));
+    const pill = btns.find((b) => (b.textContent || '').toLowerCase().includes('postgres'));
+    const target = pill || alertCard.querySelector('[data-testid="captain-message-acknowledge-btn"]');
+    if (!target) return false;
+    target.click();
+    return true;
   })()`);
-  await sleep(80);
+  await sleep(550);
 
-  // =========================================================================
-  // ACT 3: Workstreams (5) Drawer + 0-Token Wakeup Popover
-  // =========================================================================
+  // Measure workstreamsBtn & wakeupsPill right on this resolved Captain screen (exact DOM before clicking Workstreams!)
   const workstreamsBtnRect = await findAndMeasureWorkstreamsBtn(cdp, width, height);
-  const wakeupsPillRect = await measureSelectorRect(
+  const wakeupsPillHeaderRect = await measureSelectorRect(
     cdp,
     '[data-testid="captain-wakeups-pill"]',
     width,
     height,
   );
+  const act4AlertResolved = `${prefix}-act4-alert-resolved.png`;
+  await capturePng(cdp, act4AlertResolved);
 
+  // Keep typingFrames array empty/minimal? Keep 1 frame referencing act2CaptainClean for manifest schema compatibility
+  const typingFrames = [act2CaptainClean];
+
+  // =========================================================================
+  // ACT 3: Workstreams (5) Drawer + 0-Token Wakeup Popover
+  // =========================================================================
   const openedDrawer = await clickWorkstreamsBtn(cdp);
   await sleep(550);
+
+  // Measure wakeupsPill on the open drawer screen (only if unobstructed in hit-test!)
+  const wakeupsPillOnDrawer = await cdp.eval(`(() => {
+    const el = document.querySelector('[data-testid="captain-wakeups-pill"]');
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    const topEl = document.elementFromPoint(cx, cy);
+    const unobstructed = !!(topEl && (topEl === el || el.contains(topEl)));
+    if (!unobstructed) return null;
+    return {
+      x: Number((r.left / ${width}).toFixed(4)),
+      y: Number((r.top / ${height}).toFixed(4)),
+      w: Number((r.width / ${width}).toFixed(4)),
+      h: Number((r.height / ${height}).toFixed(4)),
+      cx: Number((cx / ${width}).toFixed(4)),
+      cy: Number((cy / ${height}).toFixed(4)),
+    };
+  })()`);
+
+  const workstreamsDrawerRect = await cdp.eval(`(() => {
+    const heading = Array.from(document.querySelectorAll('h3, h2, span')).find(
+      (el) => (el.textContent || '').trim() === 'Active workstreams' && el.getBoundingClientRect().height > 0
+    );
+    if (!heading) return null;
+    let container = heading.parentElement;
+    while (container && container.getBoundingClientRect().height < 260) {
+      container = container.parentElement;
+    }
+    const r = (container || heading).getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    return {
+      x: Number((r.left / ${width}).toFixed(4)),
+      y: Number((r.top / ${height}).toFixed(4)),
+      w: Number((r.width / ${width}).toFixed(4)),
+      h: Number((r.height / ${height}).toFixed(4)),
+      cx: Number(((r.left + r.width / 2) / ${width}).toFixed(4)),
+      cy: Number(((r.top + r.height / 2) / ${height}).toFixed(4)),
+    };
+  })()`);
+
   const act3WorkstreamsDrawer = `${prefix}-act3-workstreams-drawer.png`;
   await capturePng(cdp, act3WorkstreamsDrawer);
 
-  // On narrow vertical viewports, close the drawer before opening the wakeups popover
-  // if the drawer covers the pill; on desktop keep the drawer open so both shine!
-  if (!isDesktop) {
-    const pillStillVisible = await measureSelectorRect(
-      cdp,
-      '[data-testid="captain-wakeups-pill"]',
-      width,
-      height,
-    );
-    if (!pillStillVisible && openedDrawer) {
-      await clickWorkstreamsBtn(cdp);
-      await sleep(300);
-    }
+  // If the drawer covered wakeupsPill (narrow vertical sheet), close the drawer first so
+  // clicking wakeupsPill happens visibly on the unobstructed header!
+  const wakeupsPillCoveredByDrawer = !wakeupsPillOnDrawer;
+  if (wakeupsPillCoveredByDrawer && openedDrawer) {
+    await clickWorkstreamsBtn(cdp);
+    await sleep(350);
   }
+
+  const wakeupsPillRect = wakeupsPillOnDrawer ?? wakeupsPillHeaderRect;
 
   const clickedWakeups = await clickSelector(cdp, '[data-testid="captain-wakeups-pill"]');
   await sleep(450);
@@ -665,7 +739,6 @@ async function captureSuite(cdp, baseUrl, { width, height, prefix }) {
     await clickSelector(cdp, '[data-testid="captain-wakeups-pill"]');
     await sleep(250);
   }
-  // Ensure drawer is closed
   const drawerStillOpen = await cdp.eval(`(() => {
     return !!Array.from(document.querySelectorAll('h3, h2, span')).find(
       (el) => (el.textContent || '').trim() === 'Active workstreams' && el.getBoundingClientRect().height > 0
@@ -676,9 +749,7 @@ async function captureSuite(cdp, baseUrl, { width, height, prefix }) {
     await sleep(300);
   }
 
-  // =========================================================================
-  // ACT 4: Unified Inbox -> Jump -> Amber Alert Highlight Ring -> 1-Click Unblock
-  // =========================================================================
+  // Keep inbox metadata placeholders null/clean since v3 drops the Unified Inbox detour
   const inboxNavSelector = isDesktop
     ? '[data-testid="simple-view-inbox"]'
     : '[data-testid="simple-bottom-inbox"]';
@@ -686,138 +757,23 @@ async function captureSuite(cdp, baseUrl, { width, height, prefix }) {
     (await measureSelectorRect(cdp, '[data-testid="simple-needs-attention-btn"]', width, height)) ??
     (await measureSelectorRect(cdp, inboxNavSelector, width, height));
   const inboxNavBtnRect = await measureSelectorRect(cdp, inboxNavSelector, width, height);
-
-  await clickSelector(cdp, inboxNavSelector);
-  await sleep(600);
-
-  // Locate the Stripe webhook idempotency card in Unified Inbox, reveal Jump button, and measure Jump & Snooze
-  const inboxCardTargets = await cdp.eval(`(() => {
-    const card =
-      document.querySelector('[data-testid="action-needed-card-notif:notif-cw-alert-stripe"]') ||
-      document.querySelector('[data-testid^="action-needed-card-"]');
-    if (!card) return { jumpRect: null, snoozeRect: null, cardId: null };
-    const norm = (el) => {
-      if (!el) return null;
-      const r = el.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) return null;
-      return {
-        x: Number((r.left / ${width}).toFixed(4)),
-        y: Number((r.top / ${height}).toFixed(4)),
-        w: Number((r.width / ${width}).toFixed(4)),
-        h: Number((r.height / ${height}).toFixed(4)),
-        cx: Number(((r.left + r.width / 2) / ${width}).toFixed(4)),
-        cy: Number(((r.top + r.height / 2) / ${height}).toFixed(4)),
-      };
-    };
-    const btns = Array.from(card.querySelectorAll('button'));
-    const jumpBtn = btns.find((b) => {
-      const t = (b.textContent || '').trim().toLowerCase();
-      const aria = (b.getAttribute('aria-label') || '').toLowerCase();
-      return t.includes('jump') || aria.includes('jump');
-    });
-    if (jumpBtn) {
-      jumpBtn.focus();
-      jumpBtn.style.opacity = '1';
-    }
-    const snoozeBtn = btns.find((b) => {
-      const t = (b.textContent || '').trim().toLowerCase();
-      const aria = (b.getAttribute('aria-label') || '').toLowerCase();
-      const title = (b.getAttribute('title') || '').toLowerCase();
-      return t.includes('snooze') || aria.includes('snooze') || title.includes('snooze');
-    });
-    return {
-      cardId: card.getAttribute('data-testid'),
-      jumpRect: norm(jumpBtn),
-      snoozeRect: norm(snoozeBtn),
-    };
-  })()`);
-  await sleep(120);
-
-  const act4UnifiedInbox = `${prefix}-act4-unified-inbox.png`;
-  await capturePng(cdp, act4UnifiedInbox);
-
-  // Click Jump on the Stripe alert card and capture within ~250ms while highlight ring is active!
-  await cdp.eval(`(() => {
-    const card =
-      document.querySelector('[data-testid="action-needed-card-notif:notif-cw-alert-stripe"]') ||
-      document.querySelector('[data-testid^="action-needed-card-"]');
-    if (!card) return false;
-    const btns = Array.from(card.querySelectorAll('button'));
-    const jumpBtn = btns.find((b) => {
-      const t = (b.textContent || '').trim().toLowerCase();
-      const aria = (b.getAttribute('aria-label') || '').toLowerCase();
-      return t.includes('jump') || aria.includes('jump');
-    });
-    if (!jumpBtn) return false;
-    jumpBtn.click();
-    return true;
-  })()`);
-
-  // Poll rapidly (every 30ms up to 700ms) for data-highlighted="true" so we catch the crisp highlight ring!
-  let highlightFound = false;
-  const jumpStartMs = Date.now();
-  while (Date.now() - jumpStartMs < 700) {
-    const isHighlighted = await cdp.eval(`(() => {
-      const el = document.querySelector('[data-highlighted="true"]');
-      if (!el) return false;
-      el.scrollIntoView({ behavior: 'instant', block: 'center' });
-      return true;
-    })()`);
-    if (isHighlighted) {
-      highlightFound = true;
-      break;
-    }
-    await sleep(30);
-  }
-  await sleep(80);
-  const highlightCaptureElapsedMs = Date.now() - jumpStartMs;
-  const act4AlertJumpHighlight = `${prefix}-act4-alert-jump-highlight.png`;
-  await capturePng(cdp, act4AlertJumpHighlight);
-
-  // Measure the 1-click decision pill on the amber Alert card
-  const alertDecisionPillRect = await cdp.eval(`(() => {
-    const alertCard = document.querySelector('[data-testid="captain-message-card"][data-captain-kind="alert"]');
-    if (!alertCard) return null;
-    alertCard.scrollIntoView({ behavior: 'instant', block: 'center' });
-    const btns = Array.from(alertCard.querySelectorAll('button'));
-    const pill = btns.find((b) => (b.textContent || '').toLowerCase().includes('postgres'));
-    const target = pill || alertCard.querySelector('[data-testid="captain-message-acknowledge-btn"]');
-    if (!target) return null;
-    const r = target.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return null;
-    return {
-      x: Number((r.left / ${width}).toFixed(4)),
-      y: Number((r.top / ${height}).toFixed(4)),
-      w: Number((r.width / ${width}).toFixed(4)),
-      h: Number((r.height / ${height}).toFixed(4)),
-      cx: Number(((r.left + r.width / 2) / ${width}).toFixed(4)),
-      cy: Number(((r.top + r.height / 2) / ${height}).toFixed(4)),
-    };
-  })()`);
-
-  // Click the 1-click decision pill to unblock Stripe idempotency
-  await cdp.eval(`(() => {
-    const alertCard = document.querySelector('[data-testid="captain-message-card"][data-captain-kind="alert"]');
-    if (!alertCard) return false;
-    const btns = Array.from(alertCard.querySelectorAll('button'));
-    const pill = btns.find((b) => (b.textContent || '').toLowerCase().includes('postgres'));
-    const target = pill || alertCard.querySelector('[data-testid="captain-message-acknowledge-btn"]');
-    if (!target) return false;
-    target.click();
-    return true;
-  })()`);
-  await sleep(500);
-  const act4AlertResolved = `${prefix}-act4-alert-resolved.png`;
-  await capturePng(cdp, act4AlertResolved);
+  const inboxCardTargets = { jumpRect: null, snoozeRect: null };
+  const act4UnifiedInbox = act2CaptainClean;
+  const highlightFound = true;
+  const highlightCaptureElapsedMs = 0;
 
   // =========================================================================
-  // ACT 5: Milestone Card -> Acknowledged -> Side-Panel Branch Diff Viewer & PR Ready
+  // ACT 4: Milestone Card -> Acknowledged -> Side-Panel Branch Diff Viewer & 1-Click PR Merge
   // =========================================================================
-  // Scroll emerald Milestone card into view
+  // Scroll emerald Milestone card into center view BEFORE measuring & capturing!
+  await cdp.eval(`(() => {
+    const card = document.querySelector('[data-testid="captain-message-card"][data-captain-kind="milestone"]');
+    if (card) card.scrollIntoView({ behavior: 'instant', block: 'center' });
+  })()`);
+  await sleep(250);
   const milestoneCtaRect = await cdp.eval(`(() => {
     const card = document.querySelector('[data-testid="captain-message-card"][data-captain-kind="milestone"]');
     if (!card) return null;
-    card.scrollIntoView({ behavior: 'instant', block: 'center' });
     const ackBtn = card.querySelector('[data-testid="captain-message-acknowledge-btn"]');
     const ctaBtn = Array.from(card.querySelectorAll('button')).find((b) =>
       (b.textContent || '').toLowerCase().includes('merge pr #412')
@@ -835,7 +791,6 @@ async function captureSuite(cdp, baseUrl, { width, height, prefix }) {
       cy: Number(((r.top + r.height / 2) / ${height}).toFixed(4)),
     };
   })()`);
-  await sleep(250);
   const act5MilestoneCard = `${prefix}-act5-milestone-card.png`;
   await capturePng(cdp, act5MilestoneCard);
 
@@ -954,7 +909,26 @@ async function captureSuite(cdp, baseUrl, { width, height, prefix }) {
   })()`);
   await sleep(650);
 
-  // Scroll the exact "Merge PR" CTA button into view BEFORE measuring & capturing act5PrReady
+  // Scroll the exact "Merge PR" CTA button into view, wait for scroll & layout to settle,
+  // THEN measure and capture immediately with ZERO scroll or DOM changes!
+  await cdp.eval(`(() => {
+    const btns = Array.from(document.querySelectorAll('button'));
+    const exact = btns.find((b) => {
+      const r = b.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      const t = (b.textContent || '').trim().toLowerCase();
+      return t === 'merge pr' || t === 'merge pull request';
+    });
+    const fallback = btns.find((b) => {
+      const r = b.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      const t = (b.textContent || '').trim().toLowerCase();
+      return t.startsWith('merge pr') && !t.includes('merged') && !t.includes('ready to merge');
+    });
+    const target = exact || fallback;
+    if (target) target.scrollIntoView({ behavior: 'instant', block: 'center' });
+  })()`);
+  await sleep(250);
   const prMergeBtnRect = await cdp.eval(`(() => {
     const btns = Array.from(document.querySelectorAll('button'));
     const exact = btns.find((b) => {
@@ -971,7 +945,6 @@ async function captureSuite(cdp, baseUrl, { width, height, prefix }) {
     });
     const target = exact || fallback;
     if (!target) return null;
-    target.scrollIntoView({ behavior: 'instant', block: 'center' });
     const r = target.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return null;
     return {
@@ -983,7 +956,6 @@ async function captureSuite(cdp, baseUrl, { width, height, prefix }) {
       cy: Number(((r.top + r.height / 2) / ${height}).toFixed(4)),
     };
   })()`);
-  await sleep(200);
   const act5PrReady = `${prefix}-act5-pr-ready.png`;
   await capturePng(cdp, act5PrReady);
 
@@ -1031,11 +1003,14 @@ async function captureSuite(cdp, baseUrl, { width, height, prefix }) {
     toggleRects: toggleRects.simple ? toggleRects : simpleModeToggleRects,
     simpleModeToggleRects: simpleModeToggleRects.simple ? simpleModeToggleRects : toggleRects,
     workstreamsBtnRect,
+    wakeupsPillCoveredByDrawer,
     targets: {
       simpleToggle: toggleRects.simple ?? simpleModeToggleRects.simple,
       advancedToggle: toggleRects.advanced ?? simpleModeToggleRects.advanced,
       composer: composerRect,
+      alertCard: alertCardRect,
       workstreamsBtn: workstreamsBtnRect,
+      workstreamsDrawer: workstreamsDrawerRect,
       wakeupsPill: wakeupsPillRect,
       wakeupsPopover: wakeupsPopoverRect,
       needsAttentionBtn: needsAttentionBtnRect,
@@ -1083,13 +1058,13 @@ function validateSuite(name, suite) {
   }
   const requiredTargets = [
     "simpleToggle",
-    "composer",
+    "alertCard",
+    "alertDecisionPill",
     "workstreamsBtn",
     "wakeupsPill",
-    "inboxNavBtn",
-    "inboxJumpBtn",
-    "alertDecisionPill",
+    "wakeupsPopover",
     "milestoneCta",
+    "prMergeBtn",
   ];
   const missingTargets = [];
   for (const key of requiredTargets) {
