@@ -253,7 +253,7 @@ export default function IssueDetailView({
         className={cn(
           "flex items-center justify-between gap-2 flex-wrap shrink-0",
           fullHeight
-            ? "px-5 py-3 border-b border-border bg-card/40"
+            ? "px-3 sm:px-5 py-2.5 sm:py-3 border-b border-border bg-card/40"
             : "pb-2 border-b border-border/60",
         )}
       >
@@ -380,7 +380,7 @@ export default function IssueDetailView({
         data-testid="issue-detail-content"
         className={cn(
           "flex-1 min-h-0 overflow-y-auto",
-          fullHeight ? "px-5 py-4" : "pt-1",
+          fullHeight ? "px-3 sm:px-5 py-3 sm:py-4" : "pt-1",
         )}
       >
         {loading && !detail ? (
@@ -411,69 +411,47 @@ export default function IssueDetailView({
             />
 
             {/* Title & Metadata Card */}
-            <div className="rounded-lg border border-border bg-card/60 p-4 space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <div className="space-y-1.5 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <Badge
-                      variant="outline"
-                      className={cn(
-                        "text-[11px] gap-1",
-                        issueStateBadgeClass(detail.summary.stateCategory),
-                      )}
-                    >
-                      <IssueStateIcon
-                        category={detail.summary.stateCategory}
-                        className="h-3 w-3"
-                      />
-                      {detail.summary.state}
+            <div
+              data-testid="issue-detail-header-card"
+              className="rounded-lg border border-border bg-card/60 p-3.5 sm:p-4 space-y-2.5 sm:space-y-3"
+            >
+              {/* Top metadata & state controls bar */}
+              <div
+                data-testid="issue-detail-meta-bar"
+                className="flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="flex items-center gap-2 flex-wrap min-w-0">
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      "text-[11px] gap-1 shrink-0",
+                      issueStateBadgeClass(detail.summary.stateCategory),
+                    )}
+                  >
+                    <IssueStateIcon
+                      category={detail.summary.stateCategory}
+                      className="h-3 w-3"
+                    />
+                    {detail.summary.state}
+                  </Badge>
+                  {detail.summary.workItemType && (
+                    <Badge variant="secondary" className="text-[10px] shrink-0">
+                      {detail.summary.workItemType}
                     </Badge>
-                    {detail.summary.workItemType && (
-                      <Badge variant="secondary" className="text-[10px]">
-                        {detail.summary.workItemType}
-                      </Badge>
-                    )}
-                    <Badge variant="outline" className="text-[10px]">
-                      {providerDisplayLabel(detail.summary.provider)}
-                    </Badge>
-                    <span className="font-mono text-xs text-muted-foreground">
-                      {detail.summary.displayKey}
-                    </span>
-                  </div>
-                  <h2 className="text-base font-semibold text-foreground leading-snug">
-                    {detail.summary.title}
-                  </h2>
-                  <div className="flex items-center gap-2 flex-wrap text-xs text-muted-foreground">
-                    {detail.summary.author && (
-                      <span className="inline-flex items-center gap-1">
-                        <User className="h-3 w-3" />
-                        Opened by{" "}
-                        <span className="text-foreground font-medium">
-                          {detail.summary.author.displayName ||
-                            detail.summary.author.login}
-                        </span>
-                      </span>
-                    )}
-                    {detail.summary.updatedAt && (
-                      <span>
-                        • Updated {formatRelativeTime(detail.summary.updatedAt)}
-                      </span>
-                    )}
-                    {detail.summary.assignees.length > 0 && (
-                      <span>
-                        • Assigned to{" "}
-                        <span className="text-foreground">
-                          {detail.summary.assignees
-                            .map((a) => a.displayName || a.login)
-                            .join(", ")}
-                        </span>
-                      </span>
-                    )}
-                  </div>
+                  )}
+                  <Badge variant="outline" className="text-[10px] shrink-0">
+                    {providerDisplayLabel(detail.summary.provider)}
+                  </Badge>
+                  <span className="font-mono text-xs text-muted-foreground shrink-0">
+                    {detail.summary.displayKey}
+                  </span>
                 </div>
 
                 {detail.capabilities.setState && detail.states.length > 0 && (
-                  <div className="w-40 shrink-0">
+                  <div
+                    data-testid="issue-detail-state-control"
+                    className="w-32 sm:w-40 shrink-0"
+                  >
                     <SearchableConfigSelect
                       ariaLabel="Transition issue state"
                       optionName="Issue state"
@@ -491,8 +469,48 @@ export default function IssueDetailView({
                 )}
               </div>
 
+              {/* Full-width title & author/timestamp metadata */}
+              <div className="space-y-1.5 min-w-0">
+                <h2
+                  data-testid="issue-detail-title"
+                  className="w-full min-w-0 break-words text-base font-semibold text-foreground leading-snug"
+                >
+                  {detail.summary.title}
+                </h2>
+                <div
+                  data-testid="issue-detail-author-row"
+                  className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground min-w-0"
+                >
+                  {detail.summary.author && (
+                    <span className="inline-flex items-center gap-1 max-w-full min-w-0">
+                      <User className="h-3 w-3 shrink-0" />
+                      <span className="shrink-0">Opened by</span>
+                      <span className="text-foreground font-medium truncate">
+                        {detail.summary.author.displayName ||
+                          detail.summary.author.login}
+                      </span>
+                    </span>
+                  )}
+                  {detail.summary.updatedAt && (
+                    <span className="whitespace-nowrap">
+                      • Updated {formatRelativeTime(detail.summary.updatedAt)}
+                    </span>
+                  )}
+                  {detail.summary.assignees.length > 0 && (
+                    <span className="min-w-0 break-words">
+                      • Assigned to{" "}
+                      <span className="text-foreground">
+                        {detail.summary.assignees
+                          .map((a) => a.displayName || a.login)
+                          .join(", ")}
+                      </span>
+                    </span>
+                  )}
+                </div>
+              </div>
+
               {detail.summary.labels.length > 0 && (
-                <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
                   {detail.summary.labels.map((l) => (
                     <IssueLabelPill key={l.name} label={l} />
                   ))}
@@ -514,7 +532,7 @@ export default function IssueDetailView({
             )}
 
             {/* Description */}
-            <div className="rounded-lg border border-border bg-card/40 p-4">
+            <div className="rounded-lg border border-border bg-card/40 p-3.5 sm:p-4 min-w-0">
               {detail.body ? (
                 <MarkdownMessage content={detail.body} className="text-xs" />
               ) : (
