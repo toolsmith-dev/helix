@@ -32,6 +32,7 @@ const MAX_STATUS_MESSAGE_LIMIT: usize = 50;
 const STREAMING_PREVIEW_MAX_CHARS: usize = 2000;
 const MESSAGE_PREVIEW_MAX_CHARS: usize = 1500;
 const LAST_ASSISTANT_MESSAGE_MAX_CHARS: usize = 4000;
+const FULL_LAST_ASSISTANT_MESSAGE_MAX_CHARS: usize = 24_000;
 const COMPACT_TOOL_PREVIEW_MAX_CHARS: usize = 240;
 
 /// Execution context for backend workspace and configuration tools.
@@ -997,15 +998,18 @@ fn attach_create_config_fields(
     payload: &mut Value,
     options: Option<&[SessionConfigOption]>,
     session: &Session,
+    include_config_options: bool,
 ) {
     let Some(obj) = payload.as_object_mut() else {
         return;
     };
-    if let Some(opts) = options {
-        obj.insert(
-            "configOptions".to_string(),
-            serde_json::to_value(opts).unwrap_or(Value::Array(Vec::new())),
-        );
+    if include_config_options {
+        if let Some(opts) = options {
+            obj.insert(
+                "configOptions".to_string(),
+                serde_json::to_value(opts).unwrap_or(Value::Array(Vec::new())),
+            );
+        }
     }
     obj.insert(
         "resolvedModel".to_string(),
@@ -1210,9 +1214,12 @@ pub async fn handle_get_session_status(
             )
         })?;
     let project_name = opt_str(args, "projectName");
-    let message_limit = opt_i64_val(args, "messageLimit")
+    let message_limit = opt_i64_val(args, "recentMessageLimit")
+        .or_else(|| opt_i64_val(args, "messageLimit"))
         .map(|n| n.clamp(0, MAX_STATUS_MESSAGE_LIMIT as i64) as usize)
         .unwrap_or(DEFAULT_STATUS_MESSAGE_LIMIT);
+    let include_config_options = opt_bool_val(args, "includeConfigOptions").unwrap_or(true);
+    let full_last_message = opt_bool_val(args, "fullLastMessage").unwrap_or(false);
     let include_changes = opt_bool_val(args, "includeChanges").unwrap_or(false);
     let include_tool_outputs = opt_bool_val(args, "includeToolOutputs").unwrap_or(false);
 
@@ -1246,30 +1253,38 @@ pub async fn handle_get_session_status(
                 .find(|m| m.role == "assistant" && !m.content.trim().is_empty())
         })
         .map(|m| {
-            crate::captain::extract_tail_summary(&m.content, LAST_ASSISTANT_MESSAGE_MAX_CHARS)
+            if full_last_message {
+                truncate_chars(m.content.trim(), FULL_LAST_ASSISTANT_MESSAGE_MAX_CHARS)
+            } else {
+                crate::captain::extract_tail_summary(&m.content, LAST_ASSISTANT_MESSAGE_MAX_CHARS)
+            }
         });
 
-    let filtered_messages: Vec<&Message> = all_messages
-        .iter()
-        .filter(|m| include_changes || m.role != "changes")
-        .collect();
-    let start_idx = filtered_messages.len().saturating_sub(message_limit);
-    let recent_messages: Vec<Value> = filtered_messages[start_idx..]
-        .iter()
-        .map(|m| {
-            let content = if is_tool_message_role(&m.role) && !include_tool_outputs {
-                format_compact_tool_content(&m.content)
-            } else {
-                truncate_chars(&m.content, MESSAGE_PREVIEW_MAX_CHARS)
-            };
-            json!({
-                "id": m.id,
-                "role": m.role,
-                "content": content,
-                "createdAt": m.created_at.to_rfc3339(),
+    let recent_messages: Vec<Value> = if message_limit == 0 {
+        Vec::new()
+    } else {
+        let filtered_messages: Vec<&Message> = all_messages
+            .iter()
+            .filter(|m| include_changes || m.role != "changes")
+            .collect();
+        let start_idx = filtered_messages.len().saturating_sub(message_limit);
+        filtered_messages[start_idx..]
+            .iter()
+            .map(|m| {
+                let content = if is_tool_message_role(&m.role) && !include_tool_outputs {
+                    format_compact_tool_content(&m.content)
+                } else {
+                    truncate_chars(&m.content, MESSAGE_PREVIEW_MAX_CHARS)
+                };
+                json!({
+                    "id": m.id,
+                    "role": m.role,
+                    "content": content,
+                    "createdAt": m.created_at.to_rfc3339(),
+                })
             })
-        })
-        .collect();
+            .collect()
+    };
 
     let is_running = live_state.as_ref().map(|ls| ls.is_running).unwrap_or(false);
     let pending_permissions = live_state
@@ -1391,7 +1406,7 @@ pub async fn handle_get_session_status(
         obj.insert("failureCategory".to_string(), json!(failure_category));
     }
 
-    Ok(json!({
+    let mut response = json!({
         "session": session_summary,
         "isRunning": is_running,
         "pendingPermissionCount": pending_permissions.len(),
@@ -1405,7 +1420,6 @@ pub async fn handle_get_session_status(
         "totalMessageCount": all_messages.len(),
         "recentMessages": recent_messages,
         "teamwork": teamwork_summary,
-        "configOptions": config_options,
         "resolvedModel": resolved.model,
         "activeModel": resolved.model.clone().or_else(|| session.active_model.clone()).or_else(|| session.resolved_model.clone()),
         "fallbackUsed": session.fallback_used,
@@ -1420,7 +1434,13 @@ pub async fn handle_get_session_status(
         "completionState": completion_state,
         "completionError": completion_error,
         "failureCategory": failure_category,
-    }))
+    });
+    if include_config_options {
+        if let Some(obj) = response.as_object_mut() {
+            obj.insert("configOptions".to_string(), json!(config_options));
+        }
+    }
+    Ok(response)
 }
 
 async fn ensure_captain_child_target(
@@ -2122,6 +2142,7 @@ pub async fn handle_create_session(
     let parent_session_id_arg = opt_str(args, "parentSessionId");
     let prompt_arg = opt_str(args, "prompt");
     let focus = opt_bool_val(args, "focus").unwrap_or(false);
+    let include_config_options = opt_bool_val(args, "includeConfigOptions").unwrap_or(true);
 
     let calling_session: Option<Session> = match ctx
         .calling_session_id
@@ -2433,7 +2454,12 @@ pub async fn handle_create_session(
             "focused": focused,
             "message": message,
         });
-        attach_create_config_fields(&mut payload, create_options.as_deref(), &session);
+        attach_create_config_fields(
+            &mut payload,
+            create_options.as_deref(),
+            &session,
+            include_config_options,
+        );
         return Ok(payload);
     }
 
@@ -2444,7 +2470,12 @@ pub async fn handle_create_session(
         "lightweight": lightweight,
         "focused": focused,
     });
-    attach_create_config_fields(&mut payload, create_options.as_deref(), &session);
+    attach_create_config_fields(
+        &mut payload,
+        create_options.as_deref(),
+        &session,
+        include_config_options,
+    );
     if caller_is_captain && prompt_dispatched {
         if let Some(obj) = payload.as_object_mut() {
             obj.insert(
@@ -7415,7 +7446,7 @@ pub fn call_workspace_tool<'a>(
                             "app_list_wakeups requires an active session context.",
                         )
                     })?;
-                crate::captain_wakeups::handle_captain_list_wakeups(ctx.db, sid).await
+                crate::captain_wakeups::handle_session_list_wakeups(ctx.db, sid, args, true).await
             }
             "app_cancel_wakeup" => {
                 let sid = ctx

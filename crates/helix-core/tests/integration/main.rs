@@ -21,6 +21,7 @@ mod captain_heartbeat_tests;
 mod captain_hierarchy_tests;
 mod captain_lightweight_helpers_tests;
 mod captain_loop_guard_tests;
+mod captain_mcp_efficiency_tests;
 mod captain_memory_continuity_tests;
 mod captain_mode_e2e;
 mod captain_mode_phase1;

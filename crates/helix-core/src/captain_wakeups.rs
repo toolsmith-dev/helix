@@ -2473,6 +2473,168 @@ pub async fn handle_session_schedule_wakeup(
     Ok(payload)
 }
 
+/// List all active `pending` wakeups for a session and its direct child sessions,
+/// ordered soonest-first.
+pub async fn list_pending_captain_wakeups_with_children(
+    db: &Db,
+    session_id: &str,
+) -> Result<Vec<CaptainWakeup>, String> {
+    let sql = format!(
+        "SELECT {} FROM captain_wakeups
+         WHERE status = ?
+           AND (
+               session_id = ?
+               OR session_id IN (SELECT id FROM sessions WHERE parent_session_id = ?)
+           )
+         ORDER BY fire_at ASC, created_at ASC",
+        WAKEUP_SELECT_COLUMNS
+    );
+    sqlx::query_as::<_, CaptainWakeup>(&sql)
+        .bind(CAPTAIN_WAKEUP_STATUS_PENDING)
+        .bind(session_id)
+        .bind(session_id)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn is_session_descendant_of(
+    db: &Db,
+    target: &crate::models::Session,
+    ancestor_session_id: &str,
+) -> bool {
+    let mut current = target.parent_session_id.clone();
+    let mut depth = 0;
+    while let Some(parent_id) = current {
+        if parent_id == ancestor_session_id {
+            return true;
+        }
+        if depth >= 8 {
+            break;
+        }
+        depth += 1;
+        current = crate::service::get_session(db, parent_id)
+            .await
+            .ok()
+            .and_then(|s| s.parent_session_id);
+    }
+    false
+}
+
+fn serialize_wakeup_with_session_title(
+    wakeup: &CaptainWakeup,
+    session_title: Option<&str>,
+) -> Value {
+    let mut val = serde_json::to_value(wakeup).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert(
+            "sessionTitle".to_string(),
+            session_title
+                .map(|t| Value::String(t.to_string()))
+                .unwrap_or(Value::Null),
+        );
+    }
+    val
+}
+
+/// MCP handler for `captain_list_wakeups` / `app_list_wakeups` with optional
+/// `sessionId` and `includeChildren` parameters.
+///
+/// - When `sessionId` is provided: lists active pending wakeups for that target
+///   session (with `sessionId` and `sessionTitle` on each wakeup entry). When
+///   `allow_any_session` is `false` (sandboxed `helix-wakeups`), only the calling
+///   session itself or its descendants may be inspected.
+/// - When `includeChildren: true` (and `sessionId` omitted): lists active pending
+///   wakeups for the calling session AND its direct child sessions (with
+///   `sessionId` and `sessionTitle` on each entry).
+/// - Default (neither arg provided): returns calling session's wakeups only
+///   (100% backwards-compatible payload).
+pub async fn handle_session_list_wakeups(
+    db: &Db,
+    calling_session_id: &str,
+    args: &Map<String, Value>,
+    allow_any_session: bool,
+) -> Result<Value, AppControlError> {
+    let target_session_id = args
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let include_children = args
+        .get("includeChildren")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    if let Some(target_id) = target_session_id {
+        let target = crate::service::get_session(db, target_id.to_string())
+            .await
+            .map_err(|_| {
+                AppControlError::not_found(format!("Session '{}' not found.", target_id))
+            })?;
+        if !allow_any_session
+            && target.id != calling_session_id
+            && !is_session_descendant_of(db, &target, calling_session_id).await
+        {
+            return Err(AppControlError::permission_denied(format!(
+                "Session '{}' is not the calling session or a child workstream.",
+                target.id
+            )));
+        }
+        let wakeups = list_pending_captain_wakeups(db, &target.id)
+            .await
+            .map_err(AppControlError::internal)?;
+        let serialized: Vec<Value> = wakeups
+            .iter()
+            .map(|w| serialize_wakeup_with_session_title(w, Some(target.title.as_str())))
+            .collect();
+        return Ok(json!({
+            "sessionId": target.id,
+            "sessionTitle": target.title,
+            "wakeups": serialized,
+            "count": serialized.len(),
+        }));
+    }
+
+    if include_children {
+        let wakeups = list_pending_captain_wakeups_with_children(db, calling_session_id)
+            .await
+            .map_err(AppControlError::internal)?;
+        let mut session_titles: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        if let Ok(caller) = crate::service::get_session(db, calling_session_id.to_string()).await {
+            session_titles.insert(caller.id, caller.title);
+        }
+        if let Ok(children) = sqlx::query_as::<_, (String, String)>(
+            "SELECT id, title FROM sessions WHERE parent_session_id = ?",
+        )
+        .bind(calling_session_id)
+        .fetch_all(db)
+        .await
+        {
+            for (cid, title) in children {
+                session_titles.insert(cid, title);
+            }
+        }
+        let serialized: Vec<Value> = wakeups
+            .iter()
+            .map(|w| {
+                serialize_wakeup_with_session_title(
+                    w,
+                    session_titles.get(&w.session_id).map(String::as_str),
+                )
+            })
+            .collect();
+        return Ok(json!({
+            "sessionId": calling_session_id,
+            "includeChildren": true,
+            "wakeups": serialized,
+            "count": serialized.len(),
+        }));
+    }
+
+    handle_captain_list_wakeups(db, calling_session_id).await
+}
+
 /// MCP handler for `captain_list_wakeups`.
 /// Strictly scoped to the calling Captain's `session_id`.
 pub async fn handle_captain_list_wakeups(

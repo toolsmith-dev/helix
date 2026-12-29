@@ -432,7 +432,7 @@ pub fn app_control_workspace_tool_definitions() -> Value {
         },
         {
             "name": "app_get_session_status",
-            "description": "Inspect a session's live running state, resolved config (configOptions, resolvedModel, activeModel, fallbackUsed, fallbackReason, originalModel, resolvedMode, thoughtLevel/effortLevel, contextMode, contextPercent, permissionPolicy), completion state (completionState, completionError, failureCategory), pending action (pendingActionType, pendingActionId, pendingPermissions, pendingQuestions), streaming preview, lastAssistantMessage (up to 4,000 chars from the conclusion), and compact recentMessages (omits role='changes' diffs and truncates verbose tool outputs by default; set includeChanges or includeToolOutputs to opt in). For remote-worker-bound sessions, live-state and config-catalog probes are best-effort with short timeouts and may add latency (up to ~5s each) when the worker is unreachable; persisted resolved values are used as fallback.",
+            "description": "Inspect a session's live running state, resolved config (configOptions when includeConfigOptions=true, resolvedModel, activeModel, fallbackUsed, fallbackReason, originalModel, resolvedMode, thoughtLevel/effortLevel, contextMode, contextPercent, permissionPolicy), completion state (completionState, completionError, failureCategory), pending action (pendingActionType, pendingActionId, pendingPermissions, pendingQuestions), streaming preview, lastAssistantMessage (up to 4,000 chars from the conclusion by default, or up to 24,000 chars untruncated when fullLastMessage=true), and compact recentMessages (default 10; set recentMessageLimit=0 to skip recent messages; omits role='changes' diffs and truncates verbose tool outputs by default; set includeChanges or includeToolOutputs to opt in). For remote-worker-bound sessions, live-state and config-catalog probes are best-effort with short timeouts and may add latency (up to ~5s each) when the worker is unreachable; persisted resolved values are used as fallback.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -441,6 +441,20 @@ pub fn app_control_workspace_tool_definitions() -> Value {
                     "title": { "type": "string" },
                     "projectName": { "type": "string" },
                     "messageLimit": { "type": "integer", "minimum": 0, "maximum": 50 },
+                    "recentMessageLimit": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 50,
+                        "description": "Maximum number of recentMessages to return (0 to 50, default 10; takes precedence over messageLimit). Set 0 to return an empty recentMessages list when only lastAssistantMessage is needed."
+                    },
+                    "includeConfigOptions": {
+                        "type": "boolean",
+                        "description": "Include the verbose configOptions model/mode/thought catalog array in the response (default true). Set false for leaner responses while still returning resolvedModel, activeModel, resolvedMode, and thoughtLevel."
+                    },
+                    "fullLastMessage": {
+                        "type": "boolean",
+                        "description": "When true, return the full untruncated lastAssistantMessage (up to 24,000 chars) instead of the ~4,000-char tail summary (default false)."
+                    },
                     "includeChanges": {
                         "type": "boolean",
                         "description": "Include role='changes' git diff messages in recentMessages (default false)."
@@ -503,7 +517,11 @@ pub fn app_control_workspace_tool_definitions() -> Value {
                     "workerNodeName": { "type": "string", "description": "Optional remote worker node name (alias for workerNodeId)." },
                     "parentSessionId": { "type": "string", "description": "Optional parent session ID. Automatically set to the calling Captain session when omitted." },
                     "prompt": { "type": "string" },
-                    "focus": { "type": "boolean" }
+                    "focus": { "type": "boolean" },
+                    "includeConfigOptions": {
+                        "type": "boolean",
+                        "description": "Include the full configOptions catalog array in the response (default true). Set false for leaner responses while still returning resolvedModel, resolvedMode, thoughtLevel, and session."
+                    }
                 }
             }
         },
@@ -568,7 +586,9 @@ pub fn app_control_workspace_tool_definitions() -> Value {
                     "reason": { "type": "string" }
                 }
             }
-        },
+        }
+    ]);
+    let extra_workspace_tools = json!([
         {
             "name": "app_list_projects",
             "description": "List Helix projects with working directory, default agent, MCP server IDs, memory settings, and session counts.",
@@ -799,6 +819,9 @@ pub fn app_control_workspace_tool_definitions() -> Value {
             }
         }
     ]);
+    if let (Some(arr), Some(more)) = (tools.as_array_mut(), extra_workspace_tools.as_array()) {
+        arr.extend(more.iter().cloned());
+    }
     if let (Some(arr), Some(tq)) = (
         tools.as_array_mut(),
         app_control_task_queue_tool_definitions().as_array(),
@@ -1309,10 +1332,19 @@ pub fn session_wakeup_tool_definitions() -> Value {
         },
         {
             "name": "app_list_wakeups",
-            "description": "List all active pending scheduled wakeups for the current session, ordered soonest-first.",
+            "description": "List active pending scheduled wakeups, ordered soonest-first. Defaults to the current session; pass sessionId to inspect another session's pending wakeups, or includeChildren=true to include direct child sessions' pending wakeups.",
             "inputSchema": {
                 "type": "object",
-                "properties": {}
+                "properties": {
+                    "sessionId": {
+                        "type": "string",
+                        "description": "Optional target session ID to inspect pending wakeups for (e.g. check a child workstream's pending wakeups without waking it)."
+                    },
+                    "includeChildren": {
+                        "type": "boolean",
+                        "description": "When true (and sessionId is omitted), return active pending wakeups for both the calling session and its direct child sessions (including sessionId and sessionTitle on each entry). Default false."
+                    }
+                }
             }
         },
         {
@@ -1578,10 +1610,19 @@ pub fn captain_tool_definitions() -> Value {
         },
         {
             "name": "captain_list_wakeups",
-            "description": "List all active pending scheduled wakeups for the current Captain session, ordered soonest-first.",
+            "description": "List active pending scheduled wakeups, ordered soonest-first. Defaults to the current Captain session; pass sessionId to inspect a specific session's pending wakeups, or includeChildren=true to include direct child sessions' pending wakeups.",
             "inputSchema": {
                 "type": "object",
-                "properties": {}
+                "properties": {
+                    "sessionId": {
+                        "type": "string",
+                        "description": "Optional target session ID to inspect pending wakeups for (e.g. check a child workstream's pending wakeups without waking it)."
+                    },
+                    "includeChildren": {
+                        "type": "boolean",
+                        "description": "When true (and sessionId is omitted), return active pending wakeups for both the calling Captain session and its direct child sessions (including sessionId and sessionTitle on each entry). Default false."
+                    }
+                }
             }
         },
         {
@@ -1884,7 +1925,7 @@ async fn call_tool(
                 crate::captain_wakeups::handle_captain_schedule_wakeup(db, sink, sid, obj).await
             }
             "captain_list_wakeups" => {
-                crate::captain_wakeups::handle_captain_list_wakeups(db, sid).await
+                crate::captain_wakeups::handle_session_list_wakeups(db, sid, obj, true).await
             }
             "captain_cancel_wakeup" => {
                 crate::captain_wakeups::handle_captain_cancel_wakeup(db, sink, sid, obj).await
@@ -2633,6 +2674,9 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "title",
                     "projectName",
                     "messageLimit",
+                    "recentMessageLimit",
+                    "includeConfigOptions",
+                    "fullLastMessage",
                     "includeChanges",
                     "includeToolOutputs",
                 ],
@@ -2642,6 +2686,9 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             let _ = opt_non_empty_str(obj, "title")?;
             let _ = opt_non_empty_str(obj, "projectName")?;
             let _ = opt_int_in_range(obj, "messageLimit", 0, 50)?;
+            let _ = opt_int_in_range(obj, "recentMessageLimit", 0, 50)?;
+            let _ = opt_bool(obj, "includeConfigOptions")?;
+            let _ = opt_bool(obj, "fullLastMessage")?;
             let _ = opt_bool(obj, "includeChanges")?;
             let _ = opt_bool(obj, "includeToolOutputs")?;
             Ok(Value::Object(obj.clone()))
@@ -2687,6 +2734,7 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "parentSessionId",
                     "prompt",
                     "focus",
+                    "includeConfigOptions",
                 ],
             )?;
             let _ = opt_bool(obj, "standalone")?;
@@ -2720,6 +2768,7 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             let _ = opt_non_empty_str(obj, "parentSessionId")?;
             let _ = opt_non_empty_str(obj, "prompt")?;
             let _ = opt_bool(obj, "focus")?;
+            let _ = opt_bool(obj, "includeConfigOptions")?;
             Ok(Value::Object(obj.clone()))
         }
         "app_send_prompt" => {
@@ -3835,7 +3884,9 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
             Ok(Value::Object(obj.clone()))
         }
         "captain_list_wakeups" | "app_list_wakeups" => {
-            reject_unknown_keys(obj, &[])?;
+            reject_unknown_keys(obj, &["sessionId", "includeChildren"])?;
+            let _ = opt_non_empty_str(obj, "sessionId")?;
+            let _ = opt_bool(obj, "includeChildren")?;
             Ok(Value::Object(obj.clone()))
         }
         "captain_cancel_wakeup" | "app_cancel_wakeup" => {
