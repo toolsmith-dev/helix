@@ -19,8 +19,9 @@ use helix_server::updater::{
     current_platform_key, extract_and_install_archive, is_newer_version, verify_sha256,
 };
 use helix_server::{
-    build_router, display_server_base_url, generate_local_admin_token, read_runtime_info,
-    write_runtime_info, LocalRuntimeInfo, ServerState, LOCAL_ADMIN_HEADER,
+    bind_listener_and_record_runtime, build_router, display_server_base_url,
+    generate_local_admin_token, read_runtime_info, write_runtime_info, LocalRuntimeInfo,
+    ServerState, LOCAL_ADMIN_HEADER,
 };
 
 #[test]
@@ -504,5 +505,35 @@ async fn local_admin_token_mints_pairing_code_and_rejects_invalid_token() {
     );
     assert!(body["qrSvg"].as_str().unwrap().contains("<svg"));
 
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn bind_listener_with_port_zero_records_actual_ephemeral_port_in_runtime_json() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-ephemeral-bind-test-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let admin_token = generate_local_admin_token();
+
+    let (listener, bound_addr, runtime) =
+        bind_listener_and_record_runtime("127.0.0.1", 0, &tmp_dir, &admin_token)
+            .await
+            .expect("binding ephemeral port 0 should succeed");
+
+    assert_ne!(bound_addr.port(), 0, "OS must assign a non-zero ephemeral port");
+    assert_eq!(runtime.port, bound_addr.port());
+    assert_eq!(runtime.host, "127.0.0.1");
+    assert_eq!(runtime.token, admin_token);
+
+    let persisted = read_runtime_info(&tmp_dir).expect("runtime.json should be persisted");
+    assert_eq!(persisted, runtime);
+    assert_eq!(
+        display_server_base_url(&persisted.host, persisted.port),
+        format!("http://127.0.0.1:{}", bound_addr.port())
+    );
+
+    drop(listener);
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

@@ -25,11 +25,16 @@
 ## Running Locally & Visual QA
 - **Fast seeded UI preview (no Rust backend required)**:
   1. Build the frontend bundle: `pnpm run build`
-  2. Start the seeded mock RPC + static server: `pnpm run qa:serve` (serves `dist/` on `http://127.0.0.1:4177` by default; override with `QA_PORT=<port>` or `--port <port>`). It auto-configures `localStorage` (`helix_remote_backends` / `helix_active_backend`) so the app boots immediately with realistic projects, Captain sessions, Active Workstreams, and First-Run Wizard state.
-  3. Open `http://127.0.0.1:4177` in `helix-browser` (or headless Chrome CDP) and capture + visually inspect screenshots via `read_file`.
-- **Frontend HMR dev server (UI-only edits)**: `pnpm run dev` (Vite dev server).
-- **Full web app with real Rust backend**: `pnpm run build` followed by `cargo run -p helix-server -- --static-dir dist --port 4177 --db <temp.db>`.
-- **Windows PowerShell 5.1 shell note**: Do not chain commands with `&&` or `||`; use `; if ($LASTEXITCODE -eq 0) { ... }` instead.
+  2. Start the seeded mock RPC + static server on an ephemeral port: `node scripts/qa-mock-server.mjs --port 0` (or `pnpm run qa:serve -- --port 0`; defaults to `4177` when omitted, or override via `QA_PORT` / `PORT`). It prints `QA_SERVER_READY http://127.0.0.1:<port>` and auto-configures `localStorage` (`helix_remote_backends` / `helix_active_backend`) with realistic projects, Captain sessions, Active Workstreams, and First-Run Wizard state.
+  3. Capture dark + light screenshots automatically in one zero-dependency command: `pnpm run qa:screenshot -- --out <dir> --theme both` (auto-discovers Chrome/Edge, spawns `qa-mock-server.mjs --port 0` unless `--url` is passed, and cleans up child processes on exit). Visually inspect generated PNGs via `read_file` and delete temporary screenshot folders before committing.
+- **Frontend HMR dev server (UI-only edits)**: `pnpm run dev` (Vite defaults to port `1420` for Tauri; override via `HELIX_VITE_PORT` or `VITE_PORT` when running in parallel worktrees).
+- **Full web app with real Rust backend**: `pnpm run build` followed by `cargo run -p helix-server -- --static-dir dist --port 0 --db <temp.db>` (binds an ephemeral port before logging the URL and writing `runtime.json`).
+
+## Parallel Agent & QA Workstream Guardrails
+- **Windows PowerShell 5.1 syntax**: Never chain commands with `&&` or `||` — use `; if ($LASTEXITCODE -eq 0) { ... }` instead. For multi-line GitHub issue/PR bodies, always write to a temp/scratch file and pass `--body-file <path>` to `gh issue create` / `gh pr create` instead of inline PowerShell-escaped strings.
+- **Never hardcode QA port `4177` or Vite port `1420` in parallel workstreams**: Always pass `--port 0` to `scripts/qa-mock-server.mjs` and `helix-server`, use `pnpm run qa:screenshot` (which uses ephemeral ports for both the mock server and CDP), and set `HELIX_VITE_PORT` / `VITE_PORT` if running concurrent Vite dev servers.
+- **Build cache & `node_modules` hygiene across worktrees**: Keep `rustc-wrapper = "sccache"` configured in `~/.cargo/config.toml` so parallel worktrees share compiled Rust artifacts. Avoid deleting or mutating a shared `node_modules` junction from inside a worktree (`pnpm install` only when `package.json` / `pnpm-lock.yaml` actually changes).
+- **Keep worktree bases clean**: Before starting work in a fresh worktree, sync to latest `origin/main` (`git fetch origin main; git reset --hard origin/main`), and remove any temporary screenshot directories or scratch databases before committing.
 
 ## Key Frontend Entry Points
 - `src/App.tsx` (~6.4k lines): top-level shell, layout/mode switching (`uiMode`), modal mounting (`FirstRunWizardModal`, `SettingsModal`), sidebar/tab orchestration, and session lifecycle. For large diffs, prefer targeted `git diff -- <file>`.

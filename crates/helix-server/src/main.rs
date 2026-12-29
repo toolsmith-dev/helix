@@ -1,4 +1,3 @@
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -6,9 +5,9 @@ use helix_core::db::init_db_at;
 use helix_core::secrets::SecretStore;
 use helix_core::service::AcpSessionManager;
 use helix_server::{
-    build_router, display_server_base_url, generate_local_admin_token, read_runtime_info,
-    render_qr_unicode, resolve_static_dir, service_mgr, updater, write_runtime_info,
-    LocalRuntimeInfo, ServerState, LOCAL_ADMIN_HEADER,
+    bind_listener_and_record_runtime, build_router, display_server_base_url,
+    generate_local_admin_token, read_runtime_info, render_qr_unicode, resolve_static_dir,
+    service_mgr, updater, ServerState, LOCAL_ADMIN_HEADER,
 };
 
 fn arg_or_env(flag: &str, env_key: &str) -> Option<String> {
@@ -331,14 +330,6 @@ async fn main() {
             Some("1" | "true" | "yes" | "on")
         );
     let local_admin_token = generate_local_admin_token();
-    let _ = write_runtime_info(
-        &data_dir,
-        &LocalRuntimeInfo {
-            host: host.clone(),
-            port,
-            token: local_admin_token.clone(),
-        },
-    );
     let (restart_tx, restart_rx) = tokio::sync::oneshot::channel::<()>();
     let state = ServerState::with_standalone_options(
         db.clone(),
@@ -346,7 +337,7 @@ async fn main() {
         static_dir.clone(),
         None,
         Some(restart_tx),
-        Some(local_admin_token),
+        Some(local_admin_token.clone()),
     );
     updater::spawn_auto_update_task(
         db.clone(),
@@ -414,16 +405,17 @@ async fn main() {
 
     let pairing = state.auth.generate_pairing_code().await;
 
-    let addr: SocketAddr = format!("{}:{}", host, port)
-        .parse()
-        .expect("invalid host:port address");
+    let (listener, bound_addr, runtime_info) =
+        bind_listener_and_record_runtime(&host, port, &data_dir, &local_admin_token)
+            .await
+            .expect("failed to bind TCP listener");
 
-    let base_url = display_server_base_url(&host, port);
+    let base_url = display_server_base_url(&host, runtime_info.port);
     let pairing_url = format!("{}/?pair={}", base_url, pairing.code);
     println!("============================================================");
     println!("Helix ACP Server v{} ({} / {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
     println!("Environment:   {}", environment_id);
-    println!("Listening on:  http://{} ({})", addr, base_url);
+    println!("Listening on:  http://{} ({})", bound_addr, base_url);
     println!("Database:      {}", db_path.display());
     println!("Secrets key:   {}", secret_backend);
     if let Some(dir) = &static_dir {
@@ -440,9 +432,6 @@ async fn main() {
     println!("============================================================");
 
     let router = build_router(state, static_dir);
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .expect("failed to bind TCP listener");
 
     let restart_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let restart_flag = restart_requested.clone();

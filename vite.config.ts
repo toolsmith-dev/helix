@@ -3,6 +3,24 @@ import react from "@vitejs/plugin-react";
 // @ts-expect-error type error without @types/node package
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
+const rawPort = process.env.HELIX_VITE_PORT ?? process.env.VITE_PORT;
+const parsedPort =
+  rawPort !== undefined && rawPort !== "" ? Number(rawPort) : undefined;
+const devPort =
+  parsedPort !== undefined &&
+  Number.isInteger(parsedPort) &&
+  parsedPort >= 0 &&
+  parsedPort <= 65535
+    ? parsedPort
+    : 1420;
+const strictPortEnv =
+  process.env.HELIX_VITE_STRICT_PORT ?? process.env.VITE_STRICT_PORT;
+const strictPort =
+  devPort === 0
+    ? false
+    : strictPortEnv !== undefined && strictPortEnv !== ""
+      ? !["0", "false", "no", "off"].includes(strictPortEnv.toLowerCase())
+      : true;
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
@@ -12,16 +30,16 @@ export default defineConfig(() => ({
   //
   // 1. prevent Vite from obscuring rust errors
   clearScreen: false,
-  // 2. tauri expects a fixed port, fail if that port is not available
+  // 2. tauri expects a fixed port by default; allow HELIX_VITE_PORT / VITE_PORT overrides for parallel workstreams
   server: {
-    port: 1420,
-    strictPort: true,
+    port: devPort,
+    strictPort,
     host: host || false,
     hmr: host
       ? {
           protocol: "ws",
           host,
-          port: 1421,
+          port: devPort > 0 ? devPort + 1 : undefined,
         }
       : undefined,
     watch: {

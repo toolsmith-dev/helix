@@ -1,0 +1,519 @@
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const MOCK_SERVER_SCRIPT = path.join(SCRIPT_DIR, "qa-mock-server.mjs");
+
+function printUsage() {
+  console.log(`Usage: node scripts/qa-screenshot.mjs [options]
+
+Zero-dependency headless Chrome/Edge CDP screenshot capture for Helix QA.
+
+Options:
+  --url <URL>          Target URL to capture (default: spawns qa-mock-server.mjs --port 0)
+  --out <DIR>          Output directory for PNG screenshots (default: ./qa-screenshots)
+  --theme <MODE>       Theme(s) to capture: dark | light | both (default: both)
+  --viewport <WxH>     Viewport size in pixels (default: 1440x900)
+  --wait-ms <MS>       Extra milliseconds to wait after load (default: 1200)
+  --browser <PATH>     Explicit path to Chrome/Edge/Chromium executable
+  -h, --help           Show this help message
+`);
+}
+
+function parseArgs(argv) {
+  const opts = {
+    url: null,
+    outDir: path.resolve("qa-screenshots"),
+    theme: "both",
+    width: 1440,
+    height: 900,
+    waitMs: 1200,
+    browser: process.env.HELIX_BROWSER_PATH || process.env.CHROME_PATH || null,
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "-h" || arg === "--help") {
+      printUsage();
+      process.exit(0);
+    }
+    const eqIdx = arg.indexOf("=");
+    const flag = eqIdx !== -1 ? arg.slice(0, eqIdx) : arg;
+    const nextVal = () => {
+      if (eqIdx !== -1) return arg.slice(eqIdx + 1);
+      i += 1;
+      if (i >= argv.length) {
+        throw new Error(`Missing value for ${flag}`);
+      }
+      return argv[i];
+    };
+
+    switch (flag) {
+      case "--url":
+        opts.url = nextVal();
+        break;
+      case "--out":
+        opts.outDir = path.resolve(nextVal());
+        break;
+      case "--theme": {
+        const val = nextVal().toLowerCase();
+        if (!["dark", "light", "both"].includes(val)) {
+          throw new Error(`Invalid --theme "${val}". Expected dark, light, or both.`);
+        }
+        opts.theme = val;
+        break;
+      }
+      case "--viewport": {
+        const raw = nextVal().toLowerCase();
+        const m = /^(\d+)x(\d+)$/.exec(raw);
+        if (!m) {
+          throw new Error(`Invalid --viewport "${raw}". Expected <width>x<height>, e.g. 1440x900.`);
+        }
+        opts.width = Number(m[1]);
+        opts.height = Number(m[2]);
+        if (opts.width < 320 || opts.height < 240) {
+          throw new Error(`Viewport ${raw} is too small (minimum 320x240).`);
+        }
+        break;
+      }
+      case "--wait-ms": {
+        const val = Number(nextVal());
+        if (!Number.isFinite(val) || val < 0) {
+          throw new Error(`Invalid --wait-ms "${val}". Expected a non-negative number.`);
+        }
+        opts.waitMs = Math.round(val);
+        break;
+      }
+      case "--browser":
+        opts.browser = nextVal();
+        break;
+      default:
+        throw new Error(`Unknown argument: ${arg}`);
+    }
+  }
+  return opts;
+}
+
+function findInPath(names) {
+  const cmd = process.platform === "win32" ? "where" : "which";
+  for (const name of names) {
+    const res = spawnSync(cmd, [name], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] });
+    if (res.status === 0 && res.stdout) {
+      const first = res.stdout.split(/\r?\n/).find((l) => l.trim().length > 0);
+      if (first && fs.existsSync(first.trim())) return first.trim();
+    }
+  }
+  return null;
+}
+
+function discoverBrowser(explicitPath) {
+  if (explicitPath) {
+    if (!fs.existsSync(explicitPath)) {
+      throw new Error(`Configured browser path does not exist: ${explicitPath}`);
+    }
+    return explicitPath;
+  }
+
+  const candidates = [];
+  if (process.platform === "win32") {
+    const pf = process.env.PROGRAMFILES || "C:\\Program Files";
+    const pf86 = process.env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)";
+    const localApp = process.env.LOCALAPPDATA || "";
+    candidates.push(
+      path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
+      path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"),
+      localApp ? path.join(localApp, "Google", "Chrome", "Application", "chrome.exe") : "",
+      path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+      path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"),
+      localApp ? path.join(localApp, "Microsoft", "Edge", "Application", "msedge.exe") : "",
+    );
+  } else if (process.platform === "darwin") {
+    candidates.push(
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+      "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    );
+  } else {
+    candidates.push(
+      "/usr/bin/google-chrome",
+      "/usr/bin/google-chrome-stable",
+      "/usr/bin/chromium",
+      "/usr/bin/chromium-browser",
+      "/usr/bin/microsoft-edge",
+    );
+  }
+
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c;
+  }
+
+  const fromPath = findInPath(
+    process.platform === "win32"
+      ? ["chrome.exe", "msedge.exe"]
+      : ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"],
+  );
+  if (fromPath) return fromPath;
+
+  throw new Error(
+    "Could not find Chrome, Edge, or Chromium. Install one or pass --browser <path> / CHROME_PATH.",
+  );
+}
+
+function startMockServer() {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [MOCK_SERVER_SCRIPT, "--port", "0"], {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+
+    let stdoutBuf = "";
+    let stderrBuf = "";
+    let settled = false;
+
+    const timeout = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        child.kill();
+        reject(new Error(`Timed out waiting for qa-mock-server.mjs. stderr:\n${stderrBuf}`));
+      }
+    }, 15_000);
+
+    child.stdout.on("data", (chunk) => {
+      stdoutBuf += chunk.toString("utf-8");
+      const match = /QA_SERVER_READY\s+(http:\/\/[^\s]+)/.exec(stdoutBuf);
+      if (match && !settled) {
+        settled = true;
+        clearTimeout(timeout);
+        resolve({ child, url: match[1] });
+      }
+    });
+
+    child.stderr.on("data", (chunk) => {
+      stderrBuf += chunk.toString("utf-8");
+    });
+
+    child.once("exit", (code) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        reject(
+          new Error(
+            `qa-mock-server.mjs exited early with code ${code}.\n${stderrBuf || stdoutBuf}`,
+          ),
+        );
+      }
+    });
+
+    child.once("error", (err) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        reject(err);
+      }
+    });
+  });
+}
+
+function launchHeadlessBrowser(browserPath, width, height) {
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "helix-qa-cdp-"));
+  const args = [
+    "--headless=new",
+    "--disable-gpu",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-background-networking",
+    "--disable-extensions",
+    "--mute-audio",
+    "--remote-debugging-port=0",
+    "--remote-allow-origins=*",
+    `--user-data-dir=${userDataDir}`,
+    `--window-size=${width},${height}`,
+    "about:blank",
+  ];
+  if (process.platform === "linux" && process.getuid && process.getuid() === 0) {
+    args.push("--no-sandbox");
+  }
+
+  return new Promise((resolve, reject) => {
+    const child = spawn(browserPath, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+
+    let stderrBuf = "";
+    let settled = false;
+
+    const timeout = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        child.kill();
+        reject(new Error(`Timed out waiting for headless browser DevTools.\n${stderrBuf}`));
+      }
+    }, 20_000);
+
+    child.stderr.on("data", (chunk) => {
+      stderrBuf += chunk.toString("utf-8");
+      const match = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderrBuf);
+      if (match && !settled) {
+        settled = true;
+        clearTimeout(timeout);
+        const wsUrl = match[1];
+        const parsed = new URL(wsUrl);
+        resolve({ child, userDataDir, cdpPort: Number(parsed.port), browserWsUrl: wsUrl });
+      }
+    });
+
+    child.once("exit", (code) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        reject(new Error(`Headless browser exited early (code ${code}).\n${stderrBuf}`));
+      }
+    });
+
+    child.once("error", (err) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        reject(err);
+      }
+    });
+  });
+}
+
+class CdpClient {
+  constructor(ws) {
+    this.ws = ws;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.eventListeners = new Map();
+
+    ws.addEventListener("message", (evt) => {
+      const msg = JSON.parse(String(evt.data));
+      if (msg.id !== undefined) {
+        const p = this.pending.get(msg.id);
+        if (p) {
+          this.pending.delete(msg.id);
+          if (msg.error) {
+            p.reject(new Error(`CDP ${p.method} failed: ${msg.error.message || JSON.stringify(msg.error)}`));
+          } else {
+            p.resolve(msg.result);
+          }
+        }
+      } else if (msg.method) {
+        const listeners = this.eventListeners.get(msg.method);
+        if (listeners) {
+          for (const fn of [...listeners]) fn(msg.params || {});
+        }
+      }
+    });
+
+    ws.addEventListener("close", () => {
+      for (const [, p] of this.pending) {
+        p.reject(new Error("CDP WebSocket closed unexpectedly"));
+      }
+      this.pending.clear();
+    });
+  }
+
+  static connect(wsUrl) {
+    if (typeof WebSocket !== "function") {
+      return Promise.reject(
+        new Error("Global WebSocket API is required (Node.js 22+ recommended)."),
+      );
+    }
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(wsUrl);
+      const onOpen = () => {
+        ws.removeEventListener("error", onError);
+        resolve(new CdpClient(ws));
+      };
+      const onError = (err) => {
+        ws.removeEventListener("open", onOpen);
+        reject(new Error(`Failed to connect to CDP WebSocket ${wsUrl}: ${err?.message || err}`));
+      };
+      ws.addEventListener("open", onOpen, { once: true });
+      ws.addEventListener("error", onError, { once: true });
+    });
+  }
+
+  send(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject, method });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  waitForEvent(method, timeoutMs = 15_000) {
+    return new Promise((resolve, reject) => {
+      let listeners = this.eventListeners.get(method);
+      if (!listeners) {
+        listeners = new Set();
+        this.eventListeners.set(method, listeners);
+      }
+      const timer = setTimeout(() => {
+        listeners.delete(handler);
+        reject(new Error(`Timed out waiting for CDP event ${method}`));
+      }, timeoutMs);
+      const handler = (params) => {
+        clearTimeout(timer);
+        listeners.delete(handler);
+        resolve(params);
+      };
+      listeners.add(handler);
+    });
+  }
+
+  close() {
+    try {
+      this.ws.close();
+    } catch {}
+  }
+}
+
+async function sleep(ms) {
+  await new Promise((r) => setTimeout(r, ms));
+}
+
+async function fetchPageWsUrl(cdpPort) {
+  const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+  if (!res.ok) {
+    throw new Error(`Failed to query CDP /json/list (HTTP ${res.status})`);
+  }
+  const targets = await res.json();
+  const page = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
+  if (!page) {
+    throw new Error("No inspectable page target found in headless browser.");
+  }
+  return page.webSocketDebuggerUrl;
+}
+
+async function captureTheme(cdp, { url, theme, width, height, waitMs, outPath }) {
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width,
+    height,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await cdp.send("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-color-scheme", value: theme }],
+  });
+
+  // Inject theme preference before page scripts execute so the initial paint matches the requested theme.
+  const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `
+      try {
+        localStorage.removeItem("helix_appearance");
+        localStorage.setItem("helix_theme", ${JSON.stringify(theme)});
+      } catch (e) {}
+    `,
+  });
+
+  try {
+    const loadPromise = cdp.waitForEvent("Page.loadEventFired", 20_000);
+    await cdp.send("Page.navigate", { url });
+    await loadPromise;
+    if (waitMs > 0) {
+      await sleep(waitMs);
+    }
+    const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(outPath, Buffer.from(data, "base64"));
+  } finally {
+    await cdp
+      .send("Page.removeScriptToEvaluateOnNewDocument", { identifier })
+      .catch(() => {});
+  }
+}
+
+function killChild(child) {
+  if (!child || child.exitCode !== null || child.killed) return;
+  try {
+    child.kill("SIGTERM");
+  } catch {}
+  setTimeout(() => {
+    if (child.exitCode === null) {
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+    }
+  }, 1500).unref();
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const browserPath = discoverBrowser(opts.browser);
+  fs.mkdirSync(opts.outDir, { recursive: true });
+
+  let mockServer = null;
+  let browser = null;
+  let cdp = null;
+
+  const cleanup = () => {
+    if (cdp) {
+      cdp.close();
+      cdp = null;
+    }
+    if (browser) {
+      killChild(browser.child);
+      const dir = browser.userDataDir;
+      browser = null;
+      // Best-effort cleanup of temp Chrome profile directory
+      setTimeout(() => {
+        try {
+          fs.rmSync(dir, { recursive: true, force: true });
+        } catch {}
+      }, 250);
+    }
+    if (mockServer) {
+      killChild(mockServer.child);
+      mockServer = null;
+    }
+  };
+
+  for (const sig of ["SIGINT", "SIGTERM"]) {
+    process.on(sig, () => {
+      cleanup();
+      process.exit(130);
+    });
+  }
+
+  try {
+    let targetUrl = opts.url;
+    if (!targetUrl) {
+      mockServer = await startMockServer();
+      targetUrl = mockServer.url;
+    }
+
+    browser = await launchHeadlessBrowser(browserPath, opts.width, opts.height);
+    const pageWsUrl = await fetchPageWsUrl(browser.cdpPort);
+    cdp = await CdpClient.connect(pageWsUrl);
+    await cdp.send("Page.enable");
+
+    const themes = opts.theme === "both" ? ["dark", "light"] : [opts.theme];
+    const outputs = [];
+    for (const theme of themes) {
+      const outPath = path.join(opts.outDir, `qa-${theme}.png`);
+      await captureTheme(cdp, {
+        url: targetUrl,
+        theme,
+        width: opts.width,
+        height: opts.height,
+        waitMs: opts.waitMs,
+        outPath,
+      });
+      outputs.push(outPath);
+      console.log(`QA_SCREENSHOT_SAVED ${theme} ${outPath}`);
+    }
+  } finally {
+    cleanup();
+  }
+}
+
+main().catch((err) => {
+  console.error(`qa:screenshot error: ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+});

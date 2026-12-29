@@ -1682,14 +1682,9 @@ async fn devin_cloud_attachment_read_download_and_session_switching() {
         }
     });
 
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
     let tmp_root = std::env::temp_dir().join(format!(
-        "helix-devin-att-test-{}-{}",
-        std::process::id(),
-        nanos
+        "helix-devin-att-test-{}",
+        uuid::Uuid::new_v4()
     ));
     let workspace_dir = tmp_root.join("workspace");
     let downloads_dir = tmp_root.join("downloads");

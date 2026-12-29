@@ -10,7 +10,7 @@ use helix_core::service::{
 fn temp_workspace(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "helix-workspace-files-{tag}-{}",
-        std::process::id()
+        uuid::Uuid::new_v4()
     ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -123,8 +123,7 @@ impl NonTempTestDir {
             .unwrap()
             .join("target")
             .join(format!(
-                "helix-test-screenshots-{tag}-{}-{}",
-                std::process::id(),
+                "helix-test-screenshots-{tag}-{}",
                 uuid::Uuid::new_v4()
             ));
         fs::create_dir_all(&base).unwrap();
