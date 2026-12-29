@@ -1093,4 +1093,41 @@ describe("remote connection state machine", () => {
 
     unlisten();
   });
+
+  it("clears healthProbeInFlight after a healthy 200 OK check so subsequent checks issue fresh fetches and detect zombie sockets", async () => {
+    const sockets = installMockWebSocket();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true })
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    vi.stubGlobal("fetch", fetchMock);
+    seedRemoteBackend();
+
+    const reconnectHandler = vi.fn();
+    const unlisten = await backendListen("ws-reconnected", reconnectHandler);
+    sockets[0].readyState = 1;
+    sockets[0].onopen?.();
+    expect(getRemoteConnectionState().phase).toBe("connected");
+
+    // First visibility resume: 200 OK health check succeeds and emits ws-reconnected
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => {
+      expect(reconnectHandler).toHaveBeenCalledTimes(1);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(getRemoteConnectionState().phase).toBe("connected");
+
+    // Second visibility resume: must issue a fresh /api/health fetch and detect the failure
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => {
+      expect(getRemoteConnectionState()).toMatchObject({
+        phase: "reconnecting",
+        attempt: 1,
+      });
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(reconnectHandler).toHaveBeenCalledTimes(1);
+
+    unlisten();
+  });
 });

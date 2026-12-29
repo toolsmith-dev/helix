@@ -978,15 +978,16 @@ export async function checkRemoteConnectionHealth(): Promise<boolean> {
       return healthy;
     },
   );
-  healthProbeInFlight = promise.finally(() => {
+  const tracked = promise.finally(() => {
     if (healthProbeController === controller) {
       healthProbeController = null;
     }
-    if (healthProbeInFlight === promise) {
+    if (healthProbeInFlight === tracked) {
       healthProbeInFlight = null;
     }
   });
-  return healthProbeInFlight;
+  healthProbeInFlight = tracked;
+  return tracked;
 }
 
 async function probeHealthForReconnect(remote: RemoteBackend) {
