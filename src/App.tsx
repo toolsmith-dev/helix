@@ -38,6 +38,7 @@ import {
   getSession,
   getUiPreferences,
   getUiSettings,
+  listActedCaptainCards,
   listActiveSessions,
   listAgentConnections,
   listAllPullRequests,
@@ -50,6 +51,7 @@ import {
   listWorkerNodes,
   nativeBrowserClose,
   nativeBrowserHide,
+  onCaptainCardActed,
   onInboxUpdated,
   onNotificationCreated,
   onNotificationUpdated,
@@ -121,6 +123,11 @@ import {
   type SessionControlHandle,
 } from "./appControl";
 import { getNextCaptainTitle } from "./utils/captainTitle";
+import {
+  applyActedCaptainCardRecord,
+  mergeActedCaptainCardsBySession,
+  removeActedCaptainCard,
+} from "./utils/actedCaptainCards";
 import {
   DEFAULT_APPEARANCE,
   applyThemeToDocument,
@@ -5001,6 +5008,15 @@ function App() {
           })
           .catch(() => {});
       }
+      if (typeof listActedCaptainCards === "function") {
+        void Promise.resolve(listActedCaptainCards())
+          .then((records) => {
+            if (active && Array.isArray(records)) {
+              mergeActedCaptainCardsBySession(records);
+            }
+          })
+          .catch(() => {});
+      }
     };
 
     const scheduleLoadSummary = () => {
@@ -5129,8 +5145,26 @@ function App() {
     }
     if (typeof onNotificationUpdated === "function") {
       register(
-        onNotificationUpdated(() => {
+        onNotificationUpdated((notif) => {
+          if (!active) return;
+          if (notif && !notif.dismissedAt && notif.urgency === "action_needed") {
+            const meta = parseCaptainMilestoneActionPayload(
+              notif.actionPayloadJson,
+            );
+            const targetSessionId = meta.captainSessionId ?? notif.sessionId;
+            if (targetSessionId && meta.messageId) {
+              removeActedCaptainCard(targetSessionId, meta.messageId);
+            }
+          }
           scheduleLoadSummary();
+        }),
+      );
+    }
+    if (typeof onCaptainCardActed === "function") {
+      register(
+        onCaptainCardActed((record) => {
+          if (!active || !record?.sessionId || !record?.messageId) return;
+          applyActedCaptainCardRecord(record);
         }),
       );
     }

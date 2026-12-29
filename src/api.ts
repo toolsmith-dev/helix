@@ -14,6 +14,7 @@ import type {
   AcpListedSession,
   AcpProviderUpdateCheck,
   AcpProviderUpdateResult,
+  ActedCaptainCardRecord,
   ActionNeededItem,
   ActiveSessionsSummary,
   AgentAuthMethodInfo,
@@ -3299,6 +3300,27 @@ export const restoreInboxActionItem = (itemId: string): Promise<string[]> =>
 export const clearDismissedInboxActionItems = (): Promise<number> =>
   invoke("clear_dismissed_inbox_action_items");
 
+export const CAPTAIN_CARD_ACTED_EVENT = "captain-card-acted";
+
+export const listActedCaptainCards = (
+  sessionId?: string | null,
+): Promise<ActedCaptainCardRecord[]> =>
+  invoke(
+    "list_acted_captain_cards",
+    sessionId ? { sessionId } : {},
+  );
+
+export const markCaptainCardActed = (
+  sessionId: string,
+  messageId: string,
+  selectedLabel?: string | null,
+): Promise<ActedCaptainCardRecord> =>
+  invoke("mark_captain_card_acted", {
+    sessionId,
+    messageId,
+    ...(selectedLabel?.trim() ? { selectedLabel: selectedLabel.trim() } : {}),
+  });
+
 export const resolvePermissionAction = (
   requestId: string,
   decision: PermissionDecision,
@@ -3379,6 +3401,15 @@ export const onInboxUpdated = (
   handler: (event: InboxUpdatedEvent) => void,
 ): Promise<() => void> =>
   backendListen<InboxUpdatedEvent>(INBOX_UPDATED_EVENT, (event) => {
+    if (event.payload) {
+      handler(event.payload);
+    }
+  });
+
+export const onCaptainCardActed = (
+  handler: (record: ActedCaptainCardRecord) => void,
+): Promise<() => void> =>
+  backendListen<ActedCaptainCardRecord>(CAPTAIN_CARD_ACTED_EVENT, (event) => {
     if (event.payload) {
       handler(event.payload);
     }

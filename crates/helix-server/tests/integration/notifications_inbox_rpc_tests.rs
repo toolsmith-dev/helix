@@ -609,3 +609,185 @@ async fn rpc_dismiss_restore_and_clear_inbox_action_items_sync() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn captain_acted_cards_and_notif_dismissal_sync_over_http_rpc() {
+    let db = init_memory_db().await.unwrap();
+    let token = "test-rpc-captain-acted-sync";
+    seed_preauthorized_device_with_scopes(
+        &db,
+        "test-dev",
+        "Mobile Device",
+        token,
+        helix_core::auth::SCOPE_RPC_FULL,
+    )
+    .await
+    .unwrap();
+
+    let proj = service::create_project(
+        &db,
+        "Mobile Sync Project".to_string(),
+        String::new(),
+        String::new(),
+        ".".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let sess = service::create_session(&db, Some(proj.id.clone()), "Captain".to_string(), None)
+        .await
+        .unwrap();
+
+    let notif = helix_core::notifications::create_notification(
+        &db,
+        None,
+        helix_core::notifications::CreateNotificationInput {
+            project_id: Some(proj.id.clone()),
+            session_id: Some(sess.id.clone()),
+            kind: Some("captain_milestone".to_string()),
+            urgency: Some("action_needed".to_string()),
+            title: "PR #888 ready".to_string(),
+            body: Some("Ready to merge".to_string()),
+            action_payload_json: Some(
+                json!({
+                    "captainSessionId": sess.id,
+                    "messageId": "msg-rpc-888"
+                })
+                .to_string(),
+            ),
+        },
+    )
+    .await
+    .unwrap();
+
+    let acp = Arc::new(AcpSessionManager::default());
+    let state = ServerState::with_shared(db, Arc::clone(&acp));
+    let mut rx = state.events_tx.subscribe();
+    let router = build_router(state, None);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    // Initially empty
+    let initial = rpc_call(
+        &client,
+        &base,
+        token,
+        "list_acted_captain_cards",
+        json!({ "sessionId": sess.id }),
+    )
+    .await;
+    assert_eq!(initial, json!([]));
+
+    // Desktop marks Captain card acted via HTTP RPC
+    let marked = rpc_call(
+        &client,
+        &base,
+        token,
+        "mark_captain_card_acted",
+        json!({
+            "sessionId": sess.id,
+            "messageId": "msg-rpc-888",
+            "selectedLabel": "Approve & merge"
+        }),
+    )
+    .await;
+    assert_eq!(marked["sessionId"], sess.id);
+    assert_eq!(marked["messageId"], "msg-rpc-888");
+    assert_eq!(marked["selectedLabel"], "Approve & merge");
+
+    // Verify captain-card-acted WebSocket event broadcast
+    let mut saw_card_acted = false;
+    while let Ok(raw) = rx.try_recv() {
+        let val: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+        if val.get("event").and_then(Value::as_str) == Some("captain-card-acted")
+            && val["payload"]["messageId"] == "msg-rpc-888"
+        {
+            saw_card_acted = true;
+        }
+    }
+    assert!(saw_card_acted, "expected captain-card-acted broadcast");
+
+    // Mobile queries list_acted_captain_cards (both session-scoped and global) and sees the acted card
+    let session_list = rpc_call(
+        &client,
+        &base,
+        token,
+        "list_acted_captain_cards",
+        json!({ "sessionId": sess.id }),
+    )
+    .await;
+    assert_eq!(session_list.as_array().unwrap().len(), 1);
+    assert_eq!(session_list[0]["messageId"], "msg-rpc-888");
+    assert_eq!(session_list[0]["selectedLabel"], "Approve & merge");
+
+    let global_list = rpc_call(
+        &client,
+        &base,
+        token,
+        "list_acted_captain_cards",
+        json!({}),
+    )
+    .await;
+    assert_eq!(global_list.as_array().unwrap().len(), 1);
+
+    // Linked notification was dismissed automatically
+    let active_notifs = rpc_call(
+        &client,
+        &base,
+        token,
+        "list_notifications",
+        json!({ "sessionId": sess.id, "includeDismissed": false }),
+    )
+    .await;
+    assert_eq!(active_notifs, json!([]));
+
+    // Also verify dismiss_inbox_action_item("notif:<id>") over RPC marks the underlying notification dismissed
+    let notif2 = rpc_call(
+        &client,
+        &base,
+        token,
+        "create_notification",
+        json!({
+            "input": {
+                "projectId": proj.id,
+                "sessionId": sess.id,
+                "kind": "captain_milestone",
+                "urgency": "info",
+                "title": "Build green",
+                "body": "OK"
+            }
+        }),
+    )
+    .await;
+    let notif2_id = notif2["id"].as_str().unwrap().to_string();
+    assert_ne!(notif2_id, notif.id);
+
+    rpc_call(
+        &client,
+        &base,
+        token,
+        "dismiss_inbox_action_item",
+        json!({ "itemId": format!("notif:{notif2_id}") }),
+    )
+    .await;
+
+    let active_after_dismiss = rpc_call(
+        &client,
+        &base,
+        token,
+        "list_notifications",
+        json!({ "sessionId": sess.id, "includeDismissed": false }),
+    )
+    .await;
+    assert_eq!(active_after_dismiss, json!([]));
+
+    server.abort();
+}

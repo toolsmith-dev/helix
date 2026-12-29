@@ -249,6 +249,9 @@ export function createAppApiMock() {
     dismissInboxActionItem: vi.fn().mockResolvedValue([]),
     restoreInboxActionItem: vi.fn().mockResolvedValue([]),
     clearDismissedInboxActionItems: vi.fn().mockResolvedValue(0),
+    listActedCaptainCards: vi.fn().mockResolvedValue([]),
+    markCaptainCardActed: vi.fn().mockResolvedValue(null),
+    onCaptainCardActed: vi.fn().mockResolvedValue(() => {}),
     listNotifications: vi.fn().mockResolvedValue([]),
     resolvePermissionAction: vi.fn().mockResolvedValue(undefined),
     answerSessionQuestion: vi.fn().mockResolvedValue({

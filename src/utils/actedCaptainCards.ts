@@ -1,3 +1,6 @@
+import { markCaptainCardActed as markCaptainCardActedApi } from "../api";
+import type { ActedCaptainCardRecord } from "../types";
+
 export const CAPTAIN_ACTED_CARDS_STORAGE_PREFIX =
   "helix_captain_acted_cards_v1:";
 export const CAPTAIN_ACTED_CARDS_EVENT = "helix-captain-acted-cards-changed";
@@ -10,6 +13,16 @@ export interface ActedCaptainCardEntry {
 }
 
 export type ActedCaptainCardsMap = Record<string, ActedCaptainCardEntry>;
+
+function normalizeLabel(label?: string | null): string | undefined {
+  if (typeof label !== "string") return undefined;
+  const trimmed = label.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function normalizeActedAt(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
 
 export function loadActedCaptainCards(sessionId: string): ActedCaptainCardsMap {
   if (!sessionId || typeof window === "undefined") return {};
@@ -34,14 +47,10 @@ export function loadActedCaptainCards(sessionId: string): ActedCaptainCardsMap {
       )) {
         if (!id || !value || typeof value !== "object") continue;
         const v = value as Record<string, unknown>;
-        const actedAt =
-          typeof v.actedAt === "number" && Number.isFinite(v.actedAt)
-            ? v.actedAt
-            : 0;
-        const selectedLabel =
-          typeof v.selectedLabel === "string" && v.selectedLabel.trim()
-            ? v.selectedLabel.trim()
-            : undefined;
+        const actedAt = normalizeActedAt(v.actedAt);
+        const selectedLabel = normalizeLabel(
+          typeof v.selectedLabel === "string" ? v.selectedLabel : undefined,
+        );
         result[id] = {
           actedAt,
           ...(selectedLabel ? { selectedLabel } : {}),
@@ -81,6 +90,107 @@ export function saveActedCaptainCards(
   }
 }
 
+/**
+ * Hydrate/merge authoritative backend SQLite acted-card records for a single
+ * session into the optimistic localStorage cache, dispatching a change event
+ * only when entries are added or updated.
+ */
+export function mergeActedCaptainCards(
+  sessionId: string,
+  records: readonly ActedCaptainCardRecord[],
+): ActedCaptainCardsMap {
+  if (!sessionId) return {};
+  const current = loadActedCaptainCards(sessionId);
+  if (!Array.isArray(records) || records.length === 0) {
+    return current;
+  }
+  let changed = false;
+  const next: ActedCaptainCardsMap = { ...current };
+  for (const rec of records) {
+    if (!rec || rec.sessionId !== sessionId || !rec.messageId) continue;
+    const messageId = rec.messageId.trim();
+    if (!messageId) continue;
+    const incomingAt = normalizeActedAt(rec.actedAt);
+    const incomingLabel = normalizeLabel(rec.selectedLabel);
+    const existing = next[messageId];
+    const resolvedAt = existing
+      ? Math.max(existing.actedAt, incomingAt)
+      : incomingAt;
+    const resolvedLabel = incomingLabel ?? existing?.selectedLabel;
+    if (
+      !existing ||
+      existing.actedAt !== resolvedAt ||
+      existing.selectedLabel !== resolvedLabel
+    ) {
+      next[messageId] = {
+        actedAt: resolvedAt,
+        ...(resolvedLabel ? { selectedLabel: resolvedLabel } : {}),
+      };
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveActedCaptainCards(sessionId, next);
+  }
+  return next;
+}
+
+/**
+ * Hydrate/merge authoritative backend acted-card records spanning multiple
+ * sessions (e.g. during global Inbox hydration on a fresh mobile device).
+ */
+export function mergeActedCaptainCardsBySession(
+  records: readonly ActedCaptainCardRecord[],
+): void {
+  if (!Array.isArray(records) || records.length === 0) return;
+  const grouped = new Map<string, ActedCaptainCardRecord[]>();
+  for (const rec of records) {
+    if (!rec?.sessionId || !rec?.messageId) continue;
+    const list = grouped.get(rec.sessionId);
+    if (list) {
+      list.push(rec);
+    } else {
+      grouped.set(rec.sessionId, [rec]);
+    }
+  }
+  for (const [sid, list] of grouped) {
+    mergeActedCaptainCards(sid, list);
+  }
+}
+
+/**
+ * Apply a single acted-card record (from backend RPC response or real-time
+ * `captain-card-acted` WebSocket/Tauri event) into the optimistic cache.
+ */
+export function applyActedCaptainCardRecord(
+  record: ActedCaptainCardRecord,
+): ActedCaptainCardsMap {
+  if (!record?.sessionId || !record?.messageId) return {};
+  return mergeActedCaptainCards(record.sessionId, [record]);
+}
+
+/**
+ * Remove a cached acted-card entry (e.g. when a dismissed notification action
+ * item is restored on the backend and emits `notification:updated`).
+ */
+export function removeActedCaptainCard(
+  sessionId: string,
+  messageId: string,
+): ActedCaptainCardsMap {
+  if (!sessionId || !messageId) return {};
+  const current = loadActedCaptainCards(sessionId);
+  if (!(messageId in current)) return current;
+  const next: ActedCaptainCardsMap = { ...current };
+  delete next[messageId];
+  saveActedCaptainCards(sessionId, next);
+  return next;
+}
+
+/**
+ * Optimistically mark a Captain card acted in localStorage cache AND persist
+ * to SQLite via `mark_captain_card_acted` so all connected Desktop, Web, and
+ * Mobile clients stay synchronized.
+ */
 export function markActedCaptainCard(
   sessionId: string,
   messageId: string,
@@ -88,24 +198,48 @@ export function markActedCaptainCard(
 ): ActedCaptainCardsMap {
   if (!sessionId || !messageId) return {};
   const current = loadActedCaptainCards(sessionId);
-  const trimmedLabel = selectedLabel?.trim() || undefined;
+  const trimmedLabel = normalizeLabel(selectedLabel);
   const existing = current[messageId];
-  if (
-    existing &&
-    (!trimmedLabel || existing.selectedLabel === trimmedLabel)
-  ) {
-    return current;
-  }
   const resolvedLabel = trimmedLabel ?? existing?.selectedLabel;
-  const next: ActedCaptainCardsMap = {
-    ...current,
-    [messageId]: {
-      actedAt: Date.now(),
-      ...(resolvedLabel ? { selectedLabel: resolvedLabel } : {}),
-    },
-  };
-  saveActedCaptainCards(sessionId, next);
-  return next;
+  let result = current;
+  if (
+    !existing ||
+    (trimmedLabel && existing.selectedLabel !== trimmedLabel)
+  ) {
+    const next: ActedCaptainCardsMap = {
+      ...current,
+      [messageId]: {
+        actedAt: Date.now(),
+        ...(resolvedLabel ? { selectedLabel: resolvedLabel } : {}),
+      },
+    };
+    saveActedCaptainCards(sessionId, next);
+    result = next;
+  }
+
+  let rpcPromise: Promise<ActedCaptainCardRecord> | null = null;
+  try {
+    if (typeof markCaptainCardActedApi === "function") {
+      rpcPromise = Promise.resolve(
+        markCaptainCardActedApi(sessionId, messageId, resolvedLabel),
+      );
+    }
+  } catch {
+    // Graceful fallback when tests partially mock ../api without markCaptainCardActed
+  }
+  if (rpcPromise) {
+    void rpcPromise
+      .then((persisted) => {
+        if (persisted && persisted.sessionId && persisted.messageId) {
+          applyActedCaptainCardRecord(persisted);
+        }
+      })
+      .catch(() => {
+        // Keep optimistic localStorage cache entry when offline or in unit tests
+      });
+  }
+
+  return result;
 }
 
 export function subscribeActedCaptainCards(

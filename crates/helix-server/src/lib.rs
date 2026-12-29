@@ -4875,6 +4875,30 @@ async fn dispatch_command_extended(
             .await?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "list_acted_captain_cards" => {
+            let session_id = opt_str_arg(args, "sessionId");
+            let res = helix_core::activity::list_acted_captain_cards(
+                db,
+                session_id.as_deref(),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "mark_captain_card_acted" => {
+            let session_id = str_arg(args, "sessionId")?;
+            let message_id = str_arg(args, "messageId")?;
+            let selected_label = opt_str_arg(args, "selectedLabel");
+            let res = helix_core::activity::mark_captain_card_acted(
+                db,
+                Some(acp),
+                Some(&state.event_sink),
+                &session_id,
+                &message_id,
+                selected_label.as_deref(),
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "resolve_permission_action" => {
             let request_id = str_arg(args, "requestId")?;
             let decision = str_arg(args, "decision")?;

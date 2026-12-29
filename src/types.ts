@@ -382,6 +382,13 @@ export interface CaptainMessageEvent {
   message: Message;
 }
 
+export interface ActedCaptainCardRecord {
+  sessionId: string;
+  messageId: string;
+  actedAt: number;
+  selectedLabel?: string | null;
+}
+
 export interface CaptainStatusEvent {
   sessionId: string;
   state: CaptainState;

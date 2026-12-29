@@ -3,16 +3,18 @@ use std::sync::Arc;
 use chrono::Utc;
 use helix_core::activity::{
     clear_dismissed_inbox_action_items, dismiss_inbox_action_item, get_inbox_summary,
-    get_project_activity_summary, list_action_needed_items, list_dismissed_inbox_action_items,
-    restore_inbox_action_item, ActionNeededKind, ProjectHealthState,
-    EVENT_PROJECT_ACTIVITY_UPDATED,
+    get_project_activity_summary, list_acted_captain_cards, list_action_needed_items,
+    list_dismissed_inbox_action_items, mark_captain_card_acted, restore_inbox_action_item,
+    ActionNeededKind, ProjectHealthState, EVENT_CAPTAIN_CARD_ACTED, EVENT_PROJECT_ACTIVITY_UPDATED,
 };
 use helix_core::app_control::workspace::{handle_get_inbox, handle_manage_inbox, WorkspaceContext};
 use helix_core::app_control::AppControlManager;
 use helix_core::db::init_memory_db;
 use helix_core::events::{EventHub, EventSink};
 use helix_core::notifications::{
-    create_notification, CreateNotificationInput, EVENT_INBOX_UPDATED,
+    create_notification, dismiss_notification, get_notification, list_notifications,
+    mark_notification_read, CreateNotificationInput, ListNotificationsFilter, EVENT_INBOX_UPDATED,
+    EVENT_NOTIFICATION_UPDATED,
 };
 use helix_core::service::{self, AcpSessionManager, PendingPermission};
 use helix_core::task_queue::{create_queued_task, CreateQueuedTaskInput, TASK_STATUS_NEEDS_REVIEW};
@@ -437,4 +439,412 @@ async fn app_control_inbox_tools_reflect_and_manage_dismissed_action_items() {
 
     let after_clear = handle_get_inbox(&ctx, &json_map(json!({}))).await.unwrap();
     assert_eq!(after_clear["summary"]["actionNeededCount"], 1);
+}
+
+#[tokio::test]
+async fn dismiss_inbox_action_item_for_notif_updates_notifications_table_and_restore_recovers() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+    let hub = Arc::new(EventHub::with_default_capacity());
+    let mut rx = hub.subscribe();
+    let sink: Arc<dyn EventSink> = hub.clone();
+
+    let proj = make_project(&db, "Notif Sync Project").await;
+    let sess = service::create_session(&db, Some(proj.id.clone()), "Captain".to_string(), None)
+        .await
+        .unwrap();
+
+    let info_notif = create_notification(
+        &db,
+        None,
+        CreateNotificationInput {
+            project_id: Some(proj.id.clone()),
+            session_id: Some(sess.id.clone()),
+            kind: Some("captain_milestone".to_string()),
+            urgency: Some("info".to_string()),
+            title: "Build completed".to_string(),
+            body: Some("All checks passed".to_string()),
+            action_payload_json: Some(
+                json!({
+                    "captainSessionId": sess.id,
+                    "messageId": "msg-info-notif-1"
+                })
+                .to_string(),
+            ),
+        },
+    )
+    .await
+    .unwrap();
+
+    let action_notif = create_notification(
+        &db,
+        None,
+        CreateNotificationInput {
+            project_id: Some(proj.id.clone()),
+            session_id: Some(sess.id.clone()),
+            kind: Some("captain_milestone".to_string()),
+            urgency: Some("action_needed".to_string()),
+            title: "PR #901 ready".to_string(),
+            body: Some("Merge now?".to_string()),
+            action_payload_json: Some(
+                json!({
+                    "captainSessionId": sess.id,
+                    "messageId": "msg-action-notif-1"
+                })
+                .to_string(),
+            ),
+        },
+    )
+    .await
+    .unwrap();
+
+    while rx.try_recv().is_ok() {}
+
+    // Dismissing "notif:<id>" updates both dismissed_inbox_action_items and notifications table
+    dismiss_inbox_action_item(
+        &db,
+        Some(&acp),
+        Some(&sink),
+        &format!("notif:{}", info_notif.id),
+    )
+    .await
+    .unwrap();
+    dismiss_inbox_action_item(
+        &db,
+        Some(&acp),
+        Some(&sink),
+        &format!("notif:{}", action_notif.id),
+    )
+    .await
+    .unwrap();
+
+    let updated_info = get_notification(&db, &info_notif.id).await.unwrap();
+    assert!(updated_info.dismissed_at.is_some());
+    assert!(updated_info.read_at.is_some());
+
+    let updated_action = get_notification(&db, &action_notif.id).await.unwrap();
+    assert!(updated_action.dismissed_at.is_some());
+    assert!(updated_action.read_at.is_some());
+
+    // Active list_notifications excludes both dismissed notifications
+    let active_notifs = list_notifications(
+        &db,
+        ListNotificationsFilter {
+            include_dismissed: Some(false),
+            include_snoozed: Some(true),
+            session_id: Some(sess.id.clone()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(active_notifs.is_empty());
+
+    // notification:updated events were emitted for the synced dismissals
+    let mut updated_notif_ids = Vec::new();
+    while let Ok(raw) = rx.try_recv() {
+        let (event, payload) = parse_hub_event(&raw);
+        if event == EVENT_NOTIFICATION_UPDATED {
+            if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                updated_notif_ids.push(id.to_string());
+            }
+        }
+    }
+    assert!(updated_notif_ids.contains(&info_notif.id));
+    assert!(updated_notif_ids.contains(&action_notif.id));
+
+    // Both linked Captain cards were also recorded in captain_acted_cards
+    let acted = list_acted_captain_cards(&db, Some(&sess.id)).await.unwrap();
+    let acted_msg_ids: Vec<&str> = acted.iter().map(|r| r.message_id.as_str()).collect();
+    assert!(acted_msg_ids.contains(&"msg-info-notif-1"));
+    assert!(acted_msg_ids.contains(&"msg-action-notif-1"));
+
+    // While dismissed, get_inbox_summary excludes the action_needed milestone notification
+    let summary_dismissed = get_inbox_summary(&db, &acp).await.unwrap();
+    assert_eq!(summary_dismissed.action_needed_count, 0);
+
+    // Restoring "notif:<id>" clears dismissed_at, deletes the linked captain_acted_cards row,
+    // emits notification:updated, and restores the item to get_inbox_summary
+    while rx.try_recv().is_ok() {}
+    restore_inbox_action_item(
+        &db,
+        Some(&acp),
+        Some(&sink),
+        &format!("notif:{}", action_notif.id),
+    )
+    .await
+    .unwrap();
+    let restored_action = get_notification(&db, &action_notif.id).await.unwrap();
+    assert!(restored_action.dismissed_at.is_none());
+
+    let acted_after_restore = list_acted_captain_cards(&db, Some(&sess.id)).await.unwrap();
+    let acted_ids_after_restore: Vec<&str> = acted_after_restore
+        .iter()
+        .map(|r| r.message_id.as_str())
+        .collect();
+    assert!(!acted_ids_after_restore.contains(&"msg-action-notif-1"));
+    assert!(acted_ids_after_restore.contains(&"msg-info-notif-1"));
+
+    let summary_restored = get_inbox_summary(&db, &acp).await.unwrap();
+    assert_eq!(summary_restored.action_needed_count, 1);
+    assert_eq!(
+        summary_restored.action_needed[0].id,
+        format!("notif:{}", action_notif.id)
+    );
+
+    let mut restored_notif_events = Vec::new();
+    while let Ok(raw) = rx.try_recv() {
+        let (event, payload) = parse_hub_event(&raw);
+        if event == EVENT_NOTIFICATION_UPDATED {
+            if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                restored_notif_events.push(id.to_string());
+            }
+        }
+    }
+    assert!(restored_notif_events.contains(&action_notif.id));
+
+    // Re-dismiss action_notif, then clear_dismissed_inbox_action_items restores BOTH
+    // notifications and clears BOTH captain_acted_cards entries cleanly
+    dismiss_inbox_action_item(
+        &db,
+        Some(&acp),
+        Some(&sink),
+        &format!("notif:{}", action_notif.id),
+    )
+    .await
+    .unwrap();
+    assert_eq!(get_inbox_summary(&db, &acp).await.unwrap().action_needed_count, 0);
+
+    while rx.try_recv().is_ok() {}
+    let cleared = clear_dismissed_inbox_action_items(&db, Some(&acp), Some(&sink))
+        .await
+        .unwrap();
+    assert_eq!(cleared, 2);
+
+    assert!(get_notification(&db, &info_notif.id)
+        .await
+        .unwrap()
+        .dismissed_at
+        .is_none());
+    assert!(get_notification(&db, &action_notif.id)
+        .await
+        .unwrap()
+        .dismissed_at
+        .is_none());
+    assert!(list_acted_captain_cards(&db, Some(&sess.id))
+        .await
+        .unwrap()
+        .is_empty());
+
+    let summary_after_clear = get_inbox_summary(&db, &acp).await.unwrap();
+    assert_eq!(summary_after_clear.action_needed_count, 1);
+    assert_eq!(
+        summary_after_clear.action_needed[0].id,
+        format!("notif:{}", action_notif.id)
+    );
+
+    let mut cleared_notif_events = Vec::new();
+    while let Ok(raw) = rx.try_recv() {
+        let (event, payload) = parse_hub_event(&raw);
+        if event == EVENT_NOTIFICATION_UPDATED {
+            if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                cleared_notif_events.push(id.to_string());
+            }
+        }
+    }
+    assert!(cleared_notif_events.contains(&info_notif.id));
+    assert!(cleared_notif_events.contains(&action_notif.id));
+}
+
+#[tokio::test]
+async fn captain_acted_cards_persist_sync_linked_notifications_and_hydrate_across_sessions() {
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+    let hub = Arc::new(EventHub::with_default_capacity());
+    let mut rx = hub.subscribe();
+    let sink: Arc<dyn EventSink> = hub.clone();
+
+    let proj = make_project(&db, "Captain Cross-Device Sync").await;
+    let sess_a = service::create_session(&db, Some(proj.id.clone()), "Captain A".to_string(), None)
+        .await
+        .unwrap();
+    let sess_b = service::create_session(&db, Some(proj.id.clone()), "Captain B".to_string(), None)
+        .await
+        .unwrap();
+
+    // Validation rejects empty IDs
+    assert!(
+        mark_captain_card_acted(&db, Some(&acp), Some(&sink), "  ", "m-1", None)
+            .await
+            .is_err()
+    );
+    assert!(
+        mark_captain_card_acted(&db, Some(&acp), Some(&sink), &sess_a.id, "", None)
+            .await
+            .is_err()
+    );
+
+    // Create an open notification linked to msg-a-1
+    let linked_notif = create_notification(
+        &db,
+        None,
+        CreateNotificationInput {
+            project_id: Some(proj.id.clone()),
+            session_id: Some(sess_a.id.clone()),
+            kind: Some("captain_milestone".to_string()),
+            urgency: Some("action_needed".to_string()),
+            title: "PR #905 ready".to_string(),
+            body: Some("Ready to ship".to_string()),
+            action_payload_json: Some(
+                json!({
+                    "captainSessionId": sess_a.id,
+                    "messageId": "msg-a-1"
+                })
+                .to_string(),
+            ),
+        },
+    )
+    .await
+    .unwrap();
+
+    while rx.try_recv().is_ok() {}
+
+    // Acting on msg-a-1 persists actedAt + selectedLabel, dismisses linked notification, and emits events
+    let rec1 = mark_captain_card_acted(
+        &db,
+        Some(&acp),
+        Some(&sink),
+        &sess_a.id,
+        "msg-a-1",
+        Some("Approve & merge"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rec1.session_id, sess_a.id);
+    assert_eq!(rec1.message_id, "msg-a-1");
+    assert_eq!(rec1.selected_label.as_deref(), Some("Approve & merge"));
+    assert!(rec1.acted_at > 0);
+
+    // Re-marking with None preserves existing selected_label
+    let rec1_again = mark_captain_card_acted(
+        &db,
+        Some(&acp),
+        Some(&sink),
+        &sess_a.id,
+        "msg-a-1",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rec1_again.selected_label.as_deref(), Some("Approve & merge"));
+
+    // Linked notification is automatically dismissed in SQLite and excluded from inbox summary
+    let refreshed_notif = get_notification(&db, &linked_notif.id).await.unwrap();
+    assert!(refreshed_notif.dismissed_at.is_some());
+    assert!(refreshed_notif.read_at.is_some());
+    let summary = get_inbox_summary(&db, &acp).await.unwrap();
+    assert_eq!(summary.action_needed_count, 0);
+
+    // Verify captain-card-acted and inbox:updated events were broadcast
+    let mut saw_card_acted = false;
+    let mut saw_inbox_updated = false;
+    while let Ok(raw) = rx.try_recv() {
+        let (event, payload) = parse_hub_event(&raw);
+        if event == EVENT_CAPTAIN_CARD_ACTED
+            && payload.get("messageId").and_then(Value::as_str) == Some("msg-a-1")
+            && payload.get("selectedLabel").and_then(Value::as_str) == Some("Approve & merge")
+        {
+            saw_card_acted = true;
+        }
+        if event == EVENT_INBOX_UPDATED
+            && payload.get("reason").and_then(Value::as_str) == Some("captain_card_acted")
+        {
+            saw_inbox_updated = true;
+        }
+    }
+    assert!(saw_card_acted, "expected captain-card-acted event");
+    assert!(saw_inbox_updated, "expected inbox:updated event");
+
+    // Marking an info notification read records captain_acted_cards;
+    // marking an action_needed notification read does NOT until dismissed.
+    let info_notif = create_notification(
+        &db,
+        None,
+        CreateNotificationInput {
+            project_id: Some(proj.id.clone()),
+            session_id: Some(sess_b.id.clone()),
+            kind: Some("captain_milestone".to_string()),
+            urgency: Some("info".to_string()),
+            title: "FYI update".to_string(),
+            body: None,
+            action_payload_json: Some(
+                json!({
+                    "captainSessionId": sess_b.id,
+                    "messageId": "msg-b-info"
+                })
+                .to_string(),
+            ),
+        },
+    )
+    .await
+    .unwrap();
+    let action_notif = create_notification(
+        &db,
+        None,
+        CreateNotificationInput {
+            project_id: Some(proj.id.clone()),
+            session_id: Some(sess_b.id.clone()),
+            kind: Some("captain_milestone".to_string()),
+            urgency: Some("action_needed".to_string()),
+            title: "Needs approval".to_string(),
+            body: None,
+            action_payload_json: Some(
+                json!({
+                    "captainSessionId": sess_b.id,
+                    "messageId": "msg-b-action"
+                })
+                .to_string(),
+            ),
+        },
+    )
+    .await
+    .unwrap();
+
+    mark_notification_read(&db, Some(&sink), &info_notif.id)
+        .await
+        .unwrap();
+    mark_notification_read(&db, Some(&sink), &action_notif.id)
+        .await
+        .unwrap();
+
+    let sess_b_acted_before = list_acted_captain_cards(&db, Some(&sess_b.id))
+        .await
+        .unwrap();
+    assert_eq!(sess_b_acted_before.len(), 1);
+    assert_eq!(sess_b_acted_before[0].message_id, "msg-b-info");
+
+    dismiss_notification(&db, Some(&acp), Some(&sink), &action_notif.id)
+        .await
+        .unwrap();
+    let sess_b_acted_after = list_acted_captain_cards(&db, Some(&sess_b.id))
+        .await
+        .unwrap();
+    assert_eq!(sess_b_acted_after.len(), 2);
+
+    // Global list_acted_captain_cards(None) returns records across both sessions
+    let all_acted = list_acted_captain_cards(&db, None).await.unwrap();
+    assert_eq!(all_acted.len(), 3);
+
+    // Deleting sess_a cleans up its captain_acted_cards rows without leaving orphans
+    // while preserving sess_b's records
+    service::delete_session(&db, &acp, sess_a.id.clone())
+        .await
+        .unwrap();
+    assert!(list_acted_captain_cards(&db, Some(&sess_a.id))
+        .await
+        .unwrap()
+        .is_empty());
+    let remaining_acted = list_acted_captain_cards(&db, None).await.unwrap();
+    assert_eq!(remaining_acted.len(), 2);
+    assert!(remaining_acted.iter().all(|r| r.session_id == sess_b.id));
 }

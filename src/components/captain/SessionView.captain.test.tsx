@@ -73,6 +73,8 @@ const getSessionGitBranchMock = vi.fn();
 const listNotificationsMock = vi.fn();
 const dismissNotificationMock = vi.fn();
 const listDismissedInboxActionItemsMock = vi.fn();
+const listActedCaptainCardsMock = vi.fn();
+const markCaptainCardActedMock = vi.fn();
 
 vi.mock("../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api")>();
@@ -144,6 +146,10 @@ vi.mock("../../api", async (importOriginal) => {
     dismissNotification: (...args: unknown[]) => dismissNotificationMock(...args),
     listDismissedInboxActionItems: (...args: unknown[]) =>
       listDismissedInboxActionItemsMock(...args),
+    listActedCaptainCards: (...args: unknown[]) =>
+      listActedCaptainCardsMock(...args),
+    markCaptainCardActed: (...args: unknown[]) =>
+      markCaptainCardActedMock(...args),
     listAgentConnections: vi.fn().mockResolvedValue([]),
     listMcpServers: vi.fn().mockResolvedValue([]),
     listTeamworkRunsForSession: vi.fn().mockResolvedValue([]),
@@ -268,6 +274,15 @@ describe("SessionView Captain Mode integration", () => {
     sendPromptMock.mockResolvedValue(undefined);
     dismissNotificationMock.mockResolvedValue({});
     listDismissedInboxActionItemsMock.mockResolvedValue([]);
+    listActedCaptainCardsMock.mockResolvedValue([]);
+    markCaptainCardActedMock.mockImplementation(
+      async (sessionId: string, messageId: string, selectedLabel?: string) => ({
+        sessionId,
+        messageId,
+        actedAt: Date.now(),
+        selectedLabel: selectedLabel ?? null,
+      }),
+    );
 
     const visibleMessages: Message[] = [
       {
@@ -5045,6 +5060,324 @@ describe("SessionView Captain Mode integration", () => {
       expect(expandedHeaderTrigger?.className).toContain("min-w-0");
       expect(expandedHeaderTrigger?.className).toContain("truncate");
       expect(expandedHeaderTrigger?.className).not.toContain("shrink-0");
+    });
+
+    it("hydrates backend-persisted acted/dismissed Captain cards on fresh localStorage (mobile) and applies live captain-card-acted events", async () => {
+      // Simulate a fresh mobile browser with completely empty localStorage
+      localStorage.clear();
+
+      const cardActedOnDesktop: Message = {
+        id: "m-desktop-acted",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "PR #701 checks passed.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "PR #701 Ready",
+          suggestedActions: [
+            { label: "Approve & merge #701", prompt: "Merge PR #701." },
+            { label: "Hold off", prompt: "Hold PR #701." },
+          ],
+        }),
+        created_at: "2026-12-28T01:00:01Z",
+      };
+
+      const cardDismissedOnDesktop: Message = {
+        id: "m-desktop-dismissed",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "Old alert from 3 days ago.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "alert",
+          title: "Old Alert",
+          suggestedActions: [
+            { label: "Investigate", prompt: "Investigate old alert." },
+          ],
+        }),
+        created_at: "2026-12-25T01:00:01Z",
+      };
+
+      const cardStillActive: Message = {
+        id: "m-still-active",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "PR #702 is waiting for review.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "PR #702 Ready",
+          suggestedActions: [
+            { label: "Merge #702", prompt: "Merge PR #702." },
+          ],
+        }),
+        created_at: "2026-12-29T01:00:01Z",
+      };
+
+      listMessagesMock.mockResolvedValue([
+        cardActedOnDesktop,
+        cardDismissedOnDesktop,
+        cardStillActive,
+      ]);
+      listActedCaptainCardsMock.mockResolvedValue([
+        {
+          sessionId: "cap-1",
+          messageId: "m-desktop-acted",
+          actedAt: 1735400000000,
+          selectedLabel: "Approve & merge #701",
+        },
+        {
+          sessionId: "cap-1",
+          messageId: "m-desktop-dismissed",
+          actedAt: 1735300000000,
+          selectedLabel: null,
+        },
+      ]);
+
+      render(
+        <SessionView
+          session={{ ...captainSession, agent_connection_id: "agent-1" }}
+          projectName="Helix"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      // Only the truly active card (#702) appears in the Focus Triage Deck & retains action buttons
+      const deck = await screen.findByTestId("captain-focus-triage-deck");
+      expect(within(deck).getByTestId("focus-deck-title")).toHaveTextContent(
+        "PR #702 Ready",
+      );
+      expect(
+        screen.queryByRole("button", { name: "Approve & merge #701" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Investigate" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByTestId("captain-selected-action"),
+      ).toHaveTextContent("Selected: Approve & merge #701");
+
+      // Desktop acts on PR #702 and broadcasts captain-card-acted over WebSocket
+      act(() => {
+        emitEvent("captain-card-acted", {
+          sessionId: "cap-1",
+          messageId: "m-still-active",
+          actedAt: 1735450000000,
+          selectedLabel: "Merge #702",
+        });
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("button", { name: "Merge #702" }),
+        ).not.toBeInTheDocument();
+        expect(
+          screen.getByTestId("focus-deck-all-caught-up"),
+        ).toBeInTheDocument();
+      });
+      const selectedBadges = screen.getAllByTestId("captain-selected-action");
+      expect(selectedBadges.map((el) => el.textContent)).toEqual(
+        expect.arrayContaining([
+          "Selected: Approve & merge #701",
+          "Selected: Merge #702",
+        ]),
+      );
+    });
+
+    it("treats urgency: info Captain notification as acknowledged when dismissed in dismissedActionItemIds and persists card actions to backend", async () => {
+      const infoCard: Message = {
+        id: "m-info-card",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "Nightly build finished cleanly.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "Nightly Build Green",
+          notificationId: "notif-info-1",
+          suggestedActions: [
+            { label: "Deploy staging", prompt: "Deploy to staging." },
+          ],
+        }),
+        created_at: "2026-12-28T06:00:00Z",
+      };
+
+      const activeCard: Message = {
+        id: "m-local-persist",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "Ready to run release script.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "Release Ready",
+          suggestedActions: [
+            { label: "Publish release", prompt: "Run release script." },
+          ],
+        }),
+        created_at: "2026-12-29T06:00:00Z",
+      };
+
+      listMessagesMock.mockResolvedValue([infoCard, activeCard]);
+      listNotificationsMock.mockResolvedValue([
+        {
+          id: "notif-info-1",
+          projectId: "proj-1",
+          sessionId: "cap-1",
+          kind: "captain_milestone",
+          urgency: "info",
+          title: "Nightly Build Green",
+          body: "Nightly build finished cleanly.",
+          actionPayloadJson: JSON.stringify({
+            captainSessionId: "cap-1",
+            messageId: "m-info-card",
+          }),
+          readAt: null,
+          dismissedAt: null,
+          createdAt: "2026-12-28T06:00:00Z",
+        },
+      ]);
+      listDismissedInboxActionItemsMock.mockResolvedValue(["notif:notif-info-1"]);
+
+      render(
+        <SessionView
+          session={{ ...captainSession, agent_connection_id: "agent-1" }}
+          projectName="Helix"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      // The urgency: "info" card dismissed in dismissedActionItemIds must be acknowledged
+      const releaseBtn = await screen.findByRole("button", {
+        name: "Publish release",
+      });
+      expect(
+        screen.queryByRole("button", { name: "Deploy staging" }),
+      ).not.toBeInTheDocument();
+      const cards = screen.getAllByTestId("captain-message-card");
+      expect(
+        within(cards[0]).getByTestId("captain-message-acknowledged-badge"),
+      ).toBeInTheDocument();
+
+      // Acting on the active card persists sessionId, messageId, and selectedLabel to backend
+      fireEvent.click(releaseBtn);
+      await waitFor(() => {
+        expect(markCaptainCardActedMock).toHaveBeenCalledWith(
+          "cap-1",
+          "m-local-persist",
+          "Publish release",
+        );
+      });
+    });
+
+    it("does not transiently flash old Captain milestone cards as actionable while notifications are loading or when outside the 200-row notification window", async () => {
+      const oldCardOutsideWindow: Message = {
+        id: "m-old-outside-200",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "Milestone from 10 days ago.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "Ancient PR #12",
+          notificationId: "notif-ancient-12",
+          suggestedActions: [
+            { label: "Merge #12", prompt: "Merge PR #12." },
+          ],
+        }),
+        created_at: "2026-12-18T00:00:00Z",
+      };
+
+      const notificationlessActedCard: Message = {
+        id: "m-local-acted-on-desktop",
+        session_id: "cap-1",
+        role: "assistant",
+        content: "Notification-less milestone already acted on desktop.",
+        visibility: "visible",
+        metadata_json: JSON.stringify({
+          captainMessageKind: "milestone",
+          title: "Local Acted PR #13",
+          suggestedActions: [
+            { label: "Ship #13", prompt: "Ship PR #13." },
+          ],
+        }),
+        created_at: "2026-12-19T00:00:00Z",
+      };
+
+      listMessagesMock.mockResolvedValue([
+        oldCardOutsideWindow,
+        notificationlessActedCard,
+      ]);
+      let resolveNotifs: ((items: Notification[]) => void) | null = null;
+      listNotificationsMock.mockImplementation(
+        () =>
+          new Promise<Notification[]>((resolve) => {
+            resolveNotifs = resolve;
+          }),
+      );
+      listActedCaptainCardsMock.mockResolvedValue([
+        {
+          sessionId: "cap-1",
+          messageId: "m-local-acted-on-desktop",
+          actedAt: 1735300000000,
+          selectedLabel: "Ship #13",
+        },
+      ]);
+
+      render(
+        <SessionView
+          session={{ ...captainSession, agent_connection_id: "agent-1" }}
+          projectName="Helix"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      // Wait for messages to render while listNotifications/hydration is STILL pending
+      expect(await screen.findByText("Ancient PR #12")).toBeInTheDocument();
+      expect(screen.getByText("Local Acted PR #13")).toBeInTheDocument();
+      // Must NOT flash actionable buttons or Acknowledge controls for either card while loading
+      expect(
+        screen.queryByRole("button", { name: "Merge #12" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Ship #13" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("captain-message-acknowledge-btn"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("captain-focus-triage-deck"),
+      ).not.toBeInTheDocument();
+
+      // Resolve notifications without notif-ancient-12 (simulating outside 200-row window).
+      // Any follow-up check for the missing ID also resolves without it.
+      listNotificationsMock.mockResolvedValue([]);
+      await act(async () => {
+        resolveNotifs?.([]);
+      });
+
+      // Both cards resolve cleanly as Acknowledged — neither ever resurrects as actionable
+      await waitFor(() => {
+        expect(
+          screen.getAllByTestId("captain-message-acknowledged-badge"),
+        ).toHaveLength(2);
+      });
+      expect(
+        screen.getByTestId("captain-selected-action"),
+      ).toHaveTextContent("Selected: Ship #13");
+      expect(
+        screen.queryByRole("button", { name: "Merge #12" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Ship #13" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("captain-focus-triage-deck"),
+      ).not.toBeInTheDocument();
     });
   });
 });
