@@ -499,6 +499,7 @@ pub fn run() {
             commands::handoff_session_worker,
             commands::get_session_git_diff,
             commands::get_session_git_diff_view,
+            commands::get_session_git_file_diff,
             commands::list_sessions_for_project,
             commands::list_standalone_sessions,
             commands::get_session,

@@ -327,6 +327,34 @@
       "title": "Ignorer les modifications portant uniquement sur les espaces. Le rétablissement d’un fichier conserve les espaces ; le rétablissement de bloc est désactivé tant que cette option est active.",
       "emptyHint": "Les modifications portant uniquement sur les espaces sont masquées."
     },
+    "wordWrap": {
+      "label": "Retour à la ligne",
+      "title": "Retourner à la ligne les longues lignes en vue unifiée et côte à côte"
+    },
+    "sidebar": {
+      "toggleAriaLabel": "Afficher ou masquer la barre latérale des fichiers modifiés",
+      "showTitle": "Afficher la barre latérale des fichiers modifiés",
+      "hideTitle": "Masquer la barre latérale des fichiers modifiés",
+      "narrowHint": "Élargissez le panneau pour afficher la barre latérale des fichiers",
+      "ariaLabel": "Barre latérale des fichiers modifiés",
+      "filterAriaLabel": "Filtrer les fichiers dans la barre latérale"
+    },
+    "fileSwitcher": {
+      "prevAriaLabel": "Fichier précédent",
+      "prevTitle": "Fichier précédent ([)",
+      "nextAriaLabel": "Fichier suivant",
+      "nextTitle": "Fichier suivant (])",
+      "prevLabel": "Précédent",
+      "nextLabel": "Suivant",
+      "triggerAriaLabel": "Changer de fichier : {{file}} ({{current}} sur {{total}})"
+    },
+    "navMode": {
+      "ariaLabel": "Mode d’affichage des fichiers",
+      "all": "Tous les fichiers",
+      "single": "Un fichier",
+      "allTitle": "Afficher tous les fichiers modifiés dans une liste défilante",
+      "singleTitle": "Se concentrer sur un fichier modifié à la fois"
+    },
     "checkpoints": {
       "titleWithCount": "Points de contrôle worktree ({{count}})",
       "ariaLabel": "Points de contrôle worktree",
@@ -347,6 +375,8 @@
     },
     "omission": {
       "prunedBanner": "Le texte brut du diff de cet instantané a été élagué pour économiser l'espace de stockage. Les chemins de fichiers et les compteurs +/- sont conservés.",
+      "loadAnyway": "Charger le diff quand même",
+      "loadingDiff": "Chargement du diff…",
       "badges": {
         "lockfileTitle": "Diff ignoré pour un lockfile ou un fichier généré",
         "lockfile": "Lockfile",
@@ -367,6 +397,7 @@
         "truncated": "Diff omis car cet instantané dépassait la limite de stockage.",
         "binary": "Fichier binaire — l'aperçu du diff texte n'est pas disponible.",
         "tooLarge": "Fichier trop volumineux — aperçu du diff ignoré.",
+        "tooLargeHardLimit": "Le fichier dépasse la limite de 5 Mo pour l’aperçu du diff.",
         "skipped": "Aperçu du diff ignoré.",
         "noPreview": "Aucun aperçu du diff disponible.",
         "truncatedFooter": "Diff tronqué pour respecter les limites de stockage — seul le début du diff de ce fichier a été conservé."

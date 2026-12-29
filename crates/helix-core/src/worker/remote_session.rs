@@ -4589,6 +4589,59 @@ pub async fn get_remote_session_git_diff_view(
     ))
 }
 
+pub async fn get_remote_session_git_file_diff(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session: &Session,
+    file_path: &str,
+    scope: crate::service::SessionGitDiffScope,
+    base_branch: Option<&str>,
+    ignore_whitespace: bool,
+) -> Result<Option<FileChangeEntry>, String> {
+    let endpoint = resolve_endpoint_for_bound_session(db, acp_manager, session).await?;
+    let scope_value = scope.as_str();
+    let base_branch = base_branch.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(rsid) = session
+        .remote_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mut payload = json!({
+            "sessionId": rsid,
+            "filePath": file_path,
+            "scope": scope_value,
+            "ignoreWhitespace": ignore_whitespace
+        });
+        if let Some(base) = base_branch {
+            payload["baseBranch"] = json!(base);
+        }
+        return peer_rpc_call::<Option<FileChangeEntry>>(
+            &endpoint,
+            "get_session_git_file_diff",
+            payload,
+        )
+        .await;
+    }
+    let dir = session
+        .remote_working_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Remote session has no remote_working_dir configured".to_string())?;
+    let mut payload = json!({
+        "dir": dir,
+        "filePath": file_path,
+        "scope": scope_value,
+        "ignoreWhitespace": ignore_whitespace
+    });
+    if let Some(base) = base_branch {
+        payload["baseBranch"] = json!(base);
+    }
+    peer_rpc_call::<Option<FileChangeEntry>>(&endpoint, "get_directory_git_file_diff", payload)
+        .await
+}
+
 pub async fn get_remote_session_git_branch(
     db: &Db,
     acp_manager: &AcpSessionManager,

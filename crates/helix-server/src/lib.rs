@@ -3144,6 +3144,52 @@ async fn dispatch_command_core(
             .map_err(|e| format!("Git diff task failed: {}", e))?;
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
+        "get_session_git_file_diff" => {
+            let scope = args
+                .get("scope")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let base_branch = args
+                .get("baseBranch")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let ignore_whitespace = opt_bool_arg(args, "ignoreWhitespace")?.unwrap_or(true);
+            let res = service::get_session_git_file_diff_with_base(
+                db,
+                acp,
+                str_arg(args, "sessionId")?,
+                str_arg(args, "filePath")?,
+                scope,
+                base_branch,
+                ignore_whitespace,
+            )
+            .await?;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "get_directory_git_file_diff" => {
+            let dir = str_arg(args, "dir")?;
+            let file_path = str_arg(args, "filePath")?;
+            let requested_scope = service::SessionGitDiffScope::parse(
+                args.get("scope").and_then(|v| v.as_str()),
+            )?;
+            let base_branch = args
+                .get("baseBranch")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let ignore_whitespace = opt_bool_arg(args, "ignoreWhitespace")?.unwrap_or(true);
+            let res = tokio::task::spawn_blocking(move || {
+                service::get_directory_git_file_diff(
+                    &dir,
+                    &file_path,
+                    requested_scope,
+                    base_branch.as_deref(),
+                    ignore_whitespace,
+                )
+            })
+            .await
+            .map_err(|e| format!("Git file diff task failed: {}", e))??;
+            Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
         "send_prompt" => {
             let attachments: Option<Vec<service::PromptAttachment>> = args
                 .get("attachments")

@@ -117,6 +117,7 @@ vi.mock("../api", () => ({
     isGit: true,
     files: [],
   }),
+  getSessionGitFileDiff: vi.fn().mockResolvedValue(null),
   getSessionLiveState: vi.fn().mockResolvedValue(null),
   getSessionStats: vi.fn().mockResolvedValue(null),
   getTeamworkRunSnapshot: vi.fn(),

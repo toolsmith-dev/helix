@@ -105,6 +105,7 @@ export function createSessionViewApiMock() {
       isGit: true,
       files: [],
     }),
+    getSessionGitFileDiff: vi.fn().mockResolvedValue(null),
     getSessionLiveState: vi.fn().mockResolvedValue(null),
     getSessionStats: vi.fn(),
     handoffSessionWorker: vi.fn(),
@@ -231,6 +232,7 @@ export function resetSessionViewMocks(
     isGit: true,
     files: [],
   });
+  vi.mocked(api.getSessionGitFileDiff).mockReset().mockResolvedValue(null);
   vi.mocked(api.getPendingMessages).mockReset();
   vi.mocked(api.enqueuePendingMessage).mockReset();
   vi.mocked(api.removePendingMessage).mockReset();

@@ -20397,6 +20397,9 @@ pub fn get_directory_git_diff_with_options(
 }
 
 const GIT_DIFF_MAX_TEXT_BYTES: usize = 256 * 1024;
+const GIT_DIFF_FORCE_MAX_TEXT_BYTES: usize = 5 * 1024 * 1024;
+const GIT_DIFF_FORCE_MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+const GIT_DIFF_TRUNCATED_MARKER: &str = "... [diff truncated]";
 
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -20781,7 +20784,11 @@ enum GitFileContent {
     Missing,
 }
 
-fn read_working_tree_git_content(repo_root: &str, rel_path: &str) -> GitFileContent {
+fn read_working_tree_git_content_with_limit(
+    repo_root: &str,
+    rel_path: &str,
+    max_bytes: usize,
+) -> GitFileContent {
     let full = std::path::Path::new(repo_root).join(rel_path);
     // Use symlink_metadata / read_link so tracked or untracked symlinks render their link
     // target text instead of following the link and reading an arbitrary target file.
@@ -20794,7 +20801,7 @@ fn read_working_tree_git_content(repo_root: &str, rel_path: &str) -> GitFileCont
             Ok(target) => target.to_string_lossy().into_owned(),
             Err(_) => return GitFileContent::Missing,
         };
-        if target.len() > GIT_DIFF_MAX_TEXT_BYTES {
+        if target.len() > max_bytes {
             return GitFileContent::TooLarge;
         }
         return GitFileContent::Text(target);
@@ -20802,14 +20809,14 @@ fn read_working_tree_git_content(repo_root: &str, rel_path: &str) -> GitFileCont
     if !metadata.is_file() {
         return GitFileContent::Missing;
     }
-    if metadata.len() > GIT_DIFF_MAX_TEXT_BYTES as u64 {
+    if metadata.len() > max_bytes as u64 {
         return GitFileContent::TooLarge;
     }
     let bytes = match std::fs::read(&full) {
         Ok(bytes) => bytes,
         Err(_) => return GitFileContent::Missing,
     };
-    if bytes.len() > GIT_DIFF_MAX_TEXT_BYTES {
+    if bytes.len() > max_bytes {
         return GitFileContent::TooLarge;
     }
     if bytes.contains(&0) {
@@ -20818,7 +20825,12 @@ fn read_working_tree_git_content(repo_root: &str, rel_path: &str) -> GitFileCont
     GitFileContent::Text(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn read_git_blob_content(repo_root: &str, rev: &str, rel_path: &str) -> GitFileContent {
+fn read_git_blob_content_with_limit(
+    repo_root: &str,
+    rev: &str,
+    rel_path: &str,
+    max_bytes: usize,
+) -> GitFileContent {
     let spec = format!("{}:{}", rev, rel_path);
     let Some(kind_out) = run_git_stdout(repo_root, &["cat-file", "-t", &spec]) else {
         return GitFileContent::Missing;
@@ -20833,13 +20845,13 @@ fn read_git_blob_content(repo_root: &str, rev: &str, rel_path: &str) -> GitFileC
         .trim()
         .parse::<usize>()
         .unwrap_or(usize::MAX);
-    if size > GIT_DIFF_MAX_TEXT_BYTES {
+    if size > max_bytes {
         return GitFileContent::TooLarge;
     }
     let Some(bytes) = run_git_stdout(repo_root, &["cat-file", "-p", &spec]) else {
         return GitFileContent::Missing;
     };
-    if bytes.len() > GIT_DIFF_MAX_TEXT_BYTES {
+    if bytes.len() > max_bytes {
         return GitFileContent::TooLarge;
     }
     if bytes.contains(&0) {
@@ -20908,19 +20920,60 @@ fn compute_git_whitespace_ignored_diff(
     Some((added, removed, patch_lines.join("\n")))
 }
 
+fn truncate_diff_output_if_needed(diff: String, max_output_bytes: Option<usize>) -> String {
+    let Some(cap) = max_output_bytes else {
+        return diff;
+    };
+    if diff.len() <= cap {
+        return diff;
+    }
+    let mut end = cap;
+    while end > 0 && !diff.is_char_boundary(end) {
+        end -= 1;
+    }
+    let slice = &diff[..end];
+    let cut = slice.rfind('\n').unwrap_or(end);
+    let trimmed = diff[..cut].trim_end_matches('\n');
+    if trimmed.is_empty() {
+        GIT_DIFF_TRUNCATED_MARKER.to_string()
+    } else {
+        format!("{}\n{}", trimmed, GIT_DIFF_TRUNCATED_MARKER)
+    }
+}
+
 fn build_git_diff_entry(
     repo_root: &str,
     base_rev: Option<&str>,
     change: &GitChangedPath,
     ignore_whitespace: bool,
 ) -> Option<FileChangeEntry> {
+    build_git_diff_entry_with_limit(
+        repo_root,
+        base_rev,
+        change,
+        ignore_whitespace,
+        GIT_DIFF_MAX_TEXT_BYTES,
+        None,
+    )
+}
+
+fn build_git_diff_entry_with_limit(
+    repo_root: &str,
+    base_rev: Option<&str>,
+    change: &GitChangedPath,
+    ignore_whitespace: bool,
+    max_text_bytes: usize,
+    max_output_bytes: Option<usize>,
+) -> Option<FileChangeEntry> {
     let old = match (base_rev, change.old_path.as_deref()) {
-        (Some(rev), Some(old_path)) => read_git_blob_content(repo_root, rev, old_path),
+        (Some(rev), Some(old_path)) => {
+            read_git_blob_content_with_limit(repo_root, rev, old_path, max_text_bytes)
+        }
         _ => GitFileContent::Missing,
     };
     let new = match change.status.as_str() {
         "deleted" => GitFileContent::Missing,
-        _ => read_working_tree_git_content(repo_root, &change.new_path),
+        _ => read_working_tree_git_content_with_limit(repo_root, &change.new_path, max_text_bytes),
     };
 
     let old_present = !matches!(old, GitFileContent::Missing);
@@ -20940,7 +20993,13 @@ fn build_git_diff_entry(
 
     let omitted_reason = match (&old, &new) {
         (GitFileContent::Binary, _) | (_, GitFileContent::Binary) => Some("Binary file"),
-        (GitFileContent::TooLarge, _) | (_, GitFileContent::TooLarge) => Some("File too large"),
+        (GitFileContent::TooLarge, _) | (_, GitFileContent::TooLarge) => {
+            if max_text_bytes > GIT_DIFF_MAX_TEXT_BYTES {
+                Some("File too large (> 5 MB)")
+            } else {
+                Some("File too large")
+            }
+        }
         _ => None,
     };
     if let Some(reason) = omitted_reason {
@@ -20997,6 +21056,7 @@ fn build_git_diff_entry(
         return None;
     }
 
+    let diff = truncate_diff_output_if_needed(diff, max_output_bytes);
     Some(FileChangeEntry {
         path: change.new_path.clone(),
         status,
@@ -21300,6 +21360,214 @@ pub async fn get_session_git_diff_view_with_base(
     })
     .await
     .map_err(|e| format!("Git diff task failed: {}", e))
+}
+
+fn sanitize_git_diff_file_path(file_path: &str) -> Result<String, String> {
+    let normalized = file_path
+        .trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_string();
+    if normalized.is_empty() {
+        return Err("File path must not be empty".to_string());
+    }
+    if normalized
+        .split('/')
+        .any(|segment| segment == ".." || segment.is_empty())
+    {
+        return Err(format!("Invalid file path: {}", file_path));
+    }
+    Ok(normalized)
+}
+
+/// Computes an on-demand diff for a single file with an elevated text size cap (5 MB)
+/// and bounded diff output size (2 MB, truncated with `... [diff truncated]`).
+pub fn get_directory_git_file_diff(
+    dir: &str,
+    file_path: &str,
+    requested_scope: SessionGitDiffScope,
+    project_default_branch: Option<&str>,
+    ignore_whitespace: bool,
+) -> Result<Option<FileChangeEntry>, String> {
+    let target_path = sanitize_git_diff_file_path(file_path)?;
+    let trimmed = dir.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let repo_root = match crate::worker::git_sync::resolve_repo_root(trimmed) {
+        Ok(root) => root.to_string_lossy().to_string(),
+        Err(_) => return Ok(None),
+    };
+
+    let branch = read_git_current_branch(&repo_root);
+    let head_commit = read_git_head_commit(&repo_root);
+    let (_base_branch, merge_base) = if branch.is_some() {
+        match resolve_git_base_branch(
+            &repo_root,
+            project_default_branch,
+            branch.as_deref(),
+            head_commit.as_deref(),
+        ) {
+            Some((base_name, merge_base)) => (Some(base_name), Some(merge_base)),
+            None => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+
+    let branch_diff_requested = matches!(
+        requested_scope,
+        SessionGitDiffScope::Branch | SessionGitDiffScope::Auto
+    );
+    let use_branch_scope = branch_diff_requested && branch.is_some() && merge_base.is_some();
+    let base_rev = if use_branch_scope {
+        merge_base.as_deref()
+    } else {
+        head_commit.as_deref()
+    };
+
+    let mut matched: Option<GitChangedPath> = None;
+    if let Some(rev) = base_rev {
+        if let Some(output) = run_git_stdout(&repo_root, &["diff", "--name-status", "-z", "-M", rev])
+        {
+            for change in parse_git_name_status_z(&output) {
+                if change.new_path == target_path {
+                    matched = Some(change);
+                    break;
+                }
+            }
+        }
+    } else if list_git_index_files(&repo_root)
+        .iter()
+        .any(|p| p == &target_path)
+    {
+        matched = Some(GitChangedPath {
+            status: "added".to_string(),
+            old_path: None,
+            new_path: target_path.clone(),
+        });
+    }
+
+    let is_untracked = list_git_untracked_files(&repo_root)
+        .iter()
+        .any(|p| p == &target_path);
+    if is_untracked {
+        match &mut matched {
+            None => {
+                matched = Some(GitChangedPath {
+                    status: "added".to_string(),
+                    old_path: None,
+                    new_path: target_path.clone(),
+                });
+            }
+            Some(existing) if existing.status == "deleted" => {
+                existing.status = "modified".to_string();
+                existing.old_path = Some(target_path.clone());
+            }
+            _ => {}
+        }
+    }
+
+    let Some(change) = matched else {
+        return Ok(None);
+    };
+
+    Ok(build_git_diff_entry_with_limit(
+        &repo_root,
+        base_rev,
+        &change,
+        ignore_whitespace,
+        GIT_DIFF_FORCE_MAX_TEXT_BYTES,
+        Some(GIT_DIFF_FORCE_MAX_OUTPUT_BYTES),
+    ))
+}
+
+pub async fn get_session_git_file_diff(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    file_path: String,
+    scope: Option<String>,
+    ignore_whitespace: bool,
+) -> Result<Option<FileChangeEntry>, String> {
+    get_session_git_file_diff_with_base(
+        db,
+        acp_manager,
+        session_id,
+        file_path,
+        scope,
+        None,
+        ignore_whitespace,
+    )
+    .await
+}
+
+pub async fn get_session_git_file_diff_with_base(
+    db: &Db,
+    acp_manager: &AcpSessionManager,
+    session_id: String,
+    file_path: String,
+    scope: Option<String>,
+    base_branch_override: Option<String>,
+    ignore_whitespace: bool,
+) -> Result<Option<FileChangeEntry>, String> {
+    let requested_scope = SessionGitDiffScope::parse(scope.as_deref())?;
+    let session = fetch_session(db, &session_id).await?;
+    let binding_default_branch = match session.project_id.as_deref() {
+        Some(pid) => crate::source_control::get_project_source_control(db, pid)
+            .await
+            .ok()
+            .flatten()
+            .map(|binding| binding.default_branch)
+            .filter(|branch| !branch.trim().is_empty()),
+        None => None,
+    };
+    let project_default_branch = base_branch_override
+        .map(|branch| branch.trim().to_string())
+        .filter(|branch| !branch.is_empty())
+        .or(binding_default_branch);
+    if session
+        .worker_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        return crate::worker::remote_session::get_remote_session_git_file_diff(
+            db,
+            acp_manager,
+            &session,
+            &file_path,
+            requested_scope,
+            project_default_branch.as_deref(),
+            ignore_whitespace,
+        )
+        .await;
+    }
+    let project = match session.project_id.as_deref() {
+        Some(pid) => Some(fetch_project(db, pid).await?),
+        None => None,
+    };
+    let agent_config = match session.agent_connection_id.as_deref() {
+        Some(aid) => fetch_agent_connection(db, aid)
+            .await
+            .map(|a| a.config)
+            .unwrap_or_default(),
+        None => String::new(),
+    };
+    let dir = resolve_session_working_dir(&session, project.as_ref(), &agent_config);
+    tokio::task::spawn_blocking(move || {
+        get_directory_git_file_diff(
+            &dir,
+            &file_path,
+            requested_scope,
+            project_default_branch.as_deref(),
+            ignore_whitespace,
+        )
+    })
+    .await
+    .map_err(|e| format!("Git file diff task failed: {}", e))?
 }
 
 pub async fn get_session_git_diff(

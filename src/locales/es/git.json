@@ -327,6 +327,34 @@
       "title": "Ignorar los cambios que solo afectan a espacios en blanco. Al revertir un archivo se conservan los espacios; la reversión de fragmentos está desactivada mientras esta opción esté activa.",
       "emptyHint": "Los cambios que solo afectan a espacios en blanco están ocultos."
     },
+    "wordWrap": {
+      "label": "Ajuste de línea",
+      "title": "Ajustar líneas largas en las vistas unificada y lado a lado"
+    },
+    "sidebar": {
+      "toggleAriaLabel": "Alternar barra lateral de archivos modificados",
+      "showTitle": "Mostrar barra lateral de archivos modificados",
+      "hideTitle": "Ocultar barra lateral de archivos modificados",
+      "narrowHint": "Amplía el panel para mostrar la barra lateral de archivos",
+      "ariaLabel": "Barra lateral de archivos modificados",
+      "filterAriaLabel": "Filtrar archivos en la barra lateral"
+    },
+    "fileSwitcher": {
+      "prevAriaLabel": "Archivo anterior",
+      "prevTitle": "Archivo anterior ([)",
+      "nextAriaLabel": "Siguiente archivo",
+      "nextTitle": "Siguiente archivo (])",
+      "prevLabel": "Anterior",
+      "nextLabel": "Siguiente",
+      "triggerAriaLabel": "Cambiar archivo: {{file}} ({{current}} de {{total}})"
+    },
+    "navMode": {
+      "ariaLabel": "Modo de visualización de archivos",
+      "all": "Todos los archivos",
+      "single": "Un archivo",
+      "allTitle": "Mostrar todos los archivos modificados en una lista desplazable",
+      "singleTitle": "Enfocarse en un archivo modificado a la vez"
+    },
     "checkpoints": {
       "titleWithCount": "Puntos de control de worktree ({{count}})",
       "ariaLabel": "Puntos de control de worktree",
@@ -347,6 +375,8 @@
     },
     "omission": {
       "prunedBanner": "El texto bruto del diff de esta instantánea se recortó para ahorrar espacio. Se conservan las rutas de archivos y los conteos de líneas +/-.",
+      "loadAnyway": "Cargar diff de todos modos",
+      "loadingDiff": "Cargando diff…",
       "badges": {
         "lockfileTitle": "Diff omitido para archivo lockfile o generado",
         "lockfile": "Lockfile",
@@ -367,6 +397,7 @@
         "truncated": "Diff omitido porque esta instantánea superó el límite de almacenamiento.",
         "binary": "Archivo binario — la vista previa de diff de texto no está disponible.",
         "tooLarge": "Archivo demasiado grande — vista previa de diff omitida.",
+        "tooLargeHardLimit": "El archivo supera el límite de 5 MB para la vista previa de diff.",
         "skipped": "Vista previa de diff omitida.",
         "noPreview": "No hay vista previa de diff disponible.",
         "truncatedFooter": "Diff truncado para mantenerse dentro del límite de almacenamiento — solo se guardó el inicio de este diff."

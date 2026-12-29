@@ -526,6 +526,7 @@ import {
   getSession,
   getSessionGitBranch,
   getSessionGitDiffView,
+  getSessionGitFileDiff,
   getSessionLiveState,
   getCaptainLiveState,
   resumeCaptainMonitoring,
@@ -15175,7 +15176,7 @@ export default function SessionView({
                 autoScroll={activeSettings.autoScrollChat}
               />
             ) : sidePanelTab === "changes" ? (
-              <div className="flex-1 overflow-auto">
+              <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
                 <DiffReviewPanel
                   changes={reviewChanges}
                   focusedPath={focusedDiffPath}
@@ -15218,6 +15219,35 @@ export default function SessionView({
                       preserveTurnChanges: false,
                     });
                   }}
+                  onLoadLargeFileDiff={
+                    typeof getSessionGitFileDiff === "function"
+                      ? async (filePath) => {
+                          const loaded = await getSessionGitFileDiff(
+                            session.id,
+                            filePath,
+                            reviewDiffScopeRef.current,
+                            loadHideWhitespace(),
+                          );
+                          if (!loaded) return null;
+                          setReviewChanges((prev) =>
+                            prev.map((item) =>
+                              item.path === filePath ? loaded : item,
+                            ),
+                          );
+                          setReviewDiffView((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  files: prev.files.map((item) =>
+                                    item.path === filePath ? loaded : item,
+                                  ),
+                                }
+                              : prev,
+                          );
+                          return loaded;
+                        }
+                      : undefined
+                  }
                   diffComments={isReadOnlyChildSession ? undefined : diffComments}
                   onDiffCommentsChange={
                     isReadOnlyChildSession ? undefined : setDiffComments

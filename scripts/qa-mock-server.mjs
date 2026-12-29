@@ -1408,9 +1408,9 @@ function handleRpc(cmd, args) {
         {
           path: "src/components/DiffReviewPanel.tsx",
           status: "modified",
-          added: 3,
+          added: 4,
           removed: 1,
-          diff: "@@ -512,3 +512,5 @@\n export const DiffReviewPanel = () => {\n-  const title = \"Files Changed\";\n+  const title = \"Changes\";\n+  const branchScope = \"branch\";\n   return <div>{title}</div>;\n }",
+          diff: "@@ -512,3 +512,6 @@\n export const DiffReviewPanel = () => {\n-  const title = \"Files Changed\";\n+  const title = \"Changes\";\n+  const branchScope = \"branch\";\n+  const longSummaryDescription = \"This intentionally long line verifies unified horizontal scrolling without nested per-row scrollbars and clean wrapping when Word wrap is enabled\";\n   return <div>{title}</div>;\n }",
         },
         {
           path: "src/components/SessionView.tsx",
@@ -1439,6 +1439,14 @@ function handleRpc(cmd, args) {
           added: 0,
           removed: 0,
           diff: "",
+        },
+        {
+          path: "data/large-snapshot.json",
+          status: "modified",
+          added: 0,
+          removed: 0,
+          diff: "",
+          diffOmittedReason: "File too large",
         },
       ];
       const workingTreeFiles = [
@@ -1497,6 +1505,19 @@ function handleRpc(cmd, args) {
         files:
           resolvedScope === "branch" ? branchFiles : workingTreeFiles,
       };
+    }
+    case "get_session_git_file_diff": {
+      const filePath = String(args?.filePath ?? "");
+      if (filePath === "data/large-snapshot.json") {
+        return {
+          path: "data/large-snapshot.json",
+          status: "modified",
+          added: 3,
+          removed: 1,
+          diff: "@@ -1,3 +1,5 @@\n {\n-  \"version\": 1,\n+  \"version\": 2,\n+  \"loadedOnDemand\": true,\n+  \"entries\": 4096,\n   \"status\": \"ok\"\n }",
+        };
+      }
+      return null;
     }
     case "browser_get_state":
       return { open: false, visible: false, url: null };

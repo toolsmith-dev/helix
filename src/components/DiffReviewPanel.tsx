@@ -1,7 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
   Archive,
+  ArrowLeft,
+  ArrowRight,
   Check,
   ChevronDown,
   ChevronRight,
@@ -14,11 +17,11 @@ import {
   GitCommitHorizontal,
   GitPullRequest,
   History,
-  ListTree,
   Loader2,
   Lock,
   MessageSquare,
   MessageSquareText,
+  PanelLeft,
   Pencil,
   Plus,
   RefreshCw,
@@ -30,6 +33,7 @@ import {
   Sparkles,
   Trash2,
   UnfoldVertical,
+  WrapText,
   Wrench,
   X,
 } from "lucide-react";
@@ -56,11 +60,18 @@ import {
   buildSplitDiffRows,
   filterChangesForWhitespace,
   getDiffLineCode,
+  loadDiffNavMode,
+  loadDiffSidebarOpen,
   loadDiffViewMode,
+  loadDiffWordWrap,
   loadHideWhitespace,
+  saveDiffNavMode,
+  saveDiffSidebarOpen,
   saveDiffViewMode,
+  saveDiffWordWrap,
   saveHideWhitespace,
   stripDiffTruncationMarker,
+  type DiffNavMode,
   type DiffViewMode,
 } from "../utils/diffView";
 
@@ -315,6 +326,9 @@ interface DiffReviewPanelProps {
   gitActionsDisabled?: boolean;
   onRefresh?: () => Promise<void> | void;
   isRefreshing?: boolean;
+  onLoadLargeFileDiff?: (
+    filePath: string,
+  ) => Promise<FileChangeEntry | null | void>;
 }
 
 interface ActiveLineSelection {
@@ -523,6 +537,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   gitActionsDisabled = false,
   onRefresh,
   isRefreshing = false,
+  onLoadLargeFileDiff,
 }) => {
   const { t } = useTranslation("git");
   const resolvedEmptyMessage =
@@ -554,6 +569,25 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
     saveHideWhitespace(next);
     onHideWhitespaceChange?.(next);
   };
+  const [wordWrap, setWordWrap] = useState<boolean>(() => loadDiffWordWrap());
+  const toggleWordWrap = () => {
+    const next = !wordWrap;
+    setWordWrap(next);
+    saveDiffWordWrap(next);
+  };
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
+    loadDiffSidebarOpen(),
+  );
+  const toggleSidebarOpen = () => {
+    const next = !sidebarOpen;
+    setSidebarOpen(next);
+    saveDiffSidebarOpen(next);
+  };
+  const [navMode, setNavMode] = useState<DiffNavMode>(() => loadDiffNavMode());
+  const changeNavMode = (mode: DiffNavMode) => {
+    setNavMode(mode);
+    saveDiffNavMode(mode);
+  };
   const [showCheckpointsList, setShowCheckpointsList] = useState(false);
   const [isCreatingCheckpoint, setIsCreatingCheckpoint] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -569,14 +603,36 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
       }
     >
   >(new Map());
-  const [showFileJumpList, setShowFileJumpList] = useState(false);
-  const [fileQuery, setFileQuery] = useState("");
+  const [showFileSwitcher, setShowFileSwitcher] = useState(false);
+  const [switcherQuery, setSwitcherQuery] = useState("");
+  const [sidebarQuery, setSidebarQuery] = useState("");
+  const [switcherPos, setSwitcherPos] = useState<{
+    top: number;
+    left: number;
+    width: number;
+  } | null>(null);
+  const [activeFilePath, setActiveFilePath] = useState<string | null>(
+    focusedPath ?? null,
+  );
+  const [containerWidth, setContainerWidth] = useState<number>(0);
+  const [loadingLargeFiles, setLoadingLargeFiles] = useState<
+    Record<string, boolean>
+  >({});
+  const [largeFileErrors, setLargeFileErrors] = useState<
+    Record<string, string>
+  >({});
   const [commitMessage, setCommitMessage] = useState("");
   const [isCommitting, setIsCommitting] = useState(false);
   const [isGeneratingCommit, setIsGeneratingCommit] = useState(false);
   const [isCreatingPr, setIsCreatingPr] = useState(false);
   const [commitStatus, setCommitStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const switcherTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const switcherDropdownRef = useRef<HTMLDivElement | null>(null);
   const fileRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const fileCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const suppressScrollSyncUntilRef = useRef<number>(0);
   const filteredChanges = useMemo(
     () => (hideWhitespace ? filterChangesForWhitespace(changes) : changes),
     [changes, hideWhitespace],
@@ -642,15 +698,236 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
     setCollapsed(autoMap);
   }, [filteredChanges, reviewScopeKey]);
 
+  // Track container width via ResizeObserver so the left file sidebar auto-hides in narrow panes (<720px).
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const updateWidth = (w: number) => {
+      setContainerWidth((prev) => (prev === w ? prev : w));
+    };
+    updateWidth(el.clientWidth || el.getBoundingClientRect().width || 0);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        updateWidth(Math.round(entry.contentRect.width));
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Keep activeFilePath valid whenever filteredChanges updates.
+  useEffect(() => {
+    if (filteredChanges.length === 0) {
+      setActiveFilePath(null);
+      return;
+    }
+    setActiveFilePath((prev) => {
+      if (prev && filteredChanges.some((c) => c.path === prev)) return prev;
+      if (focusedPath && filteredChanges.some((c) => c.path === focusedPath)) {
+        return focusedPath;
+      }
+      return filteredChanges[0].path;
+    });
+  }, [filteredChanges, focusedPath]);
+
   useEffect(() => {
     if (!focusedPath) return;
+    setActiveFilePath(focusedPath);
     setCollapsed((prev) => ({ ...prev, [focusedPath]: false }));
+    suppressScrollSyncUntilRef.current = Date.now() + 600;
     const rafId = requestAnimationFrame(() => {
       const el = fileRefs.current[focusedPath];
       el?.scrollIntoView?.({ behavior: "smooth", block: "start" });
     });
     return () => cancelAnimationFrame(rafId);
   }, [focusedPath, focusRequestId, changes]);
+
+  const jumpToFile = useCallback(
+    (path: string) => {
+      setActiveFilePath(path);
+      setCollapsed((prev) => ({ ...prev, [path]: false }));
+      setShowFileSwitcher(false);
+      setSwitcherQuery("");
+      suppressScrollSyncUntilRef.current = Date.now() + 600;
+      if (navMode === "single") {
+        scrollContainerRef.current?.scrollTo?.({ top: 0, behavior: "smooth" });
+        return;
+      }
+      requestAnimationFrame(() => {
+        fileRefs.current[path]?.scrollIntoView?.({
+          behavior: "smooth",
+          block: "start",
+        });
+      });
+    },
+    [navMode],
+  );
+
+  const activeFileIndex = useMemo(() => {
+    if (filteredChanges.length === 0) return -1;
+    if (!activeFilePath) return 0;
+    const idx = filteredChanges.findIndex((c) => c.path === activeFilePath);
+    return idx >= 0 ? idx : 0;
+  }, [filteredChanges, activeFilePath]);
+
+  const navigateRelativeFile = useCallback(
+    (delta: -1 | 1) => {
+      if (filteredChanges.length <= 1) return;
+      const baseIndex = activeFileIndex >= 0 ? activeFileIndex : 0;
+      const nextIndex = Math.max(
+        0,
+        Math.min(filteredChanges.length - 1, baseIndex + delta),
+      );
+      if (nextIndex === baseIndex) return;
+      const nextEntry = filteredChanges[nextIndex];
+      if (nextEntry) {
+        jumpToFile(nextEntry.path);
+      }
+    },
+    [activeFileIndex, filteredChanges, jumpToFile],
+  );
+
+  // Sync activeFilePath with scroll position via IntersectionObserver in All files mode.
+  useEffect(() => {
+    if (
+      navMode !== "all" ||
+      filteredChanges.length <= 1 ||
+      typeof IntersectionObserver === "undefined"
+    ) {
+      return;
+    }
+    const rootEl = scrollContainerRef.current;
+    if (!rootEl) return;
+    const visiblePaths = new Set<string>();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (Date.now() < suppressScrollSyncUntilRef.current) return;
+        for (const entry of entries) {
+          const path = (entry.target as HTMLElement).dataset.diffFilePath;
+          if (!path) continue;
+          if (entry.isIntersecting) {
+            visiblePaths.add(path);
+          } else {
+            visiblePaths.delete(path);
+          }
+        }
+        if (visiblePaths.size === 0) return;
+        const firstVisible = filteredChanges.find((c) =>
+          visiblePaths.has(c.path),
+        );
+        if (firstVisible) {
+          setActiveFilePath(firstVisible.path);
+        }
+      },
+      {
+        root: rootEl,
+        rootMargin: "-8px 0px -65% 0px",
+        threshold: [0, 0.1],
+      },
+    );
+    for (const entry of filteredChanges) {
+      const cardEl = fileCardRefs.current[entry.path];
+      if (cardEl) observer.observe(cardEl);
+    }
+    return () => observer.disconnect();
+  }, [filteredChanges, navMode]);
+
+  // Keyboard shortcuts: `[` / `]` jump to previous / next file when not typing in an input.
+  useEffect(() => {
+    if (filteredChanges.length <= 1) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key !== "[" && e.key !== "]") return;
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          target.isContentEditable ||
+          target.closest?.('[contenteditable="true"]')
+        ) {
+          return;
+        }
+      }
+      e.preventDefault();
+      navigateRelativeFile(e.key === "[" ? -1 : 1);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [filteredChanges.length, navigateRelativeFile]);
+
+  // Position & dismiss the portaled File Switcher dropdown.
+  useEffect(() => {
+    if (!showFileSwitcher) return;
+    const updatePosition = () => {
+      const trigger = switcherTriggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const dropdownWidth = Math.min(
+        380,
+        Math.max(260, rect.width + 80),
+        Math.max(240, window.innerWidth - 16),
+      );
+      const maxLeft = Math.max(8, window.innerWidth - dropdownWidth - 8);
+      const left = Math.max(8, Math.min(rect.left, maxLeft));
+      const top = Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - 220));
+      setSwitcherPos({ top, left, width: dropdownWidth });
+    };
+    updatePosition();
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        switcherTriggerRef.current?.contains(target) ||
+        switcherDropdownRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setShowFileSwitcher(false);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowFileSwitcher(false);
+      }
+    };
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [showFileSwitcher]);
+
+  const handleLoadLargeFile = async (filePath: string) => {
+    if (!onLoadLargeFileDiff || loadingLargeFiles[filePath]) return;
+    setLoadingLargeFiles((prev) => ({ ...prev, [filePath]: true }));
+    setLargeFileErrors((prev) => {
+      if (!(filePath in prev)) return prev;
+      const next = { ...prev };
+      delete next[filePath];
+      return next;
+    });
+    try {
+      await onLoadLargeFileDiff(filePath);
+    } catch (err) {
+      setLargeFileErrors((prev) => ({
+        ...prev,
+        [filePath]: err instanceof Error ? err.message : String(err),
+      }));
+    } finally {
+      setLoadingLargeFiles((prev) => {
+        const next = { ...prev };
+        delete next[filePath];
+        return next;
+      });
+    }
+  };
 
   const normalizedCommentsMap = useMemo(() => {
     if (!commentsByFile) return null;
@@ -670,14 +947,6 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
       saveViewedFiles(reviewScopeKey, next);
       setCollapsed((cur) => ({ ...cur, [path]: nextViewed }));
       return next;
-    });
-  };
-
-  const jumpToFile = (path: string) => {
-    setCollapsed((prev) => ({ ...prev, [path]: false }));
-    setShowFileJumpList(false);
-    requestAnimationFrame(() => {
-      fileRefs.current[path]?.scrollIntoView?.({ behavior: "smooth", block: "start" });
     });
   };
 
@@ -807,7 +1076,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
   ) : null;
 
   const renderDiffViewControls = () => (
-    <div className="flex items-center gap-2 flex-wrap">
+    <div className="flex items-center gap-1.5 flex-wrap">
       <div
         role="group"
         aria-label={t("diffReview.viewMode.ariaLabel")}
@@ -859,51 +1128,98 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
       >
         {t("diffReview.hideWhitespace.label")}
       </button>
+      <button
+        type="button"
+        data-testid="diff-word-wrap"
+        aria-pressed={wordWrap}
+        title={t("diffReview.wordWrap.title")}
+        onClick={toggleWordWrap}
+        className={cn(
+          "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] transition-colors shrink-0",
+          wordWrap
+            ? "border-primary/30 bg-primary/15 text-primary font-medium"
+            : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground",
+        )}
+      >
+        <WrapText className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+        <span>{t("diffReview.wordWrap.label")}</span>
+      </button>
     </div>
   );
 
   if (filteredChanges.length === 0) {
     return (
-      <div className="flex h-full flex-col gap-3 p-4 text-xs">
-        {remoteWorkerName && (
-          <div
-            data-testid="diff-remote-worker-banner"
-            className={cn(
-              "flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px]",
-              getWorkerKindStyle(remoteWorkerKind).banner,
-            )}
-          >
-            <div className="flex items-center gap-1.5 min-w-0">
-              <Server className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span className="font-medium truncate">{remoteWorkerName}</span>
-              {remoteWorkingDir && (
-                <span
-                  className="font-mono text-[10px] opacity-80 truncate"
-                  title={remoteWorkingDir}
+      <div
+        ref={rootRef}
+        data-testid="diff-review-root"
+        className="flex h-full min-h-0 flex-col overflow-hidden text-xs min-w-0"
+      >
+        <div
+          data-testid="diff-pinned-toolbar"
+          className="shrink-0 border-b border-border/70 bg-muted/25 px-2.5 py-2 space-y-1.5"
+        >
+          {remoteWorkerName && (
+            <div
+              data-testid="diff-remote-worker-banner"
+              className={cn(
+                "flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px]",
+                getWorkerKindStyle(remoteWorkerKind).banner,
+              )}
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Server className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="font-medium truncate">{remoteWorkerName}</span>
+                {remoteWorkingDir && (
+                  <span
+                    className="font-mono text-[10px] opacity-80 truncate"
+                    title={remoteWorkingDir}
+                  >
+                    · {remoteWorkingDir}
+                  </span>
+                )}
+              </div>
+              {onRefresh && (
+                <button
+                  type="button"
+                  aria-label={t("diffReview.refreshGitDiffAriaLabel")}
+                  disabled={isRefreshing}
+                  onClick={() => void onRefresh()}
+                  className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 disabled:opacity-50 shrink-0"
                 >
-                  · {remoteWorkingDir}
-                </span>
+                  <RefreshCw
+                    className={cn("h-3 w-3", isRefreshing && "animate-spin")}
+                  />
+                </button>
               )}
             </div>
-            {onRefresh && (
+          )}
+          {branchContext}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            {renderDiffViewControls()}
+            {onRefresh && !remoteWorkerName && (
               <button
                 type="button"
                 aria-label={t("diffReview.refreshGitDiffAriaLabel")}
+                title={t("diffReview.refreshDiff")}
                 disabled={isRefreshing}
                 onClick={() => void onRefresh()}
-                className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 disabled:opacity-50 shrink-0"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:bg-background/60 disabled:opacity-50 transition-colors"
               >
                 <RefreshCw
                   className={cn("h-3 w-3", isRefreshing && "animate-spin")}
                 />
+                <span className="hidden sm:inline">
+                  {t("diffReview.refreshDiff")}
+                </span>
               </button>
             )}
           </div>
-        )}
-        {branchContext}
-        <div className="flex items-center justify-between gap-2 flex-wrap rounded-md border border-border/70 bg-muted/30 px-2.5 py-1.5">
-          {renderDiffViewControls()}
         </div>
+        <div
+          ref={scrollContainerRef}
+          data-testid="diff-scroll-body"
+          className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-3"
+        >
         {isRefreshing ? (
           <div
             data-testid="diff-loading"
@@ -1003,6 +1319,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
             </div>
           </div>
         )}
+        </div>
       </div>
     );
   }
@@ -1017,10 +1334,25 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
       ? Math.round((viewedCount / filteredChanges.length) * 100)
       : 0;
 
-  const normalizedQuery = fileQuery.trim().toLowerCase();
-  const visibleChanges = normalizedQuery
-    ? filteredChanges.filter((c) => c.path.toLowerCase().includes(normalizedQuery))
+  const isWideContainer = containerWidth >= 720;
+  const showFileSidebar = sidebarOpen && isWideContainer && filteredChanges.length > 0;
+  const resolvedActiveIndex = activeFileIndex >= 0 ? activeFileIndex : 0;
+  const activeEntry = filteredChanges[resolvedActiveIndex] ?? filteredChanges[0];
+  const activeEntryParts = activeEntry ? splitPath(activeEntry.path) : null;
+  const normalizedSwitcherQuery = switcherQuery.trim().toLowerCase();
+  const switcherFiles = normalizedSwitcherQuery
+    ? filteredChanges.filter((c) =>
+        c.path.toLowerCase().includes(normalizedSwitcherQuery),
+      )
     : filteredChanges;
+  const normalizedSidebarQuery = sidebarQuery.trim().toLowerCase();
+  const sidebarFiles = normalizedSidebarQuery
+    ? filteredChanges.filter((c) =>
+        c.path.toLowerCase().includes(normalizedSidebarQuery),
+      )
+    : filteredChanges;
+  const visibleChanges =
+    navMode === "single" && activeEntry ? [activeEntry] : filteredChanges;
   const allCollapsed =
     visibleChanges.length > 0 &&
     visibleChanges.every((c) => collapsed[c.path] === true);
@@ -1087,140 +1419,282 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
     }
   };
 
-  return (
-    <div className="flex flex-col gap-2.5 p-2.5 text-xs min-w-0">
-      {remoteWorkerName && (
-        <div
-          data-testid="diff-remote-worker-banner"
-          className={cn(
-            "flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[11px]",
-            getWorkerKindStyle(remoteWorkerKind).banner,
-          )}
-        >
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Server className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span className="font-medium truncate">{remoteWorkerName}</span>
-            {remoteWorkingDir && (
-              <span
-                className="font-mono text-[10px] opacity-80 truncate"
-                title={remoteWorkingDir}
-              >
-                · {remoteWorkingDir}
-              </span>
-            )}
-          </div>
-          {onRefresh && (
-            <button
-              type="button"
-              aria-label={t("diffReview.refreshGitDiffAriaLabel")}
-              disabled={isRefreshing}
-              onClick={() => void onRefresh()}
-              className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 disabled:opacity-50 shrink-0"
-            >
-              <RefreshCw
-                className={cn("h-3 w-3", isRefreshing && "animate-spin")}
-              />
-            </button>
-          )}
-        </div>
-      )}
-      {branchContext}
-      {isRefreshing && (
-        <div
-          data-testid="diff-refreshing"
-          role="status"
-          className="flex items-center gap-1.5 rounded-md border border-border/70 bg-muted/30 px-2.5 py-1.5 text-[11px] text-muted-foreground"
-        >
-          <Loader2 className="h-3 w-3 animate-spin" />
-          <span>{t("diffReview.refreshing")}</span>
-        </div>
-      )}
-      {/* Header summary + Viewed progress + Controls */}
-      <div className="rounded-md border border-border/70 bg-muted/40 px-2.5 py-2 md:py-1.5 space-y-1.5">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="font-medium text-foreground">
-              {t("diffReview.summary.filesChanged", { count: filteredChanges.length })}
-            </span>
-            <span className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
-              <span className="text-emerald-600 dark:text-emerald-400">+{totalAdded}</span>
-              <span className="text-rose-600 dark:text-rose-400">-{totalRemoved}</span>
-            </span>
-          </div>
+  const renderFileStatusPill = (status: string) => {
+    const map: Record<string, { label: string; cls: string }> = {
+      added: {
+        label: "A",
+        cls: "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+      },
+      deleted: {
+        label: "D",
+        cls: "border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-400",
+      },
+      renamed: {
+        label: "R",
+        cls: "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-400",
+      },
+      modified: {
+        label: "M",
+        cls: "border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-400",
+      },
+    };
+    const info = map[status] ?? map.modified;
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border font-mono text-[9px] font-semibold",
+          info.cls,
+        )}
+      >
+        {info.label}
+      </span>
+    );
+  };
 
-          <div className="flex items-center gap-2 flex-wrap">
-            {renderDiffViewControls()}
-            {onRefresh && !remoteWorkerName && (
+  return (
+    <div
+      ref={rootRef}
+      data-testid="diff-review-root"
+      className="flex h-full min-h-0 flex-col overflow-hidden text-xs min-w-0"
+    >
+      {/* Pinned slim toolbar */}
+      <div
+        data-testid="diff-pinned-toolbar"
+        className="shrink-0 border-b border-border/70 bg-muted/25 px-2.5 py-1.5 space-y-1.5"
+      >
+        {remoteWorkerName && (
+          <div
+            data-testid="diff-remote-worker-banner"
+            className={cn(
+              "flex items-center justify-between gap-2 rounded-md border px-2 py-1 text-[11px]",
+              getWorkerKindStyle(remoteWorkerKind).banner,
+            )}
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Server className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="font-medium truncate">{remoteWorkerName}</span>
+              {remoteWorkingDir && (
+                <span
+                  className="font-mono text-[10px] opacity-80 truncate"
+                  title={remoteWorkingDir}
+                >
+                  · {remoteWorkingDir}
+                </span>
+              )}
+            </div>
+            {onRefresh && (
               <button
                 type="button"
                 aria-label={t("diffReview.refreshGitDiffAriaLabel")}
-                title={t("diffReview.refreshDiff")}
                 disabled={isRefreshing}
                 onClick={() => void onRefresh()}
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:bg-background/60 disabled:opacity-50 transition-colors"
+                className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 disabled:opacity-50 shrink-0"
               >
                 <RefreshCw
                   className={cn("h-3 w-3", isRefreshing && "animate-spin")}
                 />
-                <span className="hidden sm:inline">
-                  {t("diffReview.refreshDiff")}
-                </span>
               </button>
             )}
-            {reviewScopeKey && (
-              <span
-                className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums"
-                aria-label={t("diffReview.summary.viewedAriaLabel", {
-                  viewed: viewedCount,
-                  total: filteredChanges.length,
-                })}
+          </div>
+        )}
+
+        {diffError && (
+          <div
+            role="alert"
+            data-testid="diff-error-banner"
+            className="flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] text-destructive"
+          >
+            <span className="min-w-0 break-words">{diffError}</span>
+            {onRefresh && (
+              <button
+                type="button"
+                disabled={isRefreshing}
+                onClick={() => void onRefresh()}
+                className="inline-flex items-center gap-1 rounded px-1 py-0.5 hover:bg-destructive/10 disabled:opacity-50 shrink-0"
               >
-                <span className="font-medium text-foreground">
-                  {t("diffReview.summary.viewedCount", {
+                <RefreshCw
+                  className={cn("h-3 w-3", isRefreshing && "animate-spin")}
+                />
+                <span>{t("diffReview.refreshDiff")}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Row 1: Combined Branch Context + Summary Stats + Scope & Utility Controls */}
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            <button
+              type="button"
+              data-testid="diff-sidebar-toggle"
+              aria-pressed={showFileSidebar}
+              aria-label={t("diffReview.sidebar.toggleAriaLabel")}
+              title={
+                isWideContainer
+                  ? showFileSidebar
+                    ? t("diffReview.sidebar.hideTitle")
+                    : t("diffReview.sidebar.showTitle")
+                  : t("diffReview.sidebar.narrowHint")
+              }
+              disabled={!isWideContainer}
+              onClick={toggleSidebarOpen}
+              className={cn(
+                "inline-flex h-6 w-6 items-center justify-center rounded border transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed",
+                showFileSidebar
+                  ? "border-primary/35 bg-primary/15 text-primary"
+                  : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <PanelLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+
+            {branch && (
+              <div
+                data-testid="diff-branch-context"
+                className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] min-w-0 max-w-full"
+              >
+                <GitBranch
+                  className="h-3 w-3 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <span
+                  className="font-medium text-foreground truncate max-w-[140px]"
+                  data-testid="diff-branch-name"
+                  title={branch}
+                >
+                  {branch}
+                </span>
+                {resolvedScope === "branch" && baseBranch ? (
+                  <>
+                    <span className="text-muted-foreground">vs</span>
+                    <span
+                      className="font-medium text-foreground truncate max-w-[100px]"
+                      data-testid="diff-base-branch"
+                      title={baseBranch}
+                    >
+                      {baseBranch}
+                    </span>
+                    {mergeBase && (
+                      <span
+                        className="font-mono text-[10px] text-muted-foreground hidden sm:inline"
+                        data-testid="diff-merge-base"
+                        title={t("diffReview.branchContext.mergeBase", {
+                          sha: mergeBase,
+                        })}
+                      >
+                        @ {mergeBase.slice(0, 8)}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span className="text-muted-foreground">
+                    · {t("diffReview.branchContext.workingTree")}
+                  </span>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="font-medium text-foreground text-[11px]">
+                {t("diffReview.summary.filesChanged", {
+                  count: filteredChanges.length,
+                })}
+              </span>
+              <span className="flex items-center gap-1 font-mono text-[11px] tabular-nums">
+                <span className="text-emerald-600 dark:text-emerald-400">
+                  +{totalAdded}
+                </span>
+                <span className="text-rose-600 dark:text-rose-400">
+                  -{totalRemoved}
+                </span>
+              </span>
+              {reviewScopeKey && (
+                <span
+                  className="inline-flex items-center text-[11px] text-muted-foreground tabular-nums"
+                  aria-label={t("diffReview.summary.viewedAriaLabel", {
                     viewed: viewedCount,
                     total: filteredChanges.length,
                   })}
+                >
+                  ·{" "}
+                  <span className="ml-1 font-medium text-foreground">
+                    {t("diffReview.summary.viewedCount", {
+                      viewed: viewedCount,
+                      total: filteredChanges.length,
+                    })}
+                  </span>
                 </span>
-              </span>
-            )}
-            {checkpoints && checkpoints.length > 0 && onRequestRestoreCheckpoint && (
-              <button
-                type="button"
-                data-testid="diff-checkpoints-toggle"
-                onClick={() => setShowCheckpointsList((v) => !v)}
-                aria-expanded={showCheckpointsList}
-                className={cn(
-                  "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] transition-colors",
-                  showCheckpointsList
-                    ? "bg-primary/15 text-primary font-medium"
-                    : "text-muted-foreground hover:text-foreground hover:bg-background/60",
-                )}
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {canToggleScope && (
+              <div
+                role="group"
+                aria-label={t("diffReview.branchContext.ariaLabel")}
+                className="inline-flex items-center rounded-md border border-border/70 bg-background/60 p-0.5 text-[10px] shrink-0"
               >
-                <History className="h-3 w-3" />
-                <span>
-                  {t("diffReview.summary.checkpointsButton", {
-                    count: checkpoints.length,
+                <button
+                  type="button"
+                  data-testid="diff-scope-branch"
+                  aria-pressed={resolvedScope === "branch"}
+                  disabled={isRefreshing}
+                  onClick={() => onChangeDiffScope?.("branch")}
+                  className={cn(
+                    "rounded px-1.5 py-0.5 transition-colors disabled:opacity-50",
+                    resolvedScope === "branch"
+                      ? "bg-primary/15 text-primary font-medium"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {t("diffReview.branchContext.branchScope", {
+                    base: baseBranch,
                   })}
-                </span>
-              </button>
+                </button>
+                <button
+                  type="button"
+                  data-testid="diff-scope-working-tree"
+                  aria-pressed={resolvedScope === "workingTree"}
+                  disabled={isRefreshing}
+                  onClick={() => onChangeDiffScope?.("workingTree")}
+                  className={cn(
+                    "rounded px-1.5 py-0.5 transition-colors disabled:opacity-50",
+                    resolvedScope === "workingTree"
+                      ? "bg-primary/15 text-primary font-medium"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {t("diffReview.branchContext.workingTreeScope")}
+                </button>
+              </div>
             )}
-            {filteredChanges.length > 5 && (
-              <button
-                type="button"
-                onClick={() => setShowFileJumpList((v) => !v)}
-                aria-expanded={showFileJumpList}
-                className={cn(
-                  "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] transition-colors",
-                  showFileJumpList
-                    ? "bg-primary/15 text-primary font-medium"
-                    : "text-muted-foreground hover:text-foreground hover:bg-background/60",
-                )}
-              >
-                <ListTree className="h-3 w-3" />
-                <span>{t("diffReview.summary.jumpToFile")}</span>
-              </button>
-            )}
-            {filteredChanges.length > 1 && (
+
+            {checkpoints &&
+              checkpoints.length > 0 &&
+              onRequestRestoreCheckpoint && (
+                <button
+                  type="button"
+                  data-testid="diff-checkpoints-toggle"
+                  onClick={() => setShowCheckpointsList((v) => !v)}
+                  aria-expanded={showCheckpointsList}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] transition-colors",
+                    showCheckpointsList
+                      ? "bg-primary/15 text-primary font-medium"
+                      : "text-muted-foreground hover:text-foreground hover:bg-background/60",
+                  )}
+                >
+                  <History className="h-3 w-3" />
+                  <span>
+                    {t("diffReview.summary.checkpointsButton", {
+                      count: checkpoints.length,
+                    })}
+                  </span>
+                </button>
+              )}
+
+            {navMode === "all" && filteredChanges.length > 1 && (
               <button
                 type="button"
                 onClick={toggleAllCollapsed}
@@ -1234,26 +1708,144 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                     ? t("diffReview.summary.expandAllTitle")
                     : t("diffReview.summary.collapseAllTitle")
                 }
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground hover:bg-background/60 transition-colors"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground hover:bg-background/60 transition-colors"
               >
                 {allCollapsed ? (
                   <>
                     <UnfoldVertical className="h-3 w-3" />
-                    <span>{t("diffReview.summary.expandAll")}</span>
+                    <span className="hidden sm:inline">
+                      {t("diffReview.summary.expandAll")}
+                    </span>
                   </>
                 ) : (
                   <>
                     <FoldVertical className="h-3 w-3" />
-                    <span>{t("diffReview.summary.collapseAll")}</span>
+                    <span className="hidden sm:inline">
+                      {t("diffReview.summary.collapseAll")}
+                    </span>
                   </>
                 )}
+              </button>
+            )}
+
+            {onRefresh && !remoteWorkerName && (
+              <button
+                type="button"
+                aria-label={t("diffReview.refreshGitDiffAriaLabel")}
+                title={t("diffReview.refreshDiff")}
+                disabled={isRefreshing}
+                onClick={() => void onRefresh()}
+                className="inline-flex items-center gap-1 rounded border border-border/70 bg-background/60 px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground disabled:opacity-50 transition-colors"
+              >
+                <RefreshCw
+                  className={cn("h-3 w-3", isRefreshing && "animate-spin")}
+                />
+                <span className="hidden sm:inline">
+                  {t("diffReview.refreshDiff")}
+                </span>
               </button>
             )}
           </div>
         </div>
 
+        {/* Row 2: Sticky File Switcher + All/Single Focus + Diff View Controls */}
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div
+            data-testid="diff-file-switcher"
+            className="inline-flex items-center rounded-md border border-border/70 bg-background/80 min-w-0 max-w-full"
+          >
+            <button
+              type="button"
+              data-testid="diff-file-prev"
+              aria-label={t("diffReview.fileSwitcher.prevAriaLabel")}
+              title={t("diffReview.fileSwitcher.prevTitle")}
+              disabled={resolvedActiveIndex <= 0}
+              onClick={() => navigateRelativeFile(-1)}
+              className="inline-flex h-6 w-6 items-center justify-center border-r border-border/60 text-muted-foreground hover:text-foreground hover:bg-muted/50 disabled:opacity-35 disabled:cursor-not-allowed rounded-l-md transition-colors shrink-0"
+            >
+              <ArrowLeft className="h-3 w-3" />
+            </button>
+            <button
+              ref={switcherTriggerRef}
+              type="button"
+              data-testid="diff-file-switcher-trigger"
+              aria-expanded={showFileSwitcher}
+              aria-haspopup="listbox"
+              aria-label={t("diffReview.fileSwitcher.triggerAriaLabel", {
+                file: activeEntryParts?.name ?? "",
+                current: resolvedActiveIndex + 1,
+                total: filteredChanges.length,
+              })}
+              onClick={() => setShowFileSwitcher((v) => !v)}
+              className="inline-flex h-6 items-center gap-1.5 px-2 text-[11px] min-w-0 max-w-[230px] sm:max-w-[280px] text-foreground hover:bg-muted/50 transition-colors"
+            >
+              {activeEntry && <StatusIcon status={activeEntry.status} />}
+              <span className="font-mono truncate">
+                {activeEntryParts?.name ?? ""}
+              </span>
+              <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
+                ({resolvedActiveIndex + 1}/{filteredChanges.length})
+              </span>
+              <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
+            </button>
+            <button
+              type="button"
+              data-testid="diff-file-next"
+              aria-label={t("diffReview.fileSwitcher.nextAriaLabel")}
+              title={t("diffReview.fileSwitcher.nextTitle")}
+              disabled={resolvedActiveIndex >= filteredChanges.length - 1}
+              onClick={() => navigateRelativeFile(1)}
+              className="inline-flex h-6 w-6 items-center justify-center border-l border-border/60 text-muted-foreground hover:text-foreground hover:bg-muted/50 disabled:opacity-35 disabled:cursor-not-allowed rounded-r-md transition-colors shrink-0"
+            >
+              <ArrowRight className="h-3 w-3" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {filteredChanges.length > 1 && (
+              <div
+                role="group"
+                aria-label={t("diffReview.navMode.ariaLabel")}
+                className="inline-flex items-center rounded-md border border-border/70 bg-background/60 p-0.5 text-[10px] shrink-0"
+              >
+                <button
+                  type="button"
+                  data-testid="diff-nav-mode-all"
+                  aria-pressed={navMode === "all"}
+                  title={t("diffReview.navMode.allTitle")}
+                  onClick={() => changeNavMode("all")}
+                  className={cn(
+                    "rounded px-1.5 py-0.5 transition-colors",
+                    navMode === "all"
+                      ? "bg-primary/15 text-primary font-medium"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {t("diffReview.navMode.all")}
+                </button>
+                <button
+                  type="button"
+                  data-testid="diff-nav-mode-single"
+                  aria-pressed={navMode === "single"}
+                  title={t("diffReview.navMode.singleTitle")}
+                  onClick={() => changeNavMode("single")}
+                  className={cn(
+                    "rounded px-1.5 py-0.5 transition-colors",
+                    navMode === "single"
+                      ? "bg-primary/15 text-primary font-medium"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {t("diffReview.navMode.single")}
+                </button>
+              </div>
+            )}
+            {renderDiffViewControls()}
+          </div>
+        </div>
+
         {reviewScopeKey && (
-          <div className="h-1.5 w-full rounded-full bg-background/80 overflow-hidden">
+          <div className="h-1 w-full rounded-full bg-background/80 overflow-hidden">
             <div
               className={cn(
                 "h-full rounded-full transition-all duration-200",
@@ -1264,6 +1856,246 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           </div>
         )}
       </div>
+
+      {/* Portaled File Switcher Dropdown */}
+      {showFileSwitcher &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={switcherDropdownRef}
+            data-testid="diff-file-switcher-dropdown"
+            aria-label={t("diffReview.fileIndex.ariaLabel")}
+            style={
+              switcherPos
+                ? {
+                    position: "fixed",
+                    top: switcherPos.top,
+                    left: switcherPos.left,
+                    width: switcherPos.width,
+                  }
+                : { position: "fixed", top: 64, left: 16, width: 320 }
+            }
+            className="z-[100] rounded-lg border border-border bg-popover text-popover-foreground shadow-xl overflow-hidden flex flex-col max-h-[60vh]"
+          >
+            <div className="p-2 border-b border-border/70 bg-muted/20">
+              <div className="relative">
+                <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2" />
+                <Input
+                  autoFocus
+                  aria-label={t("diffReview.fileIndex.filterAriaLabel")}
+                  placeholder={t("diffReview.fileIndex.filterPlaceholder", {
+                    count: filteredChanges.length,
+                  })}
+                  value={switcherQuery}
+                  onChange={(e) => setSwitcherQuery(e.target.value)}
+                  className="h-7 pl-8 pr-7 text-xs"
+                />
+                {switcherQuery && (
+                  <button
+                    type="button"
+                    aria-label={t("diffReview.fileIndex.clearFilterAriaLabel")}
+                    onClick={() => setSwitcherQuery("")}
+                    className="absolute right-2 top-1.5 text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="overflow-y-auto divide-y divide-border/40">
+              {switcherFiles.length === 0 ? (
+                <div className="p-3 text-center text-[11px] text-muted-foreground">
+                  {t("diffReview.fileIndex.noMatch", { query: switcherQuery })}
+                </div>
+              ) : (
+                switcherFiles.map((entry) => {
+                  const { name, dir } = splitPath(entry.path);
+                  const isViewed = Boolean(
+                    reviewScopeKey && viewedFiles[entry.path],
+                  );
+                  const isActive = activeEntry?.path === entry.path;
+                  const fileComments =
+                    normalizedCommentsMap?.[normalizeDiffFilePath(entry.path)];
+                  return (
+                    <button
+                      key={entry.path}
+                      type="button"
+                      data-testid={`diff-switcher-item-${entry.path}`}
+                      onClick={() => jumpToFile(entry.path)}
+                      className={cn(
+                        "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors",
+                        isActive
+                          ? "bg-primary/12 text-foreground"
+                          : "hover:bg-muted/50",
+                      )}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        {isViewed ? (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                        ) : (
+                          renderFileStatusPill(entry.status)
+                        )}
+                        <span className="min-w-0 flex flex-col">
+                          <span
+                            className={cn(
+                              "font-mono text-[11px] truncate font-medium",
+                              isViewed
+                                ? "text-muted-foreground line-through"
+                                : "text-foreground",
+                            )}
+                          >
+                            {name}
+                          </span>
+                          {dir && (
+                            <span className="font-mono text-[10px] text-muted-foreground truncate">
+                              {dir}
+                            </span>
+                          )}
+                        </span>
+                      </span>
+                      <span className="flex items-center gap-1.5 shrink-0 font-mono text-[10px]">
+                        {fileComments && fileComments.total > 0 && (
+                          <span
+                            className={cn(
+                              "inline-flex items-center gap-0.5 rounded px-1 py-0 font-sans",
+                              fileComments.unresolved > 0
+                                ? "bg-amber-500/15 text-amber-700 dark:text-amber-400"
+                                : "bg-muted text-muted-foreground",
+                            )}
+                          >
+                            <MessageSquare className="h-2.5 w-2.5" />
+                            {fileComments.total}
+                          </span>
+                        )}
+                        <span className="text-emerald-600 dark:text-emerald-400">
+                          +{entry.added}
+                        </span>
+                        <span className="text-rose-600 dark:text-rose-400">
+                          -{entry.removed}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {/* Main split body: optional ~220px left file sidebar + independently scrollable diff content */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        {showFileSidebar && (
+          <aside
+            data-testid="diff-file-sidebar"
+            aria-label={t("diffReview.sidebar.ariaLabel")}
+            className="w-[220px] shrink-0 border-r border-border/70 bg-muted/10 flex flex-col min-h-0"
+          >
+            <div className="p-2 border-b border-border/60 shrink-0">
+              <div className="relative">
+                <Search className="h-3 w-3 text-muted-foreground absolute left-2 top-2" />
+                <Input
+                  aria-label={t("diffReview.sidebar.filterAriaLabel")}
+                  placeholder={t("diffReview.fileIndex.filterPlaceholder", {
+                    count: filteredChanges.length,
+                  })}
+                  value={sidebarQuery}
+                  onChange={(e) => setSidebarQuery(e.target.value)}
+                  className="h-7 pl-6 pr-6 text-[11px]"
+                />
+                {sidebarQuery && (
+                  <button
+                    type="button"
+                    aria-label={t("diffReview.fileIndex.clearFilterAriaLabel")}
+                    onClick={() => setSidebarQuery("")}
+                    className="absolute right-1.5 top-1.5 text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-border/40">
+              {sidebarFiles.length === 0 ? (
+                <div className="p-3 text-center text-[11px] text-muted-foreground">
+                  {t("diffReview.fileIndex.noMatch", { query: sidebarQuery })}
+                </div>
+              ) : (
+                sidebarFiles.map((entry) => {
+                  const { name, dir } = splitPath(entry.path);
+                  const isViewed = Boolean(
+                    reviewScopeKey && viewedFiles[entry.path],
+                  );
+                  const isActive = activeEntry?.path === entry.path;
+                  return (
+                    <button
+                      key={entry.path}
+                      type="button"
+                      data-testid={`diff-sidebar-item-${entry.path}`}
+                      aria-current={isActive ? "true" : undefined}
+                      onClick={() => jumpToFile(entry.path)}
+                      className={cn(
+                        "w-full flex items-center justify-between gap-1.5 px-2 py-1.5 text-left border-l-2 transition-colors",
+                        isActive
+                          ? "border-l-primary bg-primary/10 text-foreground"
+                          : "border-l-transparent hover:bg-muted/50",
+                      )}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        {isViewed ? (
+                          <Check className="h-3 w-3 shrink-0 text-emerald-500" />
+                        ) : (
+                          <StatusIcon status={entry.status} />
+                        )}
+                        <span className="min-w-0 flex flex-col">
+                          <span
+                            className={cn(
+                              "font-mono text-[11px] truncate font-medium",
+                              isViewed
+                                ? "text-muted-foreground line-through"
+                                : "text-foreground",
+                            )}
+                          >
+                            {name}
+                          </span>
+                          {dir && (
+                            <span className="font-mono text-[9px] text-muted-foreground truncate">
+                              {dir}
+                            </span>
+                          )}
+                        </span>
+                      </span>
+                      <span className="flex items-center gap-1 shrink-0 font-mono text-[10px] tabular-nums">
+                        <span className="text-emerald-600 dark:text-emerald-400">
+                          +{entry.added}
+                        </span>
+                        <span className="text-rose-600 dark:text-rose-400">
+                          -{entry.removed}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </aside>
+        )}
+
+        <div
+          ref={scrollContainerRef}
+          data-testid="diff-scroll-body"
+          className="flex-1 min-w-0 min-h-0 overflow-y-auto p-2.5 space-y-2.5"
+        >
+          {isRefreshing && (
+            <div
+              data-testid="diff-refreshing"
+              role="status"
+              className="flex items-center gap-1.5 rounded-md border border-border/70 bg-muted/30 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+            >
+              <Loader2 className="h-3 w-3 animate-spin" />
+              <span>{t("diffReview.refreshing")}</span>
+            </div>
+          )}
 
       {/* Collapsible Worktree Checkpoints List */}
       {showCheckpointsList &&
@@ -1334,88 +2166,6 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
             ))}
           </div>
         )}
-
-      {/* Collapsible File Jump Index for multi-file PRs */}
-      {showFileJumpList && filteredChanges.length > 5 && (
-        <div
-          aria-label={t("diffReview.fileIndex.ariaLabel")}
-          className="rounded-md border border-border bg-card/60 max-h-52 overflow-y-auto divide-y divide-border/50"
-        >
-          {filteredChanges.map((entry) => {
-            const { name, dir } = splitPath(entry.path);
-            const isViewed = Boolean(reviewScopeKey && viewedFiles[entry.path]);
-            const fileComments =
-              normalizedCommentsMap?.[normalizeDiffFilePath(entry.path)];
-            return (
-              <button
-                key={entry.path}
-                type="button"
-                onClick={() => jumpToFile(entry.path)}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left hover:bg-muted/50 transition-colors"
-              >
-                <span className="flex items-center gap-1.5 min-w-0">
-                  {isViewed ? (
-                    <Check className="h-3 w-3 shrink-0 text-emerald-500" />
-                  ) : (
-                    <StatusIcon status={entry.status} />
-                  )}
-                  <span
-                    className={cn(
-                      "font-mono text-[11px] truncate",
-                      isViewed ? "text-muted-foreground line-through" : "text-foreground",
-                    )}
-                  >
-                    {dir ? `${dir}/` : ""}
-                    <strong className="font-medium">{name}</strong>
-                  </span>
-                </span>
-                <span className="flex items-center gap-1.5 shrink-0 font-mono text-[10px]">
-                  {fileComments && fileComments.total > 0 && (
-                    <span
-                      className={cn(
-                        "inline-flex items-center gap-0.5 rounded px-1 py-0 font-sans",
-                        fileComments.unresolved > 0
-                          ? "bg-amber-500/15 text-amber-700 dark:text-amber-400"
-                          : "bg-muted text-muted-foreground",
-                      )}
-                    >
-                      <MessageSquare className="h-2.5 w-2.5" />
-                      {fileComments.total}
-                    </span>
-                  )}
-                  <span className="text-emerald-600 dark:text-emerald-400">+{entry.added}</span>
-                  <span className="text-rose-600 dark:text-rose-400">-{entry.removed}</span>
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {filteredChanges.length > 3 && (
-        <div className="relative">
-          <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-2" />
-          <Input
-            aria-label={t("diffReview.fileIndex.filterAriaLabel")}
-            placeholder={t("diffReview.fileIndex.filterPlaceholder", {
-              count: filteredChanges.length,
-            })}
-            value={fileQuery}
-            onChange={(e) => setFileQuery(e.target.value)}
-            className="h-7 pl-8 pr-7 text-xs"
-          />
-          {fileQuery && (
-            <button
-              type="button"
-              aria-label={t("diffReview.fileIndex.clearFilterAriaLabel")}
-              onClick={() => setFileQuery("")}
-              className="absolute right-2 top-1.5 text-muted-foreground hover:text-foreground"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-      )}
 
       {allDiffsOmitted && (
         <div
@@ -1611,13 +2361,10 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
         </div>
       )}
 
-      {visibleChanges.length === 0 ? (
-        <div className="rounded-md border border-dashed border-border/70 p-4 text-center text-xs text-muted-foreground">
-          {t("diffReview.fileIndex.noMatch", { query: fileQuery })}
-        </div>
-      ) : (
+      {visibleChanges.length === 0 ? null : (
         visibleChanges.map((entry) => {
-          const isCollapsed = collapsed[entry.path] ?? false;
+          const isCollapsed =
+            navMode === "single" ? false : (collapsed[entry.path] ?? false);
           const isFocused = focusedPath === entry.path;
           const isViewed = Boolean(reviewScopeKey && viewedFiles[entry.path]);
           const { name, dir } = splitPath(entry.path);
@@ -1985,7 +2732,14 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 >
                   {lineNumber}
                 </span>
-                <div className="min-w-0 flex-1 overflow-x-auto whitespace-pre px-2.5">
+                <div
+                  className={cn(
+                    "min-w-0 flex-1 px-2.5",
+                    wordWrap
+                      ? "whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                      : "whitespace-pre",
+                  )}
+                >
                   <span title={code || undefined}>{code || " "}</span>
                 </div>
               </div>
@@ -1995,6 +2749,10 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           return (
             <div
               key={entry.path}
+              ref={(el) => {
+                fileCardRefs.current[entry.path] = el;
+              }}
+              data-diff-file-path={entry.path}
               className={cn(
                 "overflow-hidden rounded-md border transition-colors bg-background",
                 isFocused
@@ -2252,8 +3010,38 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                         {t("diffReview.omission.messages.binary")}
                       </div>
                     ) : omissionReason === "too_large" ? (
-                      <div className="px-3 py-2.5 font-sans text-[11px] text-amber-700 dark:text-amber-300/90">
-                        {t("diffReview.omission.messages.tooLarge")}
+                      <div className="px-3 py-2.5 font-sans text-[11px] text-amber-700 dark:text-amber-300/90 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span>
+                            {entry.diffOmittedReason?.includes("5 MB")
+                              ? t("diffReview.omission.messages.tooLargeHardLimit")
+                              : t("diffReview.omission.messages.tooLarge")}
+                          </span>
+                          {onLoadLargeFileDiff &&
+                            !entry.diffOmittedReason?.includes("5 MB") && (
+                              <button
+                                type="button"
+                                data-testid="diff-load-anyway-btn"
+                                disabled={Boolean(loadingLargeFiles[entry.path])}
+                                onClick={() => void handleLoadLargeFile(entry.path)}
+                                className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-500/20 disabled:opacity-50 transition-colors shrink-0"
+                              >
+                                {loadingLargeFiles[entry.path] && (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                )}
+                                <span>
+                                  {loadingLargeFiles[entry.path]
+                                    ? t("diffReview.omission.loadingDiff")
+                                    : t("diffReview.omission.loadAnyway")}
+                                </span>
+                              </button>
+                            )}
+                        </div>
+                        {largeFileErrors[entry.path] && (
+                          <div className="text-[10px] text-destructive">
+                            {largeFileErrors[entry.path]}
+                          </div>
+                        )}
                       </div>
                     ) : omissionReason === "too_many_files" || omissionReason === "omitted" ? (
                       <div className="px-3 py-2.5 font-sans text-[11px] text-muted-foreground">
@@ -2269,7 +3057,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                       </div>
                     )
                   ) : viewMode === "split" ? (
-                    <>
+                    <div className={cn(wordWrap ? "w-full" : "w-max min-w-full")}>
                       {splitRows.map((row) => {
                         if (row.kind === "hunk" && row.headerLine) {
                           const pl = row.headerLine;
@@ -2384,7 +3172,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                         );
                       })}
                       {truncatedFooter}
-                    </>
+                    </div>
                   ) : (
                     <>
                       {parsedLines.map((pl) => {
@@ -2443,7 +3231,11 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                             <div
                               className={cn(
                                 "group/line flex items-stretch",
-                                isHunk ? "sticky left-0 w-full min-w-0" : "min-w-max",
+                                wordWrap
+                                  ? "w-full min-w-0"
+                                  : isHunk
+                                    ? "sticky left-0 w-full min-w-0"
+                                    : "min-w-max",
                                 lineClass,
                                 isSelected &&
                                   "bg-sky-500/20 ring-1 ring-inset ring-sky-500/40",
@@ -2480,7 +3272,11 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                               <div
                                 className={cn(
                                   "flex-1 px-2.5 flex items-center justify-between gap-2",
-                                  isHunk ? "min-w-0" : "whitespace-pre",
+                                  wordWrap
+                                    ? "min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                                    : isHunk
+                                      ? "min-w-0"
+                                      : "whitespace-pre",
                                 )}
                               >
                                 <span
@@ -2516,6 +3312,46 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
             </div>
           );
         })
+      )}
+
+      {/* Bottom Prev/Next navigation bar in Single-file mode */}
+      {navMode === "single" && filteredChanges.length > 1 && (
+        <div
+          data-testid="diff-single-file-footer"
+          className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/25 px-2.5 py-1.5 text-[11px]"
+        >
+          <button
+            type="button"
+            data-testid="diff-single-footer-prev"
+            disabled={resolvedActiveIndex <= 0}
+            onClick={() => navigateRelativeFile(-1)}
+            className="inline-flex items-center gap-1.5 rounded px-2 py-1 text-foreground hover:bg-muted/60 disabled:opacity-40 disabled:cursor-not-allowed transition-colors min-w-0"
+          >
+            <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              {resolvedActiveIndex > 0
+                ? splitPath(filteredChanges[resolvedActiveIndex - 1].path).name
+                : t("diffReview.fileSwitcher.prevLabel")}
+            </span>
+          </button>
+          <span className="font-mono text-[10px] text-muted-foreground shrink-0 tabular-nums">
+            {resolvedActiveIndex + 1} / {filteredChanges.length}
+          </span>
+          <button
+            type="button"
+            data-testid="diff-single-footer-next"
+            disabled={resolvedActiveIndex >= filteredChanges.length - 1}
+            onClick={() => navigateRelativeFile(1)}
+            className="inline-flex items-center gap-1.5 rounded px-2 py-1 text-foreground hover:bg-muted/60 disabled:opacity-40 disabled:cursor-not-allowed transition-colors min-w-0"
+          >
+            <span className="truncate">
+              {resolvedActiveIndex < filteredChanges.length - 1
+                ? splitPath(filteredChanges[resolvedActiveIndex + 1].path).name
+                : t("diffReview.fileSwitcher.nextLabel")}
+            </span>
+            <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+          </button>
+        </div>
       )}
 
       {/* Sticky batch feedback bar */}
@@ -2652,6 +3488,8 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           )}
         </div>
       )}
+        </div>
+      </div>
     </div>
   );
 };
