@@ -81,7 +81,6 @@ import {
   Server,
   SlidersHorizontal,
   Sparkles,
-  Square,
   Terminal,
   Upload,
   Users,
@@ -313,6 +312,7 @@ import CaptainPlanDrawer from "./captain/CaptainPlanDrawer";
 import type { CaptainPlanPrefill } from "../utils/plannerHandoff";
 import CaptainInternalLogPanel from "./captain/CaptainInternalLogPanel";
 import PendingMessagesBar from "./PendingMessagesBar";
+import WorkingStatusBar from "./WorkingStatusBar";
 import MarkdownMessage from "./MarkdownMessage";
 import { OverlayScrollArea } from "./OverlayScrollArea";
 import PlanChecklistCard from "./PlanChecklistCard";
@@ -4823,6 +4823,17 @@ export default function SessionView({
       browserComments.length > 0 ||
       diffComments.length > 0,
   );
+  const hasComposerContent = Boolean(
+    input.trim() ||
+      attachments.length > 0 ||
+      quotedSnippets.length > 0 ||
+      attachedMacros.length > 0 ||
+      attachedSkill !== null ||
+      attachedSlashCommand !== null ||
+      browserComments.length > 0 ||
+      diffComments.length > 0,
+  );
+  const showDockedWorkingBar = isLoading && !isReadOnlyChildSession;
   const isMobileCompactComposer =
     isMobileViewport &&
     !isInactiveTile &&
@@ -14274,7 +14285,7 @@ export default function SessionView({
             !thoughtRenderedAboveLastAssistant &&
             !thoughtRenderedAboveTools;
 
-          if (showStandaloneThoughtCard && isInitialThinking) {
+          if (showStandaloneThoughtCard && isInitialThinking && !showDockedWorkingBar) {
             return (
               <div
                 role="status"
@@ -14350,7 +14361,7 @@ export default function SessionView({
                   )}
                 </div>
               )}
-              {isLoading && (
+              {isLoading && !showDockedWorkingBar && (
                 <div
                   role="status"
                   aria-label="Agent is working"
@@ -14398,7 +14409,7 @@ export default function SessionView({
             ))}
           </div>
         )}
-        {isCaptainSession && isLoading && (
+        {isCaptainSession && isLoading && !showDockedWorkingBar && (
           <CaptainWorkingIndicator
             startedAt={turnStartedAt}
             liveState={captainLiveState}
@@ -14593,7 +14604,7 @@ export default function SessionView({
             </div>
           )}
         {isCaptainSession && !isReadOnlyChildSession && (
-          <div className="mb-2 space-y-1.5">
+          <div className="mb-2 space-y-1.5 empty:hidden">
             <CaptainFocusTriageDeck
               sessionId={session.id}
               items={captainPendingActions.sessionItems}
@@ -15395,6 +15406,19 @@ export default function SessionView({
           onSendNow={(id) => void handleSendNow(id)}
           onRemove={handleRemovePending}
         />
+        {showDockedWorkingBar && (
+          <WorkingStatusBar
+            isCaptainSession={isCaptainSession}
+            startedAt={turnStartedAt}
+            liveState={captainLiveState}
+            displayedActivityPhase={displayedActivityPhase}
+            seed={captainPhraseSeed}
+            isStopping={isStopping}
+            stopShortcut={activeSettings.workspaceShortcuts.stopTurn}
+            compact={isInactiveTile}
+            onStop={handleStop}
+          />
+        )}
         <SessionComposer
           textareaRef={composerInputRef}
           fileInputRef={fileInputRef}
@@ -15934,76 +15958,32 @@ export default function SessionView({
             <>
               {isMobileCompactComposer &&
                 (isLoading ? (
-                  (() => {
-                    const hasComposerContent = Boolean(
-                      input.trim() ||
-                        attachments.length > 0 ||
-                        quotedSnippets.length > 0 ||
-                        attachedMacros.length > 0 ||
-                        attachedSkill !== null ||
-                        attachedSlashCommand !== null ||
-                        browserComments.length > 0 ||
-                        diffComments.length > 0,
-                    );
-                    return (
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="outline"
-                          data-testid="composer-stop-btn"
-                          className="h-8 w-8 rounded-full shrink-0 border-destructive/35 bg-destructive/[0.12] text-destructive dark:border-destructive/45 dark:bg-destructive/15 dark:text-red-400 hover:bg-destructive/20 dark:hover:bg-destructive/25 hover:text-destructive dark:hover:text-red-300 shadow-none"
-                          aria-label={
-                            isStopping
-                              ? t("composer.stoppingGeneration")
-                              : t("composer.stopGeneration")
-                          }
-                          title={
-                            isStopping
-                              ? t("composer.stopping")
-                              : t("composer.stopGeneration")
-                          }
-                          disabled={isStopping}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleStop();
-                          }}
-                        >
-                          {isStopping ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Square className="h-3 w-3 fill-current" />
-                          )}
-                        </Button>
-                        <Button
-                          type="submit"
-                          size="icon"
-                          data-testid="composer-queue-submit-btn"
-                          className="h-8 w-8 rounded-full shrink-0"
-                          aria-label={
-                            hasComposerContent
-                              ? t("composer.queueMessage")
-                              : t("composer.queueNextMessage")
-                          }
-                          title={
-                            isConnectingAgent
-                              ? t("composer.connectingToAgent")
-                              : isCaptainReviewingWakeup
-                                ? t("composer.queueAfterReview")
-                                : hasComposerContent
-                                  ? t("composer.queueNonInterrupting")
-                                  : t("composer.queueNextTooltip")
-                          }
-                          disabled={isConnectingAgent || !hasComposerContent}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                          }}
-                        >
-                          <ArrowUp className="h-4 w-4" />
-                        </Button>
-                      </div>
-                    );
-                  })()
+                  <Button
+                    type="submit"
+                    size="icon"
+                    data-testid="composer-queue-submit-btn"
+                    className="h-8 w-8 rounded-full shrink-0"
+                    aria-label={
+                      hasComposerContent
+                        ? t("composer.queueMessage")
+                        : t("composer.queueNextMessage")
+                    }
+                    title={
+                      isConnectingAgent
+                        ? t("composer.connectingToAgent")
+                        : isCaptainReviewingWakeup
+                          ? t("composer.queueAfterReview")
+                          : hasComposerContent
+                            ? t("composer.queueNonInterrupting")
+                            : t("composer.queueNextTooltip")
+                    }
+                    disabled={isConnectingAgent || !hasComposerContent}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                    }}
+                  >
+                    <ArrowUp className="h-4 w-4" />
+                  </Button>
                 ) : isLocalSendInFlight ? (
                   <div
                     role="status"
@@ -16031,32 +16011,22 @@ export default function SessionView({
                     <ChevronUp className="h-4 w-4" />
                   </Button>
                 ))}
-              {isInactiveTile &&
-                Boolean(
-                  input.trim() ||
-                    attachments.length > 0 ||
-                    quotedSnippets.length > 0 ||
-                    attachedMacros.length > 0 ||
-                    attachedSkill !== null ||
-                    attachedSlashCommand !== null ||
-                    browserComments.length > 0 ||
-                    diffComments.length > 0,
-                ) && (
-                  <Button
-                    type="submit"
-                    size="icon"
-                    className="h-7 w-7 rounded-full shrink-0"
-                    aria-label={t("composer.send")}
-                    title={
-                      isConnectingAgent
-                        ? t("composer.connectingToAgent")
-                        : t("composer.send")
-                    }
-                    disabled={isConnectingAgent}
-                  >
-                    <ArrowUp className="h-3.5 w-3.5" />
-                  </Button>
-                )}
+              {isInactiveTile && hasComposerContent && (
+                <Button
+                  type="submit"
+                  size="icon"
+                  className="h-7 w-7 rounded-full shrink-0"
+                  aria-label={t("composer.send")}
+                  title={
+                    isConnectingAgent
+                      ? t("composer.connectingToAgent")
+                      : t("composer.send")
+                  }
+                  disabled={isConnectingAgent}
+                >
+                  <ArrowUp className="h-3.5 w-3.5" />
+                </Button>
+              )}
             </>
           }
           mcpControlSlot={(() => {
@@ -16360,112 +16330,61 @@ export default function SessionView({
             </>
           }
           submitSlot={(() => {
-            const hasComposerContent = Boolean(
-              input.trim() ||
-                attachments.length > 0 ||
-                quotedSnippets.length > 0 ||
-                attachedMacros.length > 0 ||
-                attachedSkill !== null ||
-                attachedSlashCommand !== null ||
-                browserComments.length > 0 ||
-                diffComments.length > 0,
-            );
-
             if (isLoading) {
-              return (
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <ShortcutTooltip
-                    label={
-                      isStopping
-                        ? t("composer.stopping")
-                        : t("composer.stopGeneration")
-                    }
-                    shortcut={activeSettings.workspaceShortcuts.stopTurn}
-                    placement="top"
+              if (isLocalBtwDraft) {
+                return (
+                  <Button
+                    type="submit"
+                    size="xs"
+                    className="h-8 px-2.5 rounded-full shrink-0 gap-1"
+                    aria-label={t("composer.askSideQuestion")}
                   >
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="outline"
-                      data-testid="composer-stop-btn"
-                      className="h-8 w-8 rounded-full shrink-0 border-destructive/35 bg-destructive/[0.12] text-destructive dark:border-destructive/45 dark:bg-destructive/15 dark:text-red-400 hover:bg-destructive/20 dark:hover:bg-destructive/25 hover:text-destructive dark:hover:text-red-300 shadow-none"
-                      aria-label={
-                        isStopping
-                          ? t("composer.stoppingGeneration")
-                          : t("composer.stopGeneration")
-                      }
-                      title={(() => {
-                        const base = isStopping
-                          ? t("composer.stopping")
-                          : t("composer.stopGeneration");
-                        const hint = formatShortcutForDisplay(
-                          activeSettings.workspaceShortcuts.stopTurn,
-                        );
-                        return hint && !isStopping ? `${base} (${hint})` : base;
-                      })()}
-                      disabled={isStopping}
-                      onClick={handleStop}
-                    >
-                      {isStopping ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Square className="h-3 w-3 fill-current" />
-                      )}
-                    </Button>
-                  </ShortcutTooltip>
-                  {isLocalBtwDraft ? (
-                    <Button
-                      type="submit"
-                      size="xs"
-                      className="h-8 px-2.5 rounded-full shrink-0 gap-1"
-                      aria-label={t("composer.askSideQuestion")}
-                    >
-                      <Send className="h-3 w-3 shrink-0" />
-                      <span>{t("composer.askBtw")}</span>
-                    </Button>
-                  ) : (
-                    <Button
-                      type="submit"
-                      size={hasComposerContent ? "xs" : "icon"}
-                      data-testid="composer-queue-submit-btn"
-                      className={cn(
-                        "h-8 rounded-full shrink-0",
-                        hasComposerContent
-                          ? "w-8 px-0 sm:w-auto sm:px-2.5 gap-1"
-                          : "w-8",
-                      )}
-                      aria-label={
-                        hasComposerContent
-                          ? t("composer.queueMessage")
-                          : t("composer.queueNextMessage")
-                      }
-                      title={
-                        isConnectingAgent
-                          ? t("composer.connectingToAgent")
-                          : isCaptainReviewingWakeup
-                            ? t("composer.queueAfterReview")
-                            : hasComposerContent
-                              ? t("composer.queueNonInterrupting")
-                              : t("composer.queueNextTooltip")
-                      }
-                      disabled={isConnectingAgent || !hasComposerContent}
-                    >
-                      <ArrowUp
-                        className={cn(
-                          "shrink-0",
-                          hasComposerContent
-                            ? "h-4 w-4 sm:h-3.5 sm:w-3.5"
-                            : "h-4 w-4",
-                        )}
-                      />
-                      {hasComposerContent && (
-                        <span className="hidden sm:inline">
-                          {t("composer.queue")}
-                        </span>
-                      )}
-                    </Button>
+                    <Send className="h-3 w-3 shrink-0" />
+                    <span>{t("composer.askBtw")}</span>
+                  </Button>
+                );
+              }
+              return (
+                <Button
+                  type="submit"
+                  size={hasComposerContent ? "xs" : "icon"}
+                  data-testid="composer-queue-submit-btn"
+                  className={cn(
+                    "h-8 rounded-full shrink-0",
+                    hasComposerContent
+                      ? "w-8 px-0 sm:w-auto sm:px-2.5 gap-1"
+                      : "w-8",
                   )}
-                </div>
+                  aria-label={
+                    hasComposerContent
+                      ? t("composer.queueMessage")
+                      : t("composer.queueNextMessage")
+                  }
+                  title={
+                    isConnectingAgent
+                      ? t("composer.connectingToAgent")
+                      : isCaptainReviewingWakeup
+                        ? t("composer.queueAfterReview")
+                        : hasComposerContent
+                          ? t("composer.queueNonInterrupting")
+                          : t("composer.queueNextTooltip")
+                  }
+                  disabled={isConnectingAgent || !hasComposerContent}
+                >
+                  <ArrowUp
+                    className={cn(
+                      "shrink-0",
+                      hasComposerContent
+                        ? "h-4 w-4 sm:h-3.5 sm:w-3.5"
+                        : "h-4 w-4",
+                    )}
+                  />
+                  {hasComposerContent && (
+                    <span className="hidden sm:inline">
+                      {t("composer.queue")}
+                    </span>
+                  )}
+                </Button>
               );
             }
 

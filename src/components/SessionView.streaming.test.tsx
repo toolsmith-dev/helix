@@ -232,13 +232,15 @@ describe("SessionView (streaming & queue)", () => {
     await user.click(screen.getByText("src/App.tsx"));
     expect(input).toHaveValue("Check @src/App.tsx ");
 
-    // Send prompt -> shows Stop button and collapsible Thinking block
+    // Send prompt -> shows docked WorkingStatusBar with Stop button and collapsible Thought block
     await user.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => {
       expect(
         screen.getByRole("button", { name: "Stop generation" }),
       ).toBeInTheDocument();
     });
+    const workingBar = screen.getByTestId("working-status-bar");
+    expect(within(workingBar).getByTestId("composer-stop-btn")).toBeInTheDocument();
 
     act(() => {
       listeners["prompt-update"]({
@@ -251,9 +253,10 @@ describe("SessionView (streaming & queue)", () => {
     });
 
     expect(screen.getAllByText("Thinking…")).toHaveLength(1);
-    const thinkingBtn = screen.getByRole("button", { name: "Thinking…" });
-    expect(thinkingBtn).toBeInTheDocument();
-    await user.click(thinkingBtn);
+    expect(within(workingBar).getByText("Thinking…")).toBeInTheDocument();
+    const thoughtBtn = screen.getByRole("button", { name: "Thought process" });
+    expect(thoughtBtn).toBeInTheDocument();
+    await user.click(thoughtBtn);
     expect(screen.getByText("Analyzing files...")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Stop generation" }));
@@ -261,6 +264,9 @@ describe("SessionView (streaming & queue)", () => {
 
     await act(async () => {
       resolvePrompt();
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("working-status-bar")).not.toBeInTheDocument();
     });
   });
 
@@ -293,7 +299,7 @@ describe("SessionView (streaming & queue)", () => {
     await user.type(textarea, "Run checks");
     await user.click(screen.getByRole("button", { name: "Send" }));
 
-    // Initial thinking phase
+    // Initial thinking phase -> live status shows "Thinking…" in docked working status bar and collapsible "Thought process" in history
     act(() => {
       listeners["prompt-update"]({
         payload: {
@@ -303,9 +309,14 @@ describe("SessionView (streaming & queue)", () => {
         },
       });
     });
-    expect(screen.getByRole("button", { name: "Thinking…" })).toBeInTheDocument();
+    const workingBar = screen.getByTestId("working-status-bar");
+    expect(within(workingBar).getByText("Thinking…")).toBeInTheDocument();
+    expect(screen.getAllByText("Thinking…")).toHaveLength(1);
+    expect(
+      screen.getByRole("button", { name: "Thought process" }),
+    ).toBeInTheDocument();
 
-    // Tool call starts -> Thought card settles into static "Thought process" and live pill shows "Running tool…"
+    // Tool call starts -> Thought card remains collapsible "Thought process" and docked working status bar shows "Running tool…"
     act(() => {
       listeners["prompt-update"]({
         payload: {
@@ -322,7 +333,7 @@ describe("SessionView (streaming & queue)", () => {
     expect(
       screen.getByRole("button", { name: "Thought process" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("Running tool…")).toBeInTheDocument();
+    expect(within(workingBar).getByText("Running tool…")).toBeInTheDocument();
 
     // Tool completes -> holds "Running tool…" briefly to prevent flicker, then settles to "Working…" without reverting to "Thinking…"
     act(() => {
@@ -338,10 +349,10 @@ describe("SessionView (streaming & queue)", () => {
       });
     });
     expect(screen.queryByText("Thinking…")).not.toBeInTheDocument();
-    expect(screen.getByText("Running tool…")).toBeInTheDocument();
+    expect(within(workingBar).getByText("Running tool…")).toBeInTheDocument();
 
     await waitFor(() => {
-      expect(screen.getByText("Working…")).toBeInTheDocument();
+      expect(within(workingBar).getByText("Working…")).toBeInTheDocument();
     });
     expect(screen.queryByText("Thinking…")).not.toBeInTheDocument();
 
@@ -355,7 +366,9 @@ describe("SessionView (streaming & queue)", () => {
         },
       });
     });
-    expect(screen.getByText("Responding…")).toBeInTheDocument();
+    expect(within(workingBar).getByText("Responding…")).toBeInTheDocument();
+    // Single status pill only (no duplicate working indicator in the message list)
+    expect(screen.getAllByRole("status", { name: "Agent is working" })).toHaveLength(1);
 
     await act(async () => {
       resolvePrompt();
@@ -1143,11 +1156,13 @@ describe("SessionView (streaming & queue)", () => {
     expect(api.cancelPrompt).not.toHaveBeenCalled();
     expect(api.sendPrompt).toHaveBeenCalledTimes(1);
 
-    // Pending bar renders directly above the composer <form>
+    // Pending bar stacks above the docked working status bar directly above the composer <form>
     const pendingBar = screen.getByTestId("pending-messages-bar");
+    const workingBar = screen.getByTestId("working-status-bar");
     const form = container.querySelector("form");
     expect(form).not.toBeNull();
-    expect(pendingBar.nextElementSibling).toBe(form);
+    expect(pendingBar.nextElementSibling).toBe(workingBar);
+    expect(workingBar.nextElementSibling).toBe(form);
     expect(within(pendingBar).getByText("2 pending messages")).toBeInTheDocument();
     expect(within(pendingBar).getByText("Second queued message")).toBeInTheDocument();
     expect(within(pendingBar).getByText("Third queued message")).toBeInTheDocument();

@@ -919,9 +919,15 @@ describe("SessionView (composer)", () => {
       }
     });
 
-    it("shows secondary Stop button beside disabled Send/Queue button rightmost when busy in compact mobile mode", async () => {
+    it("keeps only the disabled Send/Queue button inside compact mobile composer and puts Stop on the docked working status bar above it", async () => {
       mockMobileViewport(true);
-      vi.mocked(api.cancelPrompt).mockResolvedValue(undefined);
+      let resolveCancel!: () => void;
+      vi.mocked(api.cancelPrompt).mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveCancel = resolve;
+          }),
+      );
       try {
         render(
           <SessionView
@@ -935,22 +941,42 @@ describe("SessionView (composer)", () => {
         const form = textarea.closest("form")!;
         expect(form).toHaveAttribute("data-composer-compact", "true");
 
-        const stopBtn = screen.getByTestId("composer-stop-btn");
-        const queueBtn = screen.getByTestId("composer-queue-submit-btn");
+        const workingBar = screen.getByTestId("working-status-bar");
+        expect(workingBar.nextElementSibling).toBe(form);
 
+        // Stop lives on the docked working status bar above the composer — never inside <form>
+        const stopBtn = within(workingBar).getByTestId("composer-stop-btn");
+        expect(within(form).queryByTestId("composer-stop-btn")).not.toBeInTheDocument();
         expect(stopBtn).toBeEnabled();
         expect(stopBtn).toHaveAttribute("aria-label", "Stop generation");
+        expect(stopBtn).toHaveTextContent("Stop");
+
+        // Composer keeps only the muted disabled Send/Queue button
+        const queueBtn = within(form).getByTestId("composer-queue-submit-btn");
         expect(queueBtn).toBeDisabled();
         expect(queueBtn).toHaveAttribute("aria-label", "Queue next message");
-        // Stop sits to the left of the rightmost Send/Queue slot
-        expect(
-          stopBtn.compareDocumentPosition(queueBtn) &
-            Node.DOCUMENT_POSITION_FOLLOWING,
-        ).toBeTruthy();
 
+        // Expanding mobile composer while busy still keeps Stop out of <form>
+        fireEvent.focus(textarea);
+        expect(form).toHaveAttribute("data-composer-compact", "false");
+        expect(within(form).queryByTestId("composer-stop-btn")).not.toBeInTheDocument();
+        expect(within(form).getByTestId("composer-queue-submit-btn")).toBeDisabled();
+
+        // Typing in mobile expanded composer enables Queue without adding Stop to <form>
+        fireEvent.change(textarea, { target: { value: "Queued mobile note" } });
+        expect(within(form).getByTestId("composer-queue-submit-btn")).toBeEnabled();
+        expect(within(form).queryByTestId("composer-stop-btn")).not.toBeInTheDocument();
+
+        // Clicking Stop on the working status bar enters Stopping… state and calls cancelPrompt
         fireEvent.click(stopBtn);
+        expect(stopBtn).toBeDisabled();
+        expect(stopBtn).toHaveAttribute("aria-label", "Stopping generation");
+        expect(stopBtn).toHaveTextContent("Stopping…");
         await waitFor(() => {
           expect(api.cancelPrompt).toHaveBeenCalledWith(baseSession.id);
+        });
+        await act(async () => {
+          resolveCancel();
         });
       } finally {
         window.matchMedia = originalMatchMedia;
@@ -2685,46 +2711,59 @@ describe("SessionView (composer)", () => {
       );
     });
 
-    it("keeps disabled Send/Queue button rightmost beside secondary Stop button while busy, enables Queue on draft without cancelling, and keeps Stop clickable", async () => {
+    it("keeps only Send/Queue inside the composer while busy, docks Stop on the working status bar above it, and hides both when idle", async () => {
       const user = userEvent.setup();
       let resolvePrompt!: () => void;
+      let resolveCancel!: () => void;
       vi.mocked(api.sendPrompt).mockImplementation(
         () =>
           new Promise<void>((resolve) => {
             resolvePrompt = resolve;
           }),
       );
-      vi.mocked(api.cancelPrompt).mockResolvedValue(undefined);
+      vi.mocked(api.cancelPrompt).mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveCancel = resolve;
+          }),
+      );
 
       render(<SessionView session={baseSession} onBack={vi.fn()} />);
 
+      // Idle: no docked working status bar or Stop button
+      expect(screen.queryByTestId("working-status-bar")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("composer-stop-btn")).not.toBeInTheDocument();
+
       const textarea = await screen.findByPlaceholderText("Type a message...");
+      const form = textarea.closest("form")!;
       await user.type(textarea, "Start long build");
       await user.click(screen.getByRole("button", { name: "Send" }));
 
-      // While busy & empty: both secondary Stop (left) and muted disabled Send/Queue (rightmost) are visible
-      const stopBtn = await screen.findByTestId("composer-stop-btn");
-      const queueBtnEmpty = screen.getByTestId("composer-queue-submit-btn");
+      // While busy & empty: Stop lives in the docked working status bar directly above <form>,
+      // while <form> contains only the muted disabled Send/Queue button
+      const workingBar = await screen.findByTestId("working-status-bar");
+      expect(workingBar.nextElementSibling).toBe(form);
+      const stopBtn = within(workingBar).getByTestId("composer-stop-btn");
+      expect(within(form).queryByTestId("composer-stop-btn")).not.toBeInTheDocument();
       expect(stopBtn).toBeEnabled();
       expect(stopBtn).toHaveAttribute("aria-label", "Stop generation");
+      expect(stopBtn).toHaveTextContent("Stop");
+      expect(
+        within(workingBar).getByRole("status", { name: "Agent is working" }),
+      ).toBeInTheDocument();
+
+      const queueBtnEmpty = within(form).getByTestId("composer-queue-submit-btn");
       expect(queueBtnEmpty).toBeDisabled();
       expect(queueBtnEmpty).toHaveAttribute("aria-label", "Queue next message");
-      expect(
-        stopBtn.compareDocumentPosition(queueBtnEmpty) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
 
-      // Typing text enables the rightmost Send/Queue button while Stop stays beside it
+      // Typing text enables the Send/Queue button inside <form> while Stop stays on the working status bar
       const busyInput = screen.getByPlaceholderText(/Working…/i);
       await user.type(busyInput, "Run lint right after");
 
-      const queueBtnReady = screen.getByTestId("composer-queue-submit-btn");
+      const queueBtnReady = within(form).getByTestId("composer-queue-submit-btn");
       expect(queueBtnReady).toBeEnabled();
       expect(queueBtnReady).toHaveAttribute("aria-label", "Queue message");
-      expect(
-        stopBtn.compareDocumentPosition(queueBtnReady) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
+      expect(within(form).queryByTestId("composer-stop-btn")).not.toBeInTheDocument();
 
       // Clicking Queue enqueues without cancelling the active turn
       await user.click(queueBtnReady);
@@ -2735,14 +2774,47 @@ describe("SessionView (composer)", () => {
         ),
       ).toBeInTheDocument();
 
-      // After queuing, composer is empty again -> Send/Queue stays rightmost (disabled) and Stop remains clickable
-      expect(screen.getByTestId("composer-queue-submit-btn")).toBeDisabled();
-      await user.click(screen.getByTestId("composer-stop-btn"));
+      // After queuing, composer is empty again -> Send/Queue disabled and Stop remains clickable on the working status bar
+      expect(within(form).getByTestId("composer-queue-submit-btn")).toBeDisabled();
+      await user.click(stopBtn);
+      expect(stopBtn).toBeDisabled();
+      expect(stopBtn).toHaveAttribute("aria-label", "Stopping generation");
+      expect(stopBtn).toHaveTextContent("Stopping…");
       await waitFor(() => {
         expect(api.cancelPrompt).toHaveBeenCalledWith(baseSession.id);
       });
 
-      resolvePrompt();
+      await act(async () => {
+        resolveCancel();
+        resolvePrompt();
+      });
+
+      // When idle again: docked working status bar and Stop button disappear cleanly
+      await waitFor(() => {
+        expect(screen.queryByTestId("working-status-bar")).not.toBeInTheDocument();
+        expect(screen.queryByTestId("composer-stop-btn")).not.toBeInTheDocument();
+      });
+    });
+
+    it("does not render an interactive Stop button or docked working status bar for read-only child sessions", async () => {
+      render(
+        <SessionView
+          session={{ ...baseSession, parent_session_id: "parent-1" }}
+          readOnly
+          initialIsLoading
+          onBack={vi.fn()}
+        />,
+      );
+
+      expect(
+        await screen.findByTestId("readonly-child-session-footer"),
+      ).toBeInTheDocument();
+      expect(screen.queryByTestId("working-status-bar")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("composer-stop-btn")).not.toBeInTheDocument();
+      // Passive read-only working status pill remains visible in the message list
+      expect(
+        screen.getByRole("status", { name: "Agent is working" }),
+      ).toBeInTheDocument();
     });
   });
 });

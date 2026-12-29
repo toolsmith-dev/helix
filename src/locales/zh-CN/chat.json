@@ -29,6 +29,7 @@
     "queuedAfterCaptainReview": "已排队 — Captain 完成审查后立即发送",
     "queuedCaptainNext": "已排队 — 将作为下一条发送（不会中断当前回合）",
     "connectingToAgent": "正在连接智能体…",
+    "stop": "停止",
     "stopGeneration": "停止生成",
     "stoppingGeneration": "正在停止生成",
     "stopping": "正在停止…",
@@ -44,6 +45,12 @@
     "modeSwitched": "模式：{{mode}}",
     "effortSwitched": "思考深度：{{level}}",
     "pressEscAgainToStop": "再按一次 Esc 以停止生成"
+  },
+  "workingStatus": {
+    "thinking": "正在思考…",
+    "runningTool": "正在运行工具…",
+    "responding": "正在回复…",
+    "working": "处理中…"
   },
   "emptyState": {
     "startConversation": "开始对话",

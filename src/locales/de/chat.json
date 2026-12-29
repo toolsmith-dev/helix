@@ -29,6 +29,7 @@
     "queuedAfterCaptainReview": "Eingereiht — wird direkt nach Captains Prüfung gesendet",
     "queuedCaptainNext": "Eingereiht — wird als Nächstes gesendet (unterbricht nicht)",
     "connectingToAgent": "Verbindung zum Agent wird hergestellt…",
+    "stop": "Stopp",
     "stopGeneration": "Generierung stoppen",
     "stoppingGeneration": "Generierung wird gestoppt",
     "stopping": "Wird gestoppt…",
@@ -44,6 +45,12 @@
     "modeSwitched": "Modus: {{mode}}",
     "effortSwitched": "Denktiefe: {{level}}",
     "pressEscAgainToStop": "Esc erneut drücken, um die Generierung zu stoppen"
+  },
+  "workingStatus": {
+    "thinking": "Denkt nach…",
+    "runningTool": "Werkzeug wird ausgeführt…",
+    "responding": "Antwortet…",
+    "working": "Arbeitet…"
   },
   "emptyState": {
     "startConversation": "Unterhaltung starten",
