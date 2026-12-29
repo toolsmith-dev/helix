@@ -82,6 +82,7 @@ import {
   stripDiffTruncationMarker,
   type DiffNavMode,
   type DiffViewMode,
+  type SplitDiffRow,
 } from "../utils/diffView";
 import { SplitDiffView } from "./SplitDiffView";
 
@@ -639,6 +640,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
         hadMarker: boolean;
         hunks: ReturnType<typeof parseUnifiedDiff>["hunks"];
         parsedLines: ParsedDiffLine[];
+        splitRows?: SplitDiffRow[];
       }
     >
   >(new Map());
@@ -1418,6 +1420,13 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
     let latestWidth = startWidth;
 
     const onMove = (ev: PointerEvent) => {
+      if (
+        typeof pointerId === "number" &&
+        typeof ev.pointerId === "number" &&
+        ev.pointerId !== pointerId
+      ) {
+        return;
+      }
       latestWidth = clampDiffSidebarWidth(
         startWidth + (ev.clientX - startX),
         effectiveMaxSidebarWidth,
@@ -1440,7 +1449,14 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
       sidebarDragCleanupRef.current = null;
     };
 
-    const onEnd = () => {
+    const onEnd = (ev: PointerEvent) => {
+      if (
+        typeof pointerId === "number" &&
+        typeof ev.pointerId === "number" &&
+        ev.pointerId !== pointerId
+      ) {
+        return;
+      }
       cleanup();
       saveDiffSidebarWidth(latestWidth);
     };
@@ -2568,33 +2584,34 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           let hadMarker = false;
           let hunks: ReturnType<typeof parseUnifiedDiff>["hunks"] = [];
           let parsedLines: ParsedDiffLine[] = [];
+          let splitRows: SplitDiffRow[] = [];
           if (!isCollapsed) {
-            const cached = parsedDiffCacheRef.current.get(entry.path);
-            if (cached && cached.raw === entry.diff) {
-              lines = cached.lines;
-              hadMarker = cached.hadMarker;
-              hunks = cached.hunks;
-              parsedLines = cached.parsedLines;
-            } else {
+            let cached = parsedDiffCacheRef.current.get(entry.path);
+            if (!cached || cached.raw !== entry.diff) {
               const stripped = stripDiffTruncationMarker(entry.diff);
               const parsed = parseUnifiedDiff(stripped.lines);
-              lines = stripped.lines;
-              hadMarker = stripped.hadMarker;
-              hunks = parsed.hunks;
-              parsedLines = parsed.parsedLines;
               if (parsedDiffCacheRef.current.size >= 200) {
                 const oldestKey = parsedDiffCacheRef.current.keys().next().value;
                 if (oldestKey !== undefined) {
                   parsedDiffCacheRef.current.delete(oldestKey);
                 }
               }
-              parsedDiffCacheRef.current.set(entry.path, {
+              cached = {
                 raw: entry.diff,
-                lines,
-                hadMarker,
-                hunks,
-                parsedLines,
-              });
+                lines: stripped.lines,
+                hadMarker: stripped.hadMarker,
+                hunks: parsed.hunks,
+                parsedLines: parsed.parsedLines,
+              };
+              parsedDiffCacheRef.current.set(entry.path, cached);
+            }
+            lines = cached.lines;
+            hadMarker = cached.hadMarker;
+            hunks = cached.hunks;
+            parsedLines = cached.parsedLines;
+            if (viewMode === "split") {
+              cached.splitRows ??= buildSplitDiffRows(parsedLines);
+              splitRows = cached.splitRows;
             }
           }
           const isTruncated = omissionReason === "truncated" || hadMarker;
@@ -2728,9 +2745,6 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
               prev.filter((item) => item.id !== noteId),
             );
           };
-
-          const splitRows =
-            viewMode === "split" ? buildSplitDiffRows(parsedLines) : [];
 
           const truncatedFooter = isTruncated ? (
             <div className="flex items-center gap-2 border-t border-amber-500/20 bg-amber-500/10 px-3 py-2 font-sans text-[11px] text-amber-700 dark:text-amber-300">

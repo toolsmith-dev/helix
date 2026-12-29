@@ -183,15 +183,22 @@ export const SplitDiffView: React.FC<SplitDiffViewProps> = ({
     const container = containerRef.current;
     if (!container) return;
     const onWheel = (e: WheelEvent) => {
-      const horizontalDelta =
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.("textarea, input, [contenteditable]")) return;
+
+      const rawHorizontalDelta =
         Math.abs(e.deltaX) > Math.abs(e.deltaY)
           ? e.deltaX
           : e.shiftKey && e.deltaY !== 0
             ? e.deltaY
             : 0;
-      if (horizontalDelta === 0) return;
+      if (rawHorizontalDelta === 0) return;
 
-      const target = e.target as HTMLElement | null;
+      const horizontalDelta =
+        e.deltaMode === WheelEvent.DOM_DELTA_LINE
+          ? rawHorizontalDelta * 16
+          : rawHorizontalDelta;
+
       const sideEl = target?.closest?.("[data-side]") as HTMLElement | null;
       let side = sideEl?.dataset.side;
       if (side !== "old" && side !== "new") {
@@ -247,6 +254,13 @@ export const SplitDiffView: React.FC<SplitDiffViewProps> = ({
 
     let latestRatio = splitRatio;
     const onMove = (ev: PointerEvent) => {
+      if (
+        typeof pointerId === "number" &&
+        typeof ev.pointerId === "number" &&
+        ev.pointerId !== pointerId
+      ) {
+        return;
+      }
       const rect = containerRef.current?.getBoundingClientRect();
       if (!rect || rect.width <= 0) return;
       const nextRatio = clampDiffSplitRatio(
@@ -271,7 +285,14 @@ export const SplitDiffView: React.FC<SplitDiffViewProps> = ({
       dragCleanupRef.current = null;
     };
 
-    const onEnd = () => {
+    const onEnd = (ev: PointerEvent) => {
+      if (
+        typeof pointerId === "number" &&
+        typeof ev.pointerId === "number" &&
+        ev.pointerId !== pointerId
+      ) {
+        return;
+      }
       cleanup();
       onSplitRatioChange(latestRatio, true);
     };
@@ -574,7 +595,7 @@ export const SplitDiffView: React.FC<SplitDiffViewProps> = ({
           data-has-overflow={hasAnyOverflow ? "true" : "false"}
           style={{ gridTemplateColumns }}
           className={cn(
-            "sticky bottom-0 z-20 grid divide-x divide-border/40 border-t border-border/50 bg-[hsl(var(--code-bg))]/95 backdrop-blur-xs",
+            "sticky bottom-0 z-20 grid divide-x divide-border/40 border-t border-border/50 bg-[hsl(var(--code-bg))]/95 backdrop-blur-sm",
             !hasAnyOverflow && "hidden",
           )}
         >
@@ -636,7 +657,9 @@ export const SplitDiffView: React.FC<SplitDiffViewProps> = ({
       )}
 
       {truncatedFooter && (
-        <div className="relative z-20">{truncatedFooter}</div>
+        <div className="relative z-20 bg-[hsl(var(--code-bg))]">
+          {truncatedFooter}
+        </div>
       )}
     </div>
   );

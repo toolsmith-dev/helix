@@ -1890,7 +1890,10 @@ describe("DiffReviewPanel", () => {
     });
     expect(document.body.style.userSelect).toBe("none");
 
-    fireEvent.pointerMove(window, { clientX: 340 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 340 });
+    expect(firstDivider).toHaveAttribute("aria-valuenow", "30");
+    // Ignore unrelated multi-touch pointer events
+    fireEvent.pointerMove(window, { pointerId: 2, clientX: 700 });
     expect(firstDivider).toHaveAttribute("aria-valuenow", "30");
     const rowsAfterDrag = screen.getAllByTestId("diff-split-row");
     expect(rowsAfterDrag).toHaveLength(2);
@@ -1901,16 +1904,18 @@ describe("DiffReviewPanel", () => {
     }
 
     // Drag past upper bound -> clamped to 80%
-    fireEvent.pointerMove(window, { clientX: 1200 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 1200 });
     expect(firstDivider).toHaveAttribute("aria-valuenow", "80");
 
     // Drag past lower bound -> clamped to 20%
-    fireEvent.pointerMove(window, { clientX: 0 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 0 });
     expect(firstDivider).toHaveAttribute("aria-valuenow", "20");
 
     // Release at 65% (100 + 0.65 * 800 = 620)
-    fireEvent.pointerMove(window, { clientX: 620 });
-    fireEvent.pointerUp(window);
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 620 });
+    fireEvent.pointerUp(window, { pointerId: 2 });
+    expect(document.body.style.userSelect).toBe("none");
+    fireEvent.pointerUp(window, { pointerId: 1 });
     expect(document.body.style.userSelect).toBe("");
     expect(window.localStorage.getItem(DIFF_SPLIT_RATIO_STORAGE_KEY)).toBe("65");
 
@@ -2013,21 +2018,25 @@ describe("DiffReviewPanel", () => {
         pointerType: "mouse",
         clientX: 220,
       });
-      fireEvent.pointerMove(window, { clientX: 300 });
+      fireEvent.pointerMove(window, { pointerId: 1, clientX: 300 });
       expect(sidebar.style.width).toBe("300px");
       expect(divider).toHaveAttribute("aria-valuenow", "300");
 
+      // Ignore unrelated multi-touch pointer events
+      fireEvent.pointerMove(window, { pointerId: 2, clientX: 400 });
+      expect(sidebar.style.width).toBe("300px");
+
       // Clamp to minimum 160px
-      fireEvent.pointerMove(window, { clientX: 0 });
+      fireEvent.pointerMove(window, { pointerId: 1, clientX: 0 });
       expect(sidebar.style.width).toBe("160px");
 
       // Clamp to max 440px (for 1000px container, 45% = 450 capped at 440)
-      fireEvent.pointerMove(window, { clientX: 900 });
+      fireEvent.pointerMove(window, { pointerId: 1, clientX: 900 });
       expect(sidebar.style.width).toBe("440px");
 
       // End at 280px
-      fireEvent.pointerMove(window, { clientX: 280 });
-      fireEvent.pointerUp(window);
+      fireEvent.pointerMove(window, { pointerId: 1, clientX: 280 });
+      fireEvent.pointerUp(window, { pointerId: 1 });
       expect(sidebar.style.width).toBe("280px");
       expect(window.localStorage.getItem(DIFF_SIDEBAR_WIDTH_STORAGE_KEY)).toBe(
         "280",
