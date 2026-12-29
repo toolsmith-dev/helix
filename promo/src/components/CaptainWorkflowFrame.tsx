@@ -16,7 +16,8 @@ export type CaptainWorkflowViewKey =
   | "milestoneCard"
   | "milestoneAcknowledged"
   | "diffViewer"
-  | "prReadyToMerge";
+  | "prReadyToMerge"
+  | "prMerged";
 
 export type CaptainWorkflowTargetKey =
   | "simpleToggle"
@@ -33,7 +34,8 @@ export type CaptainWorkflowTargetKey =
   | "milestoneCta"
   | "milestoneWorkstreamBtn"
   | "sidePanelBtn"
-  | "prsNavBtn";
+  | "prsNavBtn"
+  | "prMergeBtn";
 
 export interface NormalizedRect {
   x: number;
@@ -52,7 +54,11 @@ export function getCaptainWorkflowSrc(
   variant: CaptainWorkflowVariant,
   view: CaptainWorkflowViewKey,
 ): string {
-  const file = CAPTAIN_WORKFLOW_MANIFEST[variant].captures[view];
+  const captures = CAPTAIN_WORKFLOW_MANIFEST[variant].captures as Record<
+    string,
+    string | undefined
+  >;
+  const file = captures[view] ?? captures.prReadyToMerge ?? captures.simpleCaptainClean ?? "";
   return staticFile(`media/captain-workflow/${file}`);
 }
 
@@ -81,7 +87,8 @@ export function getCaptainWorkflowTargetRect(
       ? spec.simpleModeToggleRects.advanced
       : spec.toggleRects.advanced;
   }
-  const rect = spec.targets[target];
+  const targets = spec.targets as Record<string, NormalizedRect | null | undefined>;
+  const rect = targets[target];
   return rect ?? null;
 }
 
@@ -112,6 +119,10 @@ export interface CaptainWorkflowFrameProps {
   highlightTarget?: CaptainWorkflowTargetKey | null;
   highlightIntensity?: number;
   highlightColor?: string;
+  /** Optional persistent luminous glow frame (e.g., around 0-token wakeups popover or Merge PR button). */
+  glowTarget?: CaptainWorkflowTargetKey | null;
+  glowIntensity?: number;
+  glowColor?: string;
   /** Animated cursor gliding from `cursorFrom` to `cursorTarget`. */
   cursorOpacity?: number;
   cursorProgress?: number;
@@ -143,6 +154,9 @@ export const CaptainWorkflowFrame: React.FC<CaptainWorkflowFrameProps> = ({
   highlightTarget = null,
   highlightIntensity = 0,
   highlightColor = "#38bdf8",
+  glowTarget = null,
+  glowIntensity = 0,
+  glowColor = "#00d9ff",
   cursorOpacity = 0,
   cursorProgress = 0,
   cursorFrom = { x: 0.62, y: 0.36 },
@@ -162,6 +176,9 @@ export const CaptainWorkflowFrame: React.FC<CaptainWorkflowFrameProps> = ({
     : null;
   const highlightRect = highlightTarget
     ? getCaptainWorkflowTargetRect(variant, highlightTarget, isSimpleMode)
+    : null;
+  const glowRect = glowTarget
+    ? getCaptainWorkflowTargetRect(variant, glowTarget, isSimpleMode)
     : null;
   const rippleRect = rippleTarget
     ? getCaptainWorkflowTargetRect(variant, rippleTarget, isSimpleMode)
@@ -254,7 +271,26 @@ export const CaptainWorkflowFrame: React.FC<CaptainWorkflowFrameProps> = ({
           />
         )}
 
-        {/* Luminous Focus Ring over Active Target */}
+        {/* Persistent Luminous Callout Glow Ring (0-token wakeups, Jump, PR merge CTA) */}
+        {glowRect && glowIntensity > 0.02 && (
+          <div
+            style={{
+              position: "absolute",
+              left: `${(glowRect.x - 0.006) * 100}%`,
+              top: `${(glowRect.y - 0.007) * 100}%`,
+              width: `${(glowRect.w + 0.012) * 100}%`,
+              height: `${(glowRect.h + 0.014) * 100}%`,
+              borderRadius: 14,
+              border: `2.5px solid ${glowColor}`,
+              boxShadow: `0 0 ${20 + glowIntensity * 24}px ${glowColor}aa, 0 0 ${8 + glowIntensity * 10}px ${glowColor}cc, inset 0 0 14px ${glowColor}38`,
+              opacity: glowIntensity,
+              pointerEvents: "none",
+              zIndex: 7,
+            }}
+          />
+        )}
+
+        {/* Luminous Focus Ring over Active Cursor Target */}
         {highlightRect && highlightIntensity > 0.02 && (
           <div
             style={{
@@ -264,8 +300,10 @@ export const CaptainWorkflowFrame: React.FC<CaptainWorkflowFrameProps> = ({
               width: `${(highlightRect.w + 0.008) * 100}%`,
               height: `${(highlightRect.h + 0.01) * 100}%`,
               borderRadius: 12,
-              border: `2px solid ${highlightColor}`,
-              boxShadow: `0 0 ${14 + highlightIntensity * 18}px ${highlightColor}88, inset 0 0 10px ${highlightColor}40`,
+              border: `2.5px solid ${highlightColor}`,
+              backgroundColor:
+                cursorPressScale < 0.96 ? `${highlightColor}28` : "transparent",
+              boxShadow: `0 0 ${16 + highlightIntensity * 20}px ${highlightColor}99, inset 0 0 12px ${highlightColor}44`,
               opacity: highlightIntensity,
               transform: `scale(${cursorPressScale})`,
               pointerEvents: "none",

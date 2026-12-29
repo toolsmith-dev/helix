@@ -843,6 +843,8 @@ export interface SocialOutroCardProps {
   heroVisual: React.ReactNode;
   url?: string;
   platforms?: string;
+  /** Boost URL badge size, luminance contrast, and border glow for muted social feeds. */
+  highContrastUrl?: boolean;
 }
 
 export const SocialOutroCard: React.FC<SocialOutroCardProps> = ({
@@ -853,6 +855,7 @@ export const SocialOutroCard: React.FC<SocialOutroCardProps> = ({
   heroVisual,
   url = "github.com/toolsmith-dev/helix",
   platforms = "Open Source · macOS · Windows · Linux",
+  highContrastUrl = false,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -860,24 +863,24 @@ export const SocialOutroCard: React.FC<SocialOutroCardProps> = ({
   const safe = useSafeZone();
   const local = Math.max(0, frame - outroStartFrame);
 
-  const fade = interpolate(local, [0, 20], [0, 1], {
+  const fade = interpolate(local, [0, highContrastUrl ? 10 : 20], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
   const logoSpring = spring({
     frame: local,
     fps,
-    config: { damping: 18, stiffness: 95 },
+    config: { damping: 18, stiffness: highContrastUrl ? 130 : 95 },
   });
   const textSpring = spring({
-    frame: Math.max(0, local - 6),
+    frame: Math.max(0, local - (highContrastUrl ? 3 : 6)),
     fps,
-    config: { damping: 18, stiffness: 110 },
+    config: { damping: 18, stiffness: highContrastUrl ? 140 : 110 },
   });
   const ctaSpring = spring({
-    frame: Math.max(0, local - 14),
+    frame: Math.max(0, local - (highContrastUrl ? 7 : 14)),
     fps,
-    config: { damping: 18, stiffness: 120 },
+    config: { damping: 18, stiffness: highContrastUrl ? 145 : 120 },
   });
 
   const breathe = 0.5 + 0.5 * Math.sin(local * 0.08);
@@ -989,18 +992,37 @@ export const SocialOutroCard: React.FC<SocialOutroCardProps> = ({
       >
         <div
           style={{
-            padding: isVertical ? "13px 28px" : "14px 32px",
+            padding: highContrastUrl
+              ? isVertical
+                ? "16px 34px"
+                : "18px 42px"
+              : isVertical
+                ? "13px 28px"
+                : "14px 32px",
             borderRadius: 999,
-            background:
-              "linear-gradient(135deg, rgba(0, 217, 255, 0.18) 0%, rgba(16, 185, 129, 0.18) 100%)",
-            border: "1px solid rgba(56, 189, 248, 0.55)",
-            boxShadow:
-              "0 0 36px rgba(0, 217, 255, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.16)",
+            background: highContrastUrl
+              ? "linear-gradient(135deg, rgba(6, 28, 46, 0.96) 0%, rgba(5, 36, 32, 0.96) 100%)"
+              : "linear-gradient(135deg, rgba(0, 217, 255, 0.18) 0%, rgba(16, 185, 129, 0.18) 100%)",
+            border: highContrastUrl
+              ? "2px solid rgba(56, 217, 255, 0.92)"
+              : "1px solid rgba(56, 189, 248, 0.55)",
+            boxShadow: highContrastUrl
+              ? "0 0 46px rgba(0, 217, 255, 0.42), 0 0 20px rgba(16, 185, 129, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.35)"
+              : "0 0 36px rgba(0, 217, 255, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.16)",
             fontFamily: FONTS.mono,
-            fontSize: isVertical ? 19 : 21,
-            fontWeight: 700,
-            color: "#e0f7ff",
-            letterSpacing: "0.01em",
+            fontSize: highContrastUrl
+              ? isVertical
+                ? 25
+                : 29
+              : isVertical
+                ? 19
+                : 21,
+            fontWeight: 800,
+            color: highContrastUrl ? "#ffffff" : "#e0f7ff",
+            letterSpacing: highContrastUrl ? "0.02em" : "0.01em",
+            textShadow: highContrastUrl
+              ? "0 0 18px rgba(0, 217, 255, 0.45)"
+              : "none",
           }}
         >
           {url}
@@ -1008,10 +1030,16 @@ export const SocialOutroCard: React.FC<SocialOutroCardProps> = ({
         <div
           style={{
             fontFamily: FONTS.sans,
-            fontSize: isVertical ? 15 : 16,
-            fontWeight: 500,
-            color: BRAND.textMuted,
-            letterSpacing: "0.04em",
+            fontSize: highContrastUrl
+              ? isVertical
+                ? 17
+                : 18
+              : isVertical
+                ? 15
+                : 16,
+            fontWeight: highContrastUrl ? 600 : 500,
+            color: highContrastUrl ? BRAND.textSecondary : BRAND.textMuted,
+            letterSpacing: "0.05em",
           }}
         >
           {platforms}

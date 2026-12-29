@@ -22,7 +22,7 @@ npm run produce:captain-workflow
 node scripts/pipeline.mjs --target simple-vs-advanced --preview
 node scripts/pipeline.mjs --target promo-16x9 --skip-audio
 
-# 3b. Captain Workflow (40s 6-Act) UI capture & audio only
+# 3b. Captain Workflow (28s 6-Act) UI capture & audio only
 npm run capture-ui:captain-workflow
 npm run audio:captain-workflow
 
@@ -73,14 +73,14 @@ promo/src/design/cues.json  (Single Source of Truth)
 | --- | --- | --- | --- | --- | --- | --- |
 | `captain-16x9` | `HelixCaptainBlissLandscape` | `1920x1080` | `18.0s` (540f) | `audio/captain-bliss.wav` | `out/helix-captain-bliss-16x9.mp4` | `13.5s` |
 | `captain-9x16` | `HelixCaptainBlissVertical` | `1080x1920` | `18.0s` (540f) | `audio/captain-bliss.wav` | `out/helix-captain-bliss-9x16.mp4` | `13.5s` |
-| `captain-workflow-16x9` | `HelixCaptainWorkflowLandscape` | `1920x1080` | `40.0s` (1200f) | `audio/captain-workflow.wav` | `out/helix-captain-workflow-16x9.mp4` | `29.5s` |
-| `captain-workflow-9x16` | `HelixCaptainWorkflowVertical` | `1080x1920` | `40.0s` (1200f) | `audio/captain-workflow.wav` | `out/helix-captain-workflow-9x16.mp4` | `29.5s` |
+| `captain-workflow-16x9` | `HelixCaptainWorkflowLandscape` | `1920x1080` | `28.0s` (840f) | `audio/captain-workflow.wav` | `out/helix-captain-workflow-16x9.mp4` | `23.2s` |
+| `captain-workflow-9x16` | `HelixCaptainWorkflowVertical` | `1080x1920` | `28.0s` (840f) | `audio/captain-workflow.wav` | `out/helix-captain-workflow-9x16.mp4` | `23.2s` |
 | `simple-vs-advanced` | `HelixSimpleVsAdvanced` | `1920x1080` | `24.0s` (720f) | `audio/simple-vs-advanced.wav` | `out/helix-simple-vs-advanced-16x9.mp4` | `14.5s` |
 | `simple-vs-advanced-9x16` | `HelixSimpleVsAdvancedVertical` | `1080x1920` | `24.0s` (720f) | `audio/simple-vs-advanced.wav` | `out/helix-simple-vs-advanced-9x16.mp4` | `14.5s` |
 | `promo-16x9` | `HelixPromoLandscape` | `1920x1080` | `78.0s` (2340f) | `audio/soundtrack.wav` | `out/helix-promo-16x9.mp4` | `65.5s` |
 | `promo-9x16` *(optional)* | `HelixPromoVertical` | `1080x1920` | `78.0s` (2340f) | `audio/soundtrack.wav` | `out/helix-promo-9x16.mp4` | `65.5s` |
 
-`--target all` produces the primary cuts (`captain-16x9`, `captain-9x16`, `simple-vs-advanced`, `simple-vs-advanced-9x16`, `promo-16x9`). Pass `--target captain-workflow-16x9,captain-workflow-9x16` (or `npm run produce:captain-workflow`) for the 40s 6-act Captain Workflow promo, or `--target promo-9x16` for the vertical cut of the full 78s promo.
+`--target all` produces the primary cuts (`captain-16x9`, `captain-9x16`, `simple-vs-advanced`, `simple-vs-advanced-9x16`, `promo-16x9`). Pass `--target captain-workflow-16x9,captain-workflow-9x16` (or `npm run produce:captain-workflow`) for the 28s 6-act Captain Workflow promo, or `--target promo-9x16` for the vertical cut of the full 78s promo.
 
 ## CLI Options (`scripts/pipeline.mjs`)
 

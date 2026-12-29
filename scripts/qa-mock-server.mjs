@@ -3004,6 +3004,24 @@ function handleRpc(cmd, args) {
         return mockPullRequestDiffs[Number(args?.number) || 412] ?? [];
       }
       return [];
+    case "merge_pull_request": {
+      if (IS_CAPTAIN_WORKFLOW) {
+        const prNum = Number(args?.number) || 412;
+        const pr = mockPullRequests.find((p) => p.number === prNum) ?? mockPullRequests[0];
+        if (pr) {
+          pr.state = "merged";
+          pr.mergedAt = new Date().toISOString();
+          pr.mergeable = false;
+          pr.mergeStateStatus = "clean";
+        }
+        return {
+          merged: true,
+          sha: "e91a4c2d8f0b1a3e",
+          message: `Pull Request #${prNum} successfully merged`,
+        };
+      }
+      return null;
+    }
     case "send_prompt": {
       if (IS_CAPTAIN_WORKFLOW) {
         return { ok: true };

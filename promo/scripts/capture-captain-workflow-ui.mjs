@@ -953,8 +953,74 @@ async function captureSuite(cdp, baseUrl, { width, height, prefix }) {
     return false;
   })()`);
   await sleep(650);
+
+  // Scroll the exact "Merge PR" CTA button into view BEFORE measuring & capturing act5PrReady
+  const prMergeBtnRect = await cdp.eval(`(() => {
+    const btns = Array.from(document.querySelectorAll('button'));
+    const exact = btns.find((b) => {
+      const r = b.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      const t = (b.textContent || '').trim().toLowerCase();
+      return t === 'merge pr' || t === 'merge pull request';
+    });
+    const fallback = btns.find((b) => {
+      const r = b.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      const t = (b.textContent || '').trim().toLowerCase();
+      return t.startsWith('merge pr') && !t.includes('merged') && !t.includes('ready to merge');
+    });
+    const target = exact || fallback;
+    if (!target) return null;
+    target.scrollIntoView({ behavior: 'instant', block: 'center' });
+    const r = target.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    return {
+      x: Number((r.left / ${width}).toFixed(4)),
+      y: Number((r.top / ${height}).toFixed(4)),
+      w: Number((r.width / ${width}).toFixed(4)),
+      h: Number((r.height / ${height}).toFixed(4)),
+      cx: Number(((r.left + r.width / 2) / ${width}).toFixed(4)),
+      cy: Number(((r.top + r.height / 2) / ${height}).toFixed(4)),
+    };
+  })()`);
+  await sleep(200);
   const act5PrReady = `${prefix}-act5-pr-ready.png`;
   await capturePng(cdp, act5PrReady);
+
+  // Click the exact "Merge PR" CTA button to trigger merge_pull_request and capture the real Merged state
+  await cdp.eval(`(() => {
+    const btns = Array.from(document.querySelectorAll('button'));
+    const exact = btns.find((b) => {
+      const r = b.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      const t = (b.textContent || '').trim().toLowerCase();
+      return t === 'merge pr' || t === 'merge pull request';
+    });
+    const fallback = btns.find((b) => {
+      const r = b.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      const t = (b.textContent || '').trim().toLowerCase();
+      return t.startsWith('merge pr') && !t.includes('merged') && !t.includes('ready to merge');
+    });
+    const target = exact || fallback;
+    if (target) { target.click(); return true; }
+    return false;
+  })()`);
+  await sleep(300);
+  await cdp.eval(`(() => {
+    const btns = Array.from(document.querySelectorAll('button'));
+    const confirm = btns.find((b) => {
+      const r = b.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      const t = (b.textContent || '').trim().toLowerCase();
+      return t.includes('confirm merge') || t === 'confirm';
+    });
+    if (confirm) { confirm.click(); return true; }
+    return false;
+  })()`);
+  await sleep(600);
+  const act5PrMerged = `${prefix}-act5-pr-merged.png`;
+  await capturePng(cdp, act5PrMerged);
 
   return {
     width,
@@ -981,6 +1047,7 @@ async function captureSuite(cdp, baseUrl, { width, height, prefix }) {
       milestoneWorkstreamBtn: milestoneWorkstreamBtnRect,
       sidePanelBtn: sidePanelBtnRect,
       prsNavBtn: prsNavBtnRect,
+      prMergeBtn: prMergeBtnRect,
     },
     typingFrames,
     captures: {
@@ -995,6 +1062,7 @@ async function captureSuite(cdp, baseUrl, { width, height, prefix }) {
       milestoneAcknowledged: act5MilestoneAcknowledged,
       diffViewer: act5DiffViewer,
       prReadyToMerge: act5PrReady,
+      prMerged: act5PrMerged,
     },
   };
 }
@@ -1046,6 +1114,7 @@ async function main() {
   const { child: qaServer, url: baseUrl } = await startQaServer();
   console.log(`[capture-captain-workflow] Mock server ready at ${baseUrl}`);
 
+  let activeQaServer = qaServer;
   let chrome = null;
   const cleanup = async () => {
     if (chrome) {
@@ -1061,9 +1130,12 @@ async function main() {
       }
       chrome = null;
     }
-    try {
-      qaServer.kill();
-    } catch {}
+    if (activeQaServer) {
+      try {
+        activeQaServer.kill();
+      } catch {}
+      activeQaServer = null;
+    }
   };
 
   process.once("SIGINT", async () => {
@@ -1088,6 +1160,7 @@ async function main() {
     // Launch a fresh mock server instance for vertical so notification/ack state resets cleanly!
     qaServer.kill();
     const { child: qaServerVertical, url: baseUrlVertical } = await startQaServer();
+    activeQaServer = qaServerVertical;
     try {
       console.log("[capture-captain-workflow] Capturing Vertical (430x840 @2x)...");
       const vertical = await captureSuite(chrome.cdp, baseUrlVertical, {
