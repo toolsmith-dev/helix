@@ -234,6 +234,9 @@ import FirstRunWizardModal, {
 } from "./components/FirstRunWizardModal";
 import UsageReportModal from "./components/UsageReportModal";
 import TitleBar, { type LayoutMode } from "./components/TitleBar";
+import ConnectionStatusBanner from "./components/ConnectionStatusBanner";
+import WorkspaceBootstrapState from "./components/WorkspaceBootstrapState";
+import { useRemoteConnectionStatus } from "./hooks/useRemoteConnectionStatus";
 import SimpleModeBar, {
   SimpleModeBottomNav,
   type CaptainUnreadKind,
@@ -348,6 +351,19 @@ function App() {
   const [agentConnections, setAgentConnections] = useState<AgentConnection[]>(
     [],
   );
+  const [bootstrapStatus, setBootstrapStatus] = useState<
+    "loading" | "ready" | "error"
+  >("loading");
+  const bootstrapStatusRef = useRef<"loading" | "ready" | "error">("loading");
+  bootstrapStatusRef.current = bootstrapStatus;
+  const loadProjectsGenerationRef = useRef(0);
+  const loadProjectsRef = useRef<
+    (options?: { isInitial?: boolean }) => Promise<void>
+  >(async () => {});
+  const {
+    status: remoteConnectionStatus,
+    retry: retryRemoteConnectionAction,
+  } = useRemoteConnectionStatus();
   const [workerNodes, setWorkerNodes] = useState<
     import("./types").WorkerNode[]
   >([]);
@@ -522,6 +538,9 @@ function App() {
   const [popoutError, setPopoutError] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [uiPreferencesHydrated, setUiPreferencesHydrated] = useState(false);
+  const uiPreferencesHydratedRef = useRef(false);
+  uiPreferencesHydratedRef.current = uiPreferencesHydrated;
+  const [preferencesRetryNonce, setPreferencesRetryNonce] = useState(0);
   const [manualOnboardingOpen, setManualOnboardingOpen] = useState(false);
   const isSimpleMode = settings.uiMode === "simple";
   type SimpleOverlayEntry =
@@ -951,8 +970,12 @@ function App() {
   }, [needsWebPairing]);
 
   useEffect(() => {
-    if (needsWebPairing) return;
+    if (needsWebPairing) {
+      setUiPreferencesHydrated(false);
+      return;
+    }
     let cancelled = false;
+    let hydratedSuccessfully = false;
 
     const fallbackCustomThemesOnly = () => {
       if (typeof getCustomThemes !== "function") return;
@@ -988,6 +1011,7 @@ function App() {
     Promise.resolve(getUiPreferences())
       .then((snapshot) => {
         if (cancelled) return;
+        hydratedSuccessfully = true;
         if (!snapshot || typeof snapshot !== "object") {
           fallbackCustomThemesOnly();
           return;
@@ -1059,7 +1083,7 @@ function App() {
         }
       })
       .finally(() => {
-        if (!cancelled) {
+        if (!cancelled && hydratedSuccessfully) {
           setUiPreferencesHydrated(true);
         }
       });
@@ -1067,7 +1091,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeBackendId, needsWebPairing]);
+  }, [activeBackendId, needsWebPairing, preferencesRetryNonce]);
 
   useEffect(() => {
     return subscribeToSystemTheme((prefersDark) =>
@@ -1532,13 +1556,15 @@ function App() {
 
   useEffect(() => {
     hasRestoredWorkspaceRef.current = false;
+    setUiPreferencesHydrated(false);
+    setBootstrapStatus("loading");
+    setProjects([]);
+    setSessionsByProject({});
+    setStandaloneSessions([]);
+    setAgentConnections([]);
+    setEphemeralQuickChatIds([]);
     if (!needsWebPairing) {
-      loadProjects();
-    } else {
-      setProjects([]);
-      setSessionsByProject({});
-      setStandaloneSessions([]);
-      setEphemeralQuickChatIds([]);
+      void loadProjects({ isInitial: true });
     }
   }, [activeBackendId, needsWebPairing]);
 
@@ -2142,12 +2168,27 @@ function App() {
     register(
       backendListen("ws-connected", () => {
         void syncActiveSessions();
+        if (bootstrapStatusRef.current === "error") {
+          setBootstrapStatus("loading");
+          void loadProjectsRef.current({ isInitial: true });
+        }
+        if (!uiPreferencesHydratedRef.current) {
+          setPreferencesRetryNonce((n) => n + 1);
+        }
       }),
     );
 
     register(
       backendListen("ws-reconnected", () => {
         void syncActiveSessions();
+        const needsInitialBootstrap = bootstrapStatusRef.current !== "ready";
+        if (needsInitialBootstrap) {
+          setBootstrapStatus("loading");
+        }
+        void loadProjectsRef.current({ isInitial: needsInitialBootstrap });
+        if (!uiPreferencesHydratedRef.current) {
+          setPreferencesRetryNonce((n) => n + 1);
+        }
       }),
     );
 
@@ -2159,45 +2200,109 @@ function App() {
     };
   }, [activeBackendId, needsWebPairing, triggerSessionAlert]);
 
-  const loadProjects = async () => {
+  const loadProjects = async (options?: { isInitial?: boolean }) => {
+    const generation = ++loadProjectsGenerationRef.current;
+    const isInitialBootstrap =
+      options?.isInitial === true || bootstrapStatusRef.current !== "ready";
     try {
-      const data = await listProjects();
-      setProjects(data);
+      const safeOptionalCall = <T,>(
+        invoke: () => Promise<T> | undefined,
+      ): Promise<T | null> => {
+        try {
+          const result = invoke();
+          return result ? Promise.resolve(result).catch(() => null) : Promise.resolve(null);
+        } catch {
+          return Promise.resolve(null);
+        }
+      };
+
+      const [
+        projectsResult,
+        agentsResult,
+        standaloneResult,
+        tagsResult,
+        tagAssignmentsResult,
+        workerNodesResult,
+      ] = await Promise.allSettled([
+        listProjects(),
+        listAgentConnections(),
+        listStandaloneSessions(),
+        safeOptionalCall(() => listTags()),
+        safeOptionalCall(() => listAllSessionTags()),
+        safeOptionalCall(() => listWorkerNodes?.()),
+      ]);
+
+      if (generation !== loadProjectsGenerationRef.current) return;
+
+      if (
+        projectsResult.status === "rejected" ||
+        agentsResult.status === "rejected"
+      ) {
+        const failure =
+          projectsResult.status === "rejected"
+            ? projectsResult.reason
+            : agentsResult.status === "rejected"
+              ? agentsResult.reason
+              : new Error("Workspace bootstrap failed");
+        console.error("Failed to load projects:", failure);
+        if (isInitialBootstrap) {
+          setBootstrapStatus("error");
+        }
+        return;
+      }
+
+      const data = projectsResult.value;
+      const agents = agentsResult.value;
+
       const entries = await Promise.all(
         data.map(async (p) => {
           try {
             const list = await listSessionsForProject(p.id);
             return [p.id, list] as const;
           } catch {
-            return [p.id, []] as const;
+            return [p.id, [] as Session[]] as const;
           }
         }),
       );
+      if (generation !== loadProjectsGenerationRef.current) return;
+
       const projectSessionMap: Record<string, Session[]> =
         Object.fromEntries(entries);
+      setProjects(data);
       setSessionsByProject(projectSessionMap);
+
       let standaloneList: Session[] = [];
-      try {
-        standaloneList = await listStandaloneSessions();
+      if (standaloneResult.status === "fulfilled") {
+        standaloneList = standaloneResult.value;
         setStandaloneSessions(standaloneList);
-      } catch {
+      } else if (isInitialBootstrap) {
         setStandaloneSessions([]);
-      setEphemeralQuickChatIds([]);
+        setEphemeralQuickChatIds([]);
       }
-      try {
-        const [loadedTags, loadedAssignments] = await Promise.all([
-          listTags(),
-          listAllSessionTags(),
-        ]);
-        setTags(loadedTags);
+
+      if (
+        tagsResult.status === "fulfilled" &&
+        tagAssignmentsResult.status === "fulfilled" &&
+        Array.isArray(tagsResult.value) &&
+        Array.isArray(tagAssignmentsResult.value)
+      ) {
+        setTags(tagsResult.value);
         const tagMap: Record<string, string[]> = {};
-        for (const item of loadedAssignments) {
+        for (const item of tagAssignmentsResult.value) {
           (tagMap[item.sessionId] ??= []).push(item.tagId);
         }
         setSessionTagIds(tagMap);
-      } catch {
-        // Ignore if backend does not support tags yet
       }
+
+      setAgentConnections(agents);
+      if (workerNodesResult.status === "fulfilled") {
+        setWorkerNodes(
+          Array.isArray(workerNodesResult.value) ? workerNodesResult.value : [],
+        );
+      } else if (isInitialBootstrap) {
+        setWorkerNodes([]);
+      }
+
       if (!hasRestoredWorkspaceRef.current) {
         hasRestoredWorkspaceRef.current = true;
         if (settingsRef.current.uiMode === "simple") {
@@ -2266,24 +2371,42 @@ function App() {
             }
           }
         }
+      } else {
+        const refreshedMap = new Map<string, Session>();
+        for (const list of Object.values(projectSessionMap)) {
+          for (const s of list) refreshedMap.set(s.id, s);
+        }
+        for (const s of standaloneList) {
+          refreshedMap.set(s.id, s);
+        }
+        if (refreshedMap.size > 0) {
+          setOpenSessions((prev) =>
+            prev.map((s) => refreshedMap.get(s.id) ?? s),
+          );
+        }
       }
-      try {
-        const agents = await listAgentConnections();
-        setAgentConnections(agents);
-      } catch {
-        setAgentConnections([]);
-      }
-      try {
-        const nodes = await listWorkerNodes?.();
-        setWorkerNodes(Array.isArray(nodes) ? nodes : []);
-      } catch {
-        setWorkerNodes([]);
-      }
+
+      setBootstrapStatus("ready");
     } catch (err) {
+      if (generation !== loadProjectsGenerationRef.current) return;
       console.error("Failed to load projects:", err);
-      setProjects([]);
+      if (isInitialBootstrap) {
+        setBootstrapStatus("error");
+      }
     }
   };
+  loadProjectsRef.current = loadProjects;
+
+  const handleRetryConnection = useCallback(() => {
+    retryRemoteConnectionAction();
+    if (bootstrapStatusRef.current !== "ready") {
+      setBootstrapStatus("loading");
+      void loadProjectsRef.current({ isInitial: true });
+    }
+    if (!uiPreferencesHydratedRef.current) {
+      setPreferencesRetryNonce((n) => n + 1);
+    }
+  }, [retryRemoteConnectionAction]);
 
   const refreshProjectSessions = async (projectId: string) => {
     try {
@@ -3247,7 +3370,9 @@ function App() {
   const showOnboardingWizard =
     !needsWebPairing &&
     (manualOnboardingOpen ||
-      (uiPreferencesHydrated && !settings.onboardingCompleted));
+      (uiPreferencesHydrated &&
+        bootstrapStatus === "ready" &&
+        !settings.onboardingCompleted));
 
   const handleOpenSessionById = async (
     sessionId: string,
@@ -6401,6 +6526,14 @@ function App() {
         }}
       />
       {activeRemote &&
+        (!activeRemoteUrlValidation || activeRemoteUrlValidation.ok) && (
+          <ConnectionStatusBanner
+            status={remoteConnectionStatus}
+            serverName={activeBackendLabel}
+            onRetry={handleRetryConnection}
+          />
+        )}
+      {activeRemote &&
         activeRemoteUrlValidation &&
         !activeRemoteUrlValidation.ok && (
           <div
@@ -7537,6 +7670,30 @@ function App() {
               </div>
             );
           })() : (() => {
+            if (bootstrapStatus === "loading") {
+              return (
+                <WorkspaceBootstrapState
+                  mode="loading"
+                  isRemote={Boolean(activeRemote)}
+                  serverName={activeBackendLabel}
+                  connectionStatus={remoteConnectionStatus}
+                  onRetry={handleRetryConnection}
+                  onOpenBackends={() => setShowBackends(true)}
+                />
+              );
+            }
+            if (bootstrapStatus === "error") {
+              return (
+                <WorkspaceBootstrapState
+                  mode="error"
+                  isRemote={Boolean(activeRemote)}
+                  serverName={activeBackendLabel}
+                  connectionStatus={remoteConnectionStatus}
+                  onRetry={handleRetryConnection}
+                  onOpenBackends={() => setShowBackends(true)}
+                />
+              );
+            }
             return agentConnections.length === 0 ? (
               <div className="h-full overflow-y-auto flex flex-col items-center p-4 sm:p-8 text-center">
                 <div className="w-full max-w-[560px] my-auto flex flex-col items-center">

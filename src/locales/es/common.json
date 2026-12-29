@@ -32,5 +32,18 @@
   "app": {
     "name": "Helix",
     "version": "Versión {{version}}"
+  },
+  "connection": {
+    "connectingToServer": "Conectando a {{server}}…",
+    "loadingWorkspace": "Cargando espacio de trabajo…",
+    "reconnecting": "Desconectado — Reconectando ({{attempt}}/{{maxAttempts}})…",
+    "reconnectingToServer": "Reconectando a {{server}} ({{attempt}}/{{maxAttempts}})…",
+    "disconnectedFromServer": "Desconectado de {{server}}",
+    "offlineFromServer": "Sin conexión — Desconectado de {{server}}",
+    "workspaceLoadFailed": "No se pudo cargar el espacio de trabajo",
+    "retryHint": "Comprueba tu red o el estado del servidor e inténtalo de nuevo.",
+    "offlineHint": "Tu dispositivo parece estar sin conexión. La reconexión comenzará automáticamente cuando vuelvas a estar en línea.",
+    "retryNow": "Reintentar ahora",
+    "serversLabel": "Servidores ({{server}})"
   }
 }

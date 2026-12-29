@@ -3,17 +3,23 @@ import {
   __resetWsStateForTest,
   backendInvoke,
   backendListen,
+  checkRemoteConnectionHealth,
   extractPairingParams,
   formatVersionBadge,
   getActiveRemoteBackend,
   getDeviceId,
+  getRemoteConnectionState,
   isValidServerUrl,
   listRemoteBackends,
   listRemoteDevices,
+  MAX_REMOTE_RECONNECT_ATTEMPTS,
   pairRemoteBackend,
   refreshRemoteBackendInfo,
+  REMOTE_RECONNECT_DELAYS_MS,
   removeRemoteBackend,
   renameRemoteDevice,
+  retryRemoteConnection,
+  subscribeRemoteConnectionState,
   toWebSocketBaseUrl,
   updateRemoteBackend,
   validateServerUrl,
@@ -628,5 +634,293 @@ describe("renameRemoteDevice", () => {
     ).rejects.toThrow(/invalid server url/i);
 
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("remote connection state machine", () => {
+  interface TestSocket {
+    readyState: number;
+    onopen: (() => void) | null;
+    onclose: (() => void) | null;
+    onerror: (() => void) | null;
+    onmessage: ((e: { data: string }) => void) | null;
+    close: () => void;
+  }
+
+  function installMockWebSocket() {
+    const sockets: TestSocket[] = [];
+    class MockWebSocket {
+      static CONNECTING = 0;
+      static OPEN = 1;
+      static CLOSING = 2;
+      static CLOSED = 3;
+      readyState = 0;
+      onopen: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: ((e: { data: string }) => void) | null = null;
+      constructor(_url: string) {
+        sockets.push(this);
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    return sockets;
+  }
+
+  function seedRemoteBackend(name = "windows (100.117.71.85)") {
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([
+        {
+          id: "remote-win",
+          name,
+          url: "http://100.117.71.85:7878",
+          token: "tok-win",
+          os: "windows",
+        },
+      ]),
+    );
+    localStorage.setItem("helix_active_backend", "remote-win");
+  }
+
+  beforeEach(() => {
+    __resetWsStateForTest();
+    localStorage.clear();
+    vi.restoreAllMocks();
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      value: true,
+    });
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+  });
+
+  it("bounds auto-reconnect to 3 attempts with backoff, stops hammering, and recovers on manual retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const sockets = installMockWebSocket();
+      seedRemoteBackend();
+
+      const transitions: Array<{ phase: string; attempt: number }> = [];
+      const unsub = subscribeRemoteConnectionState(() => {
+        const s = getRemoteConnectionState();
+        transitions.push({ phase: s.phase, attempt: s.attempt });
+      });
+
+      const reconnectHandler = vi.fn();
+      const unlisten = await backendListen("ws-reconnected", reconnectHandler);
+      expect(sockets).toHaveLength(1);
+      expect(getRemoteConnectionState().phase).toBe("connecting");
+
+      // Initial open -> connected
+      sockets[0].readyState = 1;
+      sockets[0].onopen?.();
+      expect(getRemoteConnectionState()).toMatchObject({
+        phase: "connected",
+        backendId: "remote-win",
+        backendName: "windows (100.117.71.85)",
+        attempt: 0,
+        maxAttempts: MAX_REMOTE_RECONNECT_ATTEMPTS,
+      });
+
+      // Drop -> attempt 1/3 scheduled at REMOTE_RECONNECT_DELAYS_MS[0] (1500ms)
+      sockets[0].readyState = 3;
+      sockets[0].onclose?.();
+      expect(getRemoteConnectionState()).toMatchObject({
+        phase: "reconnecting",
+        attempt: 1,
+        maxAttempts: 3,
+      });
+
+      vi.advanceTimersByTime(REMOTE_RECONNECT_DELAYS_MS[0]);
+      expect(sockets).toHaveLength(2);
+
+      // Attempt 1 fails -> attempt 2/3 scheduled at 3000ms
+      sockets[1].readyState = 3;
+      sockets[1].onclose?.();
+      expect(getRemoteConnectionState()).toMatchObject({
+        phase: "reconnecting",
+        attempt: 2,
+        maxAttempts: 3,
+      });
+
+      vi.advanceTimersByTime(REMOTE_RECONNECT_DELAYS_MS[1] - 1);
+      expect(sockets).toHaveLength(2);
+      vi.advanceTimersByTime(1);
+      expect(sockets).toHaveLength(3);
+
+      // Attempt 2 fails -> attempt 3/3 scheduled at 5000ms
+      sockets[2].readyState = 3;
+      sockets[2].onclose?.();
+      expect(getRemoteConnectionState()).toMatchObject({
+        phase: "reconnecting",
+        attempt: 3,
+        maxAttempts: 3,
+      });
+
+      vi.advanceTimersByTime(REMOTE_RECONNECT_DELAYS_MS[2]);
+      expect(sockets).toHaveLength(4);
+
+      // Attempt 3 fails -> exhausted -> disconnected, no more timers
+      sockets[3].readyState = 3;
+      sockets[3].onclose?.();
+      expect(getRemoteConnectionState()).toMatchObject({
+        phase: "disconnected",
+        attempt: 3,
+        maxAttempts: 3,
+        offline: false,
+      });
+
+      // Long idle wait does not spawn any additional sockets
+      vi.advanceTimersByTime(60_000);
+      expect(sockets).toHaveLength(4);
+
+      // Manual Retry resets to 1/3 and immediately attempts reconnect
+      retryRemoteConnection();
+      expect(getRemoteConnectionState()).toMatchObject({
+        phase: "reconnecting",
+        attempt: 1,
+        maxAttempts: 3,
+      });
+      expect(sockets).toHaveLength(5);
+
+      // Recovery on open -> connected + ws-reconnected
+      sockets[4].readyState = 1;
+      sockets[4].onopen?.();
+      expect(getRemoteConnectionState()).toMatchObject({
+        phase: "connected",
+        attempt: 0,
+      });
+      expect(reconnectHandler).toHaveBeenCalledTimes(1);
+      expect(transitions.some((t) => t.phase === "disconnected")).toBe(true);
+
+      unlisten();
+      unsub();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("handles offline/online and visibilitychange recovery cleanly, including zombie socket health check", async () => {
+    vi.useFakeTimers();
+    try {
+      const sockets = installMockWebSocket();
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      seedRemoteBackend();
+
+      const unlisten = await backendListen("ws-reconnected", vi.fn());
+      sockets[0].readyState = 1;
+      sockets[0].onopen?.();
+      expect(getRemoteConnectionState().phase).toBe("connected");
+
+      // Going offline transitions immediately to disconnected (offline: true) without burning retries
+      Object.defineProperty(navigator, "onLine", {
+        configurable: true,
+        value: false,
+      });
+      window.dispatchEvent(new Event("offline"));
+      expect(getRemoteConnectionState()).toMatchObject({
+        phase: "disconnected",
+        offline: true,
+      });
+      vi.advanceTimersByTime(30_000);
+      expect(sockets).toHaveLength(1);
+
+      // Coming back online automatically kicks off a fresh reconnect (1/3)
+      Object.defineProperty(navigator, "onLine", {
+        configurable: true,
+        value: true,
+      });
+      window.dispatchEvent(new Event("online"));
+      expect(getRemoteConnectionState()).toMatchObject({
+        phase: "reconnecting",
+        attempt: 1,
+        offline: false,
+      });
+      expect(sockets).toHaveLength(2);
+      sockets[1].readyState = 1;
+      sockets[1].onopen?.();
+      expect(getRemoteConnectionState().phase).toBe("connected");
+
+      // Returning from background with a zombie OPEN socket whose /api/health fails enters reconnecting
+      fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.waitFor(() => {
+        expect(getRemoteConnectionState()).toMatchObject({
+          phase: "reconnecting",
+          attempt: 1,
+        });
+      });
+
+      // Exhaust remaining attempts -> disconnected
+      vi.advanceTimersByTime(REMOTE_RECONNECT_DELAYS_MS[0]);
+      sockets[2].onclose?.();
+      vi.advanceTimersByTime(REMOTE_RECONNECT_DELAYS_MS[1]);
+      sockets[3].onclose?.();
+      vi.advanceTimersByTime(REMOTE_RECONNECT_DELAYS_MS[2]);
+      sockets[4].onclose?.();
+      expect(getRemoteConnectionState().phase).toBe("disconnected");
+
+      // Returning to foreground from disconnected auto-triggers a fresh reconnect attempt
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(getRemoteConnectionState()).toMatchObject({
+        phase: "reconnecting",
+        attempt: 1,
+      });
+      expect(sockets).toHaveLength(6);
+      sockets[5].readyState = 1;
+      sockets[5].onopen?.();
+      expect(getRemoteConnectionState().phase).toBe("connected");
+
+      unlisten();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("transitions to reconnecting on remote RPC network failure without false disconnects on local Tauri mode", async () => {
+    vi.useFakeTimers();
+    try {
+      const sockets = installMockWebSocket();
+      const fetchMock = vi.fn().mockRejectedValueOnce(new TypeError("NetworkError"));
+      vi.stubGlobal("fetch", fetchMock);
+      seedRemoteBackend();
+
+      const unlisten = await backendListen("session-updated", vi.fn());
+      sockets[0].readyState = 1;
+      sockets[0].onopen?.();
+      expect(getRemoteConnectionState().phase).toBe("connected");
+
+      await expect(backendInvoke("list_projects")).rejects.toThrow("NetworkError");
+      expect(getRemoteConnectionState()).toMatchObject({
+        phase: "reconnecting",
+        attempt: 1,
+      });
+
+      unlisten();
+
+      // Switch to local embedded Tauri mode: never reports disconnected even when offline
+      (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+      removeRemoteBackend("remote-win");
+      expect(getRemoteConnectionState().phase).toBe("local");
+
+      Object.defineProperty(navigator, "onLine", {
+        configurable: true,
+        value: false,
+      });
+      window.dispatchEvent(new Event("offline"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(await checkRemoteConnectionHealth()).toBe(true);
+      expect(getRemoteConnectionState().phase).toBe("local");
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+      vi.useRealTimers();
+    }
   });
 });
