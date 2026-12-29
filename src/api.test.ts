@@ -1856,6 +1856,7 @@ describe("api Tauri invoke wrappers", () => {
   });
 
   it("throws when browser popup blocker blocks openSessionWindow or openWorkspaceWindow", async () => {
+    api.resetPopoutWindowGuardsForTesting();
     const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
     try {
       await expect(
@@ -1869,7 +1870,7 @@ describe("api Tauri invoke wrappers", () => {
         ),
       ).rejects.toThrow(/blocked by the browser/i);
 
-      openSpy.mockReturnValue({} as Window);
+      openSpy.mockReturnValue({ closed: false, focus: vi.fn() } as unknown as Window);
       await expect(
         api.openSessionWindow("sess-ok", "Allowed Chat"),
       ).resolves.toBeUndefined();
@@ -1881,6 +1882,90 @@ describe("api Tauri invoke wrappers", () => {
         ),
       ).resolves.toBeUndefined();
     } finally {
+      api.resetPopoutWindowGuardsForTesting();
+      openSpy.mockRestore();
+    }
+  });
+
+  it("coalesces concurrent openSessionWindow and openWorkspaceWindow Tauri calls per key", async () => {
+    api.resetPopoutWindowGuardsForTesting();
+    const prevTauri = (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+
+    let resolveSession!: () => void;
+    let resolveWorkspace!: () => void;
+    mockedInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "open_session_window") {
+        return new Promise<void>((res) => {
+          resolveSession = res;
+        });
+      }
+      if (cmd === "open_workspace_window") {
+        return new Promise<void>((res) => {
+          resolveWorkspace = res;
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    try {
+      const p1 = api.openSessionWindow("sess-race", "Teamwork Chat");
+      const p2 = api.openSessionWindow("sess-race", "Teamwork Chat");
+      expect(p1).toBe(p2);
+      expect(mockedInvoke).toHaveBeenCalledTimes(1);
+      expect(mockedInvoke).toHaveBeenCalledWith("open_session_window", {
+        sessionId: "sess-race",
+        title: "Teamwork Chat",
+      });
+
+      const w1 = api.openWorkspaceWindow("inbox", { detachedWorkspace: "inbox" }, "Inbox");
+      const w2 = api.openWorkspaceWindow("inbox", { detachedWorkspace: "inbox" }, "Inbox");
+      expect(w1).toBe(w2);
+      expect(mockedInvoke).toHaveBeenCalledTimes(2);
+
+      resolveSession();
+      resolveWorkspace();
+      await Promise.all([p1, p2, w1, w2]);
+
+      // Once settled, a subsequent call can invoke again (e.g. to refocus)
+      mockedInvoke.mockResolvedValueOnce(undefined);
+      await api.openSessionWindow("sess-race", "Teamwork Chat");
+      expect(mockedInvoke).toHaveBeenCalledTimes(3);
+    } finally {
+      api.resetPopoutWindowGuardsForTesting();
+      if (prevTauri === undefined) {
+        delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+      } else {
+        (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = prevTauri;
+      }
+    }
+  });
+
+  it("reuses and focuses an existing open web popup instead of spawning duplicates", async () => {
+    api.resetPopoutWindowGuardsForTesting();
+    const fakePopup = { closed: false, focus: vi.fn() };
+    const openSpy = vi
+      .spyOn(window, "open")
+      .mockReturnValue(fakePopup as unknown as Window);
+    try {
+      await api.openSessionWindow("sess-web-1", "Web Chat");
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      expect(fakePopup.focus).toHaveBeenCalledTimes(1);
+
+      // Second call while popup is still open focuses existing popup without window.open
+      await api.openSessionWindow("sess-web-1", "Web Chat");
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      expect(fakePopup.focus).toHaveBeenCalledTimes(2);
+
+      // Once closed, calling openSessionWindow opens a fresh popup
+      fakePopup.closed = true;
+      const nextPopup = { closed: false, focus: vi.fn() };
+      openSpy.mockReturnValue(nextPopup as unknown as Window);
+      await api.openSessionWindow("sess-web-1", "Web Chat");
+      expect(openSpy).toHaveBeenCalledTimes(2);
+      expect(nextPopup.focus).toHaveBeenCalledTimes(1);
+    } finally {
+      api.resetPopoutWindowGuardsForTesting();
       openSpy.mockRestore();
     }
   });

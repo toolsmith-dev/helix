@@ -752,8 +752,9 @@ interface SessionViewProps {
   isVisible?: boolean;
   focusRequestToken?: number;
   onExpandTile?: () => void;
-  onDetachWindow?: () => void;
-  onDockToMainWindow?: () => void;
+  onDetachWindow?: () => void | Promise<unknown>;
+  isDetachingWindow?: boolean;
+  onDockToMainWindow?: () => void | Promise<unknown>;
   onTileHeaderPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
   settings?: AppSettings;
   onUpdateSettings?: (patch: Partial<AppSettings>) => void;
@@ -1044,6 +1045,7 @@ export default function SessionView({
   focusRequestToken = 0,
   onExpandTile,
   onDetachWindow,
+  isDetachingWindow = false,
   onDockToMainWindow,
   onTileHeaderPointerDown,
   settings,
@@ -1078,6 +1080,64 @@ export default function SessionView({
   const [input, setInputState] = useState(() => getSessionDraft(session.id));
   const sessionIdRef = useRef(session.id);
   sessionIdRef.current = session.id;
+  const detachingWindowRef = useRef(false);
+  const [isDetachingLocal, setIsDetachingLocal] = useState(false);
+  const dockingWindowRef = useRef(false);
+  const [isDockingLocal, setIsDockingLocal] = useState(false);
+
+  const isDetachButtonDisabled = isDetachingWindow || isDetachingLocal;
+
+  const triggerDetachWindow = () => {
+    if (!onDetachWindow || isDetachingWindow || detachingWindowRef.current) {
+      return;
+    }
+    detachingWindowRef.current = true;
+    setIsDetachingLocal(true);
+    if (showSidePanel && sidePanelTab === "browser") {
+      markPendingBrowserTransferOpen(session.id);
+    }
+    try {
+      const result = onDetachWindow();
+      if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+        void Promise.resolve(result).finally(() => {
+          detachingWindowRef.current = false;
+          setIsDetachingLocal(false);
+        });
+      } else {
+        detachingWindowRef.current = false;
+        setIsDetachingLocal(false);
+      }
+    } catch {
+      detachingWindowRef.current = false;
+      setIsDetachingLocal(false);
+    }
+  };
+
+  const triggerDockToMainWindow = () => {
+    if (!onDockToMainWindow || dockingWindowRef.current) {
+      return;
+    }
+    dockingWindowRef.current = true;
+    setIsDockingLocal(true);
+    if (showSidePanel && sidePanelTab === "browser") {
+      markPendingBrowserTransferOpen(session.id);
+    }
+    try {
+      const result = onDockToMainWindow();
+      if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+        void Promise.resolve(result).finally(() => {
+          dockingWindowRef.current = false;
+          setIsDockingLocal(false);
+        });
+      } else {
+        dockingWindowRef.current = false;
+        setIsDockingLocal(false);
+      }
+    } catch {
+      dockingWindowRef.current = false;
+      setIsDockingLocal(false);
+    }
+  };
   const setInput = useCallback(
     (next: string | ((prev: string) => string)) => {
       setInputState((prev) => {
@@ -10755,14 +10815,12 @@ export default function SessionView({
                     <button
                       type="button"
                       role="menuitem"
+                      disabled={isDetachButtonDisabled}
                       onClick={() => {
                         setShowHeaderOverflowMenu(false);
-                        if (showSidePanel && sidePanelTab === "browser") {
-                          markPendingBrowserTransferOpen(session.id);
-                        }
-                        onDetachWindow();
+                        triggerDetachWindow();
                       }}
-                      className="md:hidden w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-left hover:bg-accent"
+                      className="md:hidden w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-left hover:bg-accent disabled:opacity-50 disabled:pointer-events-none"
                     >
                       <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" />
                       <span>Pop out to window</span>
@@ -10975,14 +11033,12 @@ export default function SessionView({
               type="button"
               variant="ghost"
               size="icon"
+              disabled={isDetachButtonDisabled}
               aria-label="Pop out to window"
               title="Pop out to new window"
               onClick={(e) => {
                 e.stopPropagation();
-                if (showSidePanel && sidePanelTab === "browser") {
-                  markPendingBrowserTransferOpen(session.id);
-                }
-                onDetachWindow();
+                triggerDetachWindow();
               }}
               className={cn(
                 compact ? "h-6 w-6" : "hidden md:inline-flex md:h-7 md:w-7",
@@ -10997,14 +11053,12 @@ export default function SessionView({
               type="button"
               variant="ghost"
               size="icon"
+              disabled={isDockingLocal}
               aria-label="Dock to main window"
               title="Dock back into main window"
               onClick={(e) => {
                 e.stopPropagation();
-                if (showSidePanel && sidePanelTab === "browser") {
-                  markPendingBrowserTransferOpen(session.id);
-                }
-                onDockToMainWindow();
+                triggerDockToMainWindow();
               }}
               className="h-9 w-9 md:h-7 md:w-7 text-muted-foreground hover:text-foreground"
             >

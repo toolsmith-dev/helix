@@ -2511,29 +2511,73 @@ export const resetMicrophonePermission = async (
   await tauriInvoke("voice_reset_microphone_permission", { origin, allow });
 };
 
-export const openSessionWindow = async (
+const inFlightSessionWindows = new Map<string, Promise<void>>();
+const inFlightWorkspaceWindows = new Map<string, Promise<void>>();
+const openWebSessionPopups = new Map<string, Window>();
+const openWebWorkspacePopups = new Map<string, Window>();
+
+export const resetPopoutWindowGuardsForTesting = (): void => {
+  inFlightSessionWindows.clear();
+  inFlightWorkspaceWindows.clear();
+  openWebSessionPopups.clear();
+  openWebWorkspacePopups.clear();
+};
+
+export const openSessionWindow = (
   sessionId: string,
   title?: string,
 ): Promise<void> => {
-  if (isTauriEnv()) {
-    await tauriInvoke("open_session_window", {
-      sessionId,
-      title: title ?? null,
-    });
-    return;
+  const existingInFlight = inFlightSessionWindows.get(sessionId);
+  if (existingInFlight) {
+    return existingInFlight;
   }
-  if (typeof window !== "undefined") {
-    const url = new URL(window.location.href);
-    url.searchParams.set("detachedSession", sessionId);
-    const popup = window.open(url.toString(), `helix-session-${sessionId}`);
-    if (!popup) {
-      throw new Error(
-        "Pop-out window was blocked by the browser. Allow pop-ups for this site and try again.",
-      );
+
+  const pending = (async (): Promise<void> => {
+    if (isTauriEnv()) {
+      await tauriInvoke("open_session_window", {
+        sessionId,
+        title: title ?? null,
+      });
+      return;
     }
-    return;
-  }
-  throw new Error("Pop-out windows are unavailable in this environment.");
+    if (typeof window !== "undefined") {
+      const existingPopup = openWebSessionPopups.get(sessionId);
+      if (existingPopup && !existingPopup.closed) {
+        try {
+          existingPopup.focus();
+        } catch {
+          // ignore focus restrictions
+        }
+        return;
+      }
+      if (existingPopup) {
+        openWebSessionPopups.delete(sessionId);
+      }
+      const url = new URL(window.location.href);
+      url.searchParams.set("detachedSession", sessionId);
+      const popup = window.open(url.toString(), `helix-session-${sessionId}`);
+      if (!popup) {
+        throw new Error(
+          "Pop-out window was blocked by the browser. Allow pop-ups for this site and try again.",
+        );
+      }
+      openWebSessionPopups.set(sessionId, popup);
+      try {
+        popup.focus();
+      } catch {
+        // ignore focus restrictions
+      }
+      return;
+    }
+    throw new Error("Pop-out windows are unavailable in this environment.");
+  })().finally(() => {
+    if (inFlightSessionWindows.get(sessionId) === pending) {
+      inFlightSessionWindows.delete(sessionId);
+    }
+  });
+
+  inFlightSessionWindows.set(sessionId, pending);
+  return pending;
 };
 
 export const focusSessionWindow = async (
@@ -2554,36 +2598,68 @@ export const reattachSessionWindow = async (
   await tauriInvoke("reattach_session_window", { sessionId });
 };
 
-export const openWorkspaceWindow = async (
+export const openWorkspaceWindow = (
   windowKey: string,
   queryParams: Record<string, string>,
   title?: string,
 ): Promise<void> => {
-  const params = new URLSearchParams(queryParams);
-  const query = params.toString();
-  if (isTauriEnv()) {
-    await tauriInvoke("open_workspace_window", {
-      windowKey,
-      query,
-      title: title ?? null,
-    });
-    return;
+  const existingInFlight = inFlightWorkspaceWindows.get(windowKey);
+  if (existingInFlight) {
+    return existingInFlight;
   }
-  if (typeof window !== "undefined") {
-    const url = new URL(window.location.href);
-    url.search = "";
-    for (const [k, v] of Object.entries(queryParams)) {
-      url.searchParams.set(k, v);
+
+  const pending = (async (): Promise<void> => {
+    const params = new URLSearchParams(queryParams);
+    const query = params.toString();
+    if (isTauriEnv()) {
+      await tauriInvoke("open_workspace_window", {
+        windowKey,
+        query,
+        title: title ?? null,
+      });
+      return;
     }
-    const popup = window.open(url.toString(), `helix-workspace-${windowKey}`);
-    if (!popup) {
-      throw new Error(
-        "Pop-out window was blocked by the browser. Allow pop-ups for this site and try again.",
-      );
+    if (typeof window !== "undefined") {
+      const existingPopup = openWebWorkspacePopups.get(windowKey);
+      if (existingPopup && !existingPopup.closed) {
+        try {
+          existingPopup.focus();
+        } catch {
+          // ignore focus restrictions
+        }
+        return;
+      }
+      if (existingPopup) {
+        openWebWorkspacePopups.delete(windowKey);
+      }
+      const url = new URL(window.location.href);
+      url.search = "";
+      for (const [k, v] of Object.entries(queryParams)) {
+        url.searchParams.set(k, v);
+      }
+      const popup = window.open(url.toString(), `helix-workspace-${windowKey}`);
+      if (!popup) {
+        throw new Error(
+          "Pop-out window was blocked by the browser. Allow pop-ups for this site and try again.",
+        );
+      }
+      openWebWorkspacePopups.set(windowKey, popup);
+      try {
+        popup.focus();
+      } catch {
+        // ignore focus restrictions
+      }
+      return;
     }
-    return;
-  }
-  throw new Error("Pop-out windows are unavailable in this environment.");
+    throw new Error("Pop-out windows are unavailable in this environment.");
+  })().finally(() => {
+    if (inFlightWorkspaceWindows.get(windowKey) === pending) {
+      inFlightWorkspaceWindows.delete(windowKey);
+    }
+  });
+
+  inFlightWorkspaceWindows.set(windowKey, pending);
+  return pending;
 };
 
 export const reattachWorkspaceWindow = async (

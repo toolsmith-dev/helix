@@ -228,6 +228,110 @@ describe("App (simple mode, preferences & windows)", () => {
     }
   });
 
+  it("disables Pop out to window and ignores rapid spam clicks while openSessionWindow is in flight", async () => {
+    const user = userEvent.setup();
+    const s1: Session = {
+      id: "s-spam-popout",
+      project_id: null,
+      title: "Teamwork Session",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([s1]);
+
+    let resolveOpen!: () => void;
+    vi.mocked(api.openSessionWindow).mockImplementation(
+      () =>
+        new Promise<void>((res) => {
+          resolveOpen = res;
+        }),
+    );
+
+    render(<App />);
+
+    await user.click(await screen.findByText("Teamwork Session"));
+    expect(
+      await screen.findByPlaceholderText("Type a message..."),
+    ).toBeInTheDocument();
+
+    const popoutBtn = screen.getByRole("button", { name: "Pop out to window" });
+    await user.click(popoutBtn);
+    expect(popoutBtn).toBeDisabled();
+
+    // Rapid second/third clicks while in flight must NOT call openSessionWindow again
+    await user.click(popoutBtn);
+    await user.click(popoutBtn);
+    expect(api.openSessionWindow).toHaveBeenCalledTimes(1);
+
+    resolveOpen();
+    await waitFor(() => {
+      expect(
+        screen.queryByPlaceholderText("Type a message..."),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("reattaches a non-captain session into the Simple Mode overlay drawer without replacing Captain", async () => {
+    const user = userEvent.setup();
+    const handlers = new Map<string, Array<(e: { payload: unknown }) => void>>();
+    vi.mocked(listen).mockImplementation(async (event, cb) => {
+      const list = handlers.get(event) ?? [];
+      list.push(cb as (e: { payload: unknown }) => void);
+      handlers.set(event, list);
+      return () => {};
+    });
+
+    const captainSession: Session = {
+      id: "cap-simple-reattach",
+      project_id: null,
+      title: "Workspace Captain",
+      session_kind: "captain",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:05:00Z",
+    };
+    const teamworkSession: Session = {
+      id: "tw-simple-reattach",
+      project_id: null,
+      title: "Teamwork Audit Run",
+      session_kind: "standard",
+      agent_connection_id: null,
+      acp_session_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:04:00Z",
+    };
+
+    vi.mocked(api.listProjects).mockResolvedValue([]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([
+      captainSession,
+      teamworkSession,
+    ]);
+
+    render(<App />);
+
+    // Switch to Simple Mode -> lands on primary Workspace Captain
+    await user.click(await screen.findByTestId("ui-mode-simple"));
+    await waitFor(() => {
+      expect(screen.getByTestId("simple-mode-bar")).toBeInTheDocument();
+    });
+
+    // Emit session-reattach for the non-captain Teamwork session
+    for (const cb of handlers.get("session-reattach") ?? []) {
+      cb({ payload: { sessionId: teamworkSession.id } });
+    }
+
+    // Should open in the Simple Mode overlay drawer (which has "Pop out to window")
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Pop out to window" }),
+      ).toBeInTheDocument();
+      expect(screen.getAllByText("Teamwork Audit Run").length).toBeGreaterThan(0);
+    });
+  });
+
   it("hides Pop out to new window on primary Captain chat in Simple Mode, but keeps it in Advanced Mode and for normal chats", async () => {
     const user = userEvent.setup();
     const workspaceCaptain: Session = {

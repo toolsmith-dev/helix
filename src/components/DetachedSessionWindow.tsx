@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { FolderKanban, Loader2, Minus, X } from "lucide-react";
 import {
@@ -18,6 +18,7 @@ import {
   subscribeToSystemTheme,
 } from "../themes";
 import type { Session } from "../types";
+import { closeDetachedWindowReliably } from "../utils/detachedWindowActions";
 import { useWindowMaximized } from "../utils/useWindowMaximized";
 import AppContextMenu from "./AppContextMenu";
 import AppTooltipLayer from "./AppTooltipLayer";
@@ -38,6 +39,8 @@ export default function DetachedSessionWindow({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [settings] = useState<AppSettings>(() => loadSettings());
+  const dockingRef = useRef(false);
+  const [isDocking, setIsDocking] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -133,6 +136,10 @@ export default function DetachedSessionWindow({
   }, []);
 
   const runWindowAction = (action: "minimize" | "maximize" | "close") => {
+    if (action === "close") {
+      void closeDetachedWindowReliably(isTauri);
+      return;
+    }
     try {
       const win = getCurrentWindow();
       if (action === "minimize") {
@@ -141,8 +148,6 @@ export default function DetachedSessionWindow({
         void Promise.resolve(win.toggleMaximize()).finally(() => {
           void syncMaximized();
         });
-      } else {
-        void win.close();
       }
     } catch {
       // ignore in non-Tauri / test environments
@@ -150,10 +155,19 @@ export default function DetachedSessionWindow({
   };
 
   const handleDock = async () => {
-    if (isTauri) {
-      await reattachSessionWindow(sessionId);
-    } else {
-      window.close();
+    if (dockingRef.current) return;
+    dockingRef.current = true;
+    setIsDocking(true);
+    try {
+      if (isTauri) {
+        await reattachSessionWindow(sessionId);
+      }
+    } catch (err) {
+      console.error("Failed to reattach detached session window:", err);
+    } finally {
+      await closeDetachedWindowReliably(isTauri);
+      dockingRef.current = false;
+      setIsDocking(false);
     }
   };
 
@@ -231,8 +245,9 @@ export default function DetachedSessionWindow({
             </p>
             <button
               type="button"
+              disabled={isDocking}
               onClick={() => void handleDock()}
-              className="px-3 py-1.5 rounded-md border border-border bg-card hover:bg-accent text-xs font-medium"
+              className="px-3 py-1.5 rounded-md border border-border bg-card hover:bg-accent text-xs font-medium disabled:opacity-50"
             >
               Dock to main window
             </button>
@@ -241,7 +256,7 @@ export default function DetachedSessionWindow({
           <SessionView
             session={session}
             onSessionUpdated={setSession}
-            onDockToMainWindow={() => void handleDock()}
+            onDockToMainWindow={() => handleDock()}
             isFocused={true}
             settings={settings}
           />

@@ -17,6 +17,24 @@ const apiMocks = vi.hoisted(() => ({
   reattachWorkspaceWindow: vi.fn().mockResolvedValue(undefined),
 }));
 
+const mockWindowState = vi.hoisted(() => ({
+  minimize: vi.fn(),
+  toggleMaximize: vi.fn(),
+  close: vi.fn(),
+  destroy: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    minimize: mockWindowState.minimize,
+    toggleMaximize: mockWindowState.toggleMaximize,
+    close: mockWindowState.close,
+    destroy: mockWindowState.destroy,
+    isMaximized: vi.fn(() => Promise.resolve(false)),
+    onResized: vi.fn(() => Promise.resolve(() => {})),
+  }),
+}));
+
 vi.mock("../api", () => apiMocks);
 vi.mock("../backend", () => ({
   isTauriEnv: vi.fn(() => true),
@@ -44,6 +62,8 @@ vi.mock("./sourceControl/IssueDetailView", () => ({
 describe("DetachedWorkspaceWindow", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockWindowState.close.mockReset().mockResolvedValue(undefined);
+    mockWindowState.destroy.mockReset().mockResolvedValue(undefined);
   });
 
   it("parses and builds workspace window descriptors for all workspace kinds", () => {
@@ -129,5 +149,39 @@ describe("DetachedWorkspaceWindow", () => {
     await waitFor(() => {
       expect(screen.getByTestId("mock-issues")).toBeInTheDocument();
     });
+  });
+
+  it("falls back to destroy() when closing fails and still closes when dock IPC rejects", async () => {
+    const user = userEvent.setup();
+    const consoleErrSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    try {
+      apiMocks.reattachWorkspaceWindow.mockRejectedValueOnce(
+        new Error("IPC unavailable"),
+      );
+      mockWindowState.close.mockRejectedValueOnce(new Error("close blocked"));
+
+      render(
+        <DetachedWorkspaceWindow
+          workspace={{ kind: "inbox", title: "Inbox" }}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId("mock-inbox")).toBeInTheDocument();
+      });
+
+      await user.click(
+        screen.getByRole("button", { name: "Dock to main window" }),
+      );
+
+      await waitFor(() => {
+        expect(mockWindowState.close).toHaveBeenCalledTimes(1);
+        expect(mockWindowState.destroy).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      consoleErrSpy.mockRestore();
+    }
   });
 });
