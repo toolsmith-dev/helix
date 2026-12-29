@@ -175,6 +175,8 @@ describe("i18n foundation", () => {
     );
     expect(i18n.t("modals:firstRun.title")).toBe("设置 Helix");
     expect(i18n.t("modals:projectCreate.title")).toBe("创建项目");
+    expect(i18n.t("chat:composer.stop")).toBe("停止");
+    expect(i18n.t("chat:workingStatus.thinking")).toBe("正在思考…");
 
     const resolvedEs = await setLanguagePreference("es");
     expect(resolvedEs).toBe("es");
@@ -186,6 +188,8 @@ describe("i18n foundation", () => {
     expect(i18n.t("captain:workstreams.title")).toBe("Flujos de trabajo activos");
     expect(i18n.t("inbox:header.title")).toBe("Bandeja de entrada");
     expect(i18n.t("modals:firstRun.title")).toBe("Configurar Helix");
+    expect(i18n.t("chat:composer.stop")).toBe("Detener");
+    expect(i18n.t("chat:workingStatus.working")).toBe("Trabajando…");
 
     const resolvedDe = await setLanguagePreference("de");
     expect(resolvedDe).toBe("de");
@@ -197,6 +201,8 @@ describe("i18n foundation", () => {
     expect(i18n.t("captain:workstreams.title")).toBe("Aktive Workstreams");
     expect(i18n.t("inbox:header.title")).toBe("Posteingang");
     expect(i18n.t("modals:firstRun.title")).toBe("Helix einrichten");
+    expect(i18n.t("chat:composer.stop")).toBe("Stopp");
+    expect(i18n.t("chat:workingStatus.responding")).toBe("Antwortet…");
 
     const resolvedFr = await setLanguagePreference("fr");
     expect(resolvedFr).toBe("fr");
@@ -208,6 +214,8 @@ describe("i18n foundation", () => {
     expect(i18n.t("captain:workstreams.title")).toBe("Flux de travail actifs");
     expect(i18n.t("inbox:header.title")).toBe("Boîte de réception");
     expect(i18n.t("modals:firstRun.title")).toBe("Configurer Helix");
+    expect(i18n.t("chat:composer.stop")).toBe("Arrêter");
+    expect(i18n.t("chat:workingStatus.runningTool")).toBe("Exécution de l'outil…");
 
     const resolvedAutoZh = await setLanguagePreference("auto", "zh-CN");
     expect(resolvedAutoZh).toBe("zh-CN");

@@ -29,6 +29,7 @@
     "queuedAfterCaptainReview": "En file — envoyé dès que Captain aura fini l'examen",
     "queuedCaptainNext": "En file — sera envoyé ensuite (sans interrompre)",
     "connectingToAgent": "Connexion à l'agent…",
+    "stop": "Arrêter",
     "stopGeneration": "Arrêter la génération",
     "stoppingGeneration": "Arrêt de la génération",
     "stopping": "Arrêt…",
@@ -44,6 +45,12 @@
     "modeSwitched": "Mode : {{mode}}",
     "effortSwitched": "Réflexion : {{level}}",
     "pressEscAgainToStop": "Appuyez encore sur Échap pour arrêter la génération"
+  },
+  "workingStatus": {
+    "thinking": "Réflexion…",
+    "runningTool": "Exécution de l'outil…",
+    "responding": "Réponse en cours…",
+    "working": "En cours…"
   },
   "emptyState": {
     "startConversation": "Démarrer une conversation",

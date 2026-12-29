@@ -29,6 +29,7 @@
     "queuedAfterCaptainReview": "En cola — se envía justo cuando Captain termine de revisar",
     "queuedCaptainNext": "En cola — se enviará a continuación (sin interrumpir)",
     "connectingToAgent": "Conectando con el agente…",
+    "stop": "Detener",
     "stopGeneration": "Detener generación",
     "stoppingGeneration": "Deteniendo generación",
     "stopping": "Deteniendo…",
@@ -44,6 +45,12 @@
     "modeSwitched": "Modo: {{mode}}",
     "effortSwitched": "Razonamiento: {{level}}",
     "pressEscAgainToStop": "Pulsa Esc de nuevo para detener la generación"
+  },
+  "workingStatus": {
+    "thinking": "Pensando…",
+    "runningTool": "Ejecutando herramienta…",
+    "responding": "Respondiendo…",
+    "working": "Trabajando…"
   },
   "emptyState": {
     "startConversation": "Inicia una conversación",

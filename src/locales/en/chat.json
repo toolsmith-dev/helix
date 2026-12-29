@@ -29,6 +29,7 @@
     "queuedAfterCaptainReview": "Queued — sends right after Captain finishes reviewing",
     "queuedCaptainNext": "Queued — will send next (won't interrupt current turn)",
     "connectingToAgent": "Connecting to agent…",
+    "stop": "Stop",
     "stopGeneration": "Stop generation",
     "stoppingGeneration": "Stopping generation",
     "stopping": "Stopping…",
@@ -44,6 +45,12 @@
     "modeSwitched": "Mode: {{mode}}",
     "effortSwitched": "Thinking: {{level}}",
     "pressEscAgainToStop": "Press Esc again to stop generation"
+  },
+  "workingStatus": {
+    "thinking": "Thinking…",
+    "runningTool": "Running tool…",
+    "responding": "Responding…",
+    "working": "Working…"
   },
   "emptyState": {
     "startConversation": "Start a conversation",

@@ -478,21 +478,25 @@ describe("SessionView (optimistic send feedback)", () => {
       ).toBeInTheDocument();
     });
 
-    // Empty while busy: muted Send/Queue button stays rightmost beside secondary Stop
-    const stopBtn = screen.getByTestId("composer-stop-btn");
-    const idleQueueBtn = screen.getByTestId("composer-queue-submit-btn");
+    // Empty while busy: Stop lives on the docked working status bar above <form>,
+    // while muted Send/Queue button stays alone inside <form>
+    const form = textarea.closest("form")!;
+    const workingBar = screen.getByTestId("working-status-bar");
+    expect(workingBar.nextElementSibling).toBe(form);
+    const stopBtn = within(workingBar).getByTestId("composer-stop-btn");
+    expect(within(form).queryByTestId("composer-stop-btn")).not.toBeInTheDocument();
+    expect(stopBtn).toBeEnabled();
+
+    const idleQueueBtn = within(form).getByTestId("composer-queue-submit-btn");
     expect(idleQueueBtn).toBeDisabled();
     expect(idleQueueBtn).toHaveAttribute("aria-label", "Queue next message");
-    expect(
-      stopBtn.compareDocumentPosition(idleQueueBtn) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
 
     const busyInput = screen.getByPlaceholderText(/Working…/i);
     fireEvent.change(busyInput, { target: { value: "Queued follow-up" } });
-    const activeQueueBtn = screen.getByTestId("composer-queue-submit-btn");
+    const activeQueueBtn = within(form).getByTestId("composer-queue-submit-btn");
     expect(activeQueueBtn).toBeEnabled();
     expect(activeQueueBtn).toHaveAttribute("aria-label", "Queue message");
+    expect(within(form).queryByTestId("composer-stop-btn")).not.toBeInTheDocument();
     await user.click(activeQueueBtn);
 
     // Immediately visible in PendingMessagesBar even before enqueuePendingMessage resolves!
