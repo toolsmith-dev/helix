@@ -563,6 +563,9 @@ export interface CaptainWorkstreamSummary {
   prState?: string | null;
   startedAt?: string | null;
   completedAt?: string | null;
+  activeWakeupCount?: number | null;
+  nextWakeupAt?: string | null;
+  nextWakeupLabel?: string | null;
   createdAt: string;
   updatedAt: string;
 }

@@ -281,6 +281,7 @@ export type WorkstreamFilterKey =
   | "needs_you"
   | "failed"
   | "running"
+  | "watching"
   | "queued"
   | "ready"
   | "idle"
@@ -290,6 +291,7 @@ const DEFAULT_WORKSTREAM_FILTERS: Record<WorkstreamFilterKey, boolean> = {
   needs_you: true,
   failed: true,
   running: true,
+  watching: true,
   queued: true,
   ready: true,
   idle: true,
@@ -300,11 +302,23 @@ const WORKSTREAM_FILTER_PRIORITY: Record<WorkstreamFilterKey, number> = {
   needs_you: 0,
   failed: 1,
   running: 2,
-  queued: 3,
-  ready: 4,
-  idle: 5,
-  merged: 6,
+  watching: 3,
+  queued: 4,
+  ready: 5,
+  idle: 6,
+  merged: 7,
 };
+
+export function hasActiveWakeup(ws: CaptainWorkstreamSummary): boolean {
+  return typeof ws.activeWakeupCount === "number" && ws.activeWakeupCount > 0;
+}
+
+export function isWatchingWorkstream(ws: CaptainWorkstreamSummary): boolean {
+  if ((ws.dismissedAt && !hasActiveWakeup(ws)) || ws.isQueued) return false;
+  const state = resolveWorkstreamState(ws);
+  if (state === "running" || ws.isRunning) return false;
+  return hasActiveWakeup(ws);
+}
 
 export function resolveWorkstreamFilterKey(
   ws: CaptainWorkstreamSummary,
@@ -312,14 +326,58 @@ export function resolveWorkstreamFilterKey(
   if (ws.isQueued && !ws.hasPendingPermission && !ws.hasPendingQuestion) {
     return "queued";
   }
-  return resolveWorkstreamState(ws);
+  const state = resolveWorkstreamState(ws);
+  if (
+    hasActiveWakeup(ws) &&
+    state !== "needs_you" &&
+    state !== "failed" &&
+    state !== "running"
+  ) {
+    return "watching";
+  }
+  return state;
 }
 
 export function isActiveNonMergedWorkstream(
   ws: CaptainWorkstreamSummary,
 ): boolean {
-  if (ws.dismissedAt) return false;
+  if (ws.dismissedAt && !hasActiveWakeup(ws)) return false;
   return resolveWorkstreamFilterKey(ws) !== "merged";
+}
+
+function formatWakeupCountdownText(
+  nextWakeupAt: string | null | undefined,
+  nowMs: number,
+  t: TFunction<"captain">,
+): string | null {
+  if (!nextWakeupAt) return null;
+  const targetMs = Date.parse(nextWakeupAt);
+  if (Number.isNaN(targetMs)) return null;
+  const diffSec = Math.round((targetMs - nowMs) / 1000);
+  if (diffSec <= 0) {
+    return t("workstreams.watching.checking");
+  }
+  let time: string;
+  if (diffSec < 60) {
+    time = `${diffSec}s`;
+  } else {
+    const mins = Math.floor(diffSec / 60);
+    const remSec = diffSec % 60;
+    if (mins < 60) {
+      time = remSec > 0 && mins < 5 ? `${mins}m ${remSec}s` : `${mins}m`;
+    } else {
+      const hours = Math.floor(mins / 60);
+      const remMins = mins % 60;
+      if (hours < 24) {
+        time = remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
+      } else {
+        const days = Math.floor(hours / 24);
+        const remHours = hours % 24;
+        time = remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+      }
+    }
+  }
+  return t("workstreams.watching.inTime", { time });
 }
 
 function parseTimestampMs(ts?: string | null): number {
@@ -722,12 +780,21 @@ export default function CaptainWorkstreamsDrawer({
   }, [onClose, stopConfirmTarget, openMenu]);
 
   const activeWorkstreams = useMemo(
-    () => workstreams.filter((w) => !w.dismissedAt),
+    () => workstreams.filter((w) => !w.dismissedAt || hasActiveWakeup(w)),
     [workstreams],
   );
   const dismissedWorkstreams = useMemo(
-    () => workstreams.filter((w) => Boolean(w.dismissedAt)),
+    () =>
+      workstreams.filter((w) => Boolean(w.dismissedAt) && !hasActiveWakeup(w)),
     [workstreams],
+  );
+
+  const visibleWorkstreams = useMemo(
+    () =>
+      activeWorkstreams
+        .filter((ws) => enabledFilters[resolveWorkstreamFilterKey(ws)])
+        .sort(compareWorkstreamsByPriority),
+    [activeWorkstreams, enabledFilters],
   );
 
   const hasLiveActiveWorkstream = useMemo(
@@ -741,11 +808,22 @@ export default function CaptainWorkstreamsDrawer({
     [activeWorkstreams],
   );
 
+  const hasVisibleWatchingCountdown = useMemo(
+    () =>
+      visibleWorkstreams.some(
+        (ws) => isWatchingWorkstream(ws) && Boolean(ws.nextWakeupAt),
+      ),
+    [visibleWorkstreams],
+  );
+
+  const needsOneSecondTicker =
+    hasLiveActiveWorkstream || hasVisibleWatchingCountdown;
+
   const hasSettledTimingWorkstream = useMemo(
     () =>
       workstreams.some(
         (ws) =>
-          Boolean(ws.dismissedAt) ||
+          (Boolean(ws.dismissedAt) && !hasActiveWakeup(ws)) ||
           (!ws.isQueued &&
             resolveWorkstreamState(ws) !== "running" &&
             !ws.isRunning),
@@ -753,25 +831,26 @@ export default function CaptainWorkstreamsDrawer({
     [workstreams],
   );
 
-  // Tick every 1s only while the drawer is mounted and at least 1 active workstream is running/queued.
+  // Tick every 1s only while the drawer is mounted and at least 1 active workstream is running/queued
+  // or at least 1 visible watching workstream has a live wakeup countdown (`nextWakeupAt`).
   useEffect(() => {
-    if (!hasLiveActiveWorkstream) return;
+    if (!needsOneSecondTicker) return;
     setNowMs(Date.now());
     const intervalId = window.setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
     return () => window.clearInterval(intervalId);
-  }, [hasLiveActiveWorkstream]);
+  }, [needsOneSecondTicker]);
 
   // Refresh completed/relative timestamps every 30s when no 1s timer is active.
   useEffect(() => {
-    if (hasLiveActiveWorkstream || !hasSettledTimingWorkstream) return;
+    if (needsOneSecondTicker || !hasSettledTimingWorkstream) return;
     setNowMs(Date.now());
     const intervalId = window.setInterval(() => {
       setNowMs(Date.now());
     }, 30_000);
     return () => window.clearInterval(intervalId);
-  }, [hasLiveActiveWorkstream, hasSettledTimingWorkstream]);
+  }, [needsOneSecondTicker, hasSettledTimingWorkstream]);
 
   const sortedCompletedWorkstreams = useMemo(
     () => sortCompletedWorkstreamsDesc(dismissedWorkstreams),
@@ -810,6 +889,7 @@ export default function CaptainWorkstreamsDrawer({
       needs_you: 0,
       failed: 0,
       running: 0,
+      watching: 0,
       queued: 0,
       ready: 0,
       idle: 0,
@@ -832,14 +912,6 @@ export default function CaptainWorkstreamsDrawer({
       [key]: !prev[key],
     }));
   };
-
-  const visibleWorkstreams = useMemo(
-    () =>
-      activeWorkstreams
-        .filter((ws) => enabledFilters[resolveWorkstreamFilterKey(ws)])
-        .sort(compareWorkstreamsByPriority),
-    [activeWorkstreams, enabledFilters],
-  );
 
   const filterPills: Array<{
     key: WorkstreamFilterKey;
@@ -878,6 +950,17 @@ export default function CaptainWorkstreamsDrawer({
       activeClassName:
         "bg-teal-500/15 text-teal-700 dark:text-teal-300 hover:bg-teal-500/20",
       dotClassName: "bg-teal-500 animate-pulse",
+    });
+  }
+  if (filterCounts.watching > 0) {
+    filterPills.push({
+      key: "watching",
+      text: t("workstreams.summaryCounts.watching", {
+        count: filterCounts.watching,
+      }),
+      activeClassName:
+        "bg-sky-500/15 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20",
+      dotClassName: "bg-sky-500 dark:bg-sky-400 animate-pulse",
     });
   }
   if (filterCounts.queued > 0) {
@@ -940,6 +1023,7 @@ export default function CaptainWorkstreamsDrawer({
   const hasActionableStates =
     filterCounts.needs_you > 0 ||
     filterCounts.failed > 0 ||
+    filterCounts.watching > 0 ||
     filterCounts.queued > 0;
   const hasDisabledNonMergedFilter = (
     Object.entries(enabledFilters) as Array<[WorkstreamFilterKey, boolean]>
@@ -961,6 +1045,34 @@ export default function CaptainWorkstreamsDrawer({
     const status = getWorkstreamStatusMeta(ws, t);
     const teamworkMeta = getTeamworkMeta(ws, t);
     const isRunning = !ws.isQueued && (status.state === "running" || ws.isRunning);
+    const isWatching = !isDismissed && isWatchingWorkstream(ws);
+    const wakeupCount = ws.activeWakeupCount ?? 0;
+    const watchingCountdown = isWatching
+      ? formatWakeupCountdownText(ws.nextWakeupAt, nowMs, t)
+      : null;
+    const watchingBadgeText = watchingCountdown
+      ? t("workstreams.watching.badgeWithCountdown", {
+          countdown: watchingCountdown,
+        })
+      : t("workstreams.status.watching");
+    const watchingNextTime =
+      ws.nextWakeupAt && !Number.isNaN(Date.parse(ws.nextWakeupAt))
+        ? new Date(ws.nextWakeupAt).toLocaleTimeString(i18n.language, {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          })
+        : watchingCountdown ?? t("workstreams.status.watching");
+    const watchingTooltip = ws.nextWakeupLabel?.trim()
+      ? t("workstreams.watching.tooltipWithLabel", {
+          label: ws.nextWakeupLabel.trim(),
+          count: wakeupCount,
+          next: watchingNextTime,
+        })
+      : t("workstreams.watching.tooltip", {
+          count: wakeupCount,
+          next: watchingNextTime,
+        });
     const isProjectCaptain = Boolean(ws.isProjectCaptain);
     const isHelper = Boolean(ws.isHelper);
     const nestedActiveCount = ws.nestedActiveWorkstreamCount ?? 0;
@@ -1150,6 +1262,7 @@ export default function CaptainWorkstreamsDrawer({
         aria-label={openAriaLabel}
         data-testid={`captain-workstream-${ws.sessionId}`}
         data-workstream-state={ws.isQueued ? "queued" : status.state}
+        data-watching={isWatching ? "true" : undefined}
         data-project-captain={isProjectCaptain ? "true" : undefined}
         data-helper={isHelper ? "true" : undefined}
         data-dismissed={isDismissed ? "true" : undefined}
@@ -1176,7 +1289,9 @@ export default function CaptainWorkstreamsDrawer({
                 ? "border-amber-500/35 bg-amber-500/[0.04] hover:border-amber-500/55 hover:bg-amber-500/[0.08]"
                 : status.state === "failed"
                   ? "border-red-500/30 bg-red-500/[0.03] hover:border-red-500/50 hover:bg-red-500/[0.06]"
-                  : "border-border/65 bg-background/75 hover:bg-accent/40 hover:border-border",
+                  : isWatching
+                    ? "border-sky-500/30 bg-sky-500/[0.04] dark:bg-sky-500/[0.06] hover:border-sky-500/50 hover:bg-sky-500/[0.08]"
+                    : "border-border/65 bg-background/75 hover:bg-accent/40 hover:border-border",
           isMenuOpen && "border-primary/40 bg-accent/35",
         )}
       >
@@ -1349,6 +1464,54 @@ export default function CaptainWorkstreamsDrawer({
           </div>
         )}
 
+        {/* Armed wakeup watching strip (preserves git outcome like Merged alongside live countdown) */}
+        {isWatching && (
+          <div
+            data-testid={`captain-workstream-watching-row-${ws.sessionId}`}
+            className="mt-1.5 pl-4 flex items-center gap-1.5 min-w-0 overflow-hidden"
+          >
+            <span
+              data-testid={`captain-workstream-watching-${ws.sessionId}`}
+              title={watchingTooltip}
+              className="inline-flex items-center gap-1 shrink-0 rounded-full border border-sky-500/30 bg-sky-500/12 dark:bg-sky-500/15 px-2 py-0.5 text-[10.5px] font-medium text-sky-700 dark:text-sky-300 tabular-nums leading-tight whitespace-nowrap"
+            >
+              <Timer
+                className="h-2.5 w-2.5 shrink-0 text-sky-600 dark:text-sky-400"
+                aria-hidden="true"
+              />
+              <span>{watchingBadgeText}</span>
+              {wakeupCount > 1 && (
+                <span
+                  data-testid={`captain-workstream-watching-extra-${ws.sessionId}`}
+                  className="text-[10px] text-sky-600/85 dark:text-sky-300/80"
+                >
+                  {t("workstreams.watching.moreWakeups", {
+                    count: wakeupCount - 1,
+                  })}
+                </span>
+              )}
+            </span>
+            {status.state === "merged" && (
+              <span
+                data-testid={`captain-workstream-outcome-${ws.sessionId}`}
+                className="inline-flex items-center gap-0.5 shrink-0 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300 leading-tight whitespace-nowrap"
+              >
+                <GitMerge className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                <span>{t("workstreams.status.merged")}</span>
+              </span>
+            )}
+            {ws.nextWakeupLabel?.trim() && (
+              <span
+                data-testid={`captain-workstream-watching-label-${ws.sessionId}`}
+                title={ws.nextWakeupLabel.trim()}
+                className="text-[10.5px] font-mono text-muted-foreground/85 truncate min-w-0 flex-1"
+              >
+                {ws.nextWakeupLabel.trim()}
+              </span>
+            )}
+          </div>
+        )}
+
         {/* Actionable queue reason or error/attention snippet only when genuinely actionable */}
         {!isDismissed && ws.isQueued && ws.queueReasonDetail && (
           <p
@@ -1385,12 +1548,17 @@ export default function CaptainWorkstreamsDrawer({
     const isDismissed = openMenu.isDismissed;
     const status = getWorkstreamStatusMeta(ws, t);
     const isRunning = !ws.isQueued && (status.state === "running" || ws.isRunning);
+    const isWatching = !isDismissed && isWatchingWorkstream(ws);
     const isCopied = copiedSessionId === ws.sessionId;
 
     const showForceStart =
       !isDismissed && Boolean(ws.isQueued) && Boolean(onForceStartWorkstream);
     const showDismiss =
-      !isDismissed && !ws.isQueued && !isRunning && Boolean(onDismissWorkstream);
+      !isDismissed &&
+      !ws.isQueued &&
+      !isRunning &&
+      !isWatching &&
+      Boolean(onDismissWorkstream);
     const showRestore = isDismissed && Boolean(onRestoreWorkstream);
     const showStop =
       !isDismissed && !ws.isQueued && isRunning && Boolean(onCancelWorkstream);

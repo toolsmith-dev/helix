@@ -73,6 +73,7 @@
       "queuePosition": "File #{{position}}",
       "queuedWaiting": "En file · en attente de ressources",
       "running": "En cours",
+      "watching": "En veille",
       "needsApproval": "Approbation requise",
       "needsYou": "Vous attend",
       "ready": "Prêt",
@@ -83,11 +84,20 @@
     "summaryCounts": {
       "needsYou": "{{count}} vous attendent",
       "running": "{{count}} en cours",
+      "watching": "{{count}} en veille",
       "ready": "{{count}} prêts",
       "failed": "{{count}} échoués",
       "merged": "{{count}} fusionnés",
       "idle": "{{count}} inactifs",
       "queued": "{{count}} en file"
+    },
+    "watching": {
+      "badgeWithCountdown": "En veille · {{countdown}}",
+      "inTime": "dans {{time}}",
+      "checking": "Vérification…",
+      "moreWakeups": "+{{count}}",
+      "tooltip": "{{count}} minuteur de réveil actif · Prochaine vérification : {{next}}",
+      "tooltipWithLabel": "Surveillance de {{label}} ({{count}} actifs) · Prochaine vérification : {{next}}"
     },
     "filters": {
       "groupAria": "Filtrer les flux de travail par statut",

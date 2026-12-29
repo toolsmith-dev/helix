@@ -73,6 +73,7 @@
       "queuePosition": "队列 #{{position}}",
       "queuedWaiting": "排队中 · 等待资源",
       "running": "运行中",
+      "watching": "监控中",
       "needsApproval": "待审批",
       "needsYou": "需要您处理",
       "ready": "已就绪",
@@ -83,11 +84,20 @@
     "summaryCounts": {
       "needsYou": "{{count}} 待处理",
       "running": "{{count}} 运行中",
+      "watching": "{{count}} 监控中",
       "ready": "{{count}} 已就绪",
       "failed": "{{count}} 失败",
       "merged": "{{count}} 已合并",
       "idle": "{{count}} 空闲",
       "queued": "{{count}} 排队中"
+    },
+    "watching": {
+      "badgeWithCountdown": "监控中 · {{countdown}}",
+      "inTime": "{{time}}后",
+      "checking": "检查中…",
+      "moreWakeups": "+{{count}}",
+      "tooltip": "{{count}} 个活跃唤醒计时器 · 下次检查：{{next}}",
+      "tooltipWithLabel": "正在监控 {{label}}（{{count}} 个活跃）· 下次检查：{{next}}"
     },
     "filters": {
       "groupAria": "按状态筛选工作流",
