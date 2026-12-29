@@ -251,76 +251,22 @@ import CaptainMessageCard, {
   parseCaptainMessageMetadata,
 } from "./captain/CaptainMessageCard";
 
-const CAPTAIN_ACTED_CARDS_STORAGE_PREFIX = "helix_captain_acted_cards_v1:";
-const MAX_PERSISTED_ACTED_CAPTAIN_CARDS = 500;
-
-interface ActedCaptainCardEntry {
-  actedAt: number;
-  selectedLabel?: string;
-}
-
-type ActedCaptainCardsMap = Record<string, ActedCaptainCardEntry>;
-
-function loadActedCaptainCards(sessionId: string): ActedCaptainCardsMap {
-  try {
-    const raw = localStorage.getItem(
-      `${CAPTAIN_ACTED_CARDS_STORAGE_PREFIX}${sessionId}`,
-    );
-    if (!raw) return {};
-    const parsed: unknown = JSON.parse(raw);
-    const result: ActedCaptainCardsMap = {};
-    if (Array.isArray(parsed)) {
-      for (const id of parsed) {
-        if (typeof id === "string" && id.length > 0) {
-          result[id] = { actedAt: 0 };
-        }
-      }
-      return result;
-    }
-    if (parsed && typeof parsed === "object") {
-      for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
-        if (!id || !value || typeof value !== "object") continue;
-        const v = value as Record<string, unknown>;
-        const actedAt =
-          typeof v.actedAt === "number" && Number.isFinite(v.actedAt)
-            ? v.actedAt
-            : 0;
-        const selectedLabel =
-          typeof v.selectedLabel === "string" && v.selectedLabel.trim()
-            ? v.selectedLabel.trim()
-            : undefined;
-        result[id] = {
-          actedAt,
-          ...(selectedLabel ? { selectedLabel } : {}),
-        };
-      }
-    }
-    return result;
-  } catch {
-    return {};
-  }
-}
-
-function saveActedCaptainCards(
-  sessionId: string,
-  cards: ActedCaptainCardsMap,
-): void {
-  try {
-    const entries = Object.entries(cards);
-    const trimmedEntries =
-      entries.length > MAX_PERSISTED_ACTED_CAPTAIN_CARDS
-        ? entries
-            .sort((a, b) => a[1].actedAt - b[1].actedAt)
-            .slice(entries.length - MAX_PERSISTED_ACTED_CAPTAIN_CARDS)
-        : entries;
-    localStorage.setItem(
-      `${CAPTAIN_ACTED_CARDS_STORAGE_PREFIX}${sessionId}`,
-      JSON.stringify(Object.fromEntries(trimmedEntries)),
-    );
-  } catch {
-    // Ignore storage quota or restricted-environment errors
-  }
-}
+import {
+  loadActedCaptainCards,
+  saveActedCaptainCards,
+  subscribeActedCaptainCards,
+  type ActedCaptainCardsMap,
+} from "../utils/actedCaptainCards";
+import {
+  usePendingActions,
+  type CaptainThreadCardInput,
+  type PendingActionItem,
+} from "../hooks/usePendingActions";
+import CaptainFocusTriageDeck from "./captain/CaptainFocusTriageDeck";
+import {
+  dismissActionItemAndSync,
+  runPermissionResolution,
+} from "./ActionNeededCard";
 
 function toReplyToCardKind(
   kind?: string | null,
@@ -771,6 +717,10 @@ interface SessionViewProps {
   scrollToNotificationId?: string | null;
   scrollToMessageToken?: number;
   onScrollToMessageHandled?: (token: number) => void;
+  inboxActionNeededItems?: import("../types").ActionNeededItem[] | null;
+  totalPendingAttentionCount?: number;
+  onOpenNeedsAttentionDrawer?: () => void;
+  onInboxSummaryNeedsRefresh?: () => void;
   onBack?: () => void;
   onClose?: () => void;
   initialIsLoading?: boolean;
@@ -1069,6 +1019,10 @@ export default function SessionView({
   scrollToNotificationId,
   scrollToMessageToken = 0,
   onScrollToMessageHandled,
+  inboxActionNeededItems = null,
+  totalPendingAttentionCount,
+  onOpenNeedsAttentionDrawer,
+  onInboxSummaryNeedsRefresh,
   onBack,
   onClose,
   initialIsLoading = false,
@@ -1816,6 +1770,12 @@ export default function SessionView({
   const [actedCaptainCards, setActedCaptainCards] = useState<ActedCaptainCardsMap>(
     () => loadActedCaptainCards(session.id),
   );
+
+  useEffect(() => {
+    return subscribeActedCaptainCards(session.id, (next) => {
+      setActedCaptainCards(next);
+    });
+  }, [session.id]);
 
   const markCaptainCardActed = useCallback(
     (messageId: string, selectedLabel?: string) => {
@@ -9443,6 +9403,107 @@ export default function SessionView({
     () => findPendingQuestionToolIndex(messages),
     [messages],
   );
+  const pendingQuestionMsg =
+    pendingQuestionToolIndex !== null && pendingQuestionToolIndex >= 0
+      ? messages[pendingQuestionToolIndex]
+      : null;
+
+  const captainThreadCards = useMemo<CaptainThreadCardInput[]>(() => {
+    if (!isCaptainSession) return [];
+    const cards: CaptainThreadCardInput[] = [];
+    for (const msg of messages) {
+      if (msg.role !== "assistant" || msg.visibility === "internal") continue;
+      const meta = parseCaptainMessageMetadata(msg.metadata_json);
+      const kind = meta?.captainMessageKind;
+      if (kind !== "milestone" && kind !== "alert" && kind !== "question") {
+        continue;
+      }
+      const notifState = resolveCaptainCardNotification(msg);
+      const localActed = actedCaptainCards[msg.id];
+      const repliedActed = repliedCardActionsByMessageId.get(msg.id);
+      cards.push({
+        messageId: msg.id,
+        createdAt: msg.created_at,
+        kind,
+        title: meta?.title ?? null,
+        content: msg.content,
+        notificationId: notifState.notificationId,
+        notificationStatus: notifState.status,
+        isActed: Boolean(localActed || repliedActed),
+        suggestedActions: meta?.suggestedActions ?? [],
+      });
+    }
+    return cards;
+  }, [
+    isCaptainSession,
+    messages,
+    resolveCaptainCardNotification,
+    actedCaptainCards,
+    repliedCardActionsByMessageId,
+  ]);
+
+  const captainPendingActions = usePendingActions({
+    actionNeededItems: isCaptainSession ? inboxActionNeededItems : null,
+    dismissedActionItemIds,
+    actedCaptainCards,
+    activeSessionId: isCaptainSession ? session.id : null,
+    activeSessionTitle: session.title,
+    activeProjectId: session.project_id,
+    activeProjectName: projectName ?? null,
+    pendingPermissions: isCaptainSession ? pendingPermissions : [],
+    pendingQuestions: isCaptainSession ? pendingQuestions : [],
+    pendingQuestionMessageId: pendingQuestionMsg?.id ?? null,
+    pendingQuestionCreatedAt: pendingQuestionMsg?.created_at ?? null,
+    captainCards: captainThreadCards,
+  });
+
+  // Allow NeedsAttentionDrawer to route same-session Captain milestone actions
+  // through handleTriggerCaptainSuggestedAction so the reply back-link pill &
+  // in-thread acted state stay 100% in sync.
+  useEffect(() => {
+    if (!isCaptainSession || typeof window === "undefined") return;
+    const onDrawerCardAction = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          sessionId: string;
+          messageId: string;
+          notificationId: string;
+          prompt: string;
+          label?: string;
+          title?: string | null;
+          kind?: string | null;
+        }>
+      ).detail;
+      if (!detail || detail.sessionId !== session.id) return;
+      void handleTriggerCaptainSuggestedAction(
+        detail.prompt,
+        detail.label,
+        detail.messageId,
+        detail.notificationId,
+        {
+          title: detail.title,
+          kind: detail.kind,
+        },
+      ).finally(() => {
+        onInboxSummaryNeedsRefresh?.();
+      });
+    };
+    window.addEventListener(
+      "helix-captain-drawer-card-action",
+      onDrawerCardAction,
+    );
+    return () => {
+      window.removeEventListener(
+        "helix-captain-drawer-card-action",
+        onDrawerCardAction,
+      );
+    };
+  }, [
+    isCaptainSession,
+    session.id,
+    handleTriggerCaptainSuggestedAction,
+    onInboxSummaryNeedsRefresh,
+  ]);
   let lastUserMessageIndex = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role === "user") {
@@ -13019,33 +13080,92 @@ export default function SessionView({
           )}
         {isCaptainSession && !isReadOnlyChildSession && (
           <div className="mb-2 space-y-1.5">
-            {(pendingPermissions.length > 0 || pendingQuestions.length > 0) && (
-              <div
-                data-testid="captain-needs-attention-banner"
-                className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200"
-              >
-                <span className="font-medium">
-                  Needs your attention:{" "}
-                  {[
-                    pendingPermissions.length > 0
-                      ? `${pendingPermissions.length} pending ${pendingPermissions.length === 1 ? "approval" : "approvals"}`
-                      : null,
-                    pendingQuestions.length > 0
-                      ? `${pendingQuestions.length} pending ${pendingQuestions.length === 1 ? "question" : "questions"}`
-                      : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </span>
-                <button
-                  type="button"
-                  onClick={handleJumpToLatest}
-                  className="text-[11px] font-semibold underline hover:no-underline cursor-pointer shrink-0"
-                >
-                  Jump to action
-                </button>
-              </div>
-            )}
+            <CaptainFocusTriageDeck
+              sessionId={session.id}
+              items={captainPendingActions.sessionItems}
+              totalPendingCount={
+                totalPendingAttentionCount ??
+                captainPendingActions.allItems.length
+              }
+              onOpenAllDrawer={onOpenNeedsAttentionDrawer}
+              onJumpToMessage={(messageId, notificationId) => {
+                if (messageId) {
+                  focusAndHighlightMessageElement(messageId, notificationId);
+                } else {
+                  handleJumpToLatest();
+                }
+              }}
+              onTriggerSuggestedAction={async (item: PendingActionItem, prompt: string, label?: string) => {
+                await handleTriggerCaptainSuggestedAction(
+                  prompt,
+                  label,
+                  item.messageId ?? undefined,
+                  item.notificationId,
+                  {
+                    title: item.title,
+                    kind: item.captainMessageKind ?? item.kind,
+                    fallbackContent: item.summary,
+                  },
+                );
+                onInboxSummaryNeedsRefresh?.();
+              }}
+              onReplyToItem={async (item: PendingActionItem, text: string) => {
+                await handleTriggerCaptainSuggestedAction(
+                  text,
+                  undefined,
+                  item.messageId ?? undefined,
+                  item.notificationId,
+                  {
+                    title: item.title,
+                    kind: item.captainMessageKind ?? item.kind,
+                    fallbackContent: item.summary,
+                  },
+                );
+                onInboxSummaryNeedsRefresh?.();
+              }}
+              onResolvePermission={async (item: PendingActionItem, decision) => {
+                if (item.permissionEvent) {
+                  const evt = item.permissionEvent;
+                  if (decision === "deny") {
+                    await handlePermission(evt.requestId, null);
+                  } else {
+                    const allowOpt =
+                      evt.options.find((o) =>
+                        o.kind?.toLowerCase().startsWith("allow"),
+                      ) ?? evt.options[0];
+                    await handlePermission(
+                      evt.requestId,
+                      allowOpt?.optionId ?? "allow_once",
+                      decision === "allow_session" ? "session_tool" : "once",
+                    );
+                  }
+                } else if (item.permissionRequestId) {
+                  await runPermissionResolution(
+                    {
+                      requestId: item.permissionRequestId,
+                      sessionId: item.sessionId ?? session.id,
+                      toolName: item.title,
+                    },
+                    decision,
+                  );
+                }
+                onInboxSummaryNeedsRefresh?.();
+              }}
+              onDismissItem={async (item: PendingActionItem) => {
+                if (item.notificationId) {
+                  await handleAcknowledgeCaptainNotification(
+                    item.notificationId,
+                  );
+                }
+                if (item.messageId) {
+                  markCaptainCardActed(item.messageId);
+                }
+                if (item.actionNeededItem) {
+                  dismissActionItemAndSync(item.actionNeededItem.id);
+                }
+                onInboxSummaryNeedsRefresh?.();
+              }}
+            />
             {!isSimpleMode && (
               <CaptainStatusBar
                 liveState={captainLiveState}

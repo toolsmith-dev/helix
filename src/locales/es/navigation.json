@@ -275,7 +275,8 @@
     "unreadMilestone": "Hito sin leer",
     "unreadUpdate": "Actualización sin leer",
     "unreadCaptainMilestone": "Hito de Capitán sin leer",
-    "unreadCaptainUpdate": "Actualización de Capitán sin leer"
+    "unreadCaptainUpdate": "Actualización de Capitán sin leer",
+    "needsAttentionShortcut": "Requiere atención (Alt+A)"
   },
   "tabBar": {
     "scrollLeft": "Desplazar pestañas a la izquierda",

@@ -135,5 +135,28 @@
     "dismiss": "Dismiss",
     "reply": "Reply",
     "shortcuts": "Shortcuts"
+  },
+  "drawer": {
+    "ariaLabel": "Needs Attention drawer",
+    "title": "Needs Attention",
+    "closeTooltip": "Close (Esc)",
+    "scopeAriaLabel": "Needs Attention scope",
+    "scopeThisCaptain": "This Captain",
+    "scopeCurrentChat": "Current Chat",
+    "scopeAllProjects": "All Projects",
+    "filtersAriaLabel": "Filter pending items by kind",
+    "filters": {
+      "all": "All",
+      "questions": "Questions",
+      "permissions": "Permissions",
+      "milestones": "Milestones"
+    },
+    "emptyTitle": "All caught up",
+    "emptyDescription": "No pending items need your attention right now. You can stay right in your chat.",
+    "emptyCurrentHasOther_one": "No pending items in this chat, but {{count}} item awaits in other projects.",
+    "emptyCurrentHasOther_other": "No pending items in this chat, but {{count}} items await in other projects.",
+    "viewAllProjects": "View all projects ({{count}})",
+    "footerHint": "Triage without leaving your chat",
+    "openFullInbox": "Open full Inbox"
   }
 }

@@ -135,5 +135,28 @@
     "dismiss": "忽略",
     "reply": "回复",
     "shortcuts": "快捷键"
+  },
+  "drawer": {
+    "ariaLabel": "需要关注抽屉",
+    "title": "需要关注",
+    "closeTooltip": "关闭 (Esc)",
+    "scopeAriaLabel": "需要关注范围",
+    "scopeThisCaptain": "当前 Captain",
+    "scopeCurrentChat": "当前对话",
+    "scopeAllProjects": "全部项目",
+    "filtersAriaLabel": "按类型筛选待处理项",
+    "filters": {
+      "all": "全部",
+      "questions": "问题",
+      "permissions": "权限",
+      "milestones": "里程碑"
+    },
+    "emptyTitle": "已全部处理",
+    "emptyDescription": "当前没有需要关注的待处理项，你可以继续留在对话中。",
+    "emptyCurrentHasOther_one": "当前对话暂无待处理项，但其他项目还有 {{count}} 项待处理。",
+    "emptyCurrentHasOther_other": "当前对话暂无待处理项，但其他项目还有 {{count}} 项待处理。",
+    "viewAllProjects": "查看全部项目 ({{count}})",
+    "footerHint": "无需离开对话即可快速处理",
+    "openFullInbox": "打开完整收件箱"
   }
 }

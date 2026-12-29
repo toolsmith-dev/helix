@@ -631,7 +631,7 @@ describe("SessionView Captain Mode integration", () => {
 
     await waitFor(() => {
       expect(screen.getByText("Workstream: Auth Backend")).toBeTruthy();
-      expect(screen.getByTestId("captain-needs-attention-banner")).toBeTruthy();
+      expect(screen.getByTestId("captain-focus-triage-deck")).toBeTruthy();
     });
 
     // Open Active Workstreams Drawer

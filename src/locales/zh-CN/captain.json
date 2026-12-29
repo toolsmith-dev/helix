@@ -312,5 +312,44 @@
     "sentBadgeDeletedTitle": "工作流会话已不可用",
     "sentBadgeOpenTitle": "打开工作流 {{title}}",
     "composerHintWorkstreams": "# 引用工作流"
+  },
+  "focusDeck": {
+    "ariaLabel": "聚焦分流卡片组",
+    "allCaughtUp": "已全部处理",
+    "needActionCount_one": "{{count}} 项待处理",
+    "needActionCount_other": "{{count}} 项待处理",
+    "expand": "展开",
+    "allCount": "全部 ({{count}})",
+    "stepper": "第 {{current}} / {{total}} 项",
+    "previousAria": "上一条待处理项",
+    "previousTooltip": "上一张卡片 (Alt+[)",
+    "nextAria": "下一条待处理项",
+    "nextTooltip": "下一张卡片 (Alt+])",
+    "jump": "跳转",
+    "jumpTooltip": "跳转到对话中的卡片 (J)",
+    "openAllTooltip": "打开需要关注抽屉 (Alt+A)",
+    "minimizeAria": "收起聚焦分流卡片组",
+    "minimizeTooltip": "收起 (Esc)",
+    "reply": "回复…",
+    "replyPlaceholder": "输入快速回复给 Captain…",
+    "replyAria": "快速回复给 Captain",
+    "send": "发送",
+    "dismissAria": "忽略该项",
+    "dismissTooltip": "忽略",
+    "kinds": {
+      "permission": "权限",
+      "question": "问题",
+      "teamwork_blocked": "已阻塞",
+      "task_review": "审查",
+      "milestone": "PR 就绪",
+      "decision": "决策",
+      "alert": "提醒",
+      "fyi": "里程碑"
+    },
+    "actions": {
+      "allowOnce": "允许一次",
+      "allowSession": "本会话允许",
+      "deny": "拒绝"
+    }
   }
 }

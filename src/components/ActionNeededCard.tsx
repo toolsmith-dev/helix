@@ -50,6 +50,7 @@ import type {
   TeamworkBlockedActionPayload,
 } from "../types";
 import { cn } from "../lib/utils";
+import { markActedCaptainCard } from "../utils/actedCaptainCards";
 import { stripMarkdownToPlainText } from "../utils/stripMarkdown";
 import MarkdownMessage from "./MarkdownMessage";
 import { computeSnoozePresetIso, formatRelativeTime } from "./ProjectSidebar";
@@ -450,6 +451,15 @@ export interface ActionNeededCardProps {
   onDismissItem?: (item: ActionNeededItem) => void;
   onResolved?: () => Promise<void> | void;
   onError?: (message: string) => void;
+  onCaptainCardAction?: (args: {
+    sessionId: string;
+    messageId: string;
+    notificationId: string;
+    prompt: string;
+    label?: string;
+    title?: string | null;
+    kind?: string | null;
+  }) => Promise<void> | void;
 }
 
 function resolveFallbackAllowOptionId(
@@ -796,6 +806,7 @@ export default function ActionNeededCard({
   onDismissItem,
   onResolved,
   onError,
+  onCaptainCardAction,
 }: ActionNeededCardProps) {
   const { t } = useTranslation("inbox");
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -1755,6 +1766,31 @@ export default function ActionNeededCard({
                   title={stripMarkdownToPlainText(action.prompt)}
                   onClick={() => {
                     void runAction(actionKey, async () => {
+                      const targetSessionId =
+                        milestoneMeta.captainSessionId ?? item.sessionId;
+                      if (
+                        onCaptainCardAction &&
+                        targetSessionId &&
+                        milestoneMeta.messageId
+                      ) {
+                        await onCaptainCardAction({
+                          sessionId: targetSessionId,
+                          messageId: milestoneMeta.messageId,
+                          notificationId: notifPayload.notificationId,
+                          prompt: action.prompt,
+                          label: action.label,
+                          title: notifPayload.title,
+                          kind: notifPayload.kind,
+                        });
+                        return;
+                      }
+                      if (targetSessionId && milestoneMeta.messageId) {
+                        markActedCaptainCard(
+                          targetSessionId,
+                          milestoneMeta.messageId,
+                          action.label,
+                        );
+                      }
                       await replyToNotification(
                         notifPayload.notificationId,
                         action.prompt,
@@ -1782,6 +1818,27 @@ export default function ActionNeededCard({
             const msg = inlineInput.trim();
             if (!msg) return;
             void runAction("reply", async () => {
+              const targetSessionId =
+                milestoneMeta?.captainSessionId ?? item.sessionId;
+              if (
+                onCaptainCardAction &&
+                targetSessionId &&
+                milestoneMeta?.messageId
+              ) {
+                await onCaptainCardAction({
+                  sessionId: targetSessionId,
+                  messageId: milestoneMeta.messageId,
+                  notificationId: notifPayload.notificationId,
+                  prompt: msg,
+                  title: notifPayload.title,
+                  kind: notifPayload.kind,
+                });
+                setInlineInput("");
+                return;
+              }
+              if (targetSessionId && milestoneMeta?.messageId) {
+                markActedCaptainCard(targetSessionId, milestoneMeta.messageId);
+              }
               await replyToNotification(notifPayload.notificationId, msg);
               setInlineInput("");
             });

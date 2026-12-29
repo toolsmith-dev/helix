@@ -312,5 +312,44 @@
     "sentBadgeDeletedTitle": "La sesión del flujo de trabajo ya no está disponible",
     "sentBadgeOpenTitle": "Abrir flujo de trabajo {{title}}",
     "composerHintWorkstreams": "# para flujos de trabajo"
+  },
+  "focusDeck": {
+    "ariaLabel": "Mazo de triaje rápido",
+    "allCaughtUp": "Todo al día",
+    "needActionCount_one": "{{count}} requiere acción",
+    "needActionCount_other": "{{count}} requieren acción",
+    "expand": "Expandir",
+    "allCount": "Todos ({{count}})",
+    "stepper": "{{current}} de {{total}}",
+    "previousAria": "Elemento pendiente anterior",
+    "previousTooltip": "Tarjeta anterior (Alt+[)",
+    "nextAria": "Siguiente elemento pendiente",
+    "nextTooltip": "Siguiente tarjeta (Alt+])",
+    "jump": "Ir",
+    "jumpTooltip": "Ir a la tarjeta en el hilo (J)",
+    "openAllTooltip": "Abrir panel Requiere atención (Alt+A)",
+    "minimizeAria": "Minimizar mazo de triaje",
+    "minimizeTooltip": "Minimizar (Esc)",
+    "reply": "Responder…",
+    "replyPlaceholder": "Escribe una respuesta rápida a Captain…",
+    "replyAria": "Respuesta rápida a Captain",
+    "send": "Enviar",
+    "dismissAria": "Descartar elemento",
+    "dismissTooltip": "Descartar",
+    "kinds": {
+      "permission": "Permiso",
+      "question": "Pregunta",
+      "teamwork_blocked": "Bloqueado",
+      "task_review": "Revisión",
+      "milestone": "PR listo",
+      "decision": "Decisión",
+      "alert": "Alerta",
+      "fyi": "Hito"
+    },
+    "actions": {
+      "allowOnce": "Permitir una vez",
+      "allowSession": "Permitir sesión",
+      "deny": "Denegar"
+    }
   }
 }

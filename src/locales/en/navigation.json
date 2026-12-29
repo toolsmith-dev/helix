@@ -275,7 +275,8 @@
     "unreadMilestone": "Unread milestone",
     "unreadUpdate": "Unread update",
     "unreadCaptainMilestone": "Unread Captain milestone",
-    "unreadCaptainUpdate": "Unread Captain update"
+    "unreadCaptainUpdate": "Unread Captain update",
+    "needsAttentionShortcut": "Needs Attention (Alt+A)"
   },
   "tabBar": {
     "scrollLeft": "Scroll tabs left",
