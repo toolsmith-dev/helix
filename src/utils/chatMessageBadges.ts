@@ -1,5 +1,8 @@
 import type { AgentSkill, ChatMacro } from "../types";
+import type { SentWorkstreamBadge } from "./captainWorkstreamRefs";
 import { stripMarkdownToPlainText } from "./stripMarkdown";
+
+export type { SentWorkstreamBadge };
 
 export interface SentMacroBadge {
   trigger: string;
@@ -26,6 +29,7 @@ export interface ChatMessageBadges {
   skill?: SentSkillBadge;
   command?: SentCommandBadge;
   quotes?: SentQuoteBadge[];
+  workstreams?: SentWorkstreamBadge[];
 }
 
 const BADGES_PREFIX = "<!--HELIX_CHAT_BADGES:";
@@ -46,13 +50,40 @@ export function encodeChatBadgesForMessage(
     )
     .filter((q): q is SentQuoteBadge => Boolean(q && q.text.length > 0));
   const hasQuotes = normalizedQuotes.length > 0;
-  if (!hasMacros && !hasSkill && !hasCommand && !hasQuotes) return userText;
+  const seenWorkstreamIds = new Set<string>();
+  const normalizedWorkstreams: SentWorkstreamBadge[] = [];
+  for (const ws of badges.workstreams ?? []) {
+    if (!ws || typeof ws.sessionId !== "string") continue;
+    const sessionId = ws.sessionId.trim();
+    if (!sessionId || seenWorkstreamIds.has(sessionId)) continue;
+    seenWorkstreamIds.add(sessionId);
+    const title =
+      typeof ws.title === "string" && ws.title.trim().length > 0
+        ? ws.title.trim()
+        : sessionId;
+    const entry: SentWorkstreamBadge = { sessionId, title };
+    if (typeof ws.projectName === "string" && ws.projectName.trim()) {
+      entry.projectName = ws.projectName.trim();
+    }
+    if (typeof ws.worktreeBranch === "string" && ws.worktreeBranch.trim()) {
+      entry.worktreeBranch = ws.worktreeBranch.trim();
+    }
+    if (ws.isProjectCaptain) {
+      entry.isProjectCaptain = true;
+    }
+    normalizedWorkstreams.push(entry);
+  }
+  const hasWorkstreams = normalizedWorkstreams.length > 0;
+  if (!hasMacros && !hasSkill && !hasCommand && !hasQuotes && !hasWorkstreams) {
+    return userText;
+  }
 
   const normalized: ChatMessageBadges = {};
   if (hasMacros) normalized.macros = badges.macros;
   if (hasSkill) normalized.skill = badges.skill;
   if (hasCommand) normalized.command = badges.command;
   if (hasQuotes) normalized.quotes = normalizedQuotes;
+  if (hasWorkstreams) normalized.workstreams = normalizedWorkstreams;
 
   // Escape `-->` inside JSON string values so it can never terminate the HTML comment early.
   const payload = JSON.stringify(normalized).replace(/-->/g, "--\\u003e");
@@ -142,7 +173,44 @@ export function parseChatBadgesFromMessage(content: string): {
     }
   }
 
-  if (!badges.macros && !badges.skill && !badges.command && !badges.quotes) {
+  if (Array.isArray(obj.workstreams)) {
+    const seenWorkstreamIds = new Set<string>();
+    const validWorkstreams: SentWorkstreamBadge[] = [];
+    for (const raw of obj.workstreams) {
+      if (!raw || typeof raw !== "object") continue;
+      const ws = raw as Record<string, unknown>;
+      if (typeof ws.sessionId !== "string") continue;
+      const sessionId = ws.sessionId.trim();
+      if (!sessionId || seenWorkstreamIds.has(sessionId)) continue;
+      seenWorkstreamIds.add(sessionId);
+      const title =
+        typeof ws.title === "string" && ws.title.trim().length > 0
+          ? ws.title.trim()
+          : sessionId;
+      const entry: SentWorkstreamBadge = { sessionId, title };
+      if (typeof ws.projectName === "string" && ws.projectName.trim()) {
+        entry.projectName = ws.projectName.trim();
+      }
+      if (typeof ws.worktreeBranch === "string" && ws.worktreeBranch.trim()) {
+        entry.worktreeBranch = ws.worktreeBranch.trim();
+      }
+      if (ws.isProjectCaptain === true) {
+        entry.isProjectCaptain = true;
+      }
+      validWorkstreams.push(entry);
+    }
+    if (validWorkstreams.length > 0) {
+      badges.workstreams = validWorkstreams;
+    }
+  }
+
+  if (
+    !badges.macros &&
+    !badges.skill &&
+    !badges.command &&
+    !badges.quotes &&
+    !badges.workstreams
+  ) {
     return { badges: null, cleanContent: content };
   }
 

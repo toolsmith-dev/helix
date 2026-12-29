@@ -2,12 +2,14 @@ import type {
   AcpListedSession,
   AgentSkill,
   AvailableCommand,
+  CaptainWorkstreamSummary,
   ConfigOptionChoice,
   IssueSummary,
   PullRequestSummary,
   Session,
   SessionConfigOption,
 } from "../types";
+import { filterWorkstreamsForPicker } from "./captainWorkstreamRefs";
 
 export type SlashCommandSource = "config" | "helix" | "agent" | "skill";
 
@@ -23,7 +25,8 @@ export interface SlashCommandItem extends AvailableCommand {
     | "resume"
     | "team"
     | "link"
-    | "pr";
+    | "pr"
+    | "workstream";
 }
 
 export interface SlashArgMatch {
@@ -125,6 +128,7 @@ export function buildSlashCommands(params: {
   hasNewSession: boolean;
   hasResume?: boolean;
   hasSourceControl?: boolean;
+  isCaptain?: boolean;
   agentSkills?: AgentSkill[];
 }): SlashCommandItem[] {
   const {
@@ -134,6 +138,7 @@ export function buildSlashCommands(params: {
     hasNewSession,
     hasResume = false,
     hasSourceControl = false,
+    isCaptain = false,
     agentSkills = [],
   } = params;
   const agentNames = new Set(
@@ -282,6 +287,30 @@ export function buildSlashCommands(params: {
       inputHint: "[title]",
       source: "helix",
       localAction: "pr",
+    });
+  }
+
+  if (isCaptain) {
+    const wsName = agentNames.has("ws") ? "helix:ws" : "ws";
+    claimed.add(wsName.toLowerCase());
+    helixItems.push({
+      name: wsName,
+      description: "Reference a Captain workstream in this message",
+      inputHint: "[workstream]",
+      source: "helix",
+      localAction: "workstream",
+    });
+
+    const workstreamName = agentNames.has("workstream")
+      ? "helix:workstream"
+      : "workstream";
+    claimed.add(workstreamName.toLowerCase());
+    helixItems.push({
+      name: workstreamName,
+      description: "Reference a Captain workstream in this message (alias for /ws)",
+      inputHint: "[workstream]",
+      source: "helix",
+      localAction: "workstream",
     });
   }
 
@@ -594,6 +623,25 @@ export function parseSlashLinkAutocomplete(
     commandName: match[1],
     query: match[2],
     items: filterLinkableSourceControlItems(items, match[2]),
+  };
+}
+
+export function parseSlashWorkstreamAutocomplete(
+  input: string,
+  workstreams: CaptainWorkstreamSummary[],
+  options?: { excludeSessionIds?: Iterable<string> },
+): {
+  commandName: string;
+  query: string;
+  workstreams: CaptainWorkstreamSummary[];
+} | null {
+  const match = input.match(/^\/((?:helix:)?(?:ws|workstream))\s+(.*)$/i);
+  if (!match) return null;
+
+  return {
+    commandName: match[1],
+    query: match[2],
+    workstreams: filterWorkstreamsForPicker(workstreams, match[2], options),
   };
 }
 

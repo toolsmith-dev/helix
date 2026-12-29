@@ -305,4 +305,63 @@ describe("chatMessageBadges utilities", () => {
       cleanContent: malformed,
     });
   });
+
+  it("encodes and parses workstream badges, deduplicates by sessionId, and coexists with other badges", () => {
+    const encoded = encodeChatBadgesForMessage(
+      {
+        workstreams: [
+          {
+            sessionId: "ws-1",
+            title: "Fix OAuth --> PKCE",
+            projectName: "Helix",
+            worktreeBranch: "feat/oauth",
+            isProjectCaptain: true,
+          },
+          {
+            sessionId: "ws-1",
+            title: "Duplicate should be skipped",
+          },
+          {
+            sessionId: "ws-2",
+            title: "  ",
+          },
+          {
+            sessionId: "   ",
+            title: "Empty id skipped",
+          },
+        ],
+        quotes: [{ text: "Check callback port" }],
+      },
+      "What is the status?",
+    );
+
+    expect(encoded).not.toContain("--> PKCE-->");
+    expect(parseChatBadgesFromMessage(encoded)).toEqual({
+      badges: {
+        workstreams: [
+          {
+            sessionId: "ws-1",
+            title: "Fix OAuth --> PKCE",
+            projectName: "Helix",
+            worktreeBranch: "feat/oauth",
+            isProjectCaptain: true,
+          },
+          {
+            sessionId: "ws-2",
+            title: "ws-2",
+          },
+        ],
+        quotes: [{ text: "Check callback port" }],
+      },
+      cleanContent: "What is the status?",
+    });
+
+    // Empty/invalid workstreams alone returns plain userText
+    expect(
+      encodeChatBadgesForMessage(
+        { workstreams: [{ sessionId: "  ", title: "Blank" }] },
+        "Plain message",
+      ),
+    ).toBe("Plain message");
+  });
 });

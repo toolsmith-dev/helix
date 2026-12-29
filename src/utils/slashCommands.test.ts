@@ -3,6 +3,7 @@ import type {
   AcpListedSession,
   AgentSkill,
   AvailableCommand,
+  CaptainWorkstreamSummary,
   Session,
   SessionConfigOption,
 } from "../types";
@@ -18,6 +19,7 @@ import {
   parseSlashArgAutocomplete,
   parseSlashLinkAutocomplete,
   parseSlashResumeAutocomplete,
+  parseSlashWorkstreamAutocomplete,
   resolveAgentSlashCommandInvocation,
   resolveConfigOptionForCommand,
   stripActiveSlashToken,
@@ -415,5 +417,106 @@ describe("slashCommands", () => {
     expect(
       resolveAgentSlashCommandInvocation(null, "/unknown test", agentCmds),
     ).toEqual({ command: null, remainingText: "/unknown test" });
+  });
+
+  it("registers /ws and /workstream only for Captain sessions with helix: fallback and argument autocomplete", () => {
+    const standardCommands = buildSlashCommands({
+      availableCommands: [],
+      configOptions: [],
+      hasBtw: false,
+      hasNewSession: false,
+      isCaptain: false,
+    });
+    expect(standardCommands.some((c) => c.localAction === "workstream")).toBe(
+      false,
+    );
+
+    const captainCommands = buildSlashCommands({
+      availableCommands: [],
+      configOptions: [],
+      hasBtw: false,
+      hasNewSession: false,
+      isCaptain: true,
+    });
+    const wsCommands = captainCommands.filter(
+      (c) => c.localAction === "workstream",
+    );
+    expect(wsCommands.map((c) => c.name)).toEqual(["ws", "workstream"]);
+    expect(wsCommands.every((c) => c.source === "helix")).toBe(true);
+
+    // Fallback to helix: prefix when agent claims ws or workstream
+    const conflictCommands = buildSlashCommands({
+      availableCommands: [
+        { name: "ws", description: "Agent ws" },
+        { name: "workstream", description: "Agent workstream" },
+      ],
+      configOptions: [],
+      hasBtw: false,
+      hasNewSession: false,
+      isCaptain: true,
+    });
+    expect(
+      conflictCommands
+        .filter((c) => c.localAction === "workstream")
+        .map((c) => c.name),
+    ).toEqual(["helix:ws", "helix:workstream"]);
+    expect(conflictCommands.find((c) => c.name === "ws")?.source).toBe("agent");
+
+    const sampleWorkstreams: CaptainWorkstreamSummary[] = [
+      {
+        sessionId: "ws-active",
+        title: "Fix OAuth login",
+        projectId: "p1",
+        projectName: "Helix",
+        agentConnectionId: "a1",
+        worktreePath: "/tmp/wt1",
+        worktreeBranch: "feat/oauth",
+        isRunning: true,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "running",
+        lastMessagePreview: null,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-02T00:00:00Z",
+      },
+      {
+        sessionId: "ws-archived",
+        title: "Old OAuth cleanup",
+        projectId: "p1",
+        projectName: "Helix",
+        agentConnectionId: "a1",
+        worktreePath: "/tmp/wt2",
+        worktreeBranch: "chore/old-oauth",
+        isRunning: false,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        state: "ready",
+        dismissedAt: "2026-01-01T12:00:00Z",
+        lastMessagePreview: null,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T12:00:00Z",
+      },
+    ];
+
+    expect(
+      parseSlashWorkstreamAutocomplete("/ws ", sampleWorkstreams)?.workstreams.map(
+        (w) => w.sessionId,
+      ),
+    ).toEqual(["ws-active"]);
+
+    expect(
+      parseSlashWorkstreamAutocomplete(
+        "/workstream oauth",
+        sampleWorkstreams,
+      )?.workstreams.map((w) => w.sessionId),
+    ).toEqual(["ws-active", "ws-archived"]);
+
+    expect(
+      parseSlashWorkstreamAutocomplete("/helix:ws old", sampleWorkstreams)?.commandName,
+    ).toBe("helix:ws");
+
+    expect(
+      parseSlashWorkstreamAutocomplete("/other oauth", sampleWorkstreams),
+    ).toBeNull();
   });
 });
