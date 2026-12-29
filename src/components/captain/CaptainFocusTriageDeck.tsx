@@ -3,13 +3,18 @@ import { useTranslation } from "react-i18next";
 import {
   ArrowUpRight,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   MessageSquare,
+  Pencil,
   Send,
+  Shield,
+  Terminal,
   X,
+  XCircle,
 } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { stripMarkdownToPlainText } from "../../utils/stripMarkdown";
@@ -20,6 +25,10 @@ import {
   isShortcutRecorderActive,
   isTerminalFocused,
 } from "../../utils/keyboard";
+import type {
+  WorkflowApprovalGateActionPayload,
+  WorkflowGateDecision,
+} from "../../types";
 import type { PendingActionItem, PendingActionKind } from "../../hooks/usePendingActions";
 
 const ALL_CAUGHT_UP_MS = 1800;
@@ -108,6 +117,12 @@ export interface CaptainFocusTriageDeckProps {
     item: PendingActionItem,
     decision: "allow_once" | "allow_session" | "deny",
   ) => Promise<void> | void;
+  onResolveWorkflowGate?: (
+    item: PendingActionItem,
+    decision: WorkflowGateDecision,
+    note?: string,
+    routeTo?: string | null,
+  ) => Promise<void> | void;
   onDismissItem?: (item: PendingActionItem) => Promise<void> | void;
 }
 
@@ -126,6 +141,17 @@ function getUrgencyAccent(kind: PendingActionKind): {
   primaryBtn: string;
   border: string;
 } {
+  if (kind === "workflow_gate") {
+    return {
+      dot: "bg-amber-500",
+      badge:
+        "bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/40",
+      primaryBtn:
+        "border-emerald-500/50 bg-emerald-600 hover:bg-emerald-500 text-white dark:bg-emerald-500 dark:hover:bg-emerald-400 dark:text-slate-950 font-semibold",
+      border:
+        "border-amber-500/55 dark:border-amber-400/55 bg-gradient-to-br from-amber-500/[0.08] via-card to-card dark:from-amber-500/[0.11] dark:via-card dark:to-card",
+    };
+  }
   if (kind === "permission" || kind === "alert") {
     return {
       dot: "bg-amber-500",
@@ -162,9 +188,10 @@ export default function CaptainFocusTriageDeck({
   onTriggerSuggestedAction,
   onReplyToItem,
   onResolvePermission,
+  onResolveWorkflowGate,
   onDismissItem,
 }: CaptainFocusTriageDeckProps) {
-  const { t } = useTranslation(["captain", "common"]);
+  const { t } = useTranslation(["captain", "common", "inbox"]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [minimized, setMinimized] = useState<boolean>(
     () => minimizedBySession.get(sessionId) ?? false,
@@ -172,6 +199,8 @@ export default function CaptainFocusTriageDeck({
   const [showClearedPill, setShowClearedPill] = useState(false);
   const [replyOpen, setReplyOpen] = useState(false);
   const [replyDraft, setReplyDraft] = useState("");
+  const [gateNoteDraft, setGateNoteDraft] = useState("");
+  const [gateAbortConfirming, setGateAbortConfirming] = useState(false);
   const [optimisticallyDismissedIds, setOptimisticallyDismissedIds] = useState<
     Set<string>
   >(() => new Set());
@@ -211,6 +240,8 @@ export default function CaptainFocusTriageDeck({
     setActiveIndex(0);
     setReplyOpen(false);
     setReplyDraft("");
+    setGateNoteDraft("");
+    setGateAbortConfirming(false);
     setShowClearedPill(false);
     actedItemIdsRef.current.clear();
     setOptimisticallyDismissedIds(new Set());
@@ -296,6 +327,8 @@ export default function CaptainFocusTriageDeck({
   useEffect(() => {
     setReplyOpen(false);
     setReplyDraft("");
+    setGateNoteDraft("");
+    setGateAbortConfirming(false);
   }, [currentItemId]);
 
   useEffect(() => {
@@ -356,8 +389,55 @@ export default function CaptainFocusTriageDeck({
     [visibleItems.length],
   );
 
+  const currentGatePayload: WorkflowApprovalGateActionPayload | null = useMemo(() => {
+    if (!currentItem || currentItem.kind !== "workflow_gate") return null;
+    if (currentItem.workflowGatePayload) return currentItem.workflowGatePayload;
+    if (currentItem.actionNeededItem?.kind === "workflow_approval_gate") {
+      return currentItem.actionNeededItem
+        .payload as WorkflowApprovalGateActionPayload;
+    }
+    return null;
+  }, [currentItem]);
+
   const actionButtons = useMemo<DeckActionButton[]>(() => {
     if (!currentItem) return [];
+
+    if (currentItem.kind === "workflow_gate" && onResolveWorkflowGate) {
+      const actions = currentGatePayload?.availableActions;
+      const buttons: DeckActionButton[] = [];
+      if (actions?.approve?.enabled !== false) {
+        buttons.push({
+          id: "gate-approve",
+          label:
+            actions?.approve?.label?.trim() ||
+            t("inbox:card.workflowGate.approve"),
+          primary: true,
+          run: () => {
+            const note = gateNoteDraft.trim() || undefined;
+            return onResolveWorkflowGate(currentItem, "approve", note);
+          },
+        });
+      }
+      if (actions?.requestChanges?.enabled) {
+        const routeTo = actions.requestChanges.routeTo ?? undefined;
+        buttons.push({
+          id: "gate-rework",
+          label:
+            actions.requestChanges.label?.trim() ||
+            t("inbox:card.workflowGate.requestChanges"),
+          run: () => {
+            const note = gateNoteDraft.trim() || undefined;
+            return onResolveWorkflowGate(
+              currentItem,
+              "request_changes",
+              note,
+              routeTo,
+            );
+          },
+        });
+      }
+      return buttons;
+    }
 
     if (currentItem.kind === "permission" && onResolvePermission) {
       return [
@@ -411,6 +491,9 @@ export default function CaptainFocusTriageDeck({
     return [];
   }, [
     currentItem,
+    currentGatePayload,
+    gateNoteDraft,
+    onResolveWorkflowGate,
     onResolvePermission,
     onTriggerSuggestedAction,
     onDismissItem,
@@ -420,6 +503,7 @@ export default function CaptainFocusTriageDeck({
   const canReply =
     Boolean(currentItem) &&
     currentItem?.kind !== "permission" &&
+    currentItem?.kind !== "workflow_gate" &&
     Boolean(onReplyToItem);
 
   const showInlineReplyForm =
@@ -621,12 +705,29 @@ export default function CaptainFocusTriageDeck({
           <span
             data-testid="focus-deck-kind-badge"
             className={cn(
-              "inline-flex items-center px-1.5 py-0.25 rounded-full text-[10.5px] font-semibold truncate max-w-full",
+              "inline-flex items-center gap-1 px-1.5 py-0.25 rounded-full text-[10.5px] font-semibold truncate max-w-full",
               accent.badge,
             )}
           >
-            {kindLabel}
+            {currentItem.kind === "workflow_gate" && (
+              <Shield className="h-3 w-3 shrink-0" />
+            )}
+            <span>{kindLabel}</span>
           </span>
+          {currentGatePayload &&
+            (currentGatePayload.workflowName || currentGatePayload.stageName) && (
+              <span
+                data-testid="focus-deck-gate-stage"
+                className="hidden sm:inline-flex items-center px-1.5 py-0.25 rounded-full border border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[10px] font-medium truncate max-w-[180px]"
+              >
+                {[
+                  currentGatePayload.workflowName,
+                  currentGatePayload.stageName,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </span>
+            )}
         </div>
 
         <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
@@ -709,7 +810,14 @@ export default function CaptainFocusTriageDeck({
       </div>
 
       {/* Compact Body */}
-      <div className="px-3 py-2 space-y-2 max-h-[200px] overflow-y-auto min-w-0">
+      <div
+        className={cn(
+          "px-3 py-2 space-y-2 overflow-y-auto min-w-0",
+          currentItem.kind === "workflow_gate"
+            ? "max-h-[260px]"
+            : "max-h-[200px]",
+        )}
+      >
         {(displayTitle || displaySummary) && (
           <div className="space-y-1 min-w-0">
             {displayTitle && (
@@ -737,8 +845,74 @@ export default function CaptainFocusTriageDeck({
           </div>
         )}
 
+        {/* Workflow Gate Summary Pills & Steering Note */}
+        {currentGatePayload && (
+          <div className="space-y-1.5 min-w-0">
+            {Array.isArray(currentGatePayload.summaryPills) &&
+              currentGatePayload.summaryPills.length > 0 && (
+                <div
+                  data-testid="focus-deck-gate-pills"
+                  className="flex flex-wrap items-center gap-1.5 min-w-0"
+                >
+                  {currentGatePayload.summaryPills.slice(0, 4).map((pill, idx) => {
+                    const isFailed = pill.tone === "failed";
+                    const isWarning = pill.tone === "warning";
+                    const isReview =
+                      pill.kind === "review" || pill.kind === "loop";
+                    return (
+                      <span
+                        key={`${pill.stepId}-${idx}`}
+                        data-testid={`focus-deck-gate-pill-${pill.stepId}`}
+                        className={cn(
+                          "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10.5px] font-medium max-w-full truncate",
+                          isFailed
+                            ? "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                            : isWarning
+                              ? "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                              : isReview
+                                ? "border-violet-500/40 bg-violet-500/10 text-violet-700 dark:text-violet-300"
+                                : "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+                        )}
+                      >
+                        {pill.kind === "check" ? (
+                          <Terminal className="h-2.5 w-2.5 shrink-0" />
+                        ) : isFailed ? (
+                          <XCircle className="h-2.5 w-2.5 shrink-0" />
+                        ) : (
+                          <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
+                        )}
+                        <span className="truncate">{pill.label}</span>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+
+            {onResolveWorkflowGate && (
+              <input
+                type="text"
+                data-testid="focus-deck-gate-note"
+                value={gateNoteDraft}
+                onChange={(e) => setGateNoteDraft(e.target.value)}
+                placeholder={t("inbox:card.workflowGate.notePlaceholder")}
+                aria-label={t("inbox:card.workflowGate.noteAriaLabel", {
+                  title: displayTitle || currentGatePayload.title,
+                })}
+                className="w-full h-7 rounded-md border border-border/85 bg-background/85 dark:bg-slate-950/70 px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-500/70"
+              />
+            )}
+          </div>
+        )}
+
         {/* Action Pills Row */}
-        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+        <div
+          data-testid={
+            currentItem.kind === "workflow_gate"
+              ? "focus-deck-gate-actions"
+              : undefined
+          }
+          className="flex flex-wrap items-center gap-1.5 min-w-0"
+        >
           {actionButtons.map((btn, idx) => (
             <button
               key={btn.id}
@@ -752,17 +926,68 @@ export default function CaptainFocusTriageDeck({
                   ? "border-destructive/35 bg-destructive/10 hover:bg-destructive/20 text-destructive"
                   : btn.primary
                     ? accent.primaryBtn
-                    : "border-border bg-background/80 hover:bg-accent text-foreground",
+                    : btn.id === "gate-rework"
+                      ? "border-amber-500/45 bg-amber-500/12 hover:bg-amber-500/22 text-amber-800 dark:text-amber-300"
+                      : "border-border bg-background/80 hover:bg-accent text-foreground",
               )}
             >
               <kbd className="text-[10px] px-1 rounded border border-current/25 bg-background/50 font-mono leading-tight opacity-80 shrink-0">
                 {idx + 1}
               </kbd>
+              {btn.id === "gate-rework" && (
+                <Pencil className="h-3 w-3 shrink-0" />
+              )}
               <span className="truncate max-w-[200px] sm:max-w-[240px]">
                 {btn.label}
               </span>
             </button>
           ))}
+
+          {currentItem.kind === "workflow_gate" &&
+            onResolveWorkflowGate &&
+            currentGatePayload?.availableActions?.abort?.enabled !== false &&
+            (!gateAbortConfirming ? (
+              <button
+                type="button"
+                data-testid="focus-deck-gate-abort"
+                onClick={() => setGateAbortConfirming(true)}
+                className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-border/80 bg-background/70 hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive text-xs font-medium text-muted-foreground transition-colors cursor-pointer"
+              >
+                <X className="h-3 w-3 shrink-0" />
+                <span>
+                  {currentGatePayload?.availableActions?.abort?.label?.trim() ||
+                    t("inbox:card.workflowGate.abort")}
+                </span>
+              </button>
+            ) : (
+              <div
+                data-testid="focus-deck-gate-abort-confirm-bar"
+                className="inline-flex items-center gap-1 rounded-lg border border-destructive/45 bg-destructive/10 px-1.5 py-0.5"
+              >
+                <button
+                  type="button"
+                  data-testid="focus-deck-gate-abort-confirm"
+                  onClick={() => {
+                    const note = gateNoteDraft.trim() || undefined;
+                    setGateAbortConfirming(false);
+                    triggerItemAction(currentItem.id, () =>
+                      onResolveWorkflowGate(currentItem, "abort", note),
+                    );
+                  }}
+                  className="inline-flex items-center h-6 px-2 rounded-md bg-destructive hover:bg-destructive/90 text-destructive-foreground text-[11px] font-semibold cursor-pointer"
+                >
+                  {t("inbox:card.workflowGate.confirmAbort")}
+                </button>
+                <button
+                  type="button"
+                  data-testid="focus-deck-gate-abort-cancel"
+                  onClick={() => setGateAbortConfirming(false)}
+                  className="inline-flex items-center h-6 px-1.5 rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                >
+                  {t("inbox:card.workflowGate.cancelAbort")}
+                </button>
+              </div>
+            ))}
 
           {canReply && !showInlineReplyForm && (
             <button
@@ -776,7 +1001,9 @@ export default function CaptainFocusTriageDeck({
             </button>
           )}
 
-          {onDismissItem && currentItem.kind !== "permission" && (
+          {onDismissItem &&
+            currentItem.kind !== "permission" &&
+            currentItem.kind !== "workflow_gate" && (
             <button
               type="button"
               data-testid="focus-deck-dismiss"

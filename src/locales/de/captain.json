@@ -113,6 +113,7 @@
       "running": "Teamwork läuft",
       "synthesizing": "Teamwork fasst zusammen",
       "awaitingApproval": "Teamwork wartet auf Freigabe",
+      "awaitingGate": "Wartet auf manuelle Freigabe",
       "failed": "Teamwork fehlgeschlagen",
       "blocked": "Teamwork blockiert",
       "paused": "Teamwork pausiert",
@@ -363,6 +364,7 @@
     "dismissTooltip": "Verwerfen",
     "kinds": {
       "permission": "Berechtigung",
+      "workflow_gate": "Freigabe",
       "question": "Frage",
       "teamwork_blocked": "Blockiert",
       "task_review": "Prüfung",

@@ -9,18 +9,26 @@ import {
   BellRing,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   FileDiff,
+  FileText,
   GitBranch,
   GitMerge,
   HelpCircle,
+  Image as ImageIcon,
   Loader2,
+  Pencil,
   Play,
   RotateCcw,
   Send,
+  Shield,
   ShieldAlert,
+  Terminal,
   Users,
   X,
+  XCircle,
 } from "lucide-react";
 import {
   answerSessionQuestion,
@@ -31,6 +39,7 @@ import {
   markNotificationRead,
   replyToNotification,
   resolvePermissionAction,
+  resolveWorkflowGate,
   respondPermission,
   resumeTeamworkRun,
   retryTeamworkTask,
@@ -49,6 +58,10 @@ import type {
   ProjectHealthState,
   TaskNeedsReviewActionPayload,
   TeamworkBlockedActionPayload,
+  WorkflowApprovalGateActionPayload,
+  WorkflowGateArtifactPreview,
+  WorkflowGateDecision,
+  WorkflowGateSummaryPill,
 } from "../types";
 import { cn } from "../lib/utils";
 import { markActedCaptainCard } from "../utils/actedCaptainCards";
@@ -256,6 +269,7 @@ export function reconcileProjectActivitySummary(
   }
 
   let dismissedPerms = 0;
+  let dismissedGates = 0;
   let dismissedReviews = 0;
   let dismissedQuestions = 0;
   let dismissedTeamwork = 0;
@@ -267,6 +281,9 @@ export function reconcileProjectActivitySummary(
     switch (item.kind) {
       case "pending_permission":
         dismissedPerms += 1;
+        break;
+      case "workflow_approval_gate":
+        dismissedGates += 1;
         break;
       case "task_needs_review":
         dismissedReviews += 1;
@@ -285,6 +302,7 @@ export function reconcileProjectActivitySummary(
 
   const totalDismissed =
     dismissedPerms +
+    dismissedGates +
     dismissedReviews +
     dismissedQuestions +
     dismissedTeamwork +
@@ -315,6 +333,10 @@ export function reconcileProjectActivitySummary(
     0,
     summary.pendingPermissionsCount - dismissedPerms,
   );
+  const workflowGatesCount =
+    summary.workflowGatesCount !== undefined
+      ? Math.max(0, summary.workflowGatesCount - dismissedGates)
+      : undefined;
   const pendingQuestionsCount =
     summary.pendingQuestionsCount !== undefined
       ? Math.max(0, summary.pendingQuestionsCount - dismissedQuestions)
@@ -348,6 +370,7 @@ export function reconcileProjectActivitySummary(
     pendingPermissions,
     needsReviewTasksCount,
     pendingPermissionsCount,
+    ...(workflowGatesCount !== undefined ? { workflowGatesCount } : {}),
     ...(pendingQuestionsCount !== undefined ? { pendingQuestionsCount } : {}),
     ...(blockedTeamworkCount !== undefined ? { blockedTeamworkCount } : {}),
     ...(actionNotificationsCount !== undefined
@@ -452,6 +475,12 @@ export interface ActionNeededCardProps {
   onDismissItem?: (item: ActionNeededItem) => void;
   onResolved?: () => Promise<void> | void;
   onError?: (message: string) => void;
+  onResolveWorkflowGate?: (
+    item: ActionNeededItem,
+    decision: WorkflowGateDecision,
+    note?: string,
+    routeTo?: string | null,
+  ) => Promise<void> | void;
   onCaptainCardAction?: (args: {
     sessionId: string;
     messageId: string;
@@ -699,6 +728,10 @@ export function canQuickApproveActionNeededItem(
   if (item.kind === "pending_permission" || item.kind === "task_needs_review") {
     return true;
   }
+  if (item.kind === "workflow_approval_gate") {
+    const payload = item.payload as WorkflowApprovalGateActionPayload;
+    return payload.availableActions?.approve?.enabled !== false;
+  }
   if (item.kind === "teamwork_blocked") {
     const payload = item.payload as TeamworkBlockedActionPayload;
     return Boolean((payload.canRetry && payload.taskId) || payload.canResume);
@@ -712,6 +745,18 @@ export async function quickApproveActionNeededItem(
   if (item.kind === "pending_permission") {
     const payload = item.payload as PendingPermissionActionPayload;
     await runPermissionResolution(payload, "allow_once");
+    return true;
+  }
+  if (item.kind === "workflow_approval_gate") {
+    const payload = item.payload as WorkflowApprovalGateActionPayload;
+    if (payload.availableActions?.approve?.enabled === false) {
+      return false;
+    }
+    await resolveWorkflowGate({
+      runId: payload.runId,
+      taskId: payload.taskId,
+      decision: "approve",
+    });
     return true;
   }
   if (item.kind === "task_needs_review") {
@@ -794,6 +839,106 @@ export function buildActionNeededFallbackFromActivity(
   return items;
 }
 
+function formatArtifactSize(sizeBytes?: number | null): string | null {
+  if (typeof sizeBytes !== "number" || !Number.isFinite(sizeBytes) || sizeBytes < 0) {
+    return null;
+  }
+  if (sizeBytes < 1024) return `${sizeBytes} B`;
+  if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(1)} KB`;
+  return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function flattenUpstreamOutputs(
+  outputs: Record<string, unknown> | null | undefined,
+): Array<{ key: string; value: string }> {
+  if (!outputs || typeof outputs !== "object") return [];
+  const entries: Array<{ key: string; value: string }> = [];
+  for (const [k, v] of Object.entries(outputs)) {
+    if (v === undefined) continue;
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      const nestedEntries = Object.entries(v as Record<string, unknown>);
+      if (nestedEntries.length > 0 && nestedEntries.length <= 6) {
+        for (const [nk, nv] of nestedEntries) {
+          entries.push({
+            key: `${k}.${nk}`,
+            value: typeof nv === "string" ? nv : JSON.stringify(nv),
+          });
+        }
+        continue;
+      }
+    }
+    entries.push({
+      key: k,
+      value: typeof v === "string" ? v : JSON.stringify(v),
+    });
+  }
+  return entries.slice(0, 12);
+}
+
+function getSummaryPillStyles(pill: WorkflowGateSummaryPill): {
+  card: string;
+  badge: string;
+  value: string;
+  statusTag: string | null;
+} {
+  const tone = (pill.tone || "").toLowerCase();
+  const kind = (pill.kind || "").toLowerCase();
+
+  let statusTag: string | null = null;
+  if (typeof pill.exitCode === "number") {
+    statusTag = `EXIT ${pill.exitCode}`;
+  } else if (
+    typeof pill.iteration === "number" &&
+    typeof pill.maxIterations === "number"
+  ) {
+    statusTag = `PASS ${pill.iteration}/${pill.maxIterations}`;
+  } else if (pill.verdict) {
+    statusTag = pill.verdict;
+  }
+
+  if (tone === "failed") {
+    return {
+      card: "border-rose-500/35 bg-rose-500/[0.06] dark:bg-rose-950/30",
+      badge: "text-rose-700 dark:text-rose-300",
+      value: "text-rose-700 dark:text-rose-300",
+      statusTag,
+    };
+  }
+  if (tone === "warning") {
+    return {
+      card: "border-amber-500/40 bg-amber-500/[0.07] dark:bg-amber-950/30",
+      badge: "text-amber-700 dark:text-amber-300",
+      value: "text-amber-700 dark:text-amber-300",
+      statusTag,
+    };
+  }
+  if (kind === "review" || kind === "loop") {
+    return {
+      card: "border-violet-500/35 bg-violet-500/[0.06] dark:bg-slate-950/65",
+      badge: "text-violet-700 dark:text-violet-300",
+      value:
+        tone === "passed"
+          ? "text-emerald-700 dark:text-emerald-300"
+          : "text-violet-700 dark:text-violet-300",
+      statusTag,
+    };
+  }
+  if (tone === "passed") {
+    return {
+      card: "border-emerald-500/35 bg-emerald-500/[0.06] dark:bg-slate-950/65",
+      badge: "text-emerald-700 dark:text-emerald-300",
+      value: "text-emerald-700 dark:text-emerald-300",
+      statusTag,
+    };
+  }
+  return {
+    card: "border-border/80 bg-muted/40 dark:bg-slate-950/60",
+    badge: "text-muted-foreground",
+    value: "text-foreground",
+    statusTag,
+  };
+}
+
 export default function ActionNeededCard({
   item,
   originPlatform,
@@ -807,11 +952,17 @@ export default function ActionNeededCard({
   onDismissItem,
   onResolved,
   onError,
+  onResolveWorkflowGate,
   onCaptainCardAction,
 }: ActionNeededCardProps) {
   const { t } = useTranslation("inbox");
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [inlineInput, setInlineInput] = useState("");
+  const [expandedArtifactPath, setExpandedArtifactPath] = useState<
+    string | null
+  >(null);
+  const [outputsExpanded, setOutputsExpanded] = useState(false);
+  const [abortConfirming, setAbortConfirming] = useState(false);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [customSnoozeValue, setCustomSnoozeValue] = useState("");
   const [customSnoozeError, setCustomSnoozeError] = useState<string | null>(
@@ -825,9 +976,14 @@ export default function ActionNeededCard({
   const snoozeRef = useRef<HTMLDivElement>(null);
   const snoozeMenuRef = useRef<HTMLDivElement>(null);
   const captainActionDispatchedRef = useRef(false);
+  const gateActionInFlightRef = useRef(false);
 
   useEffect(() => {
     captainActionDispatchedRef.current = false;
+    gateActionInFlightRef.current = false;
+    setExpandedArtifactPath(null);
+    setOutputsExpanded(false);
+    setAbortConfirming(false);
   }, [item.id]);
 
   useLayoutEffect(() => {
@@ -920,6 +1076,15 @@ export default function ActionNeededCard({
           badgeClass: "border-amber-500/40 bg-amber-500/15 text-amber-500",
           cardBorder: "border-amber-500/30",
         };
+      case "workflow_approval_gate":
+        return {
+          label: t("card.kinds.workflowGate"),
+          icon: Shield,
+          iconClass: "text-amber-600 dark:text-amber-400",
+          badgeClass:
+            "border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300",
+          cardBorder: "border-amber-500/55 dark:border-amber-400/55",
+        };
       case "pending_question":
         return {
           label: t("card.kinds.question"),
@@ -1007,6 +1172,14 @@ export default function ActionNeededCard({
       }
       return;
     }
+    if (item.kind === "workflow_approval_gate") {
+      const p = item.payload as WorkflowApprovalGateActionPayload;
+      const targetSession = item.sessionId || p.sessionId;
+      if (targetSession) {
+        onOpenSession(targetSession, item.projectId);
+      }
+      return;
+    }
     const targetSession = item.sessionId || notifMeta?.captainSessionId;
     if (targetSession) {
       if (targetMessageId || targetNotificationId) {
@@ -1023,6 +1196,8 @@ export default function ActionNeededCard({
   const canJump = Boolean(
     item.sessionId ||
       notifMeta?.captainSessionId ||
+      (item.kind === "workflow_approval_gate" &&
+        Boolean((item.payload as WorkflowApprovalGateActionPayload).sessionId)) ||
       (item.kind === "teamwork_blocked" &&
         ((item.payload as TeamworkBlockedActionPayload).workerSessionId ||
           (item.payload as TeamworkBlockedActionPayload).sessionId)) ||
@@ -1032,6 +1207,10 @@ export default function ActionNeededCard({
   const permPayload =
     item.kind === "pending_permission"
       ? (item.payload as PendingPermissionActionPayload)
+      : null;
+  const workflowGatePayload =
+    item.kind === "workflow_approval_gate"
+      ? (item.payload as WorkflowApprovalGateActionPayload)
       : null;
   const questionPayload =
     item.kind === "pending_question"
@@ -1075,6 +1254,7 @@ export default function ActionNeededCard({
 
   const snoozeSessionId =
     item.sessionId ||
+    workflowGatePayload?.sessionId ||
     milestoneMeta?.captainSessionId ||
     teamworkPayload?.workerSessionId ||
     teamworkPayload?.sessionId ||
@@ -1115,6 +1295,630 @@ export default function ActionNeededCard({
     }
     onDismissItem?.(item);
   };
+
+  const handleWorkflowGateDecision = (decision: WorkflowGateDecision) => {
+    if (!workflowGatePayload) return;
+    if (gateActionInFlightRef.current || isBusy) return;
+    gateActionInFlightRef.current = true;
+    const trimmedNote = inlineInput.trim();
+    const routeTo =
+      decision === "request_changes"
+        ? (workflowGatePayload.availableActions?.requestChanges?.routeTo ??
+          undefined)
+        : undefined;
+
+    setBusyAction(decision);
+    const exec = async () => {
+      if (onResolveWorkflowGate) {
+        await onResolveWorkflowGate(
+          item,
+          decision,
+          trimmedNote || undefined,
+          routeTo,
+        );
+      } else {
+        await resolveWorkflowGate({
+          runId: workflowGatePayload.runId,
+          taskId: workflowGatePayload.taskId,
+          decision,
+          note: trimmedNote || undefined,
+          routeTo,
+        });
+        await onResolved?.();
+      }
+      setInlineInput("");
+      setAbortConfirming(false);
+    };
+
+    void exec()
+      .catch((err) => {
+        onError?.(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        gateActionInFlightRef.current = false;
+        setBusyAction(null);
+      });
+  };
+
+  if (workflowGatePayload) {
+    const summaryPills = Array.isArray(workflowGatePayload.summaryPills)
+      ? workflowGatePayload.summaryPills
+      : [];
+    const previewArtifacts = Array.isArray(workflowGatePayload.previewArtifacts)
+      ? workflowGatePayload.previewArtifacts
+      : [];
+    const imageArtifacts = previewArtifacts.filter(
+      (a) => a.kind === "image",
+    );
+    const docArtifacts = previewArtifacts.filter((a) => a.kind !== "image");
+    const flattenedOutputs = flattenUpstreamOutputs(
+      workflowGatePayload.upstreamOutputs,
+    );
+    const activeArtifact: WorkflowGateArtifactPreview | null =
+      expandedArtifactPath
+        ? (previewArtifacts.find((a) => a.path === expandedArtifactPath) ??
+          null)
+        : null;
+
+    const gateTitle =
+      workflowGatePayload.title?.trim() || displayTitle || item.title;
+    const gatePrompt = workflowGatePayload.prompt?.trim() || "";
+    const gateSummary = workflowGatePayload.summary?.trim() || "";
+    const showGateSummary = Boolean(
+      gateSummary &&
+        stripMarkdownToPlainText(gateSummary).toLowerCase() !==
+          stripMarkdownToPlainText(gateTitle).toLowerCase(),
+    );
+    const showGatePrompt = Boolean(
+      gatePrompt &&
+        stripMarkdownToPlainText(gatePrompt).toLowerCase() !==
+          stripMarkdownToPlainText(gateTitle).toLowerCase() &&
+        stripMarkdownToPlainText(gatePrompt).toLowerCase() !==
+          stripMarkdownToPlainText(gateSummary).toLowerCase(),
+    );
+
+    const actions = workflowGatePayload.availableActions;
+    const approveEnabled = actions?.approve?.enabled !== false;
+    const approveLabel =
+      actions?.approve?.label?.trim() || t("card.workflowGate.approve");
+    const requestChangesEnabled = Boolean(actions?.requestChanges?.enabled);
+    const requestChangesLabel =
+      actions?.requestChanges?.label?.trim() ||
+      t("card.workflowGate.requestChanges");
+    const abortEnabled = actions?.abort?.enabled !== false;
+    const abortLabel =
+      actions?.abort?.label?.trim() || t("card.workflowGate.abort");
+
+    const workflowStageLabel = [
+      workflowGatePayload.workflowName?.trim(),
+      workflowGatePayload.stageName?.trim(),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    return (
+      <div
+        data-testid={testId ?? `action-needed-card-${item.id}`}
+        data-action-kind="workflow_approval_gate"
+        data-selected={selected ? "true" : undefined}
+        onClick={onSelect}
+        className={cn(
+          "group rounded-xl border-[1.5px] border-amber-500/55 dark:border-amber-400/55 bg-gradient-to-br from-amber-500/[0.08] via-card to-card dark:from-amber-500/[0.12] dark:via-card/95 dark:to-card shadow-[0_10px_28px_-18px_rgba(245,158,11,0.42)] transition-colors min-w-0 max-w-full overflow-hidden",
+          compact ? "p-3 space-y-2.5" : "p-3.5 sm:p-4 space-y-3",
+          selected && "ring-2 ring-amber-500/55 dark:ring-amber-400/65 border-amber-500/80 dark:border-amber-400/85",
+        )}
+      >
+        {/* Top Badge & Metadata Header */}
+        <div
+          data-testid={`action-needed-header-${item.id}`}
+          className="flex flex-wrap items-center justify-between gap-2 min-w-0"
+        >
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            <span
+              data-testid={`workflow-gate-badge-${item.id}`}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[10px] font-bold uppercase tracking-wide shrink-0"
+            >
+              <Shield className="h-3 w-3 shrink-0" />
+              <span>
+                {compact
+                  ? t("card.kinds.workflowGate")
+                  : t("card.workflowGate.headerBadge")}
+              </span>
+            </span>
+
+            {workflowStageLabel && (
+              <span
+                data-testid={`workflow-gate-stage-${item.id}`}
+                title={workflowStageLabel}
+                className="inline-flex items-center px-2 py-0.5 rounded-full border border-sky-500/35 bg-sky-500/10 text-sky-800 dark:text-sky-300 text-[10px] font-medium truncate max-w-[210px] sm:max-w-[280px]"
+              >
+                {workflowStageLabel}
+              </span>
+            )}
+
+            {!compact && (
+              <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full border border-border/80 bg-muted/60 text-muted-foreground text-[10px] font-mono shrink-0">
+                {t("card.workflowGate.durablePause")}
+              </span>
+            )}
+
+            {(originPlatform ?? getOriginPlatform(item)) && (
+              <OriginPlatformBadge
+                platform={originPlatform ?? getOriginPlatform(item)}
+                compact
+                testId={`inbox-origin-badge-${item.id}`}
+              />
+            )}
+          </div>
+
+          <div
+            data-testid={`action-needed-actions-${item.id}`}
+            className="flex items-center gap-1.5 text-[11px] text-muted-foreground shrink-0 ml-auto"
+          >
+            {projectLabel && (
+              <span className="font-medium text-foreground/80 truncate max-w-[110px] sm:max-w-[160px]">
+                {projectLabel}
+              </span>
+            )}
+            {relTime && (
+              <>
+                {projectLabel && <span aria-hidden="true">·</span>}
+                <span
+                  title={fullTimestamp}
+                  className="font-mono text-[10.5px] whitespace-nowrap"
+                >
+                  {relTime}
+                </span>
+              </>
+            )}
+            {canJump && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleJump();
+                }}
+                className="h-6 px-2 text-[11px]"
+              >
+                {t("card.actions.jump")}
+                <ArrowUpRight className="h-3 w-3 ml-0.5" />
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {/* Title & Interpolated Prompt */}
+        <div className="space-y-1 min-w-0">
+          <MarkdownMessage
+            content={gateTitle}
+            variant="inline"
+            stopLinkPropagation
+            sessionId={snoozeSessionId ?? undefined}
+            title={stripMarkdownToPlainText(gateTitle)}
+            className={cn(
+              "font-bold tracking-tight text-foreground leading-snug break-words",
+              compact ? "text-[13px]" : "text-sm sm:text-[15px]",
+            )}
+          />
+          {showGateSummary && (
+            <MarkdownMessage
+              content={gateSummary}
+              variant="compact"
+              preserveLineBreaks
+              stopLinkPropagation
+              sessionId={snoozeSessionId ?? undefined}
+              className="text-xs text-foreground/85 leading-relaxed break-words"
+            />
+          )}
+          {showGatePrompt && (
+            <MarkdownMessage
+              content={gatePrompt}
+              variant="compact"
+              preserveLineBreaks
+              stopLinkPropagation
+              sessionId={snoozeSessionId ?? undefined}
+              className={cn(
+                "text-xs text-muted-foreground leading-relaxed break-words",
+                compact ? "line-clamp-3" : "line-clamp-5",
+              )}
+            />
+          )}
+        </div>
+
+        {/* Inline Shell Check & Review Verdict Summary Pills */}
+        {summaryPills.length > 0 && (
+          <div
+            data-testid={`workflow-gate-pills-${item.id}`}
+            className={cn(
+              "grid grid-cols-1 gap-2 min-w-0",
+              !compact && summaryPills.length === 2 && "sm:grid-cols-2",
+              !compact && summaryPills.length >= 3 && "sm:grid-cols-2 lg:grid-cols-3",
+            )}
+          >
+            {summaryPills.map((pill, idx) => {
+              const styles = getSummaryPillStyles(pill);
+              const kindKicker =
+                pill.kind === "check"
+                  ? t("card.workflowGate.pillKinds.check")
+                  : pill.kind === "review"
+                    ? t("card.workflowGate.pillKinds.review")
+                    : pill.kind === "loop"
+                      ? t("card.workflowGate.pillKinds.loop")
+                      : t("card.workflowGate.pillKinds.step");
+              return (
+                <div
+                  key={`${pill.stepId}-${idx}`}
+                  data-testid={`workflow-gate-pill-${pill.stepId}`}
+                  data-pill-kind={pill.kind}
+                  data-pill-tone={pill.tone}
+                  className={cn(
+                    "rounded-lg border px-2.5 py-2 space-y-1 min-w-0",
+                    styles.card,
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-muted-foreground min-w-0">
+                    <span className="inline-flex items-center gap-1 truncate">
+                      {pill.kind === "check" ? (
+                        <Terminal className="h-3 w-3 shrink-0" />
+                      ) : pill.tone === "failed" ? (
+                        <XCircle className="h-3 w-3 shrink-0 text-rose-500" />
+                      ) : (
+                        <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-500" />
+                      )}
+                      <span className="truncate">{kindKicker}</span>
+                    </span>
+                    {styles.statusTag && (
+                      <span
+                        className={cn(
+                          "font-mono text-[10px] font-bold shrink-0 whitespace-nowrap",
+                          styles.badge,
+                        )}
+                      >
+                        {styles.statusTag}
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    className={cn(
+                      "text-xs font-semibold leading-snug break-words",
+                      styles.value,
+                    )}
+                  >
+                    {pill.label}
+                  </div>
+                  {pill.detail && (
+                    <div className="text-[11px] text-muted-foreground leading-snug break-words line-clamp-2">
+                      {pill.detail}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Artifact & Structured Output Preview Strip */}
+        {(previewArtifacts.length > 0 || flattenedOutputs.length > 0) && (
+          <div
+            data-testid={`workflow-gate-artifacts-${item.id}`}
+            onClick={(e) => e.stopPropagation()}
+            className="space-y-2 min-w-0"
+          >
+            {imageArtifacts.length > 0 && (
+              <div className="grid grid-cols-2 gap-1.5 min-w-0">
+                {imageArtifacts.map((art) => {
+                  const isDarkThumb = /dark/i.test(art.name);
+                  const isLightThumb = /light/i.test(art.name);
+                  const isExpanded = expandedArtifactPath === art.path;
+                  return (
+                    <button
+                      key={art.path}
+                      type="button"
+                      data-testid={`workflow-gate-artifact-chip-${art.name}`}
+                      aria-expanded={isExpanded}
+                      onClick={() =>
+                        setExpandedArtifactPath((prev) =>
+                          prev === art.path ? null : art.path,
+                        )
+                      }
+                      className={cn(
+                        "rounded-lg border px-2.5 py-2 text-left transition-all cursor-pointer min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70",
+                        isLightThumb
+                          ? "bg-gradient-to-br from-slate-100 to-white border-slate-300/90 text-cyan-800 hover:border-cyan-500/70"
+                          : isDarkThumb
+                            ? "bg-gradient-to-br from-slate-900 to-slate-800 border-sky-500/35 text-cyan-300 hover:border-cyan-400/70"
+                            : "bg-muted/50 border-border/80 text-foreground hover:border-amber-400/60",
+                        isExpanded && "ring-2 ring-amber-400/70",
+                      )}
+                    >
+                      <div className="space-y-1 mb-1.5" aria-hidden="true">
+                        <div
+                          className={cn(
+                            "h-1 rounded-full w-3/4",
+                            isLightThumb ? "bg-cyan-600/65" : "bg-cyan-400/65",
+                          )}
+                        />
+                        <div
+                          className={cn(
+                            "h-1 rounded-full w-11/12 opacity-50",
+                            isLightThumb ? "bg-cyan-600/55" : "bg-cyan-400/55",
+                          )}
+                        />
+                        <div
+                          className={cn(
+                            "h-1 rounded-full w-3/5",
+                            isLightThumb ? "bg-violet-600/70" : "bg-violet-400/75",
+                          )}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-1 min-w-0">
+                        <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold truncate">
+                          <ImageIcon className="h-3 w-3 shrink-0 opacity-80" />
+                          <span className="truncate">{art.name}</span>
+                        </span>
+                        {isExpanded ? (
+                          <ChevronUp className="h-3 w-3 shrink-0 opacity-75" />
+                        ) : (
+                          <ChevronDown className="h-3 w-3 shrink-0 opacity-75" />
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {(docArtifacts.length > 0 || flattenedOutputs.length > 0) && (
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                {docArtifacts.map((art) => {
+                  const isExpanded = expandedArtifactPath === art.path;
+                  const sizeLabel = formatArtifactSize(art.sizeBytes);
+                  return (
+                    <button
+                      key={art.path}
+                      type="button"
+                      data-testid={`workflow-gate-artifact-chip-${art.name}`}
+                      aria-expanded={isExpanded}
+                      onClick={() =>
+                        setExpandedArtifactPath((prev) =>
+                          prev === art.path ? null : art.path,
+                        )
+                      }
+                      className={cn(
+                        "inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer max-w-full min-w-0",
+                        isExpanded
+                          ? "border-amber-500/55 bg-amber-500/15 text-amber-900 dark:text-amber-200"
+                          : "border-border/80 bg-background/75 hover:bg-accent text-foreground/90",
+                      )}
+                    >
+                      <FileText className="h-3 w-3 shrink-0 text-sky-600 dark:text-sky-400" />
+                      <span className="font-mono truncate">{art.name}</span>
+                      {sizeLabel && (
+                        <span className="text-[10px] text-muted-foreground shrink-0">
+                          {sizeLabel}
+                        </span>
+                      )}
+                      {isExpanded ? (
+                        <ChevronUp className="h-3 w-3 shrink-0 opacity-70" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
+                      )}
+                    </button>
+                  );
+                })}
+
+                {flattenedOutputs.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid={`workflow-gate-outputs-toggle-${item.id}`}
+                    aria-expanded={outputsExpanded}
+                    onClick={() => setOutputsExpanded((v) => !v)}
+                    className={cn(
+                      "inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer shrink-0",
+                      outputsExpanded
+                        ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+                        : "border-border/80 bg-background/75 hover:bg-accent text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    <span>
+                      {t("card.workflowGate.outputsToggle", {
+                        count: flattenedOutputs.length,
+                      })}
+                    </span>
+                    {outputsExpanded ? (
+                      <ChevronUp className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <ChevronDown className="h-3 w-3 shrink-0" />
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {activeArtifact && (
+              <div
+                data-testid={`workflow-gate-artifact-preview-${item.id}`}
+                className="rounded-lg border border-border/80 bg-background/85 dark:bg-slate-950/75 p-2.5 space-y-1.5 min-w-0 overflow-hidden"
+              >
+                <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono text-muted-foreground min-w-0">
+                  <span className="truncate">{activeArtifact.path}</span>
+                  {activeArtifact.truncated && (
+                    <span className="shrink-0 text-amber-600 dark:text-amber-400">
+                      {t("card.workflowGate.previewTruncated")}
+                    </span>
+                  )}
+                </div>
+                {activeArtifact.snippet ? (
+                  activeArtifact.kind === "markdown" ? (
+                    <MarkdownMessage
+                      content={activeArtifact.snippet}
+                      variant="compact"
+                      preserveLineBreaks
+                      stopLinkPropagation
+                      sessionId={snoozeSessionId ?? undefined}
+                      className="text-xs text-foreground/90 max-h-48 overflow-y-auto break-words"
+                    />
+                  ) : (
+                    <pre className="text-[11px] font-mono text-foreground/90 whitespace-pre-wrap break-words max-h-48 overflow-y-auto">
+                      {activeArtifact.snippet}
+                    </pre>
+                  )
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">
+                    {activeArtifact.exists
+                      ? t("card.workflowGate.artifactReady", {
+                          name: activeArtifact.name,
+                        })
+                      : t("card.workflowGate.artifactMissing", {
+                          name: activeArtifact.name,
+                        })}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {outputsExpanded && flattenedOutputs.length > 0 && (
+              <div
+                data-testid={`workflow-gate-outputs-${item.id}`}
+                className="rounded-lg border border-border/80 bg-background/85 dark:bg-slate-950/75 p-2 space-y-1 min-w-0"
+              >
+                {flattenedOutputs.map((entry) => (
+                  <div
+                    key={entry.key}
+                    className="flex items-center justify-between gap-2 rounded bg-muted/40 dark:bg-slate-900/80 px-2 py-1 font-mono text-[10.5px] min-w-0"
+                  >
+                    <span className="text-muted-foreground truncate">
+                      {entry.key}
+                    </span>
+                    <span className="text-emerald-700 dark:text-emerald-300 font-semibold truncate max-w-[55%] text-right">
+                      {entry.value}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Optional Steering Note Input */}
+        <div onClick={(e) => e.stopPropagation()} className="min-w-0">
+          <Input
+            data-action-inline-input="true"
+            data-testid={`workflow-gate-note-${item.id}`}
+            value={inlineInput}
+            onChange={(e) => setInlineInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                if (inlineInput.trim() && requestChangesEnabled) {
+                  handleWorkflowGateDecision("request_changes");
+                }
+              }
+            }}
+            disabled={isBusy}
+            placeholder={t("card.workflowGate.notePlaceholder")}
+            aria-label={t("card.workflowGate.noteAriaLabel", {
+              title: stripMarkdownToPlainText(gateTitle),
+            })}
+            className="h-8 text-xs bg-background/80 dark:bg-slate-950/70 border-border/85 focus-visible:border-amber-500/70"
+          />
+        </div>
+
+        {/* 1-Tap Approve / Request Changes / Abort Controls */}
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="flex flex-wrap items-center justify-between gap-2 pt-0.5 min-w-0"
+        >
+          <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-none min-w-0">
+            {approveEnabled && (
+              <button
+                type="button"
+                data-testid={`workflow-gate-approve-${item.id}`}
+                disabled={isBusy}
+                onClick={() => handleWorkflowGateDecision("approve")}
+                className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white dark:bg-emerald-500 dark:hover:bg-emerald-400 dark:text-slate-950 text-xs font-semibold shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex-1 sm:flex-none whitespace-nowrap"
+              >
+                {busyAction === "approve" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Check className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>{approveLabel}</span>
+              </button>
+            )}
+
+            {requestChangesEnabled && (
+              <button
+                type="button"
+                data-testid={`workflow-gate-rework-${item.id}`}
+                disabled={isBusy}
+                onClick={() => handleWorkflowGateDecision("request_changes")}
+                className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg border border-amber-500/50 bg-amber-500/12 hover:bg-amber-500/22 text-amber-800 dark:text-amber-300 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex-1 sm:flex-none whitespace-nowrap"
+              >
+                {busyAction === "request_changes" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Pencil className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>{requestChangesLabel}</span>
+              </button>
+            )}
+
+            {abortEnabled && !abortConfirming && (
+              <button
+                type="button"
+                data-testid={`workflow-gate-abort-${item.id}`}
+                data-workflow-gate-abort-trigger="true"
+                disabled={isBusy}
+                onClick={() => setAbortConfirming(true)}
+                className="inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg border border-border/80 bg-background/70 hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive text-muted-foreground text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+              >
+                <X className="h-3.5 w-3.5 shrink-0" />
+                <span>{abortLabel}</span>
+              </button>
+            )}
+
+            {abortEnabled && abortConfirming && (
+              <div
+                data-testid={`workflow-gate-abort-confirm-bar-${item.id}`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/45 bg-destructive/10 px-2 py-1"
+              >
+                <button
+                  type="button"
+                  data-testid={`workflow-gate-abort-confirm-${item.id}`}
+                  disabled={isBusy}
+                  onClick={() => handleWorkflowGateDecision("abort")}
+                  className="inline-flex items-center gap-1 h-6 px-2 rounded-md bg-destructive hover:bg-destructive/90 text-destructive-foreground text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  {busyAction === "abort" && (
+                    <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                  )}
+                  <span>{t("card.workflowGate.confirmAbort")}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid={`workflow-gate-abort-cancel-${item.id}`}
+                  disabled={isBusy}
+                  onClick={() => setAbortConfirming(false)}
+                  className="inline-flex items-center h-6 px-2 rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-background/70 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {t("card.workflowGate.cancelAbort")}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {!compact && (
+            <span className="hidden sm:inline text-[11px] text-muted-foreground">
+              {t("card.workflowGate.syncHint")}
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

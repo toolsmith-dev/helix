@@ -571,6 +571,149 @@ describe("CaptainFocusTriageDeck (Concept D)", () => {
       "Ready to deploy v0.1.138 to staging.",
     );
   });
+
+  it("renders WorkflowApprovalGate card with pills, steering note, Approve/Request Changes/Abort confirmation, and optimistic rollback on failure", async () => {
+    const user = userEvent.setup();
+    const onResolveGate = vi.fn().mockResolvedValue(undefined);
+    const gateItem = makeItem({
+      id: "workflow_gate:gate-1",
+      tier: 0,
+      kind: "workflow_gate",
+      filterBucket: "permissions",
+      title: "Ready to Merge PR #368?",
+      summary: "All 5 build, check & review stages passed.",
+      suggestedActions: [],
+      captainMessageKind: null,
+      workflowGatePayload: {
+        runId: "run-368",
+        taskId: "gate-1",
+        taskKey: "merge_gate",
+        workflowName: "Feature Ship Pipeline",
+        stageName: "Merge PR #368",
+        title: "Ready to Merge PR #368?",
+        prompt: "Review before merge.",
+        summary: "All 5 build, check & review stages passed.",
+        previewArtifacts: [],
+        upstreamOutputs: {},
+        summaryPills: [
+          {
+            stepId: "verify",
+            kind: "check",
+            label: "✓ tsc + 180 tests passed",
+            tone: "passed",
+            exitCode: 0,
+          },
+          {
+            stepId: "review",
+            kind: "review",
+            label: "✓ APPROVE (2/3)",
+            tone: "passed",
+            verdict: "APPROVE",
+            iteration: 2,
+            maxIterations: 3,
+          },
+        ],
+        availableActions: {
+          approve: { enabled: true, label: "Approve & Merge" },
+          requestChanges: {
+            enabled: true,
+            label: "Request Changes",
+            routeTo: "implement",
+          },
+          abort: { enabled: true, label: "Abort" },
+        },
+        createdAt: "2026-12-29T02:00:00Z",
+      },
+    });
+    const nextItem = makeItem({
+      id: "item-next",
+      title: "Follow-up milestone",
+    });
+
+    const { rerender } = render(
+      <CaptainFocusTriageDeck
+        sessionId="cap-1"
+        items={[gateItem, nextItem]}
+        onResolveWorkflowGate={onResolveGate}
+        onTriggerSuggestedAction={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("focus-deck-kind-badge")).toHaveTextContent(
+      "Human Gate",
+    );
+    expect(screen.getByTestId("focus-deck-gate-pills")).toHaveTextContent(
+      "✓ tsc + 180 tests passed",
+    );
+    expect(screen.getByTestId("focus-deck-gate-pills")).toHaveTextContent(
+      "✓ APPROVE (2/3)",
+    );
+
+    // Steering note + Request Changes (action 1)
+    await user.type(
+      screen.getByTestId("focus-deck-gate-note"),
+      "Add edge-case test",
+    );
+    await user.click(screen.getByTestId("focus-deck-action-1"));
+    expect(onResolveGate).toHaveBeenCalledWith(
+      gateItem,
+      "request_changes",
+      "Add edge-case test",
+      "implement",
+    );
+    // Optimistically advances to next card
+    expect(screen.getByTestId("focus-deck-title")).toHaveTextContent(
+      "Follow-up milestone",
+    );
+
+    // Error rollback on failed Approve restores gate card
+    let rejectGate!: (err: Error) => void;
+    const failingResolve = vi.fn().mockImplementation(
+      () =>
+        new Promise<void>((_, reject) => {
+          rejectGate = reject;
+        }),
+    );
+    const gateItem2 = { ...gateItem, id: "workflow_gate:gate-2" };
+    rerender(
+      <CaptainFocusTriageDeck
+        sessionId="cap-2"
+        items={[gateItem2]}
+        onResolveWorkflowGate={failingResolve}
+        onTriggerSuggestedAction={vi.fn()}
+      />,
+    );
+
+    // Abort shows confirmation bar before resolving
+    await user.click(screen.getByTestId("focus-deck-gate-abort"));
+    expect(
+      screen.getByTestId("focus-deck-gate-abort-confirm-bar"),
+    ).toBeInTheDocument();
+    expect(failingResolve).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId("focus-deck-gate-abort-cancel"));
+
+    // Click Approve -> optimistically clears -> rollback on reject
+    await user.click(screen.getByTestId("focus-deck-action-0"));
+    expect(failingResolve).toHaveBeenCalledWith(
+      gateItem2,
+      "approve",
+      undefined,
+    );
+    expect(
+      screen.queryByTestId("captain-focus-triage-deck"),
+    ).not.toBeInTheDocument();
+
+    await act(async () => {
+      rejectGate(new Error("Gate resolution failed"));
+      await Promise.resolve();
+    });
+    expect(
+      screen.getByTestId("captain-focus-triage-deck"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("focus-deck-title")).toHaveTextContent(
+      "Ready to Merge PR #368?",
+    );
+  });
 });
 
 describe("formatTriageCardText", () => {

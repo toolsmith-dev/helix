@@ -22,6 +22,7 @@ vi.mock("../api", () => ({
   listMessagesForSession: vi.fn().mockResolvedValue([]),
   listNotifications: vi.fn(),
   resolvePermissionAction: vi.fn(),
+  resolveWorkflowGate: vi.fn(),
   respondPermission: vi.fn(),
   answerSessionQuestion: vi.fn(),
   replyToNotification: vi.fn(),
@@ -40,6 +41,8 @@ vi.mock("../api", () => ({
   onNotificationCreated: vi.fn().mockResolvedValue(() => {}),
   onNotificationUpdated: vi.fn().mockResolvedValue(() => {}),
   onSessionSnoozeUpdated: vi.fn().mockResolvedValue(() => {}),
+  onWorkflowGateAwaiting: vi.fn().mockResolvedValue(() => {}),
+  onWorkflowGateResolved: vi.fn().mockResolvedValue(() => {}),
 }));
 
 vi.mock("../backend", () => ({
@@ -1468,6 +1471,161 @@ describe("UnifiedInboxView", () => {
     );
     expect(onOpenSession).toHaveBeenCalledWith("s-captain-1", "p1", {
       notificationId: "notif-legacy-3",
+    });
+  });
+
+  it("supports WorkflowApprovalGate keyboard triage (a approve, r focus note, d abort confirm), optimistic rollback, and live gate event refresh", async () => {
+    const user = userEvent.setup();
+    let gateResolvedListener: (() => void) | null = null;
+    vi.mocked(api.onWorkflowGateResolved).mockImplementation(async (cb) => {
+      gateResolvedListener = () => cb({} as never);
+      return () => {};
+    });
+
+    const gateItem: ActionNeededItem = {
+      id: "workflow_gate:gate-inbox-1",
+      kind: "workflow_approval_gate",
+      projectId: "p1",
+      projectName: "Payments",
+      projectAccentColor: null,
+      sessionId: "s-gate",
+      sessionTitle: "Feature Ship Run",
+      title: "Ready to Merge PR #368?",
+      subtitle: "All 5 stages passed",
+      createdAt: "2026-12-29T12:00:00Z",
+      payload: {
+        runId: "run-368",
+        taskId: "gate-inbox-1",
+        taskKey: "merge_gate",
+        sessionId: "s-gate",
+        workflowName: "Feature Ship Pipeline",
+        stageName: "Merge PR #368",
+        title: "Ready to Merge PR #368?",
+        prompt: "Approve merge after reviewing shell checks.",
+        previewArtifacts: [],
+        upstreamOutputs: {},
+        summaryPills: [
+          {
+            stepId: "verify",
+            kind: "check",
+            label: "✓ tsc + 180 tests passed",
+            tone: "passed",
+            exitCode: 0,
+          },
+        ],
+        availableActions: {
+          approve: { enabled: true, label: "Approve & Merge" },
+          requestChanges: {
+            enabled: true,
+            label: "Request Changes",
+            routeTo: "implement",
+          },
+          abort: { enabled: true, label: "Abort" },
+        },
+        createdAt: "2026-12-29T12:00:00Z",
+      },
+    };
+
+    const summaryWithGate: InboxSummary = {
+      actionNeededCount: 1,
+      unreadNotificationsCount: 0,
+      totalBadgeCount: 1,
+      snoozedSessionsCount: 0,
+      actionNeeded: [gateItem],
+      snoozedSessions: [],
+    };
+    const emptySummary: InboxSummary = {
+      actionNeededCount: 0,
+      unreadNotificationsCount: 0,
+      totalBadgeCount: 0,
+      snoozedSessionsCount: 0,
+      actionNeeded: [],
+      snoozedSessions: [],
+    };
+
+    vi.mocked(api.getInboxSummary).mockResolvedValue(summaryWithGate);
+    vi.mocked(api.listNotifications).mockResolvedValue([]);
+
+    render(
+      <UnifiedInboxView
+        projects={sampleProjects}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const card = await screen.findByTestId(
+      "action-needed-card-workflow_gate:gate-inbox-1",
+    );
+    expect(card).toHaveAttribute("data-action-kind", "workflow_approval_gate");
+    expect(card).toHaveAttribute("data-selected", "true");
+
+    // Keyboard 'r' focuses the steering note input
+    fireEvent.keyDown(window, { key: "r" });
+    const noteInput = screen.getByTestId(
+      "workflow-gate-note-workflow_gate:gate-inbox-1",
+    );
+    expect(document.activeElement).toBe(noteInput);
+    (noteInput as HTMLInputElement).blur();
+
+    // Keyboard 'd' opens Abort confirmation without calling resolveWorkflowGate immediately
+    fireEvent.keyDown(window, { key: "d" });
+    expect(
+      screen.getByTestId(
+        "workflow-gate-abort-confirm-bar-workflow_gate:gate-inbox-1",
+      ),
+    ).toBeInTheDocument();
+    expect(api.resolveWorkflowGate).not.toHaveBeenCalled();
+
+    // Cancel confirmation
+    await user.click(
+      screen.getByTestId(
+        "workflow-gate-abort-cancel-workflow_gate:gate-inbox-1",
+      ),
+    );
+
+    // Optimistic removal + rollback on error
+    let rejectApprove!: (err: Error) => void;
+    vi.mocked(api.resolveWorkflowGate).mockReturnValueOnce(
+      new Promise((_, reject) => {
+        rejectApprove = reject;
+      }) as never,
+    );
+    fireEvent.keyDown(window, { key: "a" });
+    expect(api.resolveWorkflowGate).toHaveBeenCalledWith({
+      runId: "run-368",
+      taskId: "gate-inbox-1",
+      decision: "approve",
+      note: undefined,
+      routeTo: undefined,
+    });
+    // Optimistically hidden immediately
+    expect(
+      screen.queryByTestId("action-needed-card-workflow_gate:gate-inbox-1"),
+    ).not.toBeInTheDocument();
+
+    // Rejecting rolls back the card and shows error banner
+    await act(async () => {
+      rejectApprove(new Error("Network error while resolving gate"));
+      await Promise.resolve();
+    });
+    expect(
+      await screen.findByTestId(
+        "action-needed-card-workflow_gate:gate-inbox-1",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Network error while resolving gate",
+    );
+
+    // Live workflow-gate-resolved event refreshes inbox and clears card
+    vi.mocked(api.getInboxSummary).mockResolvedValueOnce(emptySummary);
+    act(() => {
+      gateResolvedListener?.();
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("action-needed-card-workflow_gate:gate-inbox-1"),
+      ).not.toBeInTheDocument();
     });
   });
 });

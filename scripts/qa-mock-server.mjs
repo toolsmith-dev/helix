@@ -634,6 +634,124 @@ let seededWorkflows = [
 
 let mockWorkflowRuns = [];
 
+let mockWorkflowGates = [
+  {
+    id: "workflow_gate:gate-task-pr-368",
+    runId: "tw-wf-run-368",
+    taskId: "gate-task-pr-368",
+    taskKey: "merge_gate",
+    projectId: "proj-1",
+    sessionId: "cap-ws-active",
+    status: "awaiting_gate",
+    resolvedDecision: null,
+    resolvedNote: null,
+    routedToTaskKey: null,
+    payload: {
+      runId: "tw-wf-run-368",
+      taskId: "gate-task-pr-368",
+      taskKey: "merge_gate",
+      sessionId: "cap-ws-active",
+      workflowId: "repo:feature-ship",
+      workflowSlug: "feature-ship",
+      workflowName: "Feature Ship Pipeline",
+      stageId: "ship_gate",
+      stageName: "Merge PR #368",
+      title: "Ready to Merge PR #368?",
+      summary:
+        "feat(workflows): add durable human approval gate sync · **+412 / −38** across 6 files · Closes #368",
+      prompt:
+        "Feature Ship Pipeline finished all 5 build, shell check, and review-fix stages. Review the checks and previews below before approving the merge.",
+      previewArtifacts: [
+        {
+          path: "previews/dark-ui.png",
+          name: "dark-ui.png",
+          kind: "image",
+          sizeBytes: 148290,
+          snippet: null,
+          truncated: false,
+          exists: true,
+        },
+        {
+          path: "previews/light-ui.png",
+          name: "light-ui.png",
+          kind: "image",
+          sizeBytes: 142640,
+          snippet: null,
+          truncated: false,
+          exists: true,
+        },
+        {
+          path: "artifacts/diff.md",
+          name: "diff.md",
+          kind: "markdown",
+          sizeBytes: 3420,
+          snippet:
+            "### PR #368 Diff Summary\n- `crates/helix-core/src/teamwork/engine.rs`: durable SQLite `awaiting_gate` pause & atomic `resolve_workflow_gate`\n- `src/components/ActionNeededCard.tsx`: amber Human Approval Gate card with inline checks & previews\n- `src/components/captain/CaptainFocusTriageDeck.tsx`: 1-tap Approve / Request Changes / Abort controls",
+          truncated: false,
+          exists: true,
+        },
+      ],
+      upstreamOutputs: {
+        verify: {
+          tests_passed: 180,
+          exit_code: 0,
+        },
+        review: {
+          verdict: "APPROVE",
+          blocking_issues: 0,
+        },
+        open_pr: {
+          pr_number: 368,
+        },
+      },
+      summaryPills: [
+        {
+          stepId: "verify",
+          kind: "check",
+          label: "✓ tsc + 180 tests passed",
+          tone: "passed",
+          detail: "tsc ✓ · vitest 142 ✓ · nextest 38 ✓ (28s)",
+          exitCode: 0,
+          verdict: null,
+          iteration: null,
+          maxIterations: null,
+        },
+        {
+          stepId: "review_fix",
+          kind: "review",
+          label: "✓ APPROVE",
+          tone: "passed",
+          detail:
+            "0 blocking issues · Pass 1 fixed mobile chip wrap & added unit tests · Re-verified clean.",
+          exitCode: null,
+          verdict: "APPROVE",
+          iteration: 2,
+          maxIterations: 3,
+        },
+      ],
+      availableActions: {
+        approve: {
+          enabled: true,
+          label: "Approve & Merge",
+          routeTo: null,
+        },
+        requestChanges: {
+          enabled: true,
+          label: "Request Changes",
+          routeTo: "implement",
+        },
+        abort: {
+          enabled: true,
+          label: "Abort",
+          routeTo: null,
+        },
+      },
+      timeoutHours: 24,
+      createdAt: new Date(nowMs - 5 * 60 * 1000).toISOString(),
+    },
+  },
+];
+
 let agents = [
   {
     id: "agent-claude",
@@ -1958,6 +2076,24 @@ if (IS_CAPTAIN_WORKFLOW) {
 
 function buildActionNeededItems() {
   const items = [];
+  for (const g of mockWorkflowGates) {
+    if (g.status !== "awaiting_gate") continue;
+    const proj = projects.find((p) => p.id === g.projectId);
+    const sess = sessions.find((s) => s.id === g.sessionId);
+    items.push({
+      id: g.id,
+      kind: "workflow_approval_gate",
+      projectId: g.projectId ?? proj?.id ?? null,
+      projectName: proj?.name ?? null,
+      projectAccentColor: proj?.accent_color ?? null,
+      sessionId: g.sessionId ?? null,
+      sessionTitle: sess?.title ?? "Workspace Captain",
+      title: g.payload.title,
+      subtitle: g.payload.summary || g.payload.stageName || "Waiting for your approval",
+      createdAt: g.payload.createdAt,
+      payload: g.payload,
+    });
+  }
   for (const n of notifications) {
     if (n.dismissedAt || n.urgency !== "action_needed") continue;
     const proj = projects.find((p) => p.id === n.projectId);
@@ -2030,10 +2166,14 @@ function buildProjectActivityRollup() {
       const s = sessions.find((x) => x.id === p.sessionId);
       return s?.project_id === proj.id;
     });
+    const projGates = mockWorkflowGates.filter(
+      (g) => g.status === "awaiting_gate" && g.projectId === proj.id,
+    );
     const projActionNotifs = notifications.filter(
       (n) => !n.dismissedAt && n.urgency === "action_needed" && n.projectId === proj.id,
     );
-    const needsAttentionCount = projPerms.length + projActionNotifs.length;
+    const needsAttentionCount =
+      projPerms.length + projGates.length + projActionNotifs.length;
     const healthState =
       needsAttentionCount > 0
         ? "needs_you"
@@ -2052,6 +2192,7 @@ function buildProjectActivityRollup() {
       queuedTasksCount: 0,
       needsReviewTasksCount: 0,
       pendingPermissionsCount: projPerms.length,
+      workflowGatesCount: projGates.length,
       pendingQuestionsCount: 0,
       blockedTeamworkCount: 0,
       actionNotificationsCount: projActionNotifs.length,
@@ -3616,6 +3757,114 @@ function handleRpc(cmd, args) {
         status: run.status,
       });
       return run;
+    }
+    case "resolve_workflow_gate": {
+      const inp = args?.input && typeof args.input === "object" ? args.input : (args ?? {});
+      const runId = inp.runId ?? "";
+      const taskId = inp.taskId ?? "";
+      const rawDecision = String(inp.decision ?? "approve").trim().toLowerCase();
+      const decision =
+        rawDecision === "rework" || rawDecision === "request_changes"
+          ? "request_changes"
+          : rawDecision === "abort" || rawDecision === "reject" || rawDecision === "cancel"
+            ? "abort"
+            : "approve";
+      const note = typeof inp.note === "string" && inp.note.trim() ? inp.note.trim() : null;
+      const gate = mockWorkflowGates.find(
+        (g) =>
+          (taskId && g.taskId === taskId) ||
+          (runId && g.runId === runId),
+      );
+      if (!gate) {
+        throw new Error(`Workflow gate not found (${runId}/${taskId})`);
+      }
+      const alreadyResolved = gate.status !== "awaiting_gate";
+      const routedToTaskKey =
+        decision === "request_changes"
+          ? (inp.routeTo ?? gate.payload.availableActions?.requestChanges?.routeTo ?? null)
+          : null;
+      if (!alreadyResolved) {
+        gate.status =
+          decision === "approve"
+            ? "completed"
+            : decision === "request_changes"
+              ? "pending"
+              : "cancelled";
+        gate.resolvedDecision = decision;
+        gate.resolvedNote = note;
+        gate.routedToTaskKey = routedToTaskKey;
+      }
+      const effectiveDecision = gate.resolvedDecision ?? decision;
+      const runStatus = effectiveDecision === "abort" ? "cancelled" : "running";
+      const ts = new Date().toISOString();
+      const result = {
+        runId: gate.runId,
+        taskId: gate.taskId,
+        taskKey: gate.taskKey,
+        decision: effectiveDecision,
+        note: gate.resolvedNote,
+        routedToTaskKey: gate.routedToTaskKey,
+        resetTaskKeys:
+          effectiveDecision === "request_changes" && gate.routedToTaskKey
+            ? [gate.routedToTaskKey, gate.taskKey]
+            : [],
+        alreadyResolved,
+        taskStatus: gate.status,
+        runStatus,
+        run: {
+          id: gate.runId,
+          session_id: gate.sessionId,
+          goal_prompt: gate.payload.title,
+          status: runStatus,
+          config_json: "{}",
+          workflow_id: gate.payload.workflowId,
+          workflow_slug: gate.payload.workflowSlug,
+          created_at: gate.payload.createdAt,
+          updated_at: ts,
+        },
+        task: {
+          id: gate.taskId,
+          run_id: gate.runId,
+          task_key: gate.taskKey,
+          title: gate.payload.title,
+          description: gate.payload.prompt,
+          acceptance_criteria: "",
+          assigned_role: "human_gate",
+          depends_on_json: "[]",
+          status: gate.status,
+          use_worktree: false,
+          worktree_merged: false,
+          retry_count: 0,
+          max_retries: 0,
+          position: 5,
+          node_kind: "human_gate",
+          created_at: gate.payload.createdAt,
+          updated_at: ts,
+        },
+      };
+      if (!alreadyResolved) {
+        broadcastWsEvent("workflow-gate-resolved", {
+          runId: gate.runId,
+          taskId: gate.taskId,
+          taskKey: gate.taskKey,
+          decision: effectiveDecision,
+          note: gate.resolvedNote,
+          routedToTaskKey: gate.routedToTaskKey,
+          taskStatus: gate.status,
+          runStatus,
+          sessionId: gate.sessionId,
+          projectId: gate.projectId,
+        });
+        broadcastWsEvent("teamwork:task_updated", result.task);
+        broadcastWsEvent("teamwork:run_updated", result.run);
+        broadcastWsEvent("inbox:updated", {
+          reason: "workflow_gate_resolved",
+          projectId: gate.projectId,
+          sessionId: gate.sessionId,
+        });
+        broadcastWsEvent("project:activity_updated", {});
+      }
+      return result;
     }
     case "screen_start":
       return setMockScreenActive(args.sessionId, true, args.resolution);

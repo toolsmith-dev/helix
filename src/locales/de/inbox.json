@@ -76,6 +76,7 @@
   "card": {
     "kinds": {
       "permission": "Berechtigung",
+      "workflowGate": "Freigabe",
       "question": "Frage",
       "error": "Fehler",
       "review": "Review",
@@ -126,6 +127,28 @@
       "agentPlaceholder": "Schnellantwort an Agent...",
       "ariaLabel": "Auf {{title}} antworten",
       "submit": "Antworten"
+    },
+    "workflowGate": {
+      "headerBadge": "Manuelle Freigabe",
+      "durablePause": "Dauerhaft pausiert",
+      "approve": "Freigeben",
+      "requestChanges": "Änderungen anfordern",
+      "abort": "Abbrechen",
+      "confirmAbort": "Abbruch bestätigen",
+      "cancelAbort": "Zurück",
+      "notePlaceholder": "Optionaler Hinweis zur Steuerung…",
+      "noteAriaLabel": "Optionaler Hinweis für {{title}}",
+      "syncHint": "Nach Entscheidung läuft der Workflow sofort weiter",
+      "outputsToggle": "Ausgaben ({{count}})",
+      "previewTruncated": "Gekürzt",
+      "artifactReady": "Artefakt bereit: {{name}}",
+      "artifactMissing": "Artefakt nicht gefunden: {{name}}",
+      "pillKinds": {
+        "check": "Shell-Prüfung",
+        "review": "Review-Urteil",
+        "loop": "Review-Schleife",
+        "step": "Schritt"
+      }
     }
   },
   "keyboardLegend": {
