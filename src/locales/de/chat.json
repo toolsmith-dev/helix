@@ -106,5 +106,16 @@
       "providerUnavailable": "Anbieter nicht verfügbar",
       "auth": "Authentifizierung abgelaufen"
     }
+  },
+  "wakeup": {
+    "waitingLabel": "Wartet auf Wakeup:",
+    "cancel": "Abbrechen",
+    "cancelling": "Wird abgebrochen…",
+    "cancelAria": "Wakeup abbrechen: {{reason}}",
+    "moreCount": "+{{count}} weitere",
+    "expandAria": "Alle {{count}} geplanten Wakeups anzeigen",
+    "collapseAria": "Zusätzliche geplante Wakeups ausblenden",
+    "zeroTokenBadge": "0-Token-Prüfung",
+    "regionAria": "Geplante Sitzungs-Wakeups"
   }
 }

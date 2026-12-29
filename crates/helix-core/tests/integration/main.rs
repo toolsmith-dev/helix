@@ -97,6 +97,7 @@ mod session_git_diff_view_tests;
 mod secrets_tests;
 mod session_and_project_lifecycle_cleanup_tests;
 mod session_title_tests;
+mod session_wakeups_tests;
 mod source_control_cache_resilience_tests;
 mod source_control_db_tests;
 mod source_control_providers_tests;

@@ -656,6 +656,29 @@ const wakeupsByCaptain = {
       checkTimeoutSeconds: null,
     },
   ],
+  "ws-1": [
+    {
+      id: "wakeup-ws1-ci",
+      sessionId: "ws-1",
+      dedupeKey: "pr-59-ci",
+      reason: "Wait for PR #59 CI checks to pass",
+      fireAt: new Date(nowMs + 42 * 1000).toISOString(),
+      intervalSeconds: 30,
+      maxFires: 1,
+      fireCount: 0,
+      status: "pending",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      lastFiredAt: null,
+      checkCommand: "gh pr checks 59 --watch=false",
+      checkCwd: "C:\\dev\\helix-acp\\.worktrees\\pr-59",
+      wakeOn: "exit_0",
+      lastCheckOutputHash: null,
+      checkCount: 3,
+      maxChecks: 60,
+      checkTimeoutSeconds: 15,
+    },
+  ],
 };
 
 const workstreamsByCaptain = {

@@ -7247,6 +7247,47 @@ pub fn call_workspace_tool<'a>(
             "app_list_team_presets" => handle_list_team_presets(ctx, args).await,
             "app_manage_team_preset" => handle_manage_team_preset(ctx, args).await,
             "app_sync_project_worker" => handle_sync_project_worker(ctx, args).await,
+            "app_schedule_wakeup" => {
+                let sid = ctx
+                    .calling_session_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        AppControlError::permission_denied(
+                            "app_schedule_wakeup requires an active session context.",
+                        )
+                    })?;
+                let is_captain = crate::captain::is_captain_session(ctx.db, sid).await;
+                crate::captain_wakeups::handle_session_schedule_wakeup(
+                    ctx.db, ctx.sink, sid, is_captain, args,
+                )
+                .await
+            }
+            "app_list_wakeups" => {
+                let sid = ctx
+                    .calling_session_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        AppControlError::permission_denied(
+                            "app_list_wakeups requires an active session context.",
+                        )
+                    })?;
+                crate::captain_wakeups::handle_captain_list_wakeups(ctx.db, sid).await
+            }
+            "app_cancel_wakeup" => {
+                let sid = ctx
+                    .calling_session_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        AppControlError::permission_denied(
+                            "app_cancel_wakeup requires an active session context.",
+                        )
+                    })?;
+                crate::captain_wakeups::handle_captain_cancel_wakeup(ctx.db, ctx.sink, sid, args)
+                    .await
+            }
             _ => Err(AppControlError::unknown_tool(name)),
         }
     })

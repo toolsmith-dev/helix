@@ -3882,6 +3882,12 @@ pub async fn delete_session_with_events(
     .await;
     let _ = crate::ui_preferences::remove_pinned_sessions(db, &deleted_session_ids, None).await;
     let _ = crate::worktree::prune_checkpoints_for_sessions(db, &deleted_session_ids).await;
+    let _ = crate::captain_wakeups::cancel_all_pending_wakeups_for_sessions(
+        db,
+        sink,
+        &deleted_session_ids,
+    )
+    .await;
 
     // Best-effort safe cleanup of worktrees belonging to the deleted session(s).
     // Only removes worktrees that are clean and merged (or have no unmerged commits);

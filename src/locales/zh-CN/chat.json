@@ -106,5 +106,16 @@
       "providerUnavailable": "提供商不可用",
       "auth": "认证已过期"
     }
+  },
+  "wakeup": {
+    "waitingLabel": "等待唤醒：",
+    "cancel": "取消",
+    "cancelling": "正在取消…",
+    "cancelAria": "取消唤醒：{{reason}}",
+    "moreCount": "另外 {{count}} 个",
+    "expandAria": "显示全部 {{count}} 个定时唤醒",
+    "collapseAria": "收起其他定时唤醒",
+    "zeroTokenBadge": "零 Token 检查",
+    "regionAria": "会话定时唤醒"
   }
 }
