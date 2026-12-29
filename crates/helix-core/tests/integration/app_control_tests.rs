@@ -1660,6 +1660,259 @@ async fn projects_crud_and_delete_approval_denial() {
     assert!(service::list_projects(&h.db).await.unwrap().is_empty());
 }
 
+#[test]
+fn app_manage_project_schema_properties_all_pass_allowlist() {
+    let tools = app_control_workspace_tool_definitions();
+    let manage_project = tools
+        .as_array()
+        .expect("workspace tools array")
+        .iter()
+        .find(|t| t["name"] == "app_manage_project")
+        .expect("app_manage_project tool definition");
+    let props = manage_project["inputSchema"]["properties"]
+        .as_object()
+        .expect("app_manage_project inputSchema.properties");
+
+    for (key, schema) in props {
+        let mut args = serde_json::Map::new();
+        args.insert("action".to_string(), json!("update"));
+        if key != "action" {
+            let sample = match schema["type"].as_str() {
+                Some("boolean") => json!(true),
+                Some("array") => json!([]),
+                _ => json!("sample"),
+            };
+            args.insert(key.clone(), sample);
+        }
+        let res = validate_tool_params("app_manage_project", &Value::Object(args));
+        assert!(
+            res.is_ok(),
+            "app_manage_project schema property '{}' was rejected by validate_tool_params: {:?}",
+            key,
+            res.err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn app_manage_project_mcp_worktree_base_branch_lifecycle_and_validation() {
+    let h = WorkspaceHarness::start(true, true).await;
+    let caller = service::create_session(&h.db, None, "Caller".to_string(), None)
+        .await
+        .unwrap();
+
+    // 1. create with worktreeBaseBranch: "develop" persists cleanly through full MCP dispatch
+    let create_resp = h
+        .call_tool(
+            Some(&caller.id),
+            "app_manage_project",
+            json!({
+                "action": "create",
+                "name": "Worktree Base Project",
+                "workingDir": "C:/dev/wt-base",
+                "worktreeBaseBranch": "develop"
+            }),
+        )
+        .await;
+    assert!(
+        create_resp["result"].get("isError").is_none(),
+        "create failed: {}",
+        create_resp
+    );
+    let created = parse_tool_text(&create_resp)["data"]["project"].clone();
+    let proj_id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["worktreeBaseBranch"], json!("develop"));
+    assert_eq!(
+        service::get_project(&h.db, proj_id.clone())
+            .await
+            .unwrap()
+            .worktree_base_branch
+            .as_deref(),
+        Some("develop")
+    );
+
+    // 2. update with worktreeBaseBranch: "origin/release" updates cleanly
+    let update_resp = h
+        .call_tool(
+            Some(&caller.id),
+            "app_manage_project",
+            json!({
+                "action": "update",
+                "projectId": proj_id,
+                "worktreeBaseBranch": "origin/release"
+            }),
+        )
+        .await;
+    assert!(
+        update_resp["result"].get("isError").is_none(),
+        "update failed: {}",
+        update_resp
+    );
+    let updated = parse_tool_text(&update_resp)["data"]["project"].clone();
+    assert_eq!(updated["worktreeBaseBranch"], json!("origin/release"));
+    assert_eq!(
+        service::get_project(&h.db, proj_id.clone())
+            .await
+            .unwrap()
+            .worktree_base_branch
+            .as_deref(),
+        Some("origin/release")
+    );
+
+    // 3. update with invalid git ref fails with git ref validation error (NOT Unknown or disallowed parameter)
+    let bad_update_resp = h
+        .call_tool(
+            Some(&caller.id),
+            "app_manage_project",
+            json!({
+                "action": "update",
+                "projectId": proj_id,
+                "worktreeBaseBranch": "--upload-pack=evil"
+            }),
+        )
+        .await;
+    assert_eq!(bad_update_resp["result"]["isError"], true);
+    let bad_update_err = parse_tool_text(&bad_update_resp)["error"].clone();
+    assert_eq!(bad_update_err["code"], "INVALID_PARAMS");
+    let bad_update_msg = bad_update_err["message"].as_str().unwrap_or("");
+    assert!(
+        !bad_update_msg.contains("Unknown or disallowed parameter"),
+        "expected git ref validation error, got: {}",
+        bad_update_msg
+    );
+    assert!(
+        bad_update_msg.contains("Invalid worktree base branch")
+            || bad_update_msg.contains("cannot start with '-'"),
+        "unexpected validation error message: {}",
+        bad_update_msg
+    );
+    assert_eq!(
+        service::get_project(&h.db, proj_id.clone())
+            .await
+            .unwrap()
+            .worktree_base_branch
+            .as_deref(),
+        Some("origin/release"),
+        "stored worktree_base_branch must remain unchanged after rejected update"
+    );
+
+    // 4. update_config with invalid git ref fails with git ref validation error and leaves stored value unchanged
+    let bad_cfg_resp = h
+        .call_tool(
+            Some(&caller.id),
+            "app_manage_project",
+            json!({
+                "action": "update_config",
+                "projectId": proj_id,
+                "worktreeBaseBranch": "--upload-pack=evil"
+            }),
+        )
+        .await;
+    assert_eq!(bad_cfg_resp["result"]["isError"], true);
+    let bad_cfg_err = parse_tool_text(&bad_cfg_resp)["error"].clone();
+    assert_eq!(bad_cfg_err["code"], "INVALID_PARAMS");
+    let bad_cfg_msg = bad_cfg_err["message"].as_str().unwrap_or("");
+    assert!(
+        !bad_cfg_msg.contains("Unknown or disallowed parameter"),
+        "expected git ref validation error, got: {}",
+        bad_cfg_msg
+    );
+    assert!(
+        bad_cfg_msg.contains("Invalid worktree base branch")
+            || bad_cfg_msg.contains("cannot start with '-'"),
+        "unexpected validation error message: {}",
+        bad_cfg_msg
+    );
+    assert_eq!(
+        service::get_project(&h.db, proj_id.clone())
+            .await
+            .unwrap()
+            .worktree_base_branch
+            .as_deref(),
+        Some("origin/release"),
+        "stored worktree_base_branch must remain unchanged after rejected update_config"
+    );
+
+    // 5. update_config with worktreeBaseBranch: null clears back to None
+    let clear_null_resp = h
+        .call_tool(
+            Some(&caller.id),
+            "app_manage_project",
+            json!({
+                "action": "update_config",
+                "projectId": proj_id,
+                "worktreeBaseBranch": null
+            }),
+        )
+        .await;
+    assert!(
+        clear_null_resp["result"].get("isError").is_none(),
+        "clear via null failed: {}",
+        clear_null_resp
+    );
+    let cleared_null = parse_tool_text(&clear_null_resp)["data"]["project"].clone();
+    assert!(cleared_null["worktreeBaseBranch"].is_null());
+    assert_eq!(
+        service::get_project(&h.db, proj_id.clone())
+            .await
+            .unwrap()
+            .worktree_base_branch,
+        None
+    );
+
+    // 6. Set again via update_config, then clear via empty string ""
+    let set_again_resp = h
+        .call_tool(
+            Some(&caller.id),
+            "app_manage_project",
+            json!({
+                "action": "update_config",
+                "projectId": proj_id,
+                "worktreeBaseBranch": "release/v2"
+            }),
+        )
+        .await;
+    assert!(
+        set_again_resp["result"].get("isError").is_none(),
+        "set via update_config failed: {}",
+        set_again_resp
+    );
+    assert_eq!(
+        service::get_project(&h.db, proj_id.clone())
+            .await
+            .unwrap()
+            .worktree_base_branch
+            .as_deref(),
+        Some("release/v2")
+    );
+
+    let clear_empty_resp = h
+        .call_tool(
+            Some(&caller.id),
+            "app_manage_project",
+            json!({
+                "action": "update_config",
+                "projectId": proj_id,
+                "worktreeBaseBranch": ""
+            }),
+        )
+        .await;
+    assert!(
+        clear_empty_resp["result"].get("isError").is_none(),
+        "clear via empty string failed: {}",
+        clear_empty_resp
+    );
+    let cleared_empty = parse_tool_text(&clear_empty_resp)["data"]["project"].clone();
+    assert!(cleared_empty["worktreeBaseBranch"].is_null());
+    assert_eq!(
+        service::get_project(&h.db, proj_id.clone())
+            .await
+            .unwrap()
+            .worktree_base_branch,
+        None
+    );
+}
+
 #[tokio::test]
 async fn custom_themes_crud_apply_and_delete_approval() {
     let h = WorkspaceHarness::start(true, true).await;
