@@ -337,7 +337,13 @@
       "hideTitle": "隐藏已更改文件侧边栏",
       "narrowHint": "加宽面板以显示文件侧边栏",
       "ariaLabel": "已更改文件侧边栏",
-      "filterAriaLabel": "筛选侧边栏中的文件"
+      "filterAriaLabel": "筛选侧边栏中的文件",
+      "resizeAriaLabel": "调整已更改文件侧边栏宽度",
+      "resizeTitle": "拖动以调整侧边栏宽度（双击或按 Home 重置）"
+    },
+    "splitDivider": {
+      "ariaLabel": "调整并排差异窗格比例",
+      "title": "拖动以调整并排差异窗格比例（双击或按 Home 重置）"
     },
     "fileSwitcher": {
       "prevAriaLabel": "上一个文件",

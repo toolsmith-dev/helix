@@ -337,7 +337,13 @@
       "hideTitle": "Masquer la barre latérale des fichiers modifiés",
       "narrowHint": "Élargissez le panneau pour afficher la barre latérale des fichiers",
       "ariaLabel": "Barre latérale des fichiers modifiés",
-      "filterAriaLabel": "Filtrer les fichiers dans la barre latérale"
+      "filterAriaLabel": "Filtrer les fichiers dans la barre latérale",
+      "resizeAriaLabel": "Redimensionner la barre latérale des fichiers modifiés",
+      "resizeTitle": "Glisser pour redimensionner (double-clic ou Début pour réinitialiser)"
+    },
+    "splitDivider": {
+      "ariaLabel": "Redimensionner les volets du diff côte à côte",
+      "title": "Glisser pour redimensionner les volets (double-clic ou Début pour réinitialiser)"
     },
     "fileSwitcher": {
       "prevAriaLabel": "Fichier précédent",

@@ -56,24 +56,35 @@ import {
   type ParsedDiffLine,
 } from "../utils/diffComments";
 import {
+  DEFAULT_DIFF_SIDEBAR_WIDTH,
+  DEFAULT_DIFF_SPLIT_RATIO,
   DIFF_TRUNCATED_MARKER,
+  MAX_DIFF_SIDEBAR_WIDTH,
+  MIN_DIFF_SIDEBAR_WIDTH,
   buildSplitDiffRows,
+  clampDiffSidebarWidth,
+  clampDiffSplitRatio,
   filterChangesForWhitespace,
-  getDiffLineCode,
   loadDiffNavMode,
   loadDiffSidebarOpen,
+  loadDiffSidebarWidth,
+  loadDiffSplitRatio,
   loadDiffViewMode,
   loadDiffWordWrap,
   loadHideWhitespace,
   saveDiffNavMode,
   saveDiffSidebarOpen,
+  saveDiffSidebarWidth,
+  saveDiffSplitRatio,
   saveDiffViewMode,
   saveDiffWordWrap,
   saveHideWhitespace,
   stripDiffTruncationMarker,
   type DiffNavMode,
   type DiffViewMode,
+  type SplitDiffRow,
 } from "../utils/diffView";
+import { SplitDiffView } from "./SplitDiffView";
 
 export type DiffOmissionReason =
   | "pruned"
@@ -583,6 +594,35 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
     setSidebarOpen(next);
     saveDiffSidebarOpen(next);
   };
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() =>
+    loadDiffSidebarWidth(),
+  );
+  const [isResizingSidebar, setIsResizingSidebar] = useState(false);
+  const sidebarDragCleanupRef = useRef<(() => void) | null>(null);
+  const [splitRatio, setSplitRatio] = useState<number>(() =>
+    loadDiffSplitRatio(),
+  );
+  const handleSplitRatioChange = useCallback(
+    (nextRatio: number, commit = false) => {
+      const clamped = clampDiffSplitRatio(nextRatio);
+      setSplitRatio(clamped);
+      if (commit) {
+        saveDiffSplitRatio(clamped);
+      }
+    },
+    [],
+  );
+  const handleSplitRatioAdjust = useCallback((delta: number) => {
+    setSplitRatio((prev) => {
+      const clamped = clampDiffSplitRatio(prev + delta);
+      saveDiffSplitRatio(clamped);
+      return clamped;
+    });
+  }, []);
+  const handleSplitRatioReset = useCallback(() => {
+    setSplitRatio(DEFAULT_DIFF_SPLIT_RATIO);
+    saveDiffSplitRatio(DEFAULT_DIFF_SPLIT_RATIO);
+  }, []);
   const [navMode, setNavMode] = useState<DiffNavMode>(() => loadDiffNavMode());
   const changeNavMode = (mode: DiffNavMode) => {
     setNavMode(mode);
@@ -600,6 +640,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
         hadMarker: boolean;
         hunks: ReturnType<typeof parseUnifiedDiff>["hunks"];
         parsedLines: ParsedDiffLine[];
+        splitRows?: SplitDiffRow[];
       }
     >
   >(new Map());
@@ -697,6 +738,14 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
     }
     setCollapsed(autoMap);
   }, [filteredChanges, reviewScopeKey]);
+
+  // Clean up any active sidebar resize listeners/styles on unmount.
+  useEffect(() => {
+    return () => {
+      sidebarDragCleanupRef.current?.();
+      sidebarDragCleanupRef.current = null;
+    };
+  }, []);
 
   // Track container width via ResizeObserver so the left file sidebar auto-hides in narrow panes (<720px).
   useEffect(() => {
@@ -1336,6 +1385,126 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
 
   const isWideContainer = containerWidth >= 720;
   const showFileSidebar = sidebarOpen && isWideContainer && filteredChanges.length > 0;
+  const effectiveMaxSidebarWidth =
+    containerWidth > 0
+      ? Math.max(
+          MIN_DIFF_SIDEBAR_WIDTH,
+          Math.min(MAX_DIFF_SIDEBAR_WIDTH, Math.floor(containerWidth * 0.45)),
+        )
+      : MAX_DIFF_SIDEBAR_WIDTH;
+  const effectiveSidebarWidth = clampDiffSidebarWidth(
+    sidebarWidth,
+    effectiveMaxSidebarWidth,
+  );
+  const handleSidebarResizeStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    sidebarDragCleanupRef.current?.();
+
+    const handleEl = e.currentTarget;
+    const pointerId = e.pointerId;
+    try {
+      handleEl.setPointerCapture?.(pointerId);
+    } catch {
+      // Ignore if pointer capture is unavailable (e.g. synthetic events)
+    }
+
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+    setIsResizingSidebar(true);
+
+    const startX = e.clientX;
+    const startWidth = effectiveSidebarWidth;
+    let latestWidth = startWidth;
+
+    const onMove = (ev: PointerEvent) => {
+      if (
+        typeof pointerId === "number" &&
+        typeof ev.pointerId === "number" &&
+        ev.pointerId !== pointerId
+      ) {
+        return;
+      }
+      latestWidth = clampDiffSidebarWidth(
+        startWidth + (ev.clientX - startX),
+        effectiveMaxSidebarWidth,
+      );
+      setSidebarWidth(latestWidth);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+      try {
+        handleEl.releasePointerCapture?.(pointerId);
+      } catch {
+        // Ignore
+      }
+      setIsResizingSidebar(false);
+      sidebarDragCleanupRef.current = null;
+    };
+
+    const onEnd = (ev: PointerEvent) => {
+      if (
+        typeof pointerId === "number" &&
+        typeof ev.pointerId === "number" &&
+        ev.pointerId !== pointerId
+      ) {
+        return;
+      }
+      cleanup();
+      saveDiffSidebarWidth(latestWidth);
+    };
+
+    sidebarDragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+  };
+  const resetSidebarWidth = () => {
+    const next = clampDiffSidebarWidth(
+      DEFAULT_DIFF_SIDEBAR_WIDTH,
+      effectiveMaxSidebarWidth,
+    );
+    setSidebarWidth(next);
+    saveDiffSidebarWidth(next);
+  };
+  const handleSidebarDividerKeyDown = (
+    e: React.KeyboardEvent<HTMLDivElement>,
+  ) => {
+    const step = e.shiftKey ? 40 : 20;
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      setSidebarWidth((prev) => {
+        const current = clampDiffSidebarWidth(prev, effectiveMaxSidebarWidth);
+        const next = clampDiffSidebarWidth(
+          current - step,
+          effectiveMaxSidebarWidth,
+        );
+        saveDiffSidebarWidth(next);
+        return next;
+      });
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      setSidebarWidth((prev) => {
+        const current = clampDiffSidebarWidth(prev, effectiveMaxSidebarWidth);
+        const next = clampDiffSidebarWidth(
+          current + step,
+          effectiveMaxSidebarWidth,
+        );
+        saveDiffSidebarWidth(next);
+        return next;
+      });
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      resetSidebarWidth();
+    }
+  };
   const resolvedActiveIndex = activeFileIndex >= 0 ? activeFileIndex : 0;
   const activeEntry = filteredChanges[resolvedActiveIndex] ?? filteredChanges[0];
   const activeEntryParts = activeEntry ? splitPath(activeEntry.path) : null;
@@ -1983,14 +2152,16 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           document.body,
         )}
 
-      {/* Main split body: optional ~220px left file sidebar + independently scrollable diff content */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
+      {/* Main split body: optional resizable left file sidebar + independently scrollable diff content */}
+      <div className="flex-1 min-h-0 min-w-0 flex overflow-hidden">
         {showFileSidebar && (
-          <aside
-            data-testid="diff-file-sidebar"
-            aria-label={t("diffReview.sidebar.ariaLabel")}
-            className="w-[220px] shrink-0 border-r border-border/70 bg-muted/10 flex flex-col min-h-0"
-          >
+          <>
+            <aside
+              data-testid="diff-file-sidebar"
+              aria-label={t("diffReview.sidebar.ariaLabel")}
+              style={{ width: `${effectiveSidebarWidth}px` }}
+              className="shrink-0 bg-muted/10 flex flex-col min-h-0 min-w-0"
+            >
             <div className="p-2 border-b border-border/60 shrink-0">
               <div className="relative">
                 <Search className="h-3 w-3 text-muted-foreground absolute left-2 top-2" />
@@ -2078,7 +2249,35 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 })
               )}
             </div>
-          </aside>
+            </aside>
+            <div
+              role="separator"
+              tabIndex={0}
+              data-testid="diff-sidebar-divider"
+              aria-orientation="vertical"
+              aria-label={t("diffReview.sidebar.resizeAriaLabel")}
+              aria-valuemin={MIN_DIFF_SIDEBAR_WIDTH}
+              aria-valuemax={effectiveMaxSidebarWidth}
+              aria-valuenow={effectiveSidebarWidth}
+              title={t("diffReview.sidebar.resizeTitle")}
+              onPointerDown={handleSidebarResizeStart}
+              onDoubleClick={resetSidebarWidth}
+              onKeyDown={handleSidebarDividerKeyDown}
+              className={cn(
+                "group/sidebar-divider relative w-px shrink-0 cursor-col-resize touch-none select-none bg-border/70 focus-visible:outline-none before:content-[''] before:absolute before:inset-y-0 before:-left-1.5 before:-right-1.5 before:z-10",
+              )}
+            >
+              <div
+                aria-hidden="true"
+                className={cn(
+                  "pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 transition-all",
+                  isResizingSidebar
+                    ? "w-[2px] bg-primary"
+                    : "w-px bg-transparent group-hover/sidebar-divider:w-[2px] group-hover/sidebar-divider:bg-primary/70 group-focus-visible/sidebar-divider:w-[2px] group-focus-visible/sidebar-divider:bg-primary",
+                )}
+              />
+            </div>
+          </>
         )}
 
         <div
@@ -2385,33 +2584,34 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           let hadMarker = false;
           let hunks: ReturnType<typeof parseUnifiedDiff>["hunks"] = [];
           let parsedLines: ParsedDiffLine[] = [];
+          let splitRows: SplitDiffRow[] = [];
           if (!isCollapsed) {
-            const cached = parsedDiffCacheRef.current.get(entry.path);
-            if (cached && cached.raw === entry.diff) {
-              lines = cached.lines;
-              hadMarker = cached.hadMarker;
-              hunks = cached.hunks;
-              parsedLines = cached.parsedLines;
-            } else {
+            let cached = parsedDiffCacheRef.current.get(entry.path);
+            if (!cached || cached.raw !== entry.diff) {
               const stripped = stripDiffTruncationMarker(entry.diff);
               const parsed = parseUnifiedDiff(stripped.lines);
-              lines = stripped.lines;
-              hadMarker = stripped.hadMarker;
-              hunks = parsed.hunks;
-              parsedLines = parsed.parsedLines;
               if (parsedDiffCacheRef.current.size >= 200) {
                 const oldestKey = parsedDiffCacheRef.current.keys().next().value;
                 if (oldestKey !== undefined) {
                   parsedDiffCacheRef.current.delete(oldestKey);
                 }
               }
-              parsedDiffCacheRef.current.set(entry.path, {
+              cached = {
                 raw: entry.diff,
-                lines,
-                hadMarker,
-                hunks,
-                parsedLines,
-              });
+                lines: stripped.lines,
+                hadMarker: stripped.hadMarker,
+                hunks: parsed.hunks,
+                parsedLines: parsed.parsedLines,
+              };
+              parsedDiffCacheRef.current.set(entry.path, cached);
+            }
+            lines = cached.lines;
+            hadMarker = cached.hadMarker;
+            hunks = cached.hunks;
+            parsedLines = cached.parsedLines;
+            if (viewMode === "split") {
+              cached.splitRows ??= buildSplitDiffRows(parsedLines);
+              splitRows = cached.splitRows;
             }
           }
           const isTruncated = omissionReason === "truncated" || hadMarker;
@@ -2546,9 +2746,6 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
             );
           };
 
-          const splitRows =
-            viewMode === "split" ? buildSplitDiffRows(parsedLines) : [];
-
           const truncatedFooter = isTruncated ? (
             <div className="flex items-center gap-2 border-t border-amber-500/20 bg-amber-500/10 px-3 py-2 font-sans text-[11px] text-amber-700 dark:text-amber-300">
               <Scissors className="h-3.5 w-3.5 shrink-0" />
@@ -2651,101 +2848,6 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
             );
           };
 
-          const renderSplitCell = (
-            side: DiffLineSide,
-            line: ParsedDiffLine | null,
-          ) => {
-            const lineNumber = line
-              ? side === "old"
-                ? line.oldLine
-                : line.newLine
-              : null;
-            const testId =
-              side === "old" ? "diff-split-old-cell" : "diff-split-new-cell";
-            if (!line || lineNumber === null) {
-              return (
-                <div
-                  data-testid={testId}
-                  data-side={side}
-                  data-empty="true"
-                  aria-hidden="true"
-                  className="min-w-0 bg-muted/15"
-                />
-              );
-            }
-            const isCommentable =
-              inlineCommentingEnabled &&
-              (line.type === "add" ||
-                line.type === "del" ||
-                line.type === "context");
-            const isSelected = Boolean(
-              activeSelection &&
-                activeSelection.filePath === entry.path &&
-                activeSelection.side === side &&
-                lineNumber >= activeSelection.startLine &&
-                lineNumber <= activeSelection.endLine,
-            );
-            let cellClass = "text-foreground/85";
-            if (line.type === "add") {
-              cellClass =
-                "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300";
-            } else if (line.type === "del") {
-              cellClass = "bg-rose-500/15 text-rose-800 dark:text-rose-300";
-            }
-            const code = getDiffLineCode(line);
-            return (
-              <div
-                data-testid={testId}
-                data-side={side}
-                data-line-number={lineNumber}
-                className={cn(
-                  "group/line min-w-0 flex items-stretch",
-                  cellClass,
-                  isSelected &&
-                    "bg-sky-500/20 ring-1 ring-inset ring-sky-500/40",
-                )}
-              >
-                {isCommentable && (
-                  <button
-                    type="button"
-                    aria-label={t("diffReview.hunk.addNoteAriaLabel", {
-                      path: entry.path,
-                      side,
-                      line: lineNumber,
-                    })}
-                    title={t("diffReview.hunk.addNoteTitle")}
-                    onClick={(e) => handleSelectLine(line, e.shiftKey, side)}
-                    className={cn(
-                      "w-6 shrink-0 flex items-center justify-center border-r border-border/40 text-sky-600 dark:text-sky-400 hover:bg-sky-500/20 transition-opacity select-none",
-                      isSelected
-                        ? "opacity-100 bg-sky-500/20"
-                        : "opacity-0 group-hover/line:opacity-100 focus-visible:opacity-100",
-                    )}
-                  >
-                    <Plus className="h-3 w-3" />
-                  </button>
-                )}
-                <span
-                  aria-hidden="true"
-                  data-testid="diff-split-line-number"
-                  className="w-9 shrink-0 select-none px-1.5 text-right text-[10px] text-muted-foreground/65 border-r border-border/30 tabular-nums"
-                >
-                  {lineNumber}
-                </span>
-                <div
-                  className={cn(
-                    "min-w-0 flex-1 px-2.5",
-                    wordWrap
-                      ? "whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-                      : "whitespace-pre",
-                  )}
-                >
-                  <span title={code || undefined}>{code || " "}</span>
-                </div>
-              </div>
-            );
-          };
-
           return (
             <div
               key={entry.path}
@@ -2754,7 +2856,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
               }}
               data-diff-file-path={entry.path}
               className={cn(
-                "overflow-hidden rounded-md border transition-colors bg-background",
+                "overflow-clip rounded-md border transition-colors bg-background",
                 isFocused
                   ? "border-primary/70 ring-1 ring-primary/30"
                   : isViewed
@@ -2985,7 +3087,12 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                       ? "diff-split-view"
                       : undefined
                   }
-                  className="overflow-x-auto border-t border-border/60 bg-[hsl(var(--code-bg))] font-mono text-[11px] leading-5"
+                  className={cn(
+                    "border-t border-border/60 bg-[hsl(var(--code-bg))] font-mono text-[11px] leading-5",
+                    viewMode === "split" && lines.length > 0
+                      ? "overflow-x-clip"
+                      : "overflow-x-auto",
+                  )}
                 >
                   {lines.length === 0 ? (
                     omissionReason === "pruned" ? (
@@ -3057,122 +3164,35 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                       </div>
                     )
                   ) : viewMode === "split" ? (
-                    <div className={cn(wordWrap ? "w-full" : "w-max min-w-full")}>
-                      {splitRows.map((row) => {
-                        if (row.kind === "hunk" && row.headerLine) {
-                          const pl = row.headerLine;
-                          const hunk = hunks[pl.hunkIndex] ?? null;
-                          const hunkKey = hunk
-                            ? `${entry.path}#hunk-${hunk.index}`
-                            : null;
-                          return (
-                            <div
-                              key={row.key}
-                              data-testid="diff-hunk-header"
-                              className="group/line flex items-stretch sticky left-0 w-full min-w-0 bg-sky-500/10 text-sky-700 dark:text-sky-400"
-                            >
-                              <div className="flex-1 px-2.5 flex items-center justify-between gap-2 min-w-0">
-                                <span
-                                  className="truncate min-w-0"
-                                  title={pl.raw}
-                                >
-                                  {getDiffLineCode(pl) || " "}
-                                </span>
-                                {renderHunkRevertControls(hunk, hunkKey)}
-                              </div>
-                            </div>
-                          );
-                        }
-                        if (row.kind === "meta" && row.headerLine) {
-                          const pl = row.headerLine;
-                          return (
-                            <div
-                              key={row.key}
-                              data-testid="diff-meta-row"
-                              className="flex items-stretch min-w-0 text-muted-foreground/80"
-                            >
-                              <div className="flex-1 px-2.5 flex items-center justify-between gap-2 min-w-0">
-                                <span
-                                  className="truncate min-w-0"
-                                  title={pl.raw}
-                                >
-                                  {getDiffLineCode(pl) || " "}
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        }
-                        const oldLine = row.oldLine;
-                        const newLine = row.newLine;
-                        const oldLineNumber = oldLine?.oldLine ?? null;
-                        const newLineNumber = newLine?.newLine ?? null;
-                        const oldAnchoredNotes =
-                          oldLineNumber !== null
-                            ? fileDraftNotes.filter(
-                                (n) =>
-                                  n.side === "old" &&
-                                  n.endLine === oldLineNumber &&
-                                  n.id !== activeSelection?.editingCommentId,
-                              )
-                            : [];
-                        const newAnchoredNotes =
-                          newLineNumber !== null
-                            ? fileDraftNotes.filter(
-                                (n) =>
-                                  n.side === "new" &&
-                                  n.endLine === newLineNumber &&
-                                  n.id !== activeSelection?.editingCommentId,
-                              )
-                            : [];
-                        const showOldEditor = Boolean(
-                          activeSelection &&
-                            activeSelection.filePath === entry.path &&
-                            activeSelection.side === "old" &&
-                            oldLineNumber === activeSelection.endLine,
-                        );
-                        const showNewEditor = Boolean(
-                          activeSelection &&
-                            activeSelection.filePath === entry.path &&
-                            activeSelection.side === "new" &&
-                            newLineNumber === activeSelection.endLine,
-                        );
-                        return (
-                          <React.Fragment key={row.key}>
-                            <div
-                              data-testid="diff-split-row"
-                              data-row-kind={row.kind}
-                              className="grid grid-cols-2 items-stretch divide-x divide-border/40"
-                            >
-                              {renderSplitCell("old", oldLine)}
-                              {renderSplitCell("new", newLine)}
-                            </div>
-                            <DiffLineNotes
-                              activeSelection={activeSelection}
-                              anchoredNotes={oldAnchoredNotes}
-                              showEditor={showOldEditor}
-                              noteDraft={noteDraft}
-                              onNoteDraftChange={setNoteDraft}
-                              onSaveEditor={handleSaveNote}
-                              onCancelEditor={cancelNoteEditor}
-                              onEditNote={editNote}
-                              onDeleteNote={deleteNote}
-                            />
-                            <DiffLineNotes
-                              activeSelection={activeSelection}
-                              anchoredNotes={newAnchoredNotes}
-                              showEditor={showNewEditor}
-                              noteDraft={noteDraft}
-                              onNoteDraftChange={setNoteDraft}
-                              onSaveEditor={handleSaveNote}
-                              onCancelEditor={cancelNoteEditor}
-                              onEditNote={editNote}
-                              onDeleteNote={deleteNote}
-                            />
-                          </React.Fragment>
-                        );
-                      })}
-                      {truncatedFooter}
-                    </div>
+                    <SplitDiffView
+                      filePath={entry.path}
+                      splitRows={splitRows}
+                      hunks={hunks}
+                      wordWrap={wordWrap}
+                      splitRatio={splitRatio}
+                      onSplitRatioChange={handleSplitRatioChange}
+                      onSplitRatioAdjust={handleSplitRatioAdjust}
+                      onSplitRatioReset={handleSplitRatioReset}
+                      inlineCommentingEnabled={inlineCommentingEnabled}
+                      activeSelection={activeSelection}
+                      fileDraftNotes={fileDraftNotes}
+                      onSelectLine={handleSelectLine}
+                      renderHunkRevertControls={renderHunkRevertControls}
+                      renderLineNotes={(anchoredNotes, showEditor) => (
+                        <DiffLineNotes
+                          activeSelection={activeSelection}
+                          anchoredNotes={anchoredNotes}
+                          showEditor={showEditor}
+                          noteDraft={noteDraft}
+                          onNoteDraftChange={setNoteDraft}
+                          onSaveEditor={handleSaveNote}
+                          onCancelEditor={cancelNoteEditor}
+                          onEditNote={editNote}
+                          onDeleteNote={deleteNote}
+                        />
+                      )}
+                      truncatedFooter={truncatedFooter}
+                    />
                   ) : (
                     <>
                       {parsedLines.map((pl) => {

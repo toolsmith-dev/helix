@@ -8,8 +8,18 @@ export const DIFF_VIEW_MODE_STORAGE_KEY = "helix_diff_view_mode";
 export const DIFF_HIDE_WHITESPACE_STORAGE_KEY = "helix_diff_hide_whitespace";
 export const DIFF_WORD_WRAP_STORAGE_KEY = "helix_diff_word_wrap";
 export const DIFF_SIDEBAR_OPEN_STORAGE_KEY = "helix_diff_sidebar_open";
+export const DIFF_SIDEBAR_WIDTH_STORAGE_KEY = "helix_diff_sidebar_width";
+export const DIFF_SPLIT_RATIO_STORAGE_KEY = "helix_diff_split_ratio";
 export const DIFF_NAV_MODE_STORAGE_KEY = "helix_diff_nav_mode";
 export const DIFF_TRUNCATED_MARKER = "... [diff truncated]";
+
+export const DEFAULT_DIFF_SPLIT_RATIO = 50;
+export const MIN_DIFF_SPLIT_RATIO = 20;
+export const MAX_DIFF_SPLIT_RATIO = 80;
+
+export const DEFAULT_DIFF_SIDEBAR_WIDTH = 220;
+export const MIN_DIFF_SIDEBAR_WIDTH = 160;
+export const MAX_DIFF_SIDEBAR_WIDTH = 440;
 
 export function isDiffViewMode(value: unknown): value is DiffViewMode {
   return value === "unified" || value === "split";
@@ -62,12 +72,13 @@ export function saveHideWhitespace(hideWhitespace: boolean): void {
 }
 
 export function loadDiffWordWrap(): boolean {
-  if (typeof window === "undefined") return false;
+  if (typeof window === "undefined") return true;
   try {
     const raw = window.localStorage.getItem(DIFF_WORD_WRAP_STORAGE_KEY);
-    return raw === "1" || raw === "true";
+    // Only explicit disabled values turn the option off; missing/invalid values default on.
+    return !(raw === "0" || raw === "false");
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -119,6 +130,75 @@ export function saveDiffNavMode(mode: DiffNavMode): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(DIFF_NAV_MODE_STORAGE_KEY, mode);
+  } catch {
+    // ignore storage quota/security errors
+  }
+}
+
+export function clampDiffSplitRatio(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_DIFF_SPLIT_RATIO;
+  const clamped = Math.min(
+    MAX_DIFF_SPLIT_RATIO,
+    Math.max(MIN_DIFF_SPLIT_RATIO, value),
+  );
+  return Math.round(clamped * 10) / 10;
+}
+
+export function loadDiffSplitRatio(): number {
+  if (typeof window === "undefined") return DEFAULT_DIFF_SPLIT_RATIO;
+  try {
+    const raw = window.localStorage.getItem(DIFF_SPLIT_RATIO_STORAGE_KEY);
+    if (raw === null || raw.trim() === "") return DEFAULT_DIFF_SPLIT_RATIO;
+    const parsed = Number.parseFloat(raw);
+    return clampDiffSplitRatio(parsed);
+  } catch {
+    return DEFAULT_DIFF_SPLIT_RATIO;
+  }
+}
+
+export function saveDiffSplitRatio(ratio: number): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      DIFF_SPLIT_RATIO_STORAGE_KEY,
+      String(clampDiffSplitRatio(ratio)),
+    );
+  } catch {
+    // ignore storage quota/security errors
+  }
+}
+
+export function clampDiffSidebarWidth(
+  value: number,
+  maxWidth: number = MAX_DIFF_SIDEBAR_WIDTH,
+): number {
+  if (!Number.isFinite(value)) return DEFAULT_DIFF_SIDEBAR_WIDTH;
+  const effectiveMax = Math.max(
+    MIN_DIFF_SIDEBAR_WIDTH,
+    Math.min(MAX_DIFF_SIDEBAR_WIDTH, Math.round(maxWidth)),
+  );
+  return Math.round(Math.min(effectiveMax, Math.max(MIN_DIFF_SIDEBAR_WIDTH, value)));
+}
+
+export function loadDiffSidebarWidth(): number {
+  if (typeof window === "undefined") return DEFAULT_DIFF_SIDEBAR_WIDTH;
+  try {
+    const raw = window.localStorage.getItem(DIFF_SIDEBAR_WIDTH_STORAGE_KEY);
+    if (raw === null || raw.trim() === "") return DEFAULT_DIFF_SIDEBAR_WIDTH;
+    const parsed = Number.parseFloat(raw);
+    return clampDiffSidebarWidth(parsed);
+  } catch {
+    return DEFAULT_DIFF_SIDEBAR_WIDTH;
+  }
+}
+
+export function saveDiffSidebarWidth(width: number): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      DIFF_SIDEBAR_WIDTH_STORAGE_KEY,
+      String(clampDiffSidebarWidth(width)),
+    );
   } catch {
     // ignore storage quota/security errors
   }
