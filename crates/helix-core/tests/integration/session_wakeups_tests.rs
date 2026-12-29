@@ -22,7 +22,8 @@ use helix_core::db::init_memory_db;
 use helix_core::events::EventSink;
 use helix_core::models::{
     CAPTAIN_WAKEUP_STATUS_PENDING, CAPTAIN_WAKEUP_WAKE_ON_EXIT_0,
-    CAPTAIN_WAKEUP_WAKE_ON_OUTPUT_CHANGED, SESSION_KIND_CAPTAIN,
+    CAPTAIN_WAKEUP_WAKE_ON_OUTPUT_CHANGED, SESSION_KIND_CAPTAIN, SESSION_KIND_HELPER,
+    SESSION_KIND_PLANNING, SESSION_KIND_STANDARD,
 };
 use helix_core::service::{self, AcpSessionManager, CachedAcpSession};
 
@@ -1251,5 +1252,189 @@ async fn wakeups_mcp_descriptor_deduplication_and_session_kind_gating() {
             .await
             .is_none(),
         "Normal session with workspace_actions_enabled already gets wakeups on helix-app"
+    );
+}
+
+#[test]
+fn build_session_wakeups_guidance_gating_and_contents() {
+    for kind in [SESSION_KIND_STANDARD, SESSION_KIND_HELPER] {
+        let guidance = service::build_session_wakeups_guidance(kind, true);
+        assert!(
+            guidance.contains("[Helix 0-Token Wakeups]"),
+            "expected wakeup guidance header for {kind}"
+        );
+        assert!(guidance.contains("app_schedule_wakeup"));
+        assert!(guidance.contains("app_list_wakeups"));
+        assert!(guidance.contains("app_cancel_wakeup"));
+        assert!(guidance.contains("checkCommand"));
+        assert!(guidance.contains("wakeOn"));
+        assert!(guidance.contains("intervalSeconds"));
+        assert!(guidance.contains("validate: true"));
+        assert!(guidance.contains("0 LLM token cost"));
+        assert!(guidance.contains("NEVER loop on built-in `schedule` timers or shell `sleep`"));
+        #[cfg(target_os = "windows")]
+        assert!(guidance.contains("Windows PowerShell"));
+        #[cfg(not(target_os = "windows"))]
+        assert!(guidance.contains("Unix `sh`"));
+
+        assert!(
+            service::build_session_wakeups_guidance(kind, false).is_empty(),
+            "expected empty guidance when wakeups MCP is not attached for {kind}"
+        );
+    }
+
+    assert!(
+        service::build_session_wakeups_guidance(SESSION_KIND_CAPTAIN, true).is_empty(),
+        "Captain sessions must not receive duplicate standard wakeups guidance"
+    );
+    assert!(
+        service::build_session_wakeups_guidance(SESSION_KIND_PLANNING, true).is_empty(),
+        "Planning sessions must not receive wakeups guidance"
+    );
+}
+
+#[tokio::test]
+async fn first_turn_context_injects_wakeup_guidance_once_for_standard_and_helper_only() {
+    let db = init_memory_db().await.expect("init db");
+    let agent = service::create_agent_connection(
+        &db,
+        "Mock Agent".into(),
+        "stdio".into(),
+        "{}".into(),
+        None,
+    )
+    .await
+    .expect("create agent");
+
+    let acp = Arc::new(AcpSessionManager::default());
+    let workdir = std::env::temp_dir().to_string_lossy().to_string();
+
+    // Helper to seed a fresh session (`context_sent: false`) and send 2 turns
+    async fn run_two_turns(
+        db: &helix_core::db::Db,
+        acp: &Arc<AcpSessionManager>,
+        agent_id: &str,
+        workdir: &str,
+        kind: &str,
+        wakeups_attached: bool,
+    ) -> Vec<String> {
+        let session = service::create_session_with_worker_and_kind(
+            db,
+            None,
+            format!("Session {kind}"),
+            Some(agent_id.to_string()),
+            None,
+            Some(kind.to_string()),
+        )
+        .await
+        .expect("create session");
+
+        let transport = MockSessionWakeupTransport::new();
+        let mut cached = make_cached_session(transport.clone(), agent_id, workdir);
+        cached.context_sent = false;
+        acp.sessions.lock().await.insert(session.id.clone(), cached);
+        acp.session_wakeups_mcp
+            .lock()
+            .unwrap()
+            .insert(session.id.clone(), wakeups_attached);
+
+        service::send_prompt(
+            None,
+            db,
+            acp,
+            session.id.clone(),
+            "First turn message".to_string(),
+            None,
+        )
+        .await
+        .expect("first turn");
+        service::send_prompt(
+            None,
+            db,
+            acp,
+            session.id.clone(),
+            "Follow-up turn message".to_string(),
+            None,
+        )
+        .await
+        .expect("second turn");
+
+        transport.prompts_received.lock().unwrap().clone()
+    }
+
+    // Standard session with wakeups attached: injected on turn 1 only
+    let std_prompts =
+        run_two_turns(&db, &acp, &agent.id, &workdir, SESSION_KIND_STANDARD, true).await;
+    assert_eq!(std_prompts.len(), 2);
+    assert!(
+        std_prompts[0].contains("[Helix 0-Token Wakeups]"),
+        "expected wakeup guidance on first turn of standard session"
+    );
+    assert!(
+        !std_prompts[1].contains("[Helix 0-Token Wakeups]"),
+        "wakeup guidance must not be repeated on follow-up turns"
+    );
+
+    // Helper session with wakeups attached: injected on turn 1 only
+    let helper_prompts =
+        run_two_turns(&db, &acp, &agent.id, &workdir, SESSION_KIND_HELPER, true).await;
+    assert_eq!(helper_prompts.len(), 2);
+    assert!(
+        helper_prompts[0].contains("[Helix 0-Token Wakeups]"),
+        "expected wakeup guidance on first turn of helper session"
+    );
+    assert!(
+        !helper_prompts[1].contains("[Helix 0-Token Wakeups]"),
+        "wakeup guidance must not be repeated on follow-up turns of helper session"
+    );
+
+    // Standard session without wakeups attached: omitted
+    let no_mcp_prompts =
+        run_two_turns(&db, &acp, &agent.id, &workdir, SESSION_KIND_STANDARD, false).await;
+    assert_eq!(no_mcp_prompts.len(), 2);
+    assert!(!no_mcp_prompts[0].contains("[Helix 0-Token Wakeups]"));
+
+    // Captain session: omitted (uses captain_schedule_wakeup in <captain_mode>;
+    // Captain may also receive an internal tool-only reminder turn when mock replies with plain text)
+    let captain_prompts =
+        run_two_turns(&db, &acp, &agent.id, &workdir, SESSION_KIND_CAPTAIN, true).await;
+    assert!(captain_prompts.len() >= 2);
+    assert!(
+        captain_prompts
+            .iter()
+            .all(|p| !p.contains("[Helix 0-Token Wakeups]")),
+        "Captain session must not receive duplicate standard wakeups guidance"
+    );
+    assert!(captain_prompts[0].contains("captain_schedule_wakeup"));
+
+    // Planning session: omitted
+    let planning_prompts =
+        run_two_turns(&db, &acp, &agent.id, &workdir, SESSION_KIND_PLANNING, true).await;
+    assert_eq!(planning_prompts.len(), 2);
+    assert!(!planning_prompts[0].contains("[Helix 0-Token Wakeups]"));
+
+    // Remote-transport agent (e.g. websocket): omitted just like terminal_context/skills_catalog_context
+    let remote_agent = service::create_agent_connection(
+        &db,
+        "Mock Remote WS Agent".into(),
+        "websocket".into(),
+        json!({ "url": "ws://127.0.0.1:9999/acp" }).to_string(),
+        None,
+    )
+    .await
+    .expect("create remote agent");
+    let remote_prompts = run_two_turns(
+        &db,
+        &acp,
+        &remote_agent.id,
+        &workdir,
+        SESSION_KIND_STANDARD,
+        true,
+    )
+    .await;
+    assert_eq!(remote_prompts.len(), 2);
+    assert!(
+        !remote_prompts[0].contains("[Helix 0-Token Wakeups]"),
+        "remote-transport agents must not receive local-host wakeup preamble"
     );
 }

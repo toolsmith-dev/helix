@@ -373,6 +373,10 @@ pub struct AcpSessionManager {
     /// Session IDs for which `ensure_acp_session` actually attached the
     /// helix-app MCP descriptor (HTTP or stdio proxy).
     pub session_helix_app_mcp: Arc<StdMutex<HashMap<String, bool>>>,
+    /// Session IDs for which `ensure_acp_session` actually attached wakeup
+    /// tools (either via `helix-wakeups` or via `helix-app` with workspace
+    /// actions enabled for non-Captain, non-Planning sessions).
+    pub session_wakeups_mcp: Arc<StdMutex<HashMap<String, bool>>>,
     pub terminal_manager: Arc<crate::terminal::TerminalManager>,
     pub pty_manager: Arc<crate::terminal::PtySessionManager>,
     pub teamwork_mcp: TokioMutex<Option<Arc<crate::teamwork::mcp::TeamworkMcpServer>>>,
@@ -462,6 +466,7 @@ impl Default for AcpSessionManager {
             app_control: Arc::new(crate::app_control::AppControlManager::default()),
             app_control_mcp: TokioMutex::new(None),
             session_helix_app_mcp: Arc::new(StdMutex::new(HashMap::new())),
+            session_wakeups_mcp: Arc::new(StdMutex::new(HashMap::new())),
             terminal_manager: Arc::new(crate::terminal::TerminalManager::default()),
             pty_manager: Arc::new(crate::terminal::PtySessionManager::default()),
             teamwork_mcp: TokioMutex::new(None),
@@ -782,6 +787,9 @@ impl AcpSessionManager {
         if let Ok(mut attachments) = self.session_helix_app_mcp.lock() {
             attachments.remove(session_id);
         }
+        if let Ok(mut attachments) = self.session_wakeups_mcp.lock() {
+            attachments.remove(session_id);
+        }
         self.browser_pool.close_session(session_id).await;
         self.desktop_manager.destroy_session_if_active(session_id).await;
         if let Some(cached) = self.sessions.lock().await.remove(session_id) {
@@ -800,6 +808,9 @@ impl AcpSessionManager {
         };
         let count = drained.len();
         if let Ok(mut attachments) = self.session_helix_app_mcp.lock() {
+            attachments.clear();
+        }
+        if let Ok(mut attachments) = self.session_wakeups_mcp.lock() {
             attachments.clear();
         }
         if count == 0 {
@@ -945,6 +956,9 @@ impl AcpSessionManager {
             if let Ok(mut attachments) = self.session_helix_app_mcp.lock() {
                 attachments.remove(&session_id);
             }
+            if let Ok(mut attachments) = self.session_wakeups_mcp.lock() {
+                attachments.remove(&session_id);
+            }
             self.browser_pool.close_session(&session_id).await;
             self.desktop_manager.destroy_session_if_active(&session_id).await;
             eprintln!(
@@ -1001,6 +1015,9 @@ impl AcpSessionManager {
             set.remove(session_id);
         }
         if let Ok(mut attachments) = self.session_helix_app_mcp.lock() {
+            attachments.remove(session_id);
+        }
+        if let Ok(mut attachments) = self.session_wakeups_mcp.lock() {
             attachments.remove(session_id);
         }
         if let Ok(mut active) = self.active_turns.lock() {
@@ -7819,6 +7836,9 @@ async fn ensure_acp_session_attempt(
         if let Ok(mut attachments) = acp_manager.session_helix_app_mcp.lock() {
             attachments.remove(session_id);
         }
+        if let Ok(mut attachments) = acp_manager.session_wakeups_mcp.lock() {
+            attachments.remove(session_id);
+        }
         let _ = stale_client.close().await;
     }
 
@@ -8033,6 +8053,7 @@ async fn ensure_acp_session_attempt(
     }
 
     let mut helix_app_mcp_attached = false;
+    let mut wakeups_mcp_attached = false;
     if !is_cloud_agent {
         if let Some(descriptor) =
             resolve_app_control_mcp_descriptor(db, acp_manager, session_id, sink, supports_mcp_http)
@@ -8040,6 +8061,18 @@ async fn ensure_acp_session_attempt(
         {
             mcp_servers.push(descriptor);
             helix_app_mcp_attached = true;
+            let app_ctrl_cfg = crate::app_control::load_app_control_config(db).await;
+            if app_ctrl_cfg.enabled
+                && app_ctrl_cfg.workspace_actions_enabled
+                && !session
+                    .session_kind
+                    .eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN)
+                && !session
+                    .session_kind
+                    .eq_ignore_ascii_case(crate::models::SESSION_KIND_PLANNING)
+            {
+                wakeups_mcp_attached = true;
+            }
         }
 
         if let Some(descriptor) = resolve_source_control_mcp_descriptor(
@@ -8092,6 +8125,7 @@ async fn ensure_acp_session_attempt(
                 .await
         {
             mcp_servers.push(descriptor);
+            wakeups_mcp_attached = true;
         }
 
         if let Some(descriptor) =
@@ -8528,6 +8562,9 @@ async fn ensure_acp_session_attempt(
     }
     if let Ok(mut attachments) = acp_manager.session_helix_app_mcp.lock() {
         attachments.insert(session_id.to_string(), helix_app_mcp_attached);
+    }
+    if let Ok(mut attachments) = acp_manager.session_wakeups_mcp.lock() {
+        attachments.insert(session_id.to_string(), wakeups_mcp_attached);
     }
     if let Some(prev) = previous {
         let _ = prev.client.close().await;
@@ -12674,6 +12711,18 @@ async fn send_prompt_inner(
                 .as_ref()
                 .is_some_and(|a| a.transport != "devin-cloud")
         });
+    let wakeups_mcp_attached = acp_manager
+        .session_wakeups_mcp
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&session_id).copied())
+        .unwrap_or_else(|| {
+            !is_captain
+                && !is_planning
+                && agent_conn_opt
+                    .as_ref()
+                    .is_some_and(|a| a.transport != "devin-cloud")
+        });
     let helix_memory_active = agent_conn_opt
         .as_ref()
         .map(|a| crate::memory::resolve_agent_memory_status(a).helix_memory_active)
@@ -12894,11 +12943,18 @@ async fn send_prompt_inner(
     } else {
         String::new()
     };
-    let session_system_context = if planning_system_context.is_empty() {
-        captain_system_context
+    // Match `terminal_context` and `skills_catalog_context`: only inject the
+    // local-host wakeup guidance preamble for local agents (remote/cloud
+    // transports like websocket/http/devin-cloud skip local-host preambles).
+    let wakeups_system_context = if !is_remote_agent && needs_initial_context {
+        build_session_wakeups_guidance(&session.session_kind, wakeups_mcp_attached)
     } else {
-        format!("{}{}", captain_system_context, planning_system_context)
+        String::new()
     };
+    let mut session_system_context = String::new();
+    session_system_context.push_str(&captain_system_context);
+    session_system_context.push_str(&planning_system_context);
+    session_system_context.push_str(&wakeups_system_context);
 
     // Auto-flush durable Captain memories before /compact so decisions survive compaction.
     if is_captain && is_compact_command(&original_content) {
@@ -15929,6 +15985,31 @@ pub fn shorten_session_title(raw: &str) -> String {
     out.trim_end_matches(|c: char| c == ',' || c == '.' || c == ':' || c == ';')
         .trim()
         .to_string()
+}
+
+/// Build the concise first-turn 0-token wakeup guidance block for non-Captain,
+/// non-Planning sessions (`standard` / `helper`) when `helix-wakeups` (or
+/// `helix-app` wakeup tools) is attached.
+pub fn build_session_wakeups_guidance(session_kind: &str, wakeups_mcp_attached: bool) -> String {
+    if !wakeups_mcp_attached {
+        return String::new();
+    }
+    if session_kind.eq_ignore_ascii_case(crate::models::SESSION_KIND_CAPTAIN)
+        || session_kind.eq_ignore_ascii_case(crate::models::SESSION_KIND_PLANNING)
+    {
+        return String::new();
+    }
+    let shell_note = if cfg!(target_os = "windows") {
+        "Host shell for `checkCommand`: Windows PowerShell (do not use `&&` or `||`; use `;` and `$LASTEXITCODE`)."
+    } else {
+        "Host shell for `checkCommand`: Unix `sh`."
+    };
+    format!(
+        "[Helix 0-Token Wakeups]\n\
+         The `helix-wakeups` tools (`app_schedule_wakeup`, `app_list_wakeups`, `app_cancel_wakeup`) are available in this session.\n\
+         When waiting on CI checks, PRs, builds, deploys, or any external condition, ALWAYS call `app_schedule_wakeup` with `checkCommand` + `wakeOn` (`exit_0` | `exit_nonzero` | `output_changed`) + `intervalSeconds` + `validate: true` and end your turn cleanly so Helix evaluates the check locally at 0 LLM token cost and wakes you when the condition flips — NEVER loop on built-in `schedule` timers or shell `sleep`.\n\
+         {shell_note}\n\n"
+    )
 }
 
 pub fn build_context(project: &Project, skills: &[Skill]) -> String {
