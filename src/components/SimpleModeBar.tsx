@@ -52,6 +52,7 @@ export interface SimpleModeBarProps {
   runningSessionIds?: ReadonlySet<string>;
   unreadCaptainSessions?: Readonly<Record<string, CaptainUnreadKind>>;
   inboxBadgeCount: number;
+  needsAttentionCount?: number;
   showingInbox: boolean;
   needsAttentionDrawerOpen?: boolean;
   activeView?: SimpleModeActiveView;
@@ -75,6 +76,7 @@ export default function SimpleModeBar({
   runningSessionIds,
   unreadCaptainSessions,
   inboxBadgeCount,
+  needsAttentionCount,
   showingInbox,
   needsAttentionDrawerOpen = false,
   activeView = showingInbox ? "inbox" : "chat",
@@ -123,6 +125,7 @@ export default function SimpleModeBar({
     : otherUnreadEntries.length > 0
       ? "update"
       : null;
+  const effectiveNeedsAttentionCount = needsAttentionCount ?? inboxBadgeCount;
   const isOnChatView = !showingInbox && activeView === "chat";
 
   const projectNameById = new Map(projects.map((p) => [p.id, p.name]));
@@ -496,7 +499,9 @@ export default function SimpleModeBar({
           hasNav && "lg:col-start-3",
         )}
       >
-        {(inboxBadgeCount > 0 || !onSelectView || Boolean(onToggleNeedsAttentionDrawer)) && (
+        {(effectiveNeedsAttentionCount > 0 ||
+          !onSelectView ||
+          Boolean(onToggleNeedsAttentionDrawer)) && (
           <button
             type="button"
             data-testid="simple-needs-attention-btn"
@@ -505,9 +510,9 @@ export default function SimpleModeBar({
             }
             onClick={onToggleNeedsAttentionDrawer ?? onToggleInbox}
             title={
-              inboxBadgeCount > 0
+              effectiveNeedsAttentionCount > 0
                 ? t("navigation:simpleMode.itemsNeedingAttention", {
-                    count: inboxBadgeCount,
+                    count: effectiveNeedsAttentionCount,
                   })
                 : onToggleNeedsAttentionDrawer
                   ? t("navigation:simpleMode.needsAttentionShortcut")
@@ -518,23 +523,24 @@ export default function SimpleModeBar({
               "items-center gap-1.5 h-7 px-2.5 rounded-full border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0",
               (onToggleNeedsAttentionDrawer ? needsAttentionDrawerOpen : showingInbox)
                 ? "border-primary/40 bg-primary/15 text-primary"
-                : inboxBadgeCount > 0
+                : effectiveNeedsAttentionCount > 0
                   ? "border-amber-500/40 bg-amber-500/12 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20"
                   : "border-border/70 bg-muted/30 text-muted-foreground hover:bg-accent hover:text-foreground",
             )}
           >
             <Bell className="h-3.5 w-3.5 shrink-0" />
             <span>
-              {inboxBadgeCount > 0 || Boolean(onToggleNeedsAttentionDrawer)
+              {effectiveNeedsAttentionCount > 0 ||
+              Boolean(onToggleNeedsAttentionDrawer)
                 ? t("navigation:simpleMode.needsAttention")
                 : t("navigation:views.inbox")}
             </span>
-            {inboxBadgeCount > 0 && (
+            {effectiveNeedsAttentionCount > 0 && (
               <span
                 data-testid="simple-needs-attention-count"
                 className="tabular-nums text-[11px] px-1.5 py-0.25 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 font-semibold"
               >
-                {inboxBadgeCount}
+                {effectiveNeedsAttentionCount}
               </span>
             )}
           </button>

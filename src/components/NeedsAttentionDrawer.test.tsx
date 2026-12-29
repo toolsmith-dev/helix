@@ -1,8 +1,12 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { replyToNotification } from "../api";
-import type { ActionNeededItem } from "../types";
+import {
+  dismissNotification,
+  markNotificationRead,
+  replyToNotification,
+} from "../api";
+import type { ActionNeededItem, Notification } from "../types";
 import { buildPendingActions } from "../hooks/usePendingActions";
 import NeedsAttentionDrawer from "./NeedsAttentionDrawer";
 import SimpleModeBar from "./SimpleModeBar";
@@ -14,6 +18,7 @@ vi.mock("../api", () => ({
   cancelQueuedTask: vi.fn().mockResolvedValue(undefined),
   dismissInboxActionItem: vi.fn().mockResolvedValue([]),
   dismissNotification: vi.fn().mockResolvedValue(undefined),
+  markNotificationRead: vi.fn().mockResolvedValue(undefined),
   replyToNotification: vi.fn().mockResolvedValue(undefined),
   resolvePermissionAction: vi.fn().mockResolvedValue(undefined),
   respondPermission: vi.fn().mockResolvedValue(undefined),
@@ -395,5 +400,127 @@ describe("NeedsAttentionDrawer (Concept B)", () => {
     );
     await user.click(screen.getByTestId("titlebar-needs-attention-btn"));
     expect(onToggleAdvanced).toHaveBeenCalledTimes(1);
+  });
+
+  it("displays unread FYI (urgency: info) notifications instead of All caught up and supports Mark as read and Dismiss", async () => {
+    const user = userEvent.setup();
+    const onResolved = vi.fn();
+    const unreadFyi: Notification = {
+      id: "n-fyi-99",
+      projectId: "proj-1",
+      sessionId: "cap-1",
+      kind: "captain_milestone",
+      urgency: "info",
+      title: "Nightly benchmark finished",
+      body: "Latency improved by 12%.",
+      actionPayloadJson: JSON.stringify({
+        captainSessionId: "cap-1",
+        messageId: "msg-fyi-99",
+        suggestedActions: [],
+      }),
+      readAt: null,
+      dismissedAt: null,
+      createdAt: "2026-12-29T05:00:00Z",
+    };
+
+    const pending = buildPendingActions({
+      actionNeededItems: [],
+      unreadNotifications: [unreadFyi],
+      projectMetaById: {
+        "proj-1": { name: "helix-acp", accentColor: "#6366f1" },
+      },
+      sessionTitleById: {
+        "cap-1": "Workspace Captain",
+      },
+      activeSessionId: "cap-1",
+    });
+
+    expect(pending.allItems).toHaveLength(1);
+    expect(pending.sessionItems).toHaveLength(1);
+
+    render(
+      <NeedsAttentionDrawer
+        open={true}
+        onClose={vi.fn()}
+        allItems={pending.allItems}
+        sessionItems={pending.sessionItems}
+        activeSessionId="cap-1"
+        activeSessionTitle="Workspace Captain"
+        activeSessionIsCaptain={true}
+        onOpenSession={vi.fn()}
+        onResolved={onResolved}
+      />,
+    );
+
+    expect(
+      screen.queryByTestId("needs-attention-drawer-empty"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("needs-attention-drawer-count")).toHaveTextContent(
+      "1",
+    );
+    expect(screen.getByText("Nightly benchmark finished")).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", {
+        name: /mark nightly benchmark finished as read/i,
+      }),
+    );
+    expect(markNotificationRead).toHaveBeenCalledWith("n-fyi-99");
+    expect(onResolved).toHaveBeenCalledTimes(1);
+
+    await user.click(
+      screen.getByRole("button", {
+        name: /dismiss nightly benchmark finished/i,
+      }),
+    );
+    expect(dismissNotification).toHaveBeenCalledWith("n-fyi-99");
+    expect(onResolved).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves urgency: info in fallback toActionNeededItem for FYI PendingActionItems without actionNeededItem", async () => {
+    const user = userEvent.setup();
+    const onResolved = vi.fn();
+    const pending = buildPendingActions({
+      actionNeededItems: [],
+      activeSessionId: "cap-1",
+      captainCards: [
+        {
+          messageId: "msg-card-fyi",
+          createdAt: "2026-12-29T05:10:00Z",
+          kind: "milestone",
+          title: "Background sync complete",
+          content: "No action required.",
+          notificationId: "n-card-fyi",
+          notificationStatus: "active",
+          suggestedActions: [],
+        },
+      ],
+    });
+
+    expect(pending.allItems).toHaveLength(1);
+    expect(pending.allItems[0].kind).toBe("fyi");
+    expect(pending.allItems[0].actionNeededItem).toBeUndefined();
+
+    render(
+      <NeedsAttentionDrawer
+        open={true}
+        onClose={vi.fn()}
+        allItems={pending.allItems}
+        sessionItems={pending.sessionItems}
+        activeSessionId="cap-1"
+        activeSessionTitle="Workspace Captain"
+        activeSessionIsCaptain={true}
+        onOpenSession={vi.fn()}
+        onResolved={onResolved}
+      />,
+    );
+
+    await user.click(
+      screen.getByRole("button", {
+        name: /mark background sync complete as read/i,
+      }),
+    );
+    expect(markNotificationRead).toHaveBeenCalledWith("n-card-fyi");
+    expect(onResolved).toHaveBeenCalledTimes(1);
   });
 });
