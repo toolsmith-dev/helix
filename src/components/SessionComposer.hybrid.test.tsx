@@ -2,7 +2,7 @@ import { createRef } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { listen } from "@tauri-apps/api/event";
-import SessionComposer from "./SessionComposer";
+import SessionComposer, { WorkflowActiveChip } from "./SessionComposer";
 import SessionView from "./SessionView";
 import type { VoiceInputHandle } from "./VoiceInputButton";
 import { DEFAULT_SETTINGS } from "../settings";
@@ -13,6 +13,7 @@ import type {
   Session,
   TeamPreset,
   WorkerNode,
+  WorkflowSummary,
 } from "../types";
 import { resetSessionViewMocks } from "./sessionViewTestHelpers";
 
@@ -129,6 +130,65 @@ const samplePresets: TeamPreset[] = [
     is_default: false,
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-01T00:00:00Z",
+  },
+];
+
+const sampleWorkflows: WorkflowSummary[] = [
+  {
+    workflowId: "repo:feature-ship",
+    slug: "feature-ship",
+    name: "Feature Ship",
+    description: "Spec -> Gate -> Parallel Impl -> Check -> Loop -> PR",
+    category: "shipping",
+    version: 1,
+    mode: "strict",
+    sourceKind: "repo",
+    format: "yaml",
+    isReadOnly: false,
+    hasUncommittedChanges: false,
+    stageCount: 6,
+    stepCount: 8,
+    agentCount: 4,
+    checkCount: 2,
+    gateCount: 1,
+    loopCount: 1,
+    valid: true,
+    stages: [
+      { id: "spec", name: "Spec", stepCount: 1, stepKinds: ["agent"] },
+      { id: "gate", name: "Gate", stepCount: 1, stepKinds: ["human_gate"] },
+      { id: "impl", name: "Impl", stepCount: 2, stepKinds: ["agent"] },
+      { id: "check", name: "Check", stepCount: 1, stepKinds: ["check"] },
+      { id: "loop", name: "Loop(3)", stepCount: 1, stepKinds: ["loop"] },
+      { id: "pr", name: "PR", stepCount: 1, stepKinds: ["agent"] },
+    ],
+    inputs: {
+      issue: {
+        type: "string",
+        label: "issue",
+        default: "#364",
+        required: true,
+      },
+      branch: {
+        type: "enum",
+        label: "branch",
+        default: "main",
+        required: true,
+        values: ["main", "develop"],
+      },
+      gate: {
+        type: "enum",
+        label: "gate",
+        default: "Before PR",
+        values: ["Before PR", "After Spec", "None"],
+      },
+      goal: {
+        type: "text",
+        label: "Feature Goal",
+        placeholder: "Describe what to ship...",
+        required: true,
+        primary: true,
+      },
+    },
   },
 ];
 
@@ -733,6 +793,152 @@ describe("SessionComposer Hybrid Layout (Option 1 + Option 5)", () => {
       expect(
         screen.getByRole("button", { name: "Clear message" }),
       ).toBeInTheDocument();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it("re-exports WorkflowActiveChip from SessionComposer", () => {
+    expect(typeof WorkflowActiveChip).toBe("function");
+  });
+
+  it("renders WorkflowActiveChip beside cyan CaptainDispatchTargetChip, enforces mutual exclusivity with TeamworkActiveChip, and maintains 0px rest state", async () => {
+    vi.mocked(api.listWorkflows).mockResolvedValue(sampleWorkflows);
+
+    render(
+      <SessionView
+        session={captainSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+        onBack={vi.fn()}
+      />,
+    );
+
+    const serverBtn = await screen.findByTestId(
+      "captain-dispatch-target-trigger",
+    );
+    const orchBtn = screen.getByTestId("teamwork-composer-trigger");
+
+    // 0px rest state before any workflow or modifier is selected
+    await waitFor(() => {
+      expect(api.listWorkflows).toHaveBeenCalled();
+    });
+    expect(
+      screen.queryByTestId("composer-active-modifiers-strip"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("workflow-launch-bar")).not.toBeInTheDocument();
+
+    // Pick workflow from unified orchestration picker
+    fireEvent.click(orchBtn);
+    const wfOption = await screen.findByTestId("workflow-option-feature-ship");
+    fireEvent.click(wfOption);
+
+    // Emerald/indigo WorkflowActiveChip + WorkflowLaunchBar appear; Teamwork chip does not
+    const strip = screen.getByTestId("composer-active-modifiers-strip");
+    const wfChip = within(strip).getByTestId("composer-workflow-active-chip");
+    expect(wfChip).toHaveTextContent("Feature Ship · 6 stages");
+    expect(
+      within(strip).queryByTestId("composer-teamwork-active-chip"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("workflow-launch-bar")).toBeInTheDocument();
+    expect(orchBtn).toHaveAttribute("data-orchestration-mode", "workflow");
+    expect(screen.getByTestId("workflow-active-dot")).toBeInTheDocument();
+
+    // Activate Remote Linux worker simultaneously -> both chips coexist cleanly
+    fireEvent.click(serverBtn);
+    fireEvent.click(screen.getByTestId("captain-dispatch-tab-remote"));
+    fireEvent.click(screen.getByTestId("captain-dispatch-done-btn"));
+
+    expect(
+      within(strip).getByTestId("composer-workflow-active-chip"),
+    ).toHaveTextContent("Feature Ship · 6 stages");
+    expect(
+      within(strip).getByTestId("captain-dispatch-target-active-chip"),
+    ).toHaveTextContent("Linux · Next only");
+
+    // Clearing Worker Target preserves Workflow chip and launch bar
+    fireEvent.click(screen.getByTestId("captain-dispatch-target-clear"));
+    expect(
+      screen.queryByTestId("captain-dispatch-target-active-chip"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("composer-workflow-active-chip"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("workflow-launch-bar")).toBeInTheDocument();
+
+    // Switching to Auto Team clears Workflow chip & launch bar (mutual exclusivity)
+    fireEvent.click(screen.getByTestId("composer-workflow-chip-edit"));
+    fireEvent.click(screen.getByTestId("orchestration-tab-auto"));
+    fireEvent.click(screen.getByTestId("orchestration-auto-action"));
+
+    expect(
+      screen.queryByTestId("composer-workflow-active-chip"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("workflow-launch-bar")).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("composer-teamwork-active-chip"),
+    ).toHaveTextContent("Teamwork · Auto");
+
+    // Clearing Teamwork returns to 0px rest state
+    fireEvent.click(screen.getByTestId("composer-teamwork-clear"));
+    expect(
+      screen.queryByTestId("composer-active-modifiers-strip"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("disables mobile auto-collapse while a workflow is selected and re-enables collapse once cleared", async () => {
+    mockMobileViewport(true);
+    vi.mocked(api.listWorkflows).mockResolvedValue(sampleWorkflows);
+    try {
+      render(
+        <SessionView
+          session={captainSession}
+          projects={sampleProjects}
+          settings={DEFAULT_SETTINGS}
+          onBack={vi.fn()}
+        />,
+      );
+
+      const textarea = await screen.findByRole("textbox");
+      const form = textarea.closest("form")!;
+      fireEvent.focus(textarea);
+      expect(form).toHaveAttribute("data-composer-compact", "false");
+
+      await waitFor(() => {
+        expect(api.listWorkflows).toHaveBeenCalled();
+      });
+
+      // Open mobile orchestration sheet and select workflow
+      fireEvent.click(screen.getByTestId("teamwork-composer-trigger"));
+      const wfOption = await screen.findByTestId("workflow-option-feature-ship");
+      fireEvent.click(wfOption);
+
+      // Compact mobile workflow chip + mobile launch bar appear
+      const wfChip = screen.getByTestId("composer-workflow-active-chip");
+      expect(wfChip).toHaveTextContent("Feature Ship · 6");
+      expect(screen.getByTestId("workflow-launch-bar")).toHaveAttribute(
+        "data-mobile",
+        "true",
+      );
+
+      // Blur empty textarea: composer MUST stay expanded and collapse button MUST stay disabled
+      fireEvent.blur(textarea, { relatedTarget: document.body });
+      expect(form).toHaveAttribute("data-composer-compact", "false");
+      expect(screen.getByTestId("composer-collapse-btn")).toBeDisabled();
+
+      // Clearing workflow removes strip and re-enables collapse button
+      fireEvent.click(screen.getByTestId("composer-workflow-clear"));
+      expect(
+        screen.queryByTestId("composer-active-modifiers-strip"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("workflow-launch-bar"),
+      ).not.toBeInTheDocument();
+
+      const collapseBtn = screen.getByTestId("composer-collapse-btn");
+      expect(collapseBtn).toBeEnabled();
+      fireEvent.click(collapseBtn);
+      expect(form).toHaveAttribute("data-composer-compact", "true");
     } finally {
       window.matchMedia = originalMatchMedia;
     }

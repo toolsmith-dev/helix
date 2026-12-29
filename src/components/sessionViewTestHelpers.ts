@@ -25,8 +25,10 @@ export function createSessionViewApiMock() {
     getAgentProviderQuota: vi.fn().mockResolvedValue(null),
     generateTeamPreset: vi.fn(),
     getTeamworkRunSnapshot: vi.fn(),
+    getWorkflow: vi.fn().mockResolvedValue(null),
     listTeamPresets: vi.fn().mockResolvedValue([]),
     listTeamworkRunsForSession: vi.fn().mockResolvedValue([]),
+    listWorkflows: vi.fn().mockResolvedValue([]),
     listRemoteDelegations: vi.fn().mockResolvedValue([]),
     listWorkerNodes: vi.fn().mockResolvedValue([]),
     mergeTeamworkTaskWorktree: vi.fn(),
@@ -35,6 +37,17 @@ export function createSessionViewApiMock() {
     retryTeamworkTask: vi.fn(),
     skipTeamworkTask: vi.fn(),
     startTeamworkRun: vi.fn(),
+    startWorkflowRun: vi.fn().mockResolvedValue({
+      id: "run-wf-1",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Run workflow",
+      status: "running",
+      config_json: "{}",
+      error: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }),
     updateTeamPreset: vi.fn(),
     updateTeamworkTask: vi.fn(),
     upsertTeamworkTask: vi.fn(),
@@ -254,6 +267,25 @@ export function resetSessionViewMocks(
   clearAllSessionSidePanelStates();
   clearAllSessionTeamworkCanvasTabs();
   vi.mocked(api.listMcpServers).mockResolvedValue([]);
+  if (api.listWorkflows && vi.isMockFunction(api.listWorkflows)) {
+    vi.mocked(api.listWorkflows).mockReset().mockResolvedValue([]);
+  }
+  if (api.getWorkflow && vi.isMockFunction(api.getWorkflow)) {
+    vi.mocked(api.getWorkflow).mockReset().mockResolvedValue(null as never);
+  }
+  if (api.startWorkflowRun && vi.isMockFunction(api.startWorkflowRun)) {
+    vi.mocked(api.startWorkflowRun).mockReset().mockResolvedValue({
+      id: "run-wf-1",
+      session_id: "s1",
+      preset_id: null,
+      goal_prompt: "Run workflow",
+      status: "running",
+      config_json: "{}",
+      error: null,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    });
+  }
   vi.mocked(api.browserGetState).mockResolvedValue({
     url: "",
     title: "",
