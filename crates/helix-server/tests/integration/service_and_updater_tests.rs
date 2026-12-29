@@ -1,5 +1,6 @@
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use axum::routing::get;
@@ -8,6 +9,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use helix_core::db::init_db_at;
+use helix_core::events::{EventHub, EventSink};
 use helix_core::service::AcpSessionManager;
 use helix_server::service_mgr::{
     is_systemd_user_bus_error, parse_effective_uid_from_proc_status, parse_passwd_home,
@@ -17,6 +19,7 @@ use helix_server::service_mgr::{
 };
 use helix_server::updater::{
     current_platform_key, extract_and_install_archive, is_newer_version, verify_sha256,
+    ApplyUpdateResult, BoxFuture, SelfUpdateProvider, ServerUpdateInfo, UpdateApplyContext,
 };
 use helix_server::{
     bind_listener_and_record_runtime, build_router, display_server_base_url,
@@ -535,5 +538,467 @@ async fn bind_listener_with_port_zero_records_actual_ephemeral_port_in_runtime_j
     );
 
     drop(listener);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+struct MockDesktopUpdater {
+    update_available: AtomicBool,
+    fail_apply: AtomicBool,
+    apply_calls: AtomicUsize,
+    apply_started: Arc<tokio::sync::Notify>,
+    allow_finish: Arc<tokio::sync::Notify>,
+    last_ctx: tokio::sync::Mutex<Option<UpdateApplyContext>>,
+}
+
+impl MockDesktopUpdater {
+    fn new(update_available: bool) -> Self {
+        Self {
+            update_available: AtomicBool::new(update_available),
+            fail_apply: AtomicBool::new(false),
+            apply_calls: AtomicUsize::new(0),
+            apply_started: Arc::new(tokio::sync::Notify::new()),
+            allow_finish: Arc::new(tokio::sync::Notify::new()),
+            last_ctx: tokio::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl SelfUpdateProvider for MockDesktopUpdater {
+    fn target_kind(&self) -> &'static str {
+        "desktop"
+    }
+
+    fn current_version(&self) -> Option<String> {
+        Some("0.1.138".to_string())
+    }
+
+    fn supports_auto_update(&self) -> bool {
+        false
+    }
+
+    fn check(&self) -> BoxFuture<'_, Result<ServerUpdateInfo, String>> {
+        let available = self.update_available.load(Ordering::SeqCst);
+        Box::pin(async move {
+            Ok(ServerUpdateInfo {
+                current_version: "0.1.138".to_string(),
+                latest_version: if available {
+                    "0.1.139".to_string()
+                } else {
+                    "0.1.138".to_string()
+                },
+                update_available: available,
+                platform: "windows-x86_64".to_string(),
+                download_url: if available {
+                    Some("https://example.invalid/Helix_0.1.139_x64-setup.exe".to_string())
+                } else {
+                    None
+                },
+                sha256: None,
+                notes: if available {
+                    Some("Desktop remote update improvements".to_string())
+                } else {
+                    None
+                },
+                pub_date: if available {
+                    Some("2026-12-29T00:00:00Z".to_string())
+                } else {
+                    None
+                },
+                self_update_supported: true,
+                target: Some("desktop".to_string()),
+            })
+        })
+    }
+
+    fn apply(&self, ctx: UpdateApplyContext) -> BoxFuture<'_, Result<ApplyUpdateResult, String>> {
+        let fail = self.fail_apply.load(Ordering::SeqCst);
+        let available = self.update_available.load(Ordering::SeqCst);
+        self.apply_calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            *self.last_ctx.lock().await = Some(ctx.clone());
+            self.apply_started.notify_one();
+            self.allow_finish.notified().await;
+
+            if fail {
+                ctx.event_sink.emit(
+                    "server:update-progress",
+                    json!({
+                        "stage": "error",
+                        "percent": null,
+                        "version": "0.1.139",
+                        "message": "Simulated download error"
+                    }),
+                );
+                return Err("Simulated download error".to_string());
+            }
+
+            if !available {
+                return Err("Helix is already up to date.".to_string());
+            }
+
+            for (stage, pct, msg) in [
+                ("downloading", Some(0_u8), "Downloading Helix update..."),
+                ("downloading", Some(50_u8), "Downloading Helix update..."),
+                ("installing", Some(100_u8), "Installing Helix update..."),
+                ("restarting", Some(100_u8), "Restarting Helix..."),
+            ] {
+                ctx.event_sink.emit(
+                    "server:update-progress",
+                    json!({
+                        "stage": stage,
+                        "percent": pct,
+                        "version": "0.1.139",
+                        "message": msg,
+                    }),
+                );
+            }
+
+            Ok(ApplyUpdateResult {
+                updated: true,
+                version: "0.1.139".to_string(),
+                restarting: true,
+                message: None,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn health_and_update_rpcs_without_external_updater_report_unsupported_and_require_auth() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-no-ext-updater-test-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = init_db_at(&tmp_dir.join("test.db")).await.unwrap();
+    let hub = Arc::new(EventHub::with_default_capacity());
+    let sink: Arc<dyn EventSink> = hub.clone();
+    let state = ServerState::with_shared_events(
+        db,
+        Arc::new(AcpSessionManager::default()),
+        hub.sender(),
+        sink,
+    );
+    let pairing = state.auth.generate_pairing_code().await;
+    let router = build_router(state, None);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    let health: serde_json::Value = client
+        .get(format!("{base}/api/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["selfUpdateSupported"], false);
+
+    // Unauthenticated RPC calls must be rejected
+    let unauth_check = client
+        .post(format!("{base}/api/rpc/check_server_update"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_check.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let unauth_apply = client
+        .post(format!("{base}/api/rpc/apply_server_update"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_apply.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // Pair device and verify authenticated apply_server_update rejects unsupported server
+    let pair_resp: serde_json::Value = client
+        .post(format!("{base}/api/auth/pair"))
+        .json(&json!({
+            "code": pairing.code,
+            "deviceId": "dev-no-updater",
+            "deviceName": "No Updater Test"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = pair_resp["token"].as_str().unwrap().to_string();
+
+    let apply_resp = client
+        .post(format!("{base}/api/rpc/apply_server_update"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("X-Helix-Device-Id", "dev-no-updater")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(apply_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+    let body: serde_json::Value = apply_resp.json().await.unwrap();
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not supported"),
+        "expected unsupported error, got: {body}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn external_updater_provider_supports_health_check_apply_events_and_concurrency_guard() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "helix-ext-updater-test-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = init_db_at(&tmp_dir.join("test.db")).await.unwrap();
+    let hub = Arc::new(EventHub::with_default_capacity());
+    let mut events_rx = hub.subscribe();
+    let sink: Arc<dyn EventSink> = hub.clone();
+
+    let mock_provider = Arc::new(MockDesktopUpdater::new(false));
+    let state = ServerState::with_external_updater(
+        db,
+        Arc::new(AcpSessionManager::default()),
+        hub.sender(),
+        sink,
+        mock_provider.clone(),
+    );
+    let pairing = state.auth.generate_pairing_code().await;
+    let router = build_router(state, None);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    // 1. /api/health reports selfUpdateSupported: true and desktop version/target
+    let health: serde_json::Value = client
+        .get(format!("{base}/api/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["selfUpdateSupported"], true);
+    assert_eq!(health["version"], "0.1.138");
+    assert_eq!(health["updateTarget"], "desktop");
+
+    // 2. Unauthenticated update RPCs remain rejected
+    let unauth = client
+        .post(format!("{base}/api/rpc/apply_server_update"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // Pair device
+    let pair_resp: serde_json::Value = client
+        .post(format!("{base}/api/auth/pair"))
+        .json(&json!({
+            "code": pairing.code,
+            "deviceId": "dev-ext-updater",
+            "deviceName": "Mobile Phone"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = pair_resp["token"].as_str().unwrap().to_string();
+
+    // 3. get_server_update_config reports desktop target & autoUpdateSupported: false
+    let cfg_resp: serde_json::Value = client
+        .post(format!("{base}/api/rpc/get_server_update_config"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("X-Helix-Device-Id", "dev-ext-updater")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cfg_resp["selfUpdateSupported"], true);
+    assert_eq!(cfg_resp["autoUpdateSupported"], false);
+    assert_eq!(cfg_resp["autoUpdateEnabled"], false);
+    assert_eq!(cfg_resp["target"], "desktop");
+
+    // Enabling standalone idle auto-update on desktop returns a clear error
+    let enable_auto = client
+        .post(format!("{base}/api/rpc/update_server_update_config"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("X-Helix-Device-Id", "dev-ext-updater")
+        .json(&json!({ "autoUpdateEnabled": true, "checkIntervalMinutes": 60 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(enable_auto.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // 4. check_server_update when already up to date
+    let up_to_date: serde_json::Value = client
+        .post(format!("{base}/api/rpc/check_server_update"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("X-Helix-Device-Id", "dev-ext-updater")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(up_to_date["updateAvailable"], false);
+    assert_eq!(up_to_date["currentVersion"], "0.1.138");
+    assert_eq!(up_to_date["latestVersion"], "0.1.138");
+    assert_eq!(up_to_date["selfUpdateSupported"], true);
+    assert_eq!(up_to_date["target"], "desktop");
+
+    // 5. check_server_update when update is available
+    mock_provider.update_available.store(true, Ordering::SeqCst);
+    let available: serde_json::Value = client
+        .post(format!("{base}/api/rpc/check_server_update"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("X-Helix-Device-Id", "dev-ext-updater")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(available["updateAvailable"], true);
+    assert_eq!(available["latestVersion"], "0.1.139");
+    assert_eq!(available["notes"], "Desktop remote update improvements");
+    assert_eq!(available["pubDate"], "2026-12-29T00:00:00Z");
+    assert_eq!(available["selfUpdateSupported"], true);
+    assert_eq!(available["target"], "desktop");
+
+    // 6. Concurrent apply_server_update is rejected while first apply is in flight
+    let client_clone = client.clone();
+    let base_clone = base.clone();
+    let token_clone = token.clone();
+    let first_apply = tokio::spawn(async move {
+        client_clone
+            .post(format!("{base_clone}/api/rpc/apply_server_update"))
+            .header("Authorization", format!("Bearer {token_clone}"))
+            .header("X-Helix-Device-Id", "dev-ext-updater")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+    });
+
+    mock_provider.apply_started.notified().await;
+
+    let concurrent = client
+        .post(format!("{base}/api/rpc/apply_server_update"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("X-Helix-Device-Id", "dev-ext-updater")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(concurrent.status(), reqwest::StatusCode::BAD_REQUEST);
+    let concurrent_body: serde_json::Value = concurrent.json().await.unwrap();
+    assert!(
+        concurrent_body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("already in progress"),
+        "expected concurrent guard error, got: {concurrent_body}"
+    );
+    assert_eq!(mock_provider.apply_calls.load(Ordering::SeqCst), 1);
+
+    // Release first apply and check result + streamed progress events
+    mock_provider.allow_finish.notify_one();
+    let first_resp = first_apply.await.unwrap();
+    assert_eq!(first_resp.status(), reqwest::StatusCode::OK);
+    let first_body: serde_json::Value = first_resp.json().await.unwrap();
+    assert_eq!(first_body["updated"], true);
+    assert_eq!(first_body["version"], "0.1.139");
+    assert_eq!(first_body["restarting"], true);
+
+    let mut stages = Vec::new();
+    while let Ok(raw) = events_rx.try_recv() {
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        if parsed["event"] == "server:update-progress" {
+            stages.push((
+                parsed["payload"]["stage"].as_str().unwrap_or("").to_string(),
+                parsed["payload"]["percent"].as_u64(),
+            ));
+        }
+    }
+    assert_eq!(
+        stages,
+        vec![
+            ("downloading".to_string(), Some(0)),
+            ("downloading".to_string(), Some(50)),
+            ("installing".to_string(), Some(100)),
+            ("restarting".to_string(), Some(100)),
+        ]
+    );
+
+    // 7. If deferred restart aborts (e.g. UAC cancel), mark_restart_aborted releases the lock
+    // and a failed apply also releases the lock cleanly.
+    if let Some(ctx) = mock_provider.last_ctx.lock().await.clone() {
+        ctx.mark_restart_aborted();
+    }
+    mock_provider.fail_apply.store(true, Ordering::SeqCst);
+    let client_retry = client.clone();
+    let base_retry = base.clone();
+    let token_retry = token.clone();
+    let failed_apply = tokio::spawn(async move {
+        client_retry
+            .post(format!("{base_retry}/api/rpc/apply_server_update"))
+            .header("Authorization", format!("Bearer {token_retry}"))
+            .header("X-Helix-Device-Id", "dev-ext-updater")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+    });
+    mock_provider.apply_started.notified().await;
+    mock_provider.allow_finish.notify_one();
+    let failed_resp = failed_apply.await.unwrap();
+    assert_eq!(failed_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+    let failed_body: serde_json::Value = failed_resp.json().await.unwrap();
+    assert_eq!(failed_body["error"], "Simulated download error");
+
+    // Lock must be released after error so a subsequent attempt can proceed
+    mock_provider.fail_apply.store(false, Ordering::SeqCst);
+    let client_after = client.clone();
+    let base_after = base.clone();
+    let token_after = token.clone();
+    let after_err_apply = tokio::spawn(async move {
+        client_after
+            .post(format!("{base_after}/api/rpc/apply_server_update"))
+            .header("Authorization", format!("Bearer {token_after}"))
+            .header("X-Helix-Device-Id", "dev-ext-updater")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+    });
+    mock_provider.apply_started.notified().await;
+    mock_provider.allow_finish.notify_one();
+    let after_resp = after_err_apply.await.unwrap();
+    assert_eq!(after_resp.status(), reqwest::StatusCode::OK);
+
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

@@ -1,11 +1,14 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 pub mod project_sync;
 mod screen;
 pub mod service_mgr;
 pub mod updater;
+
+pub use updater::{ApplyUpdateResult, SelfUpdateProvider, UpdateApplyContext};
 
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message as WsMessage, WebSocket};
@@ -219,6 +222,34 @@ fn prune_stale_prompt_turns(turns: &mut HashMap<String, AsyncPromptTurnEntry>) {
     }
 }
 
+struct UpdateInFlightGuard {
+    flag: Arc<AtomicBool>,
+    armed: bool,
+}
+
+impl UpdateInFlightGuard {
+    fn try_acquire(flag: &Arc<AtomicBool>) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| Self {
+                flag: flag.clone(),
+                armed: true,
+            })
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for UpdateInFlightGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.flag.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
 pub struct ServerState {
     pub db: Db,
     pub acp_manager: Arc<AcpSessionManager>,
@@ -229,6 +260,8 @@ pub struct ServerState {
     pub prompt_turns: Arc<tokio::sync::Mutex<HashMap<String, AsyncPromptTurnEntry>>>,
     pub bundle_cache: Arc<tokio::sync::Mutex<HashMap<(String, String), Vec<u8>>>>,
     pub self_update_supported: bool,
+    pub external_updater: Option<Arc<dyn updater::SelfUpdateProvider>>,
+    pub update_in_flight: Arc<AtomicBool>,
     pub static_dir: Option<PathBuf>,
     pub update_manifest_url: Option<String>,
     pub restart_tx: Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
@@ -254,6 +287,26 @@ impl ServerState {
         events_tx: broadcast::Sender<String>,
         event_sink: Arc<dyn EventSink>,
     ) -> Arc<Self> {
+        Self::with_shared_events_and_updater(db, acp_manager, events_tx, event_sink, None)
+    }
+
+    pub fn with_external_updater(
+        db: Db,
+        acp_manager: Arc<AcpSessionManager>,
+        events_tx: broadcast::Sender<String>,
+        event_sink: Arc<dyn EventSink>,
+        updater: Arc<dyn updater::SelfUpdateProvider>,
+    ) -> Arc<Self> {
+        Self::with_shared_events_and_updater(db, acp_manager, events_tx, event_sink, Some(updater))
+    }
+
+    pub fn with_shared_events_and_updater(
+        db: Db,
+        acp_manager: Arc<AcpSessionManager>,
+        events_tx: broadcast::Sender<String>,
+        event_sink: Arc<dyn EventSink>,
+        external_updater: Option<Arc<dyn updater::SelfUpdateProvider>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             db,
             acp_manager,
@@ -263,7 +316,9 @@ impl ServerState {
             peer_workers: Arc::new(PeerWorkerManager::new()),
             prompt_turns: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             bundle_cache: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
-            self_update_supported: false,
+            self_update_supported: external_updater.is_some(),
+            external_updater,
+            update_in_flight: Arc::new(AtomicBool::new(false)),
             static_dir: None,
             update_manifest_url: None,
             restart_tx: Arc::new(tokio::sync::Mutex::new(None)),
@@ -310,12 +365,33 @@ impl ServerState {
             prompt_turns: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             bundle_cache: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             self_update_supported: restart_tx.is_some(),
+            external_updater: None,
+            update_in_flight: Arc::new(AtomicBool::new(false)),
             static_dir,
             update_manifest_url,
             restart_tx: Arc::new(tokio::sync::Mutex::new(restart_tx)),
             local_admin_token,
             webhook_rate_limiter: Arc::new(helix_core::webhooks::WebhookRateLimiter::new()),
         })
+    }
+
+    pub fn is_self_update_supported(&self) -> bool {
+        self.self_update_supported || self.external_updater.is_some()
+    }
+
+    pub fn is_auto_update_supported(&self) -> bool {
+        if let Some(provider) = self.external_updater.as_ref() {
+            provider.supports_auto_update()
+        } else {
+            self.self_update_supported
+        }
+    }
+
+    pub fn update_target_kind(&self) -> &'static str {
+        self.external_updater
+            .as_deref()
+            .map(|provider| provider.target_kind())
+            .unwrap_or("server")
     }
 }
 
@@ -446,13 +522,19 @@ async fn health(State(state): State<Arc<ServerState>>) -> Json<Value> {
     let environment_id = helix_core::worker_nodes::get_or_create_environment_id(&state.db)
         .await
         .ok();
+    let version = state
+        .external_updater
+        .as_ref()
+        .and_then(|provider| provider.current_version())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
     Json(json!({
         "status": "ok",
         "environmentId": environment_id,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
-        "version": env!("CARGO_PKG_VERSION"),
-        "selfUpdateSupported": state.self_update_supported,
+        "version": version,
+        "selfUpdateSupported": state.is_self_update_supported(),
+        "updateTarget": state.update_target_kind(),
     }))
 }
 
@@ -6288,29 +6370,55 @@ async fn dispatch_command_tail(
             Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
         }
         "check_server_update" => {
-            let platform = updater::current_platform_key();
-            let info = updater::check_for_server_update(
-                state.update_manifest_url.as_deref(),
-                env!("CARGO_PKG_VERSION"),
-                &platform,
-                state.self_update_supported,
-            )
-            .await?;
+            let info = if let Some(provider) = state.external_updater.as_ref() {
+                let mut info = provider.check().await?;
+                info.self_update_supported = true;
+                if info.target.is_none() {
+                    info.target = Some(provider.target_kind().to_string());
+                }
+                info
+            } else {
+                let platform = updater::current_platform_key();
+                updater::check_for_server_update(
+                    state.update_manifest_url.as_deref(),
+                    env!("CARGO_PKG_VERSION"),
+                    &platform,
+                    state.is_self_update_supported(),
+                )
+                .await?
+            };
             Ok(serde_json::to_value(info).map_err(|e| e.to_string())?)
         }
         "apply_server_update" => {
-            if !state.self_update_supported {
+            if !state.is_self_update_supported() {
                 return Err(
-                    "Self-update is only supported on standalone headless helix-server instances."
+                    "Self-update is not supported on this server instance."
                         .to_string(),
                 );
             }
+            let mut in_flight_guard =
+                UpdateInFlightGuard::try_acquire(&state.update_in_flight).ok_or_else(|| {
+                    "An update is already in progress.".to_string()
+                })?;
+
+            if let Some(provider) = state.external_updater.as_ref() {
+                let ctx = updater::UpdateApplyContext::new(
+                    state.event_sink.clone(),
+                    state.update_in_flight.clone(),
+                );
+                let res = provider.apply(ctx).await?;
+                if res.updated && res.restarting {
+                    in_flight_guard.disarm();
+                }
+                return serde_json::to_value(res).map_err(|e| e.to_string());
+            }
+
             let platform = updater::current_platform_key();
             let info = updater::check_for_server_update(
                 state.update_manifest_url.as_deref(),
                 env!("CARGO_PKG_VERSION"),
                 &platform,
-                state.self_update_supported,
+                state.is_self_update_supported(),
             )
             .await?;
             if !info.update_available {
@@ -6330,6 +6438,8 @@ async fn dispatch_command_tail(
             )
             .await?;
 
+            in_flight_guard.disarm();
+
             // Trigger graceful shutdown & restart after sending the HTTP response
             let restart_tx = state.restart_tx.clone();
             tokio::spawn(async move {
@@ -6346,30 +6456,50 @@ async fn dispatch_command_tail(
             }))
         }
         "get_server_update_config" => {
-            let cfg = updater::get_server_update_config(db).await;
+            let auto_update_supported = state.is_auto_update_supported();
+            let cfg = if auto_update_supported {
+                updater::get_server_update_config(db).await
+            } else {
+                updater::ServerUpdateConfig::default()
+            };
             Ok(json!({
                 "autoUpdateEnabled": cfg.auto_update_enabled,
                 "checkIntervalMinutes": cfg.check_interval_minutes,
-                "selfUpdateSupported": state.self_update_supported,
+                "selfUpdateSupported": state.is_self_update_supported(),
+                "autoUpdateSupported": auto_update_supported,
+                "target": state.update_target_kind(),
             }))
         }
         "update_server_update_config" => {
             let auto_update_enabled = bool_arg(args, "autoUpdateEnabled")?;
+            let auto_update_supported = state.is_auto_update_supported();
+            if auto_update_enabled && !auto_update_supported {
+                return Err(
+                    "Automatic background updates are only supported on standalone headless helix-server instances."
+                        .to_string(),
+                );
+            }
             let check_interval_minutes = args
                 .get("checkIntervalMinutes")
                 .and_then(|v| v.as_u64())
                 .and_then(|v| u32::try_from(v).ok())
                 .unwrap_or(updater::DEFAULT_CHECK_INTERVAL_MINUTES);
-            let cfg = updater::update_server_update_config(
-                db,
-                auto_update_enabled,
-                check_interval_minutes,
-            )
-            .await?;
+            let cfg = if auto_update_supported {
+                updater::update_server_update_config(
+                    db,
+                    auto_update_enabled,
+                    check_interval_minutes,
+                )
+                .await?
+            } else {
+                updater::ServerUpdateConfig::default()
+            };
             Ok(json!({
                 "autoUpdateEnabled": cfg.auto_update_enabled,
                 "checkIntervalMinutes": cfg.check_interval_minutes,
-                "selfUpdateSupported": state.self_update_supported,
+                "selfUpdateSupported": state.is_self_update_supported(),
+                "autoUpdateSupported": auto_update_supported,
+                "target": state.update_target_kind(),
             }))
         }
         // Messaging Connectors (Phase 1: #40)
