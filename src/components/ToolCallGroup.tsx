@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import {
   Archive,
   Check,
@@ -501,7 +501,7 @@ function CollapsedRepeatGroupRow({
   );
 }
 
-export function ToolCallGroup({
+export const ToolCallGroup = memo(function ToolCallGroup({
   items,
   groupKey,
   isGroupExpanded,
@@ -697,4 +697,4 @@ export function ToolCallGroup({
       )}
     </div>
   );
-}
+});

@@ -402,6 +402,28 @@ export interface CaptainInternalTraceEvent {
   timestamp: string;
 }
 
+export interface CaptainInternalMessageItem {
+  id: string;
+  sessionId: string;
+  role: string;
+  content: string;
+  attachments: string;
+  visibility: string;
+  metadataJson?: string | null;
+  createdAt: string;
+  summary?: string | null;
+  contentTruncated: boolean;
+  contentBytes: number;
+}
+
+export interface CaptainInternalMessagesPage {
+  items: CaptainInternalMessageItem[];
+  hasMore: boolean;
+  totalCount: number;
+  nextBeforeCreatedAt?: string | null;
+  nextBeforeId?: string | null;
+}
+
 export interface CaptainChildEventPayload {
   captainSessionId: string;
   childSessionId: string;

@@ -11,6 +11,7 @@ export interface AttachmentDataUrlCache {
   set(key: string, value: string): boolean;
   has(key: string): boolean;
   delete(key: string): boolean;
+  deleteByPrefix(prefix: string): number;
   clear(): void;
   readonly size: number;
   readonly totalBytes: number;
@@ -77,6 +78,17 @@ export function createAttachmentDataUrlCache(
 
     delete(key: string): boolean {
       return removeEntry(key);
+    },
+
+    deleteByPrefix(prefix: string): number {
+      if (!prefix) return 0;
+      let removed = 0;
+      for (const key of Array.from(entries.keys())) {
+        if (key.startsWith(prefix)) {
+          if (removeEntry(key)) removed += 1;
+        }
+      }
+      return removed;
     },
 
     clear(): void {
