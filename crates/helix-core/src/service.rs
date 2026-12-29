@@ -12943,7 +12943,10 @@ async fn send_prompt_inner(
     } else {
         String::new()
     };
-    let wakeups_system_context = if needs_initial_context {
+    // Match `terminal_context` and `skills_catalog_context`: only inject the
+    // local-host wakeup guidance preamble for local agents (remote/cloud
+    // transports like websocket/http/devin-cloud skip local-host preambles).
+    let wakeups_system_context = if !is_remote_agent && needs_initial_context {
         build_session_wakeups_guidance(&session.session_kind, wakeups_mcp_attached)
     } else {
         String::new()

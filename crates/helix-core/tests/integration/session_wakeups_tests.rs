@@ -1412,4 +1412,29 @@ async fn first_turn_context_injects_wakeup_guidance_once_for_standard_and_helper
         run_two_turns(&db, &acp, &agent.id, &workdir, SESSION_KIND_PLANNING, true).await;
     assert_eq!(planning_prompts.len(), 2);
     assert!(!planning_prompts[0].contains("[Helix 0-Token Wakeups]"));
+
+    // Remote-transport agent (e.g. websocket): omitted just like terminal_context/skills_catalog_context
+    let remote_agent = service::create_agent_connection(
+        &db,
+        "Mock Remote WS Agent".into(),
+        "websocket".into(),
+        json!({ "url": "ws://127.0.0.1:9999/acp" }).to_string(),
+        None,
+    )
+    .await
+    .expect("create remote agent");
+    let remote_prompts = run_two_turns(
+        &db,
+        &acp,
+        &remote_agent.id,
+        &workdir,
+        SESSION_KIND_STANDARD,
+        true,
+    )
+    .await;
+    assert_eq!(remote_prompts.len(), 2);
+    assert!(
+        !remote_prompts[0].contains("[Helix 0-Token Wakeups]"),
+        "remote-transport agents must not receive local-host wakeup preamble"
+    );
 }
