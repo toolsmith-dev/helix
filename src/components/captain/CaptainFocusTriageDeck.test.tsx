@@ -391,4 +391,75 @@ describe("CaptainFocusTriageDeck (Concept D)", () => {
     expect(dispatched).toEqual(["Prompt 1", "Prompt 2", "Prompt 3"]);
     expect(onTrigger).toHaveBeenCalledTimes(3);
   });
+
+  it("rolls back optimistic dismissal when onResolvePermission rejects so the blocking card reappears cleanly for retry", async () => {
+    const user = userEvent.setup();
+    let rejectFirstAttempt: (err: Error) => void = () => {};
+    const onResolvePermission = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectFirstAttempt = reject;
+          }),
+      )
+      .mockResolvedValueOnce(undefined);
+
+    const permItem = makeItem({
+      id: "perm:req-1",
+      tier: 0,
+      kind: "permission",
+      filterBucket: "permissions",
+      title: "Run shell command",
+      summary: "cargo test --workspace",
+      messageId: null,
+      notificationId: null,
+      permissionRequestId: "req-1",
+      suggestedActions: [],
+      captainMessageKind: null,
+    });
+    const nextItem = makeItem({
+      id: "milestone-2",
+      title: "Second Card",
+      messageId: "m-2",
+    });
+
+    render(
+      <CaptainFocusTriageDeck
+        sessionId="cap-1"
+        items={[permItem, nextItem]}
+        totalPendingCount={2}
+        onResolvePermission={onResolvePermission}
+        onTriggerSuggestedAction={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("focus-deck-title")).toHaveTextContent(
+      "Run shell command",
+    );
+
+    // Clicking Allow once optimistically dismisses the permission card and advances to card 2
+    await user.click(screen.getByTestId("focus-deck-action-0"));
+    expect(screen.getByTestId("focus-deck-title")).toHaveTextContent(
+      "Second Card",
+    );
+
+    // First RPC rejects -> permission card rolls back and reappears with enabled buttons
+    await act(async () => {
+      rejectFirstAttempt(new Error("RPC timeout"));
+    });
+
+    expect(screen.getByTestId("focus-deck-title")).toHaveTextContent(
+      "Run shell command",
+    );
+    const retryAllowBtn = screen.getByTestId("focus-deck-action-0");
+    expect(retryAllowBtn).toBeEnabled();
+
+    // User can cleanly retry and resolve it
+    await user.click(retryAllowBtn);
+    expect(onResolvePermission).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("focus-deck-title")).toHaveTextContent(
+      "Second Card",
+    );
+  });
 });

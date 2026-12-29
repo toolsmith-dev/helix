@@ -252,6 +252,8 @@ export default function CaptainFocusTriageDeck({
    * Optimistically dismiss the acted card and dispatch its callback non-blocking
    * so the deck immediately advances to the next card with all actions enabled
    * (supporting rapid-fire clicks & keyboard triage while Captain is busy).
+   * Rolls back the optimistic dismissal if the callback throws or rejects so
+   * failed actions (e.g. permission RPC failures) reappear cleanly for retry.
    */
   const triggerItemAction = useCallback(
     (itemId: string, fn: () => Promise<void> | void) => {
@@ -263,15 +265,25 @@ export default function CaptainFocusTriageDeck({
         next.add(itemId);
         return next;
       });
+      const rollback = () => {
+        actedItemIdsRef.current.delete(itemId);
+        if (!mountedRef.current) return;
+        setOptimisticallyDismissedIds((prev) => {
+          if (!prev.has(itemId)) return prev;
+          const next = new Set(prev);
+          next.delete(itemId);
+          return next;
+        });
+      };
       try {
         const result = fn();
         if (result && typeof (result as Promise<void>).catch === "function") {
           void (result as Promise<void>).catch(() => {
-            // Errors are surfaced by the parent session; never lock the deck.
+            rollback();
           });
         }
       } catch {
-        // Ignore synchronous errors from parent callback after optimistic dismissal
+        rollback();
       }
     },
     [],

@@ -9268,17 +9268,19 @@ export default function SessionView({
           kind: toReplyToCardKind(cardMeta?.kind),
           ...(trimmedLabel ? { selectedLabel: trimmedLabel } : {}),
         };
-        void sendRef.current({
-          text: trimmed,
-          attachments: [],
-          quotedSnippets: [],
-          browserComments: [],
-          diffComments: [],
-          replyToCard,
-        });
+        void Promise.resolve(
+          sendRef.current({
+            text: trimmed,
+            attachments: [],
+            quotedSnippets: [],
+            browserComments: [],
+            diffComments: [],
+            replyToCard,
+          }),
+        ).catch(() => {});
         return;
       }
-      void sendRef.current(trimmed);
+      void Promise.resolve(sendRef.current(trimmed)).catch(() => {});
     },
     [
       markCaptainCardActed,

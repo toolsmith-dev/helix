@@ -824,6 +824,11 @@ export default function ActionNeededCard({
   } | null>(null);
   const snoozeRef = useRef<HTMLDivElement>(null);
   const snoozeMenuRef = useRef<HTMLDivElement>(null);
+  const captainActionDispatchedRef = useRef(false);
+
+  useEffect(() => {
+    captainActionDispatchedRef.current = false;
+  }, [item.id]);
 
   useLayoutEffect(() => {
     if (!snoozeOpen) {
@@ -1828,13 +1833,21 @@ export default function ActionNeededCard({
                       targetSessionId &&
                       milestoneMeta.messageId
                     ) {
+                      if (captainActionDispatchedRef.current) return;
+                      captainActionDispatchedRef.current = true;
                       markActedCaptainCard(
                         targetSessionId,
                         milestoneMeta.messageId,
                         action.label,
                       );
-                      void Promise.resolve(
-                        onCaptainCardAction({
+                      const handleDispatchError = (err: unknown) => {
+                        captainActionDispatchedRef.current = false;
+                        onError?.(
+                          err instanceof Error ? err.message : String(err),
+                        );
+                      };
+                      try {
+                        const res = onCaptainCardAction({
                           sessionId: targetSessionId,
                           messageId: milestoneMeta.messageId,
                           notificationId: notifPayload.notificationId,
@@ -1842,12 +1855,18 @@ export default function ActionNeededCard({
                           label: action.label,
                           title: notifPayload.title,
                           kind: notifPayload.kind,
-                        }),
-                      ).catch((err) => {
-                        onError?.(
-                          err instanceof Error ? err.message : String(err),
-                        );
-                      });
+                        });
+                        if (
+                          res &&
+                          typeof (res as Promise<void>).catch === "function"
+                        ) {
+                          void (res as Promise<void>).catch(
+                            handleDispatchError,
+                          );
+                        }
+                      } catch (err) {
+                        handleDispatchError(err);
+                      }
                       void onResolved?.();
                       return;
                     }
@@ -1892,20 +1911,29 @@ export default function ActionNeededCard({
               targetSessionId &&
               milestoneMeta?.messageId
             ) {
+              if (captainActionDispatchedRef.current) return;
+              captainActionDispatchedRef.current = true;
               markActedCaptainCard(targetSessionId, milestoneMeta.messageId);
               setInlineInput("");
-              void Promise.resolve(
-                onCaptainCardAction({
+              const handleDispatchError = (err: unknown) => {
+                captainActionDispatchedRef.current = false;
+                onError?.(err instanceof Error ? err.message : String(err));
+              };
+              try {
+                const res = onCaptainCardAction({
                   sessionId: targetSessionId,
                   messageId: milestoneMeta.messageId,
                   notificationId: notifPayload.notificationId,
                   prompt: msg,
                   title: notifPayload.title,
                   kind: notifPayload.kind,
-                }),
-              ).catch((err) => {
-                onError?.(err instanceof Error ? err.message : String(err));
-              });
+                });
+                if (res && typeof (res as Promise<void>).catch === "function") {
+                  void (res as Promise<void>).catch(handleDispatchError);
+                }
+              } catch (err) {
+                handleDispatchError(err);
+              }
               void onResolved?.();
               return;
             }
