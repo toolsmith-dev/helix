@@ -1502,12 +1502,23 @@ async fn run_planner_phase(
     }
 
     if tasks.is_empty() {
+        let err_msg = "Planner did not produce any tasks on the teamwork board.".to_string();
         let _ = set_run_status(
             &db,
             sink.as_ref(),
             &run_id,
             "failed",
-            Some("Planner did not produce any tasks on the teamwork board.".to_string()),
+            Some(err_msg.clone()),
+        )
+        .await;
+        crate::captain::notify_captain_teamwork_run_event(
+            &db,
+            &acp_manager,
+            sink.as_ref(),
+            &session_id,
+            &run_id,
+            "failed",
+            Some(err_msg),
         )
         .await;
         release_active_run(&acp_manager, &run_id, &run_notify).await;
@@ -2207,21 +2218,48 @@ async fn execute_teamwork_dag_inner(
                             .iter()
                             .map(|(k, _)| k.clone())
                             .collect();
-                        let pause_err = Some(format!(
+                        let pause_err = format!(
                             "Paused due to worktree merge conflict on {}. Resolve conflicts and merge, then click Resume.",
                             conflict_keys.join(", ")
-                        ));
-                        let _ =
-                            set_run_status(&db, sink.as_ref(), &run_id, "paused", pause_err).await;
-                        break;
-                    }
-                    Err(e) => {
+                        );
                         let _ = set_run_status(
                             &db,
                             sink.as_ref(),
                             &run_id,
                             "paused",
-                            Some(format!("Paused due to worktree auto-merge error: {}", e)),
+                            Some(pause_err.clone()),
+                        )
+                        .await;
+                        crate::captain::notify_captain_teamwork_run_event(
+                            &db,
+                            &acp_manager,
+                            sink.as_ref(),
+                            &run.session_id,
+                            &run_id,
+                            "paused",
+                            Some(pause_err),
+                        )
+                        .await;
+                        break;
+                    }
+                    Err(e) => {
+                        let pause_err = format!("Paused due to worktree auto-merge error: {}", e);
+                        let _ = set_run_status(
+                            &db,
+                            sink.as_ref(),
+                            &run_id,
+                            "paused",
+                            Some(pause_err.clone()),
+                        )
+                        .await;
+                        crate::captain::notify_captain_teamwork_run_event(
+                            &db,
+                            &acp_manager,
+                            sink.as_ref(),
+                            &run.session_id,
+                            &run_id,
+                            "paused",
+                            Some(pause_err),
                         )
                         .await;
                         break;
@@ -2385,14 +2423,37 @@ async fn execute_teamwork_dag_inner(
                         conflict_keys.join(", ")
                     ))
                 };
-                let _ = set_run_status(&db, sink.as_ref(), &run_id, "paused", pause_err).await;
+                let _ =
+                    set_run_status(&db, sink.as_ref(), &run_id, "paused", pause_err.clone()).await;
+                crate::captain::notify_captain_teamwork_run_event(
+                    &db,
+                    &acp_manager,
+                    sink.as_ref(),
+                    &run.session_id,
+                    &run_id,
+                    "paused",
+                    pause_err,
+                )
+                .await;
             } else {
+                let deadlock_err =
+                    "No runnable tasks remaining (dependency deadlock).".to_string();
                 let _ = set_run_status(
                     &db,
                     sink.as_ref(),
                     &run_id,
                     "failed",
-                    Some("No runnable tasks remaining (dependency deadlock).".to_string()),
+                    Some(deadlock_err.clone()),
+                )
+                .await;
+                crate::captain::notify_captain_teamwork_run_event(
+                    &db,
+                    &acp_manager,
+                    sink.as_ref(),
+                    &run.session_id,
+                    &run_id,
+                    "failed",
+                    Some(deadlock_err),
                 )
                 .await;
             }

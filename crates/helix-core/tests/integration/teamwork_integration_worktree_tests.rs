@@ -1,21 +1,48 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
+use helix_core::captain::{build_captain_wakeup_prompt, CaptainChildEventKind};
+use helix_core::models::SESSION_KIND_CAPTAIN;
 use helix_core::db::init_memory_db;
+use helix_core::events::EventSink;
 use helix_core::service::{
     create_project, create_session, delete_session, get_session, AcpSessionManager,
 };
 use helix_core::teamwork::engine::{
     auto_merge_remaining_completed_worktrees_for_run_with_resolver,
     auto_merge_upstream_worktrees_for_task, build_planner_prompt_with_context,
-    ensure_teamwork_run_integration_worktree, prepare_local_worker_workspace,
+    ensure_teamwork_run_integration_worktree, execute_teamwork_dag,
+    prepare_local_worker_workspace,
 };
 use helix_core::teamwork::{
     get_teamwork_run, get_teamwork_task, upsert_teamwork_tasks, TeamworkRunConfig,
     UpsertTeamworkTaskInput,
 };
+use serde_json::Value;
+
+struct RecordingSink {
+    events: Mutex<Vec<(String, Value)>>,
+}
+
+impl RecordingSink {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            events: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn events(&self) -> Vec<(String, Value)> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+impl EventSink for RecordingSink {
+    fn emit(&self, event: &str, payload: Value) {
+        self.events.lock().unwrap().push((event.to_string(), payload));
+    }
+}
 
 fn run_git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -510,4 +537,219 @@ async fn non_git_project_cleanly_noops_integration_worktree() {
     assert!(run.integration_branch.is_none());
 
     let _ = std::fs::remove_dir_all(&non_git_dir);
+}
+
+#[tokio::test]
+async fn teamwork_pause_on_merge_conflict_and_failure_enqueues_captain_wakeup_event() {
+    let repo_dir = init_temp_git_repo();
+    let db = init_memory_db().await.unwrap();
+    let acp = Arc::new(AcpSessionManager::default());
+    // Keep buffered wakeups in memory long enough to inspect deterministically.
+    acp.captain_manager.set_wakeup_debounce_ms(60_000);
+
+    let proj = create_project(
+        &db,
+        "Captain Wakeup Proj".into(),
+        "".into(),
+        "".into(),
+        repo_dir.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Create a parent Captain session and a child Teamwork host session.
+    let captain_session = create_session(&db, Some(proj.id.clone()), "Project Captain".into(), None)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET session_kind = ? WHERE id = ?")
+        .bind(SESSION_KIND_CAPTAIN)
+        .bind(&captain_session.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let host_session = create_session(&db, Some(proj.id.clone()), "Teamwork Workstream".into(), None)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
+        .bind(&captain_session.id)
+        .bind(&host_session.id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    // Case 1: Teamwork run hits a worktree merge conflict and transitions to `paused`.
+    let run_id = insert_run(&db, &host_session.id).await;
+    let (int_wt_path, _int_branch) =
+        ensure_teamwork_run_integration_worktree(None, &db, &acp, &run_id)
+            .await
+            .unwrap()
+            .expect("expected integration worktree");
+
+    let tasks = upsert_teamwork_tasks(
+        &db,
+        None,
+        run_id.clone(),
+        vec![
+            UpsertTeamworkTaskInput {
+                task_key: "T1".into(),
+                title: "Conflicting Implementation".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "implementer".into(),
+                agent_connection_id: None,
+                depends_on: vec![],
+                use_worktree: true,
+            },
+            UpsertTeamworkTaskInput {
+                task_key: "T2".into(),
+                title: "Downstream QA".into(),
+                description: "".into(),
+                acceptance_criteria: "".into(),
+                assigned_role: "tester".into(),
+                agent_connection_id: None,
+                depends_on: vec!["T1".into()],
+                use_worktree: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let run = get_teamwork_run(&db, &run_id).await.unwrap();
+    let t1_worker = create_session(&db, Some(proj.id.clone()), "Worker T1".into(), None)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE teamwork_tasks SET worker_session_id = ? WHERE id = ?")
+        .bind(&t1_worker.id)
+        .bind(&tasks[0].id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let t1_wt_path =
+        prepare_local_worker_workspace(None, &db, &acp, &run, &tasks[0], &t1_worker.id)
+            .await
+            .expect("expected task worktree");
+
+    // Create conflicting commits on T1's branch and on the run's integration branch.
+    std::fs::write(Path::new(&t1_wt_path).join("shared.txt"), "from T1 branch\n").unwrap();
+    run_git(Path::new(&t1_wt_path), &["add", "shared.txt"]);
+    run_git(Path::new(&t1_wt_path), &["commit", "-m", "T1 edit"]);
+
+    std::fs::write(Path::new(&int_wt_path).join("shared.txt"), "from integration\n").unwrap();
+    run_git(Path::new(&int_wt_path), &["add", "shared.txt"]);
+    run_git(Path::new(&int_wt_path), &["commit", "-m", "integration edit"]);
+
+    sqlx::query("UPDATE teamwork_tasks SET status = 'completed' WHERE id = ?")
+        .bind(&tasks[0].id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let rec = RecordingSink::new();
+    let sink: Arc<dyn EventSink> = rec.clone();
+
+    // Run DAG: auto-merge for T1 -> T2 hits a conflict, blocks T2, pauses the run, and wakes Captain.
+    execute_teamwork_dag(Some(sink.clone()), db.clone(), acp.clone(), run_id.clone()).await;
+
+    let paused_run = get_teamwork_run(&db, &run_id).await.unwrap();
+    assert_eq!(paused_run.status, "paused");
+    assert!(paused_run
+        .error
+        .as_deref()
+        .is_some_and(|e| e.contains("merge conflict")));
+
+    let pending = acp.captain_manager.peek_pending_wakeups(&captain_session.id);
+    assert_eq!(
+        pending.len(),
+        1,
+        "expected Captain wakeup event when Teamwork run pauses on merge conflict"
+    );
+    let ev = &pending[0];
+    assert_eq!(ev.captain_session_id, captain_session.id);
+    assert_eq!(ev.child_session_id, host_session.id);
+    assert_eq!(ev.event_kind, CaptainChildEventKind::Error);
+    let summary = ev.summary.as_deref().unwrap_or("");
+    assert!(summary.contains(&run_id), "summary missing run_id: {}", summary);
+    assert!(
+        summary.contains(&tasks[0].id),
+        "summary missing conflicted task_id: {}",
+        summary
+    );
+    assert!(
+        summary.contains("merge conflict"),
+        "summary missing conflict error detail: {}",
+        summary
+    );
+
+    let wakeup_prompt = build_captain_wakeup_prompt(&pending);
+    assert!(wakeup_prompt.contains("[Workspace Update] Captain Event Batch"));
+    assert!(wakeup_prompt.contains(&run_id));
+    assert!(wakeup_prompt.contains(&tasks[0].id));
+
+    assert!(
+        rec.events().iter().any(|(name, payload)| {
+            name == "captain-child-event"
+                && payload["captainSessionId"].as_str() == Some(captain_session.id.as_str())
+                && payload["childSessionId"].as_str() == Some(host_session.id.as_str())
+                && payload["summary"]
+                    .as_str()
+                    .is_some_and(|s| s.contains(&run_id) && s.contains(&tasks[0].id))
+        }),
+        "expected captain-child-event emitted on EventSink for paused Teamwork run"
+    );
+
+    // Case 2: Teamwork run transitions to `failed` (dependency deadlock) -> enqueues Captain wakeup.
+    acp.captain_manager.clear_pending_wakeups(&captain_session.id);
+    let deadlocked_run_id = insert_run(&db, &host_session.id).await;
+    let now = Utc::now();
+    let deadlocked_task_id = uuid::Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO teamwork_tasks (id, run_id, task_key, title, description, acceptance_criteria, assigned_role, depends_on_json, status, use_worktree, worktree_merged, retry_count, max_retries, position, created_at, updated_at) VALUES (?, ?, 'T1', 'Cyclic Task', '', '', 'implementer', '[\"T1\"]', 'pending', 0, 0, 0, 1, 0, ?, ?)",
+    )
+    .bind(&deadlocked_task_id)
+    .bind(&deadlocked_run_id)
+    .bind(&now)
+    .bind(&now)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    execute_teamwork_dag(
+        Some(sink.clone()),
+        db.clone(),
+        acp.clone(),
+        deadlocked_run_id.clone(),
+    )
+    .await;
+
+    let failed_run = get_teamwork_run(&db, &deadlocked_run_id).await.unwrap();
+    assert_eq!(failed_run.status, "failed");
+
+    let failed_wakeups = acp.captain_manager.peek_pending_wakeups(&captain_session.id);
+    assert_eq!(
+        failed_wakeups.len(),
+        1,
+        "expected Captain wakeup event when Teamwork run fails"
+    );
+    assert_eq!(failed_wakeups[0].event_kind, CaptainChildEventKind::Error);
+    let failed_summary = failed_wakeups[0].summary.as_deref().unwrap_or("");
+    assert!(
+        failed_summary.contains(&deadlocked_run_id),
+        "failed summary missing run_id: {}",
+        failed_summary
+    );
+    assert!(
+        failed_summary.contains("deadlock"),
+        "failed summary missing error detail: {}",
+        failed_summary
+    );
+
+    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", &t1_wt_path]);
+    let _ = run_git(&repo_dir, &["worktree", "remove", "--force", &int_wt_path]);
+    let _ = std::fs::remove_dir_all(&repo_dir);
 }
