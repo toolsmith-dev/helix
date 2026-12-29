@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   __resetWsStateForTest,
   backendInvoke,
@@ -6,6 +6,7 @@ import {
   checkRemoteConnectionHealth,
   extractPairingParams,
   formatVersionBadge,
+  getActiveBackendId,
   getActiveRemoteBackend,
   getDeviceId,
   getRemoteConnectionState,
@@ -19,6 +20,7 @@ import {
   removeRemoteBackend,
   renameRemoteDevice,
   retryRemoteConnection,
+  setActiveBackendId,
   subscribeRemoteConnectionState,
   toWebSocketBaseUrl,
   updateRemoteBackend,
@@ -174,13 +176,16 @@ describe("backend transport & device pairing", () => {
       payload: { lagged: 7 },
     });
 
-    // Visibility resume while open fires ws-reconnected
+    // Visibility resume while open verifies health before firing ws-reconnected
+    fetchMock.mockResolvedValueOnce({ ok: true });
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
       value: "visible",
     });
     document.dispatchEvent(new Event("visibilitychange"));
-    expect(reconnectHandler).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => {
+      expect(reconnectHandler).toHaveBeenCalledTimes(2);
+    });
 
     // Close -> scheduled reconnect -> second open fires ws-reconnected (and not ws-connected again)
     sockets[0].readyState = 3;
@@ -700,6 +705,11 @@ describe("remote connection state machine", () => {
     });
   });
 
+  afterEach(() => {
+    __resetWsStateForTest();
+    vi.unstubAllGlobals();
+  });
+
   it("bounds auto-reconnect to 3 attempts with backoff, stops hammering, and recovers on manual retry", async () => {
     vi.useFakeTimers();
     try {
@@ -814,7 +824,8 @@ describe("remote connection state machine", () => {
       vi.stubGlobal("fetch", fetchMock);
       seedRemoteBackend();
 
-      const unlisten = await backendListen("ws-reconnected", vi.fn());
+      const reconnectHandler = vi.fn();
+      const unlisten = await backendListen("ws-reconnected", reconnectHandler);
       sockets[0].readyState = 1;
       sockets[0].onopen?.();
       expect(getRemoteConnectionState().phase).toBe("connected");
@@ -847,8 +858,10 @@ describe("remote connection state machine", () => {
       sockets[1].readyState = 1;
       sockets[1].onopen?.();
       expect(getRemoteConnectionState().phase).toBe("connected");
+      expect(reconnectHandler).toHaveBeenCalledTimes(1);
 
       // Returning from background with a zombie OPEN socket whose /api/health fails enters reconnecting
+      // and does NOT emit a premature ws-reconnected before health confirmation
       fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
       document.dispatchEvent(new Event("visibilitychange"));
       await vi.waitFor(() => {
@@ -857,6 +870,7 @@ describe("remote connection state machine", () => {
           attempt: 1,
         });
       });
+      expect(reconnectHandler).toHaveBeenCalledTimes(1);
 
       // Exhaust remaining attempts -> disconnected
       vi.advanceTimersByTime(REMOTE_RECONNECT_DELAYS_MS[0]);
@@ -922,5 +936,161 @@ describe("remote connection state machine", () => {
       delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
       vi.useRealTimers();
     }
+  });
+
+  it("ignores stale in-flight health probe failures when a new WebSocket opens or backend switches", async () => {
+    const sockets = installMockWebSocket();
+    let rejectFirstProbe!: (err: unknown) => void;
+    let capturedSignal: AbortSignal | undefined;
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      capturedSignal = init?.signal ?? undefined;
+      return new Promise<Response>((_res, rej) => {
+        rejectFirstProbe = rej;
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([
+        {
+          id: "remote-a",
+          name: "Server A",
+          url: "http://100.117.71.85:7878",
+          token: "tok-a",
+        },
+        {
+          id: "remote-b",
+          name: "Server B",
+          url: "http://100.117.71.86:7878",
+          token: "tok-b",
+        },
+      ]),
+    );
+    localStorage.setItem("helix_active_backend", "remote-a");
+
+    const unlisten = await backendListen("session-updated", vi.fn());
+    sockets[0].readyState = 1;
+    sockets[0].onopen?.();
+    expect(getRemoteConnectionState().phase).toBe("connected");
+
+    // Start a health probe that stays in flight
+    const probe1 = checkRemoteConnectionHealth();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Socket drops and immediately recovers with a brand-new healthy socket while probe1 is still in flight
+    sockets[0].readyState = 3;
+    sockets[0].onclose?.();
+    retryRemoteConnection();
+    expect(sockets).toHaveLength(2);
+    expect(capturedSignal?.aborted).toBe(true);
+    sockets[1].readyState = 1;
+    sockets[1].onopen?.();
+    expect(getRemoteConnectionState().phase).toBe("connected");
+
+    // Now the stale probe1 rejects — must NOT tear down sockets[1] or change phase
+    rejectFirstProbe(new TypeError("Stale network failure"));
+    await probe1;
+    expect(sockets[1].readyState).toBe(1);
+    expect(getRemoteConnectionState()).toMatchObject({
+      phase: "connected",
+      backendId: "remote-a",
+    });
+
+    // Backend switch while a new health probe is in flight aborts and isolates it
+    let rejectSecondProbe!: (err: unknown) => void;
+    let secondSignal: AbortSignal | undefined;
+    fetchMock.mockImplementationOnce((_url: string, init?: RequestInit) => {
+      secondSignal = init?.signal ?? undefined;
+      return new Promise<Response>((_res, rej) => {
+        rejectSecondProbe = rej;
+      });
+    });
+    const probe2 = checkRemoteConnectionHealth();
+    setActiveBackendId("remote-b");
+    expect(secondSignal?.aborted).toBe(true);
+    expect(getRemoteConnectionState()).toMatchObject({
+      phase: "connecting",
+      backendId: "remote-b",
+    });
+
+    rejectSecondProbe(new TypeError("Aborted"));
+    await probe2;
+    expect(getRemoteConnectionState()).toMatchObject({
+      phase: "connecting",
+      backendId: "remote-b",
+    });
+
+    unlisten();
+  });
+
+  it("closes active WebSocket and resets connection state when removing or updating active remote backend URL", async () => {
+    const sockets = installMockWebSocket();
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([
+        {
+          id: "remote-1",
+          name: "Primary",
+          url: "http://100.117.71.85:7878",
+          token: "tok-1",
+        },
+        {
+          id: "remote-2",
+          name: "Backup",
+          url: "http://100.117.71.86:7878",
+          token: "tok-2",
+        },
+      ]),
+    );
+    localStorage.setItem("helix_active_backend", "remote-1");
+
+    const unlisten = await backendListen("session-updated", vi.fn());
+    expect(sockets).toHaveLength(1);
+    sockets[0].readyState = 1;
+    sockets[0].onopen?.();
+    expect(getRemoteConnectionState().phase).toBe("connected");
+
+    // Simulate offline -> disconnected, then updating active backend URL resets back to connecting
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      value: false,
+    });
+    window.dispatchEvent(new Event("offline"));
+    expect(getRemoteConnectionState().phase).toBe("disconnected");
+
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      value: true,
+    });
+    updateRemoteBackend("remote-1", { url: "http://100.117.71.99:7878" });
+    expect(getRemoteConnectionState()).toMatchObject({
+      phase: "connecting",
+      backendId: "remote-1",
+      attempt: 0,
+      offline: false,
+    });
+
+    // Re-open socket on remote-1, then remove active remote-1 -> closes WS and switches to remote-2
+    retryRemoteConnection();
+    const activeSocket = sockets[sockets.length - 1];
+    activeSocket.readyState = 1;
+    activeSocket.onopen?.();
+    expect(getRemoteConnectionState().phase).toBe("connected");
+
+    removeRemoteBackend("remote-1");
+    expect(activeSocket.readyState).toBe(3);
+    expect(getActiveBackendId()).toBe("remote-2");
+    expect(getRemoteConnectionState()).toMatchObject({
+      phase: "connecting",
+      backendId: "remote-2",
+    });
+
+    // Removing the last remote backend resets cleanly to local state
+    removeRemoteBackend("remote-2");
+    expect(getActiveBackendId()).toBe("");
+    expect(getRemoteConnectionState().phase).toBe("local");
+
+    unlisten();
   });
 });

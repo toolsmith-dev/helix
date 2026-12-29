@@ -237,6 +237,10 @@ describe("App remote bootstrap & mobile connection handling", () => {
         "workspace-bootstrap-error-state",
       );
       expect(errorEl).toBeInTheDocument();
+      // Suppress top ConnectionStatusBanner while full-screen bootstrap error is shown (no duplicate Retry banners)
+      expect(
+        screen.queryByTestId("connection-status-banner"),
+      ).not.toBeInTheDocument();
       expect(screen.queryByText(/Welcome to Helix/i)).not.toBeInTheDocument();
       expect(
         screen.queryByText(/Connect your first ACP-compatible agent/i),

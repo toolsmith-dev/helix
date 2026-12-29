@@ -6526,6 +6526,7 @@ function App() {
         }}
       />
       {activeRemote &&
+        bootstrapStatus === "ready" &&
         (!activeRemoteUrlValidation || activeRemoteUrlValidation.ok) && (
           <ConnectionStatusBanner
             status={remoteConnectionStatus}
@@ -6566,6 +6567,7 @@ function App() {
                   variant="secondary"
                   onClick={() => {
                     setActiveBackendId("local");
+                    setBootstrapStatus("loading");
                     setSelectedProjectId(null);
                     setOpenSessions([]);
                     setOpenProjectTabIds([]);
@@ -8486,6 +8488,7 @@ function App() {
         <BackendSwitcherPanel
           onClose={() => setShowBackends(false)}
           onBackendChanged={() => {
+            setBootstrapStatus("loading");
             setSelectedProjectId(null);
             setOpenSessions([]);
             setOpenProjectTabIds([]);

@@ -263,9 +263,10 @@ export function buildWorkspaceMediaStreamUrl(
 }
 
 export function removeRemoteBackend(id: string) {
+  const wasActive = getActiveBackendId() === id;
   const next = listRemoteBackends().filter((b) => b.id !== id);
   saveRemoteBackends(next);
-  if (getActiveBackendId() === id) {
+  if (wasActive) {
     setActiveBackendId(isTauriEnv() ? "local" : next[0]?.id ?? "");
   }
 }
@@ -313,7 +314,9 @@ export function updateRemoteBackend(
   saveRemoteBackends(backends);
   if (getActiveBackendId() === id) {
     closeWs(true);
-    syncConnectionStateWithActiveBackend(true);
+    syncConnectionStateWithActiveBackend(true, {
+      forceReset: nextUrl !== existing.url,
+    });
   }
   return updated;
 }
@@ -798,6 +801,8 @@ let wsHasOpenedOnce = false;
 let wsReconnectAttempt = 0;
 let wsLifecycleListenersRegistered = false;
 let healthProbeInFlight: Promise<boolean> | null = null;
+let healthProbeGeneration = 0;
+let healthProbeController: AbortController | null = null;
 let remoteConnectionState: RemoteConnectionState = LOCAL_CONNECTION_STATE;
 
 function isBrowserOffline(): boolean {
@@ -856,13 +861,16 @@ function buildInitialStateForBackend(
   };
 }
 
-function syncConnectionStateWithActiveBackend(notify = true): RemoteConnectionState {
+function syncConnectionStateWithActiveBackend(
+  notify = true,
+  options?: { forceReset?: boolean },
+): RemoteConnectionState {
   const remote = getActiveRemoteBackend();
   if (!remote) {
     setRemoteConnectionState(LOCAL_CONNECTION_STATE, notify);
     return remoteConnectionState;
   }
-  if (remoteConnectionState.backendId !== remote.id) {
+  if (options?.forceReset || remoteConnectionState.backendId !== remote.id) {
     wsReconnectAttempt = isBrowserOffline() ? MAX_REMOTE_RECONNECT_ATTEMPTS : 0;
     setRemoteConnectionState(buildInitialStateForBackend(remote), notify);
   } else if (remoteConnectionState.backendName !== remote.name) {
@@ -896,15 +904,28 @@ function emitSyntheticWsEvent(event: string, payload: unknown) {
   }
 }
 
+function cancelInFlightHealthProbe() {
+  healthProbeGeneration += 1;
+  const controller = healthProbeController;
+  healthProbeController = null;
+  if (controller) {
+    try {
+      controller.abort();
+    } catch {
+      // ignore
+    }
+  }
+  healthProbeInFlight = null;
+}
+
 async function probeRemoteHealthEndpoint(
   remote: RemoteBackend,
+  controller: AbortController | null,
 ): Promise<boolean> {
   const urlCheck = validateServerUrl(remote.url);
   if (!urlCheck.ok) return false;
   if (typeof fetch !== "function") return true;
 
-  const controller =
-    typeof AbortController !== "undefined" ? new AbortController() : null;
   const timeoutId = controller
     ? setTimeout(() => controller.abort(), HEALTH_PROBE_TIMEOUT_MS)
     : null;
@@ -936,18 +957,31 @@ export async function checkRemoteConnectionHealth(): Promise<boolean> {
   if (healthProbeInFlight) return healthProbeInFlight;
 
   const targetId = current.id;
-  const promise = probeRemoteHealthEndpoint(current).then((healthy) => {
-    const latest = getActiveRemoteBackend();
-    if (!latest || latest.id !== targetId) return healthy;
-    if (!healthy) {
-      if (wsInstance && wsBackendId === latest.id) {
-        closeWs(false);
+  const checkedWs = wsInstance;
+  const generation = ++healthProbeGeneration;
+  const controller =
+    typeof AbortController !== "undefined" ? new AbortController() : null;
+  healthProbeController = controller;
+
+  const promise = probeRemoteHealthEndpoint(current, controller).then(
+    (healthy) => {
+      if (generation !== healthProbeGeneration) return false;
+      const latest = getActiveRemoteBackend();
+      if (!latest || latest.id !== targetId) return false;
+      if (checkedWs && wsInstance !== checkedWs) return false;
+      if (!healthy) {
+        if (wsInstance && wsBackendId === latest.id) {
+          closeWs(false);
+        }
+        handleWsDisconnect(latest, "Connection health check failed");
       }
-      handleWsDisconnect(latest, "Connection health check failed");
-    }
-    return healthy;
-  });
+      return healthy;
+    },
+  );
   healthProbeInFlight = promise.finally(() => {
+    if (healthProbeController === controller) {
+      healthProbeController = null;
+    }
     if (healthProbeInFlight === promise) {
       healthProbeInFlight = null;
     }
@@ -956,7 +990,21 @@ export async function checkRemoteConnectionHealth(): Promise<boolean> {
 }
 
 async function probeHealthForReconnect(remote: RemoteBackend) {
-  const healthy = await probeRemoteHealthEndpoint(remote);
+  cancelInFlightHealthProbe();
+  const generation = ++healthProbeGeneration;
+  const controller =
+    typeof AbortController !== "undefined" ? new AbortController() : null;
+  healthProbeController = controller;
+
+  let healthy = false;
+  try {
+    healthy = await probeRemoteHealthEndpoint(remote, controller);
+  } finally {
+    if (healthProbeController === controller) {
+      healthProbeController = null;
+    }
+  }
+  if (generation !== healthProbeGeneration) return;
   const current = getActiveRemoteBackend();
   if (!current || current.id !== remote.id) return;
   if (healthy) {
@@ -1117,14 +1165,21 @@ export function retryRemoteConnection() {
     clearTimeout(wsConnectTimeoutTimer);
     wsConnectTimeoutTimer = null;
   }
+  cancelInFlightHealthProbe();
 
   if (
     wsInstance &&
     wsBackendId === current.id &&
     wsInstance.readyState === WebSocket.OPEN
   ) {
+    const checkedWs = wsInstance;
     void checkRemoteConnectionHealth().then((healthy) => {
-      if (healthy && getActiveRemoteBackend()?.id === current.id) {
+      if (
+        healthy &&
+        wsInstance === checkedWs &&
+        wsInstance.readyState === WebSocket.OPEN &&
+        getActiveRemoteBackend()?.id === current.id
+      ) {
         wsReconnectAttempt = 0;
         setRemoteConnectionState({
           phase: "connected",
@@ -1166,6 +1221,7 @@ export function retryRemoteConnection() {
 function handleBrowserOffline() {
   const current = getActiveRemoteBackend();
   if (!current) return;
+  cancelInFlightHealthProbe();
   closeWs(false);
   wsReconnectAttempt = MAX_REMOTE_RECONNECT_ATTEMPTS;
   setRemoteConnectionState({
@@ -1187,8 +1243,17 @@ function handleWindowOnline() {
     wsBackendId === current.id &&
     wsInstance.readyState === WebSocket.OPEN
   ) {
-    emitSyntheticWsEvent("ws-reconnected", { backendId: current.id });
-    void checkRemoteConnectionHealth();
+    const checkedWs = wsInstance;
+    void checkRemoteConnectionHealth().then((healthy) => {
+      if (
+        healthy &&
+        wsInstance === checkedWs &&
+        wsInstance.readyState === WebSocket.OPEN &&
+        getActiveRemoteBackend()?.id === current.id
+      ) {
+        emitSyntheticWsEvent("ws-reconnected", { backendId: current.id });
+      }
+    });
     return;
   }
   retryRemoteConnection();
@@ -1206,8 +1271,17 @@ function handleVisibilityResume() {
     wsBackendId === current.id &&
     wsInstance.readyState === WebSocket.OPEN
   ) {
-    emitSyntheticWsEvent("ws-reconnected", { backendId: current.id });
-    void checkRemoteConnectionHealth();
+    const checkedWs = wsInstance;
+    void checkRemoteConnectionHealth().then((healthy) => {
+      if (
+        healthy &&
+        wsInstance === checkedWs &&
+        wsInstance.readyState === WebSocket.OPEN &&
+        getActiveRemoteBackend()?.id === current.id
+      ) {
+        emitSyntheticWsEvent("ws-reconnected", { backendId: current.id });
+      }
+    });
     return;
   }
   if (remoteConnectionState.phase === "disconnected") {
@@ -1248,6 +1322,7 @@ function registerWsLifecycleListeners() {
 }
 
 function closeWs(resetOpenedState = true) {
+  cancelInFlightHealthProbe();
   if (wsReconnectTimer) {
     clearTimeout(wsReconnectTimer);
     wsReconnectTimer = null;
@@ -1279,7 +1354,6 @@ function closeWs(resetOpenedState = true) {
 export function __resetWsStateForTest() {
   wsListeners.clear();
   closeWs(true);
-  healthProbeInFlight = null;
   setRemoteConnectionState(LOCAL_CONNECTION_STATE, true);
 }
 
@@ -1296,20 +1370,21 @@ function attemptWsConnect(
   ) {
     return;
   }
+  if (wsReconnectTimer) {
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
+  }
+  if (wsConnectTimeoutTimer) {
+    clearTimeout(wsConnectTimeoutTimer);
+    wsConnectTimeoutTimer = null;
+  }
   const sameBackend =
     wsBackendId === remote.id ||
     (wsBackendId === null && remoteConnectionState.backendId === remote.id);
   if (wsInstance) {
     closeWs(!sameBackend);
   } else if (!sameBackend) {
-    if (wsReconnectTimer) {
-      clearTimeout(wsReconnectTimer);
-      wsReconnectTimer = null;
-    }
-    if (wsConnectTimeoutTimer) {
-      clearTimeout(wsConnectTimeoutTimer);
-      wsConnectTimeoutTimer = null;
-    }
+    cancelInFlightHealthProbe();
     wsHasOpenedOnce = false;
     wsReconnectAttempt = 0;
   }
@@ -1366,6 +1441,7 @@ function attemptWsConnect(
 
   ws.onopen = () => {
     if (wsInstance !== ws) return;
+    cancelInFlightHealthProbe();
     if (wsConnectTimeoutTimer) {
       clearTimeout(wsConnectTimeoutTimer);
       wsConnectTimeoutTimer = null;

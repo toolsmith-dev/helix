@@ -77,14 +77,14 @@ export default function WorkspaceBootstrapState({
           <p className="text-xs sm:text-sm text-muted-foreground mb-5 max-w-xs">
             {t("connection.retryHint")}
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-2">
+          <div className="flex flex-wrap items-center justify-center gap-2 w-full max-w-full">
             <Button
               type="button"
               size="sm"
               data-testid="bootstrap-retry-button"
               onClick={onRetry}
             >
-              <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
+              <RefreshCw aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
               <span>{t("connection.retryNow")}</span>
             </Button>
             <Button
@@ -92,9 +92,12 @@ export default function WorkspaceBootstrapState({
               size="sm"
               variant="outline"
               onClick={onOpenBackends}
+              className="max-w-full min-w-0"
             >
-              <Server aria-hidden="true" className="h-3.5 w-3.5" />
-              <span>{t("connection.serversLabel", { server: displayServer })}</span>
+              <Server aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">
+                {t("connection.serversLabel", { server: displayServer })}
+              </span>
             </Button>
           </div>
         </div>
@@ -126,14 +129,14 @@ export default function WorkspaceBootstrapState({
         <p className="text-xs sm:text-sm text-muted-foreground mb-5 max-w-xs">
           {subtitle}
         </p>
-        <div className="flex flex-wrap items-center justify-center gap-2">
+        <div className="flex flex-wrap items-center justify-center gap-2 w-full max-w-full">
           <Button
             type="button"
             size="sm"
             data-testid="bootstrap-retry-button"
             onClick={onRetry}
           >
-            <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
+            <RefreshCw aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             <span>{t("actions.retry")}</span>
           </Button>
           <Button
@@ -141,9 +144,12 @@ export default function WorkspaceBootstrapState({
             size="sm"
             variant="outline"
             onClick={onOpenBackends}
+            className="max-w-full min-w-0"
           >
-            <Server aria-hidden="true" className="h-3.5 w-3.5" />
-            <span>{t("connection.serversLabel", { server: displayServer })}</span>
+            <Server aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              {t("connection.serversLabel", { server: displayServer })}
+            </span>
           </Button>
         </div>
       </div>
