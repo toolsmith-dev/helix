@@ -815,6 +815,10 @@ pub struct CaptainWorkstreamSummary {
     pub delegation_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -3061,11 +3065,22 @@ pub(crate) async fn derive_workstreams_for_sessions(
         .map(|p| (p.id, (p.name, p.accent_color)))
         .collect();
 
-    let mut active_ids: HashSet<String> = acp_manager
-        .active_turns
-        .lock()
-        .map(|g| g.keys().cloned().collect())
-        .unwrap_or_default();
+    let (mut active_ids, active_turn_started_ms): (HashSet<String>, HashMap<String, i64>) =
+        acp_manager
+            .active_turns
+            .lock()
+            .map(|g| {
+                let mut ids = HashSet::with_capacity(g.len());
+                let mut started = HashMap::with_capacity(g.len());
+                for (sid, entry) in g.iter() {
+                    ids.insert(sid.clone());
+                    if entry.started_at_ms > 0 {
+                        started.insert(sid.clone(), entry.started_at_ms);
+                    }
+                }
+                (ids, started)
+            })
+            .unwrap_or_default();
     active_ids.extend(acp_manager.workstream_governor.in_flight_session_ids());
 
     let active_teamwork_sessions: HashSet<String> = sqlx::query_scalar::<_, String>(
@@ -3136,8 +3151,8 @@ pub(crate) async fn derive_workstreams_for_sessions(
     }
 
     // Teamwork runs & worker sessions for state derivation and progress aggregation
-    let tw_runs: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT id, session_id, status
+    let tw_runs: Vec<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT id, session_id, status, created_at, updated_at
          FROM teamwork_runs
          ORDER BY created_at DESC, rowid DESC",
     )
@@ -3145,14 +3160,15 @@ pub(crate) async fn derive_workstreams_for_sessions(
     .await
     .unwrap_or_default();
 
-    let mut latest_tw_run_by_session: HashMap<String, (String, String)> = HashMap::new();
+    let mut latest_tw_run_by_session: HashMap<String, (String, String, String, String)> =
+        HashMap::new();
     let mut active_tw_run_ids_by_session: HashMap<String, Vec<String>> = HashMap::new();
     let mut active_tw_run_ids: HashSet<String> = HashSet::new();
 
-    for (run_id, sess_id, status) in tw_runs {
+    for (run_id, sess_id, status, tw_created_at, tw_updated_at) in tw_runs {
         latest_tw_run_by_session
             .entry(sess_id.clone())
-            .or_insert_with(|| (run_id.clone(), status.clone()));
+            .or_insert_with(|| (run_id.clone(), status.clone(), tw_created_at, tw_updated_at));
         if matches!(status.as_str(), "planning" | "running" | "synthesizing") {
             active_tw_run_ids.insert(run_id.clone());
             active_tw_run_ids_by_session
@@ -3338,14 +3354,14 @@ pub(crate) async fn derive_workstreams_for_sessions(
 
         let latest_tw = latest_tw_run_by_session.get(&child.id);
         let latest_tw_awaiting_approval =
-            latest_tw.is_some_and(|(_, status)| status == "awaiting_approval");
-        let latest_tw_failed_or_blocked = latest_tw.is_some_and(|(rid, status)| {
+            latest_tw.is_some_and(|(_, status, _, _)| status == "awaiting_approval");
+        let latest_tw_failed_or_blocked = latest_tw.is_some_and(|(rid, status, _, _)| {
             matches!(status.as_str(), "failed" | "blocked")
                 || (!matches!(status.as_str(), "completed" | "cancelled")
                     && (blocked_tw_runs.contains(rid)
                         || (status == "paused" && failed_task_tw_runs.contains(rid))))
         });
-        let latest_tw_completed = latest_tw.is_some_and(|(_, status)| status == "completed");
+        let latest_tw_completed = latest_tw.is_some_and(|(_, status, _, _)| status == "completed");
 
         let (
             teamwork_status,
@@ -3353,7 +3369,7 @@ pub(crate) async fn derive_workstreams_for_sessions(
             teamwork_run_status,
             teamwork_completed_tasks,
             teamwork_total_tasks,
-        ) = if let Some((rid, status)) = latest_tw {
+        ) = if let Some((rid, status, _, _)) = latest_tw {
             let (completed, total) = tw_task_counts_by_run.get(rid).copied().unwrap_or((0, 0));
             (
                 Some(status.clone()),
@@ -3371,7 +3387,7 @@ pub(crate) async fn derive_workstreams_for_sessions(
             .cloned()
             .or(parsed_msg_pr_url)
             .or_else(|| {
-                let (rid, _) = latest_tw?;
+                let (rid, _, _, _) = latest_tw?;
                 if let Some(workers) = all_worker_sessions_by_run.get(rid) {
                     for wsid in workers {
                         if let Some(url) = pr_url_by_session.get(wsid) {
@@ -3407,6 +3423,62 @@ pub(crate) async fn derive_workstreams_for_sessions(
             } else {
                 CaptainWorkstreamState::Idle
             };
+
+        let started_at = if is_running {
+            active_turn_started_ms
+                .get(&child.id)
+                .copied()
+                .and_then(chrono::DateTime::<Utc>::from_timestamp_millis)
+                .map(|dt| dt.to_rfc3339())
+                .or_else(|| {
+                    if has_active_teamwork {
+                        latest_tw
+                            .map(|(_, _, tw_created, _)| tw_created.trim())
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| Some(child.created_at.to_rfc3339()))
+        } else {
+            latest_tw
+                .map(|(_, _, tw_created, _)| tw_created.trim())
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .or_else(|| Some(child.created_at.to_rfc3339()))
+        };
+
+        let completed_at = if !is_running
+            && !is_queued
+            && state != CaptainWorkstreamState::NeedsYou
+        {
+            let tw_finished = latest_tw.and_then(|(_, status, _, tw_updated)| {
+                if matches!(status.as_str(), "completed" | "failed" | "cancelled") {
+                    let trimmed = tw_updated.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_string());
+                    }
+                }
+                None
+            });
+            tw_finished.or_else(|| {
+                if child.workstream_dismissed_at.is_some()
+                    || matches!(
+                        state,
+                        CaptainWorkstreamState::Ready
+                            | CaptainWorkstreamState::Merged
+                            | CaptainWorkstreamState::Failed
+                    )
+                {
+                    Some(child.updated_at.to_rfc3339())
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
 
         out.push(CaptainWorkstreamSummary {
             is_running,
@@ -3445,6 +3517,8 @@ pub(crate) async fn derive_workstreams_for_sessions(
             delegation_id: None,
             delegation_status: None,
             pr_url,
+            started_at,
+            completed_at,
             created_at: child.created_at.to_rfc3339(),
             updated_at: child.updated_at.to_rfc3339(),
         });

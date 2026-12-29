@@ -49,6 +49,20 @@
     "close": "Close workstreams drawer",
     "clearCompleted": "Clear completed",
     "completed": "Completed ({{count}})",
+    "showMore": "Show more ({{remaining}} remaining)",
+    "groups": {
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "earlier": "Earlier"
+    },
+    "timing": {
+      "justNow": "just now",
+      "yesterday": "Yesterday",
+      "started": "Started: {{time}}",
+      "finished": "Finished: {{time}}",
+      "duration": "Duration: {{duration}}",
+      "elapsed": "Elapsed: {{elapsed}}"
+    },
     "projectCaptain": "Project Captain",
     "helper": "Helper",
     "helperTooltip": "Lightweight async helper — skips worktree and coding workstream slots, auto-archives when done",

@@ -49,6 +49,20 @@
     "close": "Cerrar panel de flujos de trabajo",
     "clearCompleted": "Limpiar completados",
     "completed": "Completados ({{count}})",
+    "showMore": "Mostrar más ({{remaining}} restantes)",
+    "groups": {
+      "today": "Hoy",
+      "yesterday": "Ayer",
+      "earlier": "Anteriores"
+    },
+    "timing": {
+      "justNow": "ahora mismo",
+      "yesterday": "Ayer",
+      "started": "Inicio: {{time}}",
+      "finished": "Fin: {{time}}",
+      "duration": "Duración: {{duration}}",
+      "elapsed": "Transcurrido: {{elapsed}}"
+    },
     "projectCaptain": "Captain del proyecto",
     "helper": "Asistente",
     "helperTooltip": "Asistente asíncrono ligero — omite el worktree y los espacios de trabajo de código, y se archiva automáticamente al terminar",

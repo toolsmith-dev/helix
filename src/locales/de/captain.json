@@ -49,6 +49,20 @@
     "close": "Workstreams-Bereich schließen",
     "clearCompleted": "Abgeschlossene leeren",
     "completed": "Abgeschlossen ({{count}})",
+    "showMore": "Mehr anzeigen ({{remaining}} verbleibend)",
+    "groups": {
+      "today": "Heute",
+      "yesterday": "Gestern",
+      "earlier": "Früher"
+    },
+    "timing": {
+      "justNow": "gerade eben",
+      "yesterday": "Gestern",
+      "started": "Gestartet: {{time}}",
+      "finished": "Beendet: {{time}}",
+      "duration": "Dauer: {{duration}}",
+      "elapsed": "Verstrichen: {{elapsed}}"
+    },
     "projectCaptain": "Projekt-Captain",
     "helper": "Helfer",
     "helperTooltip": "Leichtgewichtiger asynchroner Helfer — ohne Worktree und Coding-Workstream-Slot, wird nach Abschluss automatisch archiviert",

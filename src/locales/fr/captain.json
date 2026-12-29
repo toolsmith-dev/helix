@@ -49,6 +49,20 @@
     "close": "Fermer le panneau des flux de travail",
     "clearCompleted": "Effacer les terminés",
     "completed": "Terminés ({{count}})",
+    "showMore": "Afficher plus ({{remaining}} restants)",
+    "groups": {
+      "today": "Aujourd'hui",
+      "yesterday": "Hier",
+      "earlier": "Plus tôt"
+    },
+    "timing": {
+      "justNow": "à l'instant",
+      "yesterday": "Hier",
+      "started": "Démarré : {{time}}",
+      "finished": "Terminé : {{time}}",
+      "duration": "Durée : {{duration}}",
+      "elapsed": "Écoulé : {{elapsed}}"
+    },
     "projectCaptain": "Captain du projet",
     "helper": "Assistant",
     "helperTooltip": "Assistant asynchrone léger — sans worktree ni emplacement de flux de code, archivé automatiquement une fois terminé",
