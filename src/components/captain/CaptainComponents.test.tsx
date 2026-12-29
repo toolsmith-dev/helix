@@ -569,7 +569,7 @@ describe("CaptainWorkstreamsDrawer", () => {
     ).toBeTruthy();
   });
 
-  it("renders status badges, worktree branches, and triggers open/stop confirmation callbacks", () => {
+  it("renders status dots, borderless metadata, whole-card click-to-open, and hover Stop confirmation", () => {
     const onOpenSession = vi.fn();
     const onCancelWorkstream = vi.fn();
 
@@ -581,21 +581,26 @@ describe("CaptainWorkstreamsDrawer", () => {
       />,
     );
 
-    expect(screen.getByText("Running")).toBeTruthy();
+    const runningDot = screen.getByTestId("captain-workstream-status-dot-ws-1");
+    expect(runningDot).toHaveAttribute("aria-label", "Running");
+    expect(runningDot).toHaveAttribute("title", "Running");
     expect(screen.getAllByText("Needs you")).toHaveLength(2);
     expect(screen.getByText("feat/auth-middleware")).toBeTruthy();
     expect(screen.getByText("helix-web")).toBeTruthy();
 
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Open workstream Implement auth middleware",
-      }),
-    );
+    // Whole card is clickable (and keyboard accessible)
+    const card1 = screen.getByTestId("captain-workstream-ws-1");
+    fireEvent.click(card1);
     expect(onOpenSession).toHaveBeenCalledWith("ws-1");
+
+    fireEvent.keyDown(card1, { key: "Enter" });
+    expect(onOpenSession).toHaveBeenCalledTimes(2);
+    fireEvent.keyDown(card1, { key: " " });
+    expect(onOpenSession).toHaveBeenCalledTimes(3);
 
     fireEvent.click(screen.getByTestId("captain-workstream-stop-ws-1"));
     expect(onCancelWorkstream).not.toHaveBeenCalled();
-    expect(onOpenSession).toHaveBeenCalledTimes(1);
+    expect(onOpenSession).toHaveBeenCalledTimes(3);
 
     const dialog = screen.getByRole("dialog", { name: "Stop workstream?" });
     expect(within(dialog).getByText("Implement auth middleware")).toBeTruthy();
@@ -624,7 +629,7 @@ describe("CaptainWorkstreamsDrawer", () => {
     );
     expect(onCancelWorkstream).toHaveBeenCalledTimes(1);
     expect(onCancelWorkstream).toHaveBeenCalledWith("ws-1");
-    expect(onOpenSession).toHaveBeenCalledTimes(1);
+    expect(onOpenSession).toHaveBeenCalledTimes(3);
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
@@ -835,11 +840,23 @@ describe("CaptainWorkstreamsDrawer", () => {
       />,
     );
 
-    expect(screen.getByText("Running")).toBeTruthy();
+    expect(
+      screen.getByTestId("captain-workstream-status-dot-ws-running"),
+    ).toHaveAttribute("aria-label", "Running");
+    expect(
+      screen.getByTestId("captain-workstream-status-dot-ws-needs"),
+    ).toHaveAttribute("aria-label", "Needs you");
+    expect(
+      screen.getByTestId("captain-workstream-status-dot-ws-ready"),
+    ).toHaveAttribute("aria-label", "Ready");
+    expect(
+      screen.getByTestId("captain-workstream-status-dot-ws-failed"),
+    ).toHaveAttribute("aria-label", "Failed");
+    expect(
+      screen.getByTestId("captain-workstream-status-dot-ws-idle"),
+    ).toHaveAttribute("aria-label", "Idle");
     expect(screen.getByText("Needs you")).toBeTruthy();
-    expect(screen.getByText("Ready")).toBeTruthy();
     expect(screen.getByText("Failed")).toBeTruthy();
-    expect(screen.getByText("Idle")).toBeTruthy();
     // Merged is hidden by default until its filter pill is toggled ON
     expect(screen.queryByTestId("captain-workstream-ws-merged")).toBeNull();
 
@@ -853,25 +870,26 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(headerCounts).toContain("1 merged");
     expect(headerCounts).toContain("1 idle");
 
-    // Toggle Merged pill ON to reveal merged card and verify its dismiss button
+    // Toggle Merged pill ON to reveal merged card and verify its status dot
     const mergedFilterPill = screen.getByTestId("captain-workstreams-filter-merged");
     expect(mergedFilterPill).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(mergedFilterPill);
     expect(mergedFilterPill).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("Merged")).toBeTruthy();
+    expect(
+      screen.getByTestId("captain-workstream-status-dot-ws-merged"),
+    ).toHaveAttribute("aria-label", "Merged");
 
-    // Running card has no dismiss button
+    // Running card overflow menu has no Dismiss item
+    fireEvent.click(
+      screen.getByTestId("captain-workstream-menu-trigger-ws-running"),
+    );
     expect(screen.queryByTestId("captain-workstream-dismiss-ws-running")).toBeNull();
 
-    // Ready & Merged have always-visible dismiss button; Failed/Idle/Needs-you have hover-visible dismiss button
+    // Ready card overflow menu has Dismiss item and triggers callback
+    fireEvent.click(
+      screen.getByTestId("captain-workstream-menu-trigger-ws-ready"),
+    );
     const readyDismiss = screen.getByTestId("captain-workstream-dismiss-ws-ready");
-    expect(readyDismiss.className).toContain("opacity-100");
-    const mergedDismiss = screen.getByTestId("captain-workstream-dismiss-ws-merged");
-    expect(mergedDismiss.className).toContain("opacity-100");
-    const failedDismiss = screen.getByTestId("captain-workstream-dismiss-ws-failed");
-    expect(failedDismiss.className).toContain("opacity-0");
-    expect(failedDismiss.className).toContain("group-hover:opacity-100");
-
     fireEvent.click(readyDismiss);
     expect(onDismissWorkstream).toHaveBeenCalledWith("ws-ready");
 
@@ -923,9 +941,9 @@ describe("CaptainWorkstreamsDrawer", () => {
       />,
     );
 
-    // Only 1 active workstream counted in header
+    // Only 1 active running workstream -> header stays crisp without redundant "1 running" pill
     expect(screen.getByTestId("captain-workstreams-active-count").textContent).toBe("1");
-    expect(screen.getByTestId("captain-workstreams-header-counts").textContent).toContain("1 running");
+    expect(screen.queryByTestId("captain-workstreams-header-counts")).toBeNull();
     // No active ready/merged -> Clear completed hidden
     expect(screen.queryByTestId("captain-workstreams-clear-completed")).toBeNull();
 
@@ -943,13 +961,16 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(screen.getByText("Shipped auth PR")).toBeTruthy();
     expect(screen.getByText("Merged docs fix")).toBeTruthy();
 
-    // Restore and Open actions work on dismissed cards
+    // Restore works via overflow menu without triggering card open
+    fireEvent.click(
+      screen.getByTestId("captain-workstream-menu-trigger-ws-done-1"),
+    );
     fireEvent.click(screen.getByTestId("captain-workstream-restore-ws-done-1"));
     expect(onRestoreWorkstream).toHaveBeenCalledWith("ws-done-1");
+    expect(onOpenSession).not.toHaveBeenCalled();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Open workstream Shipped auth PR" }),
-    );
+    // Whole dismissed card is clickable to open
+    fireEvent.click(screen.getByTestId("captain-workstream-ws-done-1"));
     expect(onOpenSession).toHaveBeenCalledWith("ws-done-1");
   });
 
@@ -966,16 +987,11 @@ describe("CaptainWorkstreamsDrawer", () => {
       </div>,
     );
 
+    fireEvent.click(screen.getByTestId("captain-workstream-ws-1"));
     fireEvent.click(
-      screen.getByRole("button", {
-        name: "Open workstream Implement auth middleware",
-      }),
+      screen.getByTestId("captain-workstream-menu-trigger-ws-1"),
     );
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Implement auth middleware",
-      }),
-    );
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-open-ws-1"));
 
     expect(onOpenSession).toHaveBeenCalledTimes(2);
     expect(onOpenSession).toHaveBeenNthCalledWith(1, "ws-1");
@@ -983,30 +999,47 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(onParentPaneClick).not.toHaveBeenCalled();
   });
 
-  it("strips markdown syntax from 2-line workstream message previews", () => {
-    const markdownWorkstream: CaptainWorkstreamSummary = {
+  it("strips markdown syntax on actionable workstream previews and keeps running cards clean two-line cards", () => {
+    const failedWorkstream: CaptainWorkstreamSummary = {
       ...sampleWorkstreams[0],
-      sessionId: "ws-md",
+      sessionId: "ws-md-failed",
       title: "Review PR #59",
+      isRunning: false,
+      state: "failed",
       lastMessagePreview:
-        "## Verdict: **Ready to Approve** *(pending Frontend CI green)* Commit `b081573`",
+        "## Verdict: **Build Failed** *(pending Frontend CI)* Commit `b081573`",
+    };
+    const runningWorkstream: CaptainWorkstreamSummary = {
+      ...sampleWorkstreams[0],
+      sessionId: "ws-md-running",
+      title: "Implement search indexing",
+      isRunning: true,
+      state: "running",
+      lastMessagePreview: "Still compiling crates...",
     };
 
     render(
       <CaptainWorkstreamsDrawer
-        workstreams={[markdownWorkstream]}
+        workstreams={[failedWorkstream, runningWorkstream]}
         onOpenSession={vi.fn()}
       />,
     );
 
     expect(
-      screen.getByText(
-        "Verdict: Ready to Approve (pending Frontend CI green) Commit b081573",
+      screen.getByTestId("captain-workstream-actionable-preview-ws-md-failed"),
+    ).toHaveTextContent(
+      "Verdict: Build Failed (pending Frontend CI) Commit b081573",
+    );
+    // Normal running card does not clutter with preview text
+    expect(
+      screen.queryByTestId(
+        "captain-workstream-actionable-preview-ws-md-running",
       ),
-    ).toBeTruthy();
+    ).toBeNull();
+    expect(screen.queryByText("Still compiling crates...")).toBeNull();
   });
 
-  it("renders queued workstream badge, reason, and triggers Force Start and Cancel actions", () => {
+  it("renders queued workstream inline status, reason, and triggers Force Start and Cancel via overflow menu", () => {
     const onOpenSession = vi.fn();
     const onForceStartWorkstream = vi.fn();
     const onCancelWorkstream = vi.fn();
@@ -1036,20 +1069,30 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(screen.getByTestId("captain-workstreams-filter-queued")).toHaveTextContent(
       "1 queued",
     );
-    expect(screen.getByText("Queued · waiting for resources")).toBeTruthy();
-    expect(screen.getByText("#1")).toBeTruthy();
+    expect(
+      screen.getByTestId("captain-workstream-status-dot-ws-queued-1"),
+    ).toHaveAttribute("aria-label", "Queued · waiting for resources");
+    expect(screen.getByText("Queue #1")).toBeTruthy();
     expect(
       screen.getByTestId("captain-workstream-queue-reason-ws-queued-1"),
     ).toHaveTextContent(
       "Concurrency limit reached (3/3 active local workstreams)",
     );
 
+    // Open overflow menu for queued card -> Force Start
+    fireEvent.click(
+      screen.getByTestId("captain-workstream-menu-trigger-ws-queued-1"),
+    );
     fireEvent.click(
       screen.getByTestId("captain-workstream-force-start-ws-queued-1"),
     );
     expect(onForceStartWorkstream).toHaveBeenCalledWith("ws-queued-1");
     expect(onOpenSession).not.toHaveBeenCalled();
 
+    // Open overflow menu again -> Cancel queued
+    fireEvent.click(
+      screen.getByTestId("captain-workstream-menu-trigger-ws-queued-1"),
+    );
     fireEvent.click(
       screen.getByTestId("captain-workstream-cancel-ws-queued-1"),
     );
@@ -1124,7 +1167,12 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(
       screen.getByTestId("captain-workstream-teamwork-ws-tw-planning").textContent,
     ).toBe("Teamwork planning");
-    expect(screen.getAllByText("Running")).toHaveLength(2);
+    expect(
+      screen.getByTestId("captain-workstream-status-dot-ws-tw-running"),
+    ).toHaveAttribute("aria-label", "Running");
+    expect(
+      screen.getByTestId("captain-workstream-status-dot-ws-tw-planning"),
+    ).toHaveAttribute("aria-label", "Running");
 
     // awaiting_approval renders with Needs approval badge & needs_you state
     const approvalCard = screen.getByTestId("captain-workstream-ws-tw-approval");
@@ -1277,17 +1325,11 @@ describe("CaptainWorkstreamsDrawer", () => {
       screen.queryByTestId("captain-workstream-nested-count-ws-1"),
     ).toBeNull();
 
-    // Click-to-open works for delegated Project Captain via both title and Open button
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Open Project Captain Captain — helix-api",
-      }),
-    );
+    // Click-to-open works for delegated Project Captain via whole card click and overflow menu
+    fireEvent.click(screen.getByTestId("captain-workstream-pc-api"));
     expect(onOpenSession).toHaveBeenCalledWith("pc-api");
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Captain — helix-web" }),
-    );
+    fireEvent.click(screen.getByTestId("captain-workstream-pc-web"));
     expect(onOpenSession).toHaveBeenCalledWith("pc-web");
   });
 
@@ -1562,7 +1604,7 @@ describe("CaptainWorkstreamsDrawer", () => {
     expect(badge.textContent).toContain("Helper");
   });
 
-  it("supports Reference (Ask) and Copy reference buttons next to Open in Row 4", async () => {
+  it("supports hover quick actions and portaled overflow menu (Reference, Copy with feedback, Open, Stop, Escape & outside-click close)", async () => {
     vi.useFakeTimers();
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
@@ -1571,6 +1613,8 @@ describe("CaptainWorkstreamsDrawer", () => {
     });
     const onOpenSession = vi.fn();
     const onReferenceWorkstream = vi.fn();
+    const onCancelWorkstream = vi.fn();
+    const onClose = vi.fn();
 
     try {
       render(
@@ -1578,37 +1622,82 @@ describe("CaptainWorkstreamsDrawer", () => {
           workstreams={[sampleWorkstreams[0]]}
           onOpenSession={onOpenSession}
           onReferenceWorkstream={onReferenceWorkstream}
+          onCancelWorkstream={onCancelWorkstream}
+          onClose={onClose}
         />,
       );
 
-      const refBtn = screen.getByTestId("captain-workstream-reference-ws-1");
-      expect(refBtn.textContent).toContain("Ask");
-      fireEvent.click(refBtn);
+      // Hover quick action: Reference in Captain (stops propagation)
+      const quickRefBtn = screen.getByTestId("captain-workstream-reference-ws-1");
+      fireEvent.click(quickRefBtn);
       expect(onReferenceWorkstream).toHaveBeenCalledTimes(1);
       expect(onReferenceWorkstream).toHaveBeenCalledWith(sampleWorkstreams[0]);
       expect(onOpenSession).not.toHaveBeenCalled();
 
-      const copyBtn = screen.getByTestId("captain-workstream-copy-ref-ws-1");
-      expect(copyBtn).toHaveAttribute(
-        "aria-label",
-        "Copy reference for workstream Implement auth middleware",
+      // Open overflow menu via ⋮ trigger (stops propagation)
+      const menuTrigger = screen.getByTestId(
+        "captain-workstream-menu-trigger-ws-1",
       );
+      fireEvent.click(menuTrigger);
+      expect(onOpenSession).not.toHaveBeenCalled();
+      expect(menuTrigger).toHaveAttribute("aria-expanded", "true");
+
+      const menu = screen.getByTestId("captain-workstream-menu-ws-1");
+      expect(menu).toHaveAttribute("role", "menu");
+
+      // Menu item: Copy workstream reference + brief Copied! feedback
+      const copyItem = screen.getByTestId("captain-workstream-menu-copy-ws-1");
+      expect(copyItem).toHaveTextContent("Copy workstream reference");
       await act(async () => {
-        fireEvent.click(copyBtn);
+        fireEvent.click(copyItem);
         await vi.advanceTimersByTimeAsync(0);
       });
       expect(writeText).toHaveBeenCalledWith(
         'Workstream "Implement auth middleware" (session_id: ws-1)',
       );
-      expect(copyBtn).toHaveAttribute("aria-label", "Copied!");
+      expect(copyItem).toHaveTextContent("Copied!");
+      expect(onOpenSession).not.toHaveBeenCalled();
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1600);
       });
-      expect(copyBtn).toHaveAttribute(
-        "aria-label",
-        "Copy reference for workstream Implement auth middleware",
+      expect(copyItem).toHaveTextContent("Copy workstream reference");
+
+      // Escape closes the overflow menu WITHOUT closing the drawer
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByTestId("captain-workstream-menu-ws-1")).toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Re-open menu and close on outside mousedown
+      fireEvent.click(menuTrigger);
+      expect(screen.getByTestId("captain-workstream-menu-ws-1")).toBeTruthy();
+      fireEvent.mouseDown(document.body);
+      expect(screen.queryByTestId("captain-workstream-menu-ws-1")).toBeNull();
+
+      // Re-open menu -> Reference in Captain
+      fireEvent.click(menuTrigger);
+      fireEvent.click(
+        screen.getByTestId("captain-workstream-menu-reference-ws-1"),
       );
+      expect(onReferenceWorkstream).toHaveBeenCalledTimes(2);
+      expect(screen.queryByTestId("captain-workstream-menu-ws-1")).toBeNull();
+      expect(onOpenSession).not.toHaveBeenCalled();
+
+      // Re-open menu -> Open session
+      fireEvent.click(menuTrigger);
+      fireEvent.click(screen.getByTestId("captain-workstream-menu-open-ws-1"));
+      expect(onOpenSession).toHaveBeenCalledWith("ws-1");
+      expect(screen.queryByTestId("captain-workstream-menu-ws-1")).toBeNull();
+
+      // Re-open menu -> Stop workstream opens confirmation modal
+      fireEvent.click(menuTrigger);
+      fireEvent.click(screen.getByTestId("captain-workstream-menu-stop-ws-1"));
+      expect(screen.queryByTestId("captain-workstream-menu-ws-1")).toBeNull();
+      const dialog = screen.getByRole("dialog", { name: "Stop workstream?" });
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Stop workstream" }),
+      );
+      expect(onCancelWorkstream).toHaveBeenCalledWith("ws-1");
     } finally {
       vi.useRealTimers();
     }

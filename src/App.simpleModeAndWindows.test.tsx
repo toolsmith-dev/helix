@@ -1606,7 +1606,11 @@ describe("App (simple mode, preferences & windows)", () => {
     const activeWsDrawer = await screen.findByTestId(
       "captain-workstreams-drawer",
     );
-    const dismissBtn = within(activeWsDrawer).getByTestId(
+    const menuTrigger = within(activeWsDrawer).getByTestId(
+      "captain-workstream-menu-trigger-ws-simple-1",
+    );
+    await user.click(menuTrigger);
+    const dismissBtn = screen.getByTestId(
       "captain-workstream-dismiss-ws-simple-1",
     );
     await user.click(dismissBtn);

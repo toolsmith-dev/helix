@@ -1,35 +1,33 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import {
-  AlertCircle,
   AlertTriangle,
   Archive,
   ArrowUpRight,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
-  CircleDot,
-  Clock,
-  Compass,
   Copy,
-  FolderGit2,
-  GitBranch,
   GitFork,
   GitMerge,
-  HelpCircle,
-  Loader2,
   MessageSquarePlus,
+  MoreVertical,
   Play,
   RefreshCw,
   RotateCcw,
-  ShieldAlert,
   Square,
-  Users,
   X,
-  Zap,
 } from "lucide-react";
 import type {
   CaptainWorkstreamState,
@@ -206,6 +204,15 @@ function CaptainStopWorkstreamConfirmModal({
   );
 }
 
+interface OpenMenuState {
+  sessionId: string;
+  isDismissed: boolean;
+  trigger: HTMLButtonElement;
+  left: number;
+  top?: number;
+  bottom?: number;
+}
+
 interface CaptainWorkstreamsDrawerProps {
   workstreams: CaptainWorkstreamSummary[];
   loading?: boolean;
@@ -328,13 +335,12 @@ function compareWorkstreamsByPriority(
   return a.sessionId.localeCompare(b.sessionId);
 }
 
-function getTeamworkBadgeMeta(
+function getTeamworkMeta(
   ws: CaptainWorkstreamSummary,
   t: TFunction<"captain">,
 ): {
   label: string;
   title: string;
-  className: string;
 } | null {
   const normalized = ws.teamworkStatus?.trim().toLowerCase();
   if (!normalized) return null;
@@ -350,78 +356,56 @@ function getTeamworkBadgeMeta(
     : null;
 
   let label: string;
-  let className: string;
-
   switch (normalized) {
     case "planning":
       label = progress
         ? t("workstreams.teamwork.progress", { progress })
         : t("workstreams.teamwork.planning");
-      className =
-        "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/25";
       break;
     case "running":
       label = progress
         ? t("workstreams.teamwork.progress", { progress })
         : t("workstreams.teamwork.running");
-      className =
-        "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/25";
       break;
     case "synthesizing":
       label = progress
         ? t("workstreams.teamwork.progress", { progress })
         : t("workstreams.teamwork.synthesizing");
-      className =
-        "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/25";
       break;
     case "awaiting_approval":
       label = progress
         ? t("workstreams.teamwork.progress", { progress })
         : t("workstreams.teamwork.awaitingApproval");
-      className =
-        "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25";
       break;
     case "failed":
       label = progress
         ? t("workstreams.teamwork.progress", { progress })
         : t("workstreams.teamwork.failed");
-      className =
-        "bg-red-500/10 text-red-700 dark:text-red-300 border-red-500/25";
       break;
     case "blocked":
       label = progress
         ? t("workstreams.teamwork.progress", { progress })
         : t("workstreams.teamwork.blocked");
-      className =
-        "bg-red-500/10 text-red-700 dark:text-red-300 border-red-500/25";
       break;
     case "paused":
       label = progress
         ? t("workstreams.teamwork.progress", { progress })
         : t("workstreams.teamwork.paused");
-      className =
-        "bg-muted/70 text-muted-foreground border-border/70";
       break;
     case "completed":
       label = progress
         ? t("workstreams.teamwork.progress", { progress })
         : t("workstreams.teamwork.completed");
-      className =
-        "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25";
       break;
     case "cancelled":
       label = progress
         ? t("workstreams.teamwork.progress", { progress })
         : t("workstreams.teamwork.cancelled");
-      className =
-        "bg-muted/70 text-muted-foreground border-border/70";
       break;
     default:
       label = progress
         ? t("workstreams.teamwork.progress", { progress })
         : t("workstreams.teamwork.other", { status: normalized });
-      className =
-        "bg-muted/70 text-muted-foreground border-border/70";
       break;
   }
 
@@ -434,7 +418,7 @@ function getTeamworkBadgeMeta(
       })
     : t("workstreams.teamwork.tooltip", { status: statusText });
 
-  return { label, title, className };
+  return { label, title };
 }
 
 function getWorkstreamStatusMeta(
@@ -443,80 +427,84 @@ function getWorkstreamStatusMeta(
 ): {
   state: CaptainWorkstreamState;
   label: string;
-  className: string;
-  Icon: typeof Loader2;
-  spin?: boolean;
+  tooltip: string;
+  dotClassName: string;
+  pulse?: boolean;
 } {
   if (ws.isQueued && !ws.hasPendingPermission && !ws.hasPendingQuestion) {
+    const label = t("workstreams.status.queuedWaiting");
     return {
       state: "idle",
-      label: t("workstreams.status.queuedWaiting"),
-      className:
-        "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
-      Icon: Clock,
+      label,
+      tooltip: ws.queueReasonDetail ? `${label} — ${ws.queueReasonDetail}` : label,
+      dotClassName: "bg-indigo-400 dark:bg-indigo-400",
     };
   }
   const state = resolveWorkstreamState(ws);
   const teamworkNormalized = ws.teamworkStatus?.trim().toLowerCase();
   switch (state) {
-    case "running":
+    case "running": {
+      const label = t("workstreams.status.running");
       return {
         state,
-        label: t("workstreams.status.running"),
-        className:
-          "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30",
-        Icon: Loader2,
-        spin: true,
+        label,
+        tooltip: label,
+        dotClassName: "bg-teal-500 dark:bg-teal-400 animate-pulse",
+        pulse: true,
       };
+    }
     case "needs_you": {
       const isTeamworkApproval =
         teamworkNormalized === "awaiting_approval" &&
         !ws.hasPendingQuestion &&
         !ws.hasPendingPermission;
+      const label = isTeamworkApproval
+        ? t("workstreams.status.needsApproval")
+        : t("workstreams.status.needsYou");
       return {
         state,
-        label: isTeamworkApproval
-          ? t("workstreams.status.needsApproval")
-          : t("workstreams.status.needsYou"),
-        className:
-          "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
-        Icon: ws.hasPendingQuestion && !ws.hasPendingPermission
-          ? HelpCircle
-          : ShieldAlert,
+        label,
+        tooltip: label,
+        dotClassName: "bg-amber-500",
       };
     }
-    case "ready":
+    case "ready": {
+      const label = t("workstreams.status.ready");
       return {
         state,
-        label: t("workstreams.status.ready"),
-        className:
-          "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
-        Icon: CheckCircle2,
+        label,
+        tooltip: label,
+        dotClassName: "bg-emerald-500",
       };
-    case "merged":
+    }
+    case "merged": {
+      const label = t("workstreams.status.merged");
       return {
         state,
-        label: t("workstreams.status.merged"),
-        className:
-          "bg-emerald-500/10 text-emerald-700/80 dark:text-emerald-400/80 border-emerald-500/20",
-        Icon: GitMerge,
+        label,
+        tooltip: label,
+        dotClassName: "bg-emerald-500/75",
       };
-    case "failed":
+    }
+    case "failed": {
+      const label = t("workstreams.status.failed");
       return {
         state,
-        label: t("workstreams.status.failed"),
-        className:
-          "bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30",
-        Icon: AlertCircle,
+        label,
+        tooltip: label,
+        dotClassName: "bg-red-500",
       };
+    }
     case "idle":
-    default:
+    default: {
+      const label = t("workstreams.status.idle");
       return {
         state: "idle",
-        label: t("workstreams.status.idle"),
-        className: "bg-muted text-muted-foreground border-border/70",
-        Icon: CircleDot,
+        label,
+        tooltip: label,
+        dotClassName: "bg-muted-foreground/50",
       };
+    }
   }
 }
 
@@ -540,6 +528,9 @@ function formatNestedWorkstreamLabel(
   return t("workstreams.nested.none");
 }
 
+const MENU_WIDTH_PX = 224;
+const ESTIMATED_MENU_HEIGHT_PX = 232;
+
 export default function CaptainWorkstreamsDrawer({
   workstreams,
   loading = false,
@@ -557,6 +548,10 @@ export default function CaptainWorkstreamsDrawer({
   const [showCompleted, setShowCompleted] = useState(false);
   const [copiedSessionId, setCopiedSessionId] = useState<string | null>(null);
   const copyResetTimerRef = useRef<number | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [openMenu, setOpenMenu] = useState<OpenMenuState | null>(null);
+
   useEffect(() => {
     return () => {
       if (copyResetTimerRef.current !== null) {
@@ -564,6 +559,7 @@ export default function CaptainWorkstreamsDrawer({
       }
     };
   }, []);
+
   const handleCopyWorkstreamRef = useCallback(
     async (ws: CaptainWorkstreamSummary) => {
       const formatted = formatWorkstreamClipboardRef(ws);
@@ -583,14 +579,17 @@ export default function CaptainWorkstreamsDrawer({
     },
     [],
   );
+
   const [enabledFilters, setEnabledFilters] = useState<
     Record<WorkstreamFilterKey, boolean>
   >(DEFAULT_WORKSTREAM_FILTERS);
   const [stopConfirmTarget, setStopConfirmTarget] =
     useState<StopWorkstreamConfirmTarget | null>(null);
+
   const closeStopConfirm = useCallback(() => {
     setStopConfirmTarget(null);
   }, []);
+
   const confirmStopWorkstream = useCallback(() => {
     if (stopConfirmTarget && onCancelWorkstream) {
       onCancelWorkstream(stopConfirmTarget.sessionId);
@@ -598,18 +597,117 @@ export default function CaptainWorkstreamsDrawer({
     setStopConfirmTarget(null);
   }, [onCancelWorkstream, stopConfirmTarget]);
 
+  const closeMenu = useCallback((restoreFocus = false) => {
+    setOpenMenu((prev) => {
+      if (restoreFocus && prev?.trigger && prev.trigger.isConnected) {
+        prev.trigger.focus();
+      }
+      return null;
+    });
+  }, []);
+
+  const toggleMenu = useCallback(
+    (
+      sessionId: string,
+      isDismissed: boolean,
+      trigger: HTMLButtonElement,
+    ) => {
+      setOpenMenu((prev) => {
+        if (prev?.sessionId === sessionId) {
+          return null;
+        }
+        const rect = trigger.getBoundingClientRect();
+        const viewportW =
+          typeof window !== "undefined" ? window.innerWidth : 1024;
+        const viewportH =
+          typeof window !== "undefined" ? window.innerHeight : 768;
+        const left = Math.max(
+          8,
+          Math.min(rect.right - MENU_WIDTH_PX, viewportW - MENU_WIDTH_PX - 8),
+        );
+        const spaceBelow = viewportH - rect.bottom;
+        const openUpward =
+          spaceBelow < ESTIMATED_MENU_HEIGHT_PX && rect.top > spaceBelow;
+        if (openUpward) {
+          return {
+            sessionId,
+            isDismissed,
+            trigger,
+            left,
+            bottom: Math.max(8, viewportH - rect.top + 4),
+          };
+        }
+        return {
+          sessionId,
+          isDismissed,
+          trigger,
+          left,
+          top: Math.max(8, Math.min(rect.bottom + 4, viewportH - 8)),
+        };
+      });
+    },
+    [],
+  );
+
+  // Close overflow menu when the referenced workstream disappears
+  useEffect(() => {
+    if (!openMenu) return;
+    const exists = workstreams.some((w) => w.sessionId === openMenu.sessionId);
+    if (!exists) {
+      setOpenMenu(null);
+    }
+  }, [openMenu, workstreams]);
+
+  // Outside click, Escape, scroll, and resize close handlers for overflow menu
+  useEffect(() => {
+    if (!openMenu) return;
+
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (menuRef.current?.contains(target)) return;
+      if (openMenu.trigger.contains(target)) return;
+      setOpenMenu(null);
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        closeMenu(true);
+      }
+    };
+
+    const handleViewportChange = () => {
+      setOpenMenu(null);
+    };
+
+    const scrollEl = scrollContainerRef.current;
+    document.addEventListener("mousedown", handlePointerDown, true);
+    window.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("resize", handleViewportChange);
+    scrollEl?.addEventListener("scroll", handleViewportChange, { passive: true });
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown, true);
+      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("resize", handleViewportChange);
+      scrollEl?.removeEventListener("scroll", handleViewportChange);
+    };
+  }, [openMenu, closeMenu]);
+
   useEffect(() => {
     if (!onClose) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented) {
-        if (stopConfirmTarget) return;
+        if (stopConfirmTarget || openMenu) return;
         e.preventDefault();
         onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose, stopConfirmTarget]);
+  }, [onClose, stopConfirmTarget, openMenu]);
 
   const activeWorkstreams = useMemo(
     () => workstreams.filter((w) => !w.dismissedAt),
@@ -661,7 +759,6 @@ export default function CaptainWorkstreamsDrawer({
     text: string;
     activeClassName: string;
     dotClassName: string;
-    testId?: string;
   }> = [];
   if (filterCounts.needs_you > 0) {
     filterPills.push({
@@ -670,7 +767,7 @@ export default function CaptainWorkstreamsDrawer({
         count: filterCounts.needs_you,
       }),
       activeClassName:
-        "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20",
+        "bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20",
       dotClassName: "bg-amber-500",
     });
   }
@@ -681,7 +778,7 @@ export default function CaptainWorkstreamsDrawer({
         count: filterCounts.failed,
       }),
       activeClassName:
-        "border-red-500/40 bg-red-500/15 text-red-800 dark:text-red-300 hover:bg-red-500/20",
+        "bg-red-500/15 text-red-700 dark:text-red-300 hover:bg-red-500/20",
       dotClassName: "bg-red-500",
     });
   }
@@ -692,8 +789,8 @@ export default function CaptainWorkstreamsDrawer({
         count: filterCounts.running,
       }),
       activeClassName:
-        "border-cyan-500/40 bg-cyan-500/15 text-cyan-800 dark:text-cyan-300 hover:bg-cyan-500/20",
-      dotClassName: "bg-cyan-500 animate-pulse",
+        "bg-teal-500/15 text-teal-700 dark:text-teal-300 hover:bg-teal-500/20",
+      dotClassName: "bg-teal-500 animate-pulse",
     });
   }
   if (filterCounts.queued > 0) {
@@ -703,8 +800,8 @@ export default function CaptainWorkstreamsDrawer({
         count: filterCounts.queued,
       }),
       activeClassName:
-        "border-amber-500/35 bg-amber-500/15 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20",
-      dotClassName: "bg-amber-500",
+        "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20",
+      dotClassName: "bg-indigo-400",
     });
   }
   if (filterCounts.ready > 0) {
@@ -714,7 +811,7 @@ export default function CaptainWorkstreamsDrawer({
         count: filterCounts.ready,
       }),
       activeClassName:
-        "border-emerald-500/40 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-500/20",
+        "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20",
       dotClassName: "bg-emerald-500",
     });
   }
@@ -724,9 +821,8 @@ export default function CaptainWorkstreamsDrawer({
       text: t("workstreams.summaryCounts.idle", {
         count: filterCounts.idle,
       }),
-      activeClassName:
-        "border-border bg-muted text-foreground/85 hover:bg-muted/80",
-      dotClassName: "bg-muted-foreground",
+      activeClassName: "bg-muted text-foreground/85 hover:bg-muted/80",
+      dotClassName: "bg-muted-foreground/60",
     });
   }
   if (filterCounts.merged > 0) {
@@ -736,7 +832,7 @@ export default function CaptainWorkstreamsDrawer({
         count: filterCounts.merged,
       }),
       activeClassName:
-        "border-emerald-500/35 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-500/20",
+        "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20",
       dotClassName: "bg-emerald-500/80",
     });
   }
@@ -751,10 +847,32 @@ export default function CaptainWorkstreamsDrawer({
     return map;
   }, [workstreams]);
 
+  // Only show header filter pills when genuinely useful:
+  // multiple mixed states, actionable states (needs_you / failed / queued),
+  // hidden merged items, or a manually toggled-off filter.
+  const hasActionableStates =
+    filterCounts.needs_you > 0 ||
+    filterCounts.failed > 0 ||
+    filterCounts.queued > 0;
+  const hasDisabledNonMergedFilter = (
+    Object.entries(enabledFilters) as Array<[WorkstreamFilterKey, boolean]>
+  ).some(([key, enabled]) => key !== "merged" && !enabled);
+  const showFilterPills =
+    filterPills.length > 1 ||
+    hasActionableStates ||
+    filterCounts.merged > 0 ||
+    hasDisabledNonMergedFilter;
+
+  const openMenuWorkstream = useMemo(() => {
+    if (!openMenu) return null;
+    return (
+      workstreams.find((w) => w.sessionId === openMenu.sessionId) ?? null
+    );
+  }, [openMenu, workstreams]);
+
   const renderCard = (ws: CaptainWorkstreamSummary, isDismissed: boolean) => {
     const status = getWorkstreamStatusMeta(ws, t);
-    const teamworkBadge = getTeamworkBadgeMeta(ws, t);
-    const StatusIcon = status.Icon;
+    const teamworkMeta = getTeamworkMeta(ws, t);
     const isRunning = !ws.isQueued && (status.state === "running" || ws.isRunning);
     const isProjectCaptain = Boolean(ws.isProjectCaptain);
     const isHelper = Boolean(ws.isHelper);
@@ -763,216 +881,264 @@ export default function CaptainWorkstreamsDrawer({
       ws.nestedWorkstreamCount ?? 0,
       nestedActiveCount,
     );
-    const alwaysShowDismiss =
-      !ws.isQueued && (status.state === "ready" || status.state === "merged");
-    const hasLeftActions =
-      (!isDismissed && ws.isQueued && Boolean(onForceStartWorkstream || onCancelWorkstream)) ||
-      (!isDismissed && !ws.isQueued && isRunning && Boolean(onCancelWorkstream)) ||
-      (!isDismissed && !ws.isQueued && !isRunning && Boolean(onDismissWorkstream)) ||
-      (isDismissed && Boolean(onRestoreWorkstream));
+    const isMenuOpen = openMenu?.sessionId === ws.sessionId;
     const previewText = previewTextBySessionId.get(ws.sessionId) ?? "";
+    const showActionablePreview =
+      !isDismissed &&
+      !ws.isQueued &&
+      (status.state === "needs_you" || status.state === "failed") &&
+      previewText.length > 0;
+
+    const openAriaLabel = isProjectCaptain
+      ? t("workstreams.actions.openProjectCaptainAria", { title: ws.title })
+      : t("workstreams.actions.openWorkstreamAria", { title: ws.title });
+
+    // Build Line 2 borderless metadata segments
+    const metadataSegments: Array<{ key: string; node: ReactNode }> = [];
+
+    if (!isDismissed && ws.isQueued) {
+      metadataSegments.push({
+        key: "queued",
+        node: (
+          <span
+            data-testid={`captain-workstream-inline-status-${ws.sessionId}`}
+            className="font-medium text-indigo-600 dark:text-indigo-400 tabular-nums shrink-0"
+          >
+            {typeof ws.queuePosition === "number"
+              ? t("workstreams.status.queuePosition", {
+                  position: ws.queuePosition,
+                })
+              : t("workstreams.status.queued")}
+          </span>
+        ),
+      });
+    } else if (status.state === "needs_you") {
+      metadataSegments.push({
+        key: "needs-you",
+        node: (
+          <span
+            data-testid={`captain-workstream-inline-status-${ws.sessionId}`}
+            className="font-medium text-amber-600 dark:text-amber-400 shrink-0"
+          >
+            {status.label}
+          </span>
+        ),
+      });
+    } else if (status.state === "failed") {
+      metadataSegments.push({
+        key: "failed",
+        node: (
+          <span
+            data-testid={`captain-workstream-inline-status-${ws.sessionId}`}
+            className="font-medium text-red-600 dark:text-red-400 shrink-0"
+          >
+            {status.label}
+          </span>
+        ),
+      });
+    }
+
+    if (isProjectCaptain) {
+      metadataSegments.push({
+        key: "project-captain",
+        node: (
+          <span
+            data-testid={`captain-workstream-project-captain-badge-${ws.sessionId}`}
+            className="font-medium text-indigo-600 dark:text-indigo-400 shrink-0"
+          >
+            {t("workstreams.projectCaptain")}
+          </span>
+        ),
+      });
+    }
+
+    if (ws.projectName) {
+      metadataSegments.push({
+        key: "project",
+        node: (
+          <span
+            data-testid={`captain-workstream-project-pill-${ws.sessionId}`}
+            className="truncate max-w-[130px]"
+            title={ws.projectName}
+          >
+            {ws.projectName}
+          </span>
+        ),
+      });
+    }
+
+    if (ws.worktreeBranch) {
+      metadataSegments.push({
+        key: "branch",
+        node: (
+          <span
+            className="font-mono text-[10.5px] text-muted-foreground/85 truncate max-w-[165px]"
+            title={ws.worktreeBranch}
+          >
+            {ws.worktreeBranch}
+          </span>
+        ),
+      });
+    }
+
+    if (teamworkMeta) {
+      metadataSegments.push({
+        key: "teamwork",
+        node: (
+          <span
+            data-testid={`captain-workstream-teamwork-${ws.sessionId}`}
+            title={teamworkMeta.title}
+            className="tabular-nums shrink-0"
+          >
+            {teamworkMeta.label}
+          </span>
+        ),
+      });
+    }
+
+    if (isHelper) {
+      metadataSegments.push({
+        key: "helper",
+        node: (
+          <span
+            data-testid={`captain-workstream-helper-badge-${ws.sessionId}`}
+            title={t("workstreams.helperTooltip")}
+            className="shrink-0"
+          >
+            {t("workstreams.helper")}
+          </span>
+        ),
+      });
+    }
+
+    if (isProjectCaptain) {
+      metadataSegments.push({
+        key: "nested",
+        node: (
+          <span
+            data-testid={`captain-workstream-nested-count-${ws.sessionId}`}
+            title={t("workstreams.nested.tooltip", {
+              active: nestedActiveCount,
+              total: nestedTotalCount,
+            })}
+            className="tabular-nums shrink-0"
+          >
+            {formatNestedWorkstreamLabel(
+              nestedActiveCount,
+              nestedTotalCount,
+              t,
+            )}
+          </span>
+        ),
+      });
+    }
+
+    if (ws.workerNodeId) {
+      metadataSegments.push({
+        key: "worker",
+        node: (
+          <span
+            className="truncate max-w-[110px]"
+            title={ws.workerNodeId}
+          >
+            {ws.workerNodeId}
+          </span>
+        ),
+      });
+    }
 
     return (
       <div
         key={ws.sessionId}
+        role="button"
+        tabIndex={0}
+        aria-label={openAriaLabel}
         data-testid={`captain-workstream-${ws.sessionId}`}
         data-workstream-state={ws.isQueued ? "queued" : status.state}
         data-project-captain={isProjectCaptain ? "true" : undefined}
         data-helper={isHelper ? "true" : undefined}
         data-dismissed={isDismissed ? "true" : undefined}
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenSession(ws.sessionId);
+        }}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            e.stopPropagation();
+            onOpenSession(ws.sessionId);
+          }
+        }}
         className={cn(
-          "group rounded-xl border p-2.5 space-y-1.5 transition-colors min-w-0",
-          isProjectCaptain && !isDismissed
-            ? "border-indigo-500/35 bg-indigo-500/[0.05] dark:bg-indigo-500/[0.08] hover:border-indigo-500/55"
-            : "border-border/80 bg-background/90 hover:border-primary/40 shadow-2xs",
-          isDismissed && "opacity-80 hover:opacity-100 bg-muted/30",
+          "group relative rounded-lg border px-3 py-2 transition-colors min-w-0 cursor-pointer select-none",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+          isDismissed
+            ? "border-border/50 bg-muted/20 opacity-75 hover:opacity-100 hover:bg-accent/35 hover:border-border/80"
+            : isProjectCaptain
+              ? "border-indigo-500/30 bg-indigo-500/[0.04] dark:bg-indigo-500/[0.07] hover:border-indigo-500/50 hover:bg-indigo-500/[0.08]"
+              : status.state === "needs_you"
+                ? "border-amber-500/35 bg-amber-500/[0.04] hover:border-amber-500/55 hover:bg-amber-500/[0.08]"
+                : status.state === "failed"
+                  ? "border-red-500/30 bg-red-500/[0.03] hover:border-red-500/50 hover:bg-red-500/[0.06]"
+                  : "border-border/65 bg-background/75 hover:bg-accent/40 hover:border-border",
+          isMenuOpen && "border-primary/40 bg-accent/35",
         )}
       >
-        {/* Row 1: Title + Status pill */}
-        <div className="flex items-start justify-between gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenSession(ws.sessionId);
-            }}
-            className="text-[13px] font-semibold leading-snug text-foreground hover:text-primary text-left truncate block min-w-0 flex-1 cursor-pointer"
+        {/* Line 1: Status dot + Title + Hover quick actions + Always-visible overflow menu */}
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            data-testid={`captain-workstream-status-dot-${ws.sessionId}`}
+            role="img"
+            aria-label={status.label}
+            title={status.tooltip}
+            className="relative inline-flex h-2 w-2 shrink-0 items-center justify-center"
+          >
+            {status.pulse && (
+              <span
+                aria-hidden="true"
+                className="absolute inline-flex h-2.5 w-2.5 rounded-full bg-teal-400/50 animate-ping"
+              />
+            )}
+            <span
+              aria-hidden="true"
+              className={cn(
+                "relative inline-flex h-2 w-2 rounded-full",
+                status.dotClassName,
+              )}
+            />
+          </span>
+
+          <span
+            className="text-[13px] font-medium leading-snug text-foreground group-hover:text-primary transition-colors truncate flex-1 min-w-0"
             title={ws.title}
           >
             {ws.title}
-          </button>
-          <span
-            className={cn(
-              "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-medium shrink-0 whitespace-nowrap",
-              status.className,
-            )}
-            title={
-              ws.isQueued && ws.queueReasonDetail
-                ? ws.queueReasonDetail
-                : undefined
-            }
-          >
-            <StatusIcon
-              className={cn(
-                "h-2.5 w-2.5 shrink-0",
-                status.spin && "animate-spin",
-              )}
-            />
-            {status.label}
           </span>
-        </div>
 
-        {/* Row 2: Metadata badges */}
-        {(isProjectCaptain ||
-          isHelper ||
-          (ws.isQueued && typeof ws.queuePosition === "number") ||
-          teamworkBadge ||
-          ws.projectName ||
-          ws.worktreeBranch) && (
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-            {isProjectCaptain && (
-              <span
-                data-testid={`captain-workstream-project-captain-badge-${ws.sessionId}`}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-indigo-500/30 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[10px] font-medium"
-              >
-                <Compass className="h-2.5 w-2.5 shrink-0" />
-                <span>{t("workstreams.projectCaptain")}</span>
-              </span>
-            )}
-            {isHelper && (
-              <span
-                data-testid={`captain-workstream-helper-badge-${ws.sessionId}`}
-                title={t("workstreams.helperTooltip")}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[10px] font-medium"
-              >
-                <Zap className="h-2.5 w-2.5 shrink-0" />
-                <span>{t("workstreams.helper")}</span>
-              </span>
-            )}
-            {ws.isQueued && typeof ws.queuePosition === "number" && (
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-muted text-[10px] font-mono text-muted-foreground tabular-nums">
-                #{ws.queuePosition}
-              </span>
-            )}
-            {teamworkBadge && (
-              <span
-                data-testid={`captain-workstream-teamwork-${ws.sessionId}`}
-                title={teamworkBadge.title}
-                className={cn(
-                  "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-medium tabular-nums",
-                  teamworkBadge.className,
-                )}
-              >
-                <Users className="h-2.5 w-2.5 shrink-0" />
-                <span>{teamworkBadge.label}</span>
-              </span>
-            )}
-            {ws.projectName && (
-              <span
-                data-testid={`captain-workstream-project-pill-${ws.sessionId}`}
-                className={cn(
-                  "inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] max-w-[140px] truncate",
-                  isProjectCaptain
-                    ? "bg-muted/80 text-foreground/85 border border-border/60 font-medium"
-                    : "bg-muted/70 text-muted-foreground",
-                )}
-              >
-                <FolderGit2 className="h-2.5 w-2.5 shrink-0" />
-                <span className="truncate">{ws.projectName}</span>
-              </span>
-            )}
-            {isProjectCaptain && (
-              <span
-                data-testid={`captain-workstream-nested-count-${ws.sessionId}`}
-                title={t("workstreams.nested.tooltip", {
-                  active: nestedActiveCount,
-                  total: nestedTotalCount,
-                })}
-                className={cn(
-                  "inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] tabular-nums",
-                  nestedActiveCount > 0
-                    ? "border-cyan-500/25 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 font-medium"
-                    : "border-border/60 bg-muted/60 text-muted-foreground",
-                )}
-              >
-                <GitFork className="h-2.5 w-2.5 shrink-0" />
-                <span>
-                  {formatNestedWorkstreamLabel(
-                    nestedActiveCount,
-                    nestedTotalCount,
-                    t,
-                  )}
-                </span>
-              </span>
-            )}
-            {ws.worktreeBranch && (
-              <span
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-muted/70 font-mono text-[10px] text-muted-foreground max-w-[175px] truncate"
-                title={ws.worktreeBranch}
-              >
-                <GitBranch className="h-2.5 w-2.5 shrink-0" />
-                <span className="truncate">{ws.worktreeBranch}</span>
-              </span>
-            )}
-          </div>
-        )}
-
-        {/* Row 3: Queue detail or message preview */}
-        {ws.isQueued && ws.queueReasonDetail && (
-          <div
-            data-testid={`captain-workstream-queue-reason-${ws.sessionId}`}
-            className="flex items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-300/90 min-w-0"
-            title={ws.queueReasonDetail}
-          >
-            <span className="truncate">{ws.queueReasonDetail}</span>
-          </div>
-        )}
-
-        {previewText ? (
-          <p className="text-[11.5px] text-muted-foreground line-clamp-2 leading-relaxed break-words">
-            {previewText}
-          </p>
-        ) : null}
-
-        {/* Row 4: Action bar */}
-        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-border/50">
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-            {!isDismissed && ws.isQueued && onForceStartWorkstream && (
+          <div className="flex items-center gap-0.5 shrink-0 -mr-1">
+            {onReferenceWorkstream && (
               <button
                 type="button"
-                data-testid={`captain-workstream-force-start-${ws.sessionId}`}
+                data-testid={`captain-workstream-reference-${ws.sessionId}`}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onForceStartWorkstream(ws.sessionId);
+                  onReferenceWorkstream(ws);
                 }}
-                aria-label={t("workstreams.actions.forceStartAria", {
+                aria-label={t("workstreams.actions.referenceAria", {
                   title: ws.title,
                 })}
-                title={t("workstreams.actions.forceStartTitle")}
-                className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2 py-1 rounded-md border border-primary/35 bg-primary/10 hover:bg-primary/20 text-primary text-[11px] font-medium transition-colors cursor-pointer"
+                title={t("workstreams.actions.referenceTitle")}
+                className={cn(
+                  "inline-flex items-center justify-center h-6 w-6 rounded-md text-muted-foreground hover:text-primary hover:bg-primary/10 transition-all cursor-pointer",
+                  "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+                  isMenuOpen && "opacity-100",
+                )}
               >
-                <Play className="h-2.5 w-2.5 fill-current shrink-0" />
-                <span>{t("workstreams.actions.forceStart")}</span>
+                <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
               </button>
             )}
-            {!isDismissed && ws.isQueued && onCancelWorkstream && (
-              <button
-                type="button"
-                data-testid={`captain-workstream-cancel-${ws.sessionId}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onCancelWorkstream(ws.sessionId);
-                }}
-                aria-label={t("workstreams.actions.cancelQueuedAria", {
-                  title: ws.title,
-                })}
-                title={t("workstreams.actions.cancelQueuedTitle")}
-                className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2 py-1 rounded-md border border-destructive/30 bg-destructive/10 hover:bg-destructive/20 text-destructive text-[11px] font-medium transition-colors cursor-pointer"
-              >
-                <X className="h-2.5 w-2.5 shrink-0" />
-                <span>{t("workstreams.actions.cancel")}</span>
-              </button>
-            )}
+
             {!isDismissed && !ws.isQueued && isRunning && onCancelWorkstream && (
               <button
                 type="button"
@@ -989,140 +1155,301 @@ export default function CaptainWorkstreamsDrawer({
                   title: ws.title,
                 })}
                 title={t("workstreams.actions.stopTitle")}
-                className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2 py-1 rounded-md border border-destructive/30 bg-destructive/10 hover:bg-destructive/20 text-destructive text-[11px] font-medium transition-colors cursor-pointer"
-              >
-                <Square className="h-2.5 w-2.5 fill-current shrink-0" />
-                <span>{t("workstreams.actions.stop")}</span>
-              </button>
-            )}
-            {!isDismissed && !ws.isQueued && !isRunning && onDismissWorkstream && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDismissWorkstream(ws.sessionId);
-                }}
-                aria-label={t("workstreams.actions.dismissAria", {
-                  title: ws.title,
-                })}
-                title={t("workstreams.actions.dismissTitle")}
-                data-testid={`captain-workstream-dismiss-${ws.sessionId}`}
                 className={cn(
-                  "inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2 py-1 rounded-md border text-[11px] font-medium transition-all cursor-pointer",
-                  alwaysShowDismiss
-                    ? "opacity-100 border-border/70 bg-muted/40 hover:bg-accent text-muted-foreground hover:text-foreground"
-                    : "md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100 md:focus-visible:opacity-100 border-transparent hover:border-border/70 hover:bg-accent text-muted-foreground hover:text-foreground",
+                  "inline-flex items-center justify-center h-6 w-6 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-all cursor-pointer",
+                  "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+                  isMenuOpen && "opacity-100",
                 )}
               >
-                <Archive className="h-3 w-3 shrink-0" />
-                <span>{t("workstreams.actions.dismiss")}</span>
+                <Square className="h-2.5 w-2.5 fill-current shrink-0" />
               </button>
             )}
-            {isDismissed && onRestoreWorkstream && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onRestoreWorkstream(ws.sessionId);
-                }}
-                aria-label={t("workstreams.actions.restoreAria", {
-                  title: ws.title,
-                })}
-                title={t("workstreams.actions.restoreTitle")}
-                data-testid={`captain-workstream-restore-${ws.sessionId}`}
-                className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2 py-1 rounded-md border border-border/80 bg-muted/40 hover:bg-accent text-muted-foreground hover:text-foreground text-[11px] font-medium transition-colors cursor-pointer"
-              >
-                <RotateCcw className="h-2.5 w-2.5 shrink-0" />
-                <span>{t("workstreams.actions.restore")}</span>
-              </button>
-            )}
-            {!hasLeftActions && <span aria-hidden="true" />}
-          </div>
 
-          <div className="flex items-center gap-1.5 shrink-0 ml-auto">
-            {onReferenceWorkstream && (
-              <button
-                type="button"
-                data-testid={`captain-workstream-reference-${ws.sessionId}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onReferenceWorkstream(ws);
-                }}
-                aria-label={t("workstreams.actions.referenceAria", {
-                  title: ws.title,
-                })}
-                title={t("workstreams.actions.referenceTitle")}
-                className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2 py-1 rounded-md border border-primary/30 bg-primary/10 hover:bg-primary/20 text-primary text-[11px] font-medium transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-              >
-                <MessageSquarePlus className="h-3 w-3 shrink-0" />
-                <span>{t("workstreams.actions.reference")}</span>
-              </button>
-            )}
             <button
               type="button"
-              data-testid={`captain-workstream-copy-ref-${ws.sessionId}`}
+              data-testid={`captain-workstream-menu-trigger-${ws.sessionId}`}
+              aria-label={t("workstreams.actions.moreActionsAria", {
+                title: ws.title,
+              })}
+              title={t("workstreams.actions.moreActions")}
+              aria-haspopup="menu"
+              aria-expanded={isMenuOpen}
               onClick={(e) => {
                 e.stopPropagation();
-                void handleCopyWorkstreamRef(ws);
+                toggleMenu(ws.sessionId, isDismissed, e.currentTarget);
               }}
-              aria-label={
-                copiedSessionId === ws.sessionId
-                  ? t("workstreams.actions.copiedRef")
-                  : t("workstreams.actions.copyRefAria", {
-                      title: ws.title,
-                    })
-              }
-              title={
-                copiedSessionId === ws.sessionId
-                  ? t("workstreams.actions.copiedRef")
-                  : t("workstreams.actions.copyRefTitle")
-              }
               className={cn(
-                "inline-flex items-center justify-center min-h-[28px] min-w-[28px] md:min-h-[26px] md:min-w-[26px] px-1.5 py-1 rounded-md border text-[11px] transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
-                copiedSessionId === ws.sessionId
-                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                  : "border-border/80 bg-muted/40 hover:bg-accent text-muted-foreground hover:text-foreground",
+                "inline-flex items-center justify-center h-6 w-6 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent/80 transition-colors cursor-pointer",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+                isMenuOpen && "bg-accent text-foreground",
               )}
             >
-              {copiedSessionId === ws.sessionId ? (
-                <Check className="h-3 w-3 shrink-0" />
-              ) : (
-                <Copy className="h-3 w-3 shrink-0" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenSession(ws.sessionId);
-              }}
-              aria-label={
-                isProjectCaptain
-                  ? t("workstreams.actions.openProjectCaptainAria", {
-                      title: ws.title,
-                    })
-                  : t("workstreams.actions.openWorkstreamAria", {
-                      title: ws.title,
-                    })
-              }
-              title={
-                isProjectCaptain
-                  ? t("workstreams.actions.openProjectCaptainTitle")
-                  : t("workstreams.actions.openWorkstreamTitle")
-              }
-              className="inline-flex items-center gap-1 min-h-[28px] md:min-h-[26px] px-2.5 py-1 rounded-md border border-border/80 bg-muted/50 hover:bg-accent text-foreground text-[11px] font-medium transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-            >
-              <span>{t("workstreams.actions.open")}</span>
-              <ArrowUpRight className="h-3 w-3 shrink-0" />
+              <MoreVertical className="h-3.5 w-3.5 shrink-0" />
             </button>
           </div>
         </div>
+
+        {/* Line 2: Subtle borderless inline metadata */}
+        {metadataSegments.length > 0 && (
+          <div className="mt-0.5 pl-4 flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-[11px] leading-snug text-muted-foreground min-w-0">
+            {metadataSegments.map((seg, idx) => (
+              <Fragment key={seg.key}>
+                {idx > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="text-muted-foreground/40 select-none"
+                  >
+                    ·
+                  </span>
+                )}
+                {seg.node}
+              </Fragment>
+            ))}
+          </div>
+        )}
+
+        {/* Actionable queue reason or error/attention snippet only when genuinely actionable */}
+        {!isDismissed && ws.isQueued && ws.queueReasonDetail && (
+          <p
+            data-testid={`captain-workstream-queue-reason-${ws.sessionId}`}
+            title={ws.queueReasonDetail}
+            className="mt-1 pl-4 text-[11px] leading-snug text-indigo-600/90 dark:text-indigo-300/90 truncate"
+          >
+            {ws.queueReasonDetail}
+          </p>
+        )}
+
+        {showActionablePreview && (
+          <p
+            data-testid={`captain-workstream-actionable-preview-${ws.sessionId}`}
+            className={cn(
+              "mt-1 pl-4 text-[11px] leading-snug line-clamp-2 break-words",
+              status.state === "failed"
+                ? "text-red-600/90 dark:text-red-300/90"
+                : "text-amber-700/90 dark:text-amber-300/90",
+            )}
+          >
+            {previewText}
+          </p>
+        )}
       </div>
     );
   };
 
+  const renderOverflowMenu = () => {
+    if (!openMenu || !openMenuWorkstream || typeof document === "undefined") {
+      return null;
+    }
+    const ws = openMenuWorkstream;
+    const isDismissed = openMenu.isDismissed;
+    const status = getWorkstreamStatusMeta(ws, t);
+    const isRunning = !ws.isQueued && (status.state === "running" || ws.isRunning);
+    const isCopied = copiedSessionId === ws.sessionId;
+
+    const showForceStart =
+      !isDismissed && Boolean(ws.isQueued) && Boolean(onForceStartWorkstream);
+    const showDismiss =
+      !isDismissed && !ws.isQueued && !isRunning && Boolean(onDismissWorkstream);
+    const showRestore = isDismissed && Boolean(onRestoreWorkstream);
+    const showStop =
+      !isDismissed && !ws.isQueued && isRunning && Boolean(onCancelWorkstream);
+    const showCancelQueued =
+      !isDismissed && Boolean(ws.isQueued) && Boolean(onCancelWorkstream);
+    const hasDestructiveAction = showStop || showCancelQueued;
+
+    return createPortal(
+      <div
+        ref={menuRef}
+        role="menu"
+        aria-label={t("workstreams.actions.moreActionsAria", {
+          title: ws.title,
+        })}
+        data-testid={`captain-workstream-menu-${ws.sessionId}`}
+        style={{
+          left: `${openMenu.left}px`,
+          ...(openMenu.top !== undefined
+            ? { top: `${openMenu.top}px` }
+            : {}),
+          ...(openMenu.bottom !== undefined
+            ? { bottom: `${openMenu.bottom}px` }
+            : {}),
+        }}
+        onClick={(e) => e.stopPropagation()}
+        className="fixed z-[80] w-56 rounded-lg border border-border bg-popover text-popover-foreground shadow-lg py-1 text-xs focus:outline-none"
+      >
+        {onReferenceWorkstream && (
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`captain-workstream-menu-reference-${ws.sessionId}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              closeMenu(false);
+              onReferenceWorkstream(ws);
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-foreground hover:bg-accent transition-colors cursor-pointer"
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            <span className="truncate">
+              {t("workstreams.actions.referenceInCaptain")}
+            </span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          role="menuitem"
+          data-testid={`captain-workstream-menu-copy-${ws.sessionId}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            void handleCopyWorkstreamRef(ws);
+          }}
+          className={cn(
+            "w-full flex items-center gap-2 px-2.5 py-1.5 text-left transition-colors cursor-pointer",
+            isCopied
+              ? "text-emerald-600 dark:text-emerald-400 bg-emerald-500/10"
+              : "text-foreground hover:bg-accent",
+          )}
+        >
+          {isCopied ? (
+            <Check className="h-3.5 w-3.5 shrink-0" />
+          ) : (
+            <Copy className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+          )}
+          <span className="truncate">
+            {isCopied
+              ? t("workstreams.actions.copiedRef")
+              : t("workstreams.actions.copyWorkstreamRef")}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="menuitem"
+          data-testid={`captain-workstream-menu-open-${ws.sessionId}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            closeMenu(false);
+            onOpenSession(ws.sessionId);
+          }}
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-foreground hover:bg-accent transition-colors cursor-pointer"
+        >
+          <ArrowUpRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+          <span className="truncate">
+            {t("workstreams.actions.openSession")}
+          </span>
+        </button>
+
+        {showForceStart && (
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`captain-workstream-force-start-${ws.sessionId}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              closeMenu(false);
+              onForceStartWorkstream?.(ws.sessionId);
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-foreground hover:bg-accent transition-colors cursor-pointer"
+          >
+            <Play className="h-3.5 w-3.5 text-primary fill-current shrink-0" />
+            <span className="truncate">
+              {t("workstreams.actions.forceStart")}
+            </span>
+          </button>
+        )}
+
+        {showDismiss && (
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`captain-workstream-dismiss-${ws.sessionId}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              closeMenu(false);
+              onDismissWorkstream?.(ws.sessionId);
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-foreground hover:bg-accent transition-colors cursor-pointer"
+          >
+            <Archive className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            <span className="truncate">
+              {t("workstreams.actions.dismiss")}
+            </span>
+          </button>
+        )}
+
+        {showRestore && (
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`captain-workstream-restore-${ws.sessionId}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              closeMenu(false);
+              onRestoreWorkstream?.(ws.sessionId);
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-foreground hover:bg-accent transition-colors cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            <span className="truncate">
+              {t("workstreams.actions.restore")}
+            </span>
+          </button>
+        )}
+
+        {hasDestructiveAction && (
+          <div role="separator" className="my-1 h-px bg-border/70" />
+        )}
+
+        {showStop && (
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`captain-workstream-menu-stop-${ws.sessionId}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              const triggerBtn = openMenu.trigger;
+              closeMenu(false);
+              setStopConfirmTarget({
+                sessionId: ws.sessionId,
+                title: ws.title,
+                trigger: triggerBtn,
+              });
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
+          >
+            <Square className="h-3 w-3 fill-current shrink-0" />
+            <span className="truncate">
+              {t("workstreams.actions.stopWorkstream")}
+            </span>
+          </button>
+        )}
+
+        {showCancelQueued && (
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`captain-workstream-cancel-${ws.sessionId}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              closeMenu(false);
+              onCancelWorkstream?.(ws.sessionId);
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              {t("workstreams.actions.cancelQueued")}
+            </span>
+          </button>
+        )}
+      </div>,
+      document.body,
+    );
+  };
+
   const hasSummaryRow =
-    filterPills.length > 0 ||
+    showFilterPills ||
     (clearableCompletedCount > 0 && Boolean(onClearCompleted));
 
   return (
@@ -1190,13 +1517,13 @@ export default function CaptainWorkstreamsDrawer({
           </div>
 
           {hasSummaryRow && (
-            <div className="flex items-start justify-between gap-2 px-3.5 pb-2.5 -mt-0.5">
-              {filterPills.length > 0 && (
+            <div className="flex items-center justify-between gap-2 px-3.5 pb-2 -mt-0.5">
+              {showFilterPills ? (
                 <div
                   role="group"
                   aria-label={t("workstreams.filters.groupAria")}
                   data-testid="captain-workstreams-header-counts"
-                  className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1"
+                  className="flex flex-wrap items-center gap-1 min-w-0 flex-1"
                 >
                   {filterPills.map((pill) => {
                     const isEnabled = enabledFilters[pill.key];
@@ -1211,10 +1538,10 @@ export default function CaptainWorkstreamsDrawer({
                         data-testid={`captain-workstreams-filter-${pill.key}`}
                         onClick={() => toggleFilter(pill.key)}
                         className={cn(
-                          "inline-flex items-center gap-1.5 min-h-[28px] md:min-h-[24px] px-2.5 md:px-2 py-0.5 rounded-full border text-[11px] font-medium tabular-nums transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+                          "inline-flex items-center gap-1.5 min-h-[26px] md:min-h-[22px] px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
                           isEnabled
                             ? pill.activeClassName
-                            : "border-border/75 bg-transparent text-muted-foreground/80 hover:text-foreground hover:bg-muted/50 hover:border-border",
+                            : "bg-transparent text-muted-foreground/75 hover:text-foreground hover:bg-muted/50",
                         )}
                       >
                         <span
@@ -1231,6 +1558,8 @@ export default function CaptainWorkstreamsDrawer({
                     );
                   })}
                 </div>
+              ) : (
+                <span aria-hidden="true" />
               )}
 
               {clearableCompletedCount > 0 && onClearCompleted && (
@@ -1239,7 +1568,7 @@ export default function CaptainWorkstreamsDrawer({
                   onClick={onClearCompleted}
                   disabled={loading}
                   data-testid="captain-workstreams-clear-completed"
-                  className="shrink-0 min-h-[28px] md:min-h-[24px] px-2 py-0.5 rounded-md border border-border/70 bg-muted/40 text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  className="shrink-0 min-h-[26px] md:min-h-[22px] px-2 py-0.5 rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                 >
                   {t("workstreams.clearCompleted")}
                 </button>
@@ -1248,7 +1577,10 @@ export default function CaptainWorkstreamsDrawer({
           )}
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 space-y-2.5">
+        <div
+          ref={scrollContainerRef}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-2.5 space-y-2"
+        >
           {activeWorkstreams.length === 0 ? (
             <div className="rounded-lg border border-dashed border-border/80 bg-muted/20 px-3.5 py-5 text-center">
               <p className="text-xs text-muted-foreground leading-relaxed">
@@ -1314,7 +1646,7 @@ export default function CaptainWorkstreamsDrawer({
           ) : (
             <div
               data-testid="captain-workstreams-active-list"
-              className="flex flex-col gap-2.5"
+              className="flex flex-col gap-1.5"
             >
               {visibleWorkstreams.map((ws) => renderCard(ws, false))}
             </div>
@@ -1343,7 +1675,7 @@ export default function CaptainWorkstreamsDrawer({
               {showCompleted && (
                 <div
                   data-testid="captain-workstreams-completed-list"
-                  className="flex flex-col gap-2.5 mt-2"
+                  className="flex flex-col gap-1.5 mt-1.5"
                 >
                   {dismissedWorkstreams.map((ws) => renderCard(ws, true))}
                 </div>
@@ -1352,6 +1684,7 @@ export default function CaptainWorkstreamsDrawer({
           )}
         </div>
       </aside>
+      {renderOverflowMenu()}
       {stopConfirmTarget && (
         <CaptainStopWorkstreamConfirmModal
           target={stopConfirmTarget}

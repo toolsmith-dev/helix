@@ -1294,17 +1294,25 @@ describe("SessionView Captain Mode integration", () => {
       expect(screen.getByTestId("captain-workstreams-drawer")).toBeTruthy();
     });
 
+    fireEvent.click(
+      screen.getByTestId("captain-workstream-menu-trigger-ws-ready"),
+    );
     fireEvent.click(screen.getByTestId("captain-workstream-dismiss-ws-ready"));
     await waitFor(() => {
       expect(dismissCaptainWorkstreamMock).toHaveBeenCalledWith("ws-ready");
       expect(screen.getByTestId("captain-workstreams-toggle").textContent).toContain("1");
     });
 
-    // Expand Completed (2) and restore ws-ready
+    // Expand Completed (2) and restore ws-ready via overflow menu
     fireEvent.click(screen.getByTestId("captain-workstreams-completed-toggle"));
     await waitFor(() => {
-      expect(screen.getByTestId("captain-workstream-restore-ws-ready")).toBeTruthy();
+      expect(
+        screen.getByTestId("captain-workstream-menu-trigger-ws-ready"),
+      ).toBeTruthy();
     });
+    fireEvent.click(
+      screen.getByTestId("captain-workstream-menu-trigger-ws-ready"),
+    );
     fireEvent.click(screen.getByTestId("captain-workstream-restore-ws-ready"));
     await waitFor(() => {
       expect(restoreCaptainWorkstreamMock).toHaveBeenCalledWith("ws-ready");
@@ -1564,6 +1572,7 @@ describe("SessionView Captain Mode integration", () => {
       });
     });
 
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-b"));
     fireEvent.click(screen.getByTestId("captain-workstream-dismiss-ws-b"));
     expect(screen.getByTestId("captain-workstreams-toggle-count")).toHaveTextContent("1");
     expect(screen.queryByTestId("captain-workstream-ws-b")).toBeNull();
@@ -1652,6 +1661,7 @@ describe("SessionView Captain Mode integration", () => {
     );
     const callsBeforeMutation = listCaptainWorkstreamsMock.mock.calls.length;
 
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-b"));
     fireEvent.click(screen.getByTestId("captain-workstream-dismiss-ws-b"));
     expect(screen.getByTestId("captain-workstreams-toggle-count")).toHaveTextContent("1");
     expect(screen.queryByTestId("captain-workstream-ws-b")).toBeNull();
@@ -1806,6 +1816,7 @@ describe("SessionView Captain Mode integration", () => {
       expect(listCaptainWorkstreamsMock).toHaveBeenCalledTimes(2);
     });
 
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-b"));
     fireEvent.click(screen.getByTestId("captain-workstream-dismiss-ws-b"));
     await waitFor(() => {
       expect(screen.getByTestId("captain-workstreams-toggle-count")).toHaveTextContent("1");
@@ -1883,7 +1894,9 @@ describe("SessionView Captain Mode integration", () => {
     });
     fireEvent.click(screen.getByTestId("captain-workstreams-completed-toggle"));
     await waitFor(() => {
-      expect(screen.getByTestId("captain-workstream-restore-ws-b")).toBeTruthy();
+      expect(
+        screen.getByTestId("captain-workstream-menu-trigger-ws-b"),
+      ).toBeTruthy();
     });
 
     listCaptainWorkstreamsMock.mockImplementation(() =>
@@ -1893,6 +1906,7 @@ describe("SessionView Captain Mode integration", () => {
     );
     const callsBeforeMutation = listCaptainWorkstreamsMock.mock.calls.length;
 
+    fireEvent.click(screen.getByTestId("captain-workstream-menu-trigger-ws-b"));
     fireEvent.click(screen.getByTestId("captain-workstream-restore-ws-b"));
     await waitFor(() => {
       expect(screen.getByTestId("captain-workstream-ws-b")).toBeTruthy();
@@ -2244,7 +2258,9 @@ describe("SessionView Captain Mode integration", () => {
       expect(
         screen.getByTestId("captain-workstream-teamwork-ws-tw-2").textContent,
       ).toBe("Teamwork 0/3");
-      expect(screen.getByText("Running")).toBeTruthy();
+      expect(
+        screen.getByTestId("captain-workstream-status-dot-ws-tw-1"),
+      ).toHaveAttribute("aria-label", "Running");
       expect(screen.getByText("Needs approval")).toBeTruthy();
     });
   });
@@ -3824,10 +3840,13 @@ describe("SessionView Captain Mode integration", () => {
           />,
         );
 
-        const refBtn = await screen.findByTestId(
-          "captain-workstream-reference-ws-1",
+        const menuTrigger = await screen.findByTestId(
+          "captain-workstream-menu-trigger-ws-1",
         );
-        fireEvent.click(refBtn);
+        fireEvent.click(menuTrigger);
+        fireEvent.click(
+          screen.getByTestId("captain-workstream-menu-reference-ws-1"),
+        );
 
         await waitFor(() => {
           expect(
