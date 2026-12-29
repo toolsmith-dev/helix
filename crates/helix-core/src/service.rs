@@ -3871,6 +3871,13 @@ pub async fn delete_session_with_events(
         }
     }
 
+    for sid in &deleted_session_ids {
+        acp_manager
+            .workstream_governor
+            .cancel_if_queued(sink.cloned(), Some(db), acp_manager, sid)
+            .await;
+    }
+
     if let Ok(mut active) = acp_manager.active_turns.lock() {
         for sid in &deleted_session_ids {
             active.remove(sid);

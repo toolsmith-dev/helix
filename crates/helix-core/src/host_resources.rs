@@ -560,9 +560,18 @@ pub async fn count_active_local_workstreams(
 
     // Internal Teamwork worker/planner sessions are governed by Teamwork's own
     // `max_parallel_workers`, not counted as separate top-level local workstreams.
+    // `RemoteWorker` bindings belong to an off-host coordinator's Teamwork run (no local
+    // `teamwork_runs` row exists on this host), so they ARE counted as active local workstreams.
     let teamwork_bound_ids: HashSet<String> = {
         let bindings = mgr.teamwork_session_bindings.lock().await;
-        bindings.keys().cloned().collect()
+        bindings
+            .iter()
+            .filter_map(|(sid, binding)| match binding {
+                crate::teamwork::TeamworkSessionBinding::Planner { .. }
+                | crate::teamwork::TeamworkSessionBinding::Worker { .. } => Some(sid.clone()),
+                crate::teamwork::TeamworkSessionBinding::RemoteWorker { .. } => None,
+            })
+            .collect()
     };
 
     for sid in candidate_session_ids {

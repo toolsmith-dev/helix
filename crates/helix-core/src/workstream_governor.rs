@@ -134,11 +134,60 @@ pub enum QueuedWorkstreamKind {
     Teamwork,
 }
 
+/// One-shot signal used by [`QueuedWorkstreamPayload::Waiter`] to notify a caller-managed
+/// workstream (such as a remote worker task or peer `dispatch_prompt` turn) when the governor
+/// admits it from the FIFO queue or cancels it while queued.
+#[derive(Clone)]
+pub struct QueuedSlotSignal {
+    tx: Arc<StdMutex<Option<tokio::sync::oneshot::Sender<Result<(), String>>>>>,
+}
+
+impl std::fmt::Debug for QueuedSlotSignal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QueuedSlotSignal").finish()
+    }
+}
+
+impl QueuedSlotSignal {
+    pub fn pair() -> (Self, tokio::sync::oneshot::Receiver<Result<(), String>>) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        (
+            Self {
+                tx: Arc::new(StdMutex::new(Some(tx))),
+            },
+            rx,
+        )
+    }
+
+    /// Notify the waiting caller that it has been admitted. Returns `false` if the receiver
+    /// was already dropped or previously notified.
+    pub fn notify_admitted(&self) -> bool {
+        let sender = self.tx.lock().ok().and_then(|mut g| g.take());
+        match sender {
+            Some(tx) => tx.send(Ok(())).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Notify the waiting caller that it was cancelled while queued.
+    pub fn notify_cancelled(&self, reason: String) {
+        if let Some(tx) = self.tx.lock().ok().and_then(|mut g| g.take()) {
+            let _ = tx.send(Err(reason));
+        }
+    }
+}
+
 /// Execution payload held while a local workstream waits in the FIFO resource queue.
 #[derive(Debug, Clone)]
 pub enum QueuedWorkstreamPayload {
     SessionPrompt { prompt: String },
     TeamworkRun { input: StartTeamworkRunInput },
+    /// Caller-managed execution waiting on a governor admission slot (used by remote worker
+    /// `PeerWorkerManager::start_task`, peer `dispatch_prompt`, and `start_teamwork_run`).
+    Waiter {
+        kind: QueuedWorkstreamKind,
+        signal: QueuedSlotSignal,
+    },
 }
 
 impl QueuedWorkstreamPayload {
@@ -146,6 +195,7 @@ impl QueuedWorkstreamPayload {
         match self {
             QueuedWorkstreamPayload::SessionPrompt { .. } => QueuedWorkstreamKind::Session,
             QueuedWorkstreamPayload::TeamworkRun { .. } => QueuedWorkstreamKind::Teamwork,
+            QueuedWorkstreamPayload::Waiter { kind, .. } => *kind,
         }
     }
 }
@@ -399,6 +449,13 @@ impl LocalWorkstreamGovernor {
             .unwrap_or_default()
     }
 
+    pub fn is_in_flight(&self, session_id: &str) -> bool {
+        self.in_flight_sessions
+            .lock()
+            .map(|s| s.contains(session_id))
+            .unwrap_or(false)
+    }
+
     pub fn mark_helper_in_flight(&self, session_id: &str) {
         if let Ok(mut set) = self.in_flight_helpers.lock() {
             set.insert(session_id.to_string());
@@ -426,23 +483,34 @@ impl LocalWorkstreamGovernor {
             .unwrap_or_default()
     }
 
-    /// Check whether this launch belongs to an already-admitted Teamwork orchestrator
+    /// Check whether this launch belongs to an already-admitted local Teamwork orchestrator
     /// spawning internal worker/planner tasks. Those are governed by Teamwork's own
     /// `max_parallel_workers` and must never deadlock on the top-level local cap.
+    ///
+    /// Note: `TeamworkSessionBinding::RemoteWorker` belongs to an off-host coordinator's
+    /// Teamwork run (there is no local parent Teamwork run holding a slot on this host), so
+    /// remote worker tasks ARE governed by this host's `LocalWorkstreamGovernor`.
     pub async fn is_teamwork_internal_session(
         acp_manager: &AcpSessionManager,
         session_id: &str,
         calling_session_id: Option<&str>,
     ) -> bool {
+        let is_local_internal = |b: &crate::teamwork::TeamworkSessionBinding| {
+            matches!(
+                b,
+                crate::teamwork::TeamworkSessionBinding::Planner { .. }
+                    | crate::teamwork::TeamworkSessionBinding::Worker { .. }
+            )
+        };
         let bindings = acp_manager.teamwork_session_bindings.lock().await;
-        if bindings.contains_key(session_id) {
+        if bindings.get(session_id).is_some_and(is_local_internal) {
             return true;
         }
         if let Some(caller) = calling_session_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            if bindings.contains_key(caller) {
+            if bindings.get(caller).is_some_and(is_local_internal) {
                 return true;
             }
         }
@@ -780,6 +848,10 @@ impl LocalWorkstreamGovernor {
             ok: true,
         };
 
+        if let QueuedWorkstreamPayload::Waiter { ref signal, .. } = removed.payload {
+            signal.notify_cancelled("Cancelled while queued".to_string());
+        }
+
         emit_workstream_lifecycle_event(
             &db,
             &acp_manager,
@@ -814,6 +886,10 @@ impl LocalWorkstreamGovernor {
         let Some(entry) = removed else {
             return false;
         };
+
+        if let QueuedWorkstreamPayload::Waiter { ref signal, .. } = entry.payload {
+            signal.notify_cancelled("Cancelled while queued".to_string());
+        }
 
         if let Some(db) = db {
             emit_workstream_lifecycle_event(
@@ -904,6 +980,14 @@ impl LocalWorkstreamGovernor {
                         gov.trigger_drain(sink, db, acp_manager);
                     }
                 });
+            }
+            QueuedWorkstreamPayload::Waiter { signal, .. } => {
+                if !signal.notify_admitted() {
+                    // Waiting caller was already dropped/cancelled; release the reserved
+                    // slot immediately and continue draining any remaining queued items.
+                    gov.unmark_in_flight(&sid);
+                    gov.trigger_drain(sink, db, acp_manager);
+                }
             }
         }
     }

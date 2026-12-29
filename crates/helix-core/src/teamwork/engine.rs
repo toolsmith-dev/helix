@@ -1198,6 +1198,283 @@ pub async fn ensure_teamwork_run_integration_worktree(
     Ok(Some((wt_path, wt_branch)))
 }
 
+/// Start a Teamwork run routed through this host's `LocalWorkstreamGovernor` when the
+/// run will execute locally (e.g., peer-dispatched remote-native Teamwork runs arriving at
+/// `helix-server`'s `start_teamwork_run` RPC).
+///
+/// - If the target session is remote (targets another worker node or a cloud/remote agent)
+///   or is already marked in-flight by the caller, delegates directly to `start_teamwork_run`.
+/// - If admitted immediately, delegates to `start_teamwork_run` and releases the temporary
+///   in-flight marker once the `'planning'` row is persisted.
+/// - If queued by the governor, inserts the `teamwork_runs` row with `status = 'queued'`,
+///   returns it immediately (avoiding HTTP timeouts), and automatically transitions it to
+///   `'planning'` and launches `run_planner_phase` when the governor admits it.
+pub async fn start_teamwork_run_governed(
+    sink: Option<Arc<dyn EventSink>>,
+    db: Db,
+    acp_manager: Arc<AcpSessionManager>,
+    input: StartTeamworkRunInput,
+) -> Result<TeamworkRun, String> {
+    let goal = input.goal_prompt.trim().to_string();
+    if goal.is_empty() {
+        return Err("Goal prompt cannot be empty".to_string());
+    }
+    let session = service::get_session(&db, input.session_id.clone()).await?;
+    let is_remote = service::session_is_remote_workstream(&db, &session.id).await;
+    if is_remote || acp_manager.workstream_governor.is_in_flight(&session.id) {
+        return Box::pin(start_teamwork_run(sink, db, acp_manager, input)).await;
+    }
+
+    let project_name: Option<String> = if let Some(ref pid) = session.project_id {
+        service::get_project(&db, pid.clone())
+            .await
+            .ok()
+            .map(|p| p.name)
+    } else {
+        None
+    };
+
+    let (slot_signal, admit_rx) = crate::workstream_governor::QueuedSlotSignal::pair();
+    let submit = acp_manager
+        .workstream_governor
+        .submit_or_enqueue(
+            sink.clone(),
+            db.clone(),
+            Arc::clone(&acp_manager),
+            crate::workstream_governor::WorkstreamLaunchRequest {
+                session_id: session.id.clone(),
+                title: session.title.clone(),
+                project_id: session.project_id.clone(),
+                project_name,
+                parent_session_id: session.parent_session_id.clone(),
+                is_remote: false,
+                worker_node_id: None,
+                calling_session_id: None,
+                payload: crate::workstream_governor::QueuedWorkstreamPayload::Waiter {
+                    kind: crate::workstream_governor::QueuedWorkstreamKind::Teamwork,
+                    signal: slot_signal,
+                },
+            },
+        )
+        .await?;
+
+    match submit {
+        crate::workstream_governor::SubmitWorkstreamOutcome::Admitted { bypassed_governor } => {
+            let res = Box::pin(start_teamwork_run(
+                sink.clone(),
+                db.clone(),
+                Arc::clone(&acp_manager),
+                input,
+            ))
+            .await;
+            if !bypassed_governor {
+                acp_manager.workstream_governor.unmark_in_flight(&session.id);
+                if res.is_err() {
+                    acp_manager.workstream_governor.trigger_drain(
+                        sink,
+                        db,
+                        Arc::clone(&acp_manager),
+                    );
+                }
+            }
+            res
+        }
+        crate::workstream_governor::SubmitWorkstreamOutcome::Queued(summary) => {
+            ensure_teamwork_mcp_attached(&db, sink.as_ref(), &acp_manager).await;
+            if session.workstream_dismissed_at.is_some() {
+                let _ = crate::captain::clear_workstream_dismissed_if_needed(&db, &input.session_id)
+                    .await;
+            }
+            let cfg = resolve_run_config(&db, &input).await?;
+            validate_teamwork_agents(&db, &input.session_id, &cfg).await?;
+            let cfg_json = serde_json::to_string(&cfg).map_err(|e| e.to_string())?;
+
+            let run_id = Uuid::new_v4().to_string();
+            let now = Utc::now();
+            query(
+                "INSERT INTO teamwork_runs (id, session_id, preset_id, goal_prompt, status, config_json, started_at, completed_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'queued', ?, ?, NULL, ?, ?)",
+            )
+            .bind(&run_id)
+            .bind(&input.session_id)
+            .bind(&input.preset_id)
+            .bind(&goal)
+            .bind(&cfg_json)
+            .bind(&now)
+            .bind(&now)
+            .bind(&now)
+            .execute(&db)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            persist_teamwork_goal_user_message(
+                &db,
+                &input.session_id,
+                &goal,
+                now,
+                input.render_markdown,
+            )
+            .await?;
+
+            let _ = add_teamwork_note(
+                &db,
+                sink.as_ref(),
+                run_id.clone(),
+                None,
+                "system".to_string(),
+                "Orchestrator".to_string(),
+                "status".to_string(),
+                format!(
+                    "Queued waiting for worker resources (position {}): {}",
+                    summary.position, summary.reason_detail
+                ),
+            )
+            .await;
+
+            let run = get_teamwork_run(&db, &run_id).await?;
+            emit_run_updated(sink.as_ref(), &run);
+            emit_project_activity_for_session(&db, &acp_manager, sink.as_ref(), &run.session_id)
+                .await;
+
+            let (run_notify, mut cancel_rx) = match try_claim_active_run(&acp_manager, &run_id).await {
+                Some(handles) => handles,
+                None => {
+                    let (tx, rx) = watch::channel(false);
+                    let notify = Arc::new(tokio::sync::Notify::new());
+                    acp_manager
+                        .teamwork_run_notifiers
+                        .lock()
+                        .await
+                        .insert(run_id.clone(), notify.clone());
+                    acp_manager
+                        .teamwork_cancel_tokens
+                        .lock()
+                        .await
+                        .insert(run_id.clone(), tx);
+                    (notify, rx)
+                }
+            };
+
+            let run_id_bg = run_id.clone();
+            let session_id_bg = input.session_id.clone();
+            let db_bg = db.clone();
+            let acp_bg = Arc::clone(&acp_manager);
+            let sink_bg = sink.clone();
+            tokio::spawn(async move {
+                let admitted = tokio::select! {
+                    res = admit_rx => matches!(res, Ok(Ok(()))),
+                    _ = async {
+                        while !*cancel_rx.borrow() {
+                            if cancel_rx.changed().await.is_err() {
+                                break;
+                            }
+                        }
+                    } => {
+                        acp_bg
+                            .workstream_governor
+                            .cancel_if_queued(sink_bg.clone(), Some(&db_bg), &acp_bg, &session_id_bg)
+                            .await;
+                        false
+                    }
+                };
+
+                if !admitted || *cancel_rx.borrow() {
+                    if admitted {
+                        acp_bg.workstream_governor.unmark_in_flight(&session_id_bg);
+                        acp_bg.workstream_governor.trigger_drain(
+                            sink_bg.clone(),
+                            db_bg.clone(),
+                            Arc::clone(&acp_bg),
+                        );
+                    }
+                    if let Ok(cur) = get_teamwork_run(&db_bg, &run_id_bg).await {
+                        if !is_terminal_run_status(&cur.status) {
+                            let _ = set_run_status(
+                                &db_bg,
+                                sink_bg.as_ref(),
+                                &run_id_bg,
+                                "cancelled",
+                                None,
+                            )
+                            .await;
+                        }
+                    }
+                    return;
+                }
+
+                // Transition queued -> planning now that the governor has admitted this run.
+                if let Err(err) =
+                    set_run_status(&db_bg, sink_bg.as_ref(), &run_id_bg, "planning", None).await
+                {
+                    eprintln!(
+                        "[helix] Failed to transition queued teamwork run {} to planning: {}",
+                        run_id_bg, err
+                    );
+                    acp_bg.workstream_governor.unmark_in_flight(&session_id_bg);
+                    acp_bg.workstream_governor.trigger_drain(
+                        sink_bg,
+                        db_bg,
+                        Arc::clone(&acp_bg),
+                    );
+                    return;
+                }
+
+                // Release temporary in-flight marker now that `teamwork_runs.status = 'planning'`
+                // is persisted and counted by `count_active_local_workstreams`.
+                acp_bg.workstream_governor.unmark_in_flight(&session_id_bg);
+
+                if let Err(err) = ensure_teamwork_run_integration_worktree(
+                    sink_bg.as_ref(),
+                    &db_bg,
+                    &acp_bg,
+                    &run_id_bg,
+                )
+                .await
+                {
+                    let _ = add_teamwork_note(
+                        &db_bg,
+                        sink_bg.as_ref(),
+                        run_id_bg.clone(),
+                        None,
+                        "system".to_string(),
+                        "Orchestrator".to_string(),
+                        "status".to_string(),
+                        format!(
+                            "Warning: failed to create per-run integration worktree (continuing in project workspace): {}",
+                            err
+                        ),
+                    )
+                    .await;
+                }
+
+                acp_bg.teamwork_session_bindings.lock().await.insert(
+                    session_id_bg.clone(),
+                    TeamworkSessionBinding::Planner {
+                        run_id: run_id_bg.clone(),
+                    },
+                );
+                if let Some(stale) = acp_bg.sessions.lock().await.remove(&session_id_bg) {
+                    let _ = stale.client.close().await;
+                }
+
+                run_planner_phase(
+                    sink_bg,
+                    db_bg,
+                    acp_bg,
+                    run_id_bg,
+                    session_id_bg,
+                    goal,
+                    cfg,
+                    run_notify,
+                    cancel_rx,
+                )
+                .await;
+            });
+
+            Ok(run)
+        }
+    }
+}
+
 pub async fn start_teamwork_run(
     sink: Option<Arc<dyn EventSink>>,
     db: Db,
@@ -2679,6 +2956,12 @@ pub async fn cancel_teamwork_run(
     }
     if let Some(tx) = acp_manager.teamwork_cancel_tokens.lock().await.get(&run_id) {
         let _ = tx.send(true);
+    }
+    if let Ok(existing) = get_teamwork_run(&db, &run_id).await {
+        acp_manager
+            .workstream_governor
+            .cancel_if_queued(sink.clone(), Some(&db), &acp_manager, &existing.session_id)
+            .await;
     }
 
     let tasks = list_teamwork_tasks(&db, &run_id).await?;
