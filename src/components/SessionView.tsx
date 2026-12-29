@@ -23,6 +23,7 @@ import {
   ArrowRight,
   ArrowRightLeft,
   ArrowUp,
+  ArrowUpRight,
   Bot,
   BookmarkPlus,
   Brain,
@@ -49,6 +50,7 @@ import {
   GitPullRequest,
   Globe,
   GripVertical,
+  Hash,
   LayoutGrid,
   Loader2,
   Maximize2,
@@ -441,6 +443,7 @@ import {
   parseSlashArgAutocomplete,
   parseSlashLinkAutocomplete,
   parseSlashResumeAutocomplete,
+  parseSlashWorkstreamAutocomplete,
   resolveAgentSlashCommandInvocation,
   resolveConfigOptionForCommand,
   stripActiveSlashToken,
@@ -468,6 +471,17 @@ import {
   resolveMacroBadgesForDisplay,
   type ChatMessageBadges,
 } from "../utils/chatMessageBadges";
+import {
+  filterWorkstreamsForPicker,
+  findActiveWorkstreamToken,
+  prependWorkstreamPromptContext,
+  resolveWorkstreamPickerState,
+  stripActiveWorkstreamToken,
+  toSentWorkstreamBadge,
+  toWorkstreamRef,
+  type CaptainWorkstreamRef,
+  type WorkstreamPickerState,
+} from "../utils/captainWorkstreamRefs";
 import { stripMarkdownToPlainText } from "../utils/stripMarkdown";
 import { isMarkdownUserMessage } from "../utils/messageMetadata";
 import SentQuoteBadge from "./SentQuoteBadge";
@@ -1115,6 +1129,8 @@ export default function SessionView({
   const [captainWakeups, setCaptainWakeups] = useState<CaptainWakeup[]>([]);
   const [captainWorkstreamsLoading, setCaptainWorkstreamsLoading] =
     useState(false);
+  const [captainWorkstreamsLoaded, setCaptainWorkstreamsLoaded] =
+    useState(false);
   const [showCaptainWorkstreams, setShowCaptainWorkstreams] = useState(
     () =>
       session.session_kind === "captain" &&
@@ -1186,6 +1202,7 @@ export default function SessionView({
         return;
       }
       setCaptainWorkstreams(Array.isArray(list) ? list : []);
+      setCaptainWorkstreamsLoaded(true);
     } catch {
       // ignore transient errors
     } finally {
@@ -1718,6 +1735,7 @@ export default function SessionView({
   useEffect(() => {
     setCaptainLiveState(null);
     setCaptainWorkstreams([]);
+    setCaptainWorkstreamsLoaded(false);
     setCaptainWakeups([]);
     setCaptainLiveTraces([]);
     setCaptainInternalMessages([]);
@@ -3177,6 +3195,44 @@ export default function SessionView({
   const [attachedSkill, setAttachedSkill] = useState<AgentSkill | null>(null);
   const [attachedSlashCommand, setAttachedSlashCommand] =
     useState<SlashCommandItem | null>(null);
+  const [attachedWorkstreams, setAttachedWorkstreams] = useState<
+    CaptainWorkstreamRef[]
+  >([]);
+  const [selectedWorkstreamIndex, setSelectedWorkstreamIndex] = useState(0);
+  const [workstreamDismissed, setWorkstreamDismissed] = useState(false);
+  const workstreamItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const workerNodeNamesById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const node of workerNodes) {
+      if (node.id && node.name) {
+        map.set(node.id, node.name);
+      }
+    }
+    return map;
+  }, [workerNodes]);
+  const attachedWorkstreamIds = useMemo(
+    () => new Set(attachedWorkstreams.map((w) => w.sessionId)),
+    [attachedWorkstreams],
+  );
+  const attachWorkstreamRef = useCallback(
+    (ws: CaptainWorkstreamSummary | CaptainWorkstreamRef) => {
+      if (!isCaptainSession) return;
+      const ref: CaptainWorkstreamRef =
+        "agentConnectionId" in ws
+          ? toWorkstreamRef(ws, {
+              workerNodeName: ws.workerNodeId
+                ? (workerNodeNamesById.get(ws.workerNodeId) ?? null)
+                : null,
+            })
+          : ws;
+      setAttachedWorkstreams((prev) =>
+        prev.some((item) => item.sessionId === ref.sessionId)
+          ? prev
+          : [...prev, ref],
+      );
+    },
+    [isCaptainSession, workerNodeNamesById],
+  );
   const [selectedMacroIndex, setSelectedMacroIndex] = useState(0);
   const [macroDismissed, setMacroDismissed] = useState(false);
   const [selectedSkillIndex, setSelectedSkillIndex] = useState(0);
@@ -3755,6 +3811,7 @@ export default function SessionView({
       attachedMacros.length > 0 ||
       attachedSkill !== null ||
       attachedSlashCommand !== null ||
+      attachedWorkstreams.length > 0 ||
       browserComments.length > 0 ||
       diffComments.length > 0,
   );
@@ -5556,6 +5613,18 @@ export default function SessionView({
         text: quoteText,
       }));
     }
+    const pendingWorkstreams =
+      stringOverride !== null || payloadOverride !== null || !isCaptainSession
+        ? []
+        : [...attachedWorkstreams];
+    if (pendingWorkstreams.length > 0) {
+      sentChatBadges.workstreams = pendingWorkstreams.map((ws) => {
+        const live = captainWorkstreams.find(
+          (item) => item.sessionId === ws.sessionId,
+        );
+        return toSentWorkstreamBadge(live ?? ws);
+      });
+    }
     const pendingBrowserComments =
       stringOverride !== null
         ? []
@@ -5664,6 +5733,47 @@ export default function SessionView({
           await navigator.clipboard?.writeText(lastAssistant.content);
         } catch (err) {
           setError(String(err));
+        }
+        return;
+      }
+    }
+
+    const wsCmdMatch = isCaptainSession
+      ? text.match(/^\/(helix:ws|helix:workstream|ws|workstream)(?:\s+([\s\S]+))?$/i)
+      : null;
+    if (wsCmdMatch) {
+      const cmdName = wsCmdMatch[1].toLowerCase();
+      const baseName = cmdName.replace(/^helix:/, "");
+      const agentHasWsCmd = availableCommands.some(
+        (c) => c.name.toLowerCase() === baseName,
+      );
+      if (cmdName.startsWith("helix:") || !agentHasWsCmd) {
+        const arg = (wsCmdMatch[2] ?? "").trim();
+        setError(null);
+        if (!arg) {
+          setInput(`/${cmdName} `);
+          setComposerCursor(cmdName.length + 2);
+          setSlashDismissed(false);
+          setSelectedSlashIndex(0);
+          composerInputRef.current?.focus();
+          return;
+        }
+        const matchedWs = parseSlashWorkstreamAutocomplete(
+          `/${cmdName} ${arg}`,
+          captainWorkstreams,
+          { excludeSessionIds: attachedWorkstreamIds },
+        )?.workstreams[0];
+        if (matchedWs) {
+          attachWorkstreamRef(matchedWs);
+          if (!usingOverride) {
+            setInput("");
+            setComposerCursor(0);
+            setFileResults([]);
+            setSlashDismissed(true);
+          }
+          composerInputRef.current?.focus();
+        } else {
+          setError(t("captain:workstreamRefs.pickerEmpty"));
         }
         return;
       }
@@ -5882,6 +5992,7 @@ export default function SessionView({
           setAttachedMacros([]);
           setAttachedSkill(null);
           setAttachedSlashCommand(null);
+          setAttachedWorkstreams([]);
           setBrowserComments([]);
           setDiffComments([]);
           setFileResults([]);
@@ -5940,6 +6051,14 @@ export default function SessionView({
             ? `${commentsForAgent}\n\n${combinedText}`
             : commentsForAgent
           : combinedText;
+    if (!fromQueue && pendingWorkstreams.length > 0) {
+      promptTextForAgent = prependWorkstreamPromptContext(
+        promptTextForAgent,
+        pendingWorkstreams,
+        captainWorkstreams,
+        { workerNodeNames: workerNodeNamesById },
+      );
+    }
 
     const displayText =
       displayTextAfterMacros ||
@@ -6038,11 +6157,13 @@ export default function SessionView({
         setAttachedMacros([]);
         setAttachedSkill(null);
         setAttachedSlashCommand(null);
+        setAttachedWorkstreams([]);
         setBrowserComments([]);
         setDiffComments([]);
         setFileResults([]);
         setSlashDismissed(false);
         setMentionDismissed(false);
+        setWorkstreamDismissed(false);
       }
       setError(null);
       try {
@@ -6073,6 +6194,7 @@ export default function SessionView({
       setAttachedMacros([]);
       setAttachedSkill(null);
       setAttachedSlashCommand(null);
+      setAttachedWorkstreams([]);
       setBrowserComments([]);
       setDiffComments([]);
       setFileResults([]);
@@ -6281,6 +6403,23 @@ export default function SessionView({
     }
 
     const turnSessionId = session.id;
+    const restorePendingWorkstreams = () => {
+      if (
+        usingOverride ||
+        pendingWorkstreams.length === 0 ||
+        !mountedRef.current ||
+        sessionIdRef.current !== turnSessionId
+      ) {
+        return;
+      }
+      setAttachedWorkstreams((prev) => {
+        const existingIds = new Set(prev.map((w) => w.sessionId));
+        const toRestore = pendingWorkstreams.filter(
+          (w) => !existingIds.has(w.sessionId),
+        );
+        return toRestore.length > 0 ? [...toRestore, ...prev] : prev;
+      });
+    };
     isLocalSendInFlightRef.current = true;
     setIsLocalSendInFlight(true);
     let startedPromptTurn = false;
@@ -6425,6 +6564,7 @@ export default function SessionView({
             setError(null);
           } else {
             turnErrored = true;
+            restorePendingWorkstreams();
             setToolCalls([]);
             setLiveSubagents([]);
             setPlanEntries([]);
@@ -6442,6 +6582,7 @@ export default function SessionView({
           }
         } catch {
           turnErrored = true;
+          restorePendingWorkstreams();
           setToolCalls([]);
           setLiveSubagents([]);
           setPlanEntries([]);
@@ -6452,6 +6593,10 @@ export default function SessionView({
           }
         }
       }
+    } catch (outerErr) {
+      turnErrored = true;
+      restorePendingWorkstreams();
+      setError(String(outerErr));
     } finally {
       isLocalSendInFlightRef.current = false;
       setIsLocalSendInFlight(false);
@@ -6999,6 +7144,7 @@ export default function SessionView({
     hasNewSession: Boolean(onNewSession),
     hasResume: Boolean(onResumeSession),
     hasSourceControl: Boolean(session.project_id),
+    isCaptain: isCaptainSession,
     agentSkills,
   });
   const matchingSlashCommands = activeSlashToken
@@ -7018,6 +7164,11 @@ export default function SessionView({
   const slashLinkMatch = session.project_id
     ? parseSlashLinkAutocomplete(input, linkableItems)
     : null;
+  const slashWorkstreamMatch = isCaptainSession
+    ? parseSlashWorkstreamAutocomplete(input, captainWorkstreams, {
+        excludeSessionIds: attachedWorkstreamIds,
+      })
+    : null;
   const isSlashArgOpen =
     slashArgMatch !== null &&
     !slashDismissed &&
@@ -7030,6 +7181,8 @@ export default function SessionView({
     slashLinkMatch !== null &&
     !slashDismissed &&
     (linkableLoading || slashLinkMatch.items.length > 0);
+  const isSlashWorkstreamOpen =
+    slashWorkstreamMatch !== null && !slashDismissed;
   const isSlashCommandOpen =
     activeSlashToken !== null &&
     !slashDismissed &&
@@ -7038,14 +7191,17 @@ export default function SessionView({
     isSlashCommandOpen ||
     isSlashArgOpen ||
     isSlashResumeOpen ||
-    isSlashLinkOpen;
+    isSlashLinkOpen ||
+    isSlashWorkstreamOpen;
   const activeSlashCount = isSlashArgOpen
     ? slashArgMatch.choices.length
     : isSlashResumeOpen
       ? slashResumeMatch.targets.length
       : isSlashLinkOpen
         ? slashLinkMatch.items.length
-        : matchingSlashCommands.length;
+        : isSlashWorkstreamOpen
+          ? slashWorkstreamMatch.workstreams.length
+          : matchingSlashCommands.length;
 
   useEffect(() => {
     setSelectedSlashIndex(0);
@@ -7059,6 +7215,8 @@ export default function SessionView({
     slashResumeMatch?.targets.length,
     slashLinkMatch?.query,
     slashLinkMatch?.items.length,
+    slashWorkstreamMatch?.query,
+    slashWorkstreamMatch?.workstreams.length,
   ]);
 
   useEffect(() => {
@@ -7254,7 +7412,15 @@ export default function SessionView({
       if (!isLoading || isStopping) return;
       if (e.defaultPrevented) return;
       if (hasOpenModalDialog() || openMenu) return;
-      if (isSlashOpen || isMacroOpen || isSkillOpen || isMentionOpen) return;
+      if (
+      isSlashOpen ||
+      isMacroOpen ||
+      isSkillOpen ||
+      isMentionOpen ||
+      isWorkstreamOpen
+    ) {
+      return;
+    }
       if (voiceState.phase === "recording") return;
 
       const normalized = normalizeShortcut(activeSettings.workspaceShortcuts.stopTurn);
@@ -7519,10 +7685,49 @@ export default function SessionView({
     setSlashDismissed(
       cmd.source !== "config" &&
         cmd.localAction !== "resume" &&
-        cmd.localAction !== "link",
+        cmd.localAction !== "link" &&
+        cmd.localAction !== "workstream",
     );
     focusComposerInput(nextCursor);
   };
+
+  const selectSlashWorkstream = (ws: CaptainWorkstreamSummary) => {
+    attachWorkstreamRef(ws);
+    setInput("");
+    setComposerCursor(0);
+    setSelectedSlashIndex(0);
+    setSlashDismissed(true);
+    focusComposerInput(0);
+  };
+
+  const attachWorkstreamById = useCallback(
+    (wsId: string) => {
+      if (!isCaptainSession) return;
+      const live = captainWorkstreams.find((w) => w.sessionId === wsId);
+      if (live) {
+        attachWorkstreamRef(live);
+      } else {
+        attachWorkstreamRef({
+          sessionId: wsId,
+          title: t("captain:messageCard.sessionFallback", {
+            id: wsId.slice(0, 8),
+          }),
+        });
+      }
+      if (isMobileViewport) {
+        setIsMobileComposerExpanded(true);
+      }
+      focusComposerInput();
+    },
+    [
+      attachWorkstreamRef,
+      captainWorkstreams,
+      focusComposerInput,
+      isCaptainSession,
+      isMobileViewport,
+      t,
+    ],
+  );
 
   const selectResumeTarget = async (target: ResumeTarget) => {
     setInput("");
@@ -7647,6 +7852,55 @@ export default function SessionView({
     setAttachedSkill(skill);
     setSelectedSkillIndex(0);
     setSkillDismissed(true);
+    focusComposerInput(nextCursor);
+  };
+
+  const activeWorkstreamToken =
+    isCaptainSession &&
+    !isSlashOpen &&
+    !isMentionOpen &&
+    !isMacroOpen &&
+    !isSkillOpen
+      ? findActiveWorkstreamToken(input, composerCursor)
+      : null;
+  const matchingWorkstreams = useMemo(
+    () =>
+      activeWorkstreamToken
+        ? filterWorkstreamsForPicker(
+            captainWorkstreams,
+            activeWorkstreamToken.query,
+            { excludeSessionIds: attachedWorkstreamIds },
+          )
+        : [],
+    [activeWorkstreamToken, captainWorkstreams, attachedWorkstreamIds],
+  );
+  const isWorkstreamOpen =
+    isCaptainSession &&
+    activeWorkstreamToken !== null &&
+    !workstreamDismissed;
+
+  useEffect(() => {
+    setSelectedWorkstreamIndex(0);
+  }, [activeWorkstreamToken?.query, matchingWorkstreams.length]);
+
+  useEffect(() => {
+    if (!isWorkstreamOpen) return;
+    workstreamItemRefs.current[selectedWorkstreamIndex]?.scrollIntoView?.({
+      block: "nearest",
+    });
+  }, [isWorkstreamOpen, selectedWorkstreamIndex]);
+
+  const selectWorkstreamFromHash = (ws: CaptainWorkstreamSummary) => {
+    if (!activeWorkstreamToken) return;
+    const { nextInput, nextCursor } = stripActiveWorkstreamToken(
+      input,
+      activeWorkstreamToken,
+    );
+    setInput(nextInput);
+    setComposerCursor(nextCursor);
+    attachWorkstreamRef(ws);
+    setSelectedWorkstreamIndex(0);
+    setWorkstreamDismissed(true);
     focusComposerInput(nextCursor);
   };
 
@@ -7782,6 +8036,16 @@ export default function SessionView({
           void selectLinkTarget(target);
           return;
         }
+        if (isSlashWorkstreamOpen && slashWorkstreamMatch) {
+          const target =
+            slashWorkstreamMatch.workstreams[selectedSlashIndex] ??
+            slashWorkstreamMatch.workstreams[0];
+          if (!target) return;
+          e.preventDefault();
+          e.stopPropagation();
+          selectSlashWorkstream(target);
+          return;
+        }
         const target =
           matchingSlashCommands[selectedSlashIndex] ?? matchingSlashCommands[0];
         if (!target) return;
@@ -7861,6 +8125,48 @@ export default function SessionView({
       if (e.key === "Escape") {
         e.preventDefault();
         setSkillDismissed(true);
+        focusComposerInput();
+        return;
+      }
+    }
+    if (isWorkstreamOpen) {
+      if (e.key === "ArrowDown" && matchingWorkstreams.length > 0) {
+        e.preventDefault();
+        setSelectedWorkstreamIndex(
+          (prev) => (prev + 1) % matchingWorkstreams.length,
+        );
+        return;
+      }
+      if (e.key === "ArrowUp" && matchingWorkstreams.length > 0) {
+        e.preventDefault();
+        setSelectedWorkstreamIndex(
+          (prev) =>
+            (prev - 1 + matchingWorkstreams.length) % matchingWorkstreams.length,
+        );
+        return;
+      }
+      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+        const target =
+          matchingWorkstreams[selectedWorkstreamIndex] ??
+          matchingWorkstreams[0];
+        if (target) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.key === "Tab") {
+            lastAutocompleteTabAcceptAtRef.current = Date.now();
+          }
+          selectWorkstreamFromHash(target);
+          return;
+        }
+        if (e.key === "Tab") {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setWorkstreamDismissed(true);
         focusComposerInput();
         return;
       }
@@ -8285,6 +8591,9 @@ export default function SessionView({
     setAttachedMacros([]);
     setAttachedSkill(null);
     setAttachedSlashCommand(null);
+    setAttachedWorkstreams([]);
+    setWorkstreamDismissed(false);
+    setSelectedWorkstreamIndex(0);
     setPendingParentContext(null);
     if (sidePanelSessionIdRef.current !== session.id) {
       const savedSidePanel = getSessionSidePanelState(session.id);
@@ -10487,7 +10796,8 @@ export default function SessionView({
               msgBadges?.command ||
                 msgBadges?.skill ||
                 (msgBadges?.macros?.length ?? 0) > 0 ||
-                (msgBadges?.quotes?.length ?? 0) > 0,
+                (msgBadges?.quotes?.length ?? 0) > 0 ||
+                (msgBadges?.workstreams?.length ?? 0) > 0,
             );
             if (!cleanContent || hasBadges) continue;
             const match = extractAnsweredQuestionMatchForUserMessage(
@@ -10972,7 +11282,8 @@ export default function SessionView({
                     msgBadges?.command ||
                       msgBadges?.skill ||
                       (msgBadges?.macros?.length ?? 0) > 0 ||
-                      (msgBadges?.quotes?.length ?? 0) > 0,
+                      (msgBadges?.quotes?.length ?? 0) > 0 ||
+                      (msgBadges?.workstreams?.length ?? 0) > 0,
                   );
                   const isCommentOnly =
                     (msgComments.length > 0 || msgDiffComments.length > 0) &&
@@ -11198,6 +11509,72 @@ export default function SessionView({
                                 text={quote.text}
                               />
                             ))}
+                            {msgBadges?.workstreams?.map((wsBadge) => {
+                              const liveWs = captainWorkstreams.find(
+                                (w) => w.sessionId === wsBadge.sessionId,
+                              );
+                              const displayTitle = liveWs?.title || wsBadge.title;
+                              const isDeleted = Boolean(
+                                isCaptainSession &&
+                                  captainWorkstreamsLoaded &&
+                                  !liveWs,
+                              );
+                              const canOpen = Boolean(onOpenSession) && !isDeleted;
+                              const Icon = wsBadge.isProjectCaptain
+                                ? Compass
+                                : GitFork;
+                              if (!canOpen) {
+                                return (
+                                  <span
+                                    key={`${msg.id}-ws-${wsBadge.sessionId}`}
+                                    data-testid={`sent-workstream-badge-${wsBadge.sessionId}`}
+                                    data-workstream-deleted={
+                                      isDeleted ? "true" : undefined
+                                    }
+                                    title={
+                                      isDeleted
+                                        ? t(
+                                            "captain:workstreamRefs.sentBadgeDeletedTitle",
+                                          )
+                                        : displayTitle
+                                    }
+                                    className={cn(
+                                      "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-xs font-medium max-w-[240px]",
+                                      isDeleted
+                                        ? "border-dashed border-border/80 bg-muted/40 text-muted-foreground/80 line-through opacity-75"
+                                        : "border-border/80 bg-muted/50 text-foreground",
+                                    )}
+                                  >
+                                    <Icon className="h-3 w-3 shrink-0 opacity-75" />
+                                    <span className="truncate">
+                                      {displayTitle}
+                                    </span>
+                                  </span>
+                                );
+                              }
+                              return (
+                                <button
+                                  key={`${msg.id}-ws-${wsBadge.sessionId}`}
+                                  type="button"
+                                  data-testid={`sent-workstream-badge-${wsBadge.sessionId}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenSession?.(wsBadge.sessionId);
+                                  }}
+                                  title={t(
+                                    "captain:workstreamRefs.sentBadgeOpenTitle",
+                                    { title: displayTitle },
+                                  )}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-indigo-500/35 bg-indigo-500/12 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-xs font-medium transition-colors max-w-[240px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/50"
+                                >
+                                  <Icon className="h-3 w-3 shrink-0 opacity-85" />
+                                  <span className="truncate">
+                                    {displayTitle}
+                                  </span>
+                                  <ArrowUpRight className="h-3 w-3 shrink-0 opacity-75" />
+                                </button>
+                              );
+                            })}
                           </div>
                           {msgBadges?.macros?.map((macro, macroIdx) => {
                             const expandKey = `${msg.id}:${macroIdx}`;
@@ -11514,6 +11891,7 @@ export default function SessionView({
                           sessionId={session.id}
                           workstreams={captainWorkstreams}
                           onOpenSession={onOpenSession}
+                          onReferenceWorkstream={attachWorkstreamById}
                           onOpenFile={openWorkspaceFile}
                           knownFiles={teamworkArtifacts}
                           notificationId={notifState.notificationId}
@@ -12338,6 +12716,109 @@ export default function SessionView({
                   )}
                 </div>
               </>
+            ) : isSlashWorkstreamOpen && slashWorkstreamMatch ? (
+              <>
+                <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+                    <GitFork className="h-3 w-3 text-indigo-500" />
+                    {t("captain:workstreamRefs.pickerTitle")}
+                  </span>
+                  <span className="text-[10px] text-muted-foreground truncate">
+                    {t("captain:workstreamRefs.pickerHint")} (
+                    {slashWorkstreamMatch.workstreams.length})
+                  </span>
+                </div>
+                <div
+                  role="listbox"
+                  data-testid="slash-workstream-picker"
+                  aria-label={t("captain:workstreamRefs.pickerAriaLabel")}
+                  className="max-h-56 overflow-y-auto p-1"
+                >
+                  {slashWorkstreamMatch.workstreams.length === 0 ? (
+                    <div className="px-2.5 py-2 text-xs text-muted-foreground">
+                      {slashWorkstreamMatch.query.trim()
+                        ? t("captain:workstreamRefs.pickerEmpty")
+                        : t("captain:workstreamRefs.pickerEmptyActive")}
+                    </div>
+                  ) : (
+                    slashWorkstreamMatch.workstreams.map((ws, idx) => {
+                      const isSelected = idx === selectedSlashIndex;
+                      const wsState: WorkstreamPickerState =
+                        resolveWorkstreamPickerState(ws);
+                      const isArchived = Boolean(ws.dismissedAt);
+                      const WsIcon = ws.isProjectCaptain ? Compass : GitFork;
+                      return (
+                        <button
+                          key={ws.sessionId}
+                          ref={(el) => {
+                            slashItemRefs.current[idx] = el;
+                          }}
+                          type="button"
+                          role="option"
+                          tabIndex={-1}
+                          aria-selected={isSelected}
+                          data-testid={`workstream-picker-option-${ws.sessionId}`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onMouseEnter={() => setSelectedSlashIndex(idx)}
+                          onClick={() => selectSlashWorkstream(ws)}
+                          className={cn(
+                            "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs transition-colors",
+                            isSelected
+                              ? "bg-accent text-accent-foreground"
+                              : "hover:bg-accent/60",
+                          )}
+                        >
+                          <div className="min-w-0 flex items-center gap-1.5">
+                            <WsIcon className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                            <span className="font-medium truncate">
+                              {ws.title}
+                            </span>
+                            {ws.projectName && (
+                              <span className="text-[10px] text-muted-foreground truncate max-w-[110px]">
+                                {ws.projectName}
+                              </span>
+                            )}
+                            {ws.worktreeBranch && (
+                              <span className="hidden sm:inline-flex items-center gap-0.5 text-[10px] font-mono text-muted-foreground truncate max-w-[120px]">
+                                <GitBranch className="h-2.5 w-2.5 shrink-0" />
+                                <span className="truncate">
+                                  {ws.worktreeBranch}
+                                </span>
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {isArchived && (
+                              <span
+                                data-testid={`workstream-picker-archived-${ws.sessionId}`}
+                                className="px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border/70 text-[9px] font-semibold"
+                              >
+                                {t("captain:workstreamRefs.pickerArchivedBadge")}
+                              </span>
+                            )}
+                            <span
+                              className={cn(
+                                "px-1.5 py-0.5 rounded text-[9px] font-semibold capitalize",
+                                wsState === "needs_you" || wsState === "queued"
+                                  ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                  : wsState === "failed"
+                                    ? "bg-red-500/15 text-red-700 dark:text-red-300"
+                                    : wsState === "running"
+                                      ? "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300"
+                                      : wsState === "ready" || wsState === "merged"
+                                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                        : "bg-muted text-muted-foreground",
+                              )}
+                            >
+                              {wsState.replace("_", " ")}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </>
             ) : (
               <>
                 <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between">
@@ -12524,6 +13005,108 @@ export default function SessionView({
                   </button>
                 );
               })}
+            </div>
+          </div>
+        )}
+
+        {isWorkstreamOpen && activeWorkstreamToken && (
+          <div className="absolute bottom-full left-3 right-3 mb-1.5 rounded-lg border border-border bg-card text-card-foreground shadow-lg z-50 overflow-hidden flex flex-col">
+            <div className="px-2.5 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between gap-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+                <Hash className="h-3 w-3 text-indigo-500" />
+                {t("captain:workstreamRefs.pickerTitle")}
+              </span>
+              <span className="text-[10px] text-muted-foreground truncate">
+                {t("captain:workstreamRefs.pickerHint")} ({matchingWorkstreams.length})
+              </span>
+            </div>
+            <div
+              role="listbox"
+              data-testid="hash-workstream-picker"
+              aria-label={t("captain:workstreamRefs.pickerAriaLabel")}
+              className="max-h-56 overflow-y-auto p-1"
+            >
+              {matchingWorkstreams.length === 0 ? (
+                <div className="px-2.5 py-2 text-xs text-muted-foreground">
+                  {activeWorkstreamToken.query.trim()
+                    ? t("captain:workstreamRefs.pickerEmpty")
+                    : t("captain:workstreamRefs.pickerEmptyActive")}
+                </div>
+              ) : (
+                matchingWorkstreams.map((ws, idx) => {
+                  const isSelected = idx === selectedWorkstreamIndex;
+                  const wsState: WorkstreamPickerState =
+                    resolveWorkstreamPickerState(ws);
+                  const isArchived = Boolean(ws.dismissedAt);
+                  const WsIcon = ws.isProjectCaptain ? Compass : GitFork;
+                  return (
+                    <button
+                      key={ws.sessionId}
+                      ref={(el) => {
+                        workstreamItemRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      role="option"
+                      tabIndex={-1}
+                      aria-selected={isSelected}
+                      data-testid={`workstream-picker-option-${ws.sessionId}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onMouseEnter={() => setSelectedWorkstreamIndex(idx)}
+                      onClick={() => selectWorkstreamFromHash(ws)}
+                      className={cn(
+                        "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-left text-xs transition-colors",
+                        isSelected
+                          ? "bg-accent text-accent-foreground"
+                          : "hover:bg-accent/60",
+                      )}
+                    >
+                      <div className="min-w-0 flex items-center gap-1.5">
+                        <WsIcon className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                        <span className="font-medium truncate">{ws.title}</span>
+                        {ws.projectName && (
+                          <span className="text-[10px] text-muted-foreground truncate max-w-[110px]">
+                            {ws.projectName}
+                          </span>
+                        )}
+                        {ws.worktreeBranch && (
+                          <span className="hidden sm:inline-flex items-center gap-0.5 text-[10px] font-mono text-muted-foreground truncate max-w-[120px]">
+                            <GitBranch className="h-2.5 w-2.5 shrink-0" />
+                            <span className="truncate">
+                              {ws.worktreeBranch}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {isArchived && (
+                          <span
+                            data-testid={`workstream-picker-archived-${ws.sessionId}`}
+                            className="px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border/70 text-[9px] font-semibold"
+                          >
+                            {t("captain:workstreamRefs.pickerArchivedBadge")}
+                          </span>
+                        )}
+                        <span
+                          className={cn(
+                            "px-1.5 py-0.5 rounded text-[9px] font-semibold capitalize",
+                            wsState === "needs_you" || wsState === "queued"
+                              ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                              : wsState === "failed"
+                                ? "bg-red-500/15 text-red-700 dark:text-red-300"
+                                : wsState === "running"
+                                  ? "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300"
+                                  : wsState === "ready" || wsState === "merged"
+                                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                    : "bg-muted text-muted-foreground",
+                          )}
+                        >
+                          {wsState.replace("_", " ")}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
             </div>
           </div>
         )}
@@ -12964,6 +13547,43 @@ export default function SessionView({
               ))}
             </div>
           )}
+          {isCaptainSession && attachedWorkstreams.length > 0 && (
+            <div
+              data-testid="composer-workstream-chips"
+              className="flex flex-wrap gap-1.5 px-3 pt-2.5"
+            >
+              {attachedWorkstreams.map((ws) => {
+                const WsIcon = ws.isProjectCaptain ? Compass : GitFork;
+                return (
+                  <div
+                    key={ws.sessionId}
+                    data-testid={`composer-workstream-chip-${ws.sessionId}`}
+                    title={t("captain:workstreamRefs.chipTooltip", {
+                      title: ws.title,
+                    })}
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-indigo-500/35 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 text-xs max-w-[260px]"
+                  >
+                    <WsIcon className="h-3 w-3 shrink-0 opacity-85" />
+                    <span className="font-medium truncate">{ws.title}</span>
+                    <button
+                      type="button"
+                      aria-label={t("captain:workstreamRefs.chipRemoveAria", {
+                        title: ws.title,
+                      })}
+                      onClick={() =>
+                        setAttachedWorkstreams((prev) =>
+                          prev.filter((item) => item.sessionId !== ws.sessionId),
+                        )
+                      }
+                      className="text-indigo-700/70 dark:text-indigo-300/70 hover:text-indigo-900 dark:hover:text-indigo-100 shrink-0 cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           {quotedSnippets.length > 0 && (
             <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
               {quotedSnippets.map((snippet, idx) => (
@@ -13130,6 +13750,10 @@ export default function SessionView({
                         : t("composer.placeholderWorkingBtw")
                       : isLoading
                         ? t("composer.placeholderWorkingQueue")
+                      : isCaptainSession && attachedWorkstreams.length > 0
+                        ? attachedWorkstreams.length === 1
+                          ? t("composer.placeholderCaptainWorkstreamRef")
+                          : t("composer.placeholderCaptainWorkstreamRefs")
                       : isCaptainSession && teamworkEnabled
                         ? t("composer.placeholderCaptainTeamwork")
                       : teamworkEnabled
@@ -13153,6 +13777,7 @@ export default function SessionView({
                 setSlashDismissed(false);
                 setMacroDismissed(false);
                 setSkillDismissed(false);
+                setWorkstreamDismissed(false);
               }}
               onClick={(e) => {
                 setComposerCursor(
@@ -13888,14 +14513,29 @@ export default function SessionView({
         </>
         )}
 
-        {!isInactiveTile && (
-          <ContextHealthChip
-            sessionStats={sessionStats}
-            messageCount={conversationStats.messageCount}
-            isCaptainSession={isCaptainSession}
-            className="mt-1.5 ml-1.5"
-          />
-        )}
+        {!isInactiveTile &&
+          (isCaptainSession && !isMobileCompactComposer ? (
+            <div className="flex items-center justify-between gap-2 mt-1.5 px-1.5">
+              <ContextHealthChip
+                sessionStats={sessionStats}
+                messageCount={conversationStats.messageCount}
+                isCaptainSession={isCaptainSession}
+              />
+              <span
+                data-testid="captain-composer-workstream-hint"
+                className="text-[11px] text-muted-foreground/75 ml-auto"
+              >
+                {t("captain:workstreamRefs.composerHintWorkstreams")}
+              </span>
+            </div>
+          ) : (
+            <ContextHealthChip
+              sessionStats={sessionStats}
+              messageCount={conversationStats.messageCount}
+              isCaptainSession={isCaptainSession}
+              className="mt-1.5 ml-1.5"
+            />
+          ))}
 
         {!isSimpleMode && !isInactiveTile && !isMobileCompactComposer && (() => {
               const turns =
@@ -14946,6 +15586,14 @@ export default function SessionView({
                 setShowCaptainWorkstreams(false);
               }
               onOpenSession?.(wsId);
+            }}
+            onReferenceWorkstream={(ws) => {
+              attachWorkstreamRef(ws);
+              if (isMobileViewport) {
+                setShowCaptainWorkstreams(false);
+                setIsMobileComposerExpanded(true);
+              }
+              focusComposerInput();
             }}
             onCancelWorkstream={(wsId) => void handleCancelCaptainWorkstream(wsId)}
             onDismissWorkstream={(wsId) =>

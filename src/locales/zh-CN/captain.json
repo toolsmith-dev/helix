@@ -125,7 +125,14 @@
       "openProjectCaptainAria": "打开项目 Captain {{title}}",
       "openWorkstreamAria": "打开工作流 {{title}}",
       "openProjectCaptainTitle": "打开项目 Captain 会话",
-      "openWorkstreamTitle": "打开工作流会话"
+      "openWorkstreamTitle": "打开工作流会话",
+      "reference": "提问",
+      "referenceAria": "在 Captain 输入框中引用工作流 {{title}}",
+      "referenceTitle": "在 Captain 输入框中引用此工作流",
+      "copyRef": "复制引用",
+      "copyRefAria": "复制工作流 {{title}} 的引用",
+      "copyRefTitle": "复制工作流引用",
+      "copiedRef": "已复制！"
     },
     "stopConfirm": {
       "title": "停止工作流？",
@@ -152,7 +159,9 @@
     "acknowledgeTooltip": "确认并清除关联的收件箱通知",
     "workstreamsLabel": "工作流：",
     "sessionFallback": "会话 {{id}}",
-    "suggestedQuickReplies": "建议的快速回复"
+    "suggestedQuickReplies": "建议的快速回复",
+    "referenceWorkstreamAria": "在 Captain 输入框中引用工作流 {{title}}",
+    "referenceWorkstreamTitle": "在 Captain 输入框中引用"
   },
   "scopePicker": {
     "newCaptain": "新建领航员",
@@ -269,5 +278,18 @@
       "windowPercent": "占上下文窗口",
       "lastCompacted": "上次压缩"
     }
+  },
+  "workstreamRefs": {
+    "pickerTitle": "工作流",
+    "pickerHint": "输入关键词筛选 · 包含已归档",
+    "pickerEmpty": "没有匹配的工作流",
+    "pickerEmptyActive": "暂无活跃工作流",
+    "pickerArchivedBadge": "已归档",
+    "pickerAriaLabel": "引用工作流",
+    "chipRemoveAria": "移除工作流引用 {{title}}",
+    "chipTooltip": "引用的工作流：{{title}}",
+    "sentBadgeDeletedTitle": "工作流会话已不可用",
+    "sentBadgeOpenTitle": "打开工作流 {{title}}",
+    "composerHintWorkstreams": "# 引用工作流"
   }
 }

@@ -125,7 +125,14 @@
       "openProjectCaptainAria": "Open Project Captain {{title}}",
       "openWorkstreamAria": "Open workstream {{title}}",
       "openProjectCaptainTitle": "Open Project Captain session",
-      "openWorkstreamTitle": "Open workstream session"
+      "openWorkstreamTitle": "Open workstream session",
+      "reference": "Ask",
+      "referenceAria": "Reference workstream {{title}} in Captain composer",
+      "referenceTitle": "Reference this workstream in Captain composer",
+      "copyRef": "Copy reference",
+      "copyRefAria": "Copy reference for workstream {{title}}",
+      "copyRefTitle": "Copy workstream reference",
+      "copiedRef": "Copied!"
     },
     "stopConfirm": {
       "title": "Stop workstream?",
@@ -152,7 +159,9 @@
     "acknowledgeTooltip": "Acknowledge and clear linked Inbox notification",
     "workstreamsLabel": "Workstreams:",
     "sessionFallback": "Session {{id}}",
-    "suggestedQuickReplies": "Suggested quick replies"
+    "suggestedQuickReplies": "Suggested quick replies",
+    "referenceWorkstreamAria": "Reference workstream {{title}} in Captain composer",
+    "referenceWorkstreamTitle": "Reference in Captain composer"
   },
   "scopePicker": {
     "newCaptain": "New Captain",
@@ -269,5 +278,18 @@
       "windowPercent": "Of context window",
       "lastCompacted": "Last compacted"
     }
+  },
+  "workstreamRefs": {
+    "pickerTitle": "Workstreams",
+    "pickerHint": "Type to filter · includes archived",
+    "pickerEmpty": "No matching workstreams",
+    "pickerEmptyActive": "No active workstreams",
+    "pickerArchivedBadge": "Archived",
+    "pickerAriaLabel": "Reference a workstream",
+    "chipRemoveAria": "Remove workstream reference {{title}}",
+    "chipTooltip": "Referenced workstream: {{title}}",
+    "sentBadgeDeletedTitle": "Workstream session no longer available",
+    "sentBadgeOpenTitle": "Open workstream {{title}}",
+    "composerHintWorkstreams": "# for workstreams"
   }
 }

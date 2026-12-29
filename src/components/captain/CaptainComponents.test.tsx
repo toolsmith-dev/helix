@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import CaptainMessageCard from "./CaptainMessageCard";
 import CaptainStatusBar from "./CaptainStatusBar";
@@ -1560,6 +1560,101 @@ describe("CaptainWorkstreamsDrawer", () => {
       "captain-workstream-helper-badge-ws-helper-1",
     );
     expect(badge.textContent).toContain("Helper");
+  });
+
+  it("supports Reference (Ask) and Copy reference buttons next to Open in Row 4", async () => {
+    vi.useFakeTimers();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const onOpenSession = vi.fn();
+    const onReferenceWorkstream = vi.fn();
+
+    try {
+      render(
+        <CaptainWorkstreamsDrawer
+          workstreams={[sampleWorkstreams[0]]}
+          onOpenSession={onOpenSession}
+          onReferenceWorkstream={onReferenceWorkstream}
+        />,
+      );
+
+      const refBtn = screen.getByTestId("captain-workstream-reference-ws-1");
+      expect(refBtn.textContent).toContain("Ask");
+      fireEvent.click(refBtn);
+      expect(onReferenceWorkstream).toHaveBeenCalledTimes(1);
+      expect(onReferenceWorkstream).toHaveBeenCalledWith(sampleWorkstreams[0]);
+      expect(onOpenSession).not.toHaveBeenCalled();
+
+      const copyBtn = screen.getByTestId("captain-workstream-copy-ref-ws-1");
+      expect(copyBtn).toHaveAttribute(
+        "aria-label",
+        "Copy reference for workstream Implement auth middleware",
+      );
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(writeText).toHaveBeenCalledWith(
+        'Workstream "Implement auth middleware" (session_id: ws-1)',
+      );
+      expect(copyBtn).toHaveAttribute("aria-label", "Copied!");
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1600);
+      });
+      expect(copyBtn).toHaveAttribute(
+        "aria-label",
+        "Copy reference for workstream Implement auth middleware",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("CaptainMessageCard split workstream pills", () => {
+  it("renders split pills with separate Open and Reference buttons when onReferenceWorkstream is provided", () => {
+    const onOpenSession = vi.fn();
+    const onReferenceWorkstream = vi.fn();
+    const message: Message = {
+      id: "msg-split-1",
+      session_id: "cap-1",
+      role: "assistant",
+      content: "Auth workstream updated.",
+      visibility: "visible",
+      metadata_json: JSON.stringify({
+        captainMessageKind: "update",
+        relatedSessionIds: ["ws-1"],
+      }),
+      created_at: "2026-12-25T00:05:00Z",
+    };
+
+    render(
+      <CaptainMessageCard
+        message={message}
+        sessionId="cap-1"
+        workstreams={sampleWorkstreams}
+        onOpenSession={onOpenSession}
+        onReferenceWorkstream={onReferenceWorkstream}
+      />,
+    );
+
+    const pill = screen.getByTestId("captain-related-workstream-pill-ws-1");
+    const openBtn = within(pill).getByRole("button", {
+      name: "Implement auth middleware",
+    });
+    const refBtn = screen.getByTestId("captain-related-workstream-ref-ws-1");
+
+    fireEvent.click(openBtn);
+    expect(onOpenSession).toHaveBeenCalledWith("ws-1");
+    expect(onReferenceWorkstream).not.toHaveBeenCalled();
+
+    fireEvent.click(refBtn);
+    expect(onReferenceWorkstream).toHaveBeenCalledWith("ws-1");
+    expect(onOpenSession).toHaveBeenCalledTimes(1);
   });
 });
 

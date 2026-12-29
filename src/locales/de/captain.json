@@ -125,7 +125,14 @@
       "openProjectCaptainAria": "Projekt-Captain {{title}} öffnen",
       "openWorkstreamAria": "Workstream {{title}} öffnen",
       "openProjectCaptainTitle": "Projekt-Captain-Sitzung öffnen",
-      "openWorkstreamTitle": "Workstream-Sitzung öffnen"
+      "openWorkstreamTitle": "Workstream-Sitzung öffnen",
+      "reference": "Fragen",
+      "referenceAria": "Workstream {{title}} im Captain-Eingabefeld referenzieren",
+      "referenceTitle": "Diesen Workstream im Captain-Eingabefeld referenzieren",
+      "copyRef": "Referenz kopieren",
+      "copyRefAria": "Referenz für Workstream {{title}} kopieren",
+      "copyRefTitle": "Workstream-Referenz kopieren",
+      "copiedRef": "Kopiert!"
     },
     "stopConfirm": {
       "title": "Workstream stoppen?",
@@ -152,7 +159,9 @@
     "acknowledgeTooltip": "Bestätigen und verknüpfte Posteingangs-Benachrichtigung löschen",
     "workstreamsLabel": "Workstreams:",
     "sessionFallback": "Sitzung {{id}}",
-    "suggestedQuickReplies": "Vorgeschlagene Schnellantworten"
+    "suggestedQuickReplies": "Vorgeschlagene Schnellantworten",
+    "referenceWorkstreamAria": "Workstream {{title}} im Captain-Eingabefeld referenzieren",
+    "referenceWorkstreamTitle": "Im Captain-Eingabefeld referenzieren"
   },
   "scopePicker": {
     "newCaptain": "Neuer Captain",
@@ -269,5 +278,18 @@
       "windowPercent": "Des Kontextfensters",
       "lastCompacted": "Zuletzt kompaktiert"
     }
+  },
+  "workstreamRefs": {
+    "pickerTitle": "Workstreams",
+    "pickerHint": "Tippen zum Filtern · inkl. archivierte",
+    "pickerEmpty": "Keine passenden Workstreams",
+    "pickerEmptyActive": "Keine aktiven Workstreams",
+    "pickerArchivedBadge": "Archiviert",
+    "pickerAriaLabel": "Workstream referenzieren",
+    "chipRemoveAria": "Workstream-Referenz {{title}} entfernen",
+    "chipTooltip": "Referenzierter Workstream: {{title}}",
+    "sentBadgeDeletedTitle": "Workstream-Sitzung nicht mehr verfügbar",
+    "sentBadgeOpenTitle": "Workstream {{title}} öffnen",
+    "composerHintWorkstreams": "# für Workstreams"
   }
 }

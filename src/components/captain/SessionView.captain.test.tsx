@@ -3664,4 +3664,403 @@ describe("SessionView Captain Mode integration", () => {
     expect(cancelPromptMock).not.toHaveBeenCalled();
     expect(sendPromptMock).not.toHaveBeenCalled();
   });
+
+  describe("Workstream referencing in Captain Mode", () => {
+    it("attaches deduplicated chips from workstreams drawer (desktop keeps drawer open), guards empty send, and updates placeholder + hint", async () => {
+      const ws1 = makeCaptainWorkstream("ws-1", "Implement auth middleware", {
+        state: "running",
+        isRunning: true,
+        worktreeBranch: "feat/auth",
+      });
+      const ws2 = makeCaptainWorkstream("ws-2", "Fix login form", {
+        state: "needs_you",
+        hasPendingPermission: true,
+        worktreeBranch: "feat/login",
+      });
+      listCaptainWorkstreamsMock.mockResolvedValue([ws1, ws2]);
+      listMessagesMock.mockResolvedValue([]);
+
+      render(
+        <SessionView
+          session={{ ...captainSession, agent_connection_id: "agent-1" }}
+          projectName="Helix"
+          settings={{
+            ...DEFAULT_SETTINGS,
+            uiMode: "advanced",
+            captainAutoOpenWorkstreams: true,
+          }}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      expect(
+        await screen.findByTestId("captain-composer-workstream-hint"),
+      ).toHaveTextContent("# for workstreams");
+
+      const refBtn1 = await screen.findByTestId(
+        "captain-workstream-reference-ws-1",
+      );
+      fireEvent.click(refBtn1);
+
+      expect(
+        screen.getByTestId("composer-workstream-chip-ws-1"),
+      ).toHaveTextContent("Implement auth middleware");
+      // Desktop drawer stays open for multi-attach
+      expect(screen.getByTestId("captain-workstreams-drawer")).toBeTruthy();
+
+      // Singular placeholder
+      const textarea = screen.getByPlaceholderText(
+        "Ask Captain about the referenced workstream…",
+      );
+      expect(textarea).toBeTruthy();
+
+      // Empty-text send guard keeps Send disabled
+      const sendBtn = screen.getByRole("button", { name: "Send" });
+      expect(sendBtn).toBeDisabled();
+
+      // Clicking Reference again deduplicates
+      fireEvent.click(refBtn1);
+      expect(
+        screen.getAllByTestId("composer-workstream-chip-ws-1"),
+      ).toHaveLength(1);
+
+      // Attach second workstream -> plural placeholder
+      fireEvent.click(
+        screen.getByTestId("captain-workstream-reference-ws-2"),
+      );
+      expect(
+        screen.getByTestId("composer-workstream-chip-ws-2"),
+      ).toBeTruthy();
+      expect(
+        screen.getByPlaceholderText(
+          "Ask Captain about the referenced workstreams…",
+        ),
+      ).toBeTruthy();
+
+      // Removing a chip removes it cleanly
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Remove workstream reference Fix login form",
+        }),
+      );
+      expect(screen.queryByTestId("composer-workstream-chip-ws-2")).toBeNull();
+    });
+
+    it("closes the workstreams drawer and focuses the composer on mobile (< md) when clicking Reference", async () => {
+      const originalMatchMedia = window.matchMedia;
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes("max-width"),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+
+      try {
+        const ws1 = makeCaptainWorkstream("ws-1", "Mobile workstream", {
+          state: "running",
+          isRunning: true,
+        });
+        listCaptainWorkstreamsMock.mockResolvedValue([ws1]);
+        listMessagesMock.mockResolvedValue([]);
+
+        render(
+          <SessionView
+            session={{ ...captainSession, agent_connection_id: "agent-1" }}
+            projectName="Helix"
+            settings={{
+              ...DEFAULT_SETTINGS,
+              uiMode: "advanced",
+              captainAutoOpenWorkstreams: true,
+            }}
+            onOpenSession={vi.fn()}
+          />,
+        );
+
+        const refBtn = await screen.findByTestId(
+          "captain-workstream-reference-ws-1",
+        );
+        fireEvent.click(refBtn);
+
+        await waitFor(() => {
+          expect(
+            screen.queryByTestId("captain-workstreams-drawer"),
+          ).toBeNull();
+        });
+        expect(
+          screen.getByTestId("composer-workstream-chip-ws-1"),
+        ).toBeTruthy();
+      } finally {
+        window.matchMedia = originalMatchMedia;
+      }
+    });
+
+    it("attaches a workstream chip when clicking the split-pill reference button on CaptainMessageCard", async () => {
+      const ws1 = makeCaptainWorkstream("ws-1", "Auth middleware", {
+        state: "running",
+        isRunning: true,
+      });
+      listCaptainWorkstreamsMock.mockResolvedValue([ws1]);
+      listMessagesMock.mockResolvedValue([
+        {
+          id: "msg-cap-ref",
+          session_id: "cap-1",
+          role: "assistant",
+          content: "Auth middleware made progress.",
+          visibility: "visible",
+          metadata_json: JSON.stringify({
+            captainMessageKind: "update",
+            relatedSessionIds: ["ws-1"],
+          }),
+          created_at: "2026-12-26T00:00:00Z",
+        },
+      ]);
+
+      render(
+        <SessionView
+          session={{ ...captainSession, agent_connection_id: "agent-1" }}
+          projectName="Helix"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      const splitRefBtn = await screen.findByTestId(
+        "captain-related-workstream-ref-ws-1",
+      );
+      fireEvent.click(splitRefBtn);
+
+      expect(
+        screen.getByTestId("composer-workstream-chip-ws-1"),
+      ).toHaveTextContent("Auth middleware");
+    });
+
+    it("supports # mention autocomplete with priority ordering, archived query matching, keyboard nav, and zero collision", async () => {
+      const wsRunning = makeCaptainWorkstream("ws-run", "Backend API", {
+        state: "running",
+        isRunning: true,
+        updatedAt: "2026-12-26T00:05:00Z",
+      });
+      const wsNeedsYou = makeCaptainWorkstream("ws-need", "Frontend Login", {
+        state: "needs_you",
+        hasPendingPermission: true,
+        updatedAt: "2026-12-26T00:01:00Z",
+      });
+      const wsArchived = makeCaptainWorkstream("ws-arch", "Archived Docs", {
+        state: "merged",
+        dismissedAt: "2026-12-25T00:00:00Z",
+      });
+      listCaptainWorkstreamsMock.mockResolvedValue([
+        wsRunning,
+        wsNeedsYou,
+        wsArchived,
+      ]);
+      listMessagesMock.mockResolvedValue([]);
+
+      render(
+        <SessionView
+          session={{ ...captainSession, agent_connection_id: "agent-1" }}
+          projectName="Helix"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(listCaptainWorkstreamsMock).toHaveBeenCalled();
+      });
+
+      const textarea = screen.getByPlaceholderText(
+        "Type a message...",
+      ) as HTMLTextAreaElement;
+
+      // Mid-word hash (PR#123) must NOT open picker
+      fireEvent.change(textarea, {
+        target: { value: "Check PR#123", selectionStart: 12 },
+      });
+      expect(screen.queryByTestId("hash-workstream-picker")).toBeNull();
+
+      // Typing # at start opens picker with active workstreams only, ordered needs_you -> running
+      fireEvent.change(textarea, {
+        target: { value: "#", selectionStart: 1 },
+      });
+      const picker = await screen.findByTestId("hash-workstream-picker");
+      const options = within(picker).getAllByRole("option");
+      expect(options).toHaveLength(2);
+      expect(options[0].textContent).toContain("Frontend Login");
+      expect(options[1].textContent).toContain("Backend API");
+
+      // ArrowDown + Enter selects second option (Backend API) and strips # token
+      fireEvent.keyDown(textarea, { key: "ArrowDown" });
+      fireEvent.keyDown(textarea, { key: "Enter" });
+      expect(
+        screen.getByTestId("composer-workstream-chip-ws-run"),
+      ).toHaveTextContent("Backend API");
+      expect(textarea.value).toBe("");
+
+      // Non-empty query matches archived workstream with Archived badge
+      fireEvent.change(textarea, {
+        target: { value: "Check #arch", selectionStart: 11 },
+      });
+      const archPicker = await screen.findByTestId("hash-workstream-picker");
+      expect(
+        within(archPicker).getByTestId("workstream-picker-archived-ws-arch"),
+      ).toHaveTextContent("Archived");
+
+      // Escape dismisses picker
+      fireEvent.keyDown(textarea, { key: "Escape" });
+      expect(screen.queryByTestId("hash-workstream-picker")).toBeNull();
+    });
+
+    it("supports /ws and /workstream live autocomplete in Captain sessions", async () => {
+      const ws1 = makeCaptainWorkstream("ws-1", "Auth refactor", {
+        state: "running",
+        isRunning: true,
+      });
+      listCaptainWorkstreamsMock.mockResolvedValue([ws1]);
+      listMessagesMock.mockResolvedValue([]);
+
+      render(
+        <SessionView
+          session={{ ...captainSession, agent_connection_id: "agent-1" }}
+          projectName="Helix"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+          onOpenSession={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(listCaptainWorkstreamsMock).toHaveBeenCalled();
+      });
+
+      const textarea = screen.getByPlaceholderText(
+        "Type a message...",
+      ) as HTMLTextAreaElement;
+
+      fireEvent.change(textarea, {
+        target: { value: "/ws auth", selectionStart: 8 },
+      });
+
+      const slashPicker = await screen.findByTestId("slash-workstream-picker");
+      expect(slashPicker.textContent).toContain("Auth refactor");
+
+      fireEvent.keyDown(textarea, { key: "Enter" });
+      expect(
+        screen.getByTestId("composer-workstream-chip-ws-1"),
+      ).toHaveTextContent("Auth refactor");
+      expect(textarea.value).toBe("");
+    });
+
+    it("injects <referenced_workstreams> into outbound prompt, encodes clickable sent badges, styles deleted badges, and restores chips on send failure", async () => {
+      const onOpenSession = vi.fn();
+      const ws1 = makeCaptainWorkstream("ws-1", "Auth middleware", {
+        state: "running",
+        isRunning: true,
+        projectName: "helix-api",
+        worktreeBranch: "feat/auth",
+      });
+      listCaptainWorkstreamsMock.mockResolvedValue([ws1]);
+
+      const existingSentContent = encodeChatBadgesForMessage(
+        {
+          workstreams: [
+            {
+              sessionId: "ws-1",
+              title: "Auth middleware",
+              projectName: "helix-api",
+              worktreeBranch: "feat/auth",
+            },
+            {
+              sessionId: "ws-deleted",
+              title: "Old deleted task",
+            },
+          ],
+        },
+        "Check both of these please.",
+      );
+      listMessagesMock.mockResolvedValue([
+        {
+          id: "msg-user-sent",
+          session_id: "cap-1",
+          role: "user",
+          content: existingSentContent,
+          visibility: "visible",
+          created_at: "2026-12-26T00:00:00Z",
+        },
+      ]);
+
+      render(
+        <SessionView
+          session={{ ...captainSession, agent_connection_id: "agent-1" }}
+          projectName="Helix"
+          settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+          onOpenSession={onOpenSession}
+        />,
+      );
+
+      // Clickable live sent badge opens session
+      const liveSentBadge = await screen.findByTestId(
+        "sent-workstream-badge-ws-1",
+      );
+      fireEvent.click(liveSentBadge);
+      expect(onOpenSession).toHaveBeenCalledWith("ws-1");
+
+      // Deleted sent badge renders fallback styling and is not clickable
+      const deletedBadge = screen.getByTestId(
+        "sent-workstream-badge-ws-deleted",
+      );
+      expect(deletedBadge).toHaveAttribute("data-workstream-deleted", "true");
+      expect(deletedBadge.tagName.toLowerCase()).toBe("span");
+
+      // Attach ws-1 via # picker, type text, and send
+      const textarea = screen.getByPlaceholderText(
+        "Type a message...",
+      ) as HTMLTextAreaElement;
+      fireEvent.change(textarea, {
+        target: { value: "#auth", selectionStart: 5 },
+      });
+      await screen.findByTestId("hash-workstream-picker");
+      fireEvent.keyDown(textarea, { key: "Enter" });
+      expect(
+        screen.getByTestId("composer-workstream-chip-ws-1"),
+      ).toBeTruthy();
+
+      fireEvent.change(textarea, {
+        target: { value: "What is the current status?", selectionStart: 27 },
+      });
+
+      // Simulate send failure first to verify chip restoration
+      sendPromptMock.mockRejectedValueOnce(new Error("Network offline"));
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+      await waitFor(() => {
+        expect(sendPromptMock).toHaveBeenCalledTimes(1);
+      });
+
+      // Verify outbound prompt contains <referenced_workstreams> enriched with live state
+      const sentPrompt = sendPromptMock.mock.calls[0][1] as string;
+      expect(sentPrompt).toContain("<referenced_workstreams>");
+      expect(sentPrompt).toContain('session_id="ws-1"');
+      expect(sentPrompt).toContain('state="running"');
+      expect(sentPrompt).toContain('project_name="helix-api"');
+      expect(sentPrompt).toContain('worktree_branch="feat/auth"');
+      expect(sentPrompt).toContain("What is the current status?");
+
+      // Verify persisted displayContent has badges + clean user text (no raw XML)
+      const persistedContent = createMessageMock.mock.calls[0][2] as string;
+      expect(persistedContent).toContain("HELIX_CHAT_BADGES:");
+      expect(persistedContent).toContain('"sessionId":"ws-1"');
+      expect(persistedContent).not.toContain("<referenced_workstreams>");
+
+      // Chip was restored after send failure
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("composer-workstream-chip-ws-1"),
+        ).toBeTruthy();
+      });
+    });
+  });
 });

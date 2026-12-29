@@ -125,7 +125,14 @@
       "openProjectCaptainAria": "Ouvrir Captain du projet {{title}}",
       "openWorkstreamAria": "Ouvrir le flux de travail {{title}}",
       "openProjectCaptainTitle": "Ouvrir la session Captain du projet",
-      "openWorkstreamTitle": "Ouvrir la session du flux de travail"
+      "openWorkstreamTitle": "Ouvrir la session du flux de travail",
+      "reference": "Demander",
+      "referenceAria": "Référencer le flux de travail {{title}} dans l'éditeur de Captain",
+      "referenceTitle": "Référencer ce flux de travail dans l'éditeur de Captain",
+      "copyRef": "Copier la référence",
+      "copyRefAria": "Copier la référence du flux de travail {{title}}",
+      "copyRefTitle": "Copier la référence du flux de travail",
+      "copiedRef": "Copié !"
     },
     "stopConfirm": {
       "title": "Arrêter le flux de travail ?",
@@ -152,7 +159,9 @@
     "acknowledgeTooltip": "Acquitter et effacer la notification associée dans la boîte de réception",
     "workstreamsLabel": "Flux de travail :",
     "sessionFallback": "Session {{id}}",
-    "suggestedQuickReplies": "Réponses rapides suggérées"
+    "suggestedQuickReplies": "Réponses rapides suggérées",
+    "referenceWorkstreamAria": "Référencer le flux de travail {{title}} dans l'éditeur de Captain",
+    "referenceWorkstreamTitle": "Référencer dans l'éditeur de Captain"
   },
   "scopePicker": {
     "newCaptain": "Nouveau Captain",
@@ -269,5 +278,18 @@
       "windowPercent": "De la fenêtre de contexte",
       "lastCompacted": "Dernière compaction"
     }
+  },
+  "workstreamRefs": {
+    "pickerTitle": "Flux de travail",
+    "pickerHint": "Tapez pour filtrer · inclut les archivés",
+    "pickerEmpty": "Aucun flux de travail correspondant",
+    "pickerEmptyActive": "Aucun flux de travail actif",
+    "pickerArchivedBadge": "Archivé",
+    "pickerAriaLabel": "Référencer un flux de travail",
+    "chipRemoveAria": "Retirer la référence au flux de travail {{title}}",
+    "chipTooltip": "Flux de travail référencé : {{title}}",
+    "sentBadgeDeletedTitle": "La session du flux de travail n'est plus disponible",
+    "sentBadgeOpenTitle": "Ouvrir le flux de travail {{title}}",
+    "composerHintWorkstreams": "# pour les flux de travail"
   }
 }

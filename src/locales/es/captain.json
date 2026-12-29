@@ -125,7 +125,14 @@
       "openProjectCaptainAria": "Abrir Captain del proyecto {{title}}",
       "openWorkstreamAria": "Abrir flujo de trabajo {{title}}",
       "openProjectCaptainTitle": "Abrir sesión de Captain del proyecto",
-      "openWorkstreamTitle": "Abrir sesión del flujo de trabajo"
+      "openWorkstreamTitle": "Abrir sesión del flujo de trabajo",
+      "reference": "Preguntar",
+      "referenceAria": "Referenciar flujo de trabajo {{title}} en el editor de Captain",
+      "referenceTitle": "Referenciar este flujo de trabajo en el editor de Captain",
+      "copyRef": "Copiar referencia",
+      "copyRefAria": "Copiar referencia del flujo de trabajo {{title}}",
+      "copyRefTitle": "Copiar referencia del flujo de trabajo",
+      "copiedRef": "¡Copiado!"
     },
     "stopConfirm": {
       "title": "¿Detener flujo de trabajo?",
@@ -152,7 +159,9 @@
     "acknowledgeTooltip": "Confirmar y borrar la notificación vinculada en la bandeja de entrada",
     "workstreamsLabel": "Flujos de trabajo:",
     "sessionFallback": "Sesión {{id}}",
-    "suggestedQuickReplies": "Respuestas rápidas sugeridas"
+    "suggestedQuickReplies": "Respuestas rápidas sugeridas",
+    "referenceWorkstreamAria": "Referenciar flujo de trabajo {{title}} en el editor de Captain",
+    "referenceWorkstreamTitle": "Referenciar en el editor de Captain"
   },
   "scopePicker": {
     "newCaptain": "Nuevo Capitán",
@@ -269,5 +278,18 @@
       "windowPercent": "De la ventana de contexto",
       "lastCompacted": "Última compactación"
     }
+  },
+  "workstreamRefs": {
+    "pickerTitle": "Flujos de trabajo",
+    "pickerHint": "Escribe para filtrar · incluye archivados",
+    "pickerEmpty": "No hay flujos de trabajo coincidentes",
+    "pickerEmptyActive": "No hay flujos de trabajo activos",
+    "pickerArchivedBadge": "Archivado",
+    "pickerAriaLabel": "Referenciar un flujo de trabajo",
+    "chipRemoveAria": "Quitar referencia del flujo de trabajo {{title}}",
+    "chipTooltip": "Flujo de trabajo referenciado: {{title}}",
+    "sentBadgeDeletedTitle": "La sesión del flujo de trabajo ya no está disponible",
+    "sentBadgeOpenTitle": "Abrir flujo de trabajo {{title}}",
+    "composerHintWorkstreams": "# para flujos de trabajo"
   }
 }

@@ -11,6 +11,8 @@
     "placeholderTeamworkOrchestrator": "Nachricht an den Orchestrator (z. B. QA neu starten, Aufgaben anpassen, Fortschritt prüfen)...",
     "placeholderTeamworkNote": "Notiz an das aktive Team senden...",
     "placeholderCaptainTeamwork": "Beschreibe ein Ziel für Captain mit Agent-Teamwork...",
+    "placeholderCaptainWorkstreamRef": "Frage Captain zum referenzierten Workstream…",
+    "placeholderCaptainWorkstreamRefs": "Frage Captain zu den referenzierten Workstreams…",
     "placeholderTeamworkFollowUp": "Mit dem Team weitermachen (oder Teamwork für einen Schnellchat deaktivieren)...",
     "placeholderTeamworkTask": "Beschreibe eine komplexe Aufgabe für das Team...",
     "placeholderAfterTeamwork": "Folgefrage stellen (oder Team-Modus für einen neuen Durchlauf aktivieren)...",
