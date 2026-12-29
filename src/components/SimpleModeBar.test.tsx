@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import SimpleModeBar, {
   SimpleModeBottomNav,
@@ -631,5 +631,97 @@ describe("SimpleModeBar", () => {
     expect(
       screen.queryByTestId("simple-needs-attention-count"),
     ).not.toBeInTheDocument();
+  });
+
+  it("portals the Captain switcher menu to document.body at z-[49] above overlays and below modals, with Escape, outside-click, and focusin dismissal", async () => {
+    const user = userEvent.setup();
+    const onSelectCaptainSession = vi.fn();
+    const parentKeydownSpy = vi.fn();
+    window.addEventListener("keydown", parentKeydownSpy);
+
+    try {
+      render(
+        <>
+          <SimpleModeBar
+            captainSessions={captainSessions}
+            activeCaptainSessionId="cap-1"
+            projects={projects}
+            inboxBadgeCount={0}
+            showingInbox={false}
+            onSelectCaptainSession={onSelectCaptainSession}
+            onNewCaptainSession={vi.fn()}
+            onToggleInbox={vi.fn()}
+          />
+          <div role="dialog" aria-label="External modal" className="fixed inset-0 z-50">
+            <input aria-label="External modal input" />
+          </div>
+        </>,
+      );
+
+      const bar = screen.getByTestId("simple-mode-bar");
+      const trigger = screen.getByTestId("simple-captain-switcher");
+      vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue({
+        top: 48,
+        bottom: 76,
+        left: 10,
+        right: 170,
+        width: 160,
+        height: 28,
+        x: 10,
+        y: 48,
+        toJSON: () => ({}),
+      });
+
+      await user.click(trigger);
+      const menu = screen.getByTestId("simple-captain-switcher-menu");
+      // Escapes SimpleModeBar's z-20 stacking context into document.body at z-[49]
+      // (above z-[48] drawers, below z-50+ modals)
+      expect(bar.contains(menu)).toBe(false);
+      expect(menu.parentElement).toBe(document.body);
+      expect(menu.className).toContain("fixed");
+      expect(menu.className).toContain("z-[49]");
+      expect(menu.style.top).toBe("82px");
+      expect(menu.style.left).toBe("10px");
+
+      // Escape closes switcher and restores focus to trigger without leaking
+      await user.keyboard("{Escape}");
+      expect(
+        screen.queryByTestId("simple-captain-switcher-menu"),
+      ).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(trigger);
+      expect(parentKeydownSpy).not.toHaveBeenCalled();
+
+      // Moving focus to an external modal/input dismisses the switcher immediately
+      // so subsequent Escape reaches the external modal
+      await user.click(trigger);
+      expect(screen.getByTestId("simple-captain-switcher-menu")).toBeInTheDocument();
+      const modalInput = screen.getByLabelText("External modal input");
+      act(() => {
+        modalInput.focus();
+      });
+      expect(
+        screen.queryByTestId("simple-captain-switcher-menu"),
+      ).not.toBeInTheDocument();
+      fireEvent.keyDown(modalInput, { key: "Escape" });
+      expect(parentKeydownSpy).toHaveBeenCalledTimes(1);
+
+      // Outside click dismisses switcher
+      await user.click(trigger);
+      expect(screen.getByTestId("simple-captain-switcher-menu")).toBeInTheDocument();
+      await user.click(document.body);
+      expect(
+        screen.queryByTestId("simple-captain-switcher-menu"),
+      ).not.toBeInTheDocument();
+
+      // Clicking a Captain row inside the portaled menu selects it
+      await user.click(trigger);
+      await user.click(screen.getByRole("menuitem", { name: /helix-acp Captain/i }));
+      expect(onSelectCaptainSession).toHaveBeenCalledWith(captainSessions[1]);
+      expect(
+        screen.queryByTestId("simple-captain-switcher-menu"),
+      ).not.toBeInTheDocument();
+    } finally {
+      window.removeEventListener("keydown", parentKeydownSpy);
+    }
   });
 });

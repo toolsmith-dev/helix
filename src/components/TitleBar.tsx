@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
@@ -32,6 +33,8 @@ import {
   type UpdateInfo,
 } from "../updater";
 import { formatShortcut } from "../utils/platform";
+import { useHistoryOverlay } from "../hooks/useBrowserNavigationHistory";
+import { useAnchoredPopoverPosition } from "../utils/useAnchoredPopoverPosition";
 import { useWindowMaximized } from "../utils/useWindowMaximized";
 import { Button } from "./ui/button";
 import { WindowMaximizeIcon } from "./WindowMaximizeIcon";
@@ -146,6 +149,20 @@ export default function TitleBar({
     "idle" | "checking" | "up_to_date" | "error"
   >("idle");
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const menuPosition = useAnchoredPopoverPosition({
+    open: menuOpen,
+    anchorRef: menuTriggerRef,
+    popoverRef: menuRef,
+    preferredWidth: 240,
+    align: "start",
+    offset: 6,
+    margin: 6,
+  });
+
+  useHistoryOverlay("titlebar:helix-menu", menuOpen, () => setMenuOpen(false));
 
   useEffect(() => {
     let active = true;
@@ -159,24 +176,39 @@ export default function TitleBar({
 
   useEffect(() => {
     if (!menuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (
-        menuContainerRef.current &&
-        !menuContainerRef.current.contains(e.target as Node)
-      ) {
+    const isOutsideMenu = (target: Node | null) =>
+      Boolean(
+        target &&
+          !menuContainerRef.current?.contains(target) &&
+          !menuRef.current?.contains(target),
+      );
+    const onPointerOutside = (e: MouseEvent | TouchEvent) => {
+      if (isOutsideMenu(e.target as Node | null)) {
+        setMenuOpen(false);
+      }
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      if (isOutsideMenu(e.target as Node | null)) {
         setMenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         setMenuOpen(false);
+        menuTriggerRef.current?.focus();
       }
     };
-    window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("mousedown", onPointerOutside);
+    window.addEventListener("touchstart", onPointerOutside, { passive: true });
+    document.addEventListener("focusin", onFocusIn);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
-      window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("mousedown", onPointerOutside);
+      window.removeEventListener("touchstart", onPointerOutside);
+      document.removeEventListener("focusin", onFocusIn);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [menuOpen]);
 
@@ -264,6 +296,7 @@ export default function TitleBar({
       <div className="flex items-center gap-1 md:gap-1.5 shrink-0 md:justify-self-start">
         <div ref={menuContainerRef} className="relative flex items-center">
           <button
+            ref={menuTriggerRef}
             type="button"
             aria-label={t("navigation:titleBar.helixMenu")}
             aria-haspopup="menu"
@@ -292,12 +325,27 @@ export default function TitleBar({
             />
           </button>
 
-          {menuOpen && (
-            <div
-              role="menu"
-              aria-label={t("navigation:titleBar.helixMenu")}
-              className="absolute left-0 top-full mt-1.5 w-60 max-w-[calc(100vw-0.75rem)] rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 text-xs z-50"
-            >
+          {menuOpen &&
+            (() => {
+              const menuContent = (
+                <div
+                  ref={menuRef}
+                  role="menu"
+                  data-testid="helix-app-menu"
+                  aria-label={t("navigation:titleBar.helixMenu")}
+                  style={{
+                    position: "fixed",
+                    left: menuPosition?.left ?? 6,
+                    width: menuPosition?.width ?? 240,
+                    maxHeight: menuPosition?.maxHeight,
+                    ...(menuPosition?.top !== undefined
+                      ? { top: menuPosition.top }
+                      : menuPosition?.bottom !== undefined
+                        ? { bottom: menuPosition.bottom }
+                        : { top: 48 }),
+                  }}
+                  className="fixed z-[49] max-w-[calc(100vw-0.75rem)] overflow-y-auto rounded-xl border border-border bg-popover text-popover-foreground shadow-xl py-1.5 text-xs select-none"
+                >
               {hasQuickActions && (
                 <>
                   {onNewQuickChat && (
@@ -456,8 +504,12 @@ export default function TitleBar({
                   </button>
                 </>
               )}
-            </div>
-          )}
+                </div>
+              );
+              return typeof document !== "undefined"
+                ? createPortal(menuContent, document.body)
+                : menuContent;
+            })()}
         </div>
 
         {showWorkspaceControls && onToggleSidebar && uiMode !== "simple" && (

@@ -1731,6 +1731,181 @@ describe("App (simple mode, preferences & windows)", () => {
     expect(api.dismissCaptainWorkstream).toHaveBeenCalledWith("ws-simple-1");
   });
 
+  it("renders Helix app menu and Captain switcher in top-level portals above an open child session overlay and keeps all actions interactive", async () => {
+    const user = userEvent.setup();
+    const project = {
+      id: "proj-portal-overlay",
+      name: "helix-acp",
+      description: "",
+      instructions: "",
+      working_dir: "C:\\dev\\helix-acp",
+      default_agent_connection_id: null,
+      default_config_options: "{}",
+      permission_policy: "ask" as const,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const captainSession: Session = {
+      id: "cap-portal-1",
+      project_id: null,
+      title: "Workspace Captain",
+      agent_connection_id: null,
+      acp_session_id: null,
+      session_kind: "captain",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:05:00Z",
+    };
+    const secondCaptainSession: Session = {
+      id: "cap-portal-2",
+      project_id: "proj-portal-overlay",
+      title: "helix-acp Captain",
+      agent_connection_id: null,
+      acp_session_id: null,
+      session_kind: "captain",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:03:00Z",
+    };
+    const workerSession: Session = {
+      id: "ws-portal-child",
+      project_id: "proj-portal-overlay",
+      title: "Child workstream overlay",
+      agent_connection_id: null,
+      acp_session_id: null,
+      session_kind: "standard",
+      parent_session_id: "cap-portal-1",
+      created_at: "2026-01-01T00:01:00Z",
+      updated_at: "2026-01-01T00:04:00Z",
+    };
+
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        ...DEFAULT_SETTINGS,
+        onboardingCompleted: true,
+        uiMode: "simple",
+      }),
+    );
+
+    vi.mocked(api.listProjects).mockResolvedValue([project]);
+    vi.mocked(api.listStandaloneSessions).mockResolvedValue([captainSession]);
+    vi.mocked(api.listSessionsForProject).mockResolvedValue([
+      secondCaptainSession,
+      workerSession,
+    ]);
+    vi.mocked(api.listCaptainWorkstreams).mockResolvedValue([
+      {
+        sessionId: "ws-portal-child",
+        title: "Child workstream overlay",
+        projectId: "proj-portal-overlay",
+        projectName: "helix-acp",
+        agentConnectionId: null,
+        state: "ready",
+        isRunning: false,
+        hasPendingPermission: false,
+        hasPendingQuestion: false,
+        workstreamStatus: "ready",
+        worktreeBranch: "fix/portal-menu",
+        worktreePath: null,
+        lastMessagePreview: "Ready for review",
+        createdAt: "2026-01-01T00:01:00Z",
+        updatedAt: "2026-01-01T00:04:00Z",
+      },
+    ]);
+
+    render(<App />);
+
+    expect(await screen.findByTestId("simple-mode-bar")).toBeInTheDocument();
+
+    // Open a child workstream session overlay (`← Back to Captain`)
+    await user.click(await screen.findByTestId("captain-workstreams-toggle"));
+    const wsDrawer = await screen.findByTestId("captain-workstreams-drawer");
+    await user.click(
+      within(wsDrawer).getByRole("button", {
+        name: "Open workstream Child workstream overlay",
+      }),
+    );
+
+    const simpleDrawer = await screen.findByTestId("simple-workstream-drawer");
+    expect(simpleDrawer.className).toContain("z-[48]");
+
+    // 1) Open the top-left Helix app menu while the child session overlay is open
+    const titleBar = screen.getByTestId("title-bar");
+    await user.click(screen.getByRole("button", { name: "Helix menu" }));
+
+    const helixMenu = screen.getByTestId("helix-app-menu");
+    expect(titleBar.contains(helixMenu)).toBe(false);
+    expect(helixMenu.parentElement).toBe(document.body);
+    expect(helixMenu.className).toContain("z-[49]");
+    expect(
+      within(helixMenu).getByRole("menuitem", { name: /New Quick Chat/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(helixMenu).getByRole("menuitem", { name: /Settings/i }),
+    ).toBeInTheDocument();
+
+    // Triggering Ctrl+K (Command Palette, z-50) while Helix menu is open closes the menu
+    // via focusin and keeps Command Palette above both the drawer and header menus
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const paletteDialog = await screen.findByRole("dialog", {
+      name: /Command palette/i,
+    });
+    expect(paletteDialog.parentElement?.className).toContain("z-50");
+    await waitFor(() => {
+      expect(screen.queryByTestId("helix-app-menu")).not.toBeInTheDocument();
+    });
+    // Pressing Escape now closes Command Palette (not hijacked by Helix menu)
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /Command palette/i }),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("simple-workstream-drawer")).toBeInTheDocument();
+
+    // Reopen Helix menu: Escape closes the Helix menu without closing the child session overlay
+    await user.click(screen.getByRole("button", { name: "Helix menu" }));
+    expect(screen.getByTestId("helix-app-menu")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("helix-app-menu")).not.toBeInTheDocument();
+    expect(screen.getByTestId("simple-workstream-drawer")).toBeInTheDocument();
+
+    // Clicking Settings from the Helix menu opens Settings cleanly above the overlay
+    await user.click(screen.getByRole("button", { name: "Helix menu" }));
+    await user.click(screen.getByRole("menuitem", { name: /Settings/i }));
+    const settingsDialog = await screen.findByRole("dialog", {
+      name: /Settings/i,
+    });
+    expect(settingsDialog).toBeInTheDocument();
+    expect(settingsDialog.className).toContain("z-[60]");
+    await user.click(
+      within(settingsDialog).getByRole("button", { name: /Close settings/i }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /Settings/i }),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("simple-workstream-drawer")).toBeInTheDocument();
+
+    // 2) Open the SimpleModeBar Captain switcher menu while the child session overlay is open
+    const simpleBar = screen.getByTestId("simple-mode-bar");
+    await user.click(screen.getByTestId("simple-captain-switcher"));
+    const switcherMenu = screen.getByTestId("simple-captain-switcher-menu");
+    expect(simpleBar.contains(switcherMenu)).toBe(false);
+    expect(switcherMenu.parentElement).toBe(document.body);
+    expect(switcherMenu.className).toContain("z-[49]");
+
+    // Selecting another Captain thread from the switcher dismisses the overlay and switches threads
+    await user.click(
+      within(switcherMenu).getByRole("menuitem", { name: /helix-acp Captain/i }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("simple-workstream-drawer"),
+      ).not.toBeInTheDocument();
+    });
+  });
+
   it("handles Phase 1 App shortcuts: Mod+B sidebar toggle (yielding in terminal), Mod+Shift+[/] tab cycling, desktop Mod+1-9 jump, ?/Mod+/ cheat-sheet modal, and IME guard", async () => {
     render(<App />);
 

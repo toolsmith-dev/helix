@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import {
+  BrowserHistoryProvider,
+  type BrowserHistoryController,
+} from "../hooks/useBrowserNavigationHistory";
 import TitleBar from "./TitleBar";
 import AppTooltipLayer from "./AppTooltipLayer";
 
@@ -670,5 +674,113 @@ describe("TitleBar", () => {
     expect(
       screen.queryByTestId("mobile-current-tab-trigger"),
     ).not.toBeInTheDocument();
+  });
+
+  it("portals the Helix app menu to document.body at z-[49] above session overlays and below modals, with Escape, outside-click, focusin, and history-back dismissal", async () => {
+    const user = userEvent.setup();
+    const onOpenSettings = vi.fn();
+    const parentKeydownSpy = vi.fn();
+    window.addEventListener("keydown", parentKeydownSpy);
+
+    const registeredOverlays = new Map<string, () => void>();
+    const historyController: BrowserHistoryController = {
+      registerOverlay: vi.fn((id: string, onClose: () => void) => {
+        registeredOverlays.set(id, onClose);
+      }),
+      updateOverlayCloseHandler: vi.fn((id: string, onClose: () => void) => {
+        registeredOverlays.set(id, onClose);
+      }),
+      unregisterOverlay: vi.fn((id: string) => {
+        registeredOverlays.delete(id);
+      }),
+      getActiveOverlayIds: () => Array.from(registeredOverlays.keys()),
+      isApplyingPopState: () => false,
+    };
+
+    try {
+      render(
+        <BrowserHistoryProvider value={historyController}>
+          <TitleBar
+            uiMode="simple"
+            onOpenSettings={onOpenSettings}
+            onNewQuickChat={vi.fn()}
+          />
+          <div role="dialog" aria-label="External modal" className="fixed inset-0 z-50">
+            <input aria-label="Modal input" />
+          </div>
+        </BrowserHistoryProvider>,
+      );
+
+      const titleBar = screen.getByTestId("title-bar");
+      const logoMenuBtn = screen.getByRole("button", { name: "Helix menu" });
+      vi.spyOn(logoMenuBtn, "getBoundingClientRect").mockReturnValue({
+        top: 2,
+        bottom: 42,
+        left: 6,
+        right: 46,
+        width: 40,
+        height: 40,
+        x: 6,
+        y: 2,
+        toJSON: () => ({}),
+      });
+
+      await user.click(logoMenuBtn);
+      const menu = screen.getByTestId("helix-app-menu");
+      expect(menu).toHaveAttribute("role", "menu");
+      // Must escape TitleBar's sticky z-40 stacking context into document.body
+      // at z-[49]: strictly above z-[48] drawers and strictly below z-50+ modals
+      expect(titleBar.contains(menu)).toBe(false);
+      expect(menu.parentElement).toBe(document.body);
+      expect(menu.className).toContain("fixed");
+      expect(menu.className).toContain("z-[49]");
+      expect(menu.style.position).toBe("fixed");
+      expect(menu.style.top).toBe("48px");
+      expect(menu.style.left).toBe("6px");
+      expect(historyController.registerOverlay).toHaveBeenCalledWith(
+        "titlebar:helix-menu",
+        expect.any(Function),
+      );
+
+      // Mobile/browser Back closes the Helix menu via useHistoryOverlay
+      act(() => {
+        registeredOverlays.get("titlebar:helix-menu")?.();
+      });
+      expect(screen.queryByTestId("helix-app-menu")).not.toBeInTheDocument();
+
+      // Reopen and verify Escape closes the menu without leaking to underlying bubble listeners
+      await user.click(logoMenuBtn);
+      expect(screen.getByTestId("helix-app-menu")).toBeInTheDocument();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByTestId("helix-app-menu")).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(logoMenuBtn);
+      expect(parentKeydownSpy).not.toHaveBeenCalled();
+
+      // Moving focus into an external modal/element immediately dismisses the menu
+      // so subsequent Escape reaches the external modal rather than being hijacked
+      await user.click(logoMenuBtn);
+      expect(screen.getByTestId("helix-app-menu")).toBeInTheDocument();
+      const modalInput = screen.getByLabelText("Modal input");
+      act(() => {
+        modalInput.focus();
+      });
+      expect(screen.queryByTestId("helix-app-menu")).not.toBeInTheDocument();
+      fireEvent.keyDown(modalInput, { key: "Escape" });
+      expect(parentKeydownSpy).toHaveBeenCalledTimes(1);
+
+      // Clicking outside dismisses the portaled menu
+      await user.click(logoMenuBtn);
+      expect(screen.getByTestId("helix-app-menu")).toBeInTheDocument();
+      await user.click(document.body);
+      expect(screen.queryByTestId("helix-app-menu")).not.toBeInTheDocument();
+
+      // Clicking an item inside the portaled menu triggers the action and closes
+      await user.click(logoMenuBtn);
+      await user.click(screen.getByRole("menuitem", { name: /Settings/i }));
+      expect(onOpenSettings).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("helix-app-menu")).not.toBeInTheDocument();
+    } finally {
+      window.removeEventListener("keydown", parentKeydownSpy);
+    }
   });
 });
