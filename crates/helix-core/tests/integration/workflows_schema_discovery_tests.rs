@@ -7,12 +7,13 @@ use helix_core::db::init_memory_db;
 use helix_core::service::{create_project, create_session};
 use helix_core::teamwork::{get_teamwork_run, list_teamwork_tasks, TeamworkRun, TeamworkTask};
 use helix_core::workflows::{
-    delete_workflow_with_dirs, detect_workflow_format, find_builtin_blueprint, fork_workflow,
-    fork_workflow_with_dirs, get_workflow_with_dirs, list_workflows_with_dirs, parse_workflow,
-    save_workflow, save_workflow_with_dirs, validate_workflow, validate_workflow_slug,
-    CheckExpectation, ForkWorkflowInput, LoopExhaustedPolicy, SaveWorkflowInput,
-    WorkflowDiagnosticSeverity, WorkflowFormat, WorkflowSourceKind, WorkflowStepKind,
-    WorkflowTargetScope, BUILTIN_BLUEPRINTS, MAX_WORKFLOW_FILE_BYTES, WORKFLOW_API_VERSION,
+    delete_workflow_with_dirs, detect_workflow_format, discover_workflows, find_builtin_blueprint,
+    fork_workflow, fork_workflow_with_dirs, get_workflow_with_dirs, list_workflows_with_dirs,
+    parse_workflow, save_workflow, save_workflow_with_dirs, validate_workflow,
+    validate_workflow_slug, CheckExpectation, ForkWorkflowInput, LoopExhaustedPolicy,
+    SaveWorkflowInput, WorkflowDiagnosticSeverity, WorkflowFormat, WorkflowSourceKind,
+    WorkflowStepKind, WorkflowTargetScope, BUILTIN_BLUEPRINTS, MAX_WORKFLOW_FILE_BYTES,
+    WORKFLOW_API_VERSION,
 };
 use serde_json::json;
 use sqlx::SqlitePool;
@@ -2427,4 +2428,354 @@ async fn store_cross_scope_forks_repo_updates_and_traversal_defense() {
     )
     .await
     .is_err());
+}
+
+fn create_dir_link_for_test(target: &std::path::Path, link: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        if std::os::windows::fs::symlink_dir(target, link).is_ok() {
+            return true;
+        }
+        // Fallback to an NTFS directory junction (requires no elevation) when Developer Mode is off.
+        // Only works when target exists.
+        if target.exists() {
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &link.to_string_lossy(),
+                    &target.to_string_lossy(),
+                ])
+                .output();
+            if let Ok(out) = status {
+                return out.status.success();
+            }
+        }
+        false
+    }
+}
+
+#[tokio::test]
+async fn discovery_refuses_symlinked_helix_and_workflows_dirs_escaping_root() {
+    let db = init_memory_db().await.unwrap();
+    let repo_dir = TempDirGuard(make_temp_dir("wf-symlink-repo"));
+    let home_dir = TempDirGuard(make_temp_dir("wf-symlink-home"));
+    let outside_dir = TempDirGuard(make_temp_dir("wf-symlink-outside"));
+
+    let outside_wf_dir = outside_dir.0.join("workflows");
+    fs::create_dir_all(&outside_wf_dir).unwrap();
+    fs::write(
+        outside_wf_dir.join("escaped-repo.yaml"),
+        minimal_valid_yaml("escaped-repo", "Escaped Repo"),
+    )
+    .unwrap();
+    fs::write(
+        outside_wf_dir.join("escaped-home.yaml"),
+        minimal_valid_yaml("escaped-home", "Escaped Home"),
+    )
+    .unwrap();
+
+    // 1. Repo `.helix/workflows` points outside `repo_dir`
+    let repo_helix = repo_dir.0.join(".helix");
+    fs::create_dir_all(&repo_helix).unwrap();
+    let repo_wf_link = repo_helix.join("workflows");
+    let linked_repo = create_dir_link_for_test(&outside_wf_dir, &repo_wf_link);
+
+    // 2. Home `.helix` itself points outside `home_dir`
+    let home_helix_link = home_dir.0.join(".helix");
+    let linked_home = create_dir_link_for_test(&outside_dir.0, &home_helix_link);
+
+    assert!(
+        linked_repo && linked_home,
+        "Expected test environment to support directory symlinks or NTFS junctions"
+    );
+
+    let discovered = discover_workflows(&db, None, Some(&repo_dir.0), Some(&home_dir.0))
+        .await
+        .unwrap();
+    assert!(
+        !discovered.iter().any(|r| r.summary.slug == "escaped-repo"),
+        "Discovery must refuse repo .helix/workflows symlink/junction escaping working_dir"
+    );
+    assert!(
+        !discovered.iter().any(|r| r.summary.slug == "escaped-home"),
+        "Discovery must refuse home .helix symlink/junction escaping home_dir"
+    );
+
+    // Clean up directory links before TempDirGuard drops on Windows
+    let _ = fs::remove_dir(&repo_wf_link);
+    let _ = fs::remove_dir(&home_helix_link);
+
+    // 3. Dangling symlink on `.helix` must trigger explicit refusal on save (Nit 5)
+    let dangling_repo = TempDirGuard(make_temp_dir("wf-dangling-repo"));
+    let missing_target = outside_dir.0.join("does-not-exist");
+    let dangling_link = dangling_repo.0.join(".helix");
+    #[cfg(unix)]
+    let created_dangling = std::os::unix::fs::symlink(&missing_target, &dangling_link).is_ok();
+    #[cfg(windows)]
+    let created_dangling = std::os::windows::fs::symlink_dir(&missing_target, &dangling_link).is_ok();
+
+    if created_dangling {
+        let proj = create_project(
+            &db,
+            "WF Dangling".into(),
+            "".into(),
+            "".into(),
+            dangling_repo.0.to_string_lossy().to_string(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let err = save_workflow_with_dirs(
+            &db,
+            SaveWorkflowInput {
+                target_scope: WorkflowTargetScope::Repo,
+                project_id: Some(proj.id.clone()),
+                slug: Some("dangling-test".into()),
+                workflow_id: None,
+                format: Some(WorkflowFormat::Yaml),
+                raw_content: minimal_valid_yaml("dangling-test", "Dangling Test"),
+            },
+            Some(&dangling_repo.0),
+            Some(&home_dir.0),
+        )
+        .await
+        .expect_err("Saving through dangling .helix symlink must be refused");
+        assert!(
+            err.to_ascii_lowercase().contains("symlink"),
+            "Expected explicit symlink refusal error, got: {}",
+            err
+        );
+        let _ = fs::remove_dir(&dangling_link);
+    }
+}
+
+#[tokio::test]
+async fn workspace_sqlite_markdown_h3_headings_roundtrip_and_bom_stripping() {
+    let db = init_memory_db().await.unwrap();
+    let repo_dir = TempDirGuard(make_temp_dir("wf-md-h3-repo"));
+    let home_dir = TempDirGuard(make_temp_dir("wf-md-h3-home"));
+    let proj = create_project(
+        &db,
+        "WF MD H3".into(),
+        "".into(),
+        "".into(),
+        repo_dir.0.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let md_with_h3_and_bom = "\u{FEFF}---\r\napiVersion: helix.workflow/v1\r\nid: md-h3-flow\r\nname: H3 Markdown Flow\r\ndescription: Uses h3 stage and step headings\r\n---\r\n\r\n### Stage: Verify\r\n\r\n### Step: run_check (check)\r\ncommand: echo ok\r\nexpect: exit_0\r\n";
+
+    let saved = save_workflow_with_dirs(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(proj.id.clone()),
+            slug: Some("md-h3-flow".into()),
+            workflow_id: None,
+            format: Some(WorkflowFormat::Markdown),
+            raw_content: md_with_h3_and_bom.to_string(),
+        },
+        Some(&repo_dir.0),
+        Some(&home_dir.0),
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        saved.summary.valid,
+        "Diagnostics: {:?}",
+        saved.summary.diagnostics
+    );
+    assert_eq!(saved.summary.format, WorkflowFormat::Markdown);
+    assert!(
+        !saved.raw_content.starts_with('\u{FEFF}'),
+        "Saved raw_content should have leading UTF-8 BOM stripped"
+    );
+    assert!(!saved.raw_content.contains('\r'));
+
+    // Read back via list_workflows and get_workflow (format is auto-detected from DB text)
+    let listed = list_workflows_with_dirs(
+        &db,
+        Some(&proj.id),
+        Some(&repo_dir.0),
+        Some(&home_dir.0),
+    )
+    .await
+    .unwrap();
+    let summary = listed
+        .iter()
+        .find(|w| w.workflow_id == saved.summary.workflow_id)
+        .expect("H3 markdown workflow should appear in list_workflows");
+    assert!(summary.valid);
+    assert_eq!(summary.format, WorkflowFormat::Markdown);
+    assert_eq!(summary.stage_count, 1);
+    assert_eq!(summary.check_count, 1);
+
+    let fetched = get_workflow_with_dirs(
+        &db,
+        &saved.summary.workflow_id,
+        Some(&proj.id),
+        Some(&repo_dir.0),
+        Some(&home_dir.0),
+    )
+    .await
+    .unwrap();
+    assert!(
+        fetched.summary.valid,
+        "Diagnostics: {:?}",
+        fetched.summary.diagnostics
+    );
+    assert_eq!(fetched.summary.format, WorkflowFormat::Markdown);
+    let def = fetched.definition.expect("Definition should parse on readback");
+    assert_eq!(def.stages.len(), 1);
+    assert_eq!(def.stages[0].steps.len(), 1);
+    assert_eq!(def.stages[0].steps[0].id, "run_check");
+}
+
+#[test]
+fn validator_catches_cross_stage_depends_on_cycle_and_mutual_outputs() {
+    let cyclic_cross_stage = r#"
+apiVersion: helix.workflow/v1
+id: cross-stage-cycle
+name: Cross-Stage Cycle
+stages:
+  - id: stage_0
+    name: Stage 0
+    steps:
+      - id: a1
+        kind: agent
+        title: Step A1
+        dependsOn: [b1]
+        prompt: "Consume ${{ steps.b1.outputs.out_b }}"
+        outputs:
+          out_a: { type: string, required: true }
+      - id: a2
+        kind: agent
+        title: Step A2
+        prompt: "Independent step A2"
+  - id: stage_1
+    name: Stage 1
+    steps:
+      - id: b1
+        kind: agent
+        title: Step B1
+        dependsOn: [a2]
+        prompt: "Consume ${{ steps.a1.outputs.out_a }}"
+        outputs:
+          out_b: { type: string, required: true }
+"#;
+
+    let res = validate_workflow(cyclic_cross_stage, Some(WorkflowFormat::Yaml));
+    assert!(!res.valid, "Cross-stage dependency inversion must be rejected");
+    assert!(
+        res.diagnostics.iter().any(|d| d.code == "DEPENDENCY_CYCLE"),
+        "Expected DEPENDENCY_CYCLE diagnostic, got: {:?}",
+        res.diagnostics
+    );
+
+    // Valid cross-stage explicit dependsOn (Stage 1 depending on Stage 0) must still pass
+    let valid_cross_stage = r#"
+apiVersion: helix.workflow/v1
+id: cross-stage-valid
+name: Cross-Stage Valid
+stages:
+  - id: stage_0
+    name: Stage 0
+    steps:
+      - id: a1
+        kind: agent
+        title: Step A1
+        prompt: "Produce A1"
+        outputs:
+          out_a: { type: string, required: true }
+      - id: a2
+        kind: agent
+        title: Step A2
+        prompt: "Produce A2"
+  - id: stage_1
+    name: Stage 1
+    steps:
+      - id: b1
+        kind: agent
+        title: Step B1
+        dependsOn: [a2]
+        prompt: "Consume ${{ steps.a1.outputs.out_a }}"
+"#;
+
+    let ok_res = validate_workflow(valid_cross_stage, Some(WorkflowFormat::Yaml));
+    assert!(
+        ok_res.valid,
+        "Valid forward cross-stage dependsOn should pass, got: {:?}",
+        ok_res.diagnostics
+    );
+}
+
+#[tokio::test]
+async fn save_repo_md_alongside_existing_yaml_returns_exact_saved_md_record() {
+    let db = init_memory_db().await.unwrap();
+    let repo_dir = TempDirGuard(make_temp_dir("wf-dual-ext-repo"));
+    let home_dir = TempDirGuard(make_temp_dir("wf-dual-ext-home"));
+    let proj = create_project(
+        &db,
+        "WF Dual Ext".into(),
+        "".into(),
+        "".into(),
+        repo_dir.0.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let repo_wf_dir = repo_dir.0.join(".helix").join("workflows");
+    fs::create_dir_all(&repo_wf_dir).unwrap();
+    fs::write(
+        repo_wf_dir.join("dual.yaml"),
+        minimal_valid_yaml("dual", "Dual YAML Version"),
+    )
+    .unwrap();
+
+    let md_content = "---\napiVersion: helix.workflow/v1\nid: dual\nname: Dual Markdown Version\n---\n\n## Step: verify (check)\ncommand: echo md\nexpect: exit_0\n";
+    let saved_md = save_workflow_with_dirs(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Repo,
+            project_id: Some(proj.id.clone()),
+            slug: Some("dual".into()),
+            workflow_id: None,
+            format: Some(WorkflowFormat::Markdown),
+            raw_content: md_content.to_string(),
+        },
+        Some(&repo_dir.0),
+        Some(&home_dir.0),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(saved_md.summary.workflow_id, "repo:dual.md");
+    assert_eq!(saved_md.summary.format, WorkflowFormat::Markdown);
+    assert_eq!(saved_md.summary.name, "Dual Markdown Version");
+    assert!(
+        saved_md
+            .summary
+            .file_path
+            .as_deref()
+            .is_some_and(|p| p.ends_with("dual.md")),
+        "Expected saved record file_path to point to dual.md, got: {:?}",
+        saved_md.summary.file_path
+    );
+    assert_eq!(saved_md.summary.shadowed_by.as_deref(), Some("repo:dual"));
 }

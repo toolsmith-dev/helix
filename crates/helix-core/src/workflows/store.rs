@@ -12,7 +12,7 @@ use crate::skills::resolve_home_dir;
 use super::discovery::{
     discover_workflows, make_repo_workflow_id, make_workspace_db_workflow_id, WorkflowDbRow,
 };
-use super::parser::{detect_workflow_format, rewrite_workflow_id};
+use super::parser::{detect_workflow_format, normalize_line_endings, rewrite_workflow_id};
 use super::schema::{
     validate_workflow_slug, ForkWorkflowInput, SaveWorkflowInput, WorkflowDiagnosticSeverity,
     WorkflowFormat, WorkflowRecord, WorkflowSourceKind, WorkflowSummary, WorkflowTargetScope,
@@ -186,7 +186,7 @@ fn resolve_repo_workflows_root(
         .map_err(|e| format!("Failed to canonicalize '{}': {}", wd.display(), e))?;
 
     let helix_dir = wd.join(".helix");
-    if helix_dir.exists() {
+    if fs::symlink_metadata(&helix_dir).is_ok() {
         ensure_dir_inside_base(&helix_dir, &canonical_wd)?;
     } else if create_if_missing {
         fs::create_dir_all(&helix_dir).map_err(|e| {
@@ -200,7 +200,7 @@ fn resolve_repo_workflows_root(
     }
 
     let workflows_dir = helix_dir.join("workflows");
-    if workflows_dir.exists() {
+    if fs::symlink_metadata(&workflows_dir).is_ok() {
         let canonical_root = ensure_dir_inside_base(&workflows_dir, &canonical_wd)?;
         Ok((workflows_dir, canonical_root))
     } else if create_if_missing {
@@ -298,7 +298,7 @@ pub async fn save_workflow_with_dirs(
     let normalized_content = if slug != def.id.trim() {
         rewrite_workflow_id(&input.raw_content, format, &slug)
     } else {
-        input.raw_content.replace("\r\n", "\n").replace('\r', "\n")
+        normalize_line_endings(&input.raw_content)
     };
 
     let pid = input
@@ -339,6 +339,19 @@ pub async fn save_workflow_with_dirs(
             // Remove old file only after new file has been written cleanly.
             if let Some(old_path) = old_path_to_remove {
                 let _ = fs::remove_file(&old_path);
+            }
+
+            let canonical_target =
+                fs::canonicalize(&target_file).unwrap_or_else(|_| target_file.clone());
+            let records = discover_workflows(db, pid, working_dir, home_dir).await?;
+            if let Some(found) = records.into_iter().find(|r| {
+                r.summary.source_kind == WorkflowSourceKind::Repo
+                    && r.summary.file_path.as_deref().is_some_and(|fp| {
+                        let p = Path::new(fp);
+                        fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) == canonical_target
+                    })
+            }) {
+                return Ok(found);
             }
 
             let target_wf_id = make_repo_workflow_id(&slug);
@@ -527,8 +540,14 @@ pub async fn delete_workflow_with_dirs(
             .ok_or_else(|| "Unable to resolve user home directory".to_string())?;
         let canonical_home = fs::canonicalize(&home)
             .map_err(|e| format!("Failed to canonicalize '{}': {}", home.display(), e))?;
-        let workflows_dir = home.join(".helix").join("workflows");
-        if !workflows_dir.is_dir() {
+        let home_helix = home.join(".helix");
+        if fs::symlink_metadata(&home_helix).is_ok() {
+            ensure_dir_inside_base(&home_helix, &canonical_home)?;
+        } else {
+            return Err(format!("Workspace file workflow '{}' not found", needle));
+        }
+        let workflows_dir = home_helix.join("workflows");
+        if fs::symlink_metadata(&workflows_dir).is_err() {
             return Err(format!("Workspace file workflow '{}' not found", needle));
         }
         let canonical_root = ensure_dir_inside_base(&workflows_dir, &canonical_home)?;

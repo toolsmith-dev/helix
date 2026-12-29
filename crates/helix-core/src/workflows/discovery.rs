@@ -60,14 +60,48 @@ fn extension_priority(ext: &str) -> u8 {
     }
 }
 
+fn resolve_safe_workflows_dir(base_dir: &Path) -> Option<PathBuf> {
+    if !base_dir.is_dir() {
+        return None;
+    }
+    let canonical_base = fs::canonicalize(base_dir).ok()?;
+
+    let helix_dir = base_dir.join(".helix");
+    let helix_meta = fs::symlink_metadata(&helix_dir).ok()?;
+    if helix_meta.file_type().is_symlink() || !helix_meta.is_dir() {
+        return None;
+    }
+    let canonical_helix = fs::canonicalize(&helix_dir).ok()?;
+    if !canonical_helix.starts_with(&canonical_base) {
+        return None;
+    }
+
+    let workflows_dir = helix_dir.join("workflows");
+    let wf_meta = fs::symlink_metadata(&workflows_dir).ok()?;
+    if wf_meta.file_type().is_symlink() || !wf_meta.is_dir() {
+        return None;
+    }
+    let canonical_wf = fs::canonicalize(&workflows_dir).ok()?;
+    if !canonical_wf.starts_with(&canonical_base) {
+        return None;
+    }
+
+    Some(workflows_dir)
+}
+
 fn scan_workflow_dir(dir: &Path) -> Vec<(String, String, PathBuf, u64)> {
-    if !dir.is_dir() {
+    let Ok(dir_meta) = fs::symlink_metadata(dir) else {
+        return Vec::new();
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
         return Vec::new();
     }
     let Ok(read_dir) = fs::read_dir(dir) else {
         return Vec::new();
     };
-    let canonical_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let Ok(canonical_dir) = fs::canonicalize(dir) else {
+        return Vec::new();
+    };
     let mut entries: Vec<(String, String, PathBuf, u64)> = Vec::new();
 
     for entry in read_dir.filter_map(|e| e.ok()) {
@@ -353,8 +387,7 @@ pub async fn discover_workflows(
 
     // 1. Repo workflows: <working_dir>/.helix/workflows/*.{yaml,yml,md}
     if let Some(wd) = working_dir {
-        if wd.is_dir() {
-            let repo_dir = wd.join(".helix").join("workflows");
+        if let Some(repo_dir) = resolve_safe_workflows_dir(wd) {
             let files = scan_workflow_dir(&repo_dir);
             let dirty_paths = if files.is_empty() {
                 HashSet::new()
@@ -497,72 +530,73 @@ pub async fn discover_workflows(
     // 3. Optional user-home workflows: ~/.helix/workflows/*.{yaml,yml,md}
     let resolved_home = home_dir.map(PathBuf::from).or_else(resolve_home_dir);
     if let Some(home) = resolved_home {
-        let home_wf_dir = home.join(".helix").join("workflows");
-        for (stem, ext, path, byte_len) in scan_workflow_dir(&home_wf_dir) {
-            let format = detect_workflow_format("", Some(&path));
-            let file_path_str = path.to_string_lossy().to_string();
-            let rel_path = format!("~/.helix/workflows/{}.{}", stem, ext);
-            let updated_at = file_updated_at(&path);
+        if let Some(home_wf_dir) = resolve_safe_workflows_dir(&home) {
+            for (stem, ext, path, byte_len) in scan_workflow_dir(&home_wf_dir) {
+                let format = detect_workflow_format("", Some(&path));
+                let file_path_str = path.to_string_lossy().to_string();
+                let rel_path = format!("~/.helix/workflows/{}.{}", stem, ext);
+                let updated_at = file_updated_at(&path);
 
-            if byte_len > MAX_WORKFLOW_FILE_BYTES {
+                if byte_len > MAX_WORKFLOW_FILE_BYTES {
+                    let base_id = make_workspace_file_workflow_id(&stem);
+                    let workflow_id = if seen_home_ids.insert(base_id.clone()) {
+                        base_id
+                    } else {
+                        format!("workspace-file:{}.{}", stem, ext)
+                    };
+                    let shadowed_by = if let Some(winner) = seen_slugs.get(&stem) {
+                        Some(winner.clone())
+                    } else {
+                        seen_slugs.insert(stem.clone(), workflow_id.clone());
+                        None
+                    };
+                    records.push(oversized_file_record(
+                        workflow_id,
+                        stem,
+                        format,
+                        WorkflowSourceKind::Workspace,
+                        None,
+                        file_path_str,
+                        Some(rel_path),
+                        false,
+                        shadowed_by,
+                    ));
+                    continue;
+                }
+
+                let Ok(raw) = fs::read_to_string(&path) else {
+                    continue;
+                };
+
                 let base_id = make_workspace_file_workflow_id(&stem);
                 let workflow_id = if seen_home_ids.insert(base_id.clone()) {
                     base_id
                 } else {
                     format!("workspace-file:{}.{}", stem, ext)
                 };
-                let shadowed_by = if let Some(winner) = seen_slugs.get(&stem) {
-                    Some(winner.clone())
-                } else {
-                    seen_slugs.insert(stem.clone(), workflow_id.clone());
-                    None
-                };
-                records.push(oversized_file_record(
-                    workflow_id,
+
+                let mut rec = build_record_from_raw(
+                    workflow_id.clone(),
                     stem,
+                    raw,
                     format,
                     WorkflowSourceKind::Workspace,
+                    false,
                     None,
-                    file_path_str,
+                    Some(file_path_str),
                     Some(rel_path),
                     false,
-                    shadowed_by,
-                ));
-                continue;
+                    updated_at,
+                    None,
+                );
+                let effective_slug = rec.summary.slug.clone();
+                if let Some(winner) = seen_slugs.get(&effective_slug) {
+                    rec.summary.shadowed_by = Some(winner.clone());
+                } else {
+                    seen_slugs.insert(effective_slug, workflow_id);
+                }
+                records.push(rec);
             }
-
-            let Ok(raw) = fs::read_to_string(&path) else {
-                continue;
-            };
-
-            let base_id = make_workspace_file_workflow_id(&stem);
-            let workflow_id = if seen_home_ids.insert(base_id.clone()) {
-                base_id
-            } else {
-                format!("workspace-file:{}.{}", stem, ext)
-            };
-
-            let mut rec = build_record_from_raw(
-                workflow_id.clone(),
-                stem,
-                raw,
-                format,
-                WorkflowSourceKind::Workspace,
-                false,
-                None,
-                Some(file_path_str),
-                Some(rel_path),
-                false,
-                updated_at,
-                None,
-            );
-            let effective_slug = rec.summary.slug.clone();
-            if let Some(winner) = seen_slugs.get(&effective_slug) {
-                rec.summary.shadowed_by = Some(winner.clone());
-            } else {
-                seen_slugs.insert(effective_slug, workflow_id);
-            }
-            records.push(rec);
         }
     }
 

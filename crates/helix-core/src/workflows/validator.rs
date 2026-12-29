@@ -753,25 +753,26 @@ pub fn validate_definition_with_lines(
 
     if !cycle_detected {
         let mut combined_deps = explicit_deps.clone();
-        for (si, stage) in def.stages.iter().enumerate() {
-            if si == 0 {
-                continue;
-            }
-            let prev_stage_ids: Vec<String> = def.stages[si - 1]
+        let mut prev_stage_ids: Vec<String> = Vec::new();
+        for stage in &def.stages {
+            let current_stage_ids: Vec<String> = stage
                 .steps
                 .iter()
                 .map(|s| s.id.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            for step in &stage.steps {
-                let sid = step.id.trim();
-                if sid.is_empty() {
-                    continue;
+            if !prev_stage_ids.is_empty() {
+                for sid in &current_stage_ids {
+                    let entry = combined_deps.entry(sid.clone()).or_default();
+                    for prev_id in &prev_stage_ids {
+                        if !entry.contains(prev_id) {
+                            entry.push(prev_id.clone());
+                        }
+                    }
                 }
-                let entry = combined_deps.entry(sid.to_string()).or_default();
-                if entry.is_empty() {
-                    entry.extend(prev_stage_ids.iter().cloned());
-                }
+            }
+            if !current_stage_ids.is_empty() {
+                prev_stage_ids = current_stage_ids;
             }
         }
         if let Some((a, b)) = detect_cycle(&combined_deps) {

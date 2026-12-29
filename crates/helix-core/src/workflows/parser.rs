@@ -60,7 +60,7 @@ pub fn detect_workflow_format(raw: &str, file_path: Option<&Path>) -> WorkflowFo
             let body = &lines[close_idx + 1..];
             if body.iter().any(|l| {
                 let t = l.trim_start();
-                t.starts_with("## ") || t.starts_with("# ")
+                t.starts_with("### ") || t.starts_with("## ") || t.starts_with("# ")
             }) {
                 return WorkflowFormat::Markdown;
             }
