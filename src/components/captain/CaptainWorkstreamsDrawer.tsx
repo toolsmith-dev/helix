@@ -27,6 +27,7 @@ import {
   RefreshCw,
   RotateCcw,
   Square,
+  Timer,
   X,
 } from "lucide-react";
 import type {
@@ -1140,20 +1141,6 @@ export default function CaptainWorkstreamsDrawer({
       locale: i18n.language,
       labels: timingLabels,
     });
-    if (timingDisplay) {
-      metadataSegments.push({
-        key: "timing",
-        node: (
-          <span
-            data-testid={`captain-workstream-timing-${ws.sessionId}`}
-            title={timingDisplay.tooltip}
-            className="tabular-nums whitespace-nowrap shrink-0 text-muted-foreground/80"
-          >
-            {timingDisplay.inlineText}
-          </span>
-        ),
-      });
-    }
 
     return (
       <div
@@ -1297,22 +1284,68 @@ export default function CaptainWorkstreamsDrawer({
           </div>
         </div>
 
-        {/* Line 2: Subtle borderless inline metadata */}
-        {metadataSegments.length > 0 && (
-          <div className="mt-0.5 pl-4 flex items-center flex-nowrap overflow-hidden gap-x-1.5 text-[11px] leading-snug text-muted-foreground min-w-0">
-            {metadataSegments.map((seg, idx) => (
-              <Fragment key={seg.key}>
-                {idx > 0 && (
+        {/* Line 2: Left metadata ("What/Where") | Right-aligned timing column ("When/How long") */}
+        {(metadataSegments.length > 0 || timingDisplay) && (
+          <div
+            data-testid={`captain-workstream-meta-row-${ws.sessionId}`}
+            className="mt-0.5 pl-4 flex items-center justify-between gap-2 text-[11px] leading-snug text-muted-foreground min-w-0"
+          >
+            <div
+              data-testid={`captain-workstream-meta-left-${ws.sessionId}`}
+              className="flex items-center flex-nowrap gap-x-1.5 min-w-0 overflow-hidden truncate"
+            >
+              {metadataSegments.map((seg, idx) => (
+                <Fragment key={seg.key}>
+                  {idx > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="text-muted-foreground/40 select-none shrink-0"
+                    >
+                      ·
+                    </span>
+                  )}
+                  {seg.node}
+                </Fragment>
+              ))}
+            </div>
+            {timingDisplay && (
+              <span
+                data-testid={`captain-workstream-timing-${ws.sessionId}`}
+                title={timingDisplay.tooltip}
+                className="shrink-0 flex items-center gap-1 tabular-nums whitespace-nowrap"
+              >
+                {timingDisplay.durationText && (
+                  <span
+                    data-testid={`captain-workstream-duration-${ws.sessionId}`}
+                    className="inline-flex items-center gap-0.5 text-foreground/75"
+                  >
+                    <Timer
+                      data-testid={`captain-workstream-duration-icon-${ws.sessionId}`}
+                      className="h-[11px] w-[11px] shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>{timingDisplay.durationText}</span>
+                  </span>
+                )}
+                {timingDisplay.durationText && timingDisplay.relativeText && (
                   <span
                     aria-hidden="true"
-                    className="text-muted-foreground/40 select-none shrink-0"
+                    data-testid={`captain-workstream-timing-sep-${ws.sessionId}`}
+                    className="text-muted-foreground/65 select-none"
                   >
                     ·
                   </span>
                 )}
-                {seg.node}
-              </Fragment>
-            ))}
+                {timingDisplay.relativeText && (
+                  <span
+                    data-testid={`captain-workstream-relative-time-${ws.sessionId}`}
+                    className="text-muted-foreground/65"
+                  >
+                    {timingDisplay.relativeText}
+                  </span>
+                )}
+              </span>
+            )}
           </div>
         )}
 

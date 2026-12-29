@@ -31,7 +31,7 @@ export function parseWorkstreamTimestampMs(ts?: string | null): number | null {
 /**
  * Formats a positive duration in milliseconds into a compact, fixed-feel string:
  * - `< 60s`: `42s` (or `0s` when `allowZero` is true)
- * - `1m..59m 59s`: `2m 14s` (seconds zero-padded when < 10, e.g. `2m 05s`)
+ * - `1m..59m 59s`: `2m 14s` (seconds zero-padded when < 10, e.g. `2m 05s`), or `2m` when `compact` is true (floored)
  * - `1h..23h 59m`: `1h 05m`
  * - `>= 24h`: `1d 02h`
  *
@@ -39,10 +39,11 @@ export function parseWorkstreamTimestampMs(ts?: string | null): number | null {
  */
 export function formatWorkstreamDuration(
   durationMs: number,
-  options?: { allowZero?: boolean },
+  options?: { allowZero?: boolean; compact?: boolean },
 ): string | null {
   if (!Number.isFinite(durationMs)) return null;
   const allowZero = options?.allowZero ?? false;
+  const compact = options?.compact ?? false;
   const totalSeconds = Math.floor(durationMs / 1000);
   if (totalSeconds < 0) {
     return allowZero ? "0s" : null;
@@ -55,6 +56,9 @@ export function formatWorkstreamDuration(
   }
   const totalMinutes = Math.floor(totalSeconds / 60);
   if (totalMinutes < 60) {
+    if (compact) {
+      return `${totalMinutes}m`;
+    }
     const seconds = totalSeconds % 60;
     return `${totalMinutes}m ${String(seconds).padStart(2, "0")}s`;
   }
@@ -198,8 +202,14 @@ export function resolveWorkstreamCompletedMs(
 }
 
 export interface WorkstreamTimingDisplay {
-  /** Compact inline text shown on line 2 (e.g. `2m 14s` or `4m 12s · 3m ago`). */
+  /** Compact inline text shown on line 2 (e.g. `2m 14s` or `4m · 3m ago`). */
   inlineText: string;
+  /** Compact duration text for the inline duration slot (e.g. `2m 14s` live, `4m` completed, or `null` when unavailable). */
+  durationText: string | null;
+  /** Exact duration text including seconds (used in hover tooltips, e.g. `4m 12s`). */
+  exactDurationText: string | null;
+  /** Relative finished timestamp for completed/settled items (e.g. `3m ago`, `Yesterday`), or `null` for live active items. */
+  relativeText: string | null;
   /** Detailed hover tooltip text (e.g. `Started: 10:42 · Finished: 10:46 · Duration: 4m 12s`). */
   tooltip: string;
 }
@@ -228,6 +238,9 @@ export function getWorkstreamTimingDisplay(
     const startedTimeText = formatShortLocalizedTime(startMs, nowMs, locale);
     return {
       inlineText: elapsedText,
+      durationText: elapsedText,
+      exactDurationText: elapsedText,
+      relativeText: null,
       tooltip: `${labels.started(startedTimeText)} · ${labels.elapsed(elapsedText)}`,
     };
   }
@@ -235,9 +248,18 @@ export function getWorkstreamTimingDisplay(
   const finishedMs = resolveWorkstreamCompletedMs(ws);
   if (finishedMs === null) return null;
   const startMs = resolveWorkstreamStartMs(ws, false);
+  const rawDurationMs =
+    startMs !== null && finishedMs > startMs ? finishedMs - startMs : null;
   const durationText =
-    startMs !== null && finishedMs > startMs
-      ? formatWorkstreamDuration(finishedMs - startMs, { allowZero: false })
+    rawDurationMs !== null
+      ? formatWorkstreamDuration(rawDurationMs, {
+          allowZero: false,
+          compact: true,
+        })
+      : null;
+  const exactDurationText =
+    rawDurationMs !== null
+      ? formatWorkstreamDuration(rawDurationMs, { allowZero: false })
       : null;
 
   const relativeText = formatRelativeFinishedTime(finishedMs, nowMs, {
@@ -259,12 +281,15 @@ export function getWorkstreamTimingDisplay(
   tooltipParts.push(
     labels.finished(formatShortLocalizedTime(finishedMs, nowMs, locale)),
   );
-  if (durationText) {
-    tooltipParts.push(labels.duration(durationText));
+  if (exactDurationText) {
+    tooltipParts.push(labels.duration(exactDurationText));
   }
 
   return {
     inlineText,
+    durationText,
+    exactDurationText,
+    relativeText,
     tooltip: tooltipParts.join(" · "),
   };
 }

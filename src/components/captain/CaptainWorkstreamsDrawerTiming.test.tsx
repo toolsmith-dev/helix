@@ -127,13 +127,25 @@ describe("CaptainWorkstreamsDrawer timing, grouping, and pagination", () => {
     fireEvent.click(screen.getByTestId("captain-workstreams-completed-toggle"));
 
     const doneTiming = screen.getByTestId("captain-workstream-timing-ws-done");
-    expect(doneTiming.textContent).toBe("4m 12s · 3m ago");
+    expect(
+      screen.getByTestId("captain-workstream-duration-ws-done").textContent,
+    ).toBe("4m");
+    expect(
+      screen.getByTestId("captain-workstream-relative-time-ws-done")
+        .textContent,
+    ).toBe("3m ago");
     expect(doneTiming.getAttribute("title")).toMatch(
       /^Started: .+ · Finished: .+ · Duration: 4m 12s$/,
     );
 
     const zeroTiming = screen.getByTestId("captain-workstream-timing-ws-zero");
     expect(zeroTiming.textContent).toBe("3m ago");
+    expect(
+      screen.queryByTestId("captain-workstream-duration-ws-zero"),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId("captain-workstream-duration-icon-ws-zero"),
+    ).toBeNull();
     expect(zeroTiming.getAttribute("title")).not.toContain("Duration:");
 
     // Advance 60s -> 30s interval refreshes relative time to 4m ago
@@ -141,8 +153,162 @@ describe("CaptainWorkstreamsDrawer timing, grouping, and pagination", () => {
       vi.advanceTimersByTime(60_000);
     });
     expect(
-      screen.getByTestId("captain-workstream-timing-ws-done").textContent,
-    ).toBe("4m 12s · 4m ago");
+      screen.getByTestId("captain-workstream-duration-ws-done").textContent,
+    ).toBe("4m");
+    expect(
+      screen.getByTestId("captain-workstream-relative-time-ws-done")
+        .textContent,
+    ).toBe("4m ago");
+  });
+
+  it("separates left metadata from right-aligned timing column, places 11px Timer icon strictly before duration, and applies contrast hierarchy", () => {
+    const runningHelper = makeWorkstream({
+      sessionId: "ws-active-helper",
+      title: "Check PR comments",
+      projectName: "Helix",
+      isHelper: true,
+      worktreeBranch: null,
+      isRunning: true,
+      state: "running",
+      startedAt: new Date(2026, 2, 20, 10, 48, 9).toISOString(), // 1m 03s ago
+    });
+
+    const completedShort = makeWorkstream({
+      sessionId: "ws-comp-short",
+      title: "Quick lint fix",
+      projectName: "Helix",
+      worktreeBranch: "fix/lint",
+      startedAt: new Date(2026, 2, 20, 10, 45, 47).toISOString(),
+      completedAt: new Date(2026, 2, 20, 10, 46, 12).toISOString(), // 25s, 3m ago
+      dismissedAt: new Date(2026, 2, 20, 10, 46, 15).toISOString(),
+    });
+
+    const completedMedium = makeWorkstream({
+      sessionId: "ws-comp-med",
+      title: "Refactor drawer layout",
+      projectName: "Helix",
+      worktreeBranch: "feat/drawer-polish",
+      startedAt: new Date(2026, 2, 20, 10, 34, 2).toISOString(),
+      completedAt: new Date(2026, 2, 20, 10, 46, 12).toISOString(), // 12m 10s, 3m ago
+      dismissedAt: new Date(2026, 2, 20, 10, 46, 15).toISOString(),
+    });
+
+    const completedLong = makeWorkstream({
+      sessionId: "ws-comp-long",
+      title: "Full workspace migration",
+      projectName: "Helix",
+      worktreeBranch: "chore/migration",
+      startedAt: new Date(2026, 2, 20, 9, 40, 42).toISOString(),
+      completedAt: new Date(2026, 2, 20, 10, 46, 12).toISOString(), // 1h 05m 30s, 3m ago
+      dismissedAt: new Date(2026, 2, 20, 10, 46, 15).toISOString(),
+    });
+
+    render(
+      <CaptainWorkstreamsDrawer
+        workstreams={[
+          runningHelper,
+          completedShort,
+          completedMedium,
+          completedLong,
+        ]}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("captain-workstreams-completed-toggle"));
+
+    // 1. Active item: left metadata separated from right timing column; ticks with seconds (1m 03s)
+    const activeRow = screen.getByTestId(
+      "captain-workstream-meta-row-ws-active-helper",
+    );
+    expect(activeRow.className).toContain("justify-between");
+    const activeLeft = screen.getByTestId(
+      "captain-workstream-meta-left-ws-active-helper",
+    );
+    expect(activeLeft.className).toContain("min-w-0");
+    expect(activeLeft.className).toContain("truncate");
+    expect(activeLeft.textContent).toContain("Helix");
+    expect(activeLeft.textContent).toContain("Helper");
+    expect(activeLeft.textContent).not.toContain("1m 03s");
+
+    const activeTiming = screen.getByTestId(
+      "captain-workstream-timing-ws-active-helper",
+    );
+    expect(activeTiming.className).toContain("shrink-0");
+    expect(activeTiming.className).toContain("tabular-nums");
+    const activeDuration = screen.getByTestId(
+      "captain-workstream-duration-ws-active-helper",
+    );
+    expect(activeDuration.textContent).toBe("1m 03s");
+    expect(activeDuration.className).toContain("text-foreground/75");
+    const activeIcon = screen.getByTestId(
+      "captain-workstream-duration-icon-ws-active-helper",
+    );
+    expect(activeIcon.getAttribute("aria-hidden")).toBe("true");
+    expect(activeIcon.getAttribute("class")).toContain("h-[11px]");
+    expect(activeIcon.getAttribute("class")).toContain("w-[11px]");
+    expect(activeDuration.firstElementChild).toBe(activeIcon);
+    expect(
+      screen.queryByTestId("captain-workstream-relative-time-ws-active-helper"),
+    ).toBeNull();
+
+    // 2. Completed <60s keeps seconds (25s)
+    expect(
+      screen.getByTestId("captain-workstream-duration-ws-comp-short")
+        .textContent,
+    ).toBe("25s");
+    expect(
+      screen.getByTestId("captain-workstream-relative-time-ws-comp-short")
+        .textContent,
+    ).toBe("3m ago");
+
+    // 3. Completed >=60s drops seconds inline (12m) while preserving exact duration (12m 10s) in tooltip
+    const medLeft = screen.getByTestId(
+      "captain-workstream-meta-left-ws-comp-med",
+    );
+    expect(medLeft.textContent).toContain("Helix");
+    expect(medLeft.textContent).toContain("feat/drawer-polish");
+    expect(medLeft.textContent).not.toContain("12m");
+
+    const medTiming = screen.getByTestId(
+      "captain-workstream-timing-ws-comp-med",
+    );
+    expect(medTiming.getAttribute("title")).toContain("Duration: 12m 10s");
+
+    const medDuration = screen.getByTestId(
+      "captain-workstream-duration-ws-comp-med",
+    );
+    expect(medDuration.textContent).toBe("12m");
+    expect(medDuration.className).toContain("text-foreground/75");
+    const medIcon = screen.getByTestId(
+      "captain-workstream-duration-icon-ws-comp-med",
+    );
+    expect(medDuration.firstElementChild).toBe(medIcon);
+
+    const medSep = screen.getByTestId(
+      "captain-workstream-timing-sep-ws-comp-med",
+    );
+    expect(medSep.className).toContain("text-muted-foreground/65");
+
+    const medRelative = screen.getByTestId(
+      "captain-workstream-relative-time-ws-comp-med",
+    );
+    expect(medRelative.textContent).toBe("3m ago");
+    expect(medRelative.className).toContain("text-muted-foreground/65");
+    expect(medRelative.querySelector("svg")).toBeNull();
+    // Strictly one Timer icon in the entire timing slot (before duration only)
+    expect(medTiming.querySelectorAll("svg")).toHaveLength(1);
+
+    // 4. Completed >=1h keeps hours+minutes (1h 05m)
+    expect(
+      screen.getByTestId("captain-workstream-duration-ws-comp-long")
+        .textContent,
+    ).toBe("1h 05m");
+    expect(
+      screen
+        .getByTestId("captain-workstream-timing-ws-comp-long")
+        .getAttribute("title"),
+    ).toContain("Duration: 1h 05m");
   });
 
   it("groups completed workstreams under Today, Yesterday, and Earlier and omits empty groups", () => {
@@ -190,7 +356,7 @@ describe("CaptainWorkstreamsDrawer timing, grouping, and pagination", () => {
 
     expect(within(todayGroup).getByText("Today")).toBeTruthy();
     expect(within(todayGroup).getByText("Today item")).toBeTruthy();
-    expect(within(yesterdayGroup).getByText("Yesterday")).toBeTruthy();
+    expect(yesterdayGroup.firstElementChild?.textContent).toBe("Yesterday");
     expect(within(yesterdayGroup).getByText("Yesterday item")).toBeTruthy();
     expect(within(earlierGroup).getByText("Earlier")).toBeTruthy();
     expect(within(earlierGroup).getByText("Earlier item")).toBeTruthy();
