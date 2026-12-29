@@ -93,6 +93,7 @@ import ActionNeededCard, {
   reconcileProjectActivitySummary,
   subscribeDismissedActionItemIds,
   syncDismissedActionItemIds,
+  type OpenSessionTargetOptions,
 } from "./ActionNeededCard";
 import { formatRelativeTime, projectMonogram } from "./ProjectSidebar";
 import MissionControlKanbanBoard from "./MissionControlKanbanBoard";
@@ -124,7 +125,11 @@ export interface MissionControlViewProps {
   activeBackendLabel?: string;
   isCreatingSession?: boolean;
   onOpenProject: (projectId: string) => void;
-  onOpenSession: (sessionId: string, projectId?: string | null) => void;
+  onOpenSession: (
+    sessionId: string,
+    projectId?: string | null,
+    options?: OpenSessionTargetOptions,
+  ) => void;
   onCreateSession: (projectId: string) => void;
   onCreateStandaloneSession?: () => void;
   onStartTeamworkSession?: () => void;

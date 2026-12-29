@@ -361,8 +361,14 @@ export interface CaptainMilestoneSuggestedAction {
   prompt: string;
 }
 
+export interface OpenSessionTargetOptions {
+  messageId?: string | null;
+  notificationId?: string | null;
+}
+
 export interface CaptainMilestoneActionMetadata {
   captainSessionId: string | null;
+  messageId: string | null;
   suggestedActions: CaptainMilestoneSuggestedAction[];
   workstreamStatus: string | null;
 }
@@ -373,6 +379,7 @@ export function parseCaptainMilestoneActionPayload(
   if (!actionPayloadJson || typeof actionPayloadJson !== "string") {
     return {
       captainSessionId: null,
+      messageId: null,
       suggestedActions: [],
       workstreamStatus: null,
     };
@@ -382,6 +389,7 @@ export function parseCaptainMilestoneActionPayload(
     if (!parsed || typeof parsed !== "object") {
       return {
         captainSessionId: null,
+        messageId: null,
         suggestedActions: [],
         workstreamStatus: null,
       };
@@ -390,6 +398,10 @@ export function parseCaptainMilestoneActionPayload(
       typeof parsed.captainSessionId === "string" &&
       parsed.captainSessionId.trim()
         ? parsed.captainSessionId.trim()
+        : null;
+    const messageId =
+      typeof parsed.messageId === "string" && parsed.messageId.trim()
+        ? parsed.messageId.trim()
         : null;
     const workstreamStatus =
       typeof parsed.workstreamStatus === "string" &&
@@ -410,10 +422,11 @@ export function parseCaptainMilestoneActionPayload(
         if (suggestedActions.length >= 6) break;
       }
     }
-    return { captainSessionId, suggestedActions, workstreamStatus };
+    return { captainSessionId, messageId, suggestedActions, workstreamStatus };
   } catch {
     return {
       captainSessionId: null,
+      messageId: null,
       suggestedActions: [],
       workstreamStatus: null,
     };
@@ -428,7 +441,11 @@ export interface ActionNeededCardProps {
   hoverJumpButton?: boolean;
   testId?: string;
   onSelect?: () => void;
-  onOpenSession: (sessionId: string, projectId?: string | null) => void;
+  onOpenSession: (
+    sessionId: string,
+    projectId?: string | null,
+    options?: OpenSessionTargetOptions,
+  ) => void;
   onOpenTaskReview?: (taskId: string, projectId?: string | null) => void;
   onDismissItem?: (item: ActionNeededItem) => void;
   onResolved?: () => Promise<void> | void;
@@ -871,9 +888,10 @@ export default function ActionNeededCard({
       ? (item.payload as AgentNotificationActionPayload)
       : null;
   const isCaptainMilestone = notifPayload?.kind === "captain_milestone";
-  const milestoneMeta = isCaptainMilestone
-    ? parseCaptainMilestoneActionPayload(notifPayload?.actionPayloadJson)
+  const notifMeta = notifPayload
+    ? parseCaptainMilestoneActionPayload(notifPayload.actionPayloadJson)
     : null;
+  const milestoneMeta = isCaptainMilestone ? notifMeta : null;
 
   const kindMeta = (() => {
     switch (item.kind) {
@@ -934,6 +952,16 @@ export default function ActionNeededCard({
   const Icon = kindMeta.icon;
   const relTime = formatRelativeTime(item.createdAt);
 
+  const targetQuestionMessageId =
+    item.kind === "pending_question"
+      ? (() => {
+          const mid = (item.payload as PendingQuestionActionPayload)?.messageId;
+          return typeof mid === "string" && mid.trim() ? mid.trim() : null;
+        })()
+      : null;
+  const targetMessageId = notifMeta?.messageId ?? targetQuestionMessageId ?? null;
+  const targetNotificationId = notifPayload?.notificationId ?? null;
+
   const handleJump = () => {
     if (item.kind === "teamwork_blocked") {
       const p = item.payload as TeamworkBlockedActionPayload;
@@ -952,15 +980,22 @@ export default function ActionNeededCard({
       }
       return;
     }
-    const targetSession = item.sessionId || milestoneMeta?.captainSessionId;
+    const targetSession = item.sessionId || notifMeta?.captainSessionId;
     if (targetSession) {
-      onOpenSession(targetSession, item.projectId);
+      if (targetMessageId || targetNotificationId) {
+        const opts: OpenSessionTargetOptions = {};
+        if (targetMessageId) opts.messageId = targetMessageId;
+        if (targetNotificationId) opts.notificationId = targetNotificationId;
+        onOpenSession(targetSession, item.projectId, opts);
+      } else {
+        onOpenSession(targetSession, item.projectId);
+      }
     }
   };
 
   const canJump = Boolean(
     item.sessionId ||
-      milestoneMeta?.captainSessionId ||
+      notifMeta?.captainSessionId ||
       (item.kind === "teamwork_blocked" &&
         ((item.payload as TeamworkBlockedActionPayload).workerSessionId ||
           (item.payload as TeamworkBlockedActionPayload).sessionId)) ||
@@ -1172,9 +1207,11 @@ export default function ActionNeededCard({
                   "sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus:opacity-100 transition-opacity",
               )}
             >
-              {isCaptainMilestone
-                ? t("card.actions.jumpToCaptain")
-                : t("card.actions.jump")}
+              {targetMessageId
+                ? t("card.actions.jumpToMessage")
+                : isCaptainMilestone
+                  ? t("card.actions.jumpToCaptain")
+                  : t("card.actions.jump")}
               {!compact && <ArrowUpRight className="h-3 w-3 ml-0.5" />}
             </Button>
           )}

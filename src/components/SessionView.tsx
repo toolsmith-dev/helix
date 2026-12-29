@@ -720,7 +720,9 @@ interface SessionViewProps {
   onSessionUpdated?: (session: Session) => void;
   onSessionForked?: (result: import("../types").ForkSessionResult) => void;
   scrollToMessageId?: string | null;
+  scrollToNotificationId?: string | null;
   scrollToMessageToken?: number;
+  onScrollToMessageHandled?: (token: number) => void;
   onBack?: () => void;
   onClose?: () => void;
   initialIsLoading?: boolean;
@@ -1016,7 +1018,9 @@ export default function SessionView({
   onSessionUpdated,
   onSessionForked,
   scrollToMessageId,
+  scrollToNotificationId,
   scrollToMessageToken = 0,
+  onScrollToMessageHandled,
   onBack,
   onClose,
   initialIsLoading = false,
@@ -3885,37 +3889,99 @@ export default function SessionView({
   }, []);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
 
+  const highlightClearTimerRef = useRef<number | null>(null);
+  const onScrollToMessageHandledRef = useRef(onScrollToMessageHandled);
+  onScrollToMessageHandledRef.current = onScrollToMessageHandled;
+
   useEffect(() => {
-    if (!scrollToMessageId || scrollToMessageToken === 0) return;
+    return () => {
+      if (highlightClearTimerRef.current !== null) {
+        window.clearTimeout(highlightClearTimerRef.current);
+        highlightClearTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if ((!scrollToMessageId && !scrollToNotificationId) || scrollToMessageToken === 0) {
+      return;
+    }
     if (lastScrolledTokenRef.current === scrollToMessageToken) return;
-    const exists = messages.some((m) => m.id === scrollToMessageId);
-    if (!exists) return;
+
+    const timelineMessages = buildTimelineMessagesWithTeamworkPrompt(
+      messages,
+      activeTeamworkRun,
+    );
+    let targetIdx = -1;
+    if (scrollToMessageId) {
+      targetIdx = timelineMessages.findIndex((m) => m.id === scrollToMessageId);
+    }
+    if (targetIdx === -1 && scrollToNotificationId) {
+      targetIdx = timelineMessages.findIndex(
+        (m) =>
+          parseCaptainMessageMetadata(m.metadata_json)?.notificationId ===
+          scrollToNotificationId,
+      );
+    }
+    if (targetIdx === -1) return;
+
+    const resolvedMsg = timelineMessages[targetIdx];
+    const resolvedMessageId = resolvedMsg.id;
+
+    // Prevent initial/streaming auto-scroll-to-bottom from overriding the jump.
+    hasInitialScrolledRef.current = true;
+    isNearBottomRef.current = false;
+    pendingScrollRestoreRef.current = null;
+    pendingForceScrollToBottomRef.current = false;
+
+    // Expand the windowed chat slice if the target message is older than the currently mounted slice.
+    const requiredVisibleCount = timelineMessages.length - targetIdx;
+    if (requiredVisibleCount > visibleMessageCount) {
+      setVisibleMessageCount(Math.max(requiredVisibleCount + 10, visibleMessageCount));
+      return;
+    }
 
     lastScrolledTokenRef.current = scrollToMessageToken;
     const frame = window.requestAnimationFrame(() => {
       const container = messagesContainerRef.current ?? document;
-      const escapedId =
+      const escapeAttr = (val: string) =>
         typeof CSS !== "undefined" && typeof CSS.escape === "function"
-          ? CSS.escape(scrollToMessageId)
-          : scrollToMessageId.replace(/"/g, '\\"');
-      const el = container.querySelector<HTMLElement>(
-        `[data-message-id="${escapedId}"]`,
+          ? CSS.escape(val)
+          : val.replace(/"/g, '\\"');
+      let el = container.querySelector<HTMLElement>(
+        `[data-message-id="${escapeAttr(resolvedMessageId)}"]`,
       );
+      if (!el && scrollToNotificationId) {
+        el = container.querySelector<HTMLElement>(
+          `[data-notification-id="${escapeAttr(scrollToNotificationId)}"]`,
+        );
+      }
       if (el && typeof el.scrollIntoView === "function") {
         el.scrollIntoView({ behavior: "smooth", block: "center" });
       }
-      setHighlightedMessageId(scrollToMessageId);
+      setHighlightedMessageId(resolvedMessageId);
+      if (highlightClearTimerRef.current !== null) {
+        window.clearTimeout(highlightClearTimerRef.current);
+      }
+      highlightClearTimerRef.current = window.setTimeout(() => {
+        highlightClearTimerRef.current = null;
+        setHighlightedMessageId((curr) =>
+          curr === resolvedMessageId ? null : curr,
+        );
+      }, 2000);
+      onScrollToMessageHandledRef.current?.(scrollToMessageToken);
     });
-    const clearTimer = window.setTimeout(() => {
-      setHighlightedMessageId((curr) =>
-        curr === scrollToMessageId ? null : curr,
-      );
-    }, 2600);
     return () => {
       window.cancelAnimationFrame(frame);
-      window.clearTimeout(clearTimer);
     };
-  }, [scrollToMessageId, scrollToMessageToken, messages]);
+  }, [
+    scrollToMessageId,
+    scrollToNotificationId,
+    scrollToMessageToken,
+    messages,
+    activeTeamworkRun,
+    visibleMessageCount,
+  ]);
   const [selectionAction, setSelectionAction] = useState<{
     text: string;
     left: number;
@@ -4997,6 +5063,17 @@ export default function SessionView({
   // (footer, Thought process, ToolCallGroup) shifted by one delta for a frame.
   useLayoutEffect(() => {
     if (messages.length === 0) return;
+
+    if (
+      (scrollToMessageId || scrollToNotificationId) &&
+      scrollToMessageToken > 0 &&
+      lastScrolledTokenRef.current !== scrollToMessageToken
+    ) {
+      hasInitialScrolledRef.current = true;
+      isNearBottomRef.current = false;
+      pendingScrollRestoreRef.current = null;
+      return;
+    }
 
     if (!hasInitialScrolledRef.current) {
       hasInitialScrolledRef.current = true;
@@ -11193,7 +11270,14 @@ export default function SessionView({
                     <div
                       key={`inline-question-${entry.msg.id}`}
                       data-message-id={entry.msg.id}
-                      className="flex min-w-0 justify-start"
+                      data-highlighted={
+                        highlightedMessageId === entry.msg.id ? "true" : undefined
+                      }
+                      className={cn(
+                        "flex min-w-0 justify-start transition-all duration-300",
+                        highlightedMessageId === entry.msg.id &&
+                          "ring-2 ring-primary/80 ring-offset-2 ring-offset-background rounded-xl bg-primary/10 dark:bg-primary/15 p-1 -m-1",
+                      )}
                     >
                       {laterAnswer ? (
                         <AnsweredQuestionCard
@@ -11472,19 +11556,26 @@ export default function SessionView({
             !isReadOnlyChildSession && msg.role === "user"
               ? checkpointsByMessageId.get(msg.id)
               : undefined;
+          const msgNotificationId =
+            parseCaptainMessageMetadata(msg.metadata_json)?.notificationId ??
+            undefined;
           return (
             <div
               key={msg.id}
               data-message-id={msg.id}
+              data-notification-id={msgNotificationId}
+              data-highlighted={
+                highlightedMessageId === msg.id ? "true" : undefined
+              }
               className={cn(
-                "flex min-w-0 transition-shadow duration-300",
+                "flex min-w-0 transition-all duration-300",
                 msg.role === "user"
                   ? turnCheckpointForMsg
                     ? "flex-col items-end justify-end gap-1"
                     : "justify-end"
                   : "justify-start",
                 highlightedMessageId === msg.id &&
-                  "ring-2 ring-primary/70 rounded-xl bg-primary/5 p-1 -m-1",
+                  "ring-2 ring-primary/80 ring-offset-2 ring-offset-background rounded-xl bg-primary/10 dark:bg-primary/15 p-1 -m-1",
               )}
             >
               {msg.role === "user" ? (

@@ -62,6 +62,7 @@
       "info": "Info"
     },
     "jumpToCaptain": "Zu Captain wechseln",
+    "jumpToMessage": "Zur Nachricht",
     "jump": "Öffnen",
     "markAsReadAriaLabel": "{{title}} als gelesen markieren",
     "markAsReadTitle": "Als gelesen markieren",
@@ -91,6 +92,7 @@
     "workstream": "Workstream",
     "actions": {
       "jumpToCaptain": "Zu Captain wechseln",
+      "jumpToMessage": "Zur Nachricht",
       "jump": "Öffnen",
       "quickApprove": "Schnell freigeben",
       "allowOnce": "Einmal erlauben",

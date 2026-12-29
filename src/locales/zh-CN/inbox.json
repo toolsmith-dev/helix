@@ -62,6 +62,7 @@
       "info": "信息"
     },
     "jumpToCaptain": "跳转到领航员",
+    "jumpToMessage": "跳转到消息",
     "jump": "跳转",
     "markAsReadAriaLabel": "将 {{title}} 标为已读",
     "markAsReadTitle": "标为已读",
@@ -91,6 +92,7 @@
     "workstream": "工作流",
     "actions": {
       "jumpToCaptain": "跳转到领航员",
+      "jumpToMessage": "跳转到消息",
       "jump": "跳转",
       "quickApprove": "快速批准",
       "allowOnce": "仅允许一次",

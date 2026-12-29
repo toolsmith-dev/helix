@@ -788,10 +788,13 @@ describe("ActionNeededCard helpers & component", () => {
       ),
     ).toBeInTheDocument();
 
-    // Jump to Captain button opens the Captain session
-    const jumpBtn = screen.getByRole("button", { name: /Jump to Captain/i });
+    // Jump to message button opens the Captain session targeting the linked messageId + notificationId
+    const jumpBtn = screen.getByRole("button", { name: /Jump to message/i });
     await user.click(jumpBtn);
-    expect(onOpenSession).toHaveBeenCalledWith("cap-sess-1", "p1");
+    expect(onOpenSession).toHaveBeenCalledWith("cap-sess-1", "p1", {
+      messageId: "msg-1",
+      notificationId: "cap-m1",
+    });
 
     // Suggested quick-reply actions send prompt via replyToNotification
     const actionsWrap = screen.getByTestId(

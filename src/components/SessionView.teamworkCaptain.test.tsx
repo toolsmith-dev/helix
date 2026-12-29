@@ -2636,5 +2636,150 @@ describe("SessionView (teamwork & captain)", () => {
         ).toHaveTextContent("4");
       });
     });
+
+    it("expands windowed messages, scrolls to exact target messageId, highlights it, and clears highlight after timeout", async () => {
+      const captainSession: Session = {
+        ...baseSession,
+        id: "captain-jump-window-1",
+        title: "Workspace Captain",
+        session_kind: "captain",
+      };
+      // 95 messages > INITIAL_VISIBLE_MESSAGES (80), so message #5 starts outside the initial window
+      const manyMessages = Array.from({ length: 95 }, (_, idx) => ({
+        id: `cap-msg-${idx + 1}`,
+        session_id: captainSession.id,
+        role: (idx % 2 === 0 ? "assistant" : "user") as "assistant" | "user",
+        content: `Captain timeline message #${idx + 1}`,
+        metadata_json:
+          idx === 4
+            ? JSON.stringify({
+                captainMessageKind: "milestone",
+                title: "Early Milestone #5",
+                notificationId: "notif-early-5",
+              })
+            : null,
+        created_at: `2026-12-28T00:${String(Math.floor(idx / 60)).padStart(2, "0")}:${String(idx % 60).padStart(2, "0")}Z`,
+      }));
+      vi.mocked(api.listMessagesForSession).mockResolvedValueOnce(manyMessages);
+
+      const scrollIntoViewMock = vi.fn();
+      const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+      HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+      const onScrollToMessageHandled = vi.fn();
+
+      try {
+        render(
+          <SessionView
+            session={captainSession}
+            onBack={vi.fn()}
+            scrollToMessageId="cap-msg-5"
+            scrollToNotificationId="notif-early-5"
+            scrollToMessageToken={1}
+            onScrollToMessageHandled={onScrollToMessageHandled}
+          />,
+        );
+
+        await waitFor(() => {
+          const targetEl = document.querySelector(
+            '[data-message-id="cap-msg-5"]',
+          );
+          expect(targetEl).toBeInTheDocument();
+          expect(targetEl).toHaveAttribute("data-highlighted", "true");
+          expect(targetEl).toHaveAttribute("data-notification-id", "notif-early-5");
+        });
+
+        expect(scrollIntoViewMock).toHaveBeenCalledWith({
+          behavior: "smooth",
+          block: "center",
+        });
+        expect(onScrollToMessageHandled).toHaveBeenCalledWith(1);
+
+        // Highlight clears automatically after ~2s
+        await waitFor(
+          () => {
+            const targetEl = document.querySelector(
+              '[data-message-id="cap-msg-5"]',
+            );
+            expect(targetEl).not.toHaveAttribute("data-highlighted", "true");
+          },
+          { timeout: 3500 },
+        );
+      } finally {
+        HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+      }
+    });
+
+    it("resolves target message by scrollToNotificationId when scrollToMessageId is absent and falls back gracefully when missing", async () => {
+      const captainSession: Session = {
+        ...baseSession,
+        id: "captain-jump-notif-1",
+        title: "Workspace Captain",
+        session_kind: "captain",
+      };
+      vi.mocked(api.listMessagesForSession).mockResolvedValue([
+        {
+          id: "cap-msg-legacy",
+          session_id: captainSession.id,
+          role: "assistant",
+          content: "Milestone matched via notificationId",
+          metadata_json: JSON.stringify({
+            captainMessageKind: "milestone",
+            title: "Legacy Notification Milestone",
+            notificationId: "notif-legacy-77",
+          }),
+          created_at: "2026-12-28T01:00:00Z",
+        },
+      ]);
+
+      const scrollIntoViewMock = vi.fn();
+      const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+      HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+      try {
+        const { rerender } = render(
+          <SessionView
+            session={captainSession}
+            onBack={vi.fn()}
+            scrollToMessageId={null}
+            scrollToNotificationId="notif-legacy-77"
+            scrollToMessageToken={2}
+          />,
+        );
+
+        await waitFor(() => {
+          const targetEl = document.querySelector(
+            '[data-message-id="cap-msg-legacy"]',
+          );
+          expect(targetEl).toBeInTheDocument();
+          expect(targetEl).toHaveAttribute("data-highlighted", "true");
+        });
+        expect(scrollIntoViewMock).toHaveBeenCalledWith({
+          behavior: "smooth",
+          block: "center",
+        });
+
+        // Graceful fallback when targeting a non-existent messageId (no errors thrown)
+        scrollIntoViewMock.mockClear();
+        rerender(
+          <SessionView
+            session={captainSession}
+            onBack={vi.fn()}
+            scrollToMessageId="deleted-msg-999"
+            scrollToNotificationId={null}
+            scrollToMessageToken={3}
+          />,
+        );
+
+        await waitFor(() => {
+          expect(
+            document.querySelector('[data-message-id="cap-msg-legacy"]'),
+          ).toBeInTheDocument();
+        });
+        expect(scrollIntoViewMock).not.toHaveBeenCalled();
+      } finally {
+        HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+      }
+    });
   });
 });
