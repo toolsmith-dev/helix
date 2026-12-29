@@ -3453,6 +3453,63 @@ pub async fn dismiss_captain_workstream(
         )
         .await;
     }
+
+    // Best-effort safe cleanup of any per-run Teamwork integration worktrees owned by this session
+    // (when separate from `session.worktree_path`).
+    if let Ok(runs) =
+        crate::teamwork::list_teamwork_runs_for_session(db, session_id.to_string()).await
+    {
+        for run in runs {
+            let Some(wt_path) = run
+                .integration_worktree_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+            else {
+                continue;
+            };
+            if session
+                .worktree_path
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| s == wt_path)
+            {
+                continue;
+            }
+            if let Some(repo) = crate::worktree::resolve_main_repo_root_from_worktree(&wt_path) {
+                let wt_clone = wt_path.clone();
+                let br_clone = run.integration_branch.clone();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    crate::worktree::cleanup_worktree_if_safe(
+                        &repo,
+                        &wt_clone,
+                        br_clone.as_deref(),
+                        true,
+                        false,
+                    )
+                })
+                .await
+                .ok()
+                .and_then(Result::ok);
+                if matches!(
+                    outcome,
+                    Some(
+                        crate::worktree::SafeWorktreeCleanupOutcome::Removed { .. }
+                            | crate::worktree::SafeWorktreeCleanupOutcome::NotFound { .. }
+                    )
+                ) {
+                    let _ = sqlx::query(
+                        "UPDATE teamwork_runs SET integration_worktree_path = NULL, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(Utc::now())
+                    .bind(&run.id)
+                    .execute(db)
+                    .await;
+                }
+            }
+        }
+    }
     if let Some(ref pid) = session.project_id {
         crate::activity::emit_project_activity_updated(db, acp_manager, sink, pid).await;
     }

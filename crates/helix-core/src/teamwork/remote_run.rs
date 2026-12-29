@@ -435,8 +435,8 @@ async fn mirror_remote_run(
     remote_run.remote_session_id = Some(remote_session_id.to_string());
 
     query(
-        "INSERT INTO teamwork_runs (id, session_id, preset_id, goal_prompt, status, config_json, error, worker_node_id, remote_run_id, remote_session_id, started_at, completed_at, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+        "INSERT INTO teamwork_runs (id, session_id, preset_id, goal_prompt, status, config_json, error, worker_node_id, remote_run_id, remote_session_id, integration_worktree_path, integration_branch, started_at, completed_at, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(id) DO UPDATE SET \
            status = excluded.status, \
            config_json = excluded.config_json, \
@@ -444,6 +444,8 @@ async fn mirror_remote_run(
            worker_node_id = excluded.worker_node_id, \
            remote_run_id = excluded.remote_run_id, \
            remote_session_id = excluded.remote_session_id, \
+           integration_worktree_path = excluded.integration_worktree_path, \
+           integration_branch = excluded.integration_branch, \
            started_at = excluded.started_at, \
            completed_at = excluded.completed_at, \
            updated_at = excluded.updated_at",
@@ -458,6 +460,8 @@ async fn mirror_remote_run(
     .bind(&remote_run.worker_node_id)
     .bind(&remote_run.remote_run_id)
     .bind(&remote_run.remote_session_id)
+    .bind(&remote_run.integration_worktree_path)
+    .bind(&remote_run.integration_branch)
     .bind(&remote_run.started_at)
     .bind(&remote_run.completed_at)
     .bind(&remote_run.created_at)
