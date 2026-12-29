@@ -2781,5 +2781,230 @@ describe("SessionView (teamwork & captain)", () => {
         HTMLElement.prototype.scrollIntoView = origScrollIntoView;
       }
     });
+
+    it("clears unmatched scrollToNotificationId once messages finish loading without wedging auto-scroll-to-bottom", async () => {
+      const captainSession: Session = {
+        ...baseSession,
+        id: "captain-jump-unmatched-1",
+        title: "Workspace Captain",
+        session_kind: "captain",
+      };
+
+      const listeners: Record<string, (e: { payload: unknown }) => void> = {};
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        listeners[eventName] = cb as (e: { payload: unknown }) => void;
+        return () => {};
+      });
+
+      let resolveMessages!: (msgs: Message[]) => void;
+      vi.mocked(api.listMessagesForSession).mockImplementationOnce(
+        () =>
+          new Promise<Message[]>((resolve) => {
+            resolveMessages = resolve;
+          }),
+      );
+
+      const onScrollToMessageHandled = vi.fn();
+      const scrollIntoViewMock = vi.fn();
+      const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+      HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+      try {
+        const { container } = render(
+          <SessionView
+            session={captainSession}
+            onBack={vi.fn()}
+            scrollToMessageId={null}
+            scrollToNotificationId="notif-system-no-card"
+            scrollToMessageToken={7}
+            onScrollToMessageHandled={onScrollToMessageHandled}
+          />,
+        );
+
+        const viewport = container.querySelector(".overflow-y-auto") as HTMLElement;
+        expect(viewport).toBeTruthy();
+        let mockScrollHeight = 1200;
+        Object.defineProperty(viewport, "scrollHeight", {
+          configurable: true,
+          get: () => mockScrollHeight,
+        });
+        Object.defineProperty(viewport, "clientHeight", {
+          configurable: true,
+          get: () => 400,
+        });
+        viewport.scrollTop = 0;
+
+        // While listMessagesForSession is still pending, do NOT prematurely mark handled.
+        expect(onScrollToMessageHandled).not.toHaveBeenCalled();
+
+        // Finish loading messages that do NOT contain notif-system-no-card.
+        await act(async () => {
+          resolveMessages([
+            {
+              id: "cap-plain-1",
+              session_id: captainSession.id,
+              role: "assistant",
+              content: "Plain message without matching notificationId",
+              created_at: "2026-12-28T02:00:00Z",
+            },
+          ]);
+        });
+
+        await waitFor(() => {
+          expect(onScrollToMessageHandled).toHaveBeenCalledWith(7);
+        });
+        expect(scrollIntoViewMock).not.toHaveBeenCalled();
+        // Auto-scroll-to-bottom was NOT permanently suppressed: initial scroll landed at bottom.
+        expect(viewport.scrollTop).toBe(1200);
+
+        // Subsequent incoming messages continue to auto-scroll to bottom normally.
+        mockScrollHeight = 1600;
+        await act(async () => {
+          listeners["captain-message"]?.({
+            payload: {
+              sessionId: captainSession.id,
+              message: {
+                id: "cap-plain-2",
+                session_id: captainSession.id,
+                role: "assistant",
+                content: "Follow-up message",
+                created_at: "2026-12-28T02:01:00Z",
+              },
+            },
+          });
+        });
+
+        await waitFor(() => {
+          expect(
+            document.querySelector('[data-message-id="cap-plain-2"]'),
+          ).toBeInTheDocument();
+        });
+        expect(viewport.scrollTop).toBe(1600);
+      } finally {
+        HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+      }
+    });
+
+    it("retries and completes scroll, highlight, and onScrollToMessageHandled when a streaming message arrives before requestAnimationFrame fires", async () => {
+      const captainSession: Session = {
+        ...baseSession,
+        id: "captain-jump-raf-race-1",
+        title: "Workspace Captain",
+        session_kind: "captain",
+      };
+
+      const listeners: Record<string, (e: { payload: unknown }) => void> = {};
+      vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+        listeners[eventName] = cb as (e: { payload: unknown }) => void;
+        return () => {};
+      });
+
+      vi.mocked(api.listMessagesForSession).mockResolvedValueOnce([
+        {
+          id: "cap-target-1",
+          session_id: captainSession.id,
+          role: "assistant",
+          content: "Target milestone card",
+          metadata_json: JSON.stringify({
+            captainMessageKind: "milestone",
+            title: "Target Milestone",
+            notificationId: "notif-target-1",
+          }),
+          created_at: "2026-12-28T03:00:00Z",
+        },
+      ]);
+
+      let nextRafId = 1;
+      const pendingRafs = new Map<number, FrameRequestCallback>();
+      const cancelledRafIds: number[] = [];
+      const rafSpy = vi
+        .spyOn(window, "requestAnimationFrame")
+        .mockImplementation((cb: FrameRequestCallback) => {
+          const id = nextRafId++;
+          pendingRafs.set(id, cb);
+          return id;
+        });
+      const cancelRafSpy = vi
+        .spyOn(window, "cancelAnimationFrame")
+        .mockImplementation((id: number) => {
+          cancelledRafIds.push(id);
+          pendingRafs.delete(id);
+        });
+
+      const scrollIntoViewMock = vi.fn();
+      const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+      HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+      const onScrollToMessageHandled = vi.fn();
+
+      try {
+        render(
+          <SessionView
+            session={captainSession}
+            onBack={vi.fn()}
+            scrollToMessageId="cap-target-1"
+            scrollToNotificationId="notif-target-1"
+            scrollToMessageToken={9}
+            onScrollToMessageHandled={onScrollToMessageHandled}
+          />,
+        );
+
+        await waitFor(() => {
+          expect(
+            document.querySelector('[data-message-id="cap-target-1"]'),
+          ).toBeInTheDocument();
+          expect(pendingRafs.size).toBeGreaterThan(0);
+        });
+
+        // Before the first RAF fires, neither scrollIntoView nor onScrollToMessageHandled has executed.
+        expect(scrollIntoViewMock).not.toHaveBeenCalled();
+        expect(onScrollToMessageHandled).not.toHaveBeenCalled();
+
+        // Simulate a streaming/incoming message arriving before RAF fires, cancelling the queued frame.
+        await act(async () => {
+          listeners["captain-message"]?.({
+            payload: {
+              sessionId: captainSession.id,
+              message: {
+                id: "cap-streaming-2",
+                session_id: captainSession.id,
+                role: "assistant",
+                content: "Concurrent update arriving pre-paint",
+                created_at: "2026-12-28T03:00:01Z",
+              },
+            },
+          });
+        });
+
+        await waitFor(() => {
+          expect(
+            document.querySelector('[data-message-id="cap-streaming-2"]'),
+          ).toBeInTheDocument();
+        });
+        expect(cancelledRafIds.length).toBeGreaterThan(0);
+        expect(pendingRafs.size).toBeGreaterThan(0);
+
+        // Now flush the rescheduled RAF callback(s): scroll, highlight, and handled MUST still execute.
+        await act(async () => {
+          const entries = Array.from(pendingRafs.entries());
+          pendingRafs.clear();
+          for (const [, cb] of entries) {
+            cb(performance.now());
+          }
+        });
+
+        expect(scrollIntoViewMock).toHaveBeenCalledWith({
+          behavior: "smooth",
+          block: "center",
+        });
+        expect(
+          document.querySelector('[data-message-id="cap-target-1"]'),
+        ).toHaveAttribute("data-highlighted", "true");
+        expect(onScrollToMessageHandled).toHaveBeenCalledWith(9);
+      } finally {
+        rafSpy.mockRestore();
+        cancelRafSpy.mockRestore();
+        HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+      }
+    });
   });
 });

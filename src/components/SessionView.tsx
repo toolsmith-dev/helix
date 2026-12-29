@@ -3889,9 +3889,35 @@ export default function SessionView({
   }, []);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
 
+  const [messagesLoadedForSessionId, setMessagesLoadedForSessionId] = useState<
+    string | null
+  >(null);
   const highlightClearTimerRef = useRef<number | null>(null);
+  const suppressedAutoScrollForTokenRef = useRef<number | null>(null);
   const onScrollToMessageHandledRef = useRef(onScrollToMessageHandled);
   onScrollToMessageHandledRef.current = onScrollToMessageHandled;
+
+  const findScrollTargetIndex = useCallback(
+    (
+      timeline: Message[],
+      targetMsgId?: string | null,
+      targetNotifId?: string | null,
+    ): number => {
+      if (targetMsgId) {
+        const byMsgId = timeline.findIndex((m) => m.id === targetMsgId);
+        if (byMsgId !== -1) return byMsgId;
+      }
+      if (targetNotifId) {
+        return timeline.findIndex(
+          (m) =>
+            parseCaptainMessageMetadata(m.metadata_json)?.notificationId ===
+            targetNotifId,
+        );
+      }
+      return -1;
+    },
+    [],
+  );
 
   useEffect(() => {
     return () => {
@@ -3912,18 +3938,29 @@ export default function SessionView({
       messages,
       activeTeamworkRun,
     );
-    let targetIdx = -1;
-    if (scrollToMessageId) {
-      targetIdx = timelineMessages.findIndex((m) => m.id === scrollToMessageId);
+    const targetIdx = findScrollTargetIndex(
+      timelineMessages,
+      scrollToMessageId,
+      scrollToNotificationId,
+    );
+    if (targetIdx === -1) {
+      if (messagesLoadedForSessionId !== session.id) {
+        // Wait for the current session's messages to finish loading before concluding the target is absent.
+        return;
+      }
+      // Target message does not exist in this session: mark handled so we don't wedge scroll-to-bottom.
+      lastScrolledTokenRef.current = scrollToMessageToken;
+      if (suppressedAutoScrollForTokenRef.current === scrollToMessageToken) {
+        suppressedAutoScrollForTokenRef.current = null;
+        const savedScroll = getSessionScrollState(session.id);
+        isNearBottomRef.current = savedScroll?.isNearBottom ?? true;
+        if (activeSettings.autoScrollChat && isNearBottomRef.current) {
+          scrollToBottomInstant();
+        }
+      }
+      onScrollToMessageHandledRef.current?.(scrollToMessageToken);
+      return;
     }
-    if (targetIdx === -1 && scrollToNotificationId) {
-      targetIdx = timelineMessages.findIndex(
-        (m) =>
-          parseCaptainMessageMetadata(m.metadata_json)?.notificationId ===
-          scrollToNotificationId,
-      );
-    }
-    if (targetIdx === -1) return;
 
     const resolvedMsg = timelineMessages[targetIdx];
     const resolvedMessageId = resolvedMsg.id;
@@ -3933,6 +3970,7 @@ export default function SessionView({
     isNearBottomRef.current = false;
     pendingScrollRestoreRef.current = null;
     pendingForceScrollToBottomRef.current = false;
+    suppressedAutoScrollForTokenRef.current = null;
 
     // Expand the windowed chat slice if the target message is older than the currently mounted slice.
     const requiredVisibleCount = timelineMessages.length - targetIdx;
@@ -3941,8 +3979,9 @@ export default function SessionView({
       return;
     }
 
-    lastScrolledTokenRef.current = scrollToMessageToken;
     const frame = window.requestAnimationFrame(() => {
+      if (lastScrolledTokenRef.current === scrollToMessageToken) return;
+      lastScrolledTokenRef.current = scrollToMessageToken;
       const container = messagesContainerRef.current ?? document;
       const escapeAttr = (val: string) =>
         typeof CSS !== "undefined" && typeof CSS.escape === "function"
@@ -3975,12 +4014,17 @@ export default function SessionView({
       window.cancelAnimationFrame(frame);
     };
   }, [
+    session.id,
+    messagesLoadedForSessionId,
     scrollToMessageId,
     scrollToNotificationId,
     scrollToMessageToken,
     messages,
     activeTeamworkRun,
     visibleMessageCount,
+    activeSettings.autoScrollChat,
+    scrollToBottomInstant,
+    findScrollTargetIndex,
   ]);
   const [selectionAction, setSelectionAction] = useState<{
     text: string;
@@ -4079,6 +4123,8 @@ export default function SessionView({
     let liveStatsUpdated = false;
     backendPendingQueueActiveRef.current = false;
     setLiveStateHydratedSessionId(null);
+    setMessagesLoadedForSessionId(null);
+    suppressedAutoScrollForTokenRef.current = null;
     setInputState(getSessionDraft(session.id));
     setAttachmentsState(getSessionDraftAttachments(session.id));
     resetPromptHistoryNavigation();
@@ -4252,7 +4298,11 @@ export default function SessionView({
             applyHydratedLiveState(live);
           }
         })
-        .catch(() => {}),
+        .catch(() => {
+          if (active && sessionIdRef.current === session.id) {
+            setMessagesLoadedForSessionId(session.id);
+          }
+        }),
       hydratePendingMessages(),
     ]).finally(() => {
       if (active) {
@@ -5069,10 +5119,23 @@ export default function SessionView({
       scrollToMessageToken > 0 &&
       lastScrolledTokenRef.current !== scrollToMessageToken
     ) {
-      hasInitialScrolledRef.current = true;
-      isNearBottomRef.current = false;
-      pendingScrollRestoreRef.current = null;
-      return;
+      const stillLoading = messagesLoadedForSessionId !== session.id;
+      const hasMatch =
+        !stillLoading &&
+        findScrollTargetIndex(
+          buildTimelineMessagesWithTeamworkPrompt(messages, activeTeamworkRun),
+          scrollToMessageId,
+          scrollToNotificationId,
+        ) !== -1;
+      if (stillLoading || hasMatch) {
+        hasInitialScrolledRef.current = true;
+        isNearBottomRef.current = false;
+        pendingScrollRestoreRef.current = null;
+        if (stillLoading) {
+          suppressedAutoScrollForTokenRef.current = scrollToMessageToken;
+        }
+        return;
+      }
     }
 
     if (!hasInitialScrolledRef.current) {
@@ -5584,8 +5647,13 @@ export default function SessionView({
   }, [session.id, selectedAgentId, isConnectingAgent, isResumeTyping]);
 
   const loadMessages = async (): Promise<Message[]> => {
-    const data = await listMessagesForSession(session.id);
+    const requestedSessionId = session.id;
+    const data = await listMessagesForSession(requestedSessionId);
+    if (sessionIdRef.current !== requestedSessionId) {
+      return data;
+    }
     setMessages(data);
+    setMessagesLoadedForSessionId(requestedSessionId);
     return data;
   };
 

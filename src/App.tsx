@@ -7075,7 +7075,9 @@ function App() {
                 activeBackendLabel={activeBackendLabel}
                 isCreatingSession={isCreatingSession}
                 onOpenProject={(pid) => openProjectTab(pid)}
-                onOpenSession={(sid, pid) => void handleOpenSessionById(sid, pid)}
+                onOpenSession={(sid, pid, opts) =>
+                  void handleOpenSessionById(sid, pid, opts)
+                }
                 onCreateSession={handleQuickCreateSession}
                 onCreateStandaloneSession={handleCreateStandaloneSession}
                 onStartTeamworkSession={handleStartTeamworkSession}
