@@ -1234,6 +1234,21 @@ function handleRpc(cmd, args) {
     case "list_messages":
     case "list_messages_for_session":
       return messagesBySession[args?.sessionId] ?? [];
+    case "create_message": {
+      const sid = args?.sessionId;
+      const msg = {
+        id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        session_id: sid,
+        role: args?.role ?? "user",
+        content: args?.content ?? "",
+        created_at: new Date().toISOString(),
+      };
+      if (sid) {
+        messagesBySession[sid] = messagesBySession[sid] ?? [];
+        messagesBySession[sid].push(msg);
+      }
+      return msg;
+    }
     case "connect_acp_session":
       return [
         {

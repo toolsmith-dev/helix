@@ -14354,23 +14354,29 @@ export default function SessionView({
         </>
         )}
 
-        {!isInactiveTile && (
-          <div className="flex items-center justify-between gap-2 mt-1.5 px-1.5">
-            <ContextHealthChip
-              sessionStats={sessionStats}
-              messageCount={conversationStats.messageCount}
-              isCaptainSession={isCaptainSession}
-            />
-            {isCaptainSession && !isMobileCompactComposer && (
+        {!isInactiveTile &&
+          (isCaptainSession && !isMobileCompactComposer ? (
+            <div className="flex items-center justify-between gap-2 mt-1.5 px-1.5">
+              <ContextHealthChip
+                sessionStats={sessionStats}
+                messageCount={conversationStats.messageCount}
+                isCaptainSession={isCaptainSession}
+              />
               <span
                 data-testid="captain-composer-workstream-hint"
                 className="text-[11px] text-muted-foreground/75 ml-auto"
               >
                 {t("captain:workstreamRefs.composerHintWorkstreams")}
               </span>
-            )}
-          </div>
-        )}
+            </div>
+          ) : (
+            <ContextHealthChip
+              sessionStats={sessionStats}
+              messageCount={conversationStats.messageCount}
+              isCaptainSession={isCaptainSession}
+              className="mt-1.5 ml-1.5"
+            />
+          ))}
 
         {!isSimpleMode && !isInactiveTile && !isMobileCompactComposer && (() => {
               const turns =
