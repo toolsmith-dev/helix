@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import BackendSwitcherPanel from "./BackendSwitcherPanel";
 import * as backend from "../backend";
@@ -508,5 +508,455 @@ describe("BackendSwitcherPanel", () => {
         /Paired device not found/i,
       );
     });
+  });
+
+  it("refreshes embedded paired devices immediately when clicking Done on the pairing code modal", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getEmbeddedServerStatus).mockResolvedValue({
+      enabled: true,
+      running: true,
+      host: "0.0.0.0",
+      port: 7878,
+      localUrl: "http://127.0.0.1:7878",
+      lanUrl: "http://192.168.1.42:7878",
+      error: null,
+    });
+    vi.mocked(api.listEmbeddedPairedDevices).mockResolvedValue([]);
+    vi.mocked(api.generateEmbeddedPairingCode).mockResolvedValue({
+      code: "PAIR-1111",
+      expiresAt: "2026-12-29T12:10:00Z",
+      pairingUrl: "http://192.168.1.42:7878/?pair=PAIR-1111",
+      qrSvg: "<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+    });
+
+    render(
+      <BackendSwitcherPanel
+        onClose={vi.fn()}
+        onBackendChanged={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Paired devices (0)")).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Generate pairing code" }),
+    );
+    expect(await screen.findByText("PAIR-1111")).toBeInTheDocument();
+
+    // Simulate a mobile device completing pairing while the modal is open
+    vi.mocked(api.listEmbeddedPairedDevices).mockResolvedValue([
+      {
+        id: "emb-dev-1",
+        device_id: "iphone-16-uuid",
+        device_name: "iPhone 16",
+        created_at: "2026-12-29T10:00:00Z",
+        last_seen_at: "2026-12-29T10:00:00Z",
+      },
+    ]);
+
+    const callsBeforeDone = vi.mocked(api.listEmbeddedPairedDevices).mock.calls
+      .length;
+    await user.click(screen.getByRole("button", { name: "Done" }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Pairing code" }),
+      ).not.toBeInTheDocument();
+      expect(
+        vi.mocked(api.listEmbeddedPairedDevices).mock.calls.length,
+      ).toBeGreaterThan(callsBeforeDone);
+      expect(screen.getByText("Paired devices (1)")).toBeInTheDocument();
+      expect(screen.getByText("iPhone 16")).toBeInTheDocument();
+    });
+  });
+
+  it("refreshes embedded paired devices when dismissing the pairing modal via X, Escape, or backdrop", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.getEmbeddedServerStatus).mockResolvedValue({
+      enabled: true,
+      running: true,
+      host: "0.0.0.0",
+      port: 7878,
+      localUrl: "http://127.0.0.1:7878",
+      lanUrl: "http://192.168.1.42:7878",
+      error: null,
+    });
+    vi.mocked(api.listEmbeddedPairedDevices).mockResolvedValue([]);
+    vi.mocked(api.generateEmbeddedPairingCode).mockResolvedValue({
+      code: "PAIR-2222",
+      expiresAt: "2026-12-29T12:10:00Z",
+      pairingUrl: "http://192.168.1.42:7878/?pair=PAIR-2222",
+      qrSvg: "<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+    });
+
+    render(
+      <BackendSwitcherPanel
+        onClose={vi.fn()}
+        onBackendChanged={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Paired devices (0)")).toBeInTheDocument();
+
+    // 1. Dismiss via X button
+    await user.click(
+      screen.getByRole("button", { name: "Generate pairing code" }),
+    );
+    expect(await screen.findByText("PAIR-2222")).toBeInTheDocument();
+    vi.mocked(api.listEmbeddedPairedDevices).mockResolvedValue([
+      {
+        id: "emb-x-1",
+        device_id: "pixel-9-uuid",
+        device_name: "Pixel 9",
+        created_at: "2026-12-29T10:00:00Z",
+        last_seen_at: "2026-12-29T10:00:00Z",
+      },
+    ]);
+    await user.click(
+      screen.getByRole("button", { name: "Close pairing code modal" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Paired devices (1)")).toBeInTheDocument();
+      expect(screen.getByText("Pixel 9")).toBeInTheDocument();
+    });
+
+    // 2. Dismiss via Escape key
+    await user.click(
+      screen.getByRole("button", { name: "Generate pairing code" }),
+    );
+    expect(await screen.findByText("PAIR-2222")).toBeInTheDocument();
+    vi.mocked(api.listEmbeddedPairedDevices).mockResolvedValue([
+      {
+        id: "emb-x-1",
+        device_id: "pixel-9-uuid",
+        device_name: "Pixel 9",
+        created_at: "2026-12-29T10:00:00Z",
+        last_seen_at: "2026-12-29T10:00:00Z",
+      },
+      {
+        id: "emb-esc-2",
+        device_id: "ipad-uuid",
+        device_name: "iPad Mini",
+        created_at: "2026-12-29T10:01:00Z",
+        last_seen_at: "2026-12-29T10:01:00Z",
+      },
+    ]);
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.getByText("Paired devices (2)")).toBeInTheDocument();
+      expect(screen.getByText("iPad Mini")).toBeInTheDocument();
+    });
+
+    // 3. Dismiss via backdrop click
+    await user.click(
+      screen.getByRole("button", { name: "Generate pairing code" }),
+    );
+    const pairingDialog = await screen.findByRole("dialog", {
+      name: "Pairing code",
+    });
+    vi.mocked(api.listEmbeddedPairedDevices).mockResolvedValue([
+      {
+        id: "emb-x-1",
+        device_id: "pixel-9-uuid",
+        device_name: "Pixel 9",
+        created_at: "2026-12-29T10:00:00Z",
+        last_seen_at: "2026-12-29T10:00:00Z",
+      },
+      {
+        id: "emb-esc-2",
+        device_id: "ipad-uuid",
+        device_name: "iPad Mini",
+        created_at: "2026-12-29T10:01:00Z",
+        last_seen_at: "2026-12-29T10:01:00Z",
+      },
+      {
+        id: "emb-bd-3",
+        device_id: "macbook-uuid",
+        device_name: "MacBook Air",
+        created_at: "2026-12-29T10:02:00Z",
+        last_seen_at: "2026-12-29T10:02:00Z",
+      },
+    ]);
+    fireEvent.click(pairingDialog);
+    await waitFor(() => {
+      expect(screen.getByText("Paired devices (3)")).toBeInTheDocument();
+      expect(screen.getByText("MacBook Air")).toBeInTheDocument();
+    });
+  });
+
+  it("refreshes active remote backend paired devices when closing the pairing modal", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(
+      "helix_remote_backends",
+      JSON.stringify([
+        {
+          id: "remote-1",
+          name: "Linux Box",
+          url: "http://100.64.0.10:7878",
+          token: "tok",
+          os: "linux",
+        },
+      ]),
+    );
+    localStorage.setItem("helix_active_backend", "remote-1");
+
+    vi.mocked(backend.listRemoteDevices).mockResolvedValue([]);
+    vi.mocked(backend.generateRemotePairingCode).mockResolvedValue({
+      code: "REM-4444",
+      expiresAt: "2026-12-29T12:10:00Z",
+      pairingUrl: "http://100.64.0.10:7878/?pair=REM-4444",
+      qrSvg: "<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+    });
+
+    render(
+      <BackendSwitcherPanel
+        onClose={vi.fn()}
+        onBackendChanged={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByText("No other paired devices listed for this server."),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Generate pairing code" }),
+    );
+    expect(await screen.findByText("REM-4444")).toBeInTheDocument();
+
+    vi.mocked(backend.listRemoteDevices).mockResolvedValue([
+      {
+        id: "rem-dev-1",
+        device_id: "phone-uuid",
+        device_name: "Android Phone",
+        created_at: "2026-12-29T10:00:00Z",
+        last_seen_at: "2026-12-29T10:00:00Z",
+      },
+    ]);
+
+    await user.click(screen.getByRole("button", { name: "Done" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Android Phone")).toBeInTheDocument();
+    });
+  });
+
+  it("polls paired devices while the pairing modal is open, shows confirmation, and stops polling on close", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(api.getEmbeddedServerStatus).mockResolvedValue({
+        enabled: true,
+        running: true,
+        host: "0.0.0.0",
+        port: 7878,
+        localUrl: "http://127.0.0.1:7878",
+        lanUrl: "http://192.168.1.42:7878",
+        error: null,
+      });
+      vi.mocked(api.listEmbeddedPairedDevices).mockResolvedValue([]);
+      vi.mocked(api.generateEmbeddedPairingCode).mockResolvedValue({
+        code: "POLL-7777",
+        expiresAt: "2026-12-29T12:10:00Z",
+        pairingUrl: "http://192.168.1.42:7878/?pair=POLL-7777",
+        qrSvg: "<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+      });
+
+      render(
+        <BackendSwitcherPanel
+          onClose={vi.fn()}
+          onBackendChanged={vi.fn()}
+        />,
+      );
+
+      // Flush initial mount promises
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByText("Paired devices (0)")).toBeInTheDocument();
+
+      // Open pairing modal
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Generate pairing code" }),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByText("POLL-7777")).toBeInTheDocument();
+
+      // Simulate a device pairing before the next poll tick
+      vi.mocked(api.listEmbeddedPairedDevices).mockResolvedValue([
+        {
+          id: "polled-dev-1",
+          device_id: "ipad-pro-uuid",
+          device_name: "iPad Pro",
+          created_at: "2026-12-29T10:05:00Z",
+          last_seen_at: "2026-12-29T10:05:00Z",
+        },
+      ]);
+
+      // Advance by 2s to trigger live poll
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Device paired: iPad Pro",
+      );
+      expect(screen.getByText("Paired devices (1)")).toBeInTheDocument();
+      expect(screen.getByText("iPad Pro")).toBeInTheDocument();
+
+      // Close modal via Done -> triggers one final refresh and clears interval
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Done" }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(
+        screen.queryByRole("dialog", { name: "Pairing code" }),
+      ).not.toBeInTheDocument();
+
+      const callsAfterClose = vi.mocked(api.listEmbeddedPairedDevices).mock
+        .calls.length;
+
+      // Advance timers further — no additional polling calls should occur
+      await act(async () => {
+        vi.advanceTimersByTime(8000);
+        await Promise.resolve();
+      });
+
+      expect(
+        vi.mocked(api.listEmbeddedPairedDevices).mock.calls.length,
+      ).toBe(callsAfterClose);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not overlap slow poll requests and still applies the deferred response once resolved", async () => {
+    vi.useFakeTimers();
+    try {
+      localStorage.setItem(
+        "helix_remote_backends",
+        JSON.stringify([
+          {
+            id: "remote-wan",
+            name: "Tailscale Box",
+            url: "http://100.64.0.99:7878",
+            token: "tok",
+            os: "linux",
+          },
+        ]),
+      );
+      localStorage.setItem("helix_active_backend", "remote-wan");
+
+      vi.mocked(backend.listRemoteDevices).mockResolvedValueOnce([]);
+      vi.mocked(backend.generateRemotePairingCode).mockResolvedValue({
+        code: "SLOW-8888",
+        expiresAt: "2026-12-29T12:10:00Z",
+        pairingUrl: "http://100.64.0.99:7878/?pair=SLOW-8888",
+        qrSvg: "<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+      });
+
+      render(
+        <BackendSwitcherPanel
+          onClose={vi.fn()}
+          onBackendChanged={vi.fn()}
+        />,
+      );
+
+      // Flush initial mount load
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(backend.listRemoteDevices).toHaveBeenCalledTimes(1);
+
+      // Set up a deferred response simulating a >2s WAN/Tailscale poll
+      let resolveSlowPoll!: (devices: backend.PairedDeviceInfo[]) => void;
+      const slowPollPromise = new Promise<backend.PairedDeviceInfo[]>(
+        (resolve) => {
+          resolveSlowPoll = resolve;
+        },
+      );
+      vi.mocked(backend.listRemoteDevices).mockReturnValueOnce(slowPollPromise);
+
+      // Open pairing modal
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Generate pairing code" }),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByText("SLOW-8888")).toBeInTheDocument();
+
+      // Advance 2s -> fires the slow poll request
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        await Promise.resolve();
+      });
+      expect(backend.listRemoteDevices).toHaveBeenCalledTimes(2);
+
+      // Advance another 6s while the slow poll is still pending -> must NOT overlap
+      await act(async () => {
+        vi.advanceTimersByTime(6000);
+        await Promise.resolve();
+      });
+      expect(backend.listRemoteDevices).toHaveBeenCalledTimes(2);
+
+      // Resolve the slow poll with the newly paired device
+      const pairedDevice: backend.PairedDeviceInfo = {
+        id: "wan-dev-1",
+        device_id: "tailscale-phone-uuid",
+        device_name: "Tailscale Phone",
+        created_at: "2026-12-29T10:10:00Z",
+        last_seen_at: "2026-12-29T10:10:00Z",
+      };
+      vi.mocked(backend.listRemoteDevices).mockResolvedValue([pairedDevice]);
+
+      await act(async () => {
+        resolveSlowPoll([pairedDevice]);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Deferred response was NOT discarded by a newer reqId
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Device paired: Tailscale Phone",
+      );
+      expect(screen.getByText("Tailscale Phone")).toBeInTheDocument();
+
+      // Next poll schedules 2s after settlement
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(backend.listRemoteDevices).toHaveBeenCalledTimes(3);
+
+      // Closing modal stops further polling
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Done" }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const callsAfterClose = vi.mocked(backend.listRemoteDevices).mock.calls
+        .length;
+      await act(async () => {
+        vi.advanceTimersByTime(6000);
+        await Promise.resolve();
+      });
+      expect(vi.mocked(backend.listRemoteDevices).mock.calls.length).toBe(
+        callsAfterClose,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

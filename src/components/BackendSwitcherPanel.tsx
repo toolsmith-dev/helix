@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
@@ -53,6 +53,8 @@ import type {
   EmbeddedPairingCodeInfo,
   EmbeddedServerStatus,
 } from "../types";
+
+const PAIRING_POLL_INTERVAL_MS = 2000;
 
 interface BackendSwitcherPanelProps {
   onClose: () => void;
@@ -124,8 +126,17 @@ export default function BackendSwitcherPanel({
     null,
   );
   const [newRemoteName, setNewRemoteName] = useState("");
+  const [newlyPairedNames, setNewlyPairedNames] = useState<string[]>([]);
+
+  const isMountedRef = useRef(true);
+  const embeddedDevicesReqIdRef = useRef(0);
+  const remoteDevicesReqIdRef = useRef(0);
+  const pairingBaselineIdsRef = useRef<Set<string> | null>(null);
+  const activePairingModeRef = useRef<"embedded" | "remote" | null>(null);
 
   const activeRemote = getActiveRemoteBackend();
+  const activeRemoteRef = useRef<RemoteBackend | null>(activeRemote);
+  activeRemoteRef.current = activeRemote;
   const activeRemoteUrlValidation = activeRemote
     ? validateServerUrl(activeRemote.url)
     : null;
@@ -157,6 +168,94 @@ export default function BackendSwitcherPanel({
     setEditModalError(null);
   }, []);
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const refreshEmbeddedDevices = useCallback(async () => {
+    if (!isTauriEnv()) return;
+    const reqId = ++embeddedDevicesReqIdRef.current;
+    try {
+      const devs = await listEmbeddedPairedDevices();
+      if (!isMountedRef.current || reqId !== embeddedDevicesReqIdRef.current) {
+        return;
+      }
+      const nextDevices = Array.isArray(devs) ? devs : [];
+      setEmbeddedDevices(nextDevices);
+      if (
+        activePairingModeRef.current === "embedded" &&
+        pairingBaselineIdsRef.current
+      ) {
+        const added = nextDevices
+          .filter((d) => !pairingBaselineIdsRef.current!.has(d.id))
+          .map((d) => d.device_name || "New device");
+        if (added.length > 0) {
+          setNewlyPairedNames(added);
+        }
+      }
+    } catch {
+      // ignore in non-Tauri or unmocked test environments
+    }
+  }, []);
+
+  const refreshRemoteDevices = useCallback(
+    async (targetRemote?: RemoteBackend | null) => {
+      const remote = targetRemote ?? activeRemoteRef.current;
+      if (!remote || !isValidServerUrl(remote.url)) {
+        remoteDevicesReqIdRef.current += 1;
+        setDevices([]);
+        return;
+      }
+      const reqId = ++remoteDevicesReqIdRef.current;
+      try {
+        const list = await listRemoteDevices(remote);
+        if (!isMountedRef.current || reqId !== remoteDevicesReqIdRef.current) {
+          return;
+        }
+        const nextDevices = Array.isArray(list) ? list : [];
+        setDevices(nextDevices);
+        if (
+          activePairingModeRef.current === "remote" &&
+          pairingBaselineIdsRef.current
+        ) {
+          const added = nextDevices
+            .filter((d) => !pairingBaselineIdsRef.current!.has(d.id))
+            .map((d) => d.device_name || "New device");
+          if (added.length > 0) {
+            setNewlyPairedNames(added);
+          }
+        }
+      } catch {
+        // keep existing devices on transient refresh error
+      }
+    },
+    [],
+  );
+
+  const closePairingModal = useCallback(() => {
+    const wasEmbedded = embeddedPairing !== null;
+    const wasRemote = pairingInfo !== null;
+    activePairingModeRef.current = null;
+    pairingBaselineIdsRef.current = null;
+    setPairingInfo(null);
+    setEmbeddedPairing(null);
+    setNewlyPairedNames([]);
+    if (wasEmbedded) {
+      void refreshEmbeddedDevices();
+    }
+    if (wasRemote) {
+      void refreshRemoteDevices();
+    }
+  }, [
+    embeddedPairing,
+    pairingInfo,
+    refreshEmbeddedDevices,
+    refreshRemoteDevices,
+  ]);
+
   const hasSubModal =
     isAddModalOpen ||
     editingRemote !== null ||
@@ -179,14 +278,10 @@ export default function BackendSwitcherPanel({
         e.preventDefault();
         e.stopPropagation();
         setIsEmbeddedConfigOpen(false);
-      } else if (pairingInfo) {
+      } else if (pairingInfo || embeddedPairing) {
         e.preventDefault();
         e.stopPropagation();
-        setPairingInfo(null);
-      } else if (embeddedPairing) {
-        e.preventDefault();
-        e.stopPropagation();
-        setEmbeddedPairing(null);
+        closePairingModal();
       } else {
         e.preventDefault();
         onClose();
@@ -197,6 +292,7 @@ export default function BackendSwitcherPanel({
   }, [
     closeAddModal,
     closeEditModal,
+    closePairingModal,
     editingRemote,
     embeddedPairing,
     isAddModalOpen,
@@ -205,17 +301,60 @@ export default function BackendSwitcherPanel({
     pairingInfo,
   ]);
 
+  const isEmbeddedPairingOpen = embeddedPairing !== null;
+  const isRemotePairingOpen = pairingInfo !== null;
+
+  useEffect(() => {
+    if (!isEmbeddedPairingOpen && !isRemotePairingOpen) return;
+    let cancelled = false;
+    let timer: number | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled || !isMountedRef.current) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (cancelled || !isMountedRef.current) return;
+        const tasks: Promise<void>[] = [];
+        if (isEmbeddedPairingOpen) {
+          tasks.push(refreshEmbeddedDevices());
+        }
+        if (isRemotePairingOpen) {
+          tasks.push(refreshRemoteDevices());
+        }
+        void Promise.allSettled(tasks).finally(() => {
+          scheduleNext();
+        });
+      }, PAIRING_POLL_INTERVAL_MS);
+    };
+
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+  }, [
+    isEmbeddedPairingOpen,
+    isRemotePairingOpen,
+    refreshEmbeddedDevices,
+    refreshRemoteDevices,
+  ]);
+
   const refreshEmbeddedServer = async () => {
     if (!isTauriEnv()) return;
     try {
       const st = await getEmbeddedServerStatus();
+      if (!isMountedRef.current) return;
       setEmbeddedStatus(st);
       setEmbeddedHost(st.host);
       setEmbeddedPort(String(st.port));
       if (st.running) {
-        const devs = await listEmbeddedPairedDevices();
-        setEmbeddedDevices(Array.isArray(devs) ? devs : []);
+        await refreshEmbeddedDevices();
       } else {
+        embeddedDevicesReqIdRef.current += 1;
         setEmbeddedDevices([]);
       }
     } catch {
@@ -274,25 +413,12 @@ export default function BackendSwitcherPanel({
 
   useEffect(() => {
     if (!activeRemote || !isValidServerUrl(activeRemote.url)) {
+      remoteDevicesReqIdRef.current += 1;
       setDevices([]);
       return;
     }
-    let cancelled = false;
-    listRemoteDevices(activeRemote)
-      .then((list) => {
-        if (!cancelled) {
-          setDevices(Array.isArray(list) ? list : []);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setDevices([]);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeId, activeRemote?.url]);
+    void refreshRemoteDevices(activeRemote);
+  }, [activeId, activeRemote?.url, refreshRemoteDevices]);
 
   const selectBackend = (id: string) => {
     if (id !== "local") {
@@ -310,7 +436,10 @@ export default function BackendSwitcherPanel({
     setError(null);
     setActiveBackendId(id);
     setActiveId(id);
+    activePairingModeRef.current = null;
+    pairingBaselineIdsRef.current = null;
     setPairingInfo(null);
+    setNewlyPairedNames([]);
     setCopiedUrl(false);
     onBackendChanged();
   };
@@ -379,6 +508,9 @@ export default function BackendSwitcherPanel({
     setCopiedUrl(false);
     try {
       const info = await generateRemotePairingCode(activeRemote);
+      pairingBaselineIdsRef.current = new Set(safeDevices.map((d) => d.id));
+      activePairingModeRef.current = "remote";
+      setNewlyPairedNames([]);
       setPairingInfo(info);
     } catch (err) {
       setError(String(err));
@@ -449,11 +581,16 @@ export default function BackendSwitcherPanel({
       setEmbeddedHost(st.host);
       setEmbeddedPort(String(st.port));
       if (!st.running) {
+        embeddedDevicesReqIdRef.current += 1;
+        if (activePairingModeRef.current === "embedded") {
+          activePairingModeRef.current = null;
+          pairingBaselineIdsRef.current = null;
+          setNewlyPairedNames([]);
+        }
         setEmbeddedPairing(null);
         setEmbeddedDevices([]);
       } else {
-        const devs = await listEmbeddedPairedDevices().catch(() => []);
-        setEmbeddedDevices(Array.isArray(devs) ? devs : []);
+        await refreshEmbeddedDevices();
       }
     } catch (err) {
       setError(String(err));
@@ -493,6 +630,11 @@ export default function BackendSwitcherPanel({
     setError(null);
     try {
       const info = await generateEmbeddedPairingCode();
+      pairingBaselineIdsRef.current = new Set(
+        safeEmbeddedDevices.map((d) => d.id),
+      );
+      activePairingModeRef.current = "embedded";
+      setNewlyPairedNames([]);
       setEmbeddedPairing(info);
     } catch (err) {
       setError(String(err));
@@ -883,8 +1025,7 @@ export default function BackendSwitcherPanel({
             aria-label="Pairing code"
             onClick={(e) => {
               if (e.target === e.currentTarget) {
-                setPairingInfo(null);
-                setEmbeddedPairing(null);
+                closePairingModal();
               }
             }}
           >
@@ -911,10 +1052,7 @@ export default function BackendSwitcherPanel({
                   variant="ghost"
                   size="icon"
                   aria-label="Close pairing code modal"
-                  onClick={() => {
-                    setPairingInfo(null);
-                    setEmbeddedPairing(null);
-                  }}
+                  onClick={closePairingModal}
                   className="h-8 w-8 shrink-0"
                 >
                   <X className="h-4 w-4" />
@@ -1015,16 +1153,24 @@ export default function BackendSwitcherPanel({
                     )}
                   </>
                 ) : null}
+                {newlyPairedNames.length > 0 && (
+                  <div
+                    role="status"
+                    className="flex items-center gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/12 px-3 py-2 text-xs text-emerald-600 dark:text-emerald-400"
+                  >
+                    <Check className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">
+                      Device paired: {newlyPairedNames.join(", ")}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-end px-4 sm:px-5 py-3 border-t border-border bg-card/40">
                 <Button
                   type="button"
                   size="sm"
-                  onClick={() => {
-                    setPairingInfo(null);
-                    setEmbeddedPairing(null);
-                  }}
+                  onClick={closePairingModal}
                 >
                   Done
                 </Button>
