@@ -11,8 +11,36 @@ import cuesData from "./cues.json";
 export const CUES = cuesData;
 export const SAFE_ZONES = cuesData.safeZones;
 export const CAPTAIN_BLISS_CUES = cuesData.compositions.captainBliss;
+export const CAPTAIN_WORKFLOW_CUES = cuesData.compositions.captainWorkflow;
 export const SIMPLE_VS_ADVANCED_CUES = cuesData.compositions.simpleVsAdvanced;
 export const HELIX_PROMO_CUES = cuesData.compositions.helixPromo;
+
+export type CaptainWorkflowActId =
+  | "hook"
+  | "dispatch"
+  | "workstreamsWakeups"
+  | "inboxAlert"
+  | "milestoneDiff"
+  | "outro";
+
+export type CaptainWorkflowCueKey = keyof typeof CAPTAIN_WORKFLOW_CUES.cues;
+
+export const CAPTAIN_WORKFLOW_DURATION_FRAMES = CAPTAIN_WORKFLOW_CUES.durationFrames;
+export const CAPTAIN_WORKFLOW_DURATION_SECONDS = CAPTAIN_WORKFLOW_CUES.durationSeconds;
+
+export const getCaptainWorkflowCueFrame = (key: CaptainWorkflowCueKey): number =>
+  CAPTAIN_WORKFLOW_CUES.cues[key].frame;
+
+export const getCaptainWorkflowCueSec = (key: CaptainWorkflowCueKey): number =>
+  CAPTAIN_WORKFLOW_CUES.cues[key].sec;
+
+export const getCaptainWorkflowSection = (id: CaptainWorkflowActId) => {
+  const section = CAPTAIN_WORKFLOW_CUES.sections.find((s) => s.id === id);
+  if (!section) {
+    throw new Error(`Unknown captainWorkflow section: ${id}`);
+  }
+  return section;
+};
 
 // ---------------------------------------------------------------------------
 // Timing & Rhythm Contract (120 BPM · 30 FPS · 78.0s — driven by cues.json)
