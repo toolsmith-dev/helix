@@ -2028,7 +2028,7 @@ export default function SessionView({
 
     listen<CaptainStatusEvent>("captain-status", (event) => {
       if (!active || event.payload.sessionId !== session.id) return;
-      setCaptainLiveState((prev) => ({
+      const nextLiveState: CaptainLiveState = {
         sessionId: event.payload.sessionId,
         state: event.payload.state,
         summary: event.payload.summary,
@@ -2036,15 +2036,18 @@ export default function SessionView({
         activeTurnKind: event.payload.activeTurnKind,
         consecutiveWakeups: event.payload.consecutiveWakeups,
         loopGuardPaused: event.payload.loopGuardPaused,
-        recentTraces: prev?.recentTraces ?? [],
+        recentTraces: captainLiveStateRef.current?.recentTraces ?? [],
         updatedAt: event.payload.updatedAt,
-      }));
+      };
+      captainLiveStateRef.current = nextLiveState;
+      setCaptainLiveState(nextLiveState);
       if (event.payload.activeTurnKind) {
         if (!isLoadingRef.current) {
           isLoadingRef.current = true;
           setIsLoading(true);
         }
       } else if (!isLocalSendInFlightRef.current && isLoadingRef.current) {
+        backendDispatchedTurnRef.current = false;
         isLoadingRef.current = false;
         setIsLoading(false);
         isStoppingRef.current = false;
@@ -2407,6 +2410,7 @@ export default function SessionView({
     string | null
   >(null);
   const backendPendingQueueActiveRef = useRef(false);
+  const backendDispatchedTurnRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [showAgents, setShowAgents] = useState(false);
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
@@ -4267,6 +4271,7 @@ export default function SessionView({
     let active = true;
     let liveStatsUpdated = false;
     backendPendingQueueActiveRef.current = false;
+    backendDispatchedTurnRef.current = false;
     setLiveStateHydratedSessionId(null);
     setMessagesLoadedForSessionId(null);
     suppressedAutoScrollForTokenRef.current = null;
@@ -4366,7 +4371,7 @@ export default function SessionView({
         } else if (!isLocalSendInFlightRef.current) {
           setPendingPermissions([]);
         }
-        if (!isLocalSendInFlightRef.current) {
+        if (!isLocalSendInFlightRef.current && !backendDispatchedTurnRef.current) {
           isLoadingRef.current = false;
           setIsLoading(false);
           setStreamingThought("");
@@ -4792,6 +4797,7 @@ export default function SessionView({
       } else if (event.payload.type === "error") {
         flushStreamingBuffers();
         setError(event.payload.message ?? "Agent error");
+        backendDispatchedTurnRef.current = false;
         isLoadingRef.current = false;
         setIsLoading(false);
         void refreshSessionGitBranchRef.current(session.id);
@@ -4877,6 +4883,7 @@ export default function SessionView({
             };
           });
         }
+        backendDispatchedTurnRef.current = false;
         isLoadingRef.current = false;
         setIsLoading(false);
         void refreshSessionGitBranchRef.current(session.id);
@@ -4927,6 +4934,15 @@ export default function SessionView({
         armBackendSendNowWatchdogRef.current(session.id, payload.priorityId);
       }
       if (payload.dispatched) {
+        backendDispatchedTurnRef.current = true;
+        isLoadingRef.current = true;
+        setIsLoading(true);
+        const dispatchedAt = Date.now();
+        turnStartedAtRef.current = dispatchedAt;
+        setTurnStartedAt(dispatchedAt);
+        setStreamingThought("");
+        setShowThought(false);
+        setLiveActivityPhase("working");
         setError(null);
         setPendingCancelError(null);
         void loadMessages();
@@ -6971,6 +6987,7 @@ export default function SessionView({
       }
 
       startedPromptTurn = true;
+      backendDispatchedTurnRef.current = false;
       isLoadingRef.current = true;
       setIsLoading(true);
       setToolCalls([]);
@@ -7096,11 +7113,17 @@ export default function SessionView({
       isLocalSendInFlightRef.current = false;
       setIsLocalSendInFlight(false);
       if (startedPromptTurn && !keepLoadingAfterDrop) {
-        isLoadingRef.current = false;
-        setIsLoading(false);
-        setPendingPermissions([]);
+        const handedOffToBackendTurn =
+          backendDispatchedTurnRef.current ||
+          (isCaptainSession &&
+            Boolean(captainLiveStateRef.current?.activeTurnKind));
+        if (!handedOffToBackendTurn) {
+          isLoadingRef.current = false;
+          setIsLoading(false);
+          setPendingPermissions([]);
+        }
         void refreshSessionGitBranch(turnSessionId);
-        if (!backendPendingQueueActiveRef.current) {
+        if (!backendPendingQueueActiveRef.current && !handedOffToBackendTurn) {
           if (turnErrored) {
             const q = getPendingQueueState(turnSessionId);
             if (!q.priorityId && q.items.length > 0) {

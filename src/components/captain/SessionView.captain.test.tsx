@@ -3672,6 +3672,100 @@ describe("SessionView Captain Mode integration", () => {
     inFlightTurn.resolve();
   });
 
+  it("keeps the Captain working indicator visible when a queued message is drained, even if the previous turn resolves after dispatch or before dispatch", async () => {
+    const turn1 = deferred<void>();
+    sendPromptMock.mockImplementationOnce(() => turn1.promise);
+
+    render(
+      <SessionView
+        session={{ ...captainSession, agent_connection_id: "agent-1" }}
+        projectName="Helix"
+        settings={{ ...DEFAULT_SETTINGS, uiMode: "advanced" }}
+        onOpenSession={vi.fn()}
+      />,
+    );
+
+    const composer = await screen.findByRole("textbox");
+    fireEvent.change(composer, { target: { value: "First Captain turn" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(sendPromptMock).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("captain-working-indicator")).toBeInTheDocument();
+    });
+
+    // Ordering A: Turn 1 finishes on backend and drains queued Turn 2 BEFORE Turn 1's sendPrompt RPC resolves
+    act(() => {
+      emitEvent("prompt-update", { session_id: "cap-1", type: "done" });
+      emitEvent("captain-status", {
+        sessionId: "cap-1",
+        state: "idle",
+        summary: "Ready",
+        activeChildCount: 0,
+        activeTurnKind: null,
+        consecutiveWakeups: 0,
+        loopGuardPaused: false,
+        updatedAt: "2026-12-28T00:20:01Z",
+      } satisfies CaptainStatusEvent);
+      emitEvent("pending-messages-updated", {
+        sessionId: "cap-1",
+        items: [],
+        paused: false,
+        priorityId: null,
+        dispatched: true,
+        dispatchedMessageId: "pending-queued-1",
+      });
+    });
+
+    expect(screen.getByTestId("captain-working-indicator")).toBeInTheDocument();
+
+    // Now Turn 1's sendPrompt RPC resolves and runs its finally block — MUST NOT clear the busy indicator!
+    await act(async () => {
+      turn1.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("captain-working-indicator")).toBeInTheDocument();
+
+    // When the drained Turn 2 finishes, the busy indicator clears cleanly
+    act(() => {
+      emitEvent("prompt-update", { session_id: "cap-1", type: "done" });
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("captain-working-indicator")).toBeNull();
+    });
+
+    // Ordering B: pending-messages-updated { dispatched: true } arrives when Captain was already idle
+    act(() => {
+      emitEvent("pending-messages-updated", {
+        sessionId: "cap-1",
+        items: [],
+        paused: false,
+        priorityId: null,
+        dispatched: true,
+        dispatchedMessageId: "pending-queued-2",
+      });
+    });
+    expect(screen.getByTestId("captain-working-indicator")).toBeInTheDocument();
+
+    // Clears once the drained turn completes via captain-status idle or prompt-update done
+    act(() => {
+      emitEvent("captain-status", {
+        sessionId: "cap-1",
+        state: "idle",
+        summary: "Ready",
+        activeChildCount: 0,
+        activeTurnKind: null,
+        consecutiveWakeups: 0,
+        loopGuardPaused: false,
+        updatedAt: "2026-12-28T00:20:10Z",
+      } satisfies CaptainStatusEvent);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("captain-working-indicator")).toBeNull();
+    });
+  });
+
   it("sending an unrelated chat message or receiving a new Captain message leaves unacted milestone card buttons intact and persists local card actions across reloads", async () => {
     const threadMessages: Message[] = [
       {
