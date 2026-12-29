@@ -35,7 +35,10 @@ pub const DEFAULT_WAKEUP_DEBOUNCE_MS: u64 = 3000;
 pub const DEFAULT_MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS: usize = 10;
 pub const MIN_CONSECUTIVE_AUTONOMOUS_WAKEUPS: usize = 0;
 pub const MAX_CONSECUTIVE_AUTONOMOUS_WAKEUPS: usize = 1000;
-pub const MAX_RECENT_TRACES_PER_SESSION: usize = 500;
+pub const MAX_RECENT_TRACES_PER_SESSION: usize = 200;
+pub const MAX_TRACE_SUMMARY_BYTES: usize = 512;
+pub const MAX_TRACE_PAYLOAD_STRING_BYTES: usize = 8 * 1024;
+pub const MAX_COALESCED_DELTA_BYTES: usize = 4 * 1024;
 pub const CAPTAIN_TOOL_GUARDRAIL_MESSAGE: &str = "Captain sessions are orchestrators — delegate coding, file edits, and shell commands to a child workstream via `app_create_session` or `app_start_teamwork`.";
 
 pub fn is_captain_tool(name: &str) -> bool {
@@ -1124,12 +1127,96 @@ impl CaptainManager {
     }
 
     pub fn record_trace(&self, session_id: &str, trace: CaptainInternalTraceEvent) {
+        let trace = sanitize_captain_trace(trace);
         let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let rt = map.entry(session_id.to_string()).or_default();
+
+        // Coalesce consecutive streaming text_delta / thought_delta traces for
+        // the same turn so per-token streaming does not evict earlier tool or
+        // wakeup traces from `recent_traces`.
+        if matches!(trace.trace_type.as_str(), "text_delta" | "thought_delta") {
+            if let Some(last) = rt.recent_traces.back_mut() {
+                if last.turn_id == trace.turn_id && last.trace_type == trace.trace_type {
+                    let incoming_delta = trace
+                        .payload
+                        .get("delta")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if let Some(obj) = last.payload.as_object_mut() {
+                        let existing = obj
+                            .get("delta")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if !incoming_delta.is_empty() && existing.len() < MAX_COALESCED_DELTA_BYTES {
+                            let mut combined = existing;
+                            combined.push_str(incoming_delta);
+                            let capped = truncate_utf8_with_ellipsis(
+                                &combined,
+                                MAX_COALESCED_DELTA_BYTES,
+                            );
+                            last.summary = capped.chars().take(120).collect();
+                            obj.insert("delta".to_string(), Value::String(capped));
+                        }
+                    }
+                    last.timestamp = trace.timestamp;
+                    return;
+                }
+            }
+        }
+
         if rt.recent_traces.len() >= MAX_RECENT_TRACES_PER_SESSION {
             rt.recent_traces.pop_front();
         }
         rt.recent_traces.push_back(trace);
+    }
+
+    pub fn active_child_count(&self, session_id: &str) -> usize {
+        let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(session_id)
+            .map(|rt| rt.active_child_count)
+            .unwrap_or(0)
+    }
+
+    /// Removes all in-memory runtime state for a deleted Captain session.
+    pub fn remove_session(&self, session_id: &str) {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
+        self.pending_wakeups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
+        self.waiting_user_turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
+    }
+
+    /// Clears buffered live traces for an idle-evicted Captain session to
+    /// reclaim RAM without discarding loop-guard or status metadata.
+    pub fn clear_recent_traces(&self, session_id: &str) {
+        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rt) = map.get_mut(session_id) {
+            rt.recent_traces.clear();
+            rt.recent_traces.shrink_to_fit();
+        }
+    }
+
+    pub fn has_session_runtime(&self, session_id: &str) -> bool {
+        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let wakeups = self
+            .pending_wakeups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let waiting = self
+            .waiting_user_turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        sessions.contains_key(session_id)
+            || wakeups.contains_key(session_id)
+            || waiting.contains_key(session_id)
     }
 
     pub fn current_turn_info(&self, session_id: &str) -> Option<(String, CaptainTurnKind)> {
@@ -1323,10 +1410,7 @@ impl CaptainManager {
             .pending_wakeups
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if let Some(batch) = map.get_mut(captain_session_id) {
-            batch.events.clear();
-            batch.timer_scheduled = false;
-        }
+        map.remove(captain_session_id);
     }
 
     /// Re-buffer guard-protected events (built-in heartbeat wakeups) after the
@@ -1958,11 +2042,57 @@ pub fn emit_captain_status(sink: Option<&Arc<dyn EventSink>>, status: CaptainSta
     }
 }
 
+fn truncate_utf8_with_ellipsis(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    const SUFFIX: &str = "\n…[truncated]";
+    let budget = max_bytes.saturating_sub(SUFFIX.len());
+    let mut end = budget.min(s.len());
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::with_capacity(end + SUFFIX.len());
+    out.push_str(&s[..end]);
+    out.push_str(SUFFIX);
+    out
+}
+
+fn sanitize_trace_value(value: &mut Value, max_string_bytes: usize) {
+    match value {
+        Value::String(s) => {
+            if s.len() > max_string_bytes {
+                *s = truncate_utf8_with_ellipsis(s, max_string_bytes);
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                sanitize_trace_value(item, max_string_bytes);
+            }
+        }
+        Value::Object(map) => {
+            for (_, v) in map.iter_mut() {
+                sanitize_trace_value(v, max_string_bytes);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn sanitize_captain_trace(mut trace: CaptainInternalTraceEvent) -> CaptainInternalTraceEvent {
+    if trace.summary.len() > MAX_TRACE_SUMMARY_BYTES {
+        trace.summary = truncate_utf8_with_ellipsis(&trace.summary, MAX_TRACE_SUMMARY_BYTES);
+    }
+    sanitize_trace_value(&mut trace.payload, MAX_TRACE_PAYLOAD_STRING_BYTES);
+    trace
+}
+
 pub fn emit_captain_trace(
     sink: Option<&Arc<dyn EventSink>>,
     captain_manager: &CaptainManager,
     trace: CaptainInternalTraceEvent,
 ) {
+    let trace = sanitize_captain_trace(trace);
     captain_manager.record_trace(&trace.session_id, trace.clone());
     if let Some(s) = sink {
         if let Ok(val) = serde_json::to_value(trace) {

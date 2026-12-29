@@ -88,6 +88,15 @@ pub struct RemoteDelegationSnapshot {
     pub updated_at: String,
 }
 
+pub const MAX_TERMINAL_DELEGATION_SNAPSHOTS: usize = 200;
+
+fn is_terminal_delegation_status(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "completed" | "failed" | "cancelled" | "canceled" | "error"
+    )
+}
+
 #[derive(Default)]
 pub struct RemoteDelegationTracker {
     entries: tokio::sync::Mutex<HashMap<String, RemoteDelegationSnapshot>>,
@@ -95,10 +104,47 @@ pub struct RemoteDelegationTracker {
 
 impl RemoteDelegationTracker {
     pub async fn upsert(&self, snapshot: RemoteDelegationSnapshot) {
-        self.entries
-            .lock()
-            .await
-            .insert(snapshot.remote_task_id.clone(), snapshot);
+        let mut guard = self.entries.lock().await;
+        guard.insert(snapshot.remote_task_id.clone(), snapshot);
+        Self::prune_terminal_locked(&mut guard, MAX_TERMINAL_DELEGATION_SNAPSHOTS);
+    }
+
+    fn prune_terminal_locked(
+        guard: &mut HashMap<String, RemoteDelegationSnapshot>,
+        max_terminal: usize,
+    ) {
+        let mut terminal: Vec<(String, String)> = guard
+            .iter()
+            .filter(|(_, snap)| is_terminal_delegation_status(&snap.status))
+            .map(|(id, snap)| (id.clone(), snap.updated_at.clone()))
+            .collect();
+        if terminal.len() <= max_terminal {
+            return;
+        }
+        terminal.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        let excess = terminal.len() - max_terminal;
+        for (id, _) in terminal.into_iter().take(excess) {
+            guard.remove(&id);
+        }
+    }
+
+    pub async fn remove_for_session(&self, session_id: &str) -> usize {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return 0;
+        }
+        let mut guard = self.entries.lock().await;
+        let before = guard.len();
+        guard.retain(|_, snap| snap.session_id != trimmed && snap.parent_session_id != trimmed);
+        before - guard.len()
+    }
+
+    pub async fn len(&self) -> usize {
+        self.entries.lock().await.len()
+    }
+
+    pub async fn is_empty(&self) -> bool {
+        self.len().await == 0
     }
 
     pub async fn get(&self, remote_task_id: &str) -> Option<RemoteDelegationSnapshot> {

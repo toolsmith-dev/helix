@@ -937,7 +937,9 @@ impl AcpSessionManager {
 
         let count = evicted.len();
         for (session_id, cached) in evicted {
+            self.clear_session_logs(&session_id);
             self.clear_session_memory_versions(&session_id);
+            self.captain_manager.clear_recent_traces(&session_id);
             if let Ok(mut attachments) = self.session_helix_app_mcp.lock() {
                 attachments.remove(&session_id);
             }
@@ -951,8 +953,63 @@ impl AcpSessionManager {
             );
             let _ = cached.client.close().await;
         }
+        let _ = self.terminal_manager.prune_exited();
         let _ = self.desktop_manager.gc_idle_spaces_if_due().await;
         count
+    }
+
+    /// Unified teardown for every in-memory session-keyed map and runtime
+    /// resource when a session or its owning project is deleted.
+    pub async fn cleanup_deleted_session_state(&self, db: &Db, session_id: &str) {
+        if let Some(cached) = self.sessions.lock().await.remove(session_id) {
+            let _ = cached.client.close().await;
+        }
+        self.pty_manager.close_for_session(session_id);
+        self.browser_pool.close_session(session_id).await;
+        self.desktop_manager
+            .destroy_session_if_active(session_id)
+            .await;
+        self.teamwork_session_bindings
+            .lock()
+            .await
+            .remove(session_id);
+        self.remote_session_cancels.lock().await.remove(session_id);
+        self.session_allow_all.lock().await.remove(session_id);
+        self.session_allowed_tools.lock().await.remove(session_id);
+        self.session_headless_policies
+            .lock()
+            .await
+            .remove(session_id);
+        self.session_working_dir_overrides
+            .lock()
+            .await
+            .remove(session_id);
+        self.session_prompt_locks.lock().await.remove(session_id);
+        clear_session_config_overrides(db, self, session_id).await;
+        self.session_config_override_locks
+            .lock()
+            .await
+            .remove(session_id);
+        self.session_agent_ids.lock().await.remove(session_id);
+        self.session_connect_locks.lock().await.remove(session_id);
+        if let Ok(mut set) = self.force_cancelled_turns.lock() {
+            set.remove(session_id);
+        }
+        if let Ok(mut set) = self.pre_prompt_cancels.lock() {
+            set.remove(session_id);
+        }
+        if let Ok(mut attachments) = self.session_helix_app_mcp.lock() {
+            attachments.remove(session_id);
+        }
+        if let Ok(mut active) = self.active_turns.lock() {
+            active.remove(session_id);
+        }
+        self.clear_session_logs(session_id);
+        self.clear_session_memory_versions(session_id);
+        self.pending_messages.clear_session(session_id);
+        self.clear_completion_state(db, session_id).await;
+        self.captain_manager.remove_session(session_id);
+        let _ = self.remote_delegations.remove_for_session(session_id).await;
     }
 
     pub fn start_idle_reaper(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
@@ -3043,27 +3100,7 @@ pub async fn delete_project(
                 }
             }
         }
-        acp_manager
-            .teamwork_session_bindings
-            .lock()
-            .await
-            .remove(sid);
-        if let Some(cached) = acp_manager.sessions.lock().await.remove(sid) {
-            let _ = cached.client.close().await;
-        }
-        acp_manager.pty_manager.close_for_session(sid);
-        acp_manager.session_allow_all.lock().await.remove(sid);
-        acp_manager.session_allowed_tools.lock().await.remove(sid);
-        acp_manager.session_headless_policies.lock().await.remove(sid);
-        acp_manager.session_working_dir_overrides.lock().await.remove(sid);
-        acp_manager.session_prompt_locks.lock().await.remove(sid);
-        clear_session_config_overrides(db, acp_manager, sid).await;
-        acp_manager.session_agent_ids.lock().await.remove(sid);
-        acp_manager.session_connect_locks.lock().await.remove(sid);
-        acp_manager.clear_session_logs(sid);
-        acp_manager.clear_session_memory_versions(sid);
-        acp_manager.pending_messages.clear_session(sid);
-        acp_manager.clear_completion_state(db, sid).await;
+        acp_manager.cleanup_deleted_session_state(db, sid).await;
     }
     if let Ok(mut active) = acp_manager.active_turns.lock() {
         for sid in &ids {
@@ -3810,24 +3847,9 @@ pub async fn delete_session_with_events(
     }
 
     for (child_id,) in &child_ids {
-        if let Some(cached) = acp_manager.sessions.lock().await.remove(child_id) {
-            let _ = cached.client.close().await;
-        }
-        acp_manager.session_allow_all.lock().await.remove(child_id);
-        acp_manager.session_allowed_tools.lock().await.remove(child_id);
-        acp_manager.session_headless_policies.lock().await.remove(child_id);
-        acp_manager.session_working_dir_overrides.lock().await.remove(child_id);
-        acp_manager.session_prompt_locks.lock().await.remove(child_id);
-        clear_session_config_overrides(db, acp_manager, child_id).await;
-        acp_manager.session_agent_ids.lock().await.remove(child_id);
-        acp_manager.session_connect_locks.lock().await.remove(child_id);
-        acp_manager.clear_session_logs(child_id);
-        acp_manager.clear_session_memory_versions(child_id);
-        acp_manager.pending_messages.clear_session(child_id);
-        acp_manager.clear_completion_state(db, child_id).await;
-        acp_manager.pty_manager.close_for_session(child_id);
-        acp_manager.browser_pool.close_session(child_id).await;
-        acp_manager.desktop_manager.destroy_session_if_active(child_id).await;
+        acp_manager
+            .cleanup_deleted_session_state(db, child_id)
+            .await;
     }
 
     if !child_ids.is_empty() {
@@ -3838,24 +3860,7 @@ pub async fn delete_session_with_events(
             .map_err(|e| e.to_string())?;
     }
 
-    if let Some(cached) = acp_manager.sessions.lock().await.remove(&id) {
-        let _ = cached.client.close().await;
-    }
-    acp_manager.pty_manager.close_for_session(&id);
-    acp_manager.browser_pool.close_session(&id).await;
-    acp_manager.desktop_manager.destroy_session_if_active(&id).await;
-    acp_manager.session_allow_all.lock().await.remove(&id);
-    acp_manager.session_allowed_tools.lock().await.remove(&id);
-    acp_manager.session_headless_policies.lock().await.remove(&id);
-    acp_manager.session_working_dir_overrides.lock().await.remove(&id);
-    acp_manager.session_prompt_locks.lock().await.remove(&id);
-    clear_session_config_overrides(db, acp_manager, &id).await;
-    acp_manager.session_agent_ids.lock().await.remove(&id);
-    acp_manager.session_connect_locks.lock().await.remove(&id);
-    acp_manager.clear_session_logs(&id);
-    acp_manager.clear_session_memory_versions(&id);
-    acp_manager.pending_messages.clear_session(&id);
-    acp_manager.clear_completion_state(db, &id).await;
+    acp_manager.cleanup_deleted_session_state(db, &id).await;
 
     let _ = acp_manager
         .clear_pending_permissions_for_sessions(&deleted_session_ids)
@@ -4433,6 +4438,58 @@ pub async fn list_messages_for_session(
     list_messages_for_session_with_options(db, session_id, false).await
 }
 
+pub const DEFAULT_CAPTAIN_INTERNAL_LOG_PAGE_LIMIT: usize = 100;
+pub const MAX_CAPTAIN_INTERNAL_LOG_PAGE_LIMIT: usize = 500;
+pub const DEFAULT_CAPTAIN_INTERNAL_LOG_CONTENT_BYTES: usize = 16 * 1024;
+pub const MIN_CAPTAIN_INTERNAL_LOG_CONTENT_BYTES: usize = 256;
+pub const MAX_CAPTAIN_INTERNAL_LOG_CONTENT_BYTES: usize = 256 * 1024;
+
+fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> (String, bool) {
+    if s.len() <= max_bytes {
+        return (s.to_string(), false);
+    }
+    let mut end = max_bytes.min(s.len());
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    (s[..end].to_string(), true)
+}
+
+fn extract_captain_internal_message_summary(role: &str, content: &str) -> Option<String> {
+    if role.eq_ignore_ascii_case("tool") {
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(content) {
+            if let Some(obj) = parsed.as_object() {
+                let name = obj
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        obj.get("title")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .unwrap_or("tool");
+                let status = obj
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty());
+                let summary = match status {
+                    Some(st) => format!("{} ({})", name, st),
+                    None => name.to_string(),
+                };
+                return Some(summary.chars().take(160).collect());
+            }
+        }
+        let preview: String = content.chars().take(120).collect();
+        return if preview.is_empty() {
+            None
+        } else {
+            Some(preview)
+        };
+    }
+    None
+}
+
 pub async fn list_messages_for_session_with_options(
     db: &Db,
     session_id: String,
@@ -4455,6 +4512,181 @@ pub async fn list_messages_for_session_with_options(
         .await
         .map_err(|e| e.to_string())
     }
+}
+
+/// Keyset-paginated, payload-bounded fetch of Captain internal messages
+/// (`visibility = 'internal'`), leveraging `idx_messages_session_visibility_created`.
+pub async fn list_captain_internal_messages(
+    db: &Db,
+    session_id: String,
+    limit: Option<usize>,
+    before_created_at: Option<String>,
+    before_id: Option<String>,
+    max_content_bytes: Option<usize>,
+) -> Result<crate::models::CaptainInternalMessagesPage, String> {
+    let page_limit = limit
+        .unwrap_or(DEFAULT_CAPTAIN_INTERNAL_LOG_PAGE_LIMIT)
+        .clamp(1, MAX_CAPTAIN_INTERNAL_LOG_PAGE_LIMIT);
+    let content_cap = max_content_bytes
+        .unwrap_or(DEFAULT_CAPTAIN_INTERNAL_LOG_CONTENT_BYTES)
+        .clamp(
+            MIN_CAPTAIN_INTERNAL_LOG_CONTENT_BYTES,
+            MAX_CAPTAIN_INTERNAL_LOG_CONTENT_BYTES,
+        );
+    let fetch_limit = (page_limit + 1) as i64;
+
+    let total_count_i64: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE session_id = ? AND visibility = 'internal'",
+    )
+    .bind(&session_id)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let total_count = usize::try_from(total_count_i64).unwrap_or(0);
+
+    let before_ts = match before_created_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(
+            chrono::DateTime::parse_from_rfc3339(raw)
+                .map(|dt| dt.with_timezone(&Utc))
+                .map_err(|e| format!("Invalid beforeCreatedAt timestamp '{}': {}", raw, e))?,
+        ),
+        None => None,
+    };
+
+    let mut rows: Vec<Message> = if let Some(ts) = before_ts {
+        let before_rowid: Option<i64> = match before_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(mid) => sqlx::query_scalar(
+                "SELECT rowid FROM messages WHERE id = ? AND session_id = ? LIMIT 1",
+            )
+            .bind(mid)
+            .bind(&session_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?,
+            None => None,
+        };
+
+        if let Some(rowid) = before_rowid {
+            query_as::<_, Message>(
+                "SELECT * FROM messages
+                 WHERE session_id = ?
+                   AND visibility = 'internal'
+                   AND (created_at < ? OR (created_at = ? AND rowid < ?))
+                 ORDER BY created_at DESC, rowid DESC
+                 LIMIT ?",
+            )
+            .bind(&session_id)
+            .bind(ts)
+            .bind(ts)
+            .bind(rowid)
+            .bind(fetch_limit)
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?
+        } else {
+            query_as::<_, Message>(
+                "SELECT * FROM messages
+                 WHERE session_id = ?
+                   AND visibility = 'internal'
+                   AND created_at < ?
+                 ORDER BY created_at DESC, rowid DESC
+                 LIMIT ?",
+            )
+            .bind(&session_id)
+            .bind(ts)
+            .bind(fetch_limit)
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?
+        }
+    } else {
+        query_as::<_, Message>(
+            "SELECT * FROM messages
+             WHERE session_id = ? AND visibility = 'internal'
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?",
+        )
+        .bind(&session_id)
+        .bind(fetch_limit)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?
+    };
+
+    let has_more = rows.len() > page_limit;
+    if has_more {
+        rows.truncate(page_limit);
+    }
+    // Reverse to chronological order (oldest -> newest) for UI display.
+    rows.reverse();
+
+    let items: Vec<crate::models::CaptainInternalMessageItem> = rows
+        .into_iter()
+        .map(|msg| {
+            let content_bytes = msg.content.len();
+            let summary = extract_captain_internal_message_summary(&msg.role, &msg.content);
+            let (content, content_truncated) = truncate_utf8_prefix(&msg.content, content_cap);
+            crate::models::CaptainInternalMessageItem {
+                id: msg.id,
+                session_id: msg.session_id,
+                role: msg.role,
+                content,
+                attachments: msg.attachments,
+                visibility: msg.visibility,
+                metadata_json: msg.metadata_json,
+                created_at: msg.created_at,
+                summary,
+                content_truncated,
+                content_bytes,
+            }
+        })
+        .collect();
+
+    let (next_before_created_at, next_before_id) = if has_more {
+        if let Some(oldest) = items.first() {
+            (
+                Some(oldest.created_at.to_rfc3339()),
+                Some(oldest.id.clone()),
+            )
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+
+    Ok(crate::models::CaptainInternalMessagesPage {
+        items,
+        has_more,
+        total_count,
+        next_before_created_at,
+        next_before_id,
+    })
+}
+
+/// Fetches a single full (untruncated) Captain internal message by ID for lazy
+/// expansion when a paginated item had `contentTruncated = true`.
+pub async fn get_captain_internal_message(
+    db: &Db,
+    session_id: String,
+    message_id: String,
+) -> Result<Option<Message>, String> {
+    query_as::<_, Message>(
+        "SELECT * FROM messages WHERE id = ? AND session_id = ? AND visibility = 'internal' LIMIT 1",
+    )
+    .bind(&message_id)
+    .bind(&session_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())
 }
 
 pub async fn get_captain_live_state(
@@ -14111,12 +14343,13 @@ async fn send_prompt_inner(
                         if tool_label.contains("app_create_session")
                             || tool_label.contains("app_send_prompt")
                         {
-                            let live = captain_manager_cb.get_live_state(&session_id_cb, 0);
+                            let active_children =
+                                captain_manager_cb.active_child_count(&session_id_cb);
                             let st = captain_manager_cb.set_status(
                                 &session_id_cb,
                                 crate::captain::CaptainState::Delegating,
                                 "Delegating workstreams…".to_string(),
-                                live.active_child_count,
+                                active_children,
                             );
                             crate::captain::emit_captain_status(sink_cb.as_ref(), st);
                         }

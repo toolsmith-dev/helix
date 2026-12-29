@@ -519,6 +519,8 @@ pub fn run() {
             commands::get_storage_retention_config,
             commands::update_storage_retention_config,
             commands::list_messages_for_session,
+            commands::list_captain_internal_messages,
+            commands::get_captain_internal_message,
             commands::get_captain_live_state,
             commands::resume_captain_monitoring,
             commands::list_captain_workstreams,
