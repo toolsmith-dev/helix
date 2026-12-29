@@ -2831,6 +2831,7 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                     "memoryEnabled",
                     "memoryProvider",
                     "memoryBankId",
+                    "worktreeBaseBranch",
                     "reason",
                 ],
             )?;
