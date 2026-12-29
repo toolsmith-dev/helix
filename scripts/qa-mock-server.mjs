@@ -3032,12 +3032,51 @@ function handleRpc(cmd, args) {
     case "list_skills_for_project":
     case "list_agent_skills":
     case "list_mcp_servers":
-    case "list_worker_nodes":
     case "list_secrets":
     case "list_permission_rules":
     case "list_tasks":
     case "list_project_tasks":
       return [];
+    case "list_worker_nodes":
+      return [
+        {
+          id: "node-server-linux",
+          name: "Server Linux",
+          kind: "helix_worker",
+          url: "http://10.0.1.42:7080",
+          hasToken: true,
+          environmentId: "env-linux-build",
+          maxPermissionMode: "full_auto",
+          os: "linux",
+          arch: "x86_64",
+          version: "0.1.142",
+          labels: ["linux", "rust", "ui-qa"],
+          defaultAgentConnectionId: "agent-claude",
+          configJson: "{}",
+          enabled: true,
+          propagateSkills: true,
+          lastSeenAt: nowIso,
+          createdAt: fourteenDaysAgoIso,
+          updatedAt: nowIso,
+        },
+      ];
+    case "get_worker_nodes_telemetry":
+      return [
+        {
+          nodeId: "node-server-linux",
+          online: true,
+          telemetry: {
+            cpuUsagePercent: 18,
+            ramUsedPercent: 41,
+            activeWorkstreams: 1,
+            queuedWorkstreams: 0,
+            maxConcurrentWorkstreams: 4,
+          },
+          activeWorkstreams: 1,
+          queuedWorkstreams: 0,
+          error: null,
+        },
+      ];
     case "list_teamwork_runs_for_session": {
       const createdRuns = mockWorkflowRuns.filter(
         (r) => r.session_id === args?.sessionId,

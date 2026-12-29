@@ -857,6 +857,59 @@ describe("TeamworkComposerControl", () => {
         screen.queryByTestId("orchestration-mobile-sheet"),
       ).not.toBeInTheDocument();
     });
+
+    it("anchors the desktop popover above the enclosing composer form so chips and inputs stay unobstructed", () => {
+      render(
+        <form data-testid="composer-form">
+          <TeamworkComposerControl
+            enabled={false}
+            onToggleEnabled={vi.fn()}
+            config={baseConfig}
+            presets={samplePresets}
+            workflows={SAMPLE_WORKFLOWS}
+            selectedWorkflow={SAMPLE_WORKFLOWS[0]}
+            onSelectWorkflow={vi.fn()}
+            isMobile={false}
+          />
+        </form>,
+      );
+
+      const form = screen.getByTestId("composer-form");
+      const trigger = screen.getByTestId("teamwork-composer-trigger");
+      const triggerContainer = trigger.parentElement as HTMLElement;
+
+      vi.spyOn(form, "getBoundingClientRect").mockReturnValue({
+        top: 560,
+        bottom: 746,
+        left: 366,
+        right: 1206,
+        width: 840,
+        height: 186,
+        x: 366,
+        y: 560,
+        toJSON: () => ({}),
+      });
+      vi.spyOn(triggerContainer, "getBoundingClientRect").mockReturnValue({
+        top: 706,
+        bottom: 734,
+        left: 443,
+        right: 471,
+        width: 28,
+        height: 28,
+        x: 443,
+        y: 706,
+        toJSON: () => ({}),
+      });
+
+      fireEvent.click(trigger);
+
+      const popover = screen.getByTestId("orchestration-popover");
+      // containerRect.top (706) - formRect.top (560) = 146px + 8px gap = 154px above container
+      expect(popover.style.bottom).toBe("calc(100% + 154px)");
+      // formRect.left (366) - containerRect.left (443) = -77px (aligned to composer left edge)
+      expect(popover.style.left).toBe("-77px");
+      expect(popover.style.maxHeight).toBe("500px");
+    });
   });
 
   describe("WorkflowActiveChip", () => {

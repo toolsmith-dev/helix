@@ -304,7 +304,7 @@ const WorkflowLaunchBar = forwardRef<
   const hasHighlightedMissing = shouldShowErrorRing && missingCount > 0;
 
   if (resolvedIsMobile) {
-    const previewItems = secondaryInputs.slice(0, 3);
+    const previewItems = secondaryInputs.slice(0, 2);
     const extraCount = Math.max(0, secondaryInputs.length - previewItems.length);
 
     return (

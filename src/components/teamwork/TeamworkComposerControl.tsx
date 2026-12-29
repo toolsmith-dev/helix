@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
@@ -383,6 +390,64 @@ export default function TeamworkComposerControl({
       setSearchQuery("");
     }
   }, [isMenuOpen, hasUnifiedPicker, selectedWorkflow, enabled, activePreset]);
+
+  const [desktopPopoverStyle, setDesktopPopoverStyle] =
+    useState<CSSProperties | undefined>(undefined);
+
+  // Anchor the desktop unified popover cleanly above the composer <form> so it
+  // never obscures the active modifier chips, parameter bar, or textarea.
+  useLayoutEffect(() => {
+    if (!hasUnifiedPicker || effectiveIsMobile || !isMenuOpen) {
+      setDesktopPopoverStyle(undefined);
+      return;
+    }
+
+    const updatePosition = () => {
+      const container = containerRef.current;
+      const composerForm = container?.closest("form");
+      if (!container || !composerForm) {
+        setDesktopPopoverStyle(undefined);
+        return;
+      }
+      const containerRect = container.getBoundingClientRect();
+      const formRect = composerForm.getBoundingClientRect();
+      if (containerRect.height === 0 || formRect.height === 0) {
+        setDesktopPopoverStyle(undefined);
+        return;
+      }
+      const extraBottom = Math.max(
+        0,
+        Math.round(containerRect.top - formRect.top),
+      );
+      const viewportWidth = window.innerWidth || 1280;
+      const desiredWidth = Math.min(440, Math.max(280, viewportWidth - 32));
+      const clampedViewportLeft = Math.max(
+        16,
+        Math.min(formRect.left, viewportWidth - desiredWidth - 16),
+      );
+      const leftOffset = Math.round(clampedViewportLeft - containerRect.left);
+      const availableAbove = Math.round(formRect.top - 16);
+      const maxHeight = Math.max(220, Math.min(500, availableAbove));
+      setDesktopPopoverStyle({
+        bottom: `calc(100% + ${extraBottom + 8}px)`,
+        left: `${leftOffset}px`,
+        maxHeight: `${maxHeight}px`,
+      });
+    };
+
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    const composerForm = containerRef.current?.closest("form");
+    let observer: ResizeObserver | null = null;
+    if (composerForm && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(updatePosition);
+      observer.observe(composerForm);
+    }
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      observer?.disconnect();
+    };
+  }, [hasUnifiedPicker, effectiveIsMobile, isMenuOpen]);
 
   // Click-outside & Escape close handling
   useEffect(() => {
@@ -1111,7 +1176,12 @@ export default function TeamworkComposerControl({
         aria-label={tWf("picker.popoverAria")}
         data-testid="orchestration-popover"
         data-orchestration-popover="true"
-        className="absolute bottom-full left-0 mb-2 w-[440px] max-w-[calc(100vw-2rem)] rounded-2xl border border-indigo-500/35 dark:border-indigo-400/35 bg-card text-card-foreground shadow-2xl z-50 overflow-hidden flex flex-col max-h-[min(520px,calc(100dvh-6rem))]"
+        style={desktopPopoverStyle}
+        className={cn(
+          "absolute w-[440px] max-w-[calc(100vw-2rem)] rounded-2xl border border-indigo-500/35 dark:border-indigo-400/35 bg-card text-card-foreground shadow-2xl z-50 overflow-hidden flex flex-col",
+          !desktopPopoverStyle &&
+            "bottom-full left-0 mb-2 max-h-[min(520px,calc(100dvh-6rem))]",
+        )}
       >
         <div className="px-3 py-2.5 bg-muted/40 dark:bg-slate-900/85 border-b border-border flex items-center justify-between gap-2 shrink-0">
           {renderUnifiedTabs(false)}
