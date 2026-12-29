@@ -1607,6 +1607,31 @@ pub async fn get_teamwork_run_stats(
 
     for t in &tasks {
         let Some(ref wsid) = t.worker_session_id else {
+            if t.node_kind == "check" {
+                let tool_ms = t
+                    .outputs_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                    .and_then(|v| {
+                        v.get("duration_ms")
+                            .or_else(|| v.get("durationMs"))
+                            .and_then(|n| n.as_i64())
+                    })
+                    .unwrap_or(0);
+                let ts = TeamworkTaskStats {
+                    task_id: t.id.clone(),
+                    turns: 0,
+                    steps: 0,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    cached_read_tokens: 0,
+                    total_tokens: 0,
+                    llm_ms: 0,
+                    tool_ms,
+                };
+                stats.total_tool_ms += ts.tool_ms;
+                stats.by_task.insert(t.id.clone(), ts);
+            }
             continue;
         };
         let row: MetricAggRow = query_as(
