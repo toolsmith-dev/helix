@@ -67,12 +67,34 @@ export function isCloudAcpTransport(transport?: string | null): boolean {
   return t === "devin-cloud" || t === "hermes-gateway";
 }
 
+export function isDraftDestinationValid(
+  draft: CaptainDispatchTargetDraft,
+): boolean {
+  if (draft.destination === "local") return true;
+  if (draft.destination === "remote") {
+    return Boolean(draft.workerNodeId?.trim());
+  }
+  if (draft.destination === "cloud_acp") {
+    return Boolean(draft.agentId?.trim());
+  }
+  return false;
+}
+
 export function isDispatchTargetTeamworkCompatible(
   draft: CaptainDispatchTargetDraft,
   agents: AgentConnection[] = [],
+  remoteAgents: RemoteAgentSummary[] = [],
 ): boolean {
-  if (draft.destination === "cloud_acp") return false;
-  if (draft.agentId) {
+  if (draft.destination === "cloud_acp") {
+    return !draft.agentId?.trim();
+  }
+  if (draft.agentId?.trim()) {
+    if (draft.destination === "remote") {
+      const remoteMatch = remoteAgents.find((a) => a.id === draft.agentId);
+      if (remoteMatch && isCloudAcpTransport(remoteMatch.transport)) {
+        return false;
+      }
+    }
     const matched = agents.find((a) => a.id === draft.agentId);
     if (matched && isCloudAcpTransport(matched.transport)) {
       return false;
@@ -85,7 +107,12 @@ export function isDispatchOverrideTeamworkCompatible(
   override: CaptainDispatchTargetOverride | null | undefined,
 ): boolean {
   if (!override) return true;
-  if (override.destination?.trim().toLowerCase() === "cloud_acp") return false;
+  if (
+    override.destination?.trim().toLowerCase() === "cloud_acp" &&
+    Boolean(override.agentId?.trim() || override.agentName?.trim())
+  ) {
+    return false;
+  }
   if (isCloudAcpTransport(override.agentTransport)) return false;
   return true;
 }
@@ -93,7 +120,7 @@ export function isDispatchOverrideTeamworkCompatible(
 export function isDispatchOverrideActive(
   draft: CaptainDispatchTargetDraft,
 ): boolean {
-  return draft.destination !== "auto" || Boolean(draft.projectId?.trim());
+  return isDraftDestinationValid(draft) || Boolean(draft.projectId?.trim());
 }
 
 export function isDispatchModelOption(opt: SessionConfigOption): boolean {
@@ -171,12 +198,13 @@ export function buildDispatchTargetOverride(
   if (!isDispatchOverrideActive(draft)) return null;
 
   const out: CaptainDispatchTargetOverride = {};
+  const hasValidDest = isDraftDestinationValid(draft);
 
-  if (draft.destination !== "auto") {
+  if (hasValidDest && draft.destination !== "auto") {
     out.destination = draft.destination;
   }
 
-  if (draft.destination === "remote" && draft.workerNodeId) {
+  if (hasValidDest && draft.destination === "remote" && draft.workerNodeId) {
     const node = ctx.workerNodes.find((n) => n.id === draft.workerNodeId);
     out.workerNodeId = draft.workerNodeId;
     if (node?.name) {
@@ -192,7 +220,7 @@ export function buildDispatchTargetOverride(
     }
   }
 
-  if (draft.destination !== "auto" && draft.agentId) {
+  if (hasValidDest && draft.destination !== "auto" && draft.agentId) {
     out.agentId = draft.agentId;
     if (draft.destination === "remote") {
       const ra = ctx.remoteAgents?.find((a) => a.id === draft.agentId);
@@ -213,7 +241,7 @@ export function buildDispatchTargetOverride(
   const extraOptions: Record<string, string> = {};
   const extraOptionLabels: Record<string, string> = {};
 
-  if (draft.destination !== "auto") {
+  if (hasValidDest && draft.destination !== "auto") {
     for (const [key, rawVal] of Object.entries(draft.configValues)) {
       const val = rawVal.trim();
       if (!val) continue;
@@ -254,6 +282,10 @@ export function buildDispatchTargetOverride(
   if (Object.keys(extraOptions).length > 0) {
     out.configOptions = extraOptions;
     out.configOptionLabels = extraOptionLabels;
+  }
+
+  if (!out.destination && !out.projectId) {
+    return null;
   }
 
   return out;
@@ -325,6 +357,15 @@ export function formatDispatchTargetSummary(
   };
 }
 
+function sanitizeDispatchPromptStr(raw: string): string {
+  // Replace newlines/tabs/control chars with spaces, strip injected wrapper tags, and collapse whitespace.
+  const singleLine = raw.replace(/[\u0000-\u001F\u007F]+/g, " ");
+  return singleLine
+    .replace(/<\/?dispatch_target_override>/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /**
  * Mirrors Rust `build_captain_dispatch_target_block` in `crates/helix-core/src/captain.rs`
  * so queued/offline Captain prompts embed the exact same hidden `<dispatch_target_override>`
@@ -336,8 +377,9 @@ export function buildCaptainDispatchTargetBlock(
   if (!overrideCfg) return "";
 
   const clean = (v?: string | null): string | null => {
-    const s = v?.trim();
-    return s && s.length > 0 ? s : null;
+    if (typeof v !== "string") return null;
+    const s = sanitizeDispatchPromptStr(v);
+    return s.length > 0 ? s : null;
   };
 
   const dest = clean(overrideCfg.destination)?.toLowerCase() ?? null;
@@ -355,8 +397,9 @@ export function buildCaptainDispatchTargetBlock(
   const cleanedExtra: Record<string, string> = {};
   if (overrideCfg.configOptions) {
     for (const key of Object.keys(overrideCfg.configOptions).sort()) {
-      const ck = key.trim();
-      const cv = overrideCfg.configOptions[key]?.trim();
+      const ck = sanitizeDispatchPromptStr(key);
+      const rawV = overrideCfg.configOptions[key];
+      const cv = typeof rawV === "string" ? sanitizeDispatchPromptStr(rawV) : "";
       if (ck && cv) {
         cleanedExtra[ck] = cv;
       }

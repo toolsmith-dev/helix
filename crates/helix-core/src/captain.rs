@@ -2342,12 +2342,17 @@ pub struct CaptainDispatchTargetOverride {
 
 impl CaptainDispatchTargetOverride {
     pub fn is_empty(&self) -> bool {
+        let has_destination = self
+            .destination
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
         let non_empty = |v: &Option<String>| {
             v.as_deref()
                 .map(str::trim)
-                .is_some_and(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+                .is_some_and(|s| !s.is_empty())
         };
-        !non_empty(&self.destination)
+        !has_destination
             && !non_empty(&self.worker_node_id)
             && !non_empty(&self.worker_node_name)
             && !non_empty(&self.project_id)
@@ -2404,6 +2409,32 @@ pub struct PromptExecutionPreference {
     pub dispatch_target_override: Option<CaptainDispatchTargetOverride>,
 }
 
+fn sanitize_dispatch_prompt_str(raw: &str) -> String {
+    // Strip ASCII control chars / newlines so interpolated values cannot break prompt framing.
+    let single_line: String = raw
+        .chars()
+        .map(|c| {
+            if c == '\r' || c == '\n' || c == '\t' || c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    // Neutralize any injected XML wrapper tags (case-insensitive).
+    let mut cleaned = single_line.trim().to_string();
+    for needle in ["</dispatch_target_override>", "<dispatch_target_override>"] {
+        loop {
+            let lower = cleaned.to_ascii_lowercase();
+            let Some(pos) = lower.find(needle) else {
+                break;
+            };
+            cleaned.replace_range(pos..pos + needle.len(), " ");
+        }
+    }
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Builds a machine-readable `<dispatch_target_override>` prompt prefix for a Captain turn
 /// when the user explicitly overrode the workstream execution target (destination, remote
 /// worker, project, agent, model, thought level, mode, or cloud ACP options) in the composer.
@@ -2414,9 +2445,8 @@ pub fn build_captain_dispatch_target_block(override_cfg: &CaptainDispatchTargetO
 
     let clean = |opt: &Option<String>| -> Option<String> {
         opt.as_deref()
-            .map(str::trim)
+            .map(sanitize_dispatch_prompt_str)
             .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
     };
 
     let dest = clean(&override_cfg.destination).map(|s| s.to_ascii_lowercase());
@@ -2544,12 +2574,12 @@ pub fn build_captain_dispatch_target_block(override_cfg: &CaptainDispatchTargetO
         .config_options
         .iter()
         .filter_map(|(k, v)| {
-            let ck = k.trim();
-            let cv = v.trim();
+            let ck = sanitize_dispatch_prompt_str(k);
+            let cv = sanitize_dispatch_prompt_str(v);
             if ck.is_empty() || cv.is_empty() {
                 None
             } else {
-                Some((ck.to_string(), cv.to_string()))
+                Some((ck, cv))
             }
         })
         .collect();

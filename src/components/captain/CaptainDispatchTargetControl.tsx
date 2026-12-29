@@ -138,7 +138,18 @@ export default function CaptainDispatchTargetControl({
   const [isLoadingWorkerTelemetry, setIsLoadingWorkerTelemetry] =
     useState(false);
 
-  // Cached probed remote agents & agent config options
+  // Local UI tab browsing state so inspecting empty Remote (0) or Cloud ACP (0) tabs
+  // never mutates draft.destination into an invalid active override.
+  const [viewedTab, setViewedTab] = useState<CaptainDispatchDestination>(
+    draft.destination,
+  );
+  useEffect(() => {
+    if (open) {
+      setViewedTab(draft.destination);
+    }
+  }, [open, draft.destination]);
+
+  // Cached probed remote agents & agent config options (transient errors are NOT permanently cached)
   const [remoteAgentsByNode, setRemoteAgentsByNode] = useState<
     Record<string, RemoteAgentSummary[]>
   >({});
@@ -147,6 +158,16 @@ export default function CaptainDispatchTargetControl({
     Record<string, SessionConfigOption[]>
   >({});
   const [isLoadingConfigOptions, setIsLoadingConfigOptions] = useState(false);
+  const failedWorkerProbesRef = useRef<Set<string>>(new Set());
+  const failedConfigProbesRef = useRef<Set<string>>(new Set());
+
+  // Reset transient probe failure markers each time the popover opens so failed probes retry cleanly.
+  useEffect(() => {
+    if (open) {
+      failedWorkerProbesRef.current.clear();
+      failedConfigProbesRef.current.clear();
+    }
+  }, [open]);
 
   const selectedProject = useMemo(() => {
     const pid = isProjectScopedCaptain ? currentProjectId : draft.projectId;
@@ -256,7 +277,9 @@ export default function CaptainDispatchTargetControl({
   useEffect(() => {
     if (!open || draft.destination !== "remote" || !draft.workerNodeId) return;
     const nodeId = draft.workerNodeId;
-    if (remoteAgentsByNode[nodeId]) return;
+    if (remoteAgentsByNode[nodeId] || failedWorkerProbesRef.current.has(nodeId)) {
+      return;
+    }
     let cancelled = false;
     setIsLoadingRemoteAgents(true);
     Promise.resolve(
@@ -265,6 +288,7 @@ export default function CaptainDispatchTargetControl({
       .then((res) => {
         if (cancelled || !res) return;
         const probedAgents = res.capabilities?.agents ?? [];
+        failedWorkerProbesRef.current.delete(nodeId);
         setRemoteAgentsByNode((prev) => ({
           ...prev,
           [nodeId]: probedAgents,
@@ -285,7 +309,8 @@ export default function CaptainDispatchTargetControl({
       })
       .catch(() => {
         if (!cancelled) {
-          setRemoteAgentsByNode((prev) => ({ ...prev, [nodeId]: [] }));
+          // Do not cache [] permanently — mark failed only for this open cycle so reopening retries.
+          failedWorkerProbesRef.current.add(nodeId);
         }
       })
       .finally(() => {
@@ -299,7 +324,12 @@ export default function CaptainDispatchTargetControl({
   // Probe selected agent's config options (Local / Cloud ACP / Remote)
   useEffect(() => {
     if (!open || !activeConfigCacheKey || !draft.agentId) return;
-    if (configOptionsByKey[activeConfigCacheKey]) return;
+    if (
+      configOptionsByKey[activeConfigCacheKey] ||
+      failedConfigProbesRef.current.has(activeConfigCacheKey)
+    ) {
+      return;
+    }
     let cancelled = false;
     setIsLoadingConfigOptions(true);
 
@@ -315,6 +345,7 @@ export default function CaptainDispatchTargetControl({
     Promise.resolve(req)
       .then((opts) => {
         if (cancelled) return;
+        failedConfigProbesRef.current.delete(activeConfigCacheKey);
         setConfigOptionsByKey((prev) => ({
           ...prev,
           [activeConfigCacheKey]: Array.isArray(opts) ? opts : [],
@@ -322,10 +353,8 @@ export default function CaptainDispatchTargetControl({
       })
       .catch(() => {
         if (!cancelled) {
-          setConfigOptionsByKey((prev) => ({
-            ...prev,
-            [activeConfigCacheKey]: [],
-          }));
+          // Do not cache [] permanently — mark failed only for this open cycle so reopening retries.
+          failedConfigProbesRef.current.add(activeConfigCacheKey);
         }
       })
       .finally(() => {
@@ -382,6 +411,11 @@ export default function CaptainDispatchTargetControl({
 
   const handleSelectDestination = useCallback(
     (nextDest: CaptainDispatchDestination) => {
+      if (nextDest === "cloud_acp" && teamworkEnabled) {
+        return;
+      }
+      setViewedTab(nextDest);
+
       if (nextDest === "auto") {
         onDraftChange({
           ...draft,
@@ -406,11 +440,15 @@ export default function CaptainDispatchTargetControl({
         return;
       }
       if (nextDest === "remote") {
+        if (enabledWorkerNodes.length === 0) {
+          // Browsing empty Remote tab must NOT commit an invalid override.
+          return;
+        }
         const nextNodeId =
           draft.workerNodeId &&
           enabledWorkerNodes.some((n) => n.id === draft.workerNodeId)
             ? draft.workerNodeId
-            : enabledWorkerNodes[0]?.id ?? null;
+            : enabledWorkerNodes[0].id;
         const nodeChanged = nextNodeId !== draft.workerNodeId;
         onDraftChange({
           ...draft,
@@ -425,13 +463,14 @@ export default function CaptainDispatchTargetControl({
         });
         return;
       }
-      // cloud_acp — unavailable while Teamwork is enabled
-      if (teamworkEnabled) {
+      // cloud_acp
+      if (cloudAgents.length === 0) {
+        // Browsing empty Cloud ACP tab must NOT commit an invalid override or disable Teamwork.
         return;
       }
       const nextCloudAgent = cloudAgents.some((a) => a.id === draft.agentId)
         ? draft.agentId
-        : cloudAgents[0]?.id ?? "";
+        : cloudAgents[0].id;
       const agentChanged = nextCloudAgent !== draft.agentId;
       onDraftChange({
         ...draft,
@@ -771,7 +810,7 @@ export default function CaptainDispatchTargetControl({
                     },
                   ] as const
                 ).map((tab) => {
-                  const active = draft.destination === tab.id;
+                  const active = viewedTab === tab.id;
                   const tabDisabled =
                     tab.id === "cloud_acp" && teamworkEnabled;
                   return (
@@ -824,7 +863,7 @@ export default function CaptainDispatchTargetControl({
               )}
 
               {/* Live Worker Telemetry Strip (Local / Remote / Cloud ACP) */}
-              {draft.destination === "local" && (
+              {viewedTab === "local" && (
                 <div
                   data-testid="captain-dispatch-local-telemetry"
                   className="flex items-center justify-between gap-2 flex-wrap px-2.5 py-1.5 rounded-lg border border-border/80 bg-background text-[11px]"
@@ -871,7 +910,7 @@ export default function CaptainDispatchTargetControl({
                 </div>
               )}
 
-              {draft.destination === "remote" && enabledWorkerNodes.length > 0 && (
+              {viewedTab === "remote" && enabledWorkerNodes.length > 0 && (
                 <div
                   data-testid="captain-dispatch-remote-workers-list"
                   className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-[120px] overflow-y-auto"
@@ -964,7 +1003,7 @@ export default function CaptainDispatchTargetControl({
                 </div>
               )}
 
-              {draft.destination === "cloud_acp" && cloudAgents.length > 0 && (
+              {viewedTab === "cloud_acp" && cloudAgents.length > 0 && (
                 <div
                   data-testid="captain-dispatch-cloud-agents-strip"
                   className="flex items-center gap-1.5 flex-wrap"
@@ -999,7 +1038,7 @@ export default function CaptainDispatchTargetControl({
 
             {/* Flyout Body */}
             <div className="flex-1 min-h-0 overflow-y-auto flex flex-col">
-              {draft.destination === "auto" ? (
+              {viewedTab === "auto" ? (
                 <div className="px-5 py-6 text-center space-y-1.5">
                   <div className="text-xs font-semibold text-foreground">
                     {t("dispatchTarget.auto.title")}
@@ -1008,7 +1047,7 @@ export default function CaptainDispatchTargetControl({
                     {t("dispatchTarget.auto.description")}
                   </p>
                 </div>
-              ) : draft.destination === "remote" &&
+              ) : viewedTab === "remote" &&
                 enabledWorkerNodes.length === 0 ? (
                 <div
                   data-testid="captain-dispatch-remote-empty"
@@ -1022,7 +1061,7 @@ export default function CaptainDispatchTargetControl({
                     {t("dispatchTarget.remote.emptyDescription")}
                   </p>
                 </div>
-              ) : draft.destination === "cloud_acp" &&
+              ) : viewedTab === "cloud_acp" &&
                 cloudAgents.length === 0 ? (
                 <div
                   data-testid="captain-dispatch-cloud-empty"
@@ -1051,7 +1090,7 @@ export default function CaptainDispatchTargetControl({
                 <UnifiedModelPicker
                   embedded={true}
                   agents={
-                    draft.destination === "cloud_acp"
+                    viewedTab === "cloud_acp"
                       ? cloudAgents
                       : localAgents
                   }
@@ -1059,7 +1098,9 @@ export default function CaptainDispatchTargetControl({
                   isConnectingAgent={isLoadingConfigOptions}
                   configOptions={effectiveConfigOptions}
                   open={true}
-                  onOpenChange={() => {}}
+                  onOpenChange={(next) => {
+                    if (!next) onOpenChange(false);
+                  }}
                   onSelectAgent={handleSelectAgent}
                   onChangeConfigOption={handleChangeConfigOption}
                   onManageAgents={() => {
@@ -1105,7 +1146,7 @@ export default function CaptainDispatchTargetControl({
             <div className="px-3 py-2 border-t border-border/80 bg-card flex items-center justify-between gap-2 flex-wrap shrink-0">
               <div
                 role="group"
-                aria-label="Override persistence scope"
+                aria-label={t("dispatchTarget.scope.groupAria")}
                 className="inline-flex items-center rounded-lg border border-border bg-background p-0.5 gap-0.5"
               >
                 <button

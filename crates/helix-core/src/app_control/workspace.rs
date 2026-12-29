@@ -5339,13 +5339,24 @@ pub async fn handle_start_teamwork(
             .await
             .map_err(|e| AppControlError::not_found(format!("Session not found: {}", e)))?;
         let mut opts = HashMap::new();
-        if model_arg.is_some() || mode_arg.is_some() || reasoning_arg.is_some() {
+        if model_arg.is_some()
+            || mode_arg.is_some()
+            || reasoning_arg.is_some()
+            || !extra_config_options.is_empty()
+        {
             if existing
                 .worker_node_id
                 .as_deref()
                 .map(str::trim)
                 .is_some_and(|w| !w.is_empty())
             {
+                for (k, v) in &extra_config_options {
+                    let ck = k.trim();
+                    let cv = v.trim();
+                    if !ck.is_empty() && !cv.is_empty() {
+                        opts.insert(ck.to_string(), cv.to_string());
+                    }
+                }
                 if let Some(m) = model_arg {
                     opts.insert("model".to_string(), m.to_string());
                 }

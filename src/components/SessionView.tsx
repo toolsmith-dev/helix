@@ -3176,33 +3176,6 @@ export default function SessionView({
     [workerNodes, effectiveWorkerNodeId],
   );
   const isProjectScopedCaptain = Boolean(isCaptainSession && session.project_id);
-  const isCaptainDispatchIncompatibleWithTeamwork = useMemo(
-    () =>
-      isCaptainSession &&
-      !isDispatchTargetTeamworkCompatible(
-        captainDispatchTarget,
-        agentConnections,
-      ),
-    [isCaptainSession, captainDispatchTarget, agentConnections],
-  );
-  const handleCaptainDispatchTargetChange = useCallback(
-    (nextDraft: CaptainDispatchTargetDraft) => {
-      setCaptainDispatchTarget(nextDraft);
-      if (
-        isCaptainSession &&
-        !isDispatchTargetTeamworkCompatible(nextDraft, agentConnections)
-      ) {
-        setTeamworkEnabled(false);
-        setTeamworkConfig((prev) => ({
-          ...prev,
-          presetId: null,
-          autoRoles: true,
-        }));
-        setTeamPresetModalState(null);
-      }
-    },
-    [isCaptainSession, agentConnections],
-  );
   const activeCaptainDispatchOverride = useMemo(
     () =>
       isCaptainSession
@@ -3223,6 +3196,59 @@ export default function SessionView({
       workerNodes,
       captainDispatchResolvedCtx,
       isProjectScopedCaptain,
+    ],
+  );
+  const isCaptainDispatchIncompatibleWithTeamwork = useMemo(
+    () =>
+      isCaptainSession &&
+      (!isDispatchTargetTeamworkCompatible(
+        captainDispatchTarget,
+        agentConnections,
+        captainDispatchResolvedCtx.remoteAgents,
+      ) ||
+        !isDispatchOverrideTeamworkCompatible(activeCaptainDispatchOverride)),
+    [
+      isCaptainSession,
+      captainDispatchTarget,
+      agentConnections,
+      captainDispatchResolvedCtx.remoteAgents,
+      activeCaptainDispatchOverride,
+    ],
+  );
+  useEffect(() => {
+    if (!isCaptainDispatchIncompatibleWithTeamwork) return;
+    setTeamworkEnabled(false);
+    setTeamworkConfig((prev) => ({
+      ...prev,
+      presetId: null,
+      autoRoles: true,
+    }));
+    setTeamPresetModalState(null);
+  }, [isCaptainDispatchIncompatibleWithTeamwork]);
+  const handleCaptainDispatchTargetChange = useCallback(
+    (nextDraft: CaptainDispatchTargetDraft) => {
+      setCaptainDispatchTarget(nextDraft);
+      if (
+        isCaptainSession &&
+        !isDispatchTargetTeamworkCompatible(
+          nextDraft,
+          agentConnections,
+          captainDispatchResolvedCtx.remoteAgents,
+        )
+      ) {
+        setTeamworkEnabled(false);
+        setTeamworkConfig((prev) => ({
+          ...prev,
+          presetId: null,
+          autoRoles: true,
+        }));
+        setTeamPresetModalState(null);
+      }
+    },
+    [
+      isCaptainSession,
+      agentConnections,
+      captainDispatchResolvedCtx.remoteAgents,
     ],
   );
   useEffect(() => {
@@ -6875,6 +6901,12 @@ export default function SessionView({
       setCaptainDispatchTarget(createDefaultDispatchTargetDraft());
     };
 
+    const teamMatch = text.match(/^\/(helix:team|team)(?:\s+([\s\S]+))?$/i);
+    if (teamMatch && isCaptainSession && !isPendingDispatchTeamworkCompatible) {
+      setError(t("captain:dispatchTarget.teamwork.unavailableForCloudAcp"));
+      return;
+    }
+
     if (
       (isLoadingRef.current ||
         isLocalSendInFlightRef.current ||
@@ -7038,14 +7070,9 @@ export default function SessionView({
       scrollToBottomInstant();
     };
 
-    const teamMatch = text.match(/^\/(helix:team|team)(?:\s+([\s\S]+))?$/i);
     if (teamMatch) {
       const goalArg = (teamMatch[2] ?? "").trim();
       if (isCaptainSession) {
-        if (!isPendingDispatchTeamworkCompatible) {
-          setError(t("captain:dispatchTarget.teamwork.unavailableForCloudAcp"));
-          return;
-        }
         if (!goalArg) {
           setTeamworkEnabled(true);
           setTeamworkConfig((prev) => ({

@@ -1732,7 +1732,47 @@ async fn validate_teamwork_agents_rejects_hermes_gateway_and_allows_stdio() {
     let err = helix_core::teamwork::engine::validate_teamwork_agents(&db, &sess.id, &cfg_inherit)
         .await
         .unwrap_err();
-    assert!(err.contains("Hermes Remote HTTP Gateway"));
+    assert!(
+        err.contains("Cloud ACP transport") && err.contains("hermes-gateway"),
+        "expected Cloud ACP rejection for hermes-gateway, got: {}",
+        err
+    );
+
+    // Explicitly assigning devin-cloud agent also fails
+    let devin_agent = helix_core::service::create_agent_connection(
+        &db,
+        "Devin Cloud".into(),
+        "devin-cloud".into(),
+        r#"{"apiKey":"test"}"#.into(),
+        None,
+    )
+    .await
+    .unwrap();
+    let cfg_devin = TeamworkRunConfig {
+        roles: vec![helix_core::teamwork::TeamRoleConfig {
+            role: "planner".into(),
+            label: "Planner".into(),
+            agent_connection_id: Some(devin_agent.id.clone()),
+            config_options: Default::default(),
+            instructions: String::new(),
+            enabled: true,
+            target_node_id: None,
+        }],
+        max_parallel_workers: 2,
+        max_retries: 2,
+        auto_run_plan: false,
+        auto_approve_workers: false,
+        ..Default::default()
+    };
+    let devin_err =
+        helix_core::teamwork::engine::validate_teamwork_agents(&db, &sess.id, &cfg_devin)
+            .await
+            .unwrap_err();
+    assert!(
+        devin_err.contains("Cloud ACP transport") && devin_err.contains("devin-cloud"),
+        "expected Cloud ACP rejection for devin-cloud, got: {}",
+        devin_err
+    );
 
     // Explicitly assigning stdio agent succeeds
     let cfg_stdio = TeamworkRunConfig {

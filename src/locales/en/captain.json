@@ -421,6 +421,7 @@
       "selectAgentHint": "Select a Cloud ACP agent to configure its model and session options."
     },
     "scope": {
+      "groupAria": "Override persistence scope",
       "nextMessageOnly": "Next message only",
       "pinUntilCleared": "Pin until cleared",
       "nextBadge": "Next msg",

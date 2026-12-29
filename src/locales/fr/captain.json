@@ -421,6 +421,7 @@
       "selectAgentHint": "Sélectionnez un agent Cloud ACP pour configurer son modèle et ses options de session."
     },
     "scope": {
+      "groupAria": "Portée de persistance du remplacement",
       "nextMessageOnly": "Prochain message seul.",
       "pinUntilCleared": "Épingler jusqu’à effacement",
       "nextBadge": "Prochain",

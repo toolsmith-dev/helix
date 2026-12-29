@@ -421,6 +421,7 @@
       "selectAgentHint": "Selecciona un agente Cloud ACP para configurar su modelo y opciones de sesión."
     },
     "scope": {
+      "groupAria": "Alcance de persistencia de la anulación",
       "nextMessageOnly": "Solo siguiente mensaje",
       "pinUntilCleared": "Fijar hasta limpiar",
       "nextBadge": "Sig. msg",

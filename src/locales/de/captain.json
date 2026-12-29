@@ -421,6 +421,7 @@
       "selectAgentHint": "Wähle einen Cloud-ACP-Agent, um Modell und Sitzungsoptionen zu konfigurieren."
     },
     "scope": {
+      "groupAria": "Geltungsdauer der Überschreibung",
       "nextMessageOnly": "Nur nächste Nachricht",
       "pinUntilCleared": "Fixieren bis gelöscht",
       "nextBadge": "Nächste",

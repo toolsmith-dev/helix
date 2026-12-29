@@ -517,11 +517,12 @@ describe("SessionView Captain Dispatch Target integration", () => {
       "Teamwork is unavailable for Cloud ACP targets (Devin / Hermes).",
     );
 
-    // Sending /team while Cloud ACP is active is defensively blocked
+    // Sending /team while Cloud ACP is active is defensively blocked AND preserves typed input
     const textarea = screen.getByRole("textbox");
     fireEvent.change(textarea, { target: { value: "/team Build auth" } });
     fireEvent.submit(textarea.closest("form")!);
     expect(sendPromptMock).not.toHaveBeenCalled();
+    expect(textarea).toHaveValue("/team Build auth");
 
     // Switching to Hermes keeps Teamwork disabled; sending regular prompt sends requestTeamwork: false
     fireEvent.click(screen.getByTestId("captain-dispatch-target-trigger"));
@@ -536,5 +537,61 @@ describe("SessionView Captain Dispatch Target integration", () => {
     expect(
       screen.getByRole("switch", { name: /teamwork/i }),
     ).not.toBeDisabled();
+  });
+
+  it("browsing empty Remote (0) and Cloud ACP (0) tabs does not activate an override, disable Teamwork, or emit dispatchTargetOverride", async () => {
+    listAgentConnectionsMock.mockResolvedValue([sampleAgents[0]]);
+    listWorkerNodesMock.mockResolvedValue([]);
+
+    render(
+      <SessionView
+        session={captainSession}
+        projects={sampleProjects}
+        settings={DEFAULT_SETTINGS}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("captain-dispatch-target-trigger"),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("captain-dispatch-target-trigger"));
+    fireEvent.click(screen.getByTestId("captain-dispatch-tab-remote"));
+    expect(
+      screen.getByTestId("captain-dispatch-remote-empty"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("captain-dispatch-target-active-chip"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("captain-dispatch-tab-cloud_acp"));
+    expect(
+      screen.getByTestId("captain-dispatch-cloud-empty"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("captain-dispatch-target-active-chip"),
+    ).not.toBeInTheDocument();
+
+    // Teamwork toggle remains enabled because no Cloud ACP target was actually selected
+    expect(
+      screen.getByRole("switch", { name: /teamwork/i }),
+    ).not.toBeDisabled();
+
+    // Sending a prompt emits no dispatchTargetOverride
+    fireEvent.click(screen.getByTestId("captain-dispatch-done-btn"));
+    const textarea = screen.getByRole("textbox");
+    fireEvent.change(textarea, { target: { value: "Normal prompt" } });
+    fireEvent.submit(textarea.closest("form")!);
+
+    await waitFor(() => {
+      expect(sendPromptMock).toHaveBeenCalledTimes(1);
+    });
+    expect(sendPromptMock).toHaveBeenCalledWith(
+      "cap-ws-1",
+      "Normal prompt",
+      undefined,
+    );
   });
 });

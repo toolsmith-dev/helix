@@ -421,6 +421,7 @@
       "selectAgentHint": "选择一个云端 ACP 代理以配置模型和会话选项。"
     },
     "scope": {
+      "groupAria": "覆盖生效范围",
       "nextMessageOnly": "仅下一条消息",
       "pinUntilCleared": "固定直至清除",
       "nextBadge": "仅下次",

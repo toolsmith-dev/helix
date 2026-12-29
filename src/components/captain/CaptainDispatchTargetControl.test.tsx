@@ -409,11 +409,69 @@ describe("CaptainDispatchTargetControl", () => {
     expect(
       screen.getByTestId("captain-dispatch-remote-empty"),
     ).toBeInTheDocument();
+    // Browsing empty Remote (0) tab must NOT commit an active override chip
+    expect(
+      screen.queryByTestId("captain-dispatch-target-active-chip"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("captain-dispatch-target-trigger"),
+    ).toHaveTextContent("Auto route");
 
     fireEvent.click(screen.getByTestId("captain-dispatch-tab-cloud_acp"));
     expect(
       screen.getByTestId("captain-dispatch-cloud-empty"),
     ).toBeInTheDocument();
+    // Browsing empty Cloud ACP (0) tab must NOT commit an active override chip
+    expect(
+      screen.queryByTestId("captain-dispatch-target-active-chip"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("captain-dispatch-target-trigger"),
+    ).toHaveTextContent("Auto route");
+  });
+
+  it("closes the Dispatch Target popover when pressing Escape inside embedded Search models input", async () => {
+    render(<Harness />);
+
+    fireEvent.click(screen.getByTestId("captain-dispatch-target-trigger"));
+    fireEvent.click(screen.getByTestId("captain-dispatch-tab-local"));
+    fireEvent.click(screen.getByRole("button", { name: "Agent Claude Code" }));
+
+    const searchInput = await screen.findByLabelText("Search models");
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+
+    expect(
+      screen.queryByTestId("captain-dispatch-target-popover"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("retries transient probe errors on popover reopen without permanently caching empty results", async () => {
+    probeAgentConfigOptionsMock.mockRejectedValueOnce(
+      new Error("Temporary probe failure"),
+    );
+    probeAgentConfigOptionsMock.mockResolvedValueOnce(claudeOptions);
+
+    render(<Harness />);
+
+    // Open -> select Local -> Claude Code (first probe fails)
+    fireEvent.click(screen.getByTestId("captain-dispatch-target-trigger"));
+    fireEvent.click(screen.getByTestId("captain-dispatch-tab-local"));
+    fireEvent.click(screen.getByRole("button", { name: "Agent Claude Code" }));
+
+    await waitFor(() => {
+      expect(probeAgentConfigOptionsMock).toHaveBeenCalledTimes(1);
+    });
+
+    // Close and reopen -> probe retries and populates models
+    fireEvent.click(screen.getByTestId("captain-dispatch-done-btn"));
+    fireEvent.click(screen.getByTestId("captain-dispatch-target-trigger"));
+
+    await waitFor(() => {
+      expect(probeAgentConfigOptionsMock).toHaveBeenCalledTimes(2);
+      expect(
+        screen.getByRole("button", { name: "Claude Opus 5.5" }),
+      ).toBeInTheDocument();
+    });
   });
 
   it("disables Cloud ACP tab and displays hint when Teamwork is enabled", () => {
