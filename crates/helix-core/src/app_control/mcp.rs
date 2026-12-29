@@ -603,6 +603,10 @@ pub fn app_control_workspace_tool_definitions() -> Value {
                     "memoryEnabled": { "type": "boolean" },
                     "memoryProvider": { "type": ["string", "null"] },
                     "memoryBankId": { "type": ["string", "null"] },
+                    "worktreeBaseBranch": {
+                        "type": ["string", "null"],
+                        "description": "Base Git branch/ref for new session worktrees (e.g. 'main', 'develop', or 'origin/develop'). Empty or null auto-detects origin/HEAD."
+                    },
                     "reason": { "type": "string" }
                 },
                 "required": ["action"]

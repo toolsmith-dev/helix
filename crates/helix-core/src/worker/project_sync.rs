@@ -1448,7 +1448,7 @@ pub async fn apply_project_db_bundle(
                 "UPDATE projects SET name = ?, description = ?, instructions = ?, working_dir = ?, \
                  default_agent_connection_id = ?, default_config_options = ?, permission_policy = ?, \
                  secrets_access_mode = ?, memory_provider = ?, memory_bank_id = ?, \
-                 default_use_worktree = ?, updated_at = ? WHERE id = ?",
+                 default_use_worktree = ?, worktree_base_branch = ?, updated_at = ? WHERE id = ?",
             )
             .bind(&proj.name)
             .bind(&proj.description)
@@ -1461,6 +1461,7 @@ pub async fn apply_project_db_bundle(
             .bind(&proj.memory_provider)
             .bind(&proj.memory_bank_id)
             .bind(proj.default_use_worktree)
+            .bind(&proj.worktree_base_branch)
             .bind(proj.updated_at)
             .bind(&proj.id)
             .execute(db)
@@ -1472,8 +1473,8 @@ pub async fn apply_project_db_bundle(
             "INSERT INTO projects (id, name, description, instructions, working_dir, \
              default_agent_connection_id, default_config_options, permission_policy, \
              secrets_access_mode, memory_provider, memory_bank_id, enabled_mcp_server_ids, \
-             default_use_worktree, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?)",
+             default_use_worktree, worktree_base_branch, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?)",
         )
         .bind(&proj.id)
         .bind(&proj.name)
@@ -1487,6 +1488,7 @@ pub async fn apply_project_db_bundle(
         .bind(&proj.memory_provider)
         .bind(&proj.memory_bank_id)
         .bind(proj.default_use_worktree)
+        .bind(&proj.worktree_base_branch)
         .bind(proj.created_at)
         .bind(proj.updated_at)
         .execute(db)

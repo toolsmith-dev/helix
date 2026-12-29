@@ -448,7 +448,12 @@
     "autoCheckpointsLabel": "Puntos de control automáticos de worktree por turno",
     "autoCheckpointsDescription": "Captura una instantánea ligera de Git antes de cada prompt en una sesión de worktree para previsualizar y revertir cambios en cualquier momento.",
     "defaultWorktreeLabel": "Usar Git worktree por defecto para nuevos chats",
-    "defaultWorktreeDescription": "Inicia los nuevos chats de proyecto en un Git worktree aislado por defecto. Se puede anular por proyecto en la configuración del proyecto."
+    "defaultWorktreeDescription": "Inicia los nuevos chats de proyecto en un Git worktree aislado por defecto. Se puede anular por proyecto en la configuración del proyecto.",
+    "baseBranchLabel": "Rama base de Worktree",
+    "baseBranchDescription": "Déjalo vacío para detectar automáticamente la rama remota predeterminada (origin/HEAD), o introduce una rama como main, develop, master u origin/develop.",
+    "baseBranchPlaceholder": "Detección automática (origin/HEAD)",
+    "baseBranchSave": "Guardar",
+    "baseBranchClear": "Restablecer a Auto"
   },
   "sourceControl": {
     "title": "Control de código e Issues",

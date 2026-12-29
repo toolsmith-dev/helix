@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   Bot,
   Columns2,
@@ -54,6 +55,7 @@ import {
   updateProjectMemory,
   updateProjectSecretsAccess,
   updateProjectSourceControl,
+  updateProjectWorktreeBaseBranch,
   updateSkill,
 } from "../api";
 import { isLocalBackend } from "../backend";
@@ -258,6 +260,7 @@ export default function ProjectDetail({
   const [secretsAccessMode, setSecretsAccessMode] = useState<string>(
     project.secrets_access_mode ?? "",
   );
+  const { t: tSettings } = useTranslation("settings");
   const [defaultUseWorktree, setDefaultUseWorktree] = useState<string>(
     project.default_use_worktree === true
       ? "true"
@@ -265,6 +268,11 @@ export default function ProjectDetail({
         ? "false"
         : "",
   );
+  const [worktreeBaseBranch, setWorktreeBaseBranch] = useState<string>(
+    project.worktreeBaseBranch ?? "",
+  );
+  const [isSavingWorktreeBaseBranch, setIsSavingWorktreeBaseBranch] =
+    useState(false);
   const [agentConnections, setAgentConnections] = useState<AgentConnection[]>(
     [],
   );
@@ -306,6 +314,7 @@ export default function ProjectDetail({
           ? "false"
           : "",
     );
+    setWorktreeBaseBranch(project.worktreeBaseBranch ?? "");
     setProjectError(null);
     setShowSkillForm(false);
     setEditingSkill(null);
@@ -523,6 +532,25 @@ export default function ProjectDetail({
       onProjectUpdated(updated);
     } catch (err) {
       setProjectError(String(err));
+    }
+  };
+
+  const handleSaveWorktreeBaseBranch = async (overrideValue?: string) => {
+    const raw = overrideValue !== undefined ? overrideValue : worktreeBaseBranch;
+    const normalized = raw.trim() || null;
+    setIsSavingWorktreeBaseBranch(true);
+    setProjectError(null);
+    try {
+      const updated = await updateProjectWorktreeBaseBranch(
+        project.id,
+        normalized,
+      );
+      setWorktreeBaseBranch(updated.worktreeBaseBranch ?? "");
+      onProjectUpdated(updated);
+    } catch (err) {
+      setProjectError(String(err));
+    } finally {
+      setIsSavingWorktreeBaseBranch(false);
     }
   };
 
@@ -1506,6 +1534,54 @@ export default function ProjectDetail({
                     variant="form"
                     onChange={(val) => void handleDefaultUseWorktreeChange(val)}
                   />
+                </div>
+              </div>
+
+              <div className="space-y-1.5 py-4">
+                <label
+                  htmlFor="project-worktree-base-branch"
+                  className="block text-xs font-medium text-muted-foreground select-none"
+                >
+                  {tSettings("worktrees.baseBranchLabel")}
+                </label>
+                <p className="text-[11px] text-muted-foreground/80">
+                  {tSettings("worktrees.baseBranchDescription")}
+                </p>
+                <div className="flex flex-wrap sm:flex-nowrap gap-2 max-w-md">
+                  <Input
+                    id="project-worktree-base-branch"
+                    className="font-mono text-xs flex-1 min-w-0"
+                    value={worktreeBaseBranch}
+                    onChange={(e) => setWorktreeBaseBranch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleSaveWorktreeBaseBranch();
+                      }
+                    }}
+                    placeholder={tSettings("worktrees.baseBranchPlaceholder")}
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={isSavingWorktreeBaseBranch}
+                    onClick={() => void handleSaveWorktreeBaseBranch()}
+                  >
+                    {tSettings("worktrees.baseBranchSave")}
+                  </Button>
+                  {(worktreeBaseBranch.trim().length > 0 ||
+                    Boolean(project.worktreeBaseBranch)) && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={isSavingWorktreeBaseBranch}
+                      onClick={() => void handleSaveWorktreeBaseBranch("")}
+                    >
+                      {tSettings("worktrees.baseBranchClear")}
+                    </Button>
+                  )}
                 </div>
               </div>
 

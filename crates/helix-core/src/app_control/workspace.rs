@@ -890,6 +890,7 @@ fn serialize_project_summary(project: &Project, session_count: Option<usize>) ->
         "memoryEnabled": memory_enabled,
         "memoryProvider": project.memory_provider,
         "memoryBankId": project.memory_bank_id,
+        "worktreeBaseBranch": project.worktree_base_branch,
         "createdAt": project.created_at.to_rfc3339(),
         "updatedAt": project.updated_at.to_rfc3339(),
     });
@@ -2687,6 +2688,7 @@ pub async fn handle_manage_project(
             } else {
                 None
             };
+            let _ = parse_worktree_base_branch_arg(args)?;
 
             let mut project = service::create_project(
                 ctx.db,
@@ -2750,6 +2752,7 @@ pub async fn handle_manage_project(
             } else {
                 existing.default_agent_connection_id.clone()
             };
+            let _ = parse_worktree_base_branch_arg(args)?;
 
             let mut project = service::update_project(
                 ctx.db,
@@ -2783,6 +2786,7 @@ pub async fn handle_manage_project(
                     )
                 })?;
             let existing = resolve_project(ctx.db, project_query).await?;
+            let _ = parse_worktree_base_branch_arg(args)?;
 
             let mut project = if args.contains_key("defaultAgentId")
                 || args.contains_key("defaultAgentName")
@@ -2961,7 +2965,33 @@ async fn apply_project_config_updates(
             .map_err(AppControlError::action_failed)?;
     }
 
+    if let Some(next_base_branch) = parse_worktree_base_branch_arg(args)? {
+        project =
+            service::update_project_worktree_base_branch(db, project.id.clone(), next_base_branch)
+                .await
+                .map_err(AppControlError::action_failed)?;
+    }
+
     Ok(project)
+}
+
+fn parse_worktree_base_branch_arg(
+    args: &Map<String, Value>,
+) -> Result<Option<Option<String>>, AppControlError> {
+    if !args.contains_key("worktreeBaseBranch") {
+        return Ok(None);
+    }
+    match args.get("worktreeBaseBranch") {
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(s)) => crate::models::validate_and_normalize_worktree_base_branch(Some(
+            s.as_str(),
+        ))
+        .map(Some)
+        .map_err(AppControlError::invalid_params),
+        _ => Err(AppControlError::invalid_params(
+            "'worktreeBaseBranch' must be a string or null.",
+        )),
+    }
 }
 
 // ---------------------------------------------------------------------------

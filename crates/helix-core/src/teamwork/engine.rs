@@ -1030,10 +1030,35 @@ pub(super) async fn persist_teamwork_goal_user_message(
     Ok(())
 }
 
+fn extract_explicit_working_dir(
+    project: Option<&crate::models::Project>,
+    config_str: &str,
+) -> Option<String> {
+    if let Some(proj) = project {
+        let trimmed = proj.working_dir.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Ok(config) = serde_json::from_str::<serde_json::Value>(config_str) {
+        if let Some(dir) = config
+            .get("working_dir")
+            .or_else(|| config.get("cwd"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(dir.to_string());
+        }
+    }
+    None
+}
+
 /// Ensures a local Teamwork run in a git repository has an isolated per-run integration
 /// worktree and branch (`helix/tw-<short_run_id>` at `.helix-worktrees/helix-tw-<short_run_id>`).
 ///
-/// - Cleanly no-ops (`Ok(None)`) for remote-native runs or non-git project directories.
+/// - Cleanly no-ops (`Ok(None)`) for remote-native runs, sessions without an explicitly configured
+///   project/agent working directory, or non-git project directories.
 /// - Never modifies or checks out branches in the main repo checkout.
 /// - Attaches the integration worktree to the host session (`sessions.worktree_path` /
 ///   `sessions.worktree_branch`) when the host session does not already have a worktree,
@@ -1081,9 +1106,10 @@ pub async fn ensure_teamwork_run_integration_worktree(
         .unwrap_or_default(),
         None => String::new(),
     };
-    let base_dir = service::extract_working_dir_opt(project.as_ref(), &agent_config);
-    let trimmed_base = base_dir.trim().to_string();
-    if trimmed_base.is_empty() || !std::path::Path::new(&trimmed_base).exists() {
+    let Some(trimmed_base) = extract_explicit_working_dir(project.as_ref(), &agent_config) else {
+        return Ok(None);
+    };
+    if !std::path::Path::new(&trimmed_base).exists() {
         return Ok(None);
     }
 
@@ -1153,11 +1179,26 @@ pub async fn ensure_teamwork_run_integration_worktree(
         let dir_clone = trimmed_base.clone();
         let br_clone = desired_branch.clone();
         let sp_clone = start_point.clone();
+        let configured_base = project
+            .as_ref()
+            .and_then(|p| p.worktree_base_branch.clone());
         tokio::task::spawn_blocking(move || {
+            let resolved_sp = sp_clone.or_else(|| {
+                git_command(&dir_clone)
+                    .args(["rev-parse", "--show-toplevel"])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .map(|root| {
+                        service::resolve_worktree_base_ref(&root, configured_base.as_deref())
+                    })
+            });
             service::create_or_reuse_git_worktree_from_ref(
                 &dir_clone,
                 &br_clone,
-                sp_clone.as_deref(),
+                resolved_sp.as_deref(),
             )
         })
         .await

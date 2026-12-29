@@ -38,6 +38,7 @@ vi.mock("../api", () => ({
   probeAgentConfigOptions: vi.fn(),
   updateProject: vi.fn(),
   updateProjectDefaultWorktree: vi.fn(),
+  updateProjectWorktreeBaseBranch: vi.fn(),
   updateProjectDevinConfig: vi.fn(),
   updateProjectMcpServers: vi.fn(),
   updateProjectMemory: vi.fn(),
@@ -574,5 +575,98 @@ describe("ProjectDetail", () => {
       expect(onProjectUpdated).toHaveBeenCalledWith(updatedNull);
     });
     expect(trigger).toHaveTextContent("Use global default");
+  });
+
+  it("renders, edits, saves, and clears worktreeBaseBranch in Project Settings", async () => {
+    const user = userEvent.setup();
+    const onProjectUpdated = vi.fn();
+    const updatedDevelop: Project = {
+      ...project,
+      worktreeBaseBranch: "develop",
+    };
+    const updatedAuto: Project = {
+      ...project,
+      worktreeBaseBranch: null,
+    };
+    vi.mocked(api.updateProjectWorktreeBaseBranch)
+      .mockResolvedValueOnce(updatedDevelop)
+      .mockResolvedValueOnce(updatedAuto);
+
+    render(
+      <ProjectDetail
+        project={{ ...project, worktreeBaseBranch: null }}
+        onProjectUpdated={onProjectUpdated}
+        onProjectDeleted={vi.fn()}
+        onSessionSelected={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Configuration" }));
+
+    const input = screen.getByLabelText("Worktree Base Branch") as HTMLInputElement;
+    expect(input).toHaveAttribute("placeholder", "Auto-detect (origin/HEAD)");
+    expect(input.value).toBe("");
+
+    await user.type(input, "  develop  ");
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => {
+      expect(api.updateProjectWorktreeBaseBranch).toHaveBeenCalledWith(
+        "p1",
+        "develop",
+      );
+      expect(onProjectUpdated).toHaveBeenCalledWith(updatedDevelop);
+    });
+    expect(input.value).toBe("develop");
+
+    // Reset to Auto clears back to null
+    const resetBtn = screen.getByRole("button", { name: "Reset to Auto" });
+    await user.click(resetBtn);
+
+    await waitFor(() => {
+      expect(api.updateProjectWorktreeBaseBranch).toHaveBeenCalledWith(
+        "p1",
+        null,
+      );
+      expect(onProjectUpdated).toHaveBeenCalledWith(updatedAuto);
+    });
+    expect(input.value).toBe("");
+  });
+
+  it("preserves worktreeBaseBranch input value and shows error when save fails", async () => {
+    const user = userEvent.setup();
+    const onProjectUpdated = vi.fn();
+    vi.mocked(api.updateProjectWorktreeBaseBranch).mockRejectedValueOnce(
+      new Error("Invalid worktree base branch: branch name cannot start with '-'."),
+    );
+
+    render(
+      <ProjectDetail
+        project={{ ...project, worktreeBaseBranch: "develop" }}
+        onProjectUpdated={onProjectUpdated}
+        onProjectDeleted={vi.fn()}
+        onSessionSelected={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Configuration" }));
+
+    const input = screen.getByLabelText("Worktree Base Branch") as HTMLInputElement;
+    expect(input.value).toBe("develop");
+
+    // Failed Reset to Auto should NOT prematurely clear input state
+    await user.click(screen.getByRole("button", { name: "Reset to Auto" }));
+
+    await waitFor(() => {
+      expect(api.updateProjectWorktreeBaseBranch).toHaveBeenCalledWith(
+        "p1",
+        null,
+      );
+      expect(
+        screen.getByText(/Invalid worktree base branch/i),
+      ).toBeInTheDocument();
+    });
+    expect(input.value).toBe("develop");
+    expect(onProjectUpdated).not.toHaveBeenCalled();
   });
 });

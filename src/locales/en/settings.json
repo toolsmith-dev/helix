@@ -448,7 +448,12 @@
     "autoCheckpointsLabel": "Automatic per-turn worktree checkpoints",
     "autoCheckpointsDescription": "Capture a lightweight Git snapshot before every prompt in a worktree session so you can preview and roll back working tree changes anytime.",
     "defaultWorktreeLabel": "Use Git worktree by default for new chats",
-    "defaultWorktreeDescription": "Start new project chats in an isolated Git worktree by default. Can be overridden per project in Project Settings."
+    "defaultWorktreeDescription": "Start new project chats in an isolated Git worktree by default. Can be overridden per project in Project Settings.",
+    "baseBranchLabel": "Worktree Base Branch",
+    "baseBranchDescription": "Leave blank to auto-detect the remote default branch (origin/HEAD), or enter a branch such as main, develop, master, or origin/develop.",
+    "baseBranchPlaceholder": "Auto-detect (origin/HEAD)",
+    "baseBranchSave": "Save",
+    "baseBranchClear": "Reset to Auto"
   },
   "sourceControl": {
     "title": "Source Control & Issues",

@@ -36,6 +36,67 @@ pub struct UpdateProjectMetadataInput {
     pub accent_color: Option<Option<String>>,
 }
 
+/// Validates and normalizes a per-project `worktree_base_branch` value.
+///
+/// - Trims surrounding whitespace; empty / `None` returns `Ok(None)` (auto-detect).
+/// - Rejects leading `-` (prevents Git option/flag injection) and invalid Git ref
+///   syntax per `git check-ref-format` rules.
+pub fn validate_and_normalize_worktree_base_branch(
+    input: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(trimmed) = input.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if trimmed.starts_with('-') {
+        return Err(
+            "Invalid worktree base branch: branch name cannot start with '-'.".to_string(),
+        );
+    }
+    if trimmed == "@" {
+        return Err("Invalid worktree base branch: '@' is not a valid Git ref.".to_string());
+    }
+    if trimmed.starts_with('/') || trimmed.ends_with('/') {
+        return Err(
+            "Invalid worktree base branch: branch name cannot start or end with '/'.".to_string(),
+        );
+    }
+    if trimmed.starts_with('.') || trimmed.ends_with('.') {
+        return Err(
+            "Invalid worktree base branch: branch name cannot start or end with '.'.".to_string(),
+        );
+    }
+    if trimmed.contains("..") || trimmed.contains("@{") || trimmed.contains("//") {
+        return Err(
+            "Invalid worktree base branch: contains forbidden Git ref sequence ('..', '@{', or '//')."
+                .to_string(),
+        );
+    }
+    for ch in trimmed.chars() {
+        if ch.is_control()
+            || ch.is_whitespace()
+            || matches!(ch, '\\' | '~' | '^' | ':' | '?' | '*' | '[')
+        {
+            return Err(
+                "Invalid worktree base branch: contains whitespace, control characters, or forbidden Git ref characters."
+                    .to_string(),
+            );
+        }
+    }
+    for segment in trimmed.split('/') {
+        if segment.is_empty()
+            || segment.starts_with('.')
+            || segment.ends_with('.')
+            || segment.ends_with(".lock")
+        {
+            return Err(
+                "Invalid worktree base branch: path segment cannot be empty, start/end with '.', or end with '.lock'."
+                    .to_string(),
+            );
+        }
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Project {
     pub id: String,
@@ -51,6 +112,8 @@ pub struct Project {
     pub memory_bank_id: Option<String>,
     pub enabled_mcp_server_ids: String,
     pub default_use_worktree: Option<bool>,
+    #[serde(default, rename = "worktreeBaseBranch", alias = "worktree_base_branch")]
+    pub worktree_base_branch: Option<String>,
     pub lifecycle_status: String,
     pub pinned: bool,
     pub group_name: Option<String>,

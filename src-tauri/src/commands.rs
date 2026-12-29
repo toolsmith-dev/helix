@@ -106,8 +106,12 @@ pub async fn create_project(
     default_agent_connection_id: Option<String>,
     default_config_options: Option<String>,
     permission_policy: Option<String>,
+    worktree_base_branch: Option<String>,
 ) -> Result<Project, String> {
-    service::create_project(
+    let validated_base_branch = helix_core::models::validate_and_normalize_worktree_base_branch(
+        worktree_base_branch.as_deref(),
+    )?;
+    let mut created = service::create_project(
         &db,
         name,
         description,
@@ -117,7 +121,13 @@ pub async fn create_project(
         default_config_options,
         permission_policy,
     )
-    .await
+    .await?;
+    if let Some(base_branch) = validated_base_branch {
+        created =
+            service::update_project_worktree_base_branch(&db, created.id.clone(), Some(base_branch))
+                .await?;
+    }
+    Ok(created)
 }
 
 #[tauri::command]
@@ -148,7 +158,14 @@ pub async fn update_project(
     group_name: Option<String>,
     sort_order: Option<i64>,
     accent_color: Option<String>,
+    worktree_base_branch: Option<String>,
 ) -> Result<Project, String> {
+    let validated_base_branch = match worktree_base_branch {
+        Some(raw) => Some(
+            helix_core::models::validate_and_normalize_worktree_base_branch(Some(raw.as_str()))?,
+        ),
+        None => None,
+    };
     let mut updated = service::update_project(
         &db,
         &acp_manager,
@@ -162,6 +179,10 @@ pub async fn update_project(
         permission_policy,
     )
     .await?;
+    if let Some(base_branch) = validated_base_branch {
+        updated =
+            service::update_project_worktree_base_branch(&db, id.clone(), base_branch).await?;
+    }
     let sink = sink_for(&app);
     if lifecycle_status.is_some()
         || pinned.is_some()
@@ -1806,6 +1827,15 @@ pub async fn update_project_default_worktree(
     default_use_worktree: Option<bool>,
 ) -> Result<helix_core::models::Project, String> {
     service::update_project_default_worktree(&db, project_id, default_use_worktree).await
+}
+
+#[tauri::command]
+pub async fn update_project_worktree_base_branch(
+    db: State<'_, Db>,
+    project_id: String,
+    worktree_base_branch: Option<String>,
+) -> Result<helix_core::models::Project, String> {
+    service::update_project_worktree_base_branch(&db, project_id, worktree_base_branch).await
 }
 
 #[tauri::command]
