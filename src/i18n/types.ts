@@ -9,6 +9,7 @@ import type inbox from "../locales/en/inbox.json";
 import type git from "../locales/en/git.json";
 import type workspace from "../locales/en/workspace.json";
 import type modals from "../locales/en/modals.json";
+import type workflows from "../locales/en/workflows.json";
 
 export interface I18nResources {
   common: typeof common;
@@ -22,6 +23,7 @@ export interface I18nResources {
   git: typeof git;
   workspace: typeof workspace;
   modals: typeof modals;
+  workflows: typeof workflows;
 }
 
 export type I18nNamespace = keyof I18nResources;

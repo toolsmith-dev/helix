@@ -1,0 +1,120 @@
+{
+  "picker": {
+    "triggerAria": "Orchestrierung und Workflows",
+    "triggerTooltip": "Starte einen deterministischen Workflow, schalte Auto-Team um oder wähle eine gespeicherte Team-Vorlage.",
+    "popoverAria": "Orchestrierungsauswahl",
+    "mobileTitle": "Workflow wählen",
+    "closeAria": "Orchestrierungsauswahl schließen",
+    "shortcutHint": "/wf",
+    "tabs": {
+      "ariaLabel": "Orchestrierungsmodus-Tabs",
+      "workflows": "Workflows",
+      "autoTeam": "Auto-Team",
+      "autoShort": "Auto",
+      "presets": "Team-Vorlagen"
+    },
+    "search": {
+      "placeholder": "Workflows suchen...",
+      "ariaLabel": "Workflows filtern",
+      "clearAria": "Workflow-Suche leeren"
+    },
+    "sections": {
+      "repo": "Repository-Workflows",
+      "repoPath": ".helix/workflows/",
+      "workspace": "Workspace-Workflows",
+      "builtin": "Integrierte Blaupausen",
+      "autoTeam": "Dynamischer Teamwork-DAG",
+      "presets": "Gespeicherte Rollenbindungen"
+    },
+    "sources": {
+      "repo": "Repo",
+      "workspace": "Workspace",
+      "builtin": "Vorlage"
+    },
+    "meta": {
+      "stages_one": "{{count}} Phase",
+      "stages_other": "{{count}} Phasen",
+      "gates_one": "{{count}} Freigabe",
+      "gates_other": "{{count}} Freigaben",
+      "checks_one": "{{count}} Prüfung",
+      "checks_other": "{{count}} Prüfungen",
+      "loops_one": "{{count}} Schleife",
+      "loops_other": "{{count}} Schleifen",
+      "invalidBadge": "Ungültig"
+    },
+    "autoPanel": {
+      "title": "Auto-Team (Dynamischer Planer)",
+      "description": "Ideal für neuartige oder explorative Aufgaben. Helix entwirft Rollen und parallele Schritte dynamisch — und lässt dich erfolgreiche Läufe als wiederverwendbaren Workflow speichern.",
+      "enableButton": "Auto-Team aktivieren",
+      "enabledBadge": "Aktiv",
+      "disableButton": "Auto-Team deaktivieren"
+    },
+    "empty": {
+      "noWorkflows": "Noch keine Workflows gefunden.",
+      "noSearchMatches": "Keine Workflows passen zu „{{query}}“.",
+      "createHint": "Lege YAML-Workflows unter .helix/workflows/ ab oder erstelle einen in der Bibliothek."
+    },
+    "footer": {
+      "autoTeamToggle": "Auto-Team",
+      "autoTeamToggleAria": "Auto-Team umschalten",
+      "browseLibrary": "Bibliothek öffnen",
+      "newWorkflow": "+ Neu",
+      "browseLibraryFull": "Workflow-Bibliothek durchsuchen…",
+      "newWorkflowFull": "+ Neuer Workflow"
+    }
+  },
+  "chip": {
+    "stagesMeta_one": "{{count}} Phase",
+    "stagesMeta_other": "{{count}} Phasen",
+    "stagesCompact": "{{count}}",
+    "editAria": "Workflow {{name}} wechseln oder konfigurieren",
+    "clearAria": "Workflow {{name}} entfernen",
+    "clearTitle": "Ausgewählten Workflow entfernen"
+  },
+  "launchBar": {
+    "ariaLabel": "Workflow-Startparameter",
+    "requiredBadge": "Erforderlich",
+    "requiredAria": "{{label}} (erforderlich)",
+    "booleanOn": "Ein",
+    "booleanOff": "Aus",
+    "selectPlaceholder": "Auswählen…",
+    "numberPlaceholder": "Zahl eingeben…",
+    "textPlaceholder": "Wert eingeben…",
+    "teamOverrideLabel": "Team",
+    "teamOverrideDefault": "Workflow-Standard",
+    "teamOverrideAria": "Team-Vorlage überschreiben",
+    "missingFields_one": "{{count}} Feld erforderlich",
+    "missingFields_other": "{{count}} Felder erforderlich",
+    "allFieldsReady": "Startbereit",
+    "tapToEdit": "Zum Bearbeiten tippen",
+    "parametersCount_one": "{{count}} Parameter",
+    "parametersCount_other": "{{count}} Parameter",
+    "mobileSummaryAria": "Startparameter für {{name}} bearbeiten",
+    "sheet": {
+      "title": "Startparameter",
+      "subtitle": "Konfiguriere die Eingaben vor dem Start von {{name}}.",
+      "closeAria": "Parameter-Ansicht schließen",
+      "done": "Fertig",
+      "clearWorkflow": "Workflow entfernen",
+      "resetDefaults": "Standardwerte zurücksetzen"
+    }
+  },
+  "slash": {
+    "headerTitle": "Workflows",
+    "headerHint": "Workflow zum Anhängen auswählen",
+    "emptyTitle": "Keine passenden Workflows",
+    "emptyQuery": "Keine Workflows passend zu „{{query}}“",
+    "keyboardHint": "↑↓ navigieren · Enter auswählen · Esc schließen"
+  },
+  "composer": {
+    "launchButton": "Starten",
+    "launchingButton": "Startet…",
+    "launchAria": "Workflow {{name}} starten",
+    "primaryPlaceholder": "Beschreibe, was {{name}} erreichen soll…",
+    "optionalPromptPlaceholder": "Optionale Hinweise für {{name}} (oder Enter zum Starten drücken)…",
+    "validationMissingFields": "Bitte erforderliche Workflow-Felder vor dem Start ausfüllen: {{fields}}",
+    "validationMissingPrimary": "Bitte {{field}} vor dem Start dieses Workflows ausfüllen.",
+    "launchFailed": "Workflow konnte nicht gestartet werden: {{error}}",
+    "launchStarted": "Workflow {{name}} gestartet"
+  }
+}

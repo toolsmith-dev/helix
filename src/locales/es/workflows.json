@@ -1,0 +1,120 @@
+{
+  "picker": {
+    "triggerAria": "Orquestación y flujos de trabajo",
+    "triggerTooltip": "Inicia un flujo de trabajo determinista, activa Equipo automático o elige un preajuste de equipo guardado.",
+    "popoverAria": "Selector de orquestación",
+    "mobileTitle": "Elegir flujo de trabajo",
+    "closeAria": "Cerrar selector de orquestación",
+    "shortcutHint": "/wf",
+    "tabs": {
+      "ariaLabel": "Pestañas de modo de orquestación",
+      "workflows": "Flujos",
+      "autoTeam": "Equipo auto",
+      "autoShort": "Auto",
+      "presets": "Preajustes"
+    },
+    "search": {
+      "placeholder": "Buscar flujos de trabajo...",
+      "ariaLabel": "Filtrar flujos de trabajo",
+      "clearAria": "Limpiar búsqueda de flujos de trabajo"
+    },
+    "sections": {
+      "repo": "Flujos del repositorio",
+      "repoPath": ".helix/workflows/",
+      "workspace": "Flujos del espacio de trabajo",
+      "builtin": "Plantillas integradas",
+      "autoTeam": "DAG dinámico de equipo",
+      "presets": "Asignaciones de roles guardadas"
+    },
+    "sources": {
+      "repo": "Repo",
+      "workspace": "Espacio",
+      "builtin": "Plantilla"
+    },
+    "meta": {
+      "stages_one": "{{count}} etapa",
+      "stages_other": "{{count}} etapas",
+      "gates_one": "{{count}} puerta",
+      "gates_other": "{{count}} puertas",
+      "checks_one": "{{count}} verificación",
+      "checks_other": "{{count}} verificaciones",
+      "loops_one": "{{count}} bucle",
+      "loops_other": "{{count}} bucles",
+      "invalidBadge": "No válido"
+    },
+    "autoPanel": {
+      "title": "Equipo automático (Planificador dinámico)",
+      "description": "Ideal para solicitudes nuevas o exploratorias. Helix diseña roles y tareas en paralelo al vuelo — y te permite guardar las ejecuciones exitosas como flujo reutilizable.",
+      "enableButton": "Activar equipo automático",
+      "enabledBadge": "Activo",
+      "disableButton": "Desactivar equipo automático"
+    },
+    "empty": {
+      "noWorkflows": "Aún no se encontraron flujos de trabajo.",
+      "noSearchMatches": "Ningún flujo coincide con \"{{query}}\".",
+      "createHint": "Agrega flujos YAML en .helix/workflows/ o crea uno en la biblioteca."
+    },
+    "footer": {
+      "autoTeamToggle": "Equipo auto",
+      "autoTeamToggleAria": "Alternar equipo automático",
+      "browseLibrary": "Ver biblioteca",
+      "newWorkflow": "+ Nuevo",
+      "browseLibraryFull": "Explorar biblioteca de flujos…",
+      "newWorkflowFull": "+ Nuevo flujo de trabajo"
+    }
+  },
+  "chip": {
+    "stagesMeta_one": "{{count}} etapa",
+    "stagesMeta_other": "{{count}} etapas",
+    "stagesCompact": "{{count}}",
+    "editAria": "Cambiar o configurar el flujo {{name}}",
+    "clearAria": "Quitar flujo {{name}}",
+    "clearTitle": "Quitar flujo seleccionado"
+  },
+  "launchBar": {
+    "ariaLabel": "Parámetros de inicio del flujo",
+    "requiredBadge": "Obligatorio",
+    "requiredAria": "{{label}} (obligatorio)",
+    "booleanOn": "Sí",
+    "booleanOff": "No",
+    "selectPlaceholder": "Seleccionar…",
+    "numberPlaceholder": "Ingresar número…",
+    "textPlaceholder": "Ingresar valor…",
+    "teamOverrideLabel": "Equipo",
+    "teamOverrideDefault": "Predeterminado del flujo",
+    "teamOverrideAria": "Reemplazo de preajuste de equipo",
+    "missingFields_one": "Falta {{count}} campo",
+    "missingFields_other": "Faltan {{count}} campos",
+    "allFieldsReady": "Listo para iniciar",
+    "tapToEdit": "Toca para editar",
+    "parametersCount_one": "{{count}} parámetro",
+    "parametersCount_other": "{{count}} parámetros",
+    "mobileSummaryAria": "Editar parámetros de inicio para {{name}}",
+    "sheet": {
+      "title": "Parámetros de inicio",
+      "subtitle": "Configura las entradas antes de iniciar {{name}}.",
+      "closeAria": "Cerrar panel de parámetros",
+      "done": "Listo",
+      "clearWorkflow": "Quitar flujo",
+      "resetDefaults": "Restablecer valores"
+    }
+  },
+  "slash": {
+    "headerTitle": "Flujos de trabajo",
+    "headerHint": "Selecciona un flujo para adjuntar",
+    "emptyTitle": "Sin flujos coincidentes",
+    "emptyQuery": "No hay flujos que coincidan con \"{{query}}\"",
+    "keyboardHint": "↑↓ navegar · Enter seleccionar · Esc cerrar"
+  },
+  "composer": {
+    "launchButton": "Iniciar",
+    "launchingButton": "Iniciando…",
+    "launchAria": "Iniciar flujo {{name}}",
+    "primaryPlaceholder": "Describe lo que quieres que logre {{name}}…",
+    "optionalPromptPlaceholder": "Instrucciones opcionales para {{name}} (o pulsa Enter para iniciar)…",
+    "validationMissingFields": "Completa los campos obligatorios antes de iniciar: {{fields}}",
+    "validationMissingPrimary": "Ingresa {{field}} antes de iniciar este flujo.",
+    "launchFailed": "No se pudo iniciar el flujo: {{error}}",
+    "launchStarted": "Flujo {{name}} iniciado"
+  }
+}

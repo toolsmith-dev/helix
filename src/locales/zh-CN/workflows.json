@@ -1,0 +1,120 @@
+{
+  "picker": {
+    "triggerAria": "编排与工作流",
+    "triggerTooltip": "启动确定性工作流、切换自动团队，或选择已保存的团队预设。",
+    "popoverAria": "编排选择器",
+    "mobileTitle": "选择工作流",
+    "closeAria": "关闭编排选择器",
+    "shortcutHint": "/wf",
+    "tabs": {
+      "ariaLabel": "编排模式标签页",
+      "workflows": "工作流",
+      "autoTeam": "自动团队",
+      "autoShort": "自动",
+      "presets": "团队预设"
+    },
+    "search": {
+      "placeholder": "搜索工作流...",
+      "ariaLabel": "筛选工作流",
+      "clearAria": "清除工作流搜索"
+    },
+    "sections": {
+      "repo": "仓库工作流",
+      "repoPath": ".helix/workflows/",
+      "workspace": "工作区工作流",
+      "builtin": "内置蓝图",
+      "autoTeam": "动态团队协作 DAG",
+      "presets": "已保存的角色配置"
+    },
+    "sources": {
+      "repo": "仓库",
+      "workspace": "工作区",
+      "builtin": "蓝图"
+    },
+    "meta": {
+      "stages_one": "{{count}} 个阶段",
+      "stages_other": "{{count}} 个阶段",
+      "gates_one": "{{count}} 个审批关卡",
+      "gates_other": "{{count}} 个审批关卡",
+      "checks_one": "{{count}} 项检查",
+      "checks_other": "{{count}} 项检查",
+      "loops_one": "{{count}} 个循环",
+      "loops_other": "{{count}} 个循环",
+      "invalidBadge": "无效"
+    },
+    "autoPanel": {
+      "title": "自动团队（动态规划器）",
+      "description": "适合探索性或新颖任务。Helix 会实时设计角色与并行任务，并支持将成功的运行一键保存为可复用工作流。",
+      "enableButton": "启用自动团队",
+      "enabledBadge": "已启用",
+      "disableButton": "停用自动团队"
+    },
+    "empty": {
+      "noWorkflows": "暂未找到工作流。",
+      "noSearchMatches": "没有匹配“{{query}}”的工作流。",
+      "createHint": "在 .helix/workflows/ 中添加 YAML 工作流，或在工作流库中新建。"
+    },
+    "footer": {
+      "autoTeamToggle": "自动团队",
+      "autoTeamToggleAria": "切换自动团队",
+      "browseLibrary": "浏览工作流库",
+      "newWorkflow": "+ 新建",
+      "browseLibraryFull": "浏览工作流库…",
+      "newWorkflowFull": "+ 新建工作流"
+    }
+  },
+  "chip": {
+    "stagesMeta_one": "{{count}} 个阶段",
+    "stagesMeta_other": "{{count}} 个阶段",
+    "stagesCompact": "{{count}}",
+    "editAria": "切换或配置工作流 {{name}}",
+    "clearAria": "清除工作流 {{name}}",
+    "clearTitle": "清除已选工作流"
+  },
+  "launchBar": {
+    "ariaLabel": "工作流启动参数",
+    "requiredBadge": "必填",
+    "requiredAria": "{{label}}（必填）",
+    "booleanOn": "开启",
+    "booleanOff": "关闭",
+    "selectPlaceholder": "请选择…",
+    "numberPlaceholder": "输入数字…",
+    "textPlaceholder": "输入值…",
+    "teamOverrideLabel": "团队",
+    "teamOverrideDefault": "工作流默认",
+    "teamOverrideAria": "团队预设覆盖",
+    "missingFields_one": "还需填写 {{count}} 个字段",
+    "missingFields_other": "还需填写 {{count}} 个字段",
+    "allFieldsReady": "已就绪，可启动",
+    "tapToEdit": "点击编辑",
+    "parametersCount_one": "{{count}} 个参数",
+    "parametersCount_other": "{{count}} 个参数",
+    "mobileSummaryAria": "编辑 {{name}} 的启动参数",
+    "sheet": {
+      "title": "启动参数",
+      "subtitle": "在启动 {{name}} 前配置输入参数。",
+      "closeAria": "关闭参数面板",
+      "done": "完成",
+      "clearWorkflow": "清除工作流",
+      "resetDefaults": "恢复默认值"
+    }
+  },
+  "slash": {
+    "headerTitle": "工作流",
+    "headerHint": "选择要附加的工作流",
+    "emptyTitle": "没有匹配的工作流",
+    "emptyQuery": "没有匹配“{{query}}”的工作流",
+    "keyboardHint": "↑↓ 导航 · Enter 选择 · Esc 关闭"
+  },
+  "composer": {
+    "launchButton": "启动",
+    "launchingButton": "正在启动…",
+    "launchAria": "启动工作流 {{name}}",
+    "primaryPlaceholder": "描述你希望 {{name}} 完成的目标…",
+    "optionalPromptPlaceholder": "为 {{name}} 添加可选说明（或按 Enter 直接启动）…",
+    "validationMissingFields": "启动前请先填写必填工作流参数：{{fields}}",
+    "validationMissingPrimary": "启动此工作流前请先填写 {{field}}。",
+    "launchFailed": "启动工作流失败：{{error}}",
+    "launchStarted": "已启动工作流 {{name}}"
+  }
+}
