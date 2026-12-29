@@ -673,7 +673,7 @@ function computePersistedMessagesSignature(
   let lastId = "";
   for (let i = 0; i < messages.length; i += 1) {
     const m = messages[i];
-    if (m.id.startsWith("streaming-")) continue;
+    if (m.id.startsWith("streaming-") || m.id.startsWith("optimistic-")) continue;
     if (count === 0) firstId = m.id;
     lastId = m.id;
     count += 1;
@@ -12498,6 +12498,7 @@ export default function SessionView({
               )}
             >
         {displayMessages.length === 0 &&
+          sessionOptimisticMessages.length === 0 &&
           (!isMessagesForCurrentContext ||
             !(
               isLoading ||
@@ -15722,6 +15723,7 @@ export default function SessionView({
               {showFullControls &&
                 isMessagesReady &&
                 displayMessages.length === 0 &&
+                sessionOptimisticMessages.length === 0 &&
                 !isInactiveTile &&
                 !isMobileCompactComposer &&
                 onChangeSessionProject &&

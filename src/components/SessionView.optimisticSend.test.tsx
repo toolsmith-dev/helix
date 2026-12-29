@@ -87,7 +87,9 @@ describe("SessionView (optimistic send feedback)", () => {
     const composerWrapper = screen
       .getByTestId("composer-column")
       .closest("[data-centered]") as HTMLElement;
-    expect(composerWrapper).toHaveAttribute("data-centered", "true");
+    await waitFor(() => {
+      expect(composerWrapper).toHaveAttribute("data-centered", "true");
+    });
 
     const textarea = await screen.findByPlaceholderText("Type a message...");
     await user.type(textarea, "Check mobile layout");
@@ -864,5 +866,33 @@ describe("SessionView (optimistic send feedback)", () => {
     expect(
       screen.getByTestId("composer-workstream-chip-ws-auth"),
     ).toBeInTheDocument();
+  });
+
+  it("replaces the initial loading skeleton immediately with the optimistic bubble if the user submits while history is still loading", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listMessagesForSession).mockImplementation(
+      () => new Promise<Message[]>(() => {}),
+    );
+    vi.mocked(api.createMessage).mockImplementation(
+      () => new Promise<Message>(() => {}),
+    );
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    expect(screen.getByTestId("messages-loading-state")).toBeInTheDocument();
+
+    const textarea = await screen.findByPlaceholderText("Type a message...");
+    await user.type(textarea, "Sent before history finished loading");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(
+      screen.queryByTestId("messages-loading-state"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Sent before history finished loading"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("optimistic-message-status-sending"),
+    ).toHaveTextContent("Sending…");
   });
 });

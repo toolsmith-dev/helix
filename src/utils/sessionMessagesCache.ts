@@ -21,7 +21,10 @@ function makeCacheKey(backendId: string, sessionId: string): string {
 }
 
 function filterPersistableMessages(messages: Message[]): Message[] {
-  return messages.filter((msg) => !msg.id.startsWith("streaming-"));
+  return messages.filter(
+    (msg) =>
+      !msg.id.startsWith("streaming-") && !msg.id.startsWith("optimistic-"),
+  );
 }
 
 export function getCachedSessionMessages(
