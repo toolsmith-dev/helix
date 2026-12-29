@@ -8,6 +8,7 @@ import {
 } from "../api";
 import type { ActionNeededItem, Notification } from "../types";
 import { buildPendingActions } from "../hooks/usePendingActions";
+import { loadActedCaptainCards } from "../utils/actedCaptainCards";
 import NeedsAttentionDrawer from "./NeedsAttentionDrawer";
 import SimpleModeBar from "./SimpleModeBar";
 import TitleBar from "./TitleBar";
@@ -522,5 +523,41 @@ describe("NeedsAttentionDrawer (Concept B)", () => {
     );
     expect(markNotificationRead).toHaveBeenCalledWith("n-card-fyi");
     expect(onResolved).toHaveBeenCalledTimes(1);
+  });
+
+  it("immediately marks Captain milestone card acted without blocking on an unresolved onCaptainCardAction promise", async () => {
+    const user = userEvent.setup();
+    const onCaptainCardAction = vi.fn(() => new Promise<void>(() => {}));
+    const onResolved = vi.fn();
+    const rawItems = [makeMilestone("n-fast", "cap-1", "PR #777 Ready", "msg-777")];
+    const pending = buildPendingActions({
+      actionNeededItems: rawItems,
+      activeSessionId: "cap-1",
+    });
+
+    render(
+      <NeedsAttentionDrawer
+        open={true}
+        onClose={vi.fn()}
+        allItems={pending.allItems}
+        sessionItems={pending.sessionItems}
+        activeSessionId="cap-1"
+        activeSessionIsCaptain={true}
+        onOpenSession={vi.fn()}
+        onResolved={onResolved}
+        onCaptainCardAction={onCaptainCardAction}
+      />,
+    );
+
+    const mergeBtn = screen.getByRole("button", { name: "Merge PR" });
+    await user.click(mergeBtn);
+
+    expect(onCaptainCardAction).toHaveBeenCalledTimes(1);
+    expect(onResolved).toHaveBeenCalledTimes(1);
+    expect(loadActedCaptainCards("cap-1")["msg-777"]).toEqual(
+      expect.objectContaining({ selectedLabel: "Merge PR" }),
+    );
+    // Card does not hang in a busy/disabled state while onCaptainCardAction is pending
+    expect(mergeBtn).toBeEnabled();
   });
 });

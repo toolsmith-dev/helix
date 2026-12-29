@@ -98,26 +98,24 @@ describe("CaptainFocusTriageDeck (Concept D)", () => {
     const onJump = vi.fn();
     const onOpenAll = vi.fn();
     const onReply = vi.fn();
-    const item = makeItem();
+    const item1 = makeItem({ id: "item-1", messageId: "msg-1", notificationId: "notif-1" });
+    const item2 = makeItem({
+      id: "item-2",
+      title: "Second PR ready",
+      messageId: "msg-2",
+      notificationId: "notif-2",
+    });
 
     render(
       <CaptainFocusTriageDeck
         sessionId="cap-1"
-        items={[item]}
+        items={[item1, item2]}
         totalPendingCount={4}
         onOpenAllDrawer={onOpenAll}
         onJumpToMessage={onJump}
         onTriggerSuggestedAction={onTrigger}
         onReplyToItem={onReply}
       />,
-    );
-
-    // Key "2" triggers second suggested action
-    fireEvent.keyDown(window, { key: "2" });
-    expect(onTrigger).toHaveBeenCalledWith(
-      item,
-      "Show diff for PR #412",
-      "Review diff",
     );
 
     // Key "j" jumps to message
@@ -128,14 +126,23 @@ describe("CaptainFocusTriageDeck (Concept D)", () => {
     await user.click(screen.getByTestId("focus-deck-open-all"));
     expect(onOpenAll).toHaveBeenCalledTimes(1);
 
-    // Inline quick reply
+    // Key "2" triggers second suggested action on item 1 and immediately advances to item 2
+    fireEvent.keyDown(window, { key: "2" });
+    expect(onTrigger).toHaveBeenCalledWith(
+      item1,
+      "Show diff for PR #412",
+      "Review diff",
+    );
+    expect(screen.getByTestId("focus-deck-title")).toHaveTextContent("Second PR ready");
+
+    // Inline quick reply on item 2
     await user.click(screen.getByTestId("focus-deck-reply-toggle"));
     await user.type(
       screen.getByTestId("focus-deck-reply-input"),
       "Looks good, ship it!",
     );
     await user.click(screen.getByTestId("focus-deck-reply-send"));
-    expect(onReply).toHaveBeenCalledWith(item, "Looks good, ship it!");
+    expect(onReply).toHaveBeenCalledWith(item2, "Looks good, ship it!");
   });
 
   it("minimizes to slim chip via button or Esc and re-expands cleanly", async () => {
@@ -256,5 +263,132 @@ describe("CaptainFocusTriageDeck (Concept D)", () => {
     } finally {
       document.body.removeChild(dialog);
     }
+  });
+
+  it("immediately dismisses card 1 and keeps card 2 enabled while card 1's send promise is still pending", async () => {
+    const user = userEvent.setup();
+    const pendingResolvers: Array<() => void> = [];
+    const dispatched: string[] = [];
+    const onTrigger = vi.fn(
+      (_item: PendingActionItem, prompt: string) =>
+        new Promise<void>((resolve) => {
+          dispatched.push(prompt);
+          pendingResolvers.push(resolve);
+        }),
+    );
+
+    const items = [
+      makeItem({
+        id: "alert-1",
+        kind: "alert",
+        title: "Alert 1: Deploy check",
+        messageId: "m-1",
+        suggestedActions: [
+          { label: "Approve deploy", prompt: "Approve deploy 1" },
+          { label: "Hold deploy", prompt: "Hold deploy 1" },
+        ],
+      }),
+      makeItem({
+        id: "alert-2",
+        kind: "alert",
+        title: "Alert 2: Migration ready",
+        messageId: "m-2",
+        suggestedActions: [
+          { label: "Run migration", prompt: "Run migration 2" },
+          { label: "Skip migration", prompt: "Skip migration 2" },
+        ],
+      }),
+    ];
+
+    render(
+      <CaptainFocusTriageDeck
+        sessionId="cap-1"
+        items={items}
+        totalPendingCount={2}
+        onTriggerSuggestedAction={onTrigger}
+      />,
+    );
+
+    expect(screen.getByTestId("focus-deck-stepper")).toHaveTextContent("1 of 2");
+    expect(screen.getByTestId("focus-deck-title")).toHaveTextContent(
+      "Alert 1: Deploy check",
+    );
+
+    // Click option on card 1 (underlying send/LLM promise NEVER resolves yet)
+    await user.click(screen.getByTestId("focus-deck-action-0"));
+
+    // Card 1 must dismiss immediately and advance to card 2 with enabled buttons
+    expect(screen.getByTestId("focus-deck-title")).toHaveTextContent(
+      "Alert 2: Migration ready",
+    );
+    const card2Action0 = screen.getByTestId("focus-deck-action-0");
+    const card2Action1 = screen.getByTestId("focus-deck-action-1");
+    expect(card2Action0).toBeEnabled();
+    expect(card2Action1).toBeEnabled();
+    expect(card2Action0).toHaveTextContent("Run migration");
+
+    // Immediately click option on card 2 while card 1's promise is STILL pending
+    await user.click(card2Action0);
+
+    // Both prompts were dispatched in exact FIFO order and deck cleared immediately
+    expect(dispatched).toEqual(["Approve deploy 1", "Run migration 2"]);
+    expect(screen.getByTestId("focus-deck-all-caught-up")).toBeInTheDocument();
+
+    // Resolving pending promises afterwards causes no issues
+    pendingResolvers.forEach((r) => r());
+  });
+
+  it("supports rapid-fire keyboard triage (1 -> 1 -> 1) across multiple cards without waiting for previous turns", () => {
+    const dispatched: string[] = [];
+    const onTrigger = vi.fn(
+      (_item: PendingActionItem, prompt: string) =>
+        new Promise<void>(() => {
+          // Intentionally unresolved to simulate long-running Captain LLM turns
+          dispatched.push(prompt);
+        }),
+    );
+
+    const items = [
+      makeItem({
+        id: "rf-1",
+        title: "Card 1",
+        messageId: "m-rf-1",
+        suggestedActions: [{ label: "Ship 1", prompt: "Prompt 1" }],
+      }),
+      makeItem({
+        id: "rf-2",
+        title: "Card 2",
+        messageId: "m-rf-2",
+        suggestedActions: [{ label: "Ship 2", prompt: "Prompt 2" }],
+      }),
+      makeItem({
+        id: "rf-3",
+        title: "Card 3",
+        messageId: "m-rf-3",
+        suggestedActions: [{ label: "Ship 3", prompt: "Prompt 3" }],
+      }),
+    ];
+
+    render(
+      <CaptainFocusTriageDeck
+        sessionId="cap-1"
+        items={items}
+        totalPendingCount={3}
+        onTriggerSuggestedAction={onTrigger}
+      />,
+    );
+
+    // Rapid-fire "1" across all 3 cards
+    fireEvent.keyDown(window, { key: "1" });
+    expect(screen.getByTestId("focus-deck-title")).toHaveTextContent("Card 2");
+
+    fireEvent.keyDown(window, { key: "1" });
+    expect(screen.getByTestId("focus-deck-title")).toHaveTextContent("Card 3");
+
+    fireEvent.keyDown(window, { key: "1" });
+    expect(screen.getByTestId("focus-deck-all-caught-up")).toBeInTheDocument();
+
+    expect(dispatched).toEqual(["Prompt 1", "Prompt 2", "Prompt 3"]);
+    expect(onTrigger).toHaveBeenCalledTimes(3);
   });
 });

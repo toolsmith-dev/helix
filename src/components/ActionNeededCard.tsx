@@ -1821,15 +1821,20 @@ export default function ActionNeededCard({
                   disabled={isBusy}
                   title={stripMarkdownToPlainText(action.prompt)}
                   onClick={() => {
-                    void runAction(actionKey, async () => {
-                      const targetSessionId =
-                        milestoneMeta.captainSessionId ?? item.sessionId;
-                      if (
-                        onCaptainCardAction &&
-                        targetSessionId &&
-                        milestoneMeta.messageId
-                      ) {
-                        await onCaptainCardAction({
+                    const targetSessionId =
+                      milestoneMeta.captainSessionId ?? item.sessionId;
+                    if (
+                      onCaptainCardAction &&
+                      targetSessionId &&
+                      milestoneMeta.messageId
+                    ) {
+                      markActedCaptainCard(
+                        targetSessionId,
+                        milestoneMeta.messageId,
+                        action.label,
+                      );
+                      void Promise.resolve(
+                        onCaptainCardAction({
                           sessionId: targetSessionId,
                           messageId: milestoneMeta.messageId,
                           notificationId: notifPayload.notificationId,
@@ -1837,9 +1842,16 @@ export default function ActionNeededCard({
                           label: action.label,
                           title: notifPayload.title,
                           kind: notifPayload.kind,
-                        });
-                        return;
-                      }
+                        }),
+                      ).catch((err) => {
+                        onError?.(
+                          err instanceof Error ? err.message : String(err),
+                        );
+                      });
+                      void onResolved?.();
+                      return;
+                    }
+                    void runAction(actionKey, async () => {
                       if (targetSessionId && milestoneMeta.messageId) {
                         markActedCaptainCard(
                           targetSessionId,
@@ -1873,25 +1885,31 @@ export default function ActionNeededCard({
             e.preventDefault();
             const msg = inlineInput.trim();
             if (!msg) return;
-            void runAction("reply", async () => {
-              const targetSessionId =
-                milestoneMeta?.captainSessionId ?? item.sessionId;
-              if (
-                onCaptainCardAction &&
-                targetSessionId &&
-                milestoneMeta?.messageId
-              ) {
-                await onCaptainCardAction({
+            const targetSessionId =
+              milestoneMeta?.captainSessionId ?? item.sessionId;
+            if (
+              onCaptainCardAction &&
+              targetSessionId &&
+              milestoneMeta?.messageId
+            ) {
+              markActedCaptainCard(targetSessionId, milestoneMeta.messageId);
+              setInlineInput("");
+              void Promise.resolve(
+                onCaptainCardAction({
                   sessionId: targetSessionId,
                   messageId: milestoneMeta.messageId,
                   notificationId: notifPayload.notificationId,
                   prompt: msg,
                   title: notifPayload.title,
                   kind: notifPayload.kind,
-                });
-                setInlineInput("");
-                return;
-              }
+                }),
+              ).catch((err) => {
+                onError?.(err instanceof Error ? err.message : String(err));
+              });
+              void onResolved?.();
+              return;
+            }
+            void runAction("reply", async () => {
               if (targetSessionId && milestoneMeta?.messageId) {
                 markActedCaptainCard(targetSessionId, milestoneMeta.messageId);
               }
