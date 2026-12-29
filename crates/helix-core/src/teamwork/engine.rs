@@ -680,6 +680,46 @@ async fn set_run_status(
     Ok(run)
 }
 
+/// Conditionally transition a non-terminal run to `awaiting_gate` ONLY while at least one
+/// task in that run is still `awaiting_gate`. Prevents a racing `resolve_workflow_gate`
+/// transition back to `running` from being overwritten by a stale `awaiting_gate` update.
+async fn set_run_status_if_awaiting_gate(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    run_id: &str,
+) -> Result<bool, String> {
+    let now = Utc::now();
+    let res = query(
+        "UPDATE teamwork_runs
+         SET status = 'awaiting_gate',
+             error = NULL,
+             started_at = COALESCE(started_at, ?),
+             completed_at = NULL,
+             updated_at = ?
+         WHERE id = ?
+           AND status NOT IN ('completed', 'failed', 'cancelled')
+           AND EXISTS (
+               SELECT 1 FROM teamwork_tasks
+               WHERE run_id = ? AND status = 'awaiting_gate'
+           )",
+    )
+    .bind(&now)
+    .bind(&now)
+    .bind(run_id)
+    .bind(run_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if res.rows_affected() == 0 {
+        return Ok(false);
+    }
+
+    let run = get_teamwork_run(db, run_id).await?;
+    emit_run_updated(sink, &run);
+    Ok(true)
+}
+
 async fn resolve_run_config(db: &Db, input: &StartTeamworkRunInput) -> Result<TeamworkRunConfig, String> {
     let session = service::get_session(db, input.session_id.clone()).await?;
     let preset = if input.auto_roles {
@@ -4453,15 +4493,15 @@ async fn execute_teamwork_dag_inner(
 
         if join_set.is_empty() {
             active_task_runs.clear();
-            {
-                let mut notifiers = acp_manager.teamwork_run_notifiers.lock().await;
-                if notifiers
-                    .get(&run_id)
-                    .is_some_and(|existing| Arc::ptr_eq(existing, &run_notify))
-                {
-                    notifiers.remove(&run_id);
-                }
-            }
+
+            // Drain any stale permit on `run_notify` BEFORE reading DB state so any
+            // `resume_or_notify_workflow_dag` notification that arrives after this point
+            // will be observed atomically while holding `(notifiers, cancels)` below.
+            let _ = tokio::select! {
+                biased;
+                _ = run_notify.notified() => true,
+                _ = std::future::ready(()) => false,
+            };
 
             let tasks_after = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
             let all_done = tasks_after
@@ -4472,10 +4512,13 @@ async fn execute_teamwork_dag_inner(
                     .is_empty();
 
             if all_done || has_ready {
-                let mut notifiers = acp_manager.teamwork_run_notifiers.lock().await;
-                if !notifiers.contains_key(&run_id) {
-                    notifiers.insert(run_id.clone(), run_notify.clone());
-                    drop(notifiers);
+                let is_still_owner = acp_manager
+                    .teamwork_run_notifiers
+                    .lock()
+                    .await
+                    .get(&run_id)
+                    .is_some_and(|existing| Arc::ptr_eq(existing, &run_notify));
+                if is_still_owner {
                     continue;
                 }
                 break;
@@ -4485,7 +4528,8 @@ async fn execute_teamwork_dag_inner(
                 .teamwork_run_notifiers
                 .lock()
                 .await
-                .contains_key(&run_id);
+                .get(&run_id)
+                .is_some_and(|existing| !Arc::ptr_eq(existing, &run_notify));
             if newer_loop_active {
                 break;
             }
@@ -4536,14 +4580,18 @@ async fn execute_teamwork_dag_inner(
                 )
                 .await;
             } else if tasks_after.iter().any(|t| t.status == "awaiting_gate") {
-                let _ = set_run_status(&db, sink.as_ref(), &run_id, "awaiting_gate", None).await;
-                emit_project_activity_for_session(
-                    &db,
-                    &acp_manager,
-                    sink.as_ref(),
-                    &run.session_id,
-                )
-                .await;
+                if set_run_status_if_awaiting_gate(&db, sink.as_ref(), &run_id)
+                    .await
+                    .unwrap_or(false)
+                {
+                    emit_project_activity_for_session(
+                        &db,
+                        &acp_manager,
+                        sink.as_ref(),
+                        &run.session_id,
+                    )
+                    .await;
+                }
             } else {
                 let deadlock_err =
                     "No runnable tasks remaining (dependency deadlock).".to_string();
@@ -4566,6 +4614,61 @@ async fn execute_teamwork_dag_inner(
                 )
                 .await;
             }
+
+            // Re-check DB state before releasing locks: if a fast `resolve_workflow_gate`
+            // or retry landed while we awaited above, immediately resume instead of exiting.
+            let latest_run = get_teamwork_run(&db, &run_id).await.ok();
+            let latest_tasks = list_teamwork_tasks(&db, &run_id).await.unwrap_or_default();
+            let latest_all_done = !latest_tasks.is_empty()
+                && latest_tasks
+                    .iter()
+                    .all(|t| t.status == "completed" || t.status == "skipped");
+            let latest_has_ready =
+                !select_ready_tasks(&latest_tasks, cfg.max_parallel_workers.max(1) as usize)
+                    .is_empty();
+            if latest_run
+                .as_ref()
+                .is_some_and(|r| !is_terminal_run_status(&r.status))
+                && (latest_all_done || latest_has_ready)
+            {
+                if latest_run
+                    .as_ref()
+                    .is_some_and(|r| r.status == "awaiting_gate")
+                {
+                    let _ = set_run_status(&db, sink.as_ref(), &run_id, "running", None).await;
+                }
+                continue;
+            }
+
+            // Atomically check for an in-flight wakeup permit and release both maps together.
+            let should_continue = {
+                let mut notifiers = acp_manager.teamwork_run_notifiers.lock().await;
+                let mut cancels = acp_manager.teamwork_cancel_tokens.lock().await;
+                let is_owner = notifiers
+                    .get(&run_id)
+                    .is_some_and(|existing| Arc::ptr_eq(existing, &run_notify));
+                if !is_owner {
+                    false
+                } else {
+                    let woken_in_flight = tokio::select! {
+                        biased;
+                        _ = run_notify.notified() => true,
+                        _ = std::future::ready(()) => false,
+                    };
+                    if woken_in_flight {
+                        true
+                    } else {
+                        notifiers.remove(&run_id);
+                        cancels.remove(&run_id);
+                        false
+                    }
+                }
+            };
+
+            if should_continue {
+                continue;
+            }
+
             acp_manager.workstream_governor.trigger_drain(
                 sink.clone(),
                 db.clone(),
@@ -4635,25 +4738,7 @@ async fn execute_teamwork_dag_inner(
         }
     }
 
-    let removed_own_notifier = {
-        let mut notifiers = acp_manager.teamwork_run_notifiers.lock().await;
-        if notifiers
-            .get(&run_id)
-            .is_some_and(|existing| Arc::ptr_eq(existing, &run_notify))
-        {
-            notifiers.remove(&run_id);
-            true
-        } else {
-            !notifiers.contains_key(&run_id)
-        }
-    };
-    if removed_own_notifier {
-        acp_manager
-            .teamwork_cancel_tokens
-            .lock()
-            .await
-            .remove(&run_id);
-    }
+    release_active_run(&acp_manager, &run_id, &run_notify).await;
 }
 
 async fn run_final_synthesis(
@@ -6182,21 +6267,27 @@ async fn resume_or_notify_workflow_dag(
     acp_manager: Arc<AcpSessionManager>,
     run_id: String,
 ) {
-    if let Some((run_notify, cancel_rx)) = try_claim_active_run(&acp_manager, &run_id).await {
+    let claimed = {
+        let mut notifiers = acp_manager.teamwork_run_notifiers.lock().await;
+        let mut cancels = acp_manager.teamwork_cancel_tokens.lock().await;
+        if let Some(existing) = notifiers.get(&run_id) {
+            existing.notify_one();
+            None
+        } else if !cancels.contains_key(&run_id) {
+            let run_notify = Arc::new(tokio::sync::Notify::new());
+            let (cancel_tx, cancel_rx) = watch::channel(false);
+            notifiers.insert(run_id.clone(), run_notify.clone());
+            cancels.insert(run_id.clone(), cancel_tx);
+            Some((run_notify, cancel_rx))
+        } else {
+            None
+        }
+    };
+
+    if let Some((run_notify, cancel_rx)) = claimed {
         tokio::spawn(async move {
             execute_teamwork_dag_inner(sink, db, acp_manager, run_id, run_notify, cancel_rx).await;
         });
-        return;
-    }
-
-    let notifier = acp_manager
-        .teamwork_run_notifiers
-        .lock()
-        .await
-        .get(&run_id)
-        .cloned();
-    if let Some(notify) = notifier {
-        notify.notify_one();
     }
 }
 
@@ -6244,6 +6335,14 @@ pub async fn resolve_workflow_gate(
         return Err(format!(
             "Task '{}' ({}) is not a human_gate step (node_kind='{}')",
             task.task_key, task.id, task.node_kind
+        ));
+    }
+
+    // Unreached pending gate: fail explicitly rather than falsely reporting `alreadyResolved`.
+    if task.status == "pending" && task.started_at.is_none() {
+        return Err(format!(
+            "Human gate '{}' ({}) is still pending and has not been reached yet.",
+            task.task_key, task.id
         ));
     }
 
@@ -6348,10 +6447,11 @@ pub async fn resolve_workflow_gate(
             )
             .await;
 
-            let updated_run = if matches!(run.status.as_str(), "awaiting_gate" | "paused") {
+            let current_run = get_teamwork_run(&db, &run.id).await?;
+            let updated_run = if matches!(current_run.status.as_str(), "awaiting_gate" | "paused") {
                 set_run_status(&db, sink.as_ref(), &run.id, "running", None).await?
             } else {
-                get_teamwork_run(&db, &run.id).await?
+                current_run
             };
 
             emit_workflow_gate_resolved(
@@ -6646,10 +6746,11 @@ pub async fn resolve_workflow_gate(
             .await;
 
             let updated_task = get_teamwork_task(&db, &task.id).await?;
-            let updated_run = if matches!(run.status.as_str(), "awaiting_gate" | "paused") {
+            let current_run = get_teamwork_run(&db, &run.id).await?;
+            let updated_run = if matches!(current_run.status.as_str(), "awaiting_gate" | "paused") {
                 set_run_status(&db, sink.as_ref(), &run.id, "running", None).await?
             } else {
-                get_teamwork_run(&db, &run.id).await?
+                current_run
             };
 
             emit_workflow_gate_resolved(

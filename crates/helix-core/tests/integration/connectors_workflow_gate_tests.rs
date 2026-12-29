@@ -10,7 +10,8 @@ use chrono::Utc;
 use serde_json::json;
 
 use helix_core::connectors::telegram::{
-    build_inline_keyboard, format_workflow_gate_html, TELEGRAM_MAX_CALLBACK_DATA_BYTES,
+    build_inline_keyboard, format_workflow_gate_html, format_workflow_gate_resolution_badge,
+    TELEGRAM_MAX_CALLBACK_DATA_BYTES,
 };
 use helix_core::connectors::{
     add_allowed_sender, build_workflow_gate_buttons, create_connector, set_session_origin,
@@ -1193,4 +1194,170 @@ async fn workflow_gate_desktop_first_resolution_syncs_telegram_card_and_clears_p
         1,
         "late taps must not overwrite the Desktop-synced Telegram card"
     );
+}
+
+/// Strictly validate Telegram HTML subset: balanced tags (`<b>`, `<i>`, `<code>`, `<pre>`, `<a>`)
+/// and complete HTML entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`) with zero dangling `<` or `&`.
+fn assert_valid_telegram_html(html: &str) {
+    let mut stack: Vec<&str> = Vec::new();
+    let bytes = html.as_bytes();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'<' => {
+                let close = html[i + 1..]
+                    .find('>')
+                    .unwrap_or_else(|| panic!("unclosed '<' at byte {} in HTML:\n{}", i, html));
+                let tag_inner = &html[i + 1..i + 1 + close];
+                if let Some(closing_name) = tag_inner.strip_prefix('/') {
+                    let expected = stack.pop().unwrap_or_else(|| {
+                        panic!("unexpected closing tag </{}> with empty stack", closing_name)
+                    });
+                    assert_eq!(
+                        expected, closing_name,
+                        "mismatched closing tag </{}> (expected </{}>) in HTML:\n{}",
+                        closing_name, expected, html
+                    );
+                } else {
+                    let tag_name = tag_inner.split_whitespace().next().unwrap_or("");
+                    assert!(
+                        matches!(tag_name, "b" | "i" | "code" | "pre" | "a"),
+                        "unsupported or corrupted HTML tag <{}> in HTML:\n{}",
+                        tag_inner,
+                        html
+                    );
+                    stack.push(tag_name);
+                }
+                i += close + 2;
+            }
+            b'>' => {
+                panic!("unescaped '>' at byte {} in HTML:\n{}", i, html);
+            }
+            b'&' => {
+                let rest = &html[i..];
+                let valid_entity = ["&amp;", "&lt;", "&gt;", "&quot;"]
+                    .iter()
+                    .find(|ent| rest.starts_with(**ent));
+                let ent = valid_entity.unwrap_or_else(|| {
+                    panic!(
+                        "truncated or invalid HTML entity near '{}' at byte {}",
+                        &rest[..rest.len().min(16)],
+                        i
+                    )
+                });
+                i += ent.len();
+            }
+            _ => {
+                let ch = html[i..].chars().next().unwrap();
+                i += ch.len_utf8();
+            }
+        }
+    }
+
+    assert!(
+        stack.is_empty(),
+        "unclosed Telegram HTML tags {:?} at end of HTML:\n{}",
+        stack,
+        html
+    );
+}
+
+#[test]
+fn format_workflow_gate_html_oversized_special_chars_produces_valid_balanced_html_under_3600() {
+    let hostile_chunk = "<script>&\"tag\"</script> & <a href=bad> ";
+    let payload = WorkflowGatePayload {
+        run_id: "run-overflow".to_string(),
+        task_id: "task-overflow".to_string(),
+        task_key: "approve_release".to_string(),
+        session_id: Some("sess-overflow".to_string()),
+        workflow_id: Some("wf-overflow".to_string()),
+        workflow_slug: Some("hostile-slug".to_string()),
+        workflow_name: Some(hostile_chunk.repeat(20)),
+        stage_id: Some("stage".to_string()),
+        stage_name: Some(hostile_chunk.repeat(15)),
+        title: hostile_chunk.repeat(25),
+        prompt: format!(
+            "{}\n\n```rust\n{}\n```\n\n**{}** `{}`",
+            hostile_chunk.repeat(80),
+            "fn main() { if a < b && c > d { println!(\"&<>\"); } }\n".repeat(40),
+            hostile_chunk.repeat(30),
+            hostile_chunk.repeat(30),
+        ),
+        summary: Some(hostile_chunk.repeat(20)),
+        preview_artifacts: (0..8)
+            .map(|idx| WorkflowGateArtifactPreview {
+                path: format!("docs/file_{}.md", idx),
+                name: format!("art_{}_{}", idx, hostile_chunk.repeat(6)),
+                kind: "markdown".to_string(),
+                size_bytes: Some(999),
+                snippet: Some("snippet".to_string()),
+                truncated: false,
+                exists: true,
+            })
+            .collect(),
+        upstream_outputs: BTreeMap::new(),
+        summary_pills: (0..9)
+            .map(|idx| WorkflowGateSummaryPill {
+                step_id: format!("check_{}", idx),
+                kind: "check".to_string(),
+                label: format!("Check #{} {}", idx, hostile_chunk.repeat(8)),
+                tone: if idx % 2 == 0 {
+                    "passed".to_string()
+                } else {
+                    "warning".to_string()
+                },
+                detail: None,
+                exit_code: Some(0),
+                verdict: None,
+                iteration: None,
+                max_iterations: None,
+            })
+            .collect(),
+        available_actions: WorkflowGateAvailableActions {
+            approve: WorkflowGateActionOption {
+                enabled: true,
+                label: "Approve".to_string(),
+                route_to: None,
+            },
+            request_changes: WorkflowGateActionOption {
+                enabled: true,
+                label: "Request Changes".to_string(),
+                route_to: Some("implement".to_string()),
+            },
+            abort: WorkflowGateActionOption {
+                enabled: true,
+                label: "Abort".to_string(),
+                route_to: None,
+            },
+        },
+        timeout_hours: Some(24),
+        created_at: Utc::now(),
+    };
+
+    let html = format_workflow_gate_html(&payload);
+    assert!(
+        html.chars().count() <= 3600,
+        "expected Telegram gate HTML <= 3600 chars, got {}",
+        html.chars().count()
+    );
+    assert!(!html.is_empty());
+    assert_valid_telegram_html(&html);
+
+    // Also verify resolution badge with oversized `<>&` note + target + source stays valid
+    // and combined card + badge stays under Telegram's 4096-char message limit.
+    let badge = format_workflow_gate_resolution_badge(
+        "request_changes",
+        Some(&hostile_chunk.repeat(30)),
+        Some(&hostile_chunk.repeat(10)),
+        &hostile_chunk.repeat(10),
+    );
+    assert_valid_telegram_html(&badge);
+    let combined = format!("{}\n\n{}", html, badge);
+    assert!(
+        combined.chars().count() <= 4096,
+        "combined card + badge must fit Telegram 4096-char limit, got {}",
+        combined.chars().count()
+    );
+    assert_valid_telegram_html(&combined);
 }

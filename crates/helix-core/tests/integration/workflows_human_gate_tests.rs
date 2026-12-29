@@ -1348,3 +1348,217 @@ stages:
     );
     assert_eq!(inbox.action_needed[0].title, "Ready to Merge?");
 }
+
+struct FastResolveOnGateAwaitingSink {
+    db: helix_core::db::Db,
+    acp: Arc<AcpSessionManager>,
+    delay_ms: u64,
+    triggered: std::sync::atomic::AtomicBool,
+}
+
+impl EventSink for FastResolveOnGateAwaitingSink {
+    fn emit(&self, event: &str, payload: Value) {
+        if event == EVENT_WORKFLOW_GATE_AWAITING
+            && !self.triggered.swap(true, Ordering::SeqCst)
+        {
+            let run_id = payload["runId"].as_str().unwrap_or_default().to_string();
+            let task_id = payload["taskId"].as_str().unwrap_or_default().to_string();
+            let db = self.db.clone();
+            let acp = self.acp.clone();
+            let delay_ms = self.delay_ms;
+            tokio::spawn(async move {
+                if delay_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                }
+                let _ = resolve_workflow_gate(
+                    None,
+                    db,
+                    acp,
+                    ResolveWorkflowGateInput {
+                        run_id,
+                        task_id,
+                        decision: "approve".to_string(),
+                        note: Some("fast-race-approve".to_string()),
+                        route_to: None,
+                    },
+                )
+                .await;
+            });
+        }
+    }
+}
+
+#[tokio::test]
+async fn fast_resolve_workflow_gate_during_pause_window_never_stalls_or_overwrites_status() {
+    let db = init_memory_db().await.expect("init memory db");
+    let acp = new_test_acp_manager();
+    let workspace = TempDir::new("helix-gate-fast-race");
+
+    let proj = create_test_project(&db, "Fast Race Project", workspace.path()).await;
+    let sess = service::create_session(
+        &db,
+        Some(proj.id.clone()),
+        "Fast Race Session".to_string(),
+        None,
+    )
+    .await
+    .expect("create session");
+
+    let saved = save_workflow(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(proj.id.clone()),
+            slug: Some("fast-race-gate-flow".to_string()),
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: build_gate_workflow_yaml("fast-race-gate-flow", "/nonexistent"),
+        },
+    )
+    .await
+    .expect("save workflow");
+
+    // Exercise multiple timings right inside the pause_human_gate_task -> join_set.is_empty() window
+    // to verify zero lost DAG resumes and zero stale `awaiting_gate` overwrites.
+    for (idx, delay_ms) in [0u64, 0, 1, 2, 5].into_iter().enumerate() {
+        let mut inputs = BTreeMap::new();
+        inputs.insert("release_tag".to_string(), json!(format!("v9.0.{}", idx)));
+
+        let sink: Arc<dyn EventSink> = Arc::new(FastResolveOnGateAwaitingSink {
+            db: db.clone(),
+            acp: acp.clone(),
+            delay_ms,
+            triggered: std::sync::atomic::AtomicBool::new(false),
+        });
+
+        let (run, _tasks) = compile_and_persist_workflow_run(
+            Some(&sink),
+            &db,
+            &StartWorkflowRunInput {
+                session_id: sess.id.clone(),
+                workflow_id: saved.summary.workflow_id.clone(),
+                inputs,
+                project_id: Some(proj.id.clone()),
+                preset_id: None,
+                worker_node_id: None,
+                goal_override: None,
+                agent_connection_id: None,
+                config_options: None,
+            },
+        )
+        .await
+        .expect("compile workflow");
+
+        execute_teamwork_dag(Some(sink), db.clone(), acp.clone(), run.id.clone()).await;
+
+        let done = wait_for_run_status(&db, &run.id, &["completed"], 15).await;
+        assert_eq!(done.run.status, "completed");
+        let ship_task = done
+            .tasks
+            .iter()
+            .find(|t| t.task_key == "finalize_ship")
+            .expect("finalize_ship");
+        assert_eq!(ship_task.status, "completed");
+        let ship_out = ship_task.outputs_json.as_deref().unwrap_or("");
+        assert!(
+            ship_out.contains("DECISION=approve NOTE=fast-race-approve"),
+            "run {} (delay={}ms) should complete with interpolated approval output, got: {}",
+            idx,
+            delay_ms,
+            ship_out
+        );
+
+        // Verify both internal run-tracking maps are cleanly empty once completed.
+        assert!(!acp.teamwork_run_notifiers.lock().await.contains_key(&run.id));
+        assert!(!acp.teamwork_cancel_tokens.lock().await.contains_key(&run.id));
+    }
+}
+
+#[tokio::test]
+async fn resolve_workflow_gate_rejects_unreached_pending_gate_with_explicit_error() {
+    let db = init_memory_db().await.expect("init memory db");
+    let acp = new_test_acp_manager();
+    let workspace = TempDir::new("helix-gate-unreached");
+
+    let proj = create_test_project(&db, "Unreached Gate Project", workspace.path()).await;
+    let sess = service::create_session(
+        &db,
+        Some(proj.id.clone()),
+        "Unreached Gate Session".to_string(),
+        None,
+    )
+    .await
+    .expect("create session");
+
+    let saved = save_workflow(
+        &db,
+        SaveWorkflowInput {
+            target_scope: WorkflowTargetScope::Workspace,
+            project_id: Some(proj.id.clone()),
+            slug: Some("unreached-gate-flow".to_string()),
+            workflow_id: None,
+            format: Some(WorkflowFormat::Yaml),
+            raw_content: build_gate_workflow_yaml("unreached-gate-flow", "/nonexistent"),
+        },
+    )
+    .await
+    .expect("save workflow");
+
+    let mut inputs = BTreeMap::new();
+    inputs.insert("release_tag".to_string(), json!("v0.1.0"));
+
+    let (run, tasks) = compile_and_persist_workflow_run(
+        None,
+        &db,
+        &StartWorkflowRunInput {
+            session_id: sess.id.clone(),
+            workflow_id: saved.summary.workflow_id.clone(),
+            inputs,
+            project_id: Some(proj.id.clone()),
+            preset_id: None,
+            worker_node_id: None,
+            goal_override: None,
+            agent_connection_id: None,
+            config_options: None,
+        },
+    )
+    .await
+    .expect("compile workflow");
+
+    let gate_task = tasks
+        .iter()
+        .find(|t| t.task_key == "approve_release")
+        .expect("approve_release task");
+    assert_eq!(gate_task.status, "pending");
+    assert!(gate_task.started_at.is_none());
+
+    let err = resolve_workflow_gate(
+        None,
+        db.clone(),
+        acp.clone(),
+        ResolveWorkflowGateInput {
+            run_id: run.id.clone(),
+            task_id: gate_task.id.clone(),
+            decision: "approve".to_string(),
+            note: None,
+            route_to: None,
+        },
+    )
+    .await
+    .expect_err("unreached pending gate must return an explicit error");
+    assert!(
+        err.contains("pending") && err.contains("not been reached"),
+        "unexpected error message: {}",
+        err
+    );
+
+    let snap = get_teamwork_run_snapshot(&db, run.id)
+        .await
+        .expect("snapshot");
+    let still_pending = snap
+        .tasks
+        .iter()
+        .find(|t| t.id == gate_task.id)
+        .expect("gate task");
+    assert_eq!(still_pending.status, "pending");
+}
