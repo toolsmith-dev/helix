@@ -22400,9 +22400,12 @@ pub fn resolve_session_working_dir(
 const WORKTREE_BASE_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 
 fn git_ref_exists(repo_root: &str, rev: &str) -> bool {
+    if rev.is_empty() || rev.starts_with('-') {
+        return false;
+    }
     let target = format!("{}^{{commit}}", rev);
     git_command(repo_root)
-        .args(["rev-parse", "--verify", "--quiet", &target])
+        .args(["rev-parse", "--verify", "--quiet", "--end-of-options", &target])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
@@ -22433,8 +22436,12 @@ fn git_fetch_ref_with_timeout(
     branch: &str,
     timeout: std::time::Duration,
 ) -> bool {
+    if remote.is_empty() || remote.starts_with('-') || branch.is_empty() || branch.starts_with('-')
+    {
+        return false;
+    }
     let mut cmd = git_command(repo_root);
-    cmd.args(["fetch", "--no-tags", remote, branch])
+    cmd.args(["fetch", "--no-tags", "--", remote, branch])
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -22493,52 +22500,60 @@ pub fn resolve_worktree_base_ref(
     let remotes = git_list_remotes(repo_root);
     let has_origin = remotes.iter().any(|r| r == "origin");
 
-    // Tier 1: Explicit project setting
-    if let Some(configured) = crate::models::normalize_worktree_base_branch(configured_base_branch)
-    {
-        let matched_remote = remotes.iter().find_map(|remote| {
-            let prefix = format!("{}/", remote);
-            configured
-                .strip_prefix(&prefix)
-                .filter(|b| !b.is_empty())
-                .map(|branch| (remote.as_str(), branch))
-        });
+    // Tier 1: Explicit project setting (defensively re-validated in case of corrupted DB state)
+    match crate::models::validate_and_normalize_worktree_base_branch(configured_base_branch) {
+        Ok(Some(configured)) => {
+            let matched_remote = remotes.iter().find_map(|remote| {
+                let prefix = format!("{}/", remote);
+                configured
+                    .strip_prefix(&prefix)
+                    .filter(|b| !b.is_empty())
+                    .map(|branch| (remote.as_str(), branch))
+            });
 
-        if let Some((remote, branch)) = matched_remote {
-            let _ = git_fetch_ref_with_timeout(
-                repo_root,
-                remote,
-                branch,
-                WORKTREE_BASE_FETCH_TIMEOUT,
-            );
-            if git_ref_exists(repo_root, &configured) {
-                return configured;
-            }
-            if git_ref_exists(repo_root, branch) {
-                return branch.to_string();
-            }
-        } else {
-            if has_origin {
+            if let Some((remote, branch)) = matched_remote {
                 let _ = git_fetch_ref_with_timeout(
                     repo_root,
-                    "origin",
-                    &configured,
+                    remote,
+                    branch,
                     WORKTREE_BASE_FETCH_TIMEOUT,
                 );
-                let origin_ref = format!("origin/{}", configured);
-                if git_ref_exists(repo_root, &origin_ref) {
-                    return origin_ref;
+                if git_ref_exists(repo_root, &configured) {
+                    return configured;
+                }
+                if git_ref_exists(repo_root, branch) {
+                    return branch.to_string();
+                }
+            } else {
+                if has_origin {
+                    let _ = git_fetch_ref_with_timeout(
+                        repo_root,
+                        "origin",
+                        &configured,
+                        WORKTREE_BASE_FETCH_TIMEOUT,
+                    );
+                    let origin_ref = format!("origin/{}", configured);
+                    if git_ref_exists(repo_root, &origin_ref) {
+                        return origin_ref;
+                    }
+                }
+                if git_ref_exists(repo_root, &configured) {
+                    return configured;
                 }
             }
-            if git_ref_exists(repo_root, &configured) {
-                return configured;
-            }
-        }
 
-        eprintln!(
-            "[helix][worktree] WARN: Configured worktree_base_branch '{}' was not found in '{}'; falling back to auto-detection",
-            configured, repo_root
-        );
+            eprintln!(
+                "[helix][worktree] WARN: Configured worktree_base_branch '{}' was not found in '{}'; falling back to auto-detection",
+                configured, repo_root
+            );
+        }
+        Ok(None) => {}
+        Err(reason) => {
+            eprintln!(
+                "[helix][worktree] WARN: Ignoring invalid worktree_base_branch in '{}': {}; falling back to auto-detection",
+                repo_root, reason
+            );
+        }
     }
 
     // Tier 2: Auto-detect remote default branch via refs/remotes/origin/HEAD
@@ -22549,20 +22564,22 @@ pub fn resolve_worktree_base_ref(
         {
             if sym_out.status.success() {
                 let full_ref = String::from_utf8_lossy(&sym_out.stdout).trim().to_string();
-                if let Some(branch) = full_ref.strip_prefix("refs/remotes/origin/") {
-                    if !branch.is_empty() {
+                if let Some(raw_branch) = full_ref.strip_prefix("refs/remotes/origin/") {
+                    if let Ok(Some(branch)) =
+                        crate::models::validate_and_normalize_worktree_base_branch(Some(raw_branch))
+                    {
                         let _ = git_fetch_ref_with_timeout(
                             repo_root,
                             "origin",
-                            branch,
+                            &branch,
                             WORKTREE_BASE_FETCH_TIMEOUT,
                         );
                         let origin_ref = format!("origin/{}", branch);
                         if git_ref_exists(repo_root, &origin_ref) {
                             return origin_ref;
                         }
-                        if git_ref_exists(repo_root, branch) {
-                            return branch.to_string();
+                        if git_ref_exists(repo_root, &branch) {
+                            return branch;
                         }
                     }
                 }
@@ -22638,7 +22655,7 @@ pub fn create_git_worktree_with_base(
     let wt_path_str = wt_path.to_string_lossy().to_string();
 
     let add_out = git_command(&repo_root)
-        .args(["worktree", "add", "-b", trimmed_branch, &wt_path_str, &base_ref])
+        .args(["worktree", "add", "-b", trimmed_branch, "--", &wt_path_str, &base_ref])
         .output()
         .map_err(|e| format!("Failed to run git worktree add: {}", e))?;
     if !add_out.status.success() {
@@ -22705,6 +22722,7 @@ fn create_unique_suffixed_worktree(
         "add",
         "-b",
         &unique_branch,
+        "--",
         &unique_wt_path_str,
     ];
     if let Some(sp) = start_point.map(str::trim).filter(|s| !s.is_empty()) {
@@ -22816,7 +22834,7 @@ pub fn create_or_reuse_git_worktree_from_ref(
     }
 
     // Normal path: neither wt_path nor branch exists.
-    let mut args = vec!["worktree", "add", "-b", trimmed_branch, &wt_path_str];
+    let mut args = vec!["worktree", "add", "-b", trimmed_branch, "--", &wt_path_str];
     if let Some(sp) = trimmed_start_point {
         args.push(sp);
     }
@@ -24243,7 +24261,9 @@ pub async fn update_project_worktree_base_branch(
     project_id: String,
     worktree_base_branch: Option<String>,
 ) -> Result<crate::models::Project, String> {
-    let normalized = crate::models::normalize_worktree_base_branch(worktree_base_branch.as_deref());
+    let normalized = crate::models::validate_and_normalize_worktree_base_branch(
+        worktree_base_branch.as_deref(),
+    )?;
     let now = chrono::Utc::now();
     sqlx::query("UPDATE projects SET worktree_base_branch = ?, updated_at = ? WHERE id = ?")
         .bind(&normalized)

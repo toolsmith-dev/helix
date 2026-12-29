@@ -3,7 +3,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use helix_core::db::init_memory_db;
-use helix_core::models::Project;
+use helix_core::models::{validate_and_normalize_worktree_base_branch, Project};
 use helix_core::secrets::SecretStore;
 use helix_core::service::{
     create_project, create_session, create_session_worktree_with_sink, get_project,
@@ -469,4 +469,225 @@ async fn session_worktree_local_only_repo_falls_back_cleanly_to_local_head() {
     let wt_path = Path::new(wt.worktree_path.as_deref().expect("wt path"));
     assert_eq!(git(wt_path, &["rev-parse", "HEAD"]), head_sha);
     assert!(wt_path.join("local.txt").exists());
+}
+
+#[tokio::test]
+async fn worktree_base_branch_rejects_flag_injection_and_invalid_git_refs() {
+    let db = init_memory_db().await.expect("init db");
+    let project = create_project(
+        &db,
+        "Validation Project".to_string(),
+        String::new(),
+        String::new(),
+        String::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+
+    // Valid values normalize cleanly
+    assert_eq!(
+        validate_and_normalize_worktree_base_branch(None).unwrap(),
+        None
+    );
+    assert_eq!(
+        validate_and_normalize_worktree_base_branch(Some("   ")).unwrap(),
+        None
+    );
+    assert_eq!(
+        validate_and_normalize_worktree_base_branch(Some("  origin/release/v2.0  ")).unwrap(),
+        Some("origin/release/v2.0".to_string())
+    );
+
+    let invalid_inputs = [
+        "--upload-pack=evil",
+        "-f",
+        "-c core.sshCommand=evil",
+        "main branch",
+        "main\tbranch",
+        "main\n--flag",
+        "../escape",
+        "foo..bar",
+        "foo@{0}",
+        "foo.lock",
+        "origin/foo.lock",
+        "/main",
+        "main/",
+        ".hidden",
+        "origin/.hidden",
+        "trailing.",
+        "a//b",
+        "a\\b",
+        "a~1",
+        "a^1",
+        "a:b",
+        "a?b",
+        "a*b",
+        "a[0]",
+        "@",
+    ];
+
+    for bad in invalid_inputs {
+        assert!(
+            validate_and_normalize_worktree_base_branch(Some(bad)).is_err(),
+            "validator should reject invalid worktree_base_branch '{}'",
+            bad
+        );
+        let res =
+            update_project_worktree_base_branch(&db, project.id.clone(), Some(bad.to_string()))
+                .await;
+        assert!(
+            res.is_err(),
+            "update_project_worktree_base_branch should reject '{}'",
+            bad
+        );
+    }
+
+    // DB value remains untouched (None) after rejected updates
+    assert_eq!(
+        get_project(&db, project.id.clone())
+            .await
+            .expect("get project")
+            .worktree_base_branch,
+        None
+    );
+}
+
+#[tokio::test]
+async fn resolve_and_create_worktree_defensively_fall_back_on_corrupted_flag_injection_value() {
+    let (tmp, main_sha) = init_bare_remote_with_branch("main", "main.txt", "main\n");
+    let bare = tmp.path().join("remote.git");
+
+    let local_repo = tmp.path().join("local");
+    let clone_out = Command::new("git")
+        .args(["clone", bare.to_str().unwrap(), local_repo.to_str().unwrap()])
+        .output()
+        .expect("git clone");
+    assert!(clone_out.status.success(), "git clone failed");
+    configure_git_identity(&local_repo);
+    git(&local_repo, &["checkout", "-b", "feature/stale"]);
+    std::fs::write(local_repo.join("stale.txt"), "stale\n").expect("write stale");
+    git(&local_repo, &["add", "."]);
+    git(&local_repo, &["commit", "-m", "stale commit"]);
+
+    // Direct call to resolve_worktree_base_ref with flag-injection string falls back safely to origin/main
+    for injected in ["--upload-pack=evil", "-f", "main branch", "../escape"] {
+        assert_eq!(
+            resolve_worktree_base_ref(local_repo.to_str().unwrap(), Some(injected)),
+            "origin/main",
+            "resolve_worktree_base_ref must ignore invalid '{}' and fall back to origin/main",
+            injected
+        );
+    }
+
+    // Simulate a corrupted DB row bypassing API validation
+    let db = init_memory_db().await.expect("init db");
+    let acp = AcpSessionManager::with_secret_store(Arc::new(SecretStore::default()));
+    let project = create_project(
+        &db,
+        "Corrupted DB Row".to_string(),
+        String::new(),
+        String::new(),
+        local_repo.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+    sqlx::query("UPDATE projects SET worktree_base_branch = ? WHERE id = ?")
+        .bind("--upload-pack=evil")
+        .bind(&project.id)
+        .execute(&db)
+        .await
+        .expect("inject corrupted db row");
+
+    let session = create_session(&db, Some(project.id.clone()), "Defensive".to_string(), None)
+        .await
+        .expect("create session");
+    let wt = create_session_worktree_with_sink(
+        None,
+        &db,
+        &acp,
+        session.id.clone(),
+        Some("helix/defensive-fallback".to_string()),
+    )
+    .await
+    .expect("worktree creation should fall back safely");
+    let wt_path = Path::new(wt.worktree_path.as_deref().expect("wt path"));
+    assert_eq!(git(wt_path, &["rev-parse", "HEAD"]), main_sha);
+    assert!(wt_path.join("main.txt").exists());
+    assert!(!wt_path.join("stale.txt").exists());
+}
+
+#[tokio::test]
+async fn session_worktree_supports_explicit_remote_slash_branch_ref_end_to_end() {
+    let (tmp, _main_sha) = init_bare_remote_with_branch("main", "main.txt", "main\n");
+    let bare = tmp.path().join("remote.git");
+
+    // Push a `release` branch on origin
+    let seed = tmp.path().join("seed");
+    git(&seed, &["checkout", "-b", "release"]);
+    std::fs::write(seed.join("release.txt"), "release remote ref\n").expect("write release");
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-m", "release commit"]);
+    let release_sha = git(&seed, &["rev-parse", "HEAD"]);
+    git(&seed, &["push", "origin", "release"]);
+
+    // Clone locally and check out a stale feature branch
+    let local_repo = tmp.path().join("local");
+    let clone_out = Command::new("git")
+        .args(["clone", bare.to_str().unwrap(), local_repo.to_str().unwrap()])
+        .output()
+        .expect("git clone");
+    assert!(clone_out.status.success(), "git clone failed");
+    configure_git_identity(&local_repo);
+    git(&local_repo, &["checkout", "-b", "feature/stale"]);
+    std::fs::write(local_repo.join("stale.txt"), "stale\n").expect("write stale");
+    git(&local_repo, &["add", "."]);
+    git(&local_repo, &["commit", "-m", "stale commit"]);
+
+    let db = init_memory_db().await.expect("init db");
+    let acp = AcpSessionManager::with_secret_store(Arc::new(SecretStore::default()));
+    let project = create_project(
+        &db,
+        "Remote Ref Project".to_string(),
+        String::new(),
+        String::new(),
+        local_repo.to_string_lossy().to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create project");
+
+    // Configure explicit `<remote>/<branch>` form: "origin/release"
+    let updated = update_project_worktree_base_branch(
+        &db,
+        project.id.clone(),
+        Some("origin/release".to_string()),
+    )
+    .await
+    .expect("set origin/release");
+    assert_eq!(updated.worktree_base_branch.as_deref(), Some("origin/release"));
+
+    let session = create_session(&db, Some(project.id.clone()), "Origin Release".to_string(), None)
+        .await
+        .expect("create session");
+    let wt = create_session_worktree_with_sink(
+        None,
+        &db,
+        &acp,
+        session.id.clone(),
+        Some("helix/from-origin-release".to_string()),
+    )
+    .await
+    .expect("create worktree from origin/release");
+    let wt_path = Path::new(wt.worktree_path.as_deref().expect("wt path"));
+    assert_eq!(git(wt_path, &["rev-parse", "HEAD"]), release_sha);
+    assert!(wt_path.join("release.txt").exists());
+    assert!(!wt_path.join("stale.txt").exists());
 }

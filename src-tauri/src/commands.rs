@@ -108,6 +108,9 @@ pub async fn create_project(
     permission_policy: Option<String>,
     worktree_base_branch: Option<String>,
 ) -> Result<Project, String> {
+    let validated_base_branch = helix_core::models::validate_and_normalize_worktree_base_branch(
+        worktree_base_branch.as_deref(),
+    )?;
     let mut created = service::create_project(
         &db,
         name,
@@ -119,9 +122,7 @@ pub async fn create_project(
         permission_policy,
     )
     .await?;
-    if let Some(base_branch) =
-        helix_core::models::normalize_worktree_base_branch(worktree_base_branch.as_deref())
-    {
+    if let Some(base_branch) = validated_base_branch {
         created =
             service::update_project_worktree_base_branch(&db, created.id.clone(), Some(base_branch))
                 .await?;
@@ -159,6 +160,12 @@ pub async fn update_project(
     accent_color: Option<String>,
     worktree_base_branch: Option<String>,
 ) -> Result<Project, String> {
+    let validated_base_branch = match worktree_base_branch {
+        Some(raw) => Some(
+            helix_core::models::validate_and_normalize_worktree_base_branch(Some(raw.as_str()))?,
+        ),
+        None => None,
+    };
     let mut updated = service::update_project(
         &db,
         &acp_manager,
@@ -172,10 +179,9 @@ pub async fn update_project(
         permission_policy,
     )
     .await?;
-    if let Some(base_branch) = worktree_base_branch {
+    if let Some(base_branch) = validated_base_branch {
         updated =
-            service::update_project_worktree_base_branch(&db, id.clone(), Some(base_branch))
-                .await?;
+            service::update_project_worktree_base_branch(&db, id.clone(), base_branch).await?;
     }
     let sink = sink_for(&app);
     if lifecycle_status.is_some()

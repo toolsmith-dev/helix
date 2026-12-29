@@ -538,7 +538,6 @@ export default function ProjectDetail({
   const handleSaveWorktreeBaseBranch = async (overrideValue?: string) => {
     const raw = overrideValue !== undefined ? overrideValue : worktreeBaseBranch;
     const normalized = raw.trim() || null;
-    setWorktreeBaseBranch(normalized ?? "");
     setIsSavingWorktreeBaseBranch(true);
     setProjectError(null);
     try {

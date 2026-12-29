@@ -1976,6 +1976,10 @@ async fn dispatch_command_core(
 
     match command {
         "create_project" => {
+            let validated_base_branch =
+                helix_core::models::validate_and_normalize_worktree_base_branch(
+                    opt_str_arg(args, "worktreeBaseBranch").as_deref(),
+                )?;
             let mut res = service::create_project(
                 db,
                 str_arg(args, "name")?,
@@ -1987,7 +1991,7 @@ async fn dispatch_command_core(
                 opt_str_arg(args, "permissionPolicy"),
             )
             .await?;
-            if let Some(base_branch) = opt_str_arg(args, "worktreeBaseBranch") {
+            if let Some(base_branch) = validated_base_branch {
                 res = service::update_project_worktree_base_branch(
                     db,
                     res.id.clone(),
@@ -2007,6 +2011,15 @@ async fn dispatch_command_core(
         }
         "update_project" => {
             let id = str_arg(args, "id")?;
+            let validated_base_branch = if args.get("worktreeBaseBranch").is_some() {
+                Some(
+                    helix_core::models::validate_and_normalize_worktree_base_branch(
+                        opt_str_arg(args, "worktreeBaseBranch").as_deref(),
+                    )?,
+                )
+            } else {
+                None
+            };
             let mut res = service::update_project(
                 db,
                 acp,
@@ -2020,13 +2033,9 @@ async fn dispatch_command_core(
                 opt_str_arg(args, "permissionPolicy"),
             )
             .await?;
-            if args.get("worktreeBaseBranch").is_some() {
-                res = service::update_project_worktree_base_branch(
-                    db,
-                    id.clone(),
-                    opt_str_arg(args, "worktreeBaseBranch"),
-                )
-                .await?;
+            if let Some(base_branch) = validated_base_branch {
+                res = service::update_project_worktree_base_branch(db, id.clone(), base_branch)
+                    .await?;
             }
             let lifecycle_status = opt_str_arg(args, "lifecycleStatus");
             let pinned = opt_bool_arg(args, "pinned")?;

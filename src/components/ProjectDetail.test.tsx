@@ -632,4 +632,41 @@ describe("ProjectDetail", () => {
     });
     expect(input.value).toBe("");
   });
+
+  it("preserves worktreeBaseBranch input value and shows error when save fails", async () => {
+    const user = userEvent.setup();
+    const onProjectUpdated = vi.fn();
+    vi.mocked(api.updateProjectWorktreeBaseBranch).mockRejectedValueOnce(
+      new Error("Invalid worktree base branch: branch name cannot start with '-'."),
+    );
+
+    render(
+      <ProjectDetail
+        project={{ ...project, worktreeBaseBranch: "develop" }}
+        onProjectUpdated={onProjectUpdated}
+        onProjectDeleted={vi.fn()}
+        onSessionSelected={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Configuration" }));
+
+    const input = screen.getByLabelText("Worktree Base Branch") as HTMLInputElement;
+    expect(input.value).toBe("develop");
+
+    // Failed Reset to Auto should NOT prematurely clear input state
+    await user.click(screen.getByRole("button", { name: "Reset to Auto" }));
+
+    await waitFor(() => {
+      expect(api.updateProjectWorktreeBaseBranch).toHaveBeenCalledWith(
+        "p1",
+        null,
+      );
+      expect(
+        screen.getByText(/Invalid worktree base branch/i),
+      ).toBeInTheDocument();
+    });
+    expect(input.value).toBe("develop");
+    expect(onProjectUpdated).not.toHaveBeenCalled();
+  });
 });
