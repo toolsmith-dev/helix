@@ -1934,6 +1934,30 @@ export default function SessionView({
       else unlisteners.push(fn);
     });
 
+    listen<Session>("session-updated", (event) => {
+      if (!active || !event.payload?.id) return;
+      const updated = event.payload;
+      setCaptainPlans((prev) => {
+        const idx = prev.findIndex((p) => p.id === updated.id);
+        if (idx === -1) return prev;
+        const existing = prev[idx];
+        if (
+          existing.title === updated.title &&
+          existing.updated_at === updated.updated_at &&
+          existing.agent_connection_id === updated.agent_connection_id &&
+          existing.project_id === updated.project_id
+        ) {
+          return prev;
+        }
+        return prev.map((p) =>
+          p.id === updated.id ? { ...p, ...updated } : p,
+        );
+      });
+    }).then((fn) => {
+      if (!active) fn();
+      else unlisteners.push(fn);
+    });
+
     listen<CaptainMessageEvent>("captain-message", (event) => {
       if (!active || event.payload.sessionId !== session.id) return;
       const incoming = event.payload.message;

@@ -13762,17 +13762,28 @@ async fn send_prompt_inner(
     });
 
     let logged_commands = Arc::new(StdMutex::new(HashSet::<String>::new()));
-    let had_default_title = is_default_session_title(&session.title);
+    let is_first_turn_for_title = !cached.context_sent;
+    let had_default_title = should_auto_title_session(
+        &session.session_kind,
+        &session.title,
+        is_first_turn_for_title,
+    );
     let provisional_title: Option<String> = if had_default_title {
-        let prov = shorten_session_title(&original_content);
-        if !prov.is_empty() && !is_default_session_title(&prov) {
-            if let Ok(updated) = update_session_title(db, session_id.clone(), prov.clone()).await {
-                emit_event(sink.as_ref(), "session-updated", updated);
+        let (prov, should_persist) = initial_provisional_title_for_session(
+            &session.session_kind,
+            &session.title,
+            &original_content,
+        );
+        if should_persist {
+            if let Some(ref prov_title) = prov {
+                if let Ok(updated) =
+                    update_session_title(db, session_id.clone(), prov_title.clone()).await
+                {
+                    emit_event(sink.as_ref(), "session-updated", updated);
+                }
             }
-            Some(prov)
-        } else {
-            None
         }
+        prov
     } else {
         None
     };
@@ -13829,10 +13840,6 @@ async fn send_prompt_inner(
             )
             .await
             {
-                let generated = sanitize_generated_title(&generated_raw);
-                if generated.is_empty() || is_default_session_title(&generated) {
-                    return;
-                }
                 if acp_title_bg
                     .lock()
                     .ok()
@@ -13841,15 +13848,14 @@ async fn send_prompt_inner(
                 {
                     return;
                 }
-                if let Ok(latest) = get_session(&db_bg, session_id_bg.clone()).await {
-                    if can_auto_update_session_title(&latest.title, provisional_bg.as_deref()) {
-                        if let Ok(updated) =
-                            update_session_title(&db_bg, session_id_bg.clone(), generated).await
-                        {
-                            emit_event(sink_bg.as_ref(), "session-updated", updated);
-                        }
-                    }
-                }
+                let _ = apply_auto_generated_session_title(
+                    &db_bg,
+                    sink_bg.as_ref(),
+                    &session_id_bg,
+                    &generated_raw,
+                    provisional_bg.as_deref(),
+                )
+                .await;
             }
         });
         Some(tx)
@@ -14232,7 +14238,10 @@ async fn send_prompt_inner(
                 }
                 SessionUpdate::SessionInfo { title: Some(t) } => {
                     let clean = sanitize_generated_title(&t);
-                    if !clean.is_empty() && !is_default_session_title(&clean) {
+                    if !clean.is_empty()
+                        && !is_default_session_title(&clean)
+                        && !is_bare_planning_draft_title(&clean)
+                    {
                         if let Ok(mut slot) = acp_title_cb.lock() {
                             *slot = Some(clean.clone());
                         }
@@ -14252,22 +14261,14 @@ async fn send_prompt_inner(
                             let sid_mid = session_id_cb.clone();
                             let prov_mid = provisional_title_cb.clone();
                             tokio::spawn(async move {
-                                if let Ok(current) = get_session(&db_mid, sid_mid.clone()).await {
-                                    if can_auto_update_session_title(
-                                        &current.title,
-                                        prov_mid.as_deref(),
-                                    ) {
-                                        if let Ok(updated) =
-                                            update_session_title(&db_mid, sid_mid, clean).await
-                                        {
-                                            emit_event(
-                                                sink_mid.as_ref(),
-                                                "session-updated",
-                                                updated,
-                                            );
-                                        }
-                                    }
-                                }
+                                let _ = apply_auto_generated_session_title(
+                                    &db_mid,
+                                    sink_mid.as_ref(),
+                                    &sid_mid,
+                                    &clean,
+                                    prov_mid.as_deref(),
+                                )
+                                .await;
                             });
                         }
                     }
@@ -15628,18 +15629,14 @@ async fn send_prompt_inner(
 
     if had_default_title {
         if let Some(acp_t) = acp_title.lock().ok().and_then(|g| g.clone()) {
-            let clean = sanitize_generated_title(&acp_t);
-            if !clean.is_empty() && !is_default_session_title(&clean) {
-                if let Ok(current) = get_session(db, session_id.clone()).await {
-                    if can_auto_update_session_title(&current.title, provisional_title.as_deref()) {
-                        if let Ok(updated) =
-                            update_session_title(db, session_id.clone(), clean).await
-                        {
-                            emit_event(sink.as_ref(), "session-updated", updated);
-                        }
-                    }
-                }
-            }
+            let _ = apply_auto_generated_session_title(
+                db,
+                sink.as_ref(),
+                &session_id,
+                &acp_t,
+                provisional_title.as_deref(),
+            )
+            .await;
         }
         if let Some(tx) = turn_done_title_tx {
             let reply_preview: String = final_content.chars().take(400).collect();
@@ -15697,6 +15694,96 @@ pub fn is_default_session_title(title: &str) -> bool {
         || trimmed.eq_ignore_ascii_case("Team session")
 }
 
+/// Returns true for bare placeholder planning titles that carry no user topic yet.
+pub fn is_bare_planning_draft_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    trimmed.eq_ignore_ascii_case("Planning Draft")
+        || trimmed.eq_ignore_ascii_case("New Plan")
+        || trimmed.eq_ignore_ascii_case("Grill Me Draft")
+        || trimmed.eq_ignore_ascii_case("Spec Draft")
+        || trimmed.eq_ignore_ascii_case("Brainstorm Draft")
+}
+
+/// Returns true for auto-derived Plan & Brainstorm titles created by the drawer
+/// (bare mode drafts or `"Grill Me: ..."`, `"Spec: ..."`, `"Brainstorm: ..."`).
+pub fn is_auto_derived_planning_title(title: &str) -> bool {
+    if is_bare_planning_draft_title(title) {
+        return true;
+    }
+    let lower = title.trim().to_ascii_lowercase();
+    lower.starts_with("grill me:")
+        || lower.starts_with("spec:")
+        || lower.starts_with("brainstorm:")
+}
+
+/// Determines whether a session should trigger automatic AI/ACP title generation
+/// on the current prompt turn.
+pub fn should_auto_title_session(session_kind: &str, title: &str, is_first_turn: bool) -> bool {
+    if is_default_session_title(title) {
+        return true;
+    }
+    session_kind.eq_ignore_ascii_case(crate::models::SESSION_KIND_PLANNING)
+        && is_first_turn
+        && is_auto_derived_planning_title(title)
+}
+
+/// Computes `(provisional_title, should_persist_provisional)` for an auto-title-eligible turn.
+///
+/// For planning sessions that already have a topic-derived placeholder (e.g.
+/// `"Grill Me: investigate maybe adding voice mode"`), we keep that immediate
+/// title in place without an extra DB write while tracking it as the provisional
+/// sentinel so a manual user rename is never overwritten.
+pub fn initial_provisional_title_for_session(
+    session_kind: &str,
+    current_title: &str,
+    prompt_content: &str,
+) -> (Option<String>, bool) {
+    let is_planning = session_kind.eq_ignore_ascii_case(crate::models::SESSION_KIND_PLANNING);
+    if is_planning
+        && is_auto_derived_planning_title(current_title)
+        && !is_bare_planning_draft_title(current_title)
+    {
+        return (Some(current_title.to_string()), false);
+    }
+    let prov = shorten_session_title(prompt_content);
+    if !prov.is_empty()
+        && !is_default_session_title(&prov)
+        && !is_bare_planning_draft_title(&prov)
+    {
+        (Some(prov), true)
+    } else if is_planning && is_auto_derived_planning_title(current_title) {
+        (Some(current_title.to_string()), false)
+    } else {
+        (None, false)
+    }
+}
+
+/// Persists a generated title and emits `session-updated` only if the session
+/// still holds a default or matching provisional title (never overwriting a
+/// manual user rename).
+pub async fn apply_auto_generated_session_title(
+    db: &Db,
+    sink: Option<&Arc<dyn EventSink>>,
+    session_id: &str,
+    raw_generated_title: &str,
+    provisional_title: Option<&str>,
+) -> Result<Option<Session>, String> {
+    let generated = sanitize_generated_title(raw_generated_title);
+    if generated.is_empty()
+        || is_default_session_title(&generated)
+        || is_bare_planning_draft_title(&generated)
+    {
+        return Ok(None);
+    }
+    let latest = get_session(db, session_id.to_string()).await?;
+    if !can_auto_update_session_title(&latest.title, provisional_title) {
+        return Ok(None);
+    }
+    let updated = update_session_title(db, session_id.to_string(), generated).await?;
+    emit_event(sink, "session-updated", updated.clone());
+    Ok(Some(updated))
+}
+
 pub fn can_auto_update_session_title(current: &str, provisional: Option<&str>) -> bool {
     if is_default_session_title(current) {
         return true;
@@ -15716,7 +15803,39 @@ pub fn strip_prompt_metadata_for_title(raw: &str) -> String {
                 continue;
             }
         }
+        if let Some(rest) = s.strip_prefix("<planning_mode>") {
+            if let Some(end_idx) = rest.find("</planning_mode>") {
+                s = rest[end_idx + "</planning_mode>".len()..].trim_start();
+                continue;
+            }
+        }
+        if let Some(rest) = s.strip_prefix("<captain_mode>") {
+            if let Some(end_idx) = rest.find("</captain_mode>") {
+                s = rest[end_idx + "</captain_mode>".len()..].trim_start();
+                continue;
+            }
+        }
         break;
+    }
+    // Strip leading planning starter-mode labels if present (e.g. "Grill Me: <topic>",
+    // "Draft Spec / Plan: <topic>", "Freeform Brainstorm: <topic>") so titles reflect
+    // the user's actual topic rather than starter-mode boilerplate.
+    let lower = s.to_ascii_lowercase();
+    for prefix in [
+        "draft spec / plan:",
+        "freeform brainstorm:",
+        "draft spec:",
+        "grill me:",
+        "brainstorm:",
+        "spec:",
+    ] {
+        if lower.starts_with(prefix) {
+            let rest = s[prefix.len()..].trim();
+            if !rest.is_empty() {
+                s = rest;
+            }
+            break;
+        }
     }
     if let Some(after_slash) = s.strip_prefix('/') {
         let mut parts = after_slash.splitn(2, char::is_whitespace);
@@ -15742,7 +15861,13 @@ pub fn sanitize_generated_title(raw: &str) -> String {
         .unwrap_or("");
     let mut cleaned = first_line
         .trim_start_matches(|c: char| c == '#' || c == '-' || c == '*' || c.is_whitespace());
-    for prefix in ["Title:", "title:", "Chat title:", "Session title:"] {
+    for prefix in [
+        "Title:",
+        "title:",
+        "Chat title:",
+        "Session title:",
+        "Plan title:",
+    ] {
         if let Some(rest) = cleaned.strip_prefix(prefix) {
             cleaned = rest.trim();
             break;

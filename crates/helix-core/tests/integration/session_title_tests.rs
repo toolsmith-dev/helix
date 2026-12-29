@@ -56,6 +56,10 @@ fn sanitizes_generated_titles_from_acp_replies() {
         sanitize_generated_title("## `Fix Tab Focus Bug`"),
         "Fix Tab Focus Bug"
     );
+    assert_eq!(
+        sanitize_generated_title("Plan title: \"Voice Mode\""),
+        "Voice Mode"
+    );
 }
 
 #[test]
