@@ -16,7 +16,7 @@ use super::parser::{detect_workflow_format, rewrite_workflow_id};
 use super::schema::{
     validate_workflow_slug, ForkWorkflowInput, SaveWorkflowInput, WorkflowDiagnosticSeverity,
     WorkflowFormat, WorkflowRecord, WorkflowSourceKind, WorkflowSummary, WorkflowTargetScope,
-    WorkflowValidationResult, MAX_WORKFLOW_FILE_BYTES,
+    WorkflowValidationResult, MAX_WORKFLOW_FILE_BYTES, MAX_WORKFLOW_SLUG_LEN,
 };
 use super::validator::validate_workflow as run_validate_workflow;
 
@@ -313,18 +313,16 @@ pub async fn save_workflow_with_dirs(
             let target_file = workflows_dir.join(format!("{}.{}", slug, format.file_extension()));
             ensure_file_not_symlink_and_inside(&target_file, &canonical_root)?;
 
-            // If updating an existing repo workflow with a different slug or extension, remove old file safely.
-            if let Some(ref existing_id) = input.workflow_id {
+            let old_path_to_remove = if let Some(ref existing_id) = input.workflow_id {
                 if let Some(old_key) = existing_id.strip_prefix("repo:") {
-                    if let Some(old_path) =
-                        find_existing_repo_file(&workflows_dir, &canonical_root, old_key)?
-                    {
-                        if old_path != target_file {
-                            let _ = fs::remove_file(&old_path);
-                        }
-                    }
+                    find_existing_repo_file(&workflows_dir, &canonical_root, old_key)?
+                        .filter(|p| p != &target_file)
+                } else {
+                    None
                 }
-            }
+            } else {
+                None
+            };
 
             let mut to_write = normalized_content;
             if !to_write.ends_with('\n') {
@@ -337,6 +335,11 @@ pub async fn save_workflow_with_dirs(
                     e
                 )
             })?;
+
+            // Remove old file only after new file has been written cleanly.
+            if let Some(old_path) = old_path_to_remove {
+                let _ = fs::remove_file(&old_path);
+            }
 
             let target_wf_id = make_repo_workflow_id(&slug);
             get_workflow_with_dirs(db, &target_wf_id, pid, working_dir, home_dir).await
@@ -682,7 +685,13 @@ async fn choose_fork_slug(
         if exists_in_target(&candidate).await? {
             let mut n = 2u32;
             loop {
-                let next = format!("{}-{}", base_slug, n);
+                let suffix = format!("-{}", n);
+                let max_prefix = MAX_WORKFLOW_SLUG_LEN.saturating_sub(suffix.len());
+                let prefix = base_slug
+                    .get(..max_prefix)
+                    .unwrap_or(base_slug)
+                    .trim_end_matches('-');
+                let next = format!("{}{}", prefix, suffix);
                 if !exists_in_target(&next).await? {
                     candidate = next;
                     break;
