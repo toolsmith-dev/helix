@@ -172,13 +172,13 @@ export default function SentQuoteBadge({ text, className }: SentQuoteBadgeProps)
         onMouseLeave={handleMouseLeave}
         onClick={handleTogglePin}
         className={cn(
-          "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-cyan-500/35 bg-cyan-500/15 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 text-xs font-medium transition-colors max-w-[240px] cursor-pointer",
+          "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-cyan-500/35 bg-cyan-500/15 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 text-xs font-medium transition-colors max-w-[min(240px,100%)] min-w-0 cursor-pointer",
           isPinned && "ring-1 ring-cyan-500/50 bg-cyan-500/20",
           className,
         )}
       >
         <Quote className="h-3 w-3 shrink-0 opacity-85" aria-hidden="true" />
-        <span className="truncate">{preview}</span>
+        <span className="min-w-0 truncate">{preview}</span>
       </button>
 
       {isOpen &&

@@ -258,4 +258,22 @@ describe("SentQuoteBadge", () => {
     expect(body.textContent).not.toContain("**");
     expect(body.textContent).not.toContain("```");
   });
+
+  it("applies mobile-safe max-w-[min(240px,100%)] min-w-0 and inner truncate containment classes", () => {
+    render(
+      <SentQuoteBadge text="A very long quoted message that must truncate cleanly inside narrow mobile user bubbles" />,
+    );
+
+    const badge = screen.getByTestId("sent-quote-badge");
+    expect(badge.className).toContain("max-w-[min(240px,100%)]");
+    expect(badge.className).toContain("min-w-0");
+    expect(badge.className).not.toContain("max-w-[240px]");
+
+    const icon = badge.querySelector("svg");
+    expect(icon?.getAttribute("class")).toContain("shrink-0");
+
+    const label = badge.querySelector("span");
+    expect(label?.className).toContain("min-w-0");
+    expect(label?.className).toContain("truncate");
+  });
 });

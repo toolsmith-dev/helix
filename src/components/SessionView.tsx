@@ -12347,15 +12347,15 @@ export default function SessionView({
                     <div
                       className={cn(
                         isCommentOnly
-                          ? "px-2 py-1 rounded-full bg-secondary helix-glass-bubble border-border/70"
-                          : "max-w-[75%] min-w-0 px-4 py-2 rounded-2xl break-words [overflow-wrap:anywhere] rounded-br-none space-y-2 bg-secondary helix-glass-bubble text-secondary-foreground border-border/70",
+                          ? "max-w-full min-w-0 px-2 py-1 rounded-full bg-secondary helix-glass-bubble border-border/70"
+                          : "max-w-[75%] min-w-0 overflow-hidden px-4 py-2 rounded-2xl break-words [overflow-wrap:anywhere] rounded-br-none space-y-2 bg-secondary helix-glass-bubble text-secondary-foreground border-border/70",
                         !isCommentOnly &&
                           !renderUserMarkdown &&
                           "whitespace-pre-wrap",
                       )}
                     >
                       {(msgComments.length > 0 || msgDiffComments.length > 0) && (
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
                           {msgComments.length > 0 && (
                             <button
                               type="button"
@@ -12406,7 +12406,7 @@ export default function SessionView({
                         </div>
                       )}
                       {msgAttachments.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5">
+                        <div className="flex flex-wrap gap-1.5 min-w-0 max-w-full">
                           {msgAttachments.map((att, idx) => {
                             const label =
                               att.name ??
@@ -12426,14 +12426,14 @@ export default function SessionView({
                                   }}
                                   title={`Preview ${label}`}
                                   aria-label={`Preview ${label}`}
-                                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-muted/50 hover:bg-muted text-foreground text-xs border border-border transition-colors max-w-[200px]"
+                                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-muted/50 hover:bg-muted text-foreground text-xs border border-border transition-colors max-w-[min(200px,100%)] min-w-0"
                                 >
                                   <AttachmentThumbnail
                                     att={att}
                                     alt={label}
                                     className="h-5 w-5 rounded object-cover shrink-0 bg-black/20"
                                   />
-                                  <span className="truncate">{label}</span>
+                                  <span className="min-w-0 truncate">{label}</span>
                                 </button>
                               );
                             }
@@ -12446,10 +12446,10 @@ export default function SessionView({
                                 }}
                                 title={`Download ${label}`}
                                 aria-label={`Download ${label}`}
-                                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-muted/50 hover:bg-muted text-foreground text-xs border border-border transition-colors max-w-[240px]"
+                                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-muted/50 hover:bg-muted text-foreground text-xs border border-border transition-colors max-w-[min(240px,100%)] min-w-0"
                               >
                                 <FileText className="h-4 w-4 shrink-0" />
-                                <span className="truncate">{label}</span>
+                                <span className="min-w-0 truncate">{label}</span>
                                 {sizeText && (
                                   <span className="text-[10px] opacity-80 shrink-0">
                                     {sizeText}
@@ -12462,14 +12462,14 @@ export default function SessionView({
                         </div>
                       )}
                       {hasBadges && (
-                        <div className="space-y-1.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="space-y-1.5 min-w-0 max-w-full">
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
                             {msgBadges?.dispatchTarget && (
                               <span
                                 data-testid="sent-dispatch-target-badge"
                                 title={`${t("captain:dispatchTarget.sentBadgePrefix")} ${msgBadges.dispatchTarget.summary}`}
                                 className={cn(
-                                  "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium max-w-[280px]",
+                                  "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium max-w-[min(280px,100%)] min-w-0",
                                   msgBadges.dispatchTarget.tone === "sky"
                                     ? "border-sky-500/35 bg-sky-500/12 text-sky-700 dark:text-sky-300"
                                     : msgBadges.dispatchTarget.tone === "cyan"
@@ -12490,7 +12490,7 @@ export default function SessionView({
                                 ) : (
                                   <Route className="h-3 w-3 shrink-0 opacity-85" />
                                 )}
-                                <span className="truncate">
+                                <span className="min-w-0 truncate">
                                   {msgBadges.dispatchTarget.summary}
                                 </span>
                               </span>
@@ -12508,10 +12508,10 @@ export default function SessionView({
                                 title={t("captain:messageCard.jumpToCardTooltip", {
                                   title: msgBadges.replyToCard.title,
                                 })}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-border/80 bg-background/60 hover:bg-background/90 text-muted-foreground hover:text-foreground text-[11px] font-medium transition-colors max-w-[280px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-border/80 bg-background/60 hover:bg-background/90 text-muted-foreground hover:text-foreground text-[11px] font-medium transition-colors max-w-[min(280px,100%)] min-w-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
                               >
                                 <CornerUpLeft className="h-3 w-3 shrink-0 opacity-80" />
-                                <span className="truncate">
+                                <span className="min-w-0 truncate">
                                   {t("captain:messageCard.replyToCardLabel", {
                                     title: msgBadges.replyToCard.title,
                                   })}
@@ -12524,10 +12524,10 @@ export default function SessionView({
                                   msgBadges.command.description ||
                                   `Command: /${msgBadges.command.name}`
                                 }
-                                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-sky-500/35 bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-mono font-medium max-w-full"
+                                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-sky-500/35 bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-mono font-medium max-w-full min-w-0"
                               >
                                 <Terminal className="h-3 w-3 shrink-0" />
-                                <span className="truncate">
+                                <span className="min-w-0 truncate">
                                   /{msgBadges.command.name}
                                 </span>
                               </span>
@@ -12538,10 +12538,10 @@ export default function SessionView({
                                   msgBadges.skill.description ||
                                   `Skill: ${msgBadges.skill.name}`
                                 }
-                                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-violet-500/35 bg-violet-500/15 text-violet-600 dark:text-violet-300 text-xs font-mono font-medium max-w-full"
+                                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-violet-500/35 bg-violet-500/15 text-violet-600 dark:text-violet-300 text-xs font-mono font-medium max-w-full min-w-0"
                               >
                                 <Sparkles className="h-3 w-3 shrink-0" />
-                                <span className="truncate">
+                                <span className="min-w-0 truncate">
                                   ${msgBadges.skill.name}
                                 </span>
                               </span>
@@ -12567,10 +12567,10 @@ export default function SessionView({
                                       [expandKey]: !prev[expandKey],
                                     }))
                                   }
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-primary/30 bg-primary/15 hover:bg-primary/20 text-primary text-xs font-mono font-medium transition-colors max-w-full cursor-pointer"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-primary/30 bg-primary/15 hover:bg-primary/20 text-primary text-xs font-mono font-medium transition-colors max-w-full min-w-0 cursor-pointer"
                                 >
                                   <Zap className="h-3 w-3 shrink-0 opacity-85" />
-                                  <span className="truncate">
+                                  <span className="min-w-0 truncate">
                                     !{macro.trigger}
                                   </span>
                                   {isExpanded ? (
@@ -12617,14 +12617,14 @@ export default function SessionView({
                                         : displayTitle
                                     }
                                     className={cn(
-                                      "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-xs font-medium max-w-[240px]",
+                                      "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-xs font-medium max-w-[min(240px,100%)] min-w-0",
                                       isDeleted
                                         ? "border-dashed border-border/80 bg-muted/40 text-muted-foreground/80 line-through opacity-75"
                                         : "border-border/80 bg-muted/50 text-foreground",
                                     )}
                                   >
                                     <Icon className="h-3 w-3 shrink-0 opacity-75" />
-                                    <span className="truncate">
+                                    <span className="min-w-0 truncate">
                                       {displayTitle}
                                     </span>
                                   </span>
@@ -12643,10 +12643,10 @@ export default function SessionView({
                                     "captain:workstreamRefs.sentBadgeOpenTitle",
                                     { title: displayTitle },
                                   )}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-indigo-500/35 bg-indigo-500/12 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-xs font-medium transition-colors max-w-[240px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/50"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-indigo-500/35 bg-indigo-500/12 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-xs font-medium transition-colors max-w-[min(240px,100%)] min-w-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/50"
                                 >
                                   <Icon className="h-3 w-3 shrink-0 opacity-85" />
-                                  <span className="truncate">
+                                  <span className="min-w-0 truncate">
                                     {displayTitle}
                                   </span>
                                   <ArrowUpRight className="h-3 w-3 shrink-0 opacity-75" />
@@ -12660,15 +12660,15 @@ export default function SessionView({
                             return (
                               <div
                                 key={`expanded-${macro.trigger}-${macroIdx}`}
-                                className="rounded-lg border border-border/70 bg-background/60 px-2.5 py-2 text-xs space-y-1 text-left"
+                                className="rounded-lg border border-border/70 bg-background/60 px-2.5 py-2 text-xs space-y-1 text-left min-w-0 max-w-full"
                               >
-                                <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                                <div className="flex items-center gap-1.5 min-w-0 text-[11px] font-medium text-muted-foreground">
                                   <Zap className="h-3 w-3 text-primary shrink-0" />
-                                  <span className="font-mono text-foreground">
+                                  <span className="font-mono text-foreground min-w-0 truncate">
                                     !{macro.trigger}
                                   </span>
                                   {macro.description && (
-                                    <span className="truncate">
+                                    <span className="min-w-0 truncate">
                                       — {macro.description}
                                     </span>
                                   )}
