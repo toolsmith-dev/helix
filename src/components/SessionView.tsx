@@ -628,6 +628,53 @@ function formatMessagesLoadError(err: unknown): string | null {
   return null;
 }
 
+function mergePersistedMessagesWithStreamingTail(
+  prev: Message[],
+  nextPersisted: Message[],
+  expectedSessionId: string,
+): Message[] {
+  const tail = prev[prev.length - 1];
+  if (
+    !tail ||
+    !tail.id.startsWith("streaming-") ||
+    tail.session_id !== expectedSessionId
+  ) {
+    return nextPersisted;
+  }
+  const lastPersisted = nextPersisted[nextPersisted.length - 1];
+  if (
+    lastPersisted &&
+    lastPersisted.role === "assistant" &&
+    lastPersisted.content === tail.content
+  ) {
+    return nextPersisted;
+  }
+  return [...nextPersisted, tail];
+}
+
+function computePersistedMessagesSignature(
+  backendId: string,
+  sessionId: string,
+  messages: Message[],
+): string {
+  let count = 0;
+  let totalContentLen = 0;
+  let totalMetaLen = 0;
+  let firstId = "";
+  let lastId = "";
+  for (let i = 0; i < messages.length; i += 1) {
+    const m = messages[i];
+    if (m.id.startsWith("streaming-")) continue;
+    if (count === 0) firstId = m.id;
+    lastId = m.id;
+    count += 1;
+    totalContentLen += m.content.length;
+    if (m.metadata_json) totalMetaLen += m.metadata_json.length;
+    if (m.attachments) totalMetaLen += m.attachments.length;
+  }
+  return `${backendId}::${sessionId}::${count}:${firstId}:${lastId}:${totalContentLen}:${totalMetaLen}`;
+}
+
 function isPendingQueueStateResponse(
   value: unknown,
 ): value is PendingQueueState {
@@ -1158,8 +1205,20 @@ export default function SessionView({
   });
   const isMountedRef = useRef(true);
   const loadMessagesRequestSeqRef = useRef(0);
+  const applyHydratedLiveStateRef = useRef<
+    ((live: Awaited<ReturnType<typeof getSessionLiveState>> | undefined) => void) | null
+  >(null);
   const initializedMessagesKeyRef = useRef<string>(
     `${resolveActiveBackendId()}::${session.id}`,
+  );
+  const lastCachedPersistedSigRef = useRef<string | null>(
+    messagesLoadState.status === "ready"
+      ? computePersistedMessagesSignature(
+          messagesLoadState.backendId,
+          messagesLoadState.sessionId,
+          messages,
+        )
+      : null,
   );
   const [input, setInputState] = useState(() => getSessionDraft(session.id));
   const sessionIdRef = useRef(session.id);
@@ -1183,6 +1242,15 @@ export default function SessionView({
     if (messagesLoadState.backendId !== activeBackendId) {
       return;
     }
+    const nextSig = computePersistedMessagesSignature(
+      activeBackendId,
+      session.id,
+      messages,
+    );
+    if (lastCachedPersistedSigRef.current === nextSig) {
+      return;
+    }
+    lastCachedPersistedSigRef.current = nextSig;
     setCachedSessionMessages(activeBackendId, session.id, messages);
   }, [
     messages,
@@ -3508,15 +3576,27 @@ export default function SessionView({
   const isMessagesForCurrentContext =
     messagesLoadState.sessionId === session.id &&
     messagesLoadState.backendId === activeBackendIdForMessages;
-  const isMessagesReady =
-    isMessagesForCurrentContext && messagesLoadState.status === "ready";
+  const fallbackCachedEntryForContext = useMemo(
+    () =>
+      isMessagesForCurrentContext
+        ? undefined
+        : getCachedSessionMessages(activeBackendIdForMessages, session.id),
+    [activeBackendIdForMessages, session.id, isMessagesForCurrentContext],
+  );
+  const displayMessages = isMessagesForCurrentContext
+    ? messages
+    : (fallbackCachedEntryForContext?.messages ?? []);
+  const isMessagesReady = isMessagesForCurrentContext
+    ? messagesLoadState.status === "ready"
+    : Boolean(fallbackCachedEntryForContext);
   const isMessagesError =
     isMessagesForCurrentContext && messagesLoadState.status === "error";
-  const isMessagesLoading =
-    !isMessagesForCurrentContext || messagesLoadState.status === "loading";
+  const isMessagesLoading = isMessagesForCurrentContext
+    ? messagesLoadState.status === "loading"
+    : !fallbackCachedEntryForContext;
   const isCenteredEmptyChat =
     isMessagesReady &&
-    messages.length === 0 &&
+    displayMessages.length === 0 &&
     !isLoading &&
     !activeTeamworkRun &&
     !isInactiveTile &&
@@ -4615,6 +4695,11 @@ export default function SessionView({
       initializedMessagesKeyRef.current = nextMessagesKey;
       const cached = getCachedSessionMessages(currentBackendId, session.id);
       if (cached) {
+        lastCachedPersistedSigRef.current = computePersistedMessagesSignature(
+          currentBackendId,
+          session.id,
+          cached.messages,
+        );
         setMessages(cached.messages);
         setMessagesLoadState({
           sessionId: session.id,
@@ -4624,6 +4709,7 @@ export default function SessionView({
           fromCache: true,
         });
       } else {
+        lastCachedPersistedSigRef.current = null;
         setMessages([]);
         setMessagesLoadState({
           sessionId: session.id,
@@ -4740,9 +4826,15 @@ export default function SessionView({
           setLiveSubagents([]);
           setLiveCompactions([]);
           setPlanEntries([]);
+          setMessages((prev) =>
+            prev.some((m) => m.id.startsWith("streaming-"))
+              ? prev.filter((m) => !m.id.startsWith("streaming-"))
+              : prev,
+          );
         }
       }
     };
+    applyHydratedLiveStateRef.current = applyHydratedLiveState;
 
     const hydratePendingMessages = async () => {
       try {
@@ -4765,7 +4857,7 @@ export default function SessionView({
 
     const syncSessionState = async () => {
       try {
-        await loadMessages();
+        await loadMessages({ preserveStreaming: true });
         await hydratePendingMessages();
         const runs = await listTeamworkRunsForSession?.(session.id);
         if (active && Array.isArray(runs) && runs.length > 0) {
@@ -4796,7 +4888,7 @@ export default function SessionView({
     };
 
     void Promise.all([
-      loadMessages()
+      loadMessages({ preserveStreaming: true })
         .then(() => {
           if (!active || sessionIdRef.current !== session.id) return;
           return getSessionLiveState?.(session.id)
@@ -4923,36 +5015,35 @@ export default function SessionView({
       setError(null);
       const requestedSessionId = session.id;
       const requestedBackendId = resolveActiveBackendId();
+      const requestSeq = ++loadMessagesRequestSeqRef.current;
       void listMessagesForSession(requestedSessionId)
         .then((data) => {
           if (
             !active ||
             sessionIdRef.current !== requestedSessionId ||
-            resolveActiveBackendId() !== requestedBackendId
+            resolveActiveBackendId() !== requestedBackendId ||
+            requestSeq < loadMessagesRequestSeqRef.current
           ) {
             return;
           }
           const safeData = Array.isArray(data) ? data : [];
+          lastCachedPersistedSigRef.current = computePersistedMessagesSignature(
+            requestedBackendId,
+            requestedSessionId,
+            safeData,
+          );
           setCachedSessionMessages(
             requestedBackendId,
             requestedSessionId,
             safeData,
           );
-          setMessages((prev) => {
-            const tail = prev[prev.length - 1];
-            if (tail && tail.id.startsWith("streaming-")) {
-              const lastPersisted = safeData[safeData.length - 1];
-              if (
-                lastPersisted &&
-                lastPersisted.role === "assistant" &&
-                lastPersisted.content === tail.content
-              ) {
-                return safeData;
-              }
-              return [...safeData, tail];
-            }
-            return safeData;
-          });
+          setMessages((prev) =>
+            mergePersistedMessagesWithStreamingTail(
+              prev,
+              safeData,
+              requestedSessionId,
+            ),
+          );
           setMessagesLoadedForSessionId(requestedSessionId);
           setMessagesLoadState({
             sessionId: requestedSessionId,
@@ -5600,6 +5691,7 @@ export default function SessionView({
 
     return () => {
       active = false;
+      applyHydratedLiveStateRef.current = null;
       if (hasInitialScrolledRef.current) {
         const el = messagesContainerRef.current;
         if (el) {
@@ -6209,7 +6301,9 @@ export default function SessionView({
     };
   }, [session.id, selectedAgentId, isConnectingAgent, isResumeTyping]);
 
-  const loadMessages = async (): Promise<Message[]> => {
+  const loadMessages = async (opts?: {
+    preserveStreaming?: boolean;
+  }): Promise<Message[]> => {
     const requestedSessionId = session.id;
     const requestedBackendId = resolveActiveBackendId();
     const requestSeq = ++loadMessagesRequestSeqRef.current;
@@ -6223,8 +6317,23 @@ export default function SessionView({
     ) {
       return safeData;
     }
+    lastCachedPersistedSigRef.current = computePersistedMessagesSignature(
+      requestedBackendId,
+      requestedSessionId,
+      safeData,
+    );
     setCachedSessionMessages(requestedBackendId, requestedSessionId, safeData);
-    setMessages(safeData);
+    if (opts?.preserveStreaming) {
+      setMessages((prev) =>
+        mergePersistedMessagesWithStreamingTail(
+          prev,
+          safeData,
+          requestedSessionId,
+        ),
+      );
+    } else {
+      setMessages(safeData);
+    }
     setMessagesLoadedForSessionId(requestedSessionId);
     setMessagesLoadState({
       sessionId: requestedSessionId,
@@ -6247,7 +6356,30 @@ export default function SessionView({
       fromCache: false,
     });
     try {
-      await loadMessages();
+      await loadMessages({ preserveStreaming: true });
+      if (
+        !isMountedRef.current ||
+        sessionIdRef.current !== requestedSessionId ||
+        resolveActiveBackendId() !== requestedBackendId
+      ) {
+        return;
+      }
+      try {
+        const live = await getSessionLiveState?.(requestedSessionId);
+        if (
+          isMountedRef.current &&
+          sessionIdRef.current === requestedSessionId &&
+          resolveActiveBackendId() === requestedBackendId &&
+          (live?.isRunning ||
+            (live?.pendingPermissions?.length ?? 0) > 0 ||
+            (live?.consoleEntries?.length ?? 0) > 0 ||
+            (live?.acpLogs?.length ?? 0) > 0)
+        ) {
+          applyHydratedLiveStateRef.current?.(live);
+        }
+      } catch {
+        // Ignore transient live-state hydration errors on retry
+      }
     } catch (err) {
       if (
         !isMountedRef.current ||
@@ -6256,12 +6388,22 @@ export default function SessionView({
       ) {
         return;
       }
-      setMessagesLoadState({
-        sessionId: requestedSessionId,
-        backendId: requestedBackendId,
-        status: "error",
-        error: formatMessagesLoadError(err),
-        fromCache: false,
+      const errMsg = formatMessagesLoadError(err);
+      setMessagesLoadState((prev) => {
+        if (
+          prev.sessionId === requestedSessionId &&
+          prev.backendId === requestedBackendId &&
+          prev.status === "ready"
+        ) {
+          return prev;
+        }
+        return {
+          sessionId: requestedSessionId,
+          backendId: requestedBackendId,
+          status: "error",
+          error: errMsg,
+          fromCache: false,
+        };
       });
     }
   };
@@ -7602,20 +7744,32 @@ export default function SessionView({
             setToolCalls([]);
             setLiveSubagents([]);
             setPlanEntries([]);
+            const backendIdForLoad = resolveActiveBackendId();
+            const requestSeq = ++loadMessagesRequestSeqRef.current;
             const refreshed = await listMessagesForSession(turnSessionId);
             const safeRefreshed = Array.isArray(refreshed) ? refreshed : [];
-            const activeBackendId = resolveActiveBackendId();
-            setCachedSessionMessages(
-              activeBackendId,
-              turnSessionId,
-              safeRefreshed,
-            );
-            if (isMountedRef.current && sessionIdRef.current === turnSessionId) {
+            if (
+              isMountedRef.current &&
+              sessionIdRef.current === turnSessionId &&
+              resolveActiveBackendId() === backendIdForLoad &&
+              requestSeq >= loadMessagesRequestSeqRef.current
+            ) {
+              lastCachedPersistedSigRef.current =
+                computePersistedMessagesSignature(
+                  backendIdForLoad,
+                  turnSessionId,
+                  safeRefreshed,
+                );
+              setCachedSessionMessages(
+                backendIdForLoad,
+                turnSessionId,
+                safeRefreshed,
+              );
               setMessages(safeRefreshed);
               setMessagesLoadedForSessionId(turnSessionId);
               setMessagesLoadState({
                 sessionId: turnSessionId,
-                backendId: activeBackendId,
+                backendId: backendIdForLoad,
                 status: "ready",
                 error: null,
                 fromCache: false,
@@ -10009,22 +10163,22 @@ export default function SessionView({
   }, [isCaptainSession, messages]);
 
   const pendingQuestions = useMemo(
-    () => (!isLoading ? extractPendingQuestions(messages) : []),
-    [isLoading, messages],
+    () => (!isLoading ? extractPendingQuestions(displayMessages) : []),
+    [isLoading, displayMessages],
   );
   const pendingQuestionToolIndex = useMemo(
-    () => findPendingQuestionToolIndex(messages),
-    [messages],
+    () => findPendingQuestionToolIndex(displayMessages),
+    [displayMessages],
   );
   const pendingQuestionMsg =
     pendingQuestionToolIndex !== null && pendingQuestionToolIndex >= 0
-      ? messages[pendingQuestionToolIndex]
+      ? displayMessages[pendingQuestionToolIndex]
       : null;
 
   const captainThreadCards = useMemo<CaptainThreadCardInput[]>(() => {
     if (!isCaptainSession) return [];
     const cards: CaptainThreadCardInput[] = [];
-    for (const msg of messages) {
+    for (const msg of displayMessages) {
       if (msg.role !== "assistant" || msg.visibility === "internal") continue;
       const meta = parseCaptainMessageMetadata(msg.metadata_json);
       const kind = meta?.captainMessageKind;
@@ -10053,7 +10207,7 @@ export default function SessionView({
     return cards;
   }, [
     isCaptainSession,
-    messages,
+    displayMessages,
     resolveCaptainCardNotification,
     actedCaptainCards,
     repliedCardActionsByMessageId,
@@ -10340,7 +10494,7 @@ export default function SessionView({
 
   const timelinePrecomputed = useMemo(() => {
     const timelineMessages = buildTimelineMessagesWithTeamworkPrompt(
-      messages,
+      displayMessages,
       activeTeamworkRun,
     );
     const teamworkCardInsertIndex = computeTeamworkCardInsertIndex(
@@ -10396,7 +10550,7 @@ export default function SessionView({
       );
       if (!cleanContent || hasBadges) continue;
       const match = extractAnsweredQuestionMatchForUserMessage(
-        messages,
+        displayMessages,
         idx,
         {
           requireExplicitMatch: isCaptainSession || isPlanningSession,
@@ -10466,7 +10620,7 @@ export default function SessionView({
           captainMeta?.captainMessageKind === "question";
         const inlineQuestions = parsedTc
           ? extractInlineAskQuestionsForToolMessage(
-              messages,
+              displayMessages,
               idx,
               parsedTc,
               { allowEmptyOptions: isCaptainQuestionMsg },
@@ -10498,7 +10652,7 @@ export default function SessionView({
         if (activeSettings.showToolCalls) {
           if (parsedTc) {
             const normalizedTc = normalizePersistedAskQuestionToolCall(
-              messages,
+              displayMessages,
               idx,
               parsedTc,
             );
@@ -10532,7 +10686,7 @@ export default function SessionView({
       visibleEntries,
     };
   }, [
-    messages,
+    displayMessages,
     activeTeamworkRun,
     visibleMessageCount,
     agentSkills,
@@ -11873,13 +12027,14 @@ export default function SessionView({
                   : "gap-5 py-5",
               )}
             >
-        {messages.length === 0 &&
-          !(
-            isLoading ||
-            Boolean(streamingThought) ||
-            toolCalls.length > 0 ||
-            planEntries.length > 0
-          ) &&
+        {displayMessages.length === 0 &&
+          (!isMessagesForCurrentContext ||
+            !(
+              isLoading ||
+              Boolean(streamingThought) ||
+              toolCalls.length > 0 ||
+              planEntries.length > 0
+            )) &&
           (isMessagesLoading ? (
             <div
               data-testid="messages-loading-state"
@@ -14940,7 +15095,7 @@ export default function SessionView({
                 )}
               {showFullControls &&
                 isMessagesReady &&
-                messages.length === 0 &&
+                displayMessages.length === 0 &&
                 !isInactiveTile &&
                 !isMobileCompactComposer &&
                 onChangeSessionProject &&

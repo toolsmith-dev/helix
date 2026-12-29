@@ -1,3 +1,4 @@
+import { useLayoutEffect } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -7,11 +8,22 @@ import * as api from "../api";
 import {
   clearAllCachedSessionMessages,
   clearCachedSessionMessages,
+  setCachedSessionMessages,
 } from "../utils/sessionMessagesCache";
 import type { Message, Session } from "../types";
 import { baseSession, resetSessionViewMocks } from "./sessionViewTestHelpers";
 
 const activeBackendMock = { id: "local" };
+type EventHandler = (event: { payload: unknown }) => void;
+const eventListeners = new Map<string, Set<EventHandler>>();
+
+function emitBackendEvent(eventName: string, payload: unknown) {
+  const handlers = eventListeners.get(eventName);
+  if (!handlers) return;
+  for (const fn of Array.from(handlers)) {
+    fn({ payload });
+  }
+}
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(),
@@ -24,6 +36,17 @@ vi.mock("../backend", async (importOriginal) => {
     isTauriEnv: vi.fn(() => true),
     getActiveBackendId: () => activeBackendMock.id,
     getActiveRemoteBackend: () => null,
+    backendListen: vi.fn(async (eventName: string, handler: EventHandler) => {
+      let set = eventListeners.get(eventName);
+      if (!set) {
+        set = new Set();
+        eventListeners.set(eventName, set);
+      }
+      set.add(handler);
+      return () => {
+        set?.delete(handler);
+      };
+    }),
   };
 });
 
@@ -68,7 +91,10 @@ const childSession: Session = {
 describe("SessionView loading gate & stale-while-revalidate message cache", () => {
   beforeEach(() => {
     activeBackendMock.id = "local";
+    eventListeners.clear();
     resetSessionViewMocks(api, listen);
+    vi.mocked(api.listMessagesForSession).mockReset().mockResolvedValue([]);
+    vi.mocked(api.getSessionLiveState).mockReset().mockResolvedValue(null);
     clearAllCachedSessionMessages();
   });
 
@@ -503,6 +529,311 @@ describe("SessionView loading gate & stale-while-revalidate message cache", () =
     expect(screen.getByText("History from Session A")).toBeInTheDocument();
     expect(
       screen.queryByTestId("messages-loading-state"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("never paints Session A messages under Session B header on the immediate commit frame before effects run", async () => {
+    const sessionA: Session = {
+      ...baseSession,
+      id: "sess-frame-a",
+      title: "Session Frame A",
+    };
+    const sessionB: Session = {
+      ...baseSession,
+      id: "sess-frame-b",
+      title: "Session Frame B",
+    };
+
+    vi.mocked(api.listMessagesForSession).mockResolvedValueOnce([
+      {
+        id: "m-frame-a",
+        session_id: sessionA.id,
+        role: "assistant",
+        content: "SECRET_FROM_SESSION_A",
+        created_at: "2026-12-29T00:00:01Z",
+      },
+    ]);
+
+    const observedFrames: Array<{
+      sessionId: string;
+      sawSessionAMessage: boolean;
+      sawLoadingState: boolean;
+    }> = [];
+
+    function FrameObserver({ session }: { session: Session }) {
+      // Runs synchronously on the DOM commit of the render BEFORE passive useEffect runs
+      useLayoutEffect(() => {
+        const text = document.body.textContent ?? "";
+        observedFrames.push({
+          sessionId: session.id,
+          sawSessionAMessage: text.includes("SECRET_FROM_SESSION_A"),
+          sawLoadingState: Boolean(
+            document.querySelector('[data-testid="messages-loading-state"]'),
+          ),
+        });
+      });
+      return <SessionView session={session} onBack={vi.fn()} />;
+    }
+
+    const { rerender } = render(<FrameObserver session={sessionA} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("SECRET_FROM_SESSION_A")).toBeInTheDocument();
+    });
+
+    observedFrames.length = 0;
+    const pendingB = createDeferred<Message[]>();
+    vi.mocked(api.listMessagesForSession).mockReturnValueOnce(pendingB.promise);
+
+    rerender(<FrameObserver session={sessionB} />);
+
+    // Even on the VERY FIRST DOM commit frame for Session B (before useEffect resets state),
+    // Session A's message must NEVER appear in the DOM and the loading state must render immediately.
+    const sessionBFrames = observedFrames.filter(
+      (f) => f.sessionId === sessionB.id,
+    );
+    expect(sessionBFrames.length).toBeGreaterThan(0);
+    expect(sessionBFrames.every((f) => !f.sawSessionAMessage)).toBe(true);
+    expect(sessionBFrames[0].sawLoadingState).toBe(true);
+  });
+
+  it("preserves active streaming-* output during background revalidation and coordinates syncRemoteTurnStart sequencing", async () => {
+    const initialPersisted: Message[] = [
+      {
+        id: "m-persisted-1",
+        session_id: baseSession.id,
+        role: "user",
+        content: "Run the deploy checks",
+        created_at: "2026-12-29T00:00:01Z",
+      },
+    ];
+    setCachedSessionMessages("local", baseSession.id, initialPersisted);
+
+    const bgRevalidation = createDeferred<Message[]>();
+    const remoteTurnFetch = createDeferred<Message[]>();
+    vi.mocked(api.listMessagesForSession)
+      .mockReturnValueOnce(bgRevalidation.promise)
+      .mockReturnValueOnce(remoteTurnFetch.promise);
+
+    render(<SessionView session={baseSession} onBack={vi.fn()} />);
+
+    // Wait for event listeners to attach
+    await waitFor(() => {
+      expect(eventListeners.has("prompt-update")).toBe(true);
+    });
+
+    // Cached message renders immediately while background revalidation is still pending
+    expect(screen.getByText("Run the deploy checks")).toBeInTheDocument();
+
+    // A live streaming delta arrives on the active session (triggers syncRemoteTurnStart + streaming-* tail)
+    await act(async () => {
+      emitBackendEvent("prompt-update", {
+        session_id: baseSession.id,
+        type: "delta",
+        delta: "Streaming live deployment status...",
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Streaming live deployment status..."),
+      ).toBeInTheDocument();
+    });
+
+    // Now the newer syncRemoteTurnStart fetch resolves first with updated persisted history
+    await act(async () => {
+      remoteTurnFetch.resolve([
+        ...initialPersisted,
+        {
+          id: "m-persisted-2",
+          session_id: baseSession.id,
+          role: "user",
+          content: "Follow-up from remote device",
+          created_at: "2026-12-29T00:00:10Z",
+        },
+      ]);
+      await remoteTurnFetch.promise;
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Follow-up from remote device"),
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText("Streaming live deployment status..."),
+    ).toBeInTheDocument();
+
+    // Now the stale earlier background revalidation resolves with OLDER data —
+    // must be ignored (must NOT overwrite newer syncRemoteTurnStart or wipe the streaming-* tail!)
+    await act(async () => {
+      bgRevalidation.resolve(initialPersisted);
+      await bgRevalidation.promise;
+    });
+
+    expect(
+      screen.getByText("Follow-up from remote device"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Streaming live deployment status..."),
+    ).toBeInTheDocument();
+
+    // Also verify ws-connected -> syncSessionState -> loadMessages({ preserveStreaming: true })
+    // preserves the active streaming-* tail when it resolves directly!
+    const wsSyncFetch = createDeferred<Message[]>();
+    vi.mocked(api.listMessagesForSession).mockReturnValueOnce(wsSyncFetch.promise);
+    vi.mocked(api.getSessionLiveState).mockResolvedValueOnce({
+      sessionId: baseSession.id,
+      isRunning: true,
+      startedAtMs: Date.now(),
+      streamingText: "Streaming live deployment status...",
+      streamingThought: "",
+      toolCalls: [],
+      plan: [],
+      pendingPermissions: [],
+      subagents: [],
+      compactions: [],
+      consoleEntries: [],
+      acpLogs: [],
+    });
+
+    await act(async () => {
+      emitBackendEvent("ws-connected", {});
+    });
+
+    await act(async () => {
+      wsSyncFetch.resolve([
+        ...initialPersisted,
+        {
+          id: "m-persisted-2",
+          session_id: baseSession.id,
+          role: "user",
+          content: "Follow-up from remote device",
+          created_at: "2026-12-29T00:00:10Z",
+        },
+      ]);
+      await wsSyncFetch.promise;
+    });
+
+    expect(
+      screen.getByText("Follow-up from remote device"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Streaming live deployment status..."),
+    ).toBeInTheDocument();
+  });
+
+  it("re-hydrates live state on successful Retry and ignores late retry error if ws-connected already recovered", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listMessagesForSession).mockRejectedValueOnce(
+      new Error("Offline"),
+    );
+
+    const first = render(
+      <SessionView session={baseSession} onBack={vi.fn()} />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("messages-load-error-state"),
+      ).toBeInTheDocument();
+    });
+
+    // Retry succeeds and re-hydrates an active live streaming turn
+    vi.mocked(api.listMessagesForSession).mockResolvedValueOnce([
+      {
+        id: "m-retry-1",
+        session_id: baseSession.id,
+        role: "user",
+        content: "Keep working",
+        created_at: "2026-12-29T00:00:01Z",
+      },
+    ]);
+    vi.mocked(api.getSessionLiveState).mockResolvedValueOnce({
+      sessionId: baseSession.id,
+      isRunning: true,
+      startedAtMs: Date.now(),
+      streamingText: "Hydrated live output after retry",
+      streamingThought: "",
+      toolCalls: [],
+      plan: [],
+      pendingPermissions: [],
+      subagents: [],
+      compactions: [],
+      consoleEntries: [],
+      acpLogs: [],
+    });
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Keep working")).toBeInTheDocument();
+      expect(
+        screen.getByText("Hydrated live output after retry"),
+      ).toBeInTheDocument();
+    });
+    first.unmount();
+
+    // Concurrent ws-connected recovery before a slow Retry rejects must NOT revert status to error
+    clearAllCachedSessionMessages();
+    const sessionRace: Session = {
+      ...baseSession,
+      id: "sess-retry-race",
+    };
+    vi.mocked(api.listMessagesForSession).mockRejectedValueOnce(
+      new Error("Initial failure"),
+    );
+    render(<SessionView session={sessionRace} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("messages-load-error-state"),
+      ).toBeInTheDocument();
+    });
+
+    const slowRetry = createDeferred<Message[]>();
+    const wsRecovery = createDeferred<Message[]>();
+    vi.mocked(api.listMessagesForSession)
+      .mockReturnValueOnce(slowRetry.promise)
+      .mockReturnValueOnce(wsRecovery.promise);
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByTestId("messages-loading-state")).toBeInTheDocument();
+
+    // ws-connected syncs and resolves while slowRetry is still in flight
+    await act(async () => {
+      emitBackendEvent("ws-connected", {});
+    });
+    await act(async () => {
+      wsRecovery.resolve([
+        {
+          id: "m-ws-recovered",
+          session_id: sessionRace.id,
+          role: "assistant",
+          content: "Recovered via ws-connected",
+          created_at: "2026-12-29T00:00:05Z",
+        },
+      ]);
+      await wsRecovery.promise;
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Recovered via ws-connected"),
+      ).toBeInTheDocument();
+    });
+
+    // Now the earlier slowRetry rejects — must NOT overwrite ready state with error UI!
+    await act(async () => {
+      slowRetry.reject(new Error("Stale retry timeout"));
+      await slowRetry.promise.catch(() => {});
+    });
+
+    expect(
+      screen.getByText("Recovered via ws-connected"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("messages-load-error-state"),
     ).not.toBeInTheDocument();
   });
 });

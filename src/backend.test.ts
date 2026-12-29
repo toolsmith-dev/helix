@@ -26,6 +26,11 @@ import {
   updateRemoteBackend,
   validateServerUrl,
 } from "./backend";
+import {
+  clearAllCachedSessionMessages,
+  getCachedSessionMessages,
+  setCachedSessionMessages,
+} from "./utils/sessionMessagesCache";
 
 describe("backend transport & device pairing", () => {
   beforeEach(() => {
@@ -1129,5 +1134,73 @@ describe("remote connection state machine", () => {
     expect(reconnectHandler).toHaveBeenCalledTimes(1);
 
     unlisten();
+  });
+
+  it("invalidates cached session messages on backend switch, URL change, and backend removal without wiping on no-op active set", () => {
+    clearAllCachedSessionMessages();
+    const backends = [
+      {
+        id: "remote-a",
+        name: "Server A",
+        url: "http://192.168.1.10:7878",
+        token: "tok-a",
+      },
+      {
+        id: "remote-b",
+        name: "Server B",
+        url: "http://192.168.1.20:7878",
+        token: "tok-b",
+      },
+    ];
+    localStorage.setItem("helix_remote_backends", JSON.stringify(backends));
+    localStorage.removeItem("helix_active_backend");
+    // Without ACTIVE_BACKEND_KEY set in web mode, getActiveBackendId() defaults to remotes[0] ("remote-a")
+    expect(getActiveBackendId()).toBe("remote-a");
+
+    const msgA = [
+      {
+        id: "ma-1",
+        session_id: "s1",
+        role: "assistant" as const,
+        content: "From Server A",
+        created_at: "2026-12-29T00:00:00Z",
+      },
+    ];
+    const msgB = [
+      {
+        id: "mb-1",
+        session_id: "s1",
+        role: "assistant" as const,
+        content: "From Server B",
+        created_at: "2026-12-29T00:00:00Z",
+      },
+    ];
+    setCachedSessionMessages("remote-a", "s1", msgA);
+    setCachedSessionMessages("remote-b", "s1", msgB);
+
+    // Explicitly setting the already-active default backend does NOT wipe the cache
+    setActiveBackendId("remote-a");
+    expect(getCachedSessionMessages("remote-a", "s1")?.messages).toEqual(msgA);
+    expect(getCachedSessionMessages("remote-b", "s1")?.messages).toEqual(msgB);
+
+    // Renaming without changing URL keeps cached messages intact
+    updateRemoteBackend("remote-a", { name: "Server A Renamed" });
+    expect(getCachedSessionMessages("remote-a", "s1")?.messages).toEqual(msgA);
+
+    // Changing URL invalidates cached messages for that backend only
+    updateRemoteBackend("remote-a", { url: "http://192.168.1.99:7878" });
+    expect(getCachedSessionMessages("remote-a", "s1")).toBeUndefined();
+    expect(getCachedSessionMessages("remote-b", "s1")?.messages).toEqual(msgB);
+
+    // Removing an inactive backend clears its cached messages without wiping the active backend's cache
+    setCachedSessionMessages("remote-a", "s1", msgA);
+    removeRemoteBackend("remote-b");
+    expect(getCachedSessionMessages("remote-b", "s1")).toBeUndefined();
+    expect(getCachedSessionMessages("remote-a", "s1")?.messages).toEqual(msgA);
+
+    // Switching to a different backend ID clears all cached messages
+    setActiveBackendId("other-backend");
+    expect(getCachedSessionMessages("remote-a", "s1")).toBeUndefined();
+    clearAllCachedSessionMessages();
   });
 });

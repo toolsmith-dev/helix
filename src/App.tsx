@@ -2738,6 +2738,16 @@ function App() {
   };
 
   const handleProjectDeleted = (id: string) => {
+    const projectSessionIds = new Set<string>();
+    for (const s of openSessions) {
+      if (s.project_id === id) projectSessionIds.add(s.id);
+    }
+    for (const s of sessionsByProject[id] ?? []) {
+      projectSessionIds.add(s.id);
+    }
+    for (const sid of projectSessionIds) {
+      clearCachedSessionMessages(sid);
+    }
     setProjects((prev) => prev.filter((p) => p.id !== id));
     setOpenSessions((prev) => prev.filter((s) => s.project_id !== id));
     setSessionsByProject((prev) => {
