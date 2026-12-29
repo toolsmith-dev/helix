@@ -7687,6 +7687,40 @@ pub async fn handle_start_workflow(
     }))
 }
 
+pub async fn handle_resolve_workflow_gate(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let run_id = opt_str(args, "runId")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'runId'."))?
+        .to_string();
+    let task_id = opt_str(args, "taskId")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'taskId'."))?
+        .to_string();
+    let decision = opt_str(args, "decision")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'decision'."))?
+        .to_string();
+    let note = opt_str(args, "note").map(str::to_string);
+    let route_to = opt_str(args, "routeTo").map(str::to_string);
+
+    let res = crate::teamwork::engine::resolve_workflow_gate(
+        ctx.sink.cloned(),
+        ctx.db.clone(),
+        Arc::clone(&ctx.acp_manager),
+        crate::teamwork::ResolveWorkflowGateInput {
+            run_id,
+            task_id,
+            decision,
+            note,
+            route_to,
+        },
+    )
+    .await
+    .map_err(AppControlError::action_failed)?;
+
+    serde_json::to_value(&res).map_err(|e| AppControlError::action_failed(e.to_string()))
+}
+
 pub async fn handle_list_team_presets(
     ctx: &WorkspaceContext<'_>,
     args: &Map<String, Value>,
@@ -7992,6 +8026,7 @@ pub fn call_workspace_tool<'a>(
             "app_validate_workflow" => handle_validate_workflow(ctx, args).await,
             "app_manage_workflow" => handle_manage_workflow(ctx, args).await,
             "app_start_workflow" => handle_start_workflow(ctx, args).await,
+            "app_resolve_workflow_gate" => handle_resolve_workflow_gate(ctx, args).await,
             "app_sync_project_worker" => handle_sync_project_worker(ctx, args).await,
             "app_schedule_wakeup" => {
                 let sid = ctx

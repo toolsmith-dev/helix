@@ -151,6 +151,11 @@ impl TemplateContext {
                         seeded.entry(key.to_string()).or_insert(Value::Null);
                     }
                 }
+                if task.node_kind == "human_gate" {
+                    for key in ["decision", "note", "resolvedAt"] {
+                        seeded.entry(key.to_string()).or_insert(Value::Null);
+                    }
+                }
                 if !seeded.is_empty() {
                     ctx.steps.insert(task.task_key.clone(), seeded);
                 }
@@ -355,6 +360,23 @@ pub fn evaluate_when_expr(expr: &str, ctx: &TemplateContext) -> Result<bool, Str
     let ast = parse_expr(inner)?;
     let value = eval_expr(&ast, ctx)?;
     Ok(is_truthy(&value))
+}
+
+/// Evaluates a single `${{ ... }}` (or bare) template expression and returns its typed JSON value.
+/// Useful for resolving array-valued references such as `previewArtifacts: ["${{ steps.x.outputs.screenshots }}"]`.
+pub fn evaluate_template_value(expr: &str, ctx: &TemplateContext) -> Result<Value, String> {
+    let trimmed = expr.trim();
+    if trimmed.is_empty() {
+        return Err("Empty template expression".to_string());
+    }
+
+    let inner = unwrap_template_expression(trimmed)?;
+    if inner.is_empty() {
+        return Err("Empty template expression '${{ }}'".to_string());
+    }
+
+    let ast = parse_expr(inner)?;
+    eval_expr(&ast, ctx)
 }
 
 /// Validates structured step outputs against the step's declared `outputs:` schema.
