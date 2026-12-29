@@ -7119,6 +7119,183 @@ pub async fn handle_get_usage_and_quotas(
     }))
 }
 
+async fn resolve_optional_workflow_project_id(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Option<String>, AppControlError> {
+    if let Some(pid) = opt_str(args, "projectId") {
+        Ok(Some(resolve_project(ctx.db, pid).await?.id))
+    } else if let Some(pname) = opt_str(args, "projectName") {
+        match resolve_project_or_standalone(ctx.db, pname).await? {
+            ProjectTarget::Project(p) => Ok(Some(p.id)),
+            ProjectTarget::Standalone => Ok(None),
+        }
+    } else {
+        Ok(None)
+    }
+}
+
+fn parse_optional_workflow_format(
+    args: &Map<String, Value>,
+) -> Result<Option<crate::workflows::WorkflowFormat>, AppControlError> {
+    let Some(raw) = opt_str(args, "format") else {
+        return Ok(None);
+    };
+    let parsed: crate::workflows::WorkflowFormat =
+        serde_json::from_value(Value::String(raw.to_string())).map_err(|e| {
+            AppControlError::invalid_params(format!("Invalid workflow format '{}': {}", raw, e))
+        })?;
+    Ok(Some(parsed))
+}
+
+fn parse_required_workflow_target_scope(
+    args: &Map<String, Value>,
+) -> Result<crate::workflows::WorkflowTargetScope, AppControlError> {
+    let raw = opt_str(args, "targetScope")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'targetScope'."))?;
+    serde_json::from_value(Value::String(raw.to_string())).map_err(|e| {
+        AppControlError::invalid_params(format!("Invalid targetScope '{}': {}", raw, e))
+    })
+}
+
+pub async fn handle_list_workflows(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let project_id = resolve_optional_workflow_project_id(ctx, args).await?;
+    let mut workflows = crate::workflows::list_workflows(ctx.db, project_id.as_deref())
+        .await
+        .map_err(AppControlError::action_failed)?;
+
+    if let Some(sk) = opt_str(args, "sourceKind") {
+        workflows.retain(|w| w.source_kind.as_str() == sk);
+    }
+    if let Some(cat) = opt_str(args, "category") {
+        let cat_lower = cat.to_ascii_lowercase();
+        workflows.retain(|w| w.category.to_ascii_lowercase() == cat_lower);
+    }
+    if let Some(q) = opt_str(args, "query") {
+        let ql = q.to_ascii_lowercase();
+        workflows.retain(|w| {
+            w.slug.to_ascii_lowercase().contains(&ql)
+                || w.name.to_ascii_lowercase().contains(&ql)
+                || w.description.to_ascii_lowercase().contains(&ql)
+                || w.workflow_id.to_ascii_lowercase().contains(&ql)
+        });
+    }
+    if args.get("includeShadowed").and_then(|v| v.as_bool()) == Some(false) {
+        workflows.retain(|w| w.shadowed_by.is_none());
+    }
+
+    let count = workflows.len();
+    Ok(json!({
+        "workflows": workflows,
+        "count": count,
+    }))
+}
+
+pub async fn handle_get_workflow(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let workflow_id = opt_str(args, "workflowId")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'workflowId'."))?;
+    let project_id = resolve_optional_workflow_project_id(ctx, args).await?;
+    let workflow = crate::workflows::get_workflow(ctx.db, workflow_id, project_id.as_deref())
+        .await
+        .map_err(AppControlError::action_failed)?;
+    Ok(json!({ "workflow": workflow }))
+}
+
+pub async fn handle_validate_workflow(
+    _ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let raw_content = args
+        .get("rawContent")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'rawContent'."))?;
+    let format = parse_optional_workflow_format(args)?;
+    let result = crate::workflows::validate_workflow(raw_content, format);
+    serde_json::to_value(result).map_err(|e| AppControlError::internal(e.to_string()))
+}
+
+pub async fn handle_manage_workflow(
+    ctx: &WorkspaceContext<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value, AppControlError> {
+    let action = opt_str(args, "action")
+        .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+    let project_id = resolve_optional_workflow_project_id(ctx, args).await?;
+
+    match action {
+        "save" => {
+            let target_scope = parse_required_workflow_target_scope(args)?;
+            let raw_content = args
+                .get("rawContent")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'rawContent'."))?
+                .to_string();
+            let format = parse_optional_workflow_format(args)?;
+            let input = crate::workflows::SaveWorkflowInput {
+                target_scope,
+                project_id,
+                slug: opt_str(args, "slug").map(str::to_string),
+                workflow_id: opt_str(args, "workflowId").map(str::to_string),
+                format,
+                raw_content,
+            };
+            let saved = crate::workflows::save_workflow(ctx.db, input)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "workflows");
+            Ok(json!({
+                "action": "save",
+                "workflow": saved,
+            }))
+        }
+        "delete" => {
+            let workflow_id = opt_str(args, "workflowId")
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'workflowId'."))?;
+            crate::workflows::delete_workflow(ctx.db, workflow_id, project_id.as_deref())
+                .await
+                .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "workflows");
+            Ok(json!({
+                "action": "delete",
+                "workflowId": workflow_id,
+                "deleted": true,
+            }))
+        }
+        "fork" => {
+            let source_workflow_id = opt_str(args, "sourceWorkflowId")
+                .ok_or_else(|| {
+                    AppControlError::invalid_params("Missing required 'sourceWorkflowId'.")
+                })?
+                .to_string();
+            let target_scope = parse_required_workflow_target_scope(args)?;
+            let input = crate::workflows::ForkWorkflowInput {
+                source_workflow_id,
+                target_scope,
+                slug: opt_str(args, "slug").map(str::to_string),
+                project_id,
+            };
+            let forked = crate::workflows::fork_workflow(ctx.db, input)
+                .await
+                .map_err(AppControlError::action_failed)?;
+            emit_app_control_changed(ctx.sink, "workflows");
+            Ok(json!({
+                "action": "fork",
+                "workflow": forked,
+            }))
+        }
+        other => Err(AppControlError::invalid_params(format!(
+            "Unsupported action '{}'. Expected 'save', 'delete', or 'fork'.",
+            other
+        ))),
+    }
+}
+
 pub async fn handle_list_team_presets(
     ctx: &WorkspaceContext<'_>,
     args: &Map<String, Value>,
@@ -7419,6 +7596,10 @@ pub fn call_workspace_tool<'a>(
             "app_get_usage_and_quotas" => handle_get_usage_and_quotas(ctx, args).await,
             "app_list_team_presets" => handle_list_team_presets(ctx, args).await,
             "app_manage_team_preset" => handle_manage_team_preset(ctx, args).await,
+            "app_list_workflows" => handle_list_workflows(ctx, args).await,
+            "app_get_workflow" => handle_get_workflow(ctx, args).await,
+            "app_validate_workflow" => handle_validate_workflow(ctx, args).await,
+            "app_manage_workflow" => handle_manage_workflow(ctx, args).await,
             "app_sync_project_worker" => handle_sync_project_worker(ctx, args).await,
             "app_schedule_wakeup" => {
                 let sid = ctx

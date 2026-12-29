@@ -52,6 +52,10 @@ pub const WORKSPACE_TOOL_NAMES: &[&str] = &[
     "app_get_usage_and_quotas",
     "app_list_team_presets",
     "app_manage_team_preset",
+    "app_list_workflows",
+    "app_get_workflow",
+    "app_validate_workflow",
+    "app_manage_workflow",
     "app_sync_project_worker",
     "app_schedule_wakeup",
     "app_list_wakeups",
@@ -1227,6 +1231,65 @@ pub fn app_control_extended_tool_definitions() -> Value {
                     "autoRunPlan": { "type": "boolean" },
                     "autoApproveWorkers": { "type": "boolean" },
                     "autoMergeWorktrees": { "type": "boolean" }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": "app_list_workflows",
+            "description": "List available Helix Workflows with precedence (Repo > Workspace > Built-in Blueprints) and optional project, sourceKind, category, or search query filtering.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "projectName": { "type": "string" },
+                    "sourceKind": { "type": "string", "enum": ["repo", "workspace", "builtin"] },
+                    "category": { "type": "string" },
+                    "query": { "type": "string" },
+                    "includeShadowed": { "type": "boolean", "description": "Include lower-precedence shadowed workflows (default true)." }
+                }
+            }
+        },
+        {
+            "name": "app_get_workflow",
+            "description": "Fetch a single Helix Workflow record (summary, raw YAML/Markdown content, and parsed WorkflowDefinition) by workflowId (e.g. 'repo:feature-ship', 'workspace:<uuid>', 'builtin:feature-ship') or bare slug.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workflowId": { "type": "string" },
+                    "projectId": { "type": "string" },
+                    "projectName": { "type": "string" }
+                },
+                "required": ["workflowId"]
+            }
+        },
+        {
+            "name": "app_validate_workflow",
+            "description": "Statically validate raw Helix Workflow YAML or Markdown content and return structured schema, DAG, check, loop, and input/output diagnostics.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "rawContent": { "type": "string" },
+                    "format": { "type": "string", "enum": ["yaml", "yml", "markdown", "md"] }
+                },
+                "required": ["rawContent"]
+            }
+        },
+        {
+            "name": "app_manage_workflow",
+            "description": "Save (create/update), delete, or fork a Helix Workflow in Repo (.helix/workflows/) or Workspace scope.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["save", "delete", "fork"] },
+                    "targetScope": { "type": "string", "enum": ["repo", "workspace"] },
+                    "projectId": { "type": "string" },
+                    "projectName": { "type": "string" },
+                    "workflowId": { "type": "string" },
+                    "sourceWorkflowId": { "type": "string" },
+                    "slug": { "type": "string" },
+                    "format": { "type": "string", "enum": ["yaml", "yml", "markdown", "md"] },
+                    "rawContent": { "type": "string" }
                 },
                 "required": ["action"]
             }
@@ -3518,6 +3581,123 @@ pub fn validate_tool_params(name: &str, args: &Value) -> Result<Value, AppContro
                 if !r.is_null() && !r.is_array() {
                     return Err(AppControlError::invalid_params("'roles' must be an array."));
                 }
+            }
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_list_workflows" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "projectId",
+                    "projectName",
+                    "sourceKind",
+                    "category",
+                    "query",
+                    "includeShadowed",
+                ],
+            )?;
+            let _ = opt_non_empty_str(obj, "projectId")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            if let Some(sk) = opt_non_empty_str(obj, "sourceKind")? {
+                validate_enum(&sk, "sourceKind", &["repo", "workspace", "builtin"])?;
+            }
+            let _ = opt_non_empty_str(obj, "category")?;
+            let _ = opt_non_empty_str(obj, "query")?;
+            let _ = opt_bool(obj, "includeShadowed")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_get_workflow" => {
+            reject_unknown_keys(obj, &["workflowId", "projectId", "projectName"])?;
+            let _ = opt_non_empty_str(obj, "workflowId")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'workflowId'."))?;
+            let _ = opt_non_empty_str(obj, "projectId")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_validate_workflow" => {
+            reject_unknown_keys(obj, &["rawContent", "format"])?;
+            match obj.get("rawContent") {
+                Some(Value::String(_)) => {}
+                Some(_) => {
+                    return Err(AppControlError::invalid_params(
+                        "'rawContent' must be a string.",
+                    ));
+                }
+                None => {
+                    return Err(AppControlError::invalid_params(
+                        "Missing required 'rawContent'.",
+                    ));
+                }
+            }
+            if let Some(fmt) = opt_non_empty_str(obj, "format")? {
+                validate_enum(&fmt, "format", &["yaml", "yml", "markdown", "md"])?;
+            }
+            Ok(Value::Object(obj.clone()))
+        }
+        "app_manage_workflow" => {
+            reject_unknown_keys(
+                obj,
+                &[
+                    "action",
+                    "targetScope",
+                    "projectId",
+                    "projectName",
+                    "workflowId",
+                    "sourceWorkflowId",
+                    "slug",
+                    "format",
+                    "rawContent",
+                ],
+            )?;
+            let action = opt_non_empty_str(obj, "action")?
+                .ok_or_else(|| AppControlError::invalid_params("Missing required 'action'."))?;
+            validate_enum(&action, "action", &["save", "delete", "fork"])?;
+            let target_scope = opt_non_empty_str(obj, "targetScope")?;
+            if let Some(ref ts) = target_scope {
+                validate_enum(ts, "targetScope", &["repo", "workspace"])?;
+            }
+            let _ = opt_non_empty_str(obj, "projectId")?;
+            let _ = opt_non_empty_str(obj, "projectName")?;
+            let workflow_id = opt_non_empty_str(obj, "workflowId")?;
+            let source_workflow_id = opt_non_empty_str(obj, "sourceWorkflowId")?;
+            let _ = opt_non_empty_str(obj, "slug")?;
+            if let Some(fmt) = opt_non_empty_str(obj, "format")? {
+                validate_enum(&fmt, "format", &["yaml", "yml", "markdown", "md"])?;
+            }
+            let raw_content = opt_non_empty_str(obj, "rawContent")?;
+            match action.as_str() {
+                "save" => {
+                    if target_scope.is_none() {
+                        return Err(AppControlError::invalid_params(
+                            "Action 'save' requires 'targetScope' ('repo' or 'workspace').",
+                        ));
+                    }
+                    if raw_content.is_none() {
+                        return Err(AppControlError::invalid_params(
+                            "Action 'save' requires non-empty 'rawContent'.",
+                        ));
+                    }
+                }
+                "delete" => {
+                    if workflow_id.is_none() {
+                        return Err(AppControlError::invalid_params(
+                            "Action 'delete' requires 'workflowId'.",
+                        ));
+                    }
+                }
+                "fork" => {
+                    if source_workflow_id.is_none() {
+                        return Err(AppControlError::invalid_params(
+                            "Action 'fork' requires 'sourceWorkflowId'.",
+                        ));
+                    }
+                    if target_scope.is_none() {
+                        return Err(AppControlError::invalid_params(
+                            "Action 'fork' requires 'targetScope' ('repo' or 'workspace').",
+                        ));
+                    }
+                }
+                _ => {}
             }
             Ok(Value::Object(obj.clone()))
         }
